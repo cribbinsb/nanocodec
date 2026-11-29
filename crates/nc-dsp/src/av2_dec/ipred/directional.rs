@@ -400,36 +400,52 @@ pub(super) fn z2<T: Sample>(
     let margin = 1 + mrl as i32;
     for y in 0..height {
         let row = dst.row(y, width);
-        let mut xpos = -(y as i32 + margin) * dx;
-        for (x, out) in row.iter_mut().enumerate() {
-            *out = if xpos < -STEP * margin {
-                let ypos = ((y as i32) << POSITION_BITS) - (x as i32 + margin) * dy;
-                let base_y = ypos >> POSITION_BITS;
-                debug_assert!(base_y >= -margin);
-                let at = (left as i32 - base_y) as usize;
-                interpolate(
-                    luma,
-                    [filt2[at - 1], filt2[at - 2], filt2[at - 3], filt2[at - 4]],
-                    shift_of(ypos),
-                    depth,
-                )
-            } else {
-                // The first tap is the sample before line mrl_idx's corner
-                // (`filt[0]`) at the steepest reach.
-                let first = (top as i32 + (xpos >> POSITION_BITS) + 1) as usize;
-                interpolate(
-                    luma,
-                    [
-                        filt[first],
-                        filt[first + 1],
-                        filt[first + 2],
-                        filt[first + 3],
-                    ],
-                    shift_of(xpos),
-                    depth,
-                )
-            };
-            xpos += STEP;
+        let xpos = -(y as i32 + margin) * dx;
+        let left_count = (((-STEP * margin - xpos).max(0) + STEP - 1) >> POSITION_BITS) as usize;
+        let left_count = left_count.min(width);
+        let (left_row, top_row) = row.split_at_mut(left_count);
+
+        for (x, out) in left_row.iter_mut().enumerate() {
+            let ypos = ((y as i32) << POSITION_BITS) - (x as i32 + margin) * dy;
+            let base_y = ypos >> POSITION_BITS;
+            debug_assert!(base_y >= -margin);
+            let at = (left as i32 - base_y) as usize;
+            *out = interpolate(
+                luma,
+                [filt2[at - 1], filt2[at - 2], filt2[at - 3], filt2[at - 4]],
+                shift_of(ypos),
+                depth,
+            );
+        }
+        if top_row.is_empty() {
+            continue;
+        }
+        // The corner splits the row just once. Every remaining sample
+        // advances by one position and has this same fractional phase.
+        let xpos = xpos + left_count as i32 * STEP;
+        let first = (top as i32 + (xpos >> POSITION_BITS) + 1) as usize;
+        let window = &filt[first..first + top_row.len() + 3];
+        let shift = shift_of(xpos);
+        if luma {
+            let [a, b, c, d] = FOUR_TAP[shift];
+            for (out, taps) in top_row.iter_mut().zip(window.windows(4)) {
+                let sum = a * taps[0].to_i32()
+                    + b * taps[1].to_i32()
+                    + c * taps[2].to_i32()
+                    + d * taps[3].to_i32();
+                *out = clip_pixel((sum + (1 << (FOUR_TAP_BITS - 1))) >> FOUR_TAP_BITS, depth);
+            }
+        } else {
+            let full = 1 << TWO_TAP_BITS;
+            let b = shift as i32;
+            let a = full - b;
+            for (out, taps) in top_row
+                .iter_mut()
+                .zip(window[1..window.len() - 1].windows(2))
+            {
+                let sum = a * taps[0].to_i32() + b * taps[1].to_i32();
+                *out = clip_pixel((sum + (full >> 1)) >> TWO_TAP_BITS, depth);
+            }
         }
     }
 }
