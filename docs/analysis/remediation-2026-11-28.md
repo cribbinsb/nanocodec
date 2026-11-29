@@ -101,7 +101,7 @@ below), score [95 % interval]:
 
 | arm | dJ | dCPU | score | decision |
 |---|---|---|---|---|
-| h264@veryfast `decision.exact_finalists=2` | -2.63 % | +4.40 % | -1.10 [-2.40, -0.21] | landed |
+| h264@veryfast `decision.exact_finalists=2` | -2.63 % | +4.40 % | -1.10 [-2.40, -0.21] | landed; confirmed on the adoption screen (draw 2026-11-29, 16 clips, both chips): taking it out again scores +1.46 / +1.61 (dJ +3.26 %, dCPU -5.2 / -4.7 %) |
 | h264@veryfast `adapt.refine=1` (target 0.02) | -0.29 % | -0.12 % | -0.33 [-0.89, +0.07] | not significant; left |
 | h264@veryfast 11-25 pin set | -2.64 % | +4.55 % | -1.05 [-2.27, -0.26] | the finalists carry it |
 | av1@veryfast `gate.partial_transform_min_quantizer=0.5` | -1.14 % | +0.69 % | -0.75 [-2.06, +0.32] | see below |
@@ -114,10 +114,16 @@ h264@slower: the texture clip's -28.6 % is the second reference on fine repeatin
 pool it costs +23 % CPU for no quality, so it stays off. A repair candidate: the second reference
 gated on a pre-analysis texture/periodicity measure.
 
+**Remaining from this check:** H.264 faster had the same exact re-ranking at 11-25
+(`decision.exact_finalists 2` with `h264.exact_ranking 0`, -3.8 % CPU at better J on 11-23) and
+lost it at the baseline reset; main's faster ranks every candidate exactly. A CPU-saving
+candidate to screen. The h264@slower second reference, gated on a texture measure, is a repair
+candidate for the one clip it helps.
+
 **`rate.startup_temporal_ref` 0.18 taken out of every codec.** Its replay gain (22 rungs of
 12-clip screens) was 83 % one clip (pool_bodycam_knife_drawn_04). On the 16 wide clips at each
 codec's medium, taking it out scored: AV1 -0.54 / -0.53, AV2 -0.13 / -0.12, VVC -0.53 / -0.59
-(c8i / c8g), H.264 -0.79, HEVC -0.11, VP9 -0.17 (c8i). Every clip within about +-0.6 but a
+(c8i / c8g), H.264 -0.79 (c8i; c8g quarantined), HEVC -0.11 / -0.11, VP9 -0.17 / -0.16. Every clip within about +-0.6 but a
 10 fps dark start (vc1k ... slowmotion_darklight) at about -12: a heavy-tailed effect either way,
 not a front gain. By the reliability doc's stage-one rule (keep only if the 16 clips' mean favours
 it) it comes out.
@@ -125,6 +131,17 @@ it) it comes out.
 **The R2 first-key refinement group holds.** Setting it back to 11-25 (qp 0, frame 1, shoulders
 1.5, cam scale 4) on the 16 wide clips: AV1 +1.74 / +1.79, AV2 +3.72 / +3.75, HEVC +1.68 / +1.69,
 H.264 +2.53 (c8i): kept everywhere it is on.
+
+**Tooling found on the way (all landed 2026-11-29):** the account's stop line is re-read live
+(2b8d840cf); land.sh's detached prebuild no longer holds the shared checkout's sync lock
+(2b8d840cf); a pool box that holds work but writes no record for 8 min is given up (d159d53ee;
+four c8g boxes were silent 19 min today); a pool slot refused at the spend limits waits instead
+of ending (cde4e9795); a warm box gone from EC2 is booked to its lifetime or idle end, not to the
+reap (36d826951: six boxes ended on 11-28 were booked 20 h each, $27.42 for $5.35, corrected in
+the ledger, -$22.07); the adoption draw leaves a clip shorter than 150 frames out of its stage, a pool survives a box refusal (V9) instead of stopping,
+and a resumed adoption screen can submit its stage 2 (431a9114d). Open: each pool driver counts
+only its own running boxes against the stop line, so two drivers together can commit up to twice
+the room left.
 
 ## Removed from the defaults
 
