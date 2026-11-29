@@ -128,6 +128,8 @@ LOCK = "pool.lock"
 #: the screens that re-start a stopped pool at the size they were launched with (2026-11-29:
 #: two resizes to 16 came back at 9 within seconds, re-started by waiting screens).
 SIZE = "boxes"
+#: The pool owner's fleet budget per chip (`size --fleet-budget`), over a starter's, likewise.
+BUDGET = "fleet-budget"
 STOP = "STOP"
 DRIVER_MEMORY = "2G"
 
@@ -737,7 +739,8 @@ def main(argv: list[str] | None = None) -> None:
     sz = sub.add_parser("size", help="the pool owner's cap on its box count, over any starter's "
                         "--boxes (remove the pool's `boxes` file for MAX_BOXES)")
     sz.add_argument("--series", required=True, choices=sorted(TYPES))
-    sz.add_argument("--boxes", type=int, required=True)
+    sz.add_argument("--boxes", type=int)
+    sz.add_argument("--fleet-budget", type=float, help="USD for the chip's boxes and replacements")
     sub.add_parser("status")
     sub.add_parser("plan", help="dry run: the sizing on the live queue and quota (describe "
                    "calls only)")
@@ -745,12 +748,18 @@ def main(argv: list[str] | None = None) -> None:
     if a.step == "serve":
         sized = pool_dir(a.series) / SIZE
         a.boxes = int(sized.read_text()) if sized.exists() else a.boxes
+        budget = pool_dir(a.series) / BUDGET
+        a.fleet_budget = float(budget.read_text()) if budget.exists() else a.fleet_budget
         serve(a)
     elif a.step == "size":
         pool_dir(a.series).mkdir(parents=True, exist_ok=True)
-        (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
-        print(f"{a.series}: the next driver sizes itself under {a.boxes} boxes (a running one "
-              f"keeps its cap until it is stopped)")
+        if a.boxes is not None:
+            (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
+        if a.fleet_budget is not None:
+            (pool_dir(a.series) / BUDGET).write_text(f"{a.fleet_budget}\n")
+        print(f"{a.series}: the next driver sizes itself under {a.boxes or 'its'} boxes and "
+              f"${a.fleet_budget or 'its'} fleet budget (a running one keeps its own until it "
+              f"is stopped)")
     elif a.step == "cancel":
         cancelled = pool_dir(a.series) / CANCELLED
         cancelled.mkdir(parents=True, exist_ok=True)
