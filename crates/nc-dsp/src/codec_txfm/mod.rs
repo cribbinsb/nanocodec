@@ -114,7 +114,7 @@ pub(crate) mod avx512;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
-mod avx512_h264;
+pub(crate) mod avx512_h264;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -1157,7 +1157,7 @@ pub(crate) struct CodecTxfmFns {
     /// Quantize a luma macroblock from its retained transform coefficients.
     pub h264_quantize_luma_from: H264QuantizeLumaFromFn,
     /// Quantize raster-order H.264 4x4 blocks and count nonzero levels.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     pub h264_quantize_luma: unsafe fn(&mut [[i16; 16]], &H264Quantizer) -> u32,
     pub h264_eliminate_luma_8x8: H264EliminateLuma8x8Fn,
     pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,

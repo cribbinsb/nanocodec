@@ -5182,12 +5182,12 @@ impl Dsp {
     /// [`Self::h264_quantize_dc`] and overwritten by the caller); returns
     /// the number of non-zero levels.
     pub fn h264_quantize_4x4(&self, blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32 {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             // SAFETY: as for `hevc_forward`.
             unsafe { (self.codec_txfm.h264_quantize_luma)(blocks, q) }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let (qbits, offset) = q.forward_terms(0);
             let mf = &QUANT_MF_4X4_POS[q.rem];
@@ -5495,7 +5495,18 @@ impl Dsp {
     ) -> ([i16; 4], u32) {
         let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
         #[cfg(target_arch = "x86_64")]
-        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+        if self.isa == Isa::Avx512 {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and AVX-512 support are checked.
+            return unsafe {
+                crate::codec_txfm::avx512_h264::h264_forward_quantize_chroma_pixels(
+                    src, pred, q, ac,
+                )
+            };
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx2 {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and AVX2 support are checked.
