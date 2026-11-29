@@ -41,6 +41,7 @@ const BAND_UNITS: usize = 16;
 const DELTA_SCALE: i32 = 8;
 /// Sub-PU edges scale both thresholds down by this shift.
 const SUB_PU_SHIFT: u32 = 3;
+const EDGE_SET_MASK: u8 = LEVELS | SUB_PU;
 /// The bottom crop (dav2d "Crop deblock size on the bottom of the frame"):
 /// a band within this many units of the frame's bottom has its 32-long
 /// edges two units above the bottom shortened to level 2.
@@ -293,6 +294,10 @@ fn isolate_tiles(maps: &mut FilterMaps, header: &FrameHeader) {
 }
 
 /// Every edge of one direction of a channel, edge line by edge line.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep both walkers with the shared direction setup"
+)]
 fn filter_direction<T: Av2Sample>(
     view: &mut PlaneViewMut<'_, T>,
     channel: &Channel<'_>,
@@ -308,12 +313,46 @@ fn filter_direction<T: Av2Sample>(
         (edges.rows, edges.columns)
     };
     let shift = u32::from(channel.chroma);
+    let band = BAND_UNITS >> shift;
+    let mut filters = vec![None; along];
     let block = |column: usize, row: usize| {
         let to_block = |units: usize| (units << shift) >> super::UNITS64_LOG2;
         to_block(row) * blocks_across + to_block(column)
     };
     let thresholds = &channel.thresholds[direction as usize];
     let segments = channel.segments;
+    if segments.map.is_none()
+        && segments.count == 1
+        && !segments.lossless(0)
+        && let Some(&first) = thresholds.first()
+        && thresholds.iter().all(|&value| value == first)
+    {
+        let normal = uniform_filters(channel.chroma, false, first);
+        let shortened = uniform_filters(channel.chroma, true, first);
+        for line in 1..lines {
+            let crop = if vertical {
+                channel.tile_columns.contains(&line)
+            } else {
+                line % band == 0
+            };
+            let table = if crop { &shortened } else { &normal };
+            let mut any = false;
+            for (filter, set) in filters.iter_mut().zip(edges.line(direction, line)) {
+                *filter = table[usize::from(set & EDGE_SET_MASK)];
+                any |= filter.is_some();
+            }
+            if any {
+                T::deblock_line(
+                    dsp,
+                    view,
+                    (line * AV2_EDGE_LINES, vertical),
+                    &filters,
+                    depth,
+                );
+            }
+        }
+        return;
+    }
     let side = |column: usize, row: usize| {
         let segment = segments.at(column, row);
         (
@@ -321,8 +360,6 @@ fn filter_direction<T: Av2Sample>(
             segments.lossless(segment),
         )
     };
-    let band = BAND_UNITS >> shift;
-    let mut filters = vec![None; along];
     // Segments with a lossless side, filtered after the rest of the line.
     let mut keeping = Vec::new();
     // The frame's left and top borders are not edges.
@@ -347,14 +384,7 @@ fn filter_direction<T: Av2Sample>(
             };
             let (p, keep_p) = side(p_column, p_row);
             let (q, keep_q) = side(column, row);
-            let (mut q, mut side) = combine(p, q);
-            if set & SUB_PU != 0 {
-                q >>= SUB_PU_SHIFT;
-                side >>= SUB_PU_SHIFT;
-                if side == 0 {
-                    q = 0;
-                }
-            }
+            let (q, side) = scaled_thresholds(combine(p, q), set);
             // The highest level set (dav2d's kernels test the masks from
             // the top level down).
             let level = (set & LEVELS).ilog2() as usize;
@@ -396,6 +426,49 @@ fn filter_direction<T: Av2Sample>(
             T::deblock_edge_keeping(dsp, view, (at, vertical), (edge, keep), depth);
         }
     }
+}
+
+/// In a plane with uniform thresholds, the edge set and the p-side crop
+/// determine the entire filter. Build both small tables once per direction.
+/// This reuses the uniform-block thresholds as in dav2d's
+/// `setup_thr_sb64_simple`.
+fn uniform_filters(
+    chroma: bool,
+    crop: bool,
+    thresholds: Thresholds,
+) -> [Option<Av2EdgeFilter>; EDGE_SET_MASK as usize + 1] {
+    let (lengths, band_top_length): (&[u8], u8) = if chroma {
+        (&CHROMA_LENGTHS, CHROMA_BAND_TOP_LENGTH)
+    } else {
+        (&LUMA_LENGTHS, LUMA_BAND_TOP_LENGTH)
+    };
+    std::array::from_fn(|set| {
+        let level = (set as u8 & LEVELS).checked_ilog2()? as usize;
+        let &length_pos = lengths.get(level)?;
+        let (q_threshold, side_threshold) = scaled_thresholds(thresholds, set as u8);
+        Some(Av2EdgeFilter {
+            length_neg: if crop {
+                length_pos.min(band_top_length)
+            } else {
+                length_pos
+            },
+            length_pos,
+            q_threshold,
+            side_threshold,
+        })
+    })
+}
+
+/// Sub-PU edges use weaker thresholds and require a nonzero side threshold.
+fn scaled_thresholds((mut q, mut side): Thresholds, set: u8) -> Thresholds {
+    if set & SUB_PU != 0 {
+        q >>= SUB_PU_SHIFT;
+        side >>= SUB_PU_SHIFT;
+        if side == 0 {
+            q = 0;
+        }
+    }
+    (q, side)
 }
 
 /// The thresholds of an edge from those of its two sides: their rounded

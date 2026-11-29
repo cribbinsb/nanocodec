@@ -1161,6 +1161,11 @@ the packed endpoints and byte-row ramp schedule of pinned dav2d
 `src/x86/deblock_avx2.asm` at `237229e` (BSD-2-Clause). It uses
 the shared exact AV2 decision cascade and ramp constants.
 
+AV2 decoder deblocking also adapts dav2d's uniform threshold reuse in
+`src/db_apply_tmpl.c` and `src/x86/deblock_avx2.asm` (`setup_thr_sb64_simple`,
+BSD-2-Clause). The checked Rust line walker prepares regular and cropped
+filter descriptors once per direction when the frame's thresholds agree.
+
 The AV2 64×64 inverse reconstruction in `crates/nc-dsp/src/av2_txfm/`
 adapts the register expansion and predictor add of `write_64x32`
 in `src/x86/itx_avx2.asm`, with the same AV2 paired butterflies.
