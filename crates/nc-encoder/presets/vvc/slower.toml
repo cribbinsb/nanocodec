@@ -72,7 +72,17 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The VVC Default's cold-start temporal scaling and base-frame MC AQ (2026-11-29 replay
-# chain, docs/analysis/remediation-2026-11-28.md) are not yet screened on this rung.
-rate.startup_temporal_ref = 0
+# The VVC Default's cold-start temporal scaling (rate.startup_temporal_ref 0.18) passes the
+# timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
+# dJ -0.38 %, dCPU -0.81 / -0.77 %, score -0.46 / -0.45. Its base-frame MC AQ is not yet screened on this rung.
 rate.base_mc_aq_qp = 0
+# Causal R2 first-key refinement (e16600efe) without its first-key cap, as on fast: on
+# startup_temporal_ref, dJ -1.06 %, dCPU +1.21 / +1.15 %, score -0.94 / -0.94 (c8i / c8g).
+rate.first_key_refine_qp = 9
+rate.first_key_refine_frame = 2
+rate.first_key_refine_mv_shoulder = 1
+rate.first_key_refine_cam_shoulder = 1
+rate.first_key_refine_cam_scale = 2
+rate.r1_inter_min_3 = 1
+rate.r1_rd_split = 1
+rate.r1_lambda_scale = 0.7
