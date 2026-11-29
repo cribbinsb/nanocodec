@@ -307,6 +307,18 @@ pub(crate) unsafe fn avx512(
         unsafe { crate::txfm::avx512_typed8::forward(kind, residual, stride, out) };
         return;
     }
+    // SAFETY: the checked entry covers the selected rectangle and the
+    // signed input range is the same byte residual contract as 8×8.
+    let handled = unsafe {
+        match (tx.width(), tx.height()) {
+            (8, 16) => crate::txfm::avx512_typed8::rect::<8>(kind, residual, stride, out),
+            (16, 8) => crate::txfm::avx512_typed8::rect::<16>(kind, residual, stride, out),
+            _ => false,
+        }
+    };
+    if handled {
+        return;
+    }
     if kind == Av1TxType::DctDct {
         // SAFETY: the checked entry covers the block; the 8-bit residuals
         // meet the exact ICL word stages' proved per-axis bounds.

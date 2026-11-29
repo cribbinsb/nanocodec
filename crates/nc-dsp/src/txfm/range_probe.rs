@@ -539,3 +539,34 @@ fn av1_typed8_word_stages_fit_8bit_inputs() {
         assert!(2 * middle_peak <= i128::from(i16::MAX));
     });
 }
+
+/// The worst 8-point output fits the Q13 row16 graph after rounded shift
+/// by two. The worst 16-point output also fits the Q13 row8 graph.
+#[test]
+#[allow(clippy::large_stack_arrays, reason = "dedicated range-proof stack")]
+fn av1_small_rect_words_fit_8bit_inputs() {
+    fn mid<const N: usize>(f: impl Fn(&[Gain; N], &mut [Gain; N])) -> i128 {
+        let input = core::array::from_fn(Gain::input);
+        let mut out = [Gain::zero(); N];
+        f(&input, &mut out);
+        out.iter()
+            .map(|v| {
+                let bound = (1020 * v.gains().1 + v.error + SCALE - 1) / SCALE;
+                assert!(bound <= i128::from(i16::MAX));
+                (bound + 2) >> 2
+            })
+            .max()
+            .unwrap()
+    }
+    with_large_stack(|| {
+        let dct8 = |x: &[Gain; 8], y: &mut [Gain; 8]| dct::fdct8(x, y, cospi(13), 13);
+        let dct16 = |x: &[Gain; 16], y: &mut [Gain; 16]| dct::fdct16(x, y, cospi(13), 13);
+        let adst8 = |x: &[Gain; 8], y: &mut [Gain; 8]| crate::av1_forward::fadst8(x, y, 13);
+        let adst16 = |x: &[Gain; 16], y: &mut [Gain; 16]| crate::av1_forward::fadst16(x, y, 13);
+        let worst8 = mid(dct8).max(mid(adst8));
+        let worst16 = mid(dct16).max(mid(adst16));
+        let limit8 = output_limits(dct8, 8).1.min(output_limits(adst8, 8).1);
+        let limit16 = output_limits(dct16, 16).1.min(output_limits(adst16, 16).1);
+        assert!(worst8 <= limit16 && worst16 <= limit8);
+    });
+}
