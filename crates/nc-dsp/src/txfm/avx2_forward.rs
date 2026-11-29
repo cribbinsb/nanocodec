@@ -283,7 +283,7 @@ const HIGH_HALVES: i32 = 0x31;
 /// 128-bit half, and the halves are finally exchanged across rows 0-7 and
 /// 8-15.
 #[inline(always)]
-pub(super) fn transpose16(rows: [__m256i; LANES]) -> [__m256i; LANES] {
+pub(crate) fn transpose16(rows: [__m256i; LANES]) -> [__m256i; LANES] {
     // SAFETY: called only from the AVX2 kernel below.
     unsafe {
         // `words[2p + h]`: rows 2p, 2p + 1 interleaved, columns 4h..4h + 4
