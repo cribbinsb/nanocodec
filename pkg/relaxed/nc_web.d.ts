@@ -306,11 +306,15 @@ export class BrowserEncoder {
    * handling over the preset, under `overrides`: it lowers the bitrate on
    * still noisy scenes, is off in every preset, and on AV1 may run a long
    * still stream slightly over target (`still_camera.rs` in nc-encoder).
+   * `psy_rd` (optional, default off) is the psychovisual RD strength
+   * (`psy.rd_strength`, 0-8, over `overrides`; `psy_rd.rs` in
+   * nc-encoder): mode decision keeps the source's texture energy, at a
+   * cost in PSNR/VMAF/MS-SSIM.
    * # Errors
    * Rejects invalid codecs, presets, overrides, configurations, film
    * grain outside AV1, unknown colours, or dimensions above1080p.
    */
-  constructor(codec: string, width: number, height: number, qp: number, fps: number, key_interval: number, preset_name: string, overrides: string | null | undefined, film_grain: boolean, colour?: string | null, still_camera?: boolean | null, spatial_layers?: number | null);
+  constructor(codec: string, width: number, height: number, qp: number, fps: number, key_interval: number, preset_name: string, overrides: string | null | undefined, film_grain: boolean, colour?: string | null, still_camera?: boolean | null, spatial_layers?: number | null, psy_rd?: number | null);
   /**
    * Encode one source frame as an access unit / AV1 temporal unit:
    * empty when the input repeated the picture ([`BrowserEncoder::repeat`]).
@@ -621,7 +625,7 @@ export interface InitOutput {
   readonly browserencoder_encode_at: (a: number, b: number, c: number, d: number) => void;
   readonly browserencoder_key: (a: number) => number;
   readonly browserencoder_look_ahead: (a: number, b: number, c: number) => void;
-  readonly browserencoder_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => void;
+  readonly browserencoder_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => void;
   readonly browserencoder_quantizer: (a: number) => number;
   readonly browserencoder_repeat: (a: number) => number;
   readonly browserencoder_report_lost_frame: (a: number, b: number, c: number) => void;

@@ -70,6 +70,9 @@ typedef struct nc_encoder_config {
                                    skip-aware budget (AV1 also the noise split); lowers the bitrate
                                    on still noisy scenes; off in every preset; on AV1 a long still
                                    stream may run slightly over target; nc_param entries still win */
+    float psy_rd;               /* psychovisual RD strength 0..8 (texture retention in mode decision,
+                                   SVT-AV1 ac-bias / x264 psy-rd style; lowers PSNR/VMAF/MS-SSIM);
+                                   0 = off, the default; wins over a psy.rd_strength nc_param */
 } nc_encoder_config;
 
 typedef struct nc_param {

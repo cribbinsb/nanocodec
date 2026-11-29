@@ -45,6 +45,7 @@
     {"flag": "--scalability", "value": "LxTy[_KEY]", "help": "Scalability mode L1T1..L3T3: spatial layers (L2, L3: 2:1 steps) and temporal layers in one stream; `_KEY` codes K-SVC."}]},
    {"title": "Content", "options": [
     {"flag": "--still-camera", "value": "", "help": "Noise handling for a fixed camera over the preset: lowers the bitrate on still noisy scenes; off in every preset."},
+    {"flag": "--psy-rd", "value": "STRENGTH", "help": "Psychovisual RD (0-8, 0 = off, the default): mode decision keeps the source's texture energy (SVT-AV1 ac-bias / x264 psy-rd style); keeps grain and texture, lowers PSNR/VMAF/MS-SSIM; judged by eye (docs/handoff/psy-rd.md)."},
     {"flag": "--film-grain", "value": "[STRENGTH]", "help": "AV1 only: film grain synthesis, STRENGTH relative to the measured source noise."}]},
    {"title": "Signalling", "options": [
     {"flag": "--colour", "value": "bt709|bt601|bt601-625|P,T,M", "help": "Colour description to signal (ISO/IEC 23091-2 code points for P,T,M)."},
