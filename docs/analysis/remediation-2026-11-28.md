@@ -238,6 +238,23 @@ are listed here.
 | stillness key cap 0.7, still 1 (repair 1) | faster / fast | +0.25 / +0.26 % | -0.60 / -0.34, -0.34 / -0.50 % | +0.06 [-0.18, +0.40] / +0.14 [-0.14, +0.59], +0.18 [+0.05, +0.36] / +0.14 [+0.01, +0.31] | kept under the key-frame allowance (Default value; first key stays 0.8) |
 | stillness key cap 0.85, still 1 (repair 1) | slow / slower / veryslow | +0.18 / -0.06 / +0.05 % | -0.30 / -0.51, -1.04 / -0.95, -0.72 / -0.78 % | +0.16 / +0.14, -0.16 / -0.15, -0.05 / -0.06 | kept under the key-frame allowance |
 | rate.base_mc_aq_qp 4, rescreen (the first had no c8g figure) | faster | -0.28 % | +1.55 / +1.63 % | +0.20 / +0.22 | rejected: remediate |
+| stillness key cap 0.7 with the first key at 0.8 (as the other rungs) | medium | +0.72 % | -0.00 / +0.20 % | +0.72 [-0.02, +1.73] / +0.74 [-0.02, +1.76] | rejected: medium keeps the first key at 1.0 (bd77b1b91, a Non-monotone exception: 0.44 / 0.45 apart) |
+
+Confirm bundles (each rung's whole landing, d2722fe5a against 9d4d064d7; medium bd77b1b91;
+`chain-hevc-bundle*.json`): faster -0.97 [-1.84, -0.14] / +0.04 [-0.92, +0.97] (the scaling
+lists alone -1.02 / -0.18, so the key cap's share is +0.05 / +0.22, inside its +0.3 key-frame
+allowance: kept); fast -1.26 / -0.51; medium -1.76 / -1.51; slow -2.01 / -1.89; slower -1.80 /
+-1.53; veryslow -0.62 / -0.39.
+
+End-of-chain front checks (main bd77b1b91 against the 11-25 head 93af58229 and 0.9.0
+042fd9eb1; `chain-hevc-front-*.json`):
+
+| rung | against | dJ | dCPU c8i / c8g | score c8i / c8g |
+|---|---|---|---|---|
+| medium | 11-25 | -3.63 % | -5.69 / -2.12 % | -4.24 [-5.94, -2.77] / -3.86 [-5.62, -2.31] |
+| medium | 0.9.0 | -0.84 % | +0.26 / +2.15 % | -0.82 [-2.15, +0.26] / -0.62 [-1.97, +0.48] |
+| fast | 11-25 | -3.14 % | -0.90 / +3.57 % | -3.37 [-5.26, -1.86] / -2.25 [-4.15, -0.74] |
+| fast | 0.9.0 | -1.25 % | -4.89 / -3.63 % | -2.48 [-4.20, -1.04] / -2.16 [-3.90, -0.66] |
 
 Monotone clean-up (owner, 2026-11-29: a feature's on/off pattern runs monotone along the
 ladder; checkerboards with near-threshold scores are made monotone from the scores above):
