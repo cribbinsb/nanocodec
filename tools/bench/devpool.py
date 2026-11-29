@@ -195,6 +195,12 @@ def unrouted(home: Path) -> dict[str, dict]:
     return out
 
 
+def box_dirs(home: Path, series: str) -> list[Path]:
+    """The pool's box directories (`box<slot>-<started>-<generation>`), not fleet's own
+    `boxes.jsonl` beside them (2026-11-29: its name matched `box*` and broke routing)."""
+    return sorted(p for p in (home / "series" / series).glob("box*-*-*") if p.is_dir())
+
+
 def box_started(box: Path) -> str:
     """The stamp of the driver that ran a box (`box<slot>-<started>-<generation>`)."""
     return box.name.split("-")[1]
@@ -208,7 +214,7 @@ def route(home: Path, series: str, request: dict, settled: set[str],
     (2026-11-29: linking such a missing stream killed both pools' routers)."""
     run, ids = Path(request["run"]), {j["id"] for j in request["jobs"]}
     target = series_dir(run, series)
-    boxes = sorted((home / "series" / series).glob("box*"), key=lambda b: (box_started(b), b.name))
+    boxes = sorted(box_dirs(home, series), key=lambda b: (box_started(b), b.name))
     records = {box: fleet.box_records(box) for box in boxes}
     chosen: dict[str, Path] = {}
     for box in boxes:  # later drivers last: their copy wins
@@ -235,7 +241,7 @@ def earlier_settled(home: Path, series: str, started: str) -> set[str]:
     """The job ids earlier drivers' boxes settled (fleet.settled_ids: bracketed by references,
     their streams on the PC), from every box directory but this driver's own."""
     ids: set[str] = set()
-    for box in sorted((home / "series" / series).glob("box*")):
+    for box in box_dirs(home, series):
         if f"-{started}-" in box.name:
             continue
         settled = fleet.settled_ids(box, keep_streams=True)
@@ -251,10 +257,10 @@ def remove_streams(home: Path, series: str, keep: set[str]) -> int:
     streams of `keep` (jobs of requests not yet routed) stay, for the next driver to adopt."""
     sys.path.insert(0, str(HERE.parents[1] / "eval"))
     from nceval.retention import guard
-    kept_streams = {r["stream"] for box in (home / "series" / series).glob("box*")
+    kept_streams = {r["stream"] for box in box_dirs(home, series)
                     for r in fleet.box_records(box) if r.get("id") in keep and r.get("stream")}
     removed = 0
-    for stream in sorted((home / "series" / series).glob("box*/streams/*")):
+    for stream in sorted(s for box in box_dirs(home, series) for s in (box / "streams").glob("*")):
         if f"streams/{stream.name}" in kept_streams or stream.name in kept_streams:
             continue
         refused = guard(stream, owner=fleet.PRUNE_OWNER)
