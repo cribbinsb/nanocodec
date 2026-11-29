@@ -103,7 +103,13 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | key_aq_qp 4 (ec23bf15f) | fast / medium / faster | -0.04 / +0.01 / 0.00 % | about 0 | +0.03 / -0.00, -0.00 / +0.03, -0.01 / -0.03 | rejected (neutral) |
 | persist.reuse_keys 0 (fe264a625) | medium | +0.01 % | -0.05 / 0.00 % | +0.00 / +0.01 | rejected (neutral) |
 | planner.split_override 1 (c1c8f9d27) | fast | -0.05 % | +1.37 / +1.41 % | +0.19 / +0.20 | rejected; repair split_override_samples 2: +0.17 / +0.13, remediate |
-| stillness key cap, key_cap_buffer 0.4 / still 1.0 (e0b983f17) | fast | +0.94 % | -0.41 / -0.40 % | +0.87 / +0.88 | rejected (over the +0.3 key exception); repair at 0.7 on screen |
+| stillness key cap, key_cap_buffer 0.4 / still 1.0 (e0b983f17) | fast | +0.94 % | -0.41 / -0.40 % | +0.87 / +0.88 | rejected (over the +0.3 key exception) |
+| stillness key cap at 0.7 (repair 1) | fast | +0.50 % | -0.56 / -0.34 % | +0.41 / +0.44 | rejected |
+| stillness key cap at 0.85 (repair 2) | fast | +0.33 % | -0.31 / -0.25 % | +0.28 [+0.07, +0.52] / +0.29 [+0.09, +0.52] | kept under the key-frame exception (at most +0.3) |
+| stillness key cap 0.4 | faster / medium | +0.56 / +0.59 % | -0.72 / -0.29, -0.22 / -0.51 % | +0.35 / +0.47, +0.56 / +0.51 | rejected; 0.85 on screen at medium |
+| chroma ramp, coarse -14 over qindex 90..150 (83bb61993) | medium | +0.21 % | +0.57 / +0.67 % | +0.30 / +0.32 | rejected; repair 120..180 on screen |
+| planner.split_override 1 | medium | -0.07 % | +0.64 / +0.57 % | +0.04 / +0.02 | rejected |
+| key_aq_qp 4 | slow / slower (on mcaq) | +0.01 / +0.01 % | about 0 | +0.02 / +0.03, -0.01 / -0.00 | rejected (neutral) |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
