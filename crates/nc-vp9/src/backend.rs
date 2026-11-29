@@ -669,6 +669,10 @@ pub struct Vp9Backend {
     dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
     random: Option<RandomSyntax>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     /// The final decision stage's pricing scratch (`final_cost.rs`).
     final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of every transform block.
@@ -1143,6 +1147,7 @@ impl CodecBackend for Vp9Backend {
                 plain_trial: false,
             },
             random: None,
+            psy_rd: None,
             final_scratch: final_cost::FinalScratch::default(),
             trellis: Vp9Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
@@ -1617,6 +1622,10 @@ impl CodecBackend for Vp9Backend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// Random decisions bypass the pricing.

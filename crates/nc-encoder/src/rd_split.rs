@@ -979,7 +979,7 @@ impl<B: CodecBackend> Encoder<B> {
             if !coded {
                 continue;
             }
-            let cost = self.backend.node_trial_cost(source, recon);
+            let cost = self.node_trial_cost_of(&node, source, recon);
             let parts = label.and_then(|_| self.backend.node_trial_parts(source, recon));
             let summary = label.and_then(|_| self.backend.node_trial_summary());
             self.record_candidate(
@@ -1447,7 +1447,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.code_leaf(part, part_stats.as_ref(), pictures, frame);
             self.tally_leaf();
             if price {
-                spent += self.backend.node_trial_cost(source, recon);
+                spent += self.node_trial_cost_of(&part, source, recon);
                 self.backend.end_node_trial();
             }
         }

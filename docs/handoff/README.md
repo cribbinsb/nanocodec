@@ -12,6 +12,8 @@ Long-held second reference for fixed cameras (`refs.second_hold`, reach per code
 
 RTP transport (`nanocodec-rtp`: H.264, HEVC, VVC, AV1 with the Dependency Descriptor, VP9; CLI, C API, browser receiver; interop with GStreamer, Pion and Chrome over WebRTC): [rtp.md](rtp.md).
 
+Psychovisual RD (`--psy-rd STRENGTH`, off by default: the engine's texture-energy term, the AC energy kernel, CLI / C API / browser / demo switch, per-tier CPU on-cost, measured metric effect): [psy-rd.md](psy-rd.md).
+
 Quality under packet loss (closed-loop simulator `nceval.losssim`, `nanocodec session`, LTR / key recovery, start-up through loss): [loss-resilience.md](loss-resilience.md).
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).

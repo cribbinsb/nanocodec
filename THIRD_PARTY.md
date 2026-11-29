@@ -420,6 +420,14 @@ Used as an algorithm guide and reimplemented in:
 - `crates/nc-av1/src/restoration.rs`: the real-time Wiener restrictions of
   `WnFilterCtrls` (`enc_mode_config.c`: fewer taps, luma only, no
   refinement, restoration only on frames other frames reference).
+- `crates/nc-encoder/src/psy_rd.rs` (psychovisual RD, `--psy-rd`, off by default): the
+  `--ac-bias` texture-energy term, `Source/Lib/Codec/ac_bias.c`
+  (`svt_psy_distortion_c`, `get_effective_ac_bias`; file header: Copyright (c)
+  2024-2025 Psychovisual Experts Group, BSD-2-Clause and AOM Patent License 1.0;
+  read at SVT-AV1 master 2026-11-28, the same file as in SVT-AV1-HDR). The energy
+  per 8x8 / 4x4 tile is the Hadamard |AC| sum ("SATD minus SAD"), the penalty
+  the summed per-tile |source - reconstruction| gap times the strength, with its
+  key-frame and temporal-layer factors.
 
 The pinned source LICENSE.md states:
 

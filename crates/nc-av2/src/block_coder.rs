@@ -37,9 +37,16 @@ use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 use nc_encoder::symbol_cost::symbol_bits;
-use nc_encoder::{DebugRng, FlatGate, IntraModeSet, residual_quantises_to_zero, with_neighbours};
+use nc_encoder::{
+    DebugRng, FlatGate, IntraModeSet, PsyRd, residual_quantises_to_zero, with_neighbours,
+};
 
 mod node_trial;
+
+/// The texture-energy term's tiles (`nc_encoder::PsyRd`): 8x8, or 4x4 on
+/// a transform with an edge below 8, as the engine tiles its blocks.
+const PSY_TILE: usize = 8;
+const PSY_SMALL_TILE: usize = 4;
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
@@ -2078,15 +2085,18 @@ impl BlockCoder {
     /// squared error and the coefficient bits of its luma coded as one
     /// transform, predicted from `reference` at `mv` or (`None`) by the
     /// last [`Self::final_intra_screen`] of this block (`None` without one).
-    /// Codes nothing; the inter prediction is the coder's own (the frame's
-    /// fixed filter, else the filter of uncoded modes).
+    /// The frame's texture-energy term `psy`, while on, adds its penalty of
+    /// the luma reconstruction to the squared error. Codes nothing; the
+    /// inter prediction is the coder's own (the frame's fixed filter, else
+    /// the filter of uncoded modes).
     pub fn final_luma_cost(
         &mut self,
         source: &Picture,
         (x, y): (usize, usize),
         size: usize,
         inter: Option<(&Picture, (i32, i32))>,
-    ) -> Option<(u64, f64)> {
+        psy: Option<PsyRd>,
+    ) -> Option<(f32, f64)> {
         let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
         let area = side * side;
         if let Some((reference, mv)) = inter {
@@ -2116,7 +2126,23 @@ impl BlockCoder {
         }
         let (distortion, bits, stats) =
             self.tx_prediction_cost(source, (x, y), size, inter.is_some());
-        stats.map(|_| (distortion, bits))
+        stats?;
+        let penalty = psy.map_or(0.0, |psy| {
+            let tile = if side >= PSY_TILE {
+                PSY_TILE
+            } else {
+                PSY_SMALL_TILE
+            };
+            let source = source
+                .plane(PlaneIndex::Y)
+                .view()
+                .sub_view(x, y, side, side)
+                .expect("blocks lie inside the picture");
+            let recon = PlaneView::new(&self.tx_reconstruction[..area], side, side, side)
+                .expect("square raster");
+            psy.view_penalty(&self.quantizer.dsp, tile, &source, &recon)
+        });
+        Some((distortion as f32 + penalty, bits))
     }
 
     /// SATD of `mode`'s whole-block prediction of `plane` (one transform of

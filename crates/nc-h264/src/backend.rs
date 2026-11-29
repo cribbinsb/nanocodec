@@ -515,6 +515,13 @@ pub struct H264Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
+    /// The source tile energies of the macroblock the final stage last
+    /// priced, kept across its candidates (`nc_encoder::SourceEnergies`).
+    psy_source: std::cell::RefCell<nc_encoder::SourceEnergies>,
     /// `quant.trellis`: trellis quantisation of coded residuals.
     trellis: Option<H264Trellis>,
     /// `quant.rd_trim`: rate-aware trimming of inter macroblocks' coded
@@ -2965,6 +2972,8 @@ impl CodecBackend for H264Backend {
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
             random: None,
+            psy_rd: None,
+            psy_source: std::cell::RefCell::default(),
             trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
         })
@@ -3293,6 +3302,11 @@ impl CodecBackend for H264Backend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
+        self.psy_source.get_mut().clear();
     }
 
     /// The pricing counts CABAC bits; random decisions bypass it.

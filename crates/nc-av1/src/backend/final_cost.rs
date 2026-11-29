@@ -18,7 +18,10 @@
 //!   at the block's transform size (plain quantiser, coefficient bits at the
 //!   current CDFs, distortion estimated on the coefficients) plus λ times
 //!   the mode and skip-flag bits: a candidate whose levels all quantise to
-//!   zero is priced as the skipped block it will be coded as.
+//!   zero is priced as the skipped block it will be coded as. While the
+//!   frame's texture-energy term is on (`nc_encoder::PsyRd`,
+//!   `psy.rd_strength`) the luma distortion also pays its penalty, measured
+//!   on the same coefficients (`PsyRd::coefficient_penalty`).
 //!
 //! Chroma, the trellis and the transform-split search are left out (they
 //! made H.264's full trials cost +33 to +53 % instructions; pricing chroma
@@ -27,7 +30,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode};
+use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, PsyRd, ac_magnitude};
 
 use super::p_intra::InterIntraSearch;
 use super::{Av1Backend, Prediction, skip_context, to_av1_mv, to_engine_mv};
@@ -47,6 +50,14 @@ const SCREENED_MODES: [IntraMode; 5] = [
     IntraMode::Smooth,
     IntraMode::Paeth,
 ];
+
+/// Raster index of the DC coefficient (libaom layout).
+const DC_INDEX: usize = 0;
+
+/// log2 of the forward transform's gain over the orthonormal one before
+/// its `dqDenom` shift: 8 (`transform.rs`'s
+/// `forward_dct_is_eight_times_orthonormal_after_dq_denominator`).
+const FORWARD_GAIN_LOG2: i32 = 3;
 
 /// The intra prediction the last screen chose, kept for its pricing.
 #[derive(Debug, Clone)]
@@ -210,14 +221,46 @@ impl Av1Backend {
         let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let (cost, nonzero) = self.residual_rd_cost(tx, PlaneIndex::Y, is_inter, intra_dir, sse);
+        let psy = self
+            .psy_rd
+            .map_or(0.0, |psy| self.psy_penalty(psy, tx, nonzero));
         let (above, left) = self.neighbours(block);
         let skip_cdf = &self.cdfs.skip[skip_context(above, left)];
         let lambda = self.lambda();
         if nonzero == 0 {
-            sse as f32 + lambda * (mode_bits + skip_cdf.bits(1))
+            sse as f32 + psy + lambda * (mode_bits + skip_cdf.bits(1))
         } else {
-            cost + lambda * (mode_bits + skip_cdf.bits(0))
+            cost + psy + lambda * (mode_bits + skip_cdf.bits(0))
         }
+    }
+
+    /// The texture-energy penalty of the luma transform block
+    /// [`Self::residual_rd_cost`] just priced: the AC magnitudes of its
+    /// source coefficients (`scratch.original_coefficients`) against those
+    /// of its dequantised levels (none where no level survived: the
+    /// reconstruction is then the prediction). Only the coded coefficients
+    /// count (a 64x64 transform's low 32x32, the low-frequency forward's
+    /// kept ones), on both sides alike.
+    ///
+    /// The amplitude of one coefficient unit: `coefficient_gain` turns a
+    /// squared coefficient error into sample SSE by dividing by
+    /// `2^(6 - 2 · dqDenom shift)`, so one unit is `2^(shift - 3)` sample
+    /// amplitudes (the forward is 8 times orthonormal before the shift).
+    fn psy_penalty(&mut self, psy: PsyRd, tx: TxSize, nonzero: u32) -> f32 {
+        let coded_area = tx.coded_area();
+        let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
+        let scratch = &mut self.scratch;
+        let source_ac = ac_magnitude(&scratch.original_coefficients[..coded_area], DC_INDEX);
+        let recon_ac = if nonzero == 0 {
+            0
+        } else {
+            let dequant = &mut scratch.dequant[..coded_area];
+            self.dsp
+                .av1_dequantize(&scratch.levels[0][..coded_area], &quantizer, dequant);
+            ac_magnitude(dequant, DC_INDEX)
+        };
+        let amplitude = 2_f32.powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);
+        psy.coefficient_penalty(source_ac, recon_ac, amplitude)
     }
 
     /// Squared luma error of `prediction` (row-major) against `block` of

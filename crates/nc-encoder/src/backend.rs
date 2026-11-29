@@ -1055,6 +1055,15 @@ pub trait CodecBackend {
         None
     }
 
+    /// The texture-energy term (`psy.rd_strength`, [`crate::PsyRd`]) of
+    /// the frame about to be coded, `None` while it is off: a backend whose
+    /// [`CodecBackend::final_coded_cost`] reconstructs candidates adds its
+    /// [`crate::PsyRd::view_penalty`] to their luma distortion. Ignored by
+    /// default.
+    fn set_psy_rd(&mut self, psy: Option<crate::PsyRd>) {
+        let _ = psy;
+    }
+
     /// Whether [`CodecBackend::final_coded_cost`] prices candidates in the
     /// current coding state. The final decision stage runs only then:
     /// without a pricing it could only keep the ranking's winner, and it

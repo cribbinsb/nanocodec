@@ -29,6 +29,10 @@ use crate::predict::{
 };
 use crate::syntax::CodedMb;
 
+/// The texture-energy term's tile edge on a macroblock (`nc_encoder::PsyRd`:
+/// 8x8 tiles, as for every block with both edges at least 8).
+const PSY_TILE: usize = 8;
+
 /// Header bits charged to the `Intra_16x16` screen: the mean CABAC bits of
 /// an uncoded-residual `I_16x16` macroblock in P slices (skip flag, prefix,
 /// `mb_type`, chroma mode, QP delta) on the six worst VC-1K clips, QP 33 and
@@ -201,9 +205,25 @@ impl H264Backend {
             .expect("macroblock inside the picture");
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
         // Nothing coded: the prediction is the reconstruction.
+        // The texture-energy term (`nc_encoder::PsyRd`, while on) of the
+        // luma reconstruction, on 8x8 tiles.
+        // The source's tile energies are kept across the macroblock's
+        // candidates (`psy_source`).
+        let luma = |view: &PlaneView<'_>| {
+            let psy = self.psy_rd.map_or(0.0, |psy| {
+                psy.cached_view_penalty(
+                    &self.dsp,
+                    PSY_TILE,
+                    (x, y),
+                    (&src, view),
+                    &mut self.psy_source.borrow_mut(),
+                )
+            });
+            self.dsp.variance(size, &src, view).sse as f32 + psy
+        };
         let mut distortion = if residual.is_empty() {
             let view = PlaneView::new(&pred.luma, MB_SIZE, MB_SIZE, MB_SIZE).expect("16x16 buffer");
-            self.dsp.variance(size, &src, &view).sse as f32
+            luma(&view)
         } else {
             let mut recon = [0u8; MB_SIZE * MB_SIZE];
             reconstruct_luma_into(
@@ -214,7 +234,7 @@ impl H264Backend {
                 &self.quantizers,
             );
             let view = PlaneView::new(&recon, MB_SIZE, MB_SIZE, MB_SIZE).expect("16x16 buffer");
-            self.dsp.variance(size, &src, &view).sse as f32
+            luma(&view)
         };
         if chroma {
             let mut recon = [[0u8; MB_CHROMA * MB_CHROMA]; 2];

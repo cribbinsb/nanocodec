@@ -17,7 +17,11 @@
 //! - the coded cost is [`HevcBackend::luma_residual_cost`] of each transform
 //!   block (plain quantiser, CABAC estimate, distortion measured on the
 //!   coefficients) plus λ times the CU's mode bits: a merged vector whose
-//!   blocks all quantise to zero is priced as the skip it will be coded as.
+//!   blocks all quantise to zero is priced as the skip it will be coded as;
+//! - while the frame's texture-energy term is on (`nc_encoder::PsyRd`,
+//!   handed over by `set_psy_rd`), each transform block's distortion also
+//!   pays its penalty, measured on the coefficients as the distortion is
+//!   ([`HevcBackend::luma_residual_cost`]).
 //!
 //! Chroma, the trellis, the transform tree and the intra mode search are
 //! left out (H.264: pricing all three planes cost 2-4 % more instructions
@@ -165,6 +169,7 @@ impl HevcBackend {
         let code = ModeCode::of(screened.mode, self.most_probable_modes(block.x, block.y));
         let mut bits = INTRA_CU_FLAG_BITS + self.intra_mode_bits(code);
         let mut distortion = 0u64;
+        let mut texture = 0.0;
         let side = block.size();
         let src_plane = source.plane(PlaneIndex::Y).view();
         for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
@@ -175,11 +180,12 @@ impl HevcBackend {
             let src = src_plane
                 .sub_view(x, y, n, n)
                 .expect("block inside the picture");
-            let cost = self.luma_residual_cost(&src, &pred, Some(screened.mode));
+            let cost = self.luma_residual_cost(&src, &pred, Some(screened.mode), self.psy_rd);
             distortion += cost.distortion;
+            texture += cost.texture;
             bits += cost.bits;
         }
-        Some(distortion as f32 + self.rd_lambda() * bits)
+        Some(distortion as f32 + texture + self.rd_lambda() * bits)
     }
 
     /// The coded luma cost of inter `block` at `mv`.
@@ -286,8 +292,9 @@ impl HevcBackend {
             let start = (y - block.y) * side + x - block.x;
             let pred = PlaneView::new(&prediction[start..], side, n, n)
                 .expect("prediction covers the block");
-            let cost = self.luma_residual_cost(&src, &pred, None);
+            let cost = self.luma_residual_cost(&src, &pred, None, self.psy_rd);
             residual.distortion += cost.distortion;
+            residual.texture += cost.texture;
             residual.bits += cost.bits;
             residual.coded |= cost.coded;
         }
@@ -306,7 +313,7 @@ impl HevcBackend {
             // `rqt_root_cbf`.
             (false, _) => mode_bits + cost::FLAG + residual.bits,
         };
-        residual.distortion as f32 + self.rd_lambda() * bits
+        residual.distortion as f32 + residual.texture + self.rd_lambda() * bits
     }
 }
 
@@ -314,6 +321,8 @@ impl HevcBackend {
 #[derive(Debug, Clone, Copy, Default)]
 struct InterResidual {
     distortion: u64,
+    /// The texture-energy penalty (0 while the term is off).
+    texture: f32,
     bits: f32,
     coded: bool,
 }

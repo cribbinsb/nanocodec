@@ -364,6 +364,10 @@ pub struct Av2Backend {
     dsp: nc_dsp::Dsp,
     /// Test-only random syntax source, lent to each frame's coder.
     random: Option<nc_encoder::DebugRng>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     /// Each reference slot's picture's final CDFs, adaptation restarted,
     /// as a decoder keeps them (`av2.cross_frame_cdf`).
     slot_contexts: [Option<Rc<TileCdfs>>; REFERENCE_SLOTS as usize],
@@ -1194,6 +1198,8 @@ impl CodecBackend for Av2Backend {
     // rate: 37%); with them 33%. CBR ladder 150..1200 kbps, 4 pan clips,
     // 150 f: luma +0.10..+0.30 dB at equal rate on every point.
 
+    // A flat field-by-field initialisation of the backend's state.
+    #[allow(clippy::too_many_lines)]
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
             return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
@@ -1276,6 +1282,7 @@ impl CodecBackend for Av2Backend {
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
             random: None,
+            psy_rd: None,
             slot_contexts: Default::default(),
             inherits_context: false,
             frame_context: None,
@@ -1491,7 +1498,8 @@ impl CodecBackend for Av2Backend {
     }
 
     /// Luma at the block's one transform, as the key-frame planner prices
-    /// leaves (`BlockCoder::final_luma_cost`), plus λ times the mode bits.
+    /// leaves (`BlockCoder::final_luma_cost`, with the frame's texture-energy
+    /// term while on), plus λ times the mode bits.
     fn final_coded_cost(
         &mut self,
         source: &Picture,
@@ -1508,10 +1516,15 @@ impl CodecBackend for Av2Backend {
             }
             nc_encoder::FinalCandidate::Intra => (None, PredictionMode::IntraDc),
         };
+        let psy = self.psy_rd;
         let (distortion, bits) =
             self.coder()
-                .final_luma_cost(source, (block.x, block.y), block.size(), inter)?;
-        Some(distortion as f32 + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
+                .final_luma_cost(source, (block.x, block.y), block.size(), inter, psy)?;
+        Some(distortion + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// Random decisions and lossless coding bypass the pricing.

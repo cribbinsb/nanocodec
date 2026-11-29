@@ -63,6 +63,7 @@ use crate::params::{
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
 use crate::psy::ActivityMap;
+use crate::psy_rd::{PsyParams, PsyRd, SourceEnergies};
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -374,6 +375,12 @@ pub struct Encoder<B: CodecBackend> {
     frame_decision_params: DecisionParams,
     /// Per-frame spatial-activity λ map (`decision.ssim_rd_strength`).
     activity_map: ActivityMap,
+    /// The perceptual tune's strengths (`psy.*`, `psy_rd.rs`).
+    psy_params: PsyParams,
+    /// The texture-energy term of the frame being coded; `None` while off.
+    frame_psy_rd: Option<PsyRd>,
+    /// The source tile energies of the block the term last priced.
+    psy_source: SourceEnergies,
     /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);
     /// `None` without such settings.
     effort_overlay: Option<EffortOverlay>,
@@ -543,6 +550,7 @@ impl<B: CodecBackend> Encoder<B> {
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
+        let psy_params = PsyParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
         let effort_params = EffortParams::from_overrides(&config.params);
         let filter_params = FilterParams::from_overrides(&config.params);
@@ -739,6 +747,9 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params,
             frame_decision_params: decision_params,
             activity_map: ActivityMap::default(),
+            psy_params,
+            frame_psy_rd: None,
+            psy_source: SourceEnergies::default(),
             effort_overlay,
             light_overlay,
             frame_light: None,
@@ -2458,6 +2469,9 @@ impl<B: CodecBackend> Encoder<B> {
         let (decision_params, planner_params) =
             self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
+        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
+        self.backend.set_psy_rd(self.frame_psy_rd);
+        self.psy_source.clear();
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
         self.note_label_overrides(role, key);
@@ -4770,7 +4784,11 @@ impl<B: CodecBackend> Encoder<B> {
                 node,
                 decision,
                 pricing,
-                &self.frame_decision_params,
+                (
+                    &self.frame_decision_params,
+                    self.frame_psy_rd
+                        .map(|psy| (psy, &self.dsp, &mut self.psy_source)),
+                ),
                 (source, selected_ref, reference),
                 recon,
             )
@@ -4779,6 +4797,21 @@ impl<B: CodecBackend> Encoder<B> {
                 .encode_block(node, &decision, source, selected_ref, recon);
             decision
         }
+    }
+
+    /// The coded cost of the innermost node trial over `node`
+    /// ([`CodecBackend::node_trial_cost`]) with the frame's texture-energy
+    /// term (`psy_rd.rs`; nothing while it is off).
+    pub(crate) fn node_trial_cost_of(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        recon: &Picture,
+    ) -> f32 {
+        let cost = self.backend.node_trial_cost(source, recon);
+        self.frame_psy_rd.map_or(cost, |psy| {
+            cost + psy.penalty(&self.dsp, (source, recon), node, &mut self.psy_source)
+        })
     }
 
     fn leaf_qp_offset(&mut self, node: &Block) -> i16 {

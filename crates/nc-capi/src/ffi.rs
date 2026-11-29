@@ -127,6 +127,9 @@ pub struct NcEncoderConfig {
     /// Non-zero: the still-camera noise handling over the preset
     /// (`nc_encoder::still_camera_params`); `params` still win.
     pub still_camera: u8,
+    /// Psychovisual RD strength (`psy.rd_strength`, 0-8); 0 = off, the
+    /// default. It wins over a `psy.rd_strength` entry in `params`.
+    pub psy_rd: f32,
 }
 
 /// `nc_frame`: one borrowed input frame.
@@ -335,6 +338,7 @@ pub unsafe extern "C" fn nc_encoder_config_default(
             film_grain: 0,
             film_grain_strength: 0.0,
             still_camera: 0,
+            psy_rd: 0.0,
         };
         NcStatus::Ok
     })
@@ -1033,18 +1037,20 @@ fn session_config(config: &NcEncoderConfig, params: &[NcParam]) -> Option<Sessio
             timing: timing_signal(config.timing)?,
         },
         film_grain: config.film_grain != 0,
-        film_grain_strength: film_grain_strength(config.film_grain_strength).ok()?,
+        film_grain_strength: optional_strength(config.film_grain_strength).ok()?,
         still_camera: config.still_camera != 0,
+        psy_rd: optional_strength(config.psy_rd).ok()?,
         params: overrides,
     })
 }
 
-/// A negative or non-finite `nc_encoder_config.film_grain_strength`.
+/// A negative or non-finite `nc_encoder_config` strength.
 struct InvalidStrength;
 
-/// `nc_encoder_config.film_grain_strength`: 0 is the default (`None`), a
-/// positive value a strength.
-fn film_grain_strength(strength: f32) -> Result<Option<f32>, InvalidStrength> {
+/// An `nc_encoder_config` strength (`film_grain_strength`, `psy_rd`): 0
+/// leaves it unset (`None`: the default, off for `psy_rd`), a positive
+/// value is a strength (the engine checks its range).
+fn optional_strength(strength: f32) -> Result<Option<f32>, InvalidStrength> {
     if strength == 0.0 {
         Ok(None)
     } else if strength.is_finite() && strength > 0.0 {
@@ -1241,6 +1247,7 @@ mod tests {
             film_grain: 0,
             film_grain_strength: 0.0,
             still_camera: 0,
+            psy_rd: 0.0,
         };
         // SAFETY: valid cfg pointer.
         let status = unsafe { nc_encoder_config_default(&raw mut cfg, NC_CODEC_AV1, w, h) };
@@ -1378,6 +1385,7 @@ mod tests {
             film_grain: 0,
             film_grain_strength: 0.0,
             still_camera: 0,
+            psy_rd: 0.0,
         };
         // SAFETY: valid cfg pointer.
         let status = unsafe { nc_encoder_config_default(&raw mut cfg, NC_CODEC_AV1, w, h) };
@@ -1470,6 +1478,7 @@ mod tests {
             film_grain: 0,
             film_grain_strength: 0.0,
             still_camera: 0,
+            psy_rd: 0.0,
         };
         // SAFETY: valid cfg pointer.
         let status = unsafe { nc_encoder_config_default(&raw mut cfg, NC_CODEC_VP9, w, h) };
@@ -1602,6 +1611,7 @@ mod tests {
             film_grain: 0,
             film_grain_strength: 0.0,
             still_camera: 0,
+            psy_rd: 0.0,
         };
         for codec in [NC_CODEC_AV1, NC_CODEC_VP9] {
             // SAFETY: valid cfg pointer.

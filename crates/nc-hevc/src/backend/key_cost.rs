@@ -15,7 +15,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, HevcTransform};
-use nc_encoder::Block;
+use nc_encoder::{Block, PsyRd, ac_magnitude};
 
 use super::{HevcBackend, Scratch, transform_units};
 use crate::headers::LOG2_MIN_CB;
@@ -28,6 +28,12 @@ const FORWARD_GAIN_LOG2: u32 = 7;
 /// Sample value of a prediction with no available neighbour (8-bit
 /// `1 << (BitDepth − 1)`, §8.4.4.2.2).
 const MID_SAMPLE: u32 = 128;
+/// Raster index of the DC coefficient.
+const DC_INDEX: usize = 0;
+/// The texture-energy term's sample tiles (`nc_encoder::PsyRd::view_penalty`):
+/// 8x8, or 4x4 for a 4x4 block.
+const PSY_TILE: usize = 8;
+const PSY_SMALL_TILE: usize = 4;
 
 impl HevcBackend {
     /// [`nc_encoder::CodecBackend::intra_leaf_cost`] of `block`: luma only.
@@ -71,7 +77,7 @@ impl HevcBackend {
         pred: &PlaneView<'_>,
         mode: u8,
     ) -> (u64, f32) {
-        let cost = self.luma_residual_cost(src, pred, Some(mode));
+        let cost = self.luma_residual_cost(src, pred, Some(mode), None);
         (cost.distortion, cost.bits)
     }
 
@@ -85,11 +91,18 @@ impl HevcBackend {
     /// this saves the inverse transform. An inter residual the SAD bound
     /// proves zero (`pre_transform_sad_limit`, as `code_residual`) is not
     /// transformed.
+    ///
+    /// With `psy` (the frame's texture-energy term, final-stage pricing
+    /// only) the cost also carries its penalty
+    /// ([`PsyRd::coefficient_penalty`]) of the block's AC coefficients: the
+    /// source residual's against the dequantised levels' (zero where nothing
+    /// is coded). Without it nothing extra is computed.
     pub(super) fn luma_residual_cost(
         &self,
         src: &PlaneView<'_>,
         pred: &PlaneView<'_>,
         mode: Option<u8>,
+        psy: Option<PsyRd>,
     ) -> LumaCost {
         let n = src.width();
         let log2 = n.trailing_zeros() as u8;
@@ -106,12 +119,32 @@ impl HevcBackend {
             ..
         } = &mut *scratch;
         let area = n * n;
+        // One coefficient unit is `2^-(7 − log2 n)` samples: the square root
+        // of the `2^-2(7 − log2 n)` taking squared coefficient error to
+        // sample SSE below (`FORWARD_GAIN_LOG2`).
+        let amplitude = 1.0 / (1u32 << (FORWARD_GAIN_LOG2 - u32::from(log2))) as f32;
+        let texture = |source: &[i16], recon_ac: u64| {
+            psy.map_or(0.0, |psy| {
+                psy.coefficient_penalty(ac_magnitude(source, DC_INDEX), recon_ac, amplitude)
+            })
+        };
         let abs_sum = self.dsp.residual_sad(size, src, pred, &mut residual[..], n);
         if mode.is_none() && abs_sum < quantization.pre_transform_sad_limit {
+            // Nothing is coded, so the reconstruction is the prediction: the
+            // term is measured on the samples, which spares the forward
+            // transform the bound skipped (the transform-domain measure
+            // would cost one per candidate).
+            let tile = if n >= PSY_TILE {
+                PSY_TILE
+            } else {
+                PSY_SMALL_TILE
+            };
+            let texture = psy.map_or(0.0, |psy| psy.view_penalty(&self.dsp, tile, src, pred));
             return LumaCost {
                 distortion: i16_energy(&residual[..area]),
                 bits: self.bin_bits(self.contexts.cbf_luma[1], false),
                 coded: false,
+                texture,
             };
         }
         self.dsp
@@ -119,8 +152,8 @@ impl HevcBackend {
         let nonzero = quantization.quantize(&self.dsp, &coeffs[..area], &mut levels[..area]);
         let mut bits = self.bin_bits(self.contexts.cbf_luma[1], nonzero > 0);
         let gain_shift = 2 * (FORWARD_GAIN_LOG2 - u32::from(log2));
-        let error = if nonzero == 0 {
-            i16_energy(&coeffs[..area])
+        let (error, texture) = if nonzero == 0 {
+            (i16_energy(&coeffs[..area]), texture(&coeffs[..area], 0))
         } else {
             let scan = mode.map_or(ScanKind::Diagonal, |mode| {
                 ScanKind::for_intra(mode, log2, true)
@@ -128,12 +161,19 @@ impl HevcBackend {
             let sub_blocks = coded_sub_blocks(&levels[..area], self.scans.get(log2, scan));
             bits += self.levels_bits((&levels[..area], sub_blocks), log2, scan, true);
             quantization.dequantize(&self.dsp, &levels[..area], &mut scaled[..area]);
-            i16_diff_sse(&coeffs[..area], &scaled[..area])
+            let error = i16_diff_sse(&coeffs[..area], &scaled[..area]);
+            let texture = if psy.is_some() {
+                texture(&coeffs[..area], ac_magnitude(&scaled[..area], DC_INDEX))
+            } else {
+                0.0
+            };
+            (error, texture)
         };
         LumaCost {
             distortion: error >> gain_shift,
             bits,
             coded: nonzero > 0,
+            texture,
         }
     }
 }
@@ -180,6 +220,9 @@ pub(super) struct LumaCost {
     pub bits: f32,
     /// Whether any level is non-zero.
     pub coded: bool,
+    /// The texture-energy penalty (`PsyRd`), in sample SSE units; 0 while
+    /// the term is off.
+    pub texture: f32,
 }
 
 /// The DC value (§8.4.4.2.5) of the `n`-square block at `(x, y)` predicted

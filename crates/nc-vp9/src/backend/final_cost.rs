@@ -18,7 +18,10 @@
 //!   error measured on the coefficients and its tokens priced at the
 //!   frame's probabilities and the contexts as they stand, plus λ times the
 //!   mode and skip-flag bits: a candidate whose levels all quantise to zero
-//!   is priced as the skipped block it will be coded as.
+//!   is priced as the skipped block it will be coded as. While the
+//!   texture-energy term is on (`psy.rd_strength`, `nc_encoder::PsyRd`),
+//!   each transform block's luma error also pays its coefficient-domain
+//!   energy gap (`PsyRd::coefficient_penalty`).
 //!
 //! Chroma, the trellis and the transform-size search are left out (they
 //! made H.264's full trials cost +33 to +53 % instructions): the coder
@@ -36,6 +39,9 @@ use crate::recon;
 use crate::transform;
 use crate::tree;
 use crate::types::{IntraMode, max_tx_size};
+
+/// Raster index of the DC coefficient of a transform block.
+const DC_INDEX: usize = 0;
 
 /// The intra modes the last screen chose, with their luma prediction.
 #[derive(Debug, Clone)]
@@ -172,6 +178,7 @@ impl Vp9Backend {
             &self.context.coef[tx as usize][model.plane as usize][usize::from(intra.is_none())];
         let src = source.plane(PlaneIndex::Y).view();
         let (mut sse, mut token_bits, mut coded) = (0u64, 0.0, false);
+        let mut psy_penalty = 0.0;
         for (tx_block, pred) in recon::tx_blocks(PlaneIndex::Y, block.x, block.y, block.size(), tx)
             .zip(prediction.chunks_exact(area))
         {
@@ -205,6 +212,9 @@ impl Vp9Backend {
                 &transform::ZERO_LEVELS[..area]
             };
             sse += transform::coefficient_sse(tx, coefficients, nonzero.then_some(levels), steps);
+            if let Some(psy) = self.psy_rd {
+                psy_penalty += luma_psy_penalty(psy, tx, coefficients, levels, steps);
+            }
             if nonzero {
                 coded = true;
                 let eob = coeff::end_of_block(&self.dsp, levels, tx, ty);
@@ -220,10 +230,11 @@ impl Vp9Backend {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let skip_prob = self.context.skip[contexts::skip(&self.grids.grid, row, col)];
         let lambda = self.lambda();
+        let distortion = sse as f32 + psy_penalty;
         if coded {
-            sse as f32 + lambda * (mode_bits + token_bits + tree::bit_cost(false, skip_prob))
+            distortion + lambda * (mode_bits + token_bits + tree::bit_cost(false, skip_prob))
         } else {
-            sse as f32 + lambda * (mode_bits + tree::bit_cost(true, skip_prob))
+            distortion + lambda * (mode_bits + tree::bit_cost(true, skip_prob))
         }
     }
 
@@ -296,4 +307,29 @@ impl Vp9Backend {
         }
         self.final_scratch.block_prediction = whole;
     }
+}
+
+/// The texture-energy term (`nc_encoder::PsyRd`) of one luma transform
+/// block priced in the transform domain: the AC magnitudes of the source
+/// residual's `coefficients` against those of the dequantised `levels`
+/// (zeros where nothing is coded), both at VP9's coefficient scale, whose
+/// unit has the sample amplitude [`transform::coefficient_amplitude`]
+/// (`coefficient_sse` divides squared coefficient error by its square).
+fn luma_psy_penalty(
+    psy: nc_encoder::PsyRd,
+    tx: transform::TxSize,
+    coefficients: &[i16],
+    levels: &[i32],
+    steps: transform::Steps,
+) -> f32 {
+    let source_ac = nc_encoder::ac_magnitude(coefficients, DC_INDEX);
+    let recon_ac: u64 = levels
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != DC_INDEX)
+        .map(|(i, &level)| {
+            u64::from(transform::dequantize_level(tx, i, level, steps).unsigned_abs())
+        })
+        .sum();
+    psy.coefficient_penalty(source_ac, recon_ac, transform::coefficient_amplitude(tx))
 }

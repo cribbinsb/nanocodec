@@ -382,8 +382,20 @@ pub(crate) fn coefficient_sse(
                 }
         }
     };
-    let scale_log2 = if tx == TxSize::Tx32 { 2 } else { 3 };
-    error >> (2 * scale_log2)
+    error >> (2 * coefficient_scale_log2(tx))
+}
+
+/// Log2 of the coefficients' scale over the orthonormal transform: 8x up to
+/// 16x16, 4x at 32x32.
+fn coefficient_scale_log2(tx: TxSize) -> u32 {
+    if tx == TxSize::Tx32 { 2 } else { 3 }
+}
+
+/// The residual-sample amplitude of one coefficient unit: the square root
+/// of [`coefficient_sse`]'s factor from squared coefficient error to sample
+/// SSE, one over the coefficient scale.
+pub(crate) fn coefficient_amplitude(tx: TxSize) -> f32 {
+    1.0 / (1u32 << coefficient_scale_log2(tx)) as f32
 }
 
 /// The coded 8-bit VP9 levels and quantizer steps produce signed 32-bit

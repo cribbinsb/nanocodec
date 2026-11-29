@@ -524,8 +524,9 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
         &named,
         parse_scalability(args)?,
     )?;
-    // `--intra-refresh N`, `--ltr-interval N` and `--qp` without `--bitrate`
-    // stand for parameters, mapped as every front end maps them.
+    // `--intra-refresh N`, `--ltr-interval N`, `--qp` without `--bitrate`
+    // and `--psy-rd STRENGTH` stand for parameters, mapped as every front
+    // end maps them.
     let flag_number = |flag: &str| {
         params::flag_value(args, flag)
             .map(|v| number(v, flag).map(|n| n as u32))
@@ -535,6 +536,12 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
         intra_refresh_period: flag_number("--intra-refresh")?,
         ltr_interval: flag_number("--ltr-interval")?,
         fixed_qp,
+        psy_rd: params::flag_value(args, "--psy-rd")
+            .map(|v| {
+                v.parse::<f32>()
+                    .map_err(|_| format!("bad value for --psy-rd: {v}"))
+            })
+            .transpose()?,
     }
     .apply(&mut params);
     if let Some(FilmGrainFlag { strength }) = parse_film_grain(args)? {

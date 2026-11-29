@@ -744,6 +744,10 @@ pub struct HevcBackend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     /// The final decision stage's pricing scratch (`final_cost.rs`).
     final_scratch: final_cost::FinalScratch,
     /// Bin costs of the CABAC rate estimates (`crate::rate`).
@@ -1774,6 +1778,7 @@ impl CodecBackend for HevcBackend {
             deblock_inter: params.deblock_inter >= 0.5,
             b_schedule: BSchedule::new(&params),
             random: None,
+            psy_rd: None,
             final_scratch: final_cost::FinalScratch::default(),
             bin_costs: BinCosts::new(),
             tools: CodingTools::new(&params),
@@ -2174,6 +2179,10 @@ impl CodecBackend for HevcBackend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// Random decisions bypass the pricing.

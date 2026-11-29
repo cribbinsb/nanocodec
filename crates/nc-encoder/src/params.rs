@@ -2246,6 +2246,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         FilterParams::SPECS,
         AdaptParams::SPECS,
         crate::work_gate::GateParams::SPECS,
+        crate::psy_rd::PsyParams::SPECS,
         ChromaParams::SPECS,
         ResolutionParams::SPECS,
         SpatialParams::SPECS,

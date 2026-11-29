@@ -392,6 +392,10 @@ pub struct VvcBackend {
     /// being coded uses (`select_reference`): 1 is the second reference.
     active_ref: u8,
     lambda: f32,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     dsp: Dsp,
     motion: MotionGrid,
     items: Vec<syntax::Item>,
@@ -1119,6 +1123,9 @@ impl CodecBackend for VvcBackend {
             0
         }
     }
+
+    // A flat field-by-field initialisation of the backend's state.
+    #[allow(clippy::too_many_lines)]
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
@@ -1209,6 +1216,7 @@ impl CodecBackend for VvcBackend {
             references: References::new(config.temporal_layers, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
+            psy_rd: None,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
                 geometry.coded_width,
@@ -1309,7 +1317,7 @@ impl CodecBackend for VvcBackend {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
             &self.dsp,
-            source,
+            (source, None),
             reference,
             (block, mv, None),
             &self.contexts.coeff,
@@ -1320,7 +1328,7 @@ impl CodecBackend for VvcBackend {
         // reference between CU decisions (`encode_block` restores it).
         debug_assert_eq!(self.active_ref, PRIMARY_REF_IDX);
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
-        Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
+        Some(sse + self.lambda * (coefficient_bits + mode_bits))
     }
 
     // Merge candidates off the quarter-sample grid (merged from affine
@@ -1376,6 +1384,10 @@ impl CodecBackend for VvcBackend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// The pricing predicts from the primary reference only.

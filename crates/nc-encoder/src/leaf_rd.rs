@@ -101,7 +101,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.begin_node_trial(node, recon);
         self.backend
             .encode_block(node, &decision, source, None, recon);
-        let mut best = (self.backend.node_trial_cost(source, recon), decision);
+        let mut best = (self.node_trial_cost_of(node, source, recon), decision);
         // Whether the coded state is the best candidate's, and whether the
         // backend holds a kept copy of it.
         let (mut best_is_coded, mut best_is_kept) = (true, false);
@@ -145,7 +145,7 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 self.backend
                     .encode_block(node, &candidate, source, None, recon);
-                let cost = self.backend.node_trial_cost(source, recon);
+                let cost = self.node_trial_cost_of(node, source, recon);
                 best_is_coded = cost < best.0;
                 if best_is_coded {
                     best = (cost, candidate);
