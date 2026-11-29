@@ -1286,6 +1286,17 @@ python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param 
 python3 tools/bench/devpool.py status | stop --series c8i
 ```
 
+- **Monotone presets (owner, 2026-11-29).** A feature's on/off pattern across a codec's
+  presets is monotone along the speed ladder, never a checkerboard. Screen each change at the
+  two end rungs of the range that can use it and at medium, each on its accepted state. All
+  three pass: on at every rung between, unscreened. All three fail: off everywhere. Mixed: a
+  CPU-costing feature goes on from the slowest passing rung toward the slow end, a CPU-saving
+  one toward the fast end, with the single switch point found by bisecting (one or two more
+  screens between the passing and failing ends). Only strong evidence of a real
+  non-monotone interaction breaks this: both chips agreeing by more than about 0.3 in score at
+  the rung that differs (e.g. HEVC's first-key cap, +0.74 against -0.67). Landed
+  checkerboards of near-threshold scores (|score| < about 0.2) are made monotone by the same
+  rule from their ledger scores, re-screening only where the switch point is ambiguous.
 - **Arms:** `--preset` with `--param`, every `--arm RUNG:NAME=V,...` and every `--plan` entry
   (`{"preset", "params", "base_params"}`) is one screen; a call submits them all at once and
   judges each as it comes back. `--base-param` is the base of every arm: a base not yet
