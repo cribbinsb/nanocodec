@@ -1460,6 +1460,20 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     return status
 
 
+#: A file whose content is an ISO time: until then `run` queues on the build box instead of
+#: starting the overflow box (2026-11-28: its 96 vCPU took the timing pools' spot quota).
+OVERFLOW_PAUSE = Path.home() / "nanocodec-data" / "run" / "nc-remote-overflow-paused-until"
+
+
+def overflow_paused() -> bool:
+    """Whether the overflow box is paused (OVERFLOW_PAUSE names a time still to come)."""
+    try:
+        until = datetime.datetime.fromisoformat(OVERFLOW_PAUSE.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    return datetime.datetime.now(datetime.timezone.utc) < until
+
+
 def cmd_run(args) -> int:
     if not args.command:
         raise SystemExit("nc-remote run: no command (put it after --)")
@@ -1472,7 +1486,8 @@ def cmd_run(args) -> int:
     if dirty:
         say(f"local changes: builds are stamped {commit[:12]}-dirty.{dirty}")
     aws = Aws()
-    if not POOL and not name.startswith("verifier-") and main_box_full(aws):
+    if not POOL and not name.startswith("verifier-") and not overflow_paused() \
+            and main_box_full(aws):
         say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
             f"running on the overflow box")
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],

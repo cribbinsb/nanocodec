@@ -682,7 +682,7 @@ def screen(a) -> dict:
                                 clips) for arm in arms}
     encodes = sum(len(j) for j in planned.values())
     launch.gate(f"dev screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per chip on the "
-                f"warm pools ({a.pool_boxes} boxes per chip)", EXPECTED_MINUTES, EXPECTED_USD,
+                f"warm pools ({a.pool_boxes or devpool.DEFAULT_BOXES} boxes)", EXPECTED_MINUTES, EXPECTED_USD,
                 a.justify)
     builds = binaries(commit)
     base_builds = binaries(a.base_commit_canonical) if a.base_commit_canonical else None
@@ -741,7 +741,7 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", type=Path, help="write the result here")
     p.add_argument("--dry-run", action="store_true",
                    help="plan, build and write the runs; submit nothing, start no pool")
-    p.add_argument("--pool-boxes", type=int, default=devpool.DEFAULT_BOXES,
+    p.add_argument("--pool-boxes", type=int, default=None,
                    help="timing boxes per chip when this call starts a pool")
     p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD,
                    help="USD per chip for a pool this call starts (its boxes and replacements)")
@@ -759,7 +759,7 @@ def main(argv: list[str] | None = None) -> None:
                                                  "or the name without the chip)")
     judge_p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
     judge_p.add_argument("--json", type=Path, help="write the result here")
-    judge_p.add_argument("--pool-boxes", type=int, default=devpool.DEFAULT_BOXES)
+    judge_p.add_argument("--pool-boxes", type=int, default=None)
     judge_p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
     sub.add_parser("select")

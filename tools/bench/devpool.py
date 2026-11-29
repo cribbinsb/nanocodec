@@ -55,10 +55,14 @@ import report  # noqa: E402
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 POOL = DATA / "bench" / "devscreen" / "pool"
 #: The chips' timing boxes (the benchmark's two series).
+#: c8g.xlarge was tried in place of the .2xlarge (2026-11-29 A/A, docs/aws-cost-guide.md): round
+#: sd 0.6-2.8 % and means -0.1 to -1.5 %, too noisy for the gate's dCPU; the .2xlarge stays.
 TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
-#: 12 a chip: 192 spot vCPU over both chips, under the 200-vCPU run cap (cpu_ab_shard.MAX_RUN_VCPUS);
-#: cost is set by the work, not the box count, while boxes idle-stop quickly (2026-11-28).
-DEFAULT_BOXES = 12
+#: Boxes per chip: 9 + 9 2xlarge = 144 spot vCPU, the headroom the 200-vCPU cap
+#: (cpu_ab_shard.MAX_RUN_VCPUS) leaves beside the build box (48; the overflow box is paused
+#: overnight, nc_remote.OVERFLOW_PAUSE); cost is set by the work, not the box count, while
+#: boxes idle-stop quickly (2026-11-28).
+DEFAULT_BOXES = {"c8i": 9, "c8g": 9}
 #: Idle stop: half aws_warm.py's 20 min, so a large pool never sits idle.
 IDLE_MINUTES = 10
 #: Per box: a spend cap and a lifetime; its slot replaces it when it ends. The session refuses
@@ -150,8 +154,10 @@ def stage(series: str, reference: Path, x264: Path, clips: list[Path]) -> Path:
     return home
 
 
-def start(series: str, boxes: int, fleet_budget: float, idle_minutes: float) -> None:
-    """A detached driver for the chip, in a memory-capped scope (fleet.require_capped_scope)."""
+def start(series: str, boxes: int | None, fleet_budget: float, idle_minutes: float) -> None:
+    """A detached driver for the chip, in a memory-capped scope (fleet.require_capped_scope);
+    `boxes` None: the chip's DEFAULT_BOXES."""
+    boxes = boxes or DEFAULT_BOXES[series]
     home = pool_dir(series)
     log = open(home / "pool.log", "a")
     subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "-p",
@@ -161,7 +167,7 @@ def start(series: str, boxes: int, fleet_budget: float, idle_minutes: float) -> 
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
 
-def ensure(series: str, boxes: int, fleet_budget: float, idle_minutes: float) -> None:
+def ensure(series: str, boxes: int | None, fleet_budget: float, idle_minutes: float) -> None:
     """A driver for the chip: started unless one runs (its lock), then waited for."""
     if running(series):
         return
@@ -286,7 +292,7 @@ class Driver:
         # jobs earlier drivers of this pool settled (records and streams kept on the PC): a
         # restart keeps them instead of coding them again (2026-11-28: a restart's end deleted
         # 15226 coded streams and the next driver coded them all again)
-        self.earlier = earlier_settled(self.home, series, pool.started)
+        self.earlier = earlier_settled(self.home, series, getattr(pool, "started", ""))
 
     def step(self, now: float) -> None:
         for name, request in unrouted(self.home).items():
@@ -395,7 +401,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="step", required=True)
     sv = sub.add_parser("serve")
     sv.add_argument("--series", required=True, choices=sorted(TYPES))
-    sv.add_argument("--boxes", type=int, default=DEFAULT_BOXES)
+    sv.add_argument("--boxes", type=int, help="default: the chip's DEFAULT_BOXES")
     sv.add_argument("--fleet-budget", type=float, default=FLEET_BUDGET_USD)
     sv.add_argument("--idle-minutes", type=float, default=IDLE_MINUTES)
     st = sub.add_parser("stop")
@@ -406,6 +412,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.step == "serve":
+        a.boxes = a.boxes or DEFAULT_BOXES[a.series]
         serve(a)
     elif a.step == "stop":
         stop_pool(a.series, a.force, a.reason)
