@@ -70,3 +70,6 @@ decision.subpel_seed_shift_zero_mv = 0
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.53 %).
 rate.key_cap_buffer_first = 0.8
+# Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
+# here: timed front gate (2026-11-29) score +0.01 [-0.01, +0.04] / +0.01 [-0.01, +0.04], short of the gate.
+rate.key_aq_qp = 0

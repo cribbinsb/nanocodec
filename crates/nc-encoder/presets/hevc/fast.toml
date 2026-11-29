@@ -266,3 +266,6 @@ rate.first_key_cold_learn_damp = 0
 # MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4) is off here: on a
 # state with the whole R2 set it scored +0.45 [+0.20, +0.78] / +0.39 [+0.12, +0.75].
 rate.base_mc_aq_qp = 0
+# Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
+# here: timed front gate (2026-11-29) score +0.03 [-0.08, +0.18] / +0.02 [-0.10, +0.17], short of the gate.
+rate.key_aq_qp = 0

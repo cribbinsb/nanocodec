@@ -1388,6 +1388,11 @@ impl CodecBackend for HevcBackend {
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
         // faster, fast, slow and veryslow did not pass and pin it off.
         ("rate.base_mc_aq_qp", 4.0),
+        // Temporal-persistence QP concentration on non-initial keys (ec23bf15f),
+        // on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score
+        // -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15,
+        // -0.01] / -0.09 [-0.18, -0.02]. faster, fast, slow and slower pin it off.
+        ("rate.key_aq_qp", 4.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
