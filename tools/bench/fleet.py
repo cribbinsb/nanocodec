@@ -147,6 +147,11 @@ BOX_DONE, BOX_FAILED = "box done", "box failed: "
 #: it LIFETIME_MARGIN_MIN before its lifetime ends.
 #: A job failed on this many boxes is quarantined: listed, not retried (review #5).
 QUARANTINE_AFTER = 2
+#: A job handed back unsettled this many times (its boxes ended with its record refused, e.g.
+#: by V6's reference divergence, or before it was coded) is quarantined, so it cannot loop:
+#: its request then routes and its screen gives NO VERDICT with the reason (2026-11-29: VP9
+#: faster/veryfast jobs refused by V6 on several boxes were coded again and again).
+RELEASE_LIMIT = 3
 #: A unit's expected encode seconds (RCA R10); a longer job is a unit of its own.
 UNIT_SECONDS = 120
 #: The share of a timing box's time spent on jobs (setup, references and canaries are the
@@ -329,6 +334,7 @@ class WorkQueue:
         self.total = len(jobs)
         self.failures: dict[str, list[str]] = defaultdict(list)  # id -> one reason per box
         self.quarantined: dict[str, str] = {}
+        self.releases: dict[str, int] = {}  # id -> times handed back unsettled (`release`)
 
     def add(self, jobs: list[dict]) -> None:
         """More jobs, queued after those pending (a warm pool's later screens:
@@ -420,11 +426,21 @@ class WorkQueue:
             return len(back)
 
     def release(self, box: str) -> int:
-        """`box`'s unsettled jobs back to pending, in their longest-first place; how many."""
+        """`box`'s unsettled jobs back to pending, in their longest-first place; how many. A
+        job released RELEASE_LIMIT times is quarantined instead (it never settles)."""
         with self.lock:
             jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
-            self.pending = sorted(self.pending + jobs, key=queue_order)
-            return len(jobs)
+            back = []
+            for job in jobs:
+                self.releases[job["id"]] = self.releases.get(job["id"], 0) + 1
+                if self.releases[job["id"]] >= RELEASE_LIMIT:
+                    self.quarantined[job["id"]] = (
+                        f"handed back unsettled by {RELEASE_LIMIT} boxes (its timing refused, "
+                        f"e.g. V6 reference divergence, or never coded): not coded again")
+                else:
+                    back.append(job)
+            self.pending = sorted(self.pending + back, key=queue_order)
+            return len(back)
 
     def held(self, box: str) -> list[dict]:
         with self.lock:

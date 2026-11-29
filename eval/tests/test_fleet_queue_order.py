@@ -40,3 +40,14 @@ def test_a_unit_is_one_requests_clip_not_every_requests():
     queue.add([job("b1", 2, 1.0, "clip")])
     assert sorted(j["id"] for j in queue.take("box", set())) == ["a1", "a2"]
     assert [j["id"] for j in queue.take("box", set())] == ["b1"]
+
+
+def test_a_job_that_never_settles_is_quarantined_not_looped():
+    queue = fleet.WorkQueue([])
+    queue.add([job("x", 1, 1.0, "u")])
+    for _ in range(fleet.RELEASE_LIMIT - 1):
+        assert queue.take("box", set())
+        assert queue.release("box") == 1
+    assert queue.take("box", set())
+    assert queue.release("box") == 0 and "x" in queue.quarantined
+    assert queue.take("box", set()) is None
