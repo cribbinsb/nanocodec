@@ -279,3 +279,6 @@ rate.key_cap_buffer = 0.4
 rate.key_cap_buffer_still = 1
 # In-frame rate steering (the Default's since its 2026-11-29 replay) off: not screened here.
 rate.in_frame = 0
+# Leaf frames of the cadence 2 QP units coarser (6405c86c4), replayed 2026-11-29: timed dev screen
+# (c8i / c8g, k 0.4275) dJ -0.62 %, dCPU -0.50 / -0.58 %, score -0.83 / -0.87.
+rate.cadence_leaf_penalty = 2
