@@ -411,8 +411,7 @@ def resume(a) -> dict:
         a.codec = arm["codec"]
         by_commit.setdefault((arm["commit"], arm["base_commit"]), []).append(
             (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"])), runs))
-    pool = {"boxes": a.pool_boxes, "fleet_budget": a.pool_budget,
-            "idle_minutes": a.idle_minutes}
+    pool = {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
     clips, results = dev_clips(), []
     for (commit, base_commit), submitted in by_commit.items():
         commit = build_cache.canonical(commit)
@@ -763,8 +762,7 @@ def screen(a) -> dict:
             checkrun.check_known(side["x86_64"], a.codec,
                                  levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
-    pool = {"boxes": a.pool_boxes, "fleet_budget": a.pool_budget,
-            "idle_minutes": a.idle_minutes}
+    pool = {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
     submitted = []
     for arm, jobs in planned.items():
         name = run_name(a.codec, arm, commit, a.base_commit_canonical)
@@ -844,8 +842,6 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--pool-boxes", type=int, default=None,
                    help="most timing boxes per chip when this call starts a pool (default: "
                         "devpool.MAX_BOXES; the pool sizes itself below it)")
-    p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD,
-                   help="USD per chip for a pool this call starts (its boxes and replacements)")
     p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,
                    help="a pool this call starts stops after this long with no work")
     launch.add_arguments(p)
@@ -863,7 +859,6 @@ def main(argv: list[str] | None = None) -> None:
     judge_p.add_argument("--record", action="store_true",
                          help="write each arm's lever-ledger row as it is judged")
     judge_p.add_argument("--pool-boxes", type=int, default=None)
-    judge_p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
     sub.add_parser("select")
     sub.add_parser("clips")

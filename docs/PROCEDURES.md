@@ -1282,7 +1282,7 @@ screen`, the benchmark's own tools in a small configuration, and is the one acce
 ```sh
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--json OUT] \
-    [--pool-boxes MAX] [--pool-budget 2.0] [--idle-minutes 20] [--dry-run]
+    [--pool-boxes MAX] [--idle-minutes 20] [--dry-run]
 python3 tools/bench/devpool.py status | plan | stop --series c8i
 ```
 
@@ -1316,8 +1316,9 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   driver step targets the least of the chip's demand (its queued jobs over what a box codes in
   10 min, measured), its demand-weighted share of the live spot headroom (quota L-34B43A08,
   1200 vCPU, less every live spot instance, the build box's 96 and 96 for other agents, and
-  within the `bench` purposes' 1000-vCPU cap), its fleet budget and `--pool-boxes` (default
-  48); it does not grow while more than two rounds of scoring commands wait for the GPU.
+  within the `bench` purposes' 1000-vCPU cap) and `--pool-boxes` (default 48); no budget
+  (owner, 2026-11-29: the account's stop line, `fleet.ACCOUNT_STOP_USD`, checked at every
+  launch, is the one spend control); it does not grow while more than two rounds of scoring commands wait for the GPU.
   Boxes over the target end once the lower target has held for the idle time. Changes go to
   pool.log with their reason; `devpool.py status` shows target against actual and
   `devpool.py plan` is a dry run on the live queue and quota (`size --series --boxes N` sets
@@ -1326,8 +1327,8 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   lock, the room reserved until the instance is launched). A box
   holds at most two units not yet coded, so a screen's 12 units spread over the pool; each
   job carries its own build, sent to a box once and checked by box.py (V2). A lost box gives
-  its unsettled units back (fleet's rule) and its slot launches a replacement within the
-  pool's budget (`--pool-budget` per chip, every running box's $0.32 cap counted). With
+  its unsettled units back (fleet's rule) and its slot launches a replacement while the
+  account's stop line allows (every running box counted at its $0.32 cap). With
   nothing queued for `--idle-minutes` (20) the pool stops its boxes and ends. Release builds
   come from aws_cpu_ab's build cache, built once per commit and architecture.
 
