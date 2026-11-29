@@ -89,8 +89,9 @@ av1.inter_intra_search = 0
 light.av1.partial_forward = 2
 # More blocks skip luma before the transform (+2.3 / -4.3%).
 light.av1.pre_tx_skip_energy = 100
-# Sub-pel refinement skipped below Fast's 0.1 lambda of seed residual.
-decision.codec_subpel_seed_lambdas = 0.1
+# Sub-pel refinement skipped below 0.2333 lambda of seed residual (was Fast's 0.1;
+# 463ba8a1a, with the depth and quarter-stage controllers below).
+decision.codec_subpel_seed_lambdas = 0.2333
 # CDEF distortion sampled on every 8th row (+0.5 / -0.7%).
 av1.cdef_search_row_step = 8
 # The per-superblock CDEF choice searched on every 4th frame (+2.0 / -2.0%).
@@ -211,8 +212,20 @@ adapt.probe = 1
 # handoff): against the Faster above, x86 callgrind x0.995 (chart clips, CBR
 # 600); L1 quality J -0.81 %; L3 (78 clips, dCPU -0.5 % at k 0.6) J -0.59 %
 # [-0.83, -0.36] BETTER; lens Weighted / J -6.1 / -18.4 -> -6.2 / -18.3.
-# Depth removal's adaptation (`adapt.depth`) was level at +1.1 % CPU.
 adapt.motion = 1
+# Depth removal and the walk's quarter stage adapt too, the quarter stage's cheap alternative the
+# parabola step (decision.subpel_quarter_predict 2, target 0.02), with the seed gate above at
+# 0.2333 (463ba8a1a + c5442d58a, replayed 2026-11-29 on the 11-23 baseline). Timed dev screen
+# (12 clips, CBR ladder, c8i / c8g, k 0.4275): dJ -0.43 / -0.43 %, dCPU -0.07 / -0.39 %,
+# score -0.46 / -0.59.
+adapt.depth = 1
+adapt.quarter = 1
+adapt.quarter_target = 0.02
+decision.subpel_quarter_predict = 2
+# The zero-vector gates judge each superblock's worst 16x16 cell (f4d740dc2; the value maps
+# 16..63 to the 16x16 cell). Timed dev screen on top of the above (c8i / c8g): dJ -0.06 / -0.06 %,
+# dCPU -0.78 / -1.23 %, score -0.40 / -0.59.
+analysis.zero_gate_cell = 32
 # Layer propagation (`layer_propagation.rs`, docs/handoff/block-aq.md "Layer propagation retry"):
 # on layered mini-GOPs, T0 blocks the last period reused little go towards the top layer's
 # quantizer, rounded to a 3-QP grid, stopping in the run-up to a scheduled key (`prekey`; without
