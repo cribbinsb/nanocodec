@@ -87,3 +87,12 @@ def test_slots_over_the_target_are_not_wanted():
     pool.target = 3
     assert fleet.Fleet.wanted(pool, 2) and not fleet.Fleet.wanted(pool, 3)
     assert fleet.slot_index("box12-064829-3") == 12
+
+
+def test_the_shared_budget_splits_by_demand_so_both_queues_drain_together():
+    # c8g's queue needs twice c8i's boxes: it gets two thirds of what is left
+    assert devpool.shared_budget_boxes(18.0, 1.0, 40, {"demand": 20, "spent": 1.0}) == 33
+    assert devpool.shared_budget_boxes(18.0, 1.0, 20, {"demand": 40, "spent": 1.0}) == 16
+    # no fresh sizing from the other chip: half
+    assert devpool.shared_budget_boxes(16.0, 0.0, 10, None) == 25
+    assert devpool.shared_budget_boxes(4.0, 3.0, 5, {"demand": 5, "spent": 2.0}) == 0

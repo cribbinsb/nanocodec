@@ -110,10 +110,11 @@ IDLE_MINUTES = 10
 #: every launch at 3 h, and every c8g launch at 2 h).
 BOX_BUDGET_USD = 0.32
 BOX_LIFETIME_MIN = 120
-#: The pool's fleet budget per chip by default (replacements included): every running box's
-#: cap is counted (fleet.Fleet.may_launch), so the target never passes what it has left over
-#: BOX_BUDGET_USD (`Sizer`).
-FLEET_BUDGET_USD = 8.0
+#: The budget both chips' pools share by default (replacements included; coordinator,
+#: 2026-11-29): each chip's sizer takes the part of what is left that its demand is of both
+#: demands (`shared_budget_boxes`), so the queues drain together. Every running box's cap is
+#: counted (fleet.Fleet.may_launch).
+FLEET_BUDGET_USD = 16.0
 #: Units a box holds not yet coded: the one it codes and the next, so a screen's 12 units
 #: spread over the pool instead of filling the first box's inbox.
 INBOX_UNITS = 2
@@ -128,7 +129,8 @@ LOCK = "pool.lock"
 #: the screens that re-start a stopped pool at the size they were launched with (2026-11-29:
 #: two resizes to 16 came back at 9 within seconds, re-started by waiting screens).
 SIZE = "boxes"
-#: The pool owner's fleet budget per chip (`size --fleet-budget`), over a starter's, likewise.
+#: The pool owner's budget shared by both chips' pools (`budget`; under POOL), over a
+#: starter's --fleet-budget for the same reason.
 BUDGET = "fleet-budget"
 STOP = "STOP"
 DRIVER_MEMORY = "2G"
@@ -428,6 +430,19 @@ def read_sizing(series: str, now: float) -> dict | None:
     return sizing if now - sizing.get("time", 0) <= SIZING_FRESH_S else None
 
 
+def shared_budget_boxes(shared_usd: float, spent: float, demand: int,
+                        other: dict | None) -> int:
+    """The boxes this chip's part of the shared budget pays for (coordinator, 2026-11-29: every
+    verdict needs both chips, so a chip that drains first only idles). Demand is queued jobs
+    over the chip's measured jobs per box (Graviton codes ours slower, so it needs more boxes
+    for the same queue); splitting what is left in proportion to it drains both queues
+    together. Without a fresh sizing from the other chip, this chip takes half."""
+    other_demand, other_spent = (other["demand"], other.get("spent", 0.0)) if other else (demand, 0.0)
+    share = demand / (demand + other_demand) if demand + other_demand else 0.5
+    left = max(0.0, shared_usd - spent - other_spent)
+    return int(left * share / BOX_BUDGET_USD + 1e-9)  # $8 / $0.32 is 25 boxes, not 24.999
+
+
 def other_series(series: str) -> str:
     return next(s for s in TYPES if s != series)
 
@@ -495,7 +510,7 @@ class Sizer:
         sizing = read_sizing(other, wall)
         other_demand = sizing["demand"] if sizing else demand_boxes(
             requested_jobs(pool_dir(other)), FALLBACK_JOBS_PER_BOX)
-        budget = int((self.fleet_budget - self.pool.spent) // BOX_BUDGET_USD)
+        budget = shared_budget_boxes(self.fleet_budget, self.pool.spent, demand, sizing)
         waiting = gpu_waiting()
         actual = self.pool.running
         raw, reason = size(demand, other_demand, free, actual, running[other], waiting,
@@ -513,7 +528,8 @@ class Sizer:
         partial = self.home / f"{SIZING}.part"
         partial.write_text(json.dumps({
             "time": wall, "target": target, "actual": actual, "reason": reason,
-            "demand": demand, "free_vcpu": free, "gpu_waiting": waiting, "budget": budget}))
+            "demand": demand, "free_vcpu": free, "gpu_waiting": waiting, "budget": budget,
+            "spent": self.pool.spent}))
         partial.rename(self.home / SIZING)
 
 
@@ -532,7 +548,7 @@ def dry_run() -> None:
     for s in TYPES:
         other = other_series(s)
         target, reason = size(demand[s], demand[other], free, running[s], running[other],
-                              waiting, int(FLEET_BUDGET_USD // BOX_BUDGET_USD), MAX_BOXES,
+                              waiting, shared_budget_boxes(FLEET_BUDGET_USD, 0.0, demand[s], {"demand": demand[other]}), MAX_BOXES,
                               fleet.BOX_VCPUS[TYPES[s]])
         print(f"{s}: {requested_jobs(pool_dir(s))} jobs requested, {rate[s]:.0f} jobs per box "
               f"per {DEMAND_MINUTES} min -> demand {demand[s]}; target {target} ({reason}), "
@@ -725,7 +741,8 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--series", required=True, choices=sorted(TYPES))
     sv.add_argument("--boxes", type=int, default=MAX_BOXES,
                     help=f"most boxes (default {MAX_BOXES}); the pool sizes itself below it")
-    sv.add_argument("--fleet-budget", type=float, default=FLEET_BUDGET_USD)
+    sv.add_argument("--fleet-budget", type=float, default=FLEET_BUDGET_USD,
+                    help="USD both chips' pools share (each chip spends its demand's part)")
     sv.add_argument("--idle-minutes", type=float, default=IDLE_MINUTES)
     ca = sub.add_parser("cancel", help="drop queued requests' unstarted jobs (a live driver "
                         "polls for it; no restart)")
@@ -739,8 +756,9 @@ def main(argv: list[str] | None = None) -> None:
     sz = sub.add_parser("size", help="the pool owner's cap on its box count, over any starter's "
                         "--boxes (remove the pool's `boxes` file for MAX_BOXES)")
     sz.add_argument("--series", required=True, choices=sorted(TYPES))
-    sz.add_argument("--boxes", type=int)
-    sz.add_argument("--fleet-budget", type=float, help="USD for the chip's boxes and replacements")
+    sz.add_argument("--boxes", type=int, required=True)
+    bu = sub.add_parser("budget", help="the USD both chips' pools share, over a starter's")
+    bu.add_argument("--usd", type=float, required=True)
     sub.add_parser("status")
     sub.add_parser("plan", help="dry run: the sizing on the live queue and quota (describe "
                    "calls only)")
@@ -748,18 +766,19 @@ def main(argv: list[str] | None = None) -> None:
     if a.step == "serve":
         sized = pool_dir(a.series) / SIZE
         a.boxes = int(sized.read_text()) if sized.exists() else a.boxes
-        budget = pool_dir(a.series) / BUDGET
+        budget = POOL / BUDGET
         a.fleet_budget = float(budget.read_text()) if budget.exists() else a.fleet_budget
         serve(a)
     elif a.step == "size":
         pool_dir(a.series).mkdir(parents=True, exist_ok=True)
-        if a.boxes is not None:
-            (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
-        if a.fleet_budget is not None:
-            (pool_dir(a.series) / BUDGET).write_text(f"{a.fleet_budget}\n")
-        print(f"{a.series}: the next driver sizes itself under {a.boxes or 'its'} boxes and "
-              f"${a.fleet_budget or 'its'} fleet budget (a running one keeps its own until it "
-              f"is stopped)")
+        (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
+        print(f"{a.series}: the next driver sizes itself under {a.boxes} boxes (a running one "
+              f"keeps its cap until it is stopped)")
+    elif a.step == "budget":
+        POOL.mkdir(parents=True, exist_ok=True)
+        (POOL / BUDGET).write_text(f"{a.usd}\n")
+        print(f"both pools' next drivers share ${a.usd:g} (running ones keep theirs until "
+              f"stopped)")
     elif a.step == "cancel":
         cancelled = pool_dir(a.series) / CANCELLED
         cancelled.mkdir(parents=True, exist_ok=True)
