@@ -524,7 +524,9 @@ def clip_quality(points: dict[str, dict], base: str, cand: str) -> dict[str, flo
 def clip_cpu(points: dict[str, dict], base: str, cand: str) -> dict[str, float | str]:
     """{clip: log(candidate CPU-s / base CPU-s) over the rungs both have timed, or why not}.
     Raw CPU time (user + system): each pair ran back to back on one core, so the box's level
-    cancels in the ratio."""
+    cancels in the ratio. A rung one side lacks a time for (its job quarantined, or timed out
+    of a refused window) is left out of both sides: the ratio stays paired (2026-11-29: an
+    exact-match rule gave NO VERDICT for a whole screen over one missing time)."""
     timed: dict[str, dict[str, dict[int, float]]] = {}
     for p in points.values():
         if p.get("untimed") or p["family"] not in (base, cand):
@@ -533,10 +535,11 @@ def clip_cpu(points: dict[str, dict], base: str, cand: str) -> dict[str, float |
     out: dict[str, float | str] = {}
     for clip, families in timed.items():
         b, c = families.get(base, {}), families.get(cand, {})
-        if not b or set(b) != set(c):
-            out[clip] = f"timed rungs differ: base {sorted(b)}, candidate {sorted(c)}"
+        common = set(b) & set(c)
+        if not common:
+            out[clip] = f"no rung timed on both sides: base {sorted(b)}, candidate {sorted(c)}"
             continue
-        out[clip] = math.log(sum(c.values()) / sum(b.values()))
+        out[clip] = math.log(sum(c[r] for r in common) / sum(b[r] for r in common))
     return out
 
 
