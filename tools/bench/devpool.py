@@ -4,6 +4,7 @@
     python3 tools/bench/devpool.py serve --series c8i [--boxes 6] [--idle-minutes 20] \\
         [--fleet-budget USD] [--reference BINARY]      # started by devscreen when none runs
     python3 tools/bench/devpool.py stop --series c8i --force --reason WHY   # end it now
+    python3 tools/bench/devpool.py size --series c8i --boxes 16   # the owner's pool size
     python3 tools/bench/devpool.py status
 
 A screen used to launch its own box per chip and spend ~1.5 min of its ~9 on the launch and
@@ -86,6 +87,10 @@ CANCELLED = "cancelled"
 #: How long a request whose routing raised waits before it is tried again.
 ROUTE_RETRY_S = 300
 LOCK = "pool.lock"
+#: The pool owner's box count (`size`): it wins over a starter's --boxes, so a resize survives
+#: the screens that re-start a stopped pool at the size they were launched with (2026-11-29:
+#: two resizes to 16 came back at 9 within seconds, re-started by waiting screens).
+SIZE = "boxes"
 STOP = "STOP"
 DRIVER_MEMORY = "2G"
 
@@ -487,11 +492,20 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--force", action="store_true",
                     help="required: a stop ends the boxes and their work in flight")
     st.add_argument("--reason", default="", help="why, written to pool.log with the caller")
+    sz = sub.add_parser("size", help="the pool owner's box count, over any starter's --boxes")
+    sz.add_argument("--series", required=True, choices=sorted(TYPES))
+    sz.add_argument("--boxes", type=int, required=True)
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.step == "serve":
-        a.boxes = a.boxes or DEFAULT_BOXES[a.series]
+        sized = pool_dir(a.series) / SIZE
+        a.boxes = int(sized.read_text()) if sized.exists() else a.boxes or DEFAULT_BOXES[a.series]
         serve(a)
+    elif a.step == "size":
+        pool_dir(a.series).mkdir(parents=True, exist_ok=True)
+        (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
+        print(f"{a.series}: the next driver runs {a.boxes} boxes (a running one keeps its "
+              f"count until it is stopped)")
     elif a.step == "cancel":
         cancelled = pool_dir(a.series) / CANCELLED
         cancelled.mkdir(parents=True, exist_ok=True)
