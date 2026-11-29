@@ -186,3 +186,6 @@ decision.subpel_seed_shift_zero_mv = 0
 # Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
 # (-1.02 / -0.42 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
 rate.key_cap_buffer_first = 0.8
+# MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here:
+# timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured).
+rate.base_mc_aq_qp = 0

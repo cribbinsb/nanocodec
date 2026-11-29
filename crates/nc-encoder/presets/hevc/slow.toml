@@ -69,3 +69,6 @@ decision.subpel_seed_shift_zero_mv = 0
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.35 %).
 rate.key_cap_buffer_first = 0.8
+# MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here:
+# timed front gate (2026-11-29) score +0.06 [-0.28, +0.35] / +0.05 [-0.28, +0.33] on R2 and the start-up scaling.
+rate.base_mc_aq_qp = 0

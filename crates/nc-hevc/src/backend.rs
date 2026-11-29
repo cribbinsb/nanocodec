@@ -1367,8 +1367,8 @@ impl CodecBackend for HevcBackend {
         // (2026-11-29; dev screen, 12 clips, CBR ladder, 150 f and 600 f, paired
         // timed encodes; score dJ + k dCPU, c8i / c8g). R2: medium -0.14 / -0.16,
         // faster -0.44 / -0.28, slow -0.41 / -0.41, slower -0.47 / -0.46,
-        // veryslow -1.50 / -1.51; fast -0.07 / -0.09 short of the gate, pinned off
-        // there. Start-up scaling, on R2 where it is on: faster -0.37 / -0.43,
+        // veryslow -1.50 / -1.51; fast -0.07 / -0.09 short of the gate: fast keeps
+        // the refinement without the first-key cap part (-0.75 / -0.81). Start-up scaling, on R2 where it is on: faster -0.37 / -0.43,
         // fast -0.52 / -0.59, medium -0.43 / -0.42, slow -0.40 / -0.39,
         // slower -0.50 / -0.52, veryslow -0.39 / -0.41.
         ("rate.key_cap_frames_first", 12.0),
@@ -1383,6 +1383,11 @@ impl CodecBackend for HevcBackend {
         ("rate.r1_rd_split", 1.0),
         ("rate.r1_lambda_scale", 0.7),
         ("rate.startup_temporal_ref", 0.18),
+        // MC-confidence QP concentration on cadence base frames (e26b2447d), on
+        // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
+        // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
+        // faster, fast, slow and veryslow did not pass and pin it off.
+        ("rate.base_mc_aq_qp", 4.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

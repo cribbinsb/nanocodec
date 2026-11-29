@@ -70,9 +70,3 @@ decision.subpel_seed_shift_zero_mv = 0
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.53 %).
 rate.key_cap_buffer_first = 0.8
-
-# Timed front gate replay (2026-11-29; dev screen on d59c940fb, 12 clips, CBR ladder, 150 f and 600 f).
-# MC-confidence QP concentration on cadence base frames (e26b2447d), on the R2 first key and the
-# start-up scaling of the Default: c8i dJ -0.50 % dCPU +0.55 %, score -0.45 [-0.95, +0.00];
-# c8g dCPU +0.59 %, -0.44 [-0.95, +0.01] (k 0.097).
-rate.base_mc_aq_qp = 4
