@@ -258,11 +258,7 @@ structure.depth_deep_max_noise = 1.5
 # Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g): cold-start temporal scaling
 # (5f6676444) -0.82 / -0.83 and in-frame rate steering (504d4ebfa) -0.22 / -0.29, together
 # (the Default's values); the adaptive depth stage (463ba8a1a, faster's) -0.07 / -0.16, taken
-# for a monotone ladder with faster. The stillness key cap at 0.7 (first and still 0.8) passed
-# under the key-frame exception (+0.20 / +0.28) but fails static_recovery's layered AV1 Veryfast
-# check (frame 28: 47.81 against 51.27 dB), as cap 1.0 did: the 11-23 caps stay.
-rate.key_cap_buffer_first = 0
-rate.key_cap_buffer_still = 0
+# for a monotone ladder with faster. (The stillness key cap is set above: d3db6d60b.)
 adapt.depth = 1
 
 # The partial forward transform only at coarse quantizers (the shared gate, 11-25's value,

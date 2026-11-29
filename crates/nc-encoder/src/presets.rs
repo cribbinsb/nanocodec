@@ -170,6 +170,10 @@ pub enum PresetError {
     },
     /// A built-in file has a line that is not `name = value`.
     BadLine(String),
+    /// A built-in file sets one parameter twice: the later line would silently win, so the
+    /// file would not say what the preset codes (2026-11-29: AV1 Veryfast's new key caps were
+    /// overridden by stale lines further down the file).
+    DuplicateName(String),
 }
 
 impl fmt::Display for PresetError {
@@ -188,6 +192,7 @@ impl fmt::Display for PresetError {
                 names(&speeds(*codec))
             ),
             Self::BadLine(line) => write!(f, "built-in preset line '{line}' is not name = value"),
+            Self::DuplicateName(name) => write!(f, "built-in preset sets '{name}' twice"),
         }
     }
 }
@@ -255,6 +260,7 @@ pub fn preset_params(
 /// A parameter file: one `name = value` per line, `#` comments, blank lines.
 fn parse_file(text: &str) -> Result<ParamOverrides, PresetError> {
     let mut params = ParamOverrides::default();
+    let mut seen = std::collections::HashSet::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -262,7 +268,11 @@ fn parse_file(text: &str) -> Result<ParamOverrides, PresetError> {
         }
         let bad = || PresetError::BadLine(line.to_owned());
         let (name, value) = line.split_once('=').ok_or_else(bad)?;
-        params.set(name.trim(), value.trim().parse().map_err(|_| bad())?);
+        let name = name.trim();
+        if !seen.insert(name) {
+            return Err(PresetError::DuplicateName(name.to_owned()));
+        }
+        params.set(name, value.trim().parse().map_err(|_| bad())?);
     }
     Ok(params)
 }
