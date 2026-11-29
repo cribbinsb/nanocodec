@@ -283,6 +283,12 @@ fuses the transform and predictor addition after `WelsIDctFourT4Rec_avx2`.
 It keeps independent 32-bit butterflies to handle the complete scaled
 coefficient range.
 
+The H.264 4×4 axial SATD kernels in
+`crates/nc-dsp/src/h264_intra/four/axial_{avx2,neon}.rs` use the shared source
+Hadamard and sparse predictor transforms of
+`WelsIntra4x4Combined3Satd_AArch64_neon` in
+`codec/encoder/core/arm64/intra_pred_sad_3_opt_aarch64_neon.S`.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 

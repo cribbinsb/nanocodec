@@ -1,9 +1,11 @@
 //! H.264 intra prediction against scalar, with availability combinations,
 //! random and extreme neighbours, and guarded strided output.
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{BitDepth, PlaneViewMut, Sample};
+use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 use nc_dsp::intra_prediction::fill_left_16x16;
-use nc_dsp::{Dsp, H264Intra4x4Edges, H264Intra8x8Edges, h264_intra_8x8_mode, h264_plane};
+use nc_dsp::{
+    BlockSize, Dsp, H264Intra4x4Edges, H264Intra8x8Edges, h264_intra_8x8_mode, h264_plane,
+};
 
 /// Random neighbour sets per availability combination.
 const RANDOM_EDGES: usize = 8;
@@ -63,6 +65,25 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         "{} h264_intra_4x4 mode={mode} flags={flags:#06b} pattern={pattern}",
                         candidate.isa()
                     ));
+                }
+            }
+            let stride = if pattern.is_multiple_of(2) { 4 } else { 29 };
+            let mut src_pixels = [0; 4 * 29];
+            let mut src_rng = rng.clone();
+            src_pixels.fill_with(|| src_rng.byte());
+            let src = PlaneView::new(&src_pixels, stride, 4, 4).unwrap();
+            if let Some(costs) = candidate.h264_intra_4x4_axial_satd(&src, &prepared) {
+                for (mode, satd) in (0..=h264_intra_8x8_mode::DC).zip(costs) {
+                    let expected = reference.h264_intra_4x4_single(edges4, mode);
+                    let pred = PlaneView::new(&expected, 4, 4, 4).unwrap();
+                    let expected_satd = reference.satd(BlockSize::new(4, 4).unwrap(), &src, &pred);
+                    report.cases += 1;
+                    if !(edges.has_top && edges.has_left) || satd != expected_satd {
+                        report.failures.push(format!(
+                            "{} h264_intra_4x4_axial_satd mode={mode} flags={flags:#06b} pattern={pattern}",
+                            candidate.isa()
+                        ));
+                    }
                 }
             }
             let refs = edges.filtered();
