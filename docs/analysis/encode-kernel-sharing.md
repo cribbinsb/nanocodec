@@ -1024,3 +1024,17 @@ Paired Sapphire Rapids release encodes on Crowd and Pan retain
 Crowd uses 0.90% and 0.94% fewer cycles in two rounds. The paired
 HEVC repeats have cycle intervals spanning zero. All paired
 streams are byte-identical.
+
+### Arm wide six-tap AV1 motion compensation (2026-11-29)
+
+The shared NEON two-axis filter adds the end rows together where
+both vertical weights are one in the halved AV1 table. dav1d's
+packed finish selects the required bits of the widened sum
+before rounding and clipping to bytes. Across widths 8–64
+the selected shipping put loop takes 63–64 instructions per
+row pair, down from 68. The packed loops have no spills.
+
+Matched 60-frame Jetson encodes use 0.49% and 0.53% fewer
+cycles on Crowd Faster and Veryfast, and 0.20% fewer on
+Lowlight Faster. The Lowlight Veryfast cycle interval
+includes zero. Every compared stream is byte-identical.
