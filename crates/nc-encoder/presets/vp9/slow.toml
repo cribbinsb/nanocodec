@@ -33,3 +33,9 @@ planner.key_rd_margin = 1.1
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.82 / -0.25 %).
 rate.key_cap_buffer_first = 0.8
+
+# Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4,
+# e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the
+# timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay
+# at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0.28, -0.03] / -0.17 [-0.31, -0.06].
+rate.base_mc_aq_qp = 4

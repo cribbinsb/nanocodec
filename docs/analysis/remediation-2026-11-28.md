@@ -97,6 +97,13 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | R2 repair: cap only (key_cap_frames_first 12, keep_loan, cold damp) | fast (on unified) | +1.12 % | -0.54 / -0.36 % | +1.03 / +1.06 | rejected |
 | R2 repair: refinement only | fast (on unified) | -0.08 % | +2.24 / +2.36 % | +0.31 / +0.33 | rejected |
 | base_mc_aq_qp 4 (e26b2447d) | fast (on unified + startup_temporal_ref) | -0.18 % | +0.86 / +0.89 % | -0.03 / -0.02 | rejected (threshold); repair at strength 2 on screen |
+| base_mc_aq_qp 4 (e26b2447d) | slow / slower (on startup_temporal_ref) | -0.19 / -0.13 % | +0.51 / +0.23, +0.02 / +0.02 % | -0.15 / -0.17, -0.13 / -0.13 | kept (pinned in the presets) |
+| base_mc_aq_qp 4 | medium / faster | +0.04 / +0.00 % | +0.69 / +0.74, -0.17 / 0.00 % | +0.16 / +0.16, -0.05 / 0.00 | rejected |
+| base_mc_aq_qp 2 (repair) | fast | -0.12 % | +0.37 / +0.47 % | -0.06 / -0.04 | rejected: remediate |
+| key_aq_qp 4 (ec23bf15f) | fast / medium / faster | -0.04 / +0.01 / 0.00 % | about 0 | +0.03 / -0.00, -0.00 / +0.03, -0.01 / -0.03 | rejected (neutral) |
+| persist.reuse_keys 0 (fe264a625) | medium | +0.01 % | -0.05 / 0.00 % | +0.00 / +0.01 | rejected (neutral) |
+| planner.split_override 1 (c1c8f9d27) | fast | -0.05 % | +1.37 / +1.41 % | +0.19 / +0.20 | rejected; repair split_override_samples 2: +0.17 / +0.13, remediate |
+| stillness key cap, key_cap_buffer 0.4 / still 1.0 (e0b983f17) | fast | +0.94 % | -0.41 / -0.40 % | +0.87 / +0.88 | rejected (over the +0.3 key exception); repair at 0.7 on screen |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
