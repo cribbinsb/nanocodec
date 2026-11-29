@@ -179,6 +179,13 @@ LIFETIME_MARGIN_MIN = 10
 #: up and replaced. Not its records: a 1080p encode can take longer than this (2026-11-24: the
 #: AOM-CTC Fixed QP fleets lost boxes in the middle of long encodes on a records rule).
 BOX_STALL_MIN = 10
+#: A pool box (a persistent fleet's: dev screens, the fast front) holding work whose records
+#: stop this long is given up and replaced, its unsettled units back in the queue, though its
+#: log still grows (2026-11-29: several c8g boxes and one c8i box kept their heartbeat but
+#: wrote no record, holding their screens' jobs hostage). Pool units are short (UNIT_SECONDS),
+#: so the limit is this or RECORD_STALL_JOBS times the longest held job's expected time.
+RECORD_STALL_MIN = 8
+RECORD_STALL_JOBS = 3
 #: The clips a box keeps on its tmpfs (c8i.2xlarge: 16 GiB of memory), least recently used
 #: evicted first; the reference clip and clips with work in flight are never evicted.
 TMPFS_CLIP_BYTES = 6 << 30
@@ -772,6 +779,18 @@ def utc_minutes_since(moment) -> float:
     return (datetime.datetime.now(datetime.timezone.utc) - moment).total_seconds() / 60
 
 
+def record_count(box_dir: Path) -> int:
+    """How many records (jobs, references, canaries) a box has written so far."""
+    path = box_dir / "encodes.jsonl"
+    return path.read_text().count("\n") if path.exists() else 0
+
+
+def record_stall_minutes(held: list[dict]) -> float:
+    """How long a box holding `held` may go without a record (RECORD_STALL_MIN)."""
+    longest = max((j.get("expected_s", 1.0) for j in held), default=0.0)
+    return max(RECORD_STALL_MIN, RECORD_STALL_JOBS * longest / 60)
+
+
 def recorded_ids(box_dir: Path) -> set[str]:
     """The jobs a box has coded so far (settled or still waiting for references)."""
     path = box_dir / "encodes.jsonl"
@@ -895,6 +914,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
               keep: bool) -> str:
     """Poll the box every POLL_S: checkpoint its new records, settle them, keep it fed."""
     last_growth, size = utc_minutes_since(s.launched), ""
+    last_record, records = last_growth, 0
     while True:
         if fleet.stop.wait(POLL_S):
             close_box(s, local, keep, fleet, name)
@@ -927,6 +947,13 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             size, last_growth = log_size.strip(), now
         elif now - last_growth > BOX_STALL_MIN:
             raise BoxLost(f"its log was silent for {BOX_STALL_MIN} min")
+        held = fleet.queue.held(name)
+        count = record_count(local)
+        if count != records or not held:
+            records, last_record = count, now
+        elif fleet.persistent and now - last_record > record_stall_minutes(held):
+            raise BoxLost(f"no record for {now - last_record:.0f} min while holding "
+                          f"{len(held)} jobs")
         feed.top_up(recorded_ids(local))
 
 

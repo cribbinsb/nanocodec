@@ -672,3 +672,17 @@ def test_the_scoring_queue_reports_every_scored_stream_to_its_heartbeat(tmp_path
         q.finish("b1", unit)
     assert beat.snapshot()["done"] == len(encodes)
     beat.finish()  # every planned stream has its result: done, not IncompleteRun
+
+
+def test_a_pool_box_without_records_is_given_up_after_its_limit():
+    """2026-11-29: pool boxes kept their heartbeat but wrote no record, holding jobs hostage.
+    The limit is RECORD_STALL_MIN, or a multiple of the longest held job's expected time."""
+    assert fleet.record_stall_minutes([{"expected_s": 30.0}, {}]) == fleet.RECORD_STALL_MIN
+    long_job = {"expected_s": 600.0}
+    assert fleet.record_stall_minutes([long_job]) == fleet.RECORD_STALL_JOBS * 10
+
+
+def test_record_count_counts_every_record(tmp_path):
+    assert fleet.record_count(tmp_path) == 0
+    (tmp_path / "encodes.jsonl").write_text('{"id": "a"}\n{"reference": 1}\n')
+    assert fleet.record_count(tmp_path) == 2
