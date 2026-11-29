@@ -113,6 +113,7 @@ macro_rules! scans {
 
         /// The raster positions of a `width` x `height` block in coding
         /// order, [`GROUP_SIZE`] per group.
+        #[inline]
         pub(crate) const fn rect_positions(width: usize, height: usize) -> &'static [usize] {
             match (width, height) {
                 $(($w, $h) => &$positions,)*
@@ -122,6 +123,7 @@ macro_rules! scans {
 
         /// The scan index of each raster position of a `width` x `height`
         /// block (the inverse of [`rect_positions`]).
+        #[inline]
         pub(crate) fn rect_indices(width: usize, height: usize) -> &'static [usize] {
             match (width, height) {
                 $(($w, $h) => &$indices,)*
@@ -130,6 +132,7 @@ macro_rules! scans {
         }
 
         /// The end-of-block table of a `width` x `height` block ([`eob_of`]).
+        #[inline]
         pub(crate) fn rect_eob(width: usize, height: usize) -> &'static [u16] {
             match (width, height) {
                 $(($w, $h) => &$eob,)*

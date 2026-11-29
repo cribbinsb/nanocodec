@@ -112,6 +112,43 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
     }
 }
 
+/// Exact bit cost of [`mode`] into `bits` without cloning all of [`Contexts`].
+#[inline]
+pub(crate) fn price_mode(
+    bits: &mut BitCost,
+    c: &Contexts,
+    candidates: [u8; 6],
+    selected: u8,
+    isp: bool,
+) {
+    let index = candidates.iter().position(|&m| m == selected);
+    let mut mpm_ctx = c.mpm;
+    if bits.bin(&mut mpm_ctx, index.is_some()).expect("bit cost") {
+        let mut planar_ctx = c.planar[usize::from(!isp)];
+        if bits
+            .bin(&mut planar_ctx, index.is_some_and(|i| i > 0))
+            .expect("bit cost")
+        {
+            let mut idx = 1;
+            while idx < 5
+                && bits
+                    .bypass(u32::from(index.is_some_and(|i| i > idx)), 1)
+                    .expect("bit cost")
+                    != 0
+            {
+                idx += 1;
+            }
+        }
+    } else {
+        let rem = u32::from(selected) - candidates.iter().filter(|&&m| m < selected).count() as u32;
+        let prefix = if rem < 3 { rem } else { u32::midpoint(rem, 3) };
+        let prefix = bits.bypass(prefix, 5).expect("bit cost");
+        if prefix >= 3 {
+            bits.bypass((rem + 3) & 1, 1).expect("bit cost");
+        }
+    }
+}
+
 /// The largest intra block side: a 64x64 CU of 64-point transforms
 /// (`transform_tree`) predicts as one block.
 const MAX_SIDE: usize = 64;
@@ -620,12 +657,19 @@ pub(crate) fn leaf_cost(
     lambda: f32,
     scratch: &mut recon::QuantScratch,
 ) -> f32 {
-    let mut snapshot = contexts.clone();
+    let mut coeff_snapshot = None;
     let mut bits = BitCost::default();
-    mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC, false).expect("valid intra mode");
+    price_mode(&mut bits, contexts, mpm(PLANAR, PLANAR), DC, false);
     let distortion: u64 = transform_tree::units(block, max_tb_log2)
         .map(|tu| {
-            let pricing = (DC, quant, &mut bits, &mut snapshot, &mut *scratch);
+            let pricing = (
+                DC,
+                quant,
+                &mut bits,
+                &contexts.coeff,
+                &mut coeff_snapshot,
+                &mut *scratch,
+            );
             if tu.size() > SQUARE_KERNEL_MAX_SIDE {
                 let references = LargeReferences::new(source, None, PlaneIndex::Y, &tu, block);
                 luma_cost(dsp, source, &references, &tu, pricing).0
@@ -640,17 +684,19 @@ pub(crate) fn leaf_cost(
 
 /// Luma reconstruction SSE of `block` predicted in direction `selected`
 /// at `quant`, and whether it codes a residual; adds its coefficient bits
-/// to `bits` (adapting `contexts`).
+/// to `bits` (lazily cloning `coeff_base` into `coeff_snapshot` only when
+/// the block actually codes a residual).
 fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
     dsp: &Dsp,
     source: &Picture,
     references: &EdgeReferences<EDGE, CHAIN, RUNS>,
     block: &Block,
-    (selected, quant, bits, contexts, scratch): (
+    (selected, quant, bits, coeff_base, coeff_snapshot, scratch): (
         u8,
         recon::Quant,
         &mut BitCost,
-        &mut Contexts,
+        &crate::coeff_contexts::CoeffContexts,
+        &mut Option<crate::coeff_contexts::CoeffContexts>,
         &mut recon::QuantScratch,
     ),
 ) -> (u64, bool) {
@@ -675,7 +721,8 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
         .unwrap();
     let coded = levels.iter().any(|&v| v != 0);
     if coded {
-        crate::coeff::emit(bits, &mut contexts.coeff, dsp, levels, n, 0);
+        let coeff = coeff_snapshot.get_or_insert_with(|| coeff_base.clone());
+        crate::coeff::emit(bits, coeff, dsp, levels, n, 0);
     }
     let sse = dsp
         .variance(
@@ -824,11 +871,18 @@ pub(crate) fn choose(
     let mut costs: Vec<(u8, f32, bool)> = selected
         .into_iter()
         .map(|selected| {
-            let mut snapshot = contexts.clone();
+            let mut coeff_snapshot = None;
             let mut bits = BitCost::default();
-            mode(&mut bits, &mut snapshot, candidates, selected, false).expect("valid intra mode");
+            price_mode(&mut bits, contexts, candidates, selected, false);
             let quant = quantizers.plane(PlaneIndex::Y, true);
-            let pricing = (selected, quant, &mut bits, &mut snapshot, &mut *scratch);
+            let pricing = (
+                selected,
+                quant,
+                &mut bits,
+                &contexts.coeff,
+                &mut coeff_snapshot,
+                &mut *scratch,
+            );
             let (distortion, residual) = luma_cost(dsp, source, &references, block, pricing);
             (selected, distortion as f32 + lambda * bits.0, residual)
         })

@@ -33,6 +33,15 @@ pub(crate) fn code(
     Ok(choices[io.bypass(index as u32, 2)? as usize])
 }
 
+/// Exact bit cost of [`code`] without cloning all of [`Contexts`].
+#[inline]
+fn price_mode(bits: &mut BitCost, contexts: &Contexts, luma: u8, selected: u8) {
+    let mut ctx = contexts.chroma_mode;
+    if bits.bin(&mut ctx, selected != luma).expect("bit cost") {
+        bits.bypass(0, 2).expect("bit cost");
+    }
+}
+
 /// Refine chroma after luma selection, as in the other codec-local intra
 /// searches: every legal chroma candidate, or with `rd_candidates` (more
 /// than 0) the cheapest that many by a SATD proxy, receives full
@@ -107,9 +116,8 @@ fn shortlist(
     let mut ranked: Vec<(u8, f32)> = modes
         .into_iter()
         .map(|selected| {
-            let mut snapshot = contexts.clone();
             let mut bits = BitCost::default();
-            code(&mut bits, &mut snapshot, luma, selected).expect("valid chroma mode");
+            price_mode(&mut bits, contexts, luma, selected);
             let satd: u32 = PLANES
                 .iter()
                 .zip(references)
@@ -144,9 +152,8 @@ fn rd_cost(
     (contexts, luma, quantizers, lambda): (&Contexts, u8, &recon::Quantizers, f32),
     scratch: &mut [recon::QuantScratch; 2],
 ) -> f32 {
-    let mut snapshot = contexts.clone();
     let mut bits = BitCost::default();
-    code(&mut bits, &mut snapshot, luma, selected).expect("valid chroma mode");
+    price_mode(&mut bits, contexts, luma, selected);
     let mut distortion = 0u64;
     let mut levels: [&[i32]; 2] = [&[]; 2];
     for ((index, plane), scratch) in PLANES.into_iter().enumerate().zip(scratch.iter_mut()) {
@@ -172,13 +179,16 @@ fn rd_cost(
         levels[index] = quantized;
     }
     let present = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
-    bits.bin(&mut snapshot.cbf_cb, present[0])
-        .expect("bit cost");
-    bits.bin(&mut snapshot.cbf_cr[usize::from(present[0])], present[1])
-        .expect("bit cost");
-    for (coefficients, present) in levels.iter().zip(present) {
-        if present {
-            crate::coeff::emit(&mut bits, &mut snapshot.coeff, dsp, coefficients, n, 1);
+    let mut cbf_cb = contexts.cbf_cb;
+    let mut cbf_cr = contexts.cbf_cr[usize::from(present[0])];
+    bits.bin(&mut cbf_cb, present[0]).expect("bit cost");
+    bits.bin(&mut cbf_cr, present[1]).expect("bit cost");
+    if present[0] || present[1] {
+        let mut coeff = contexts.coeff.clone();
+        for (coefficients, present) in levels.iter().zip(present) {
+            if present {
+                crate::coeff::emit(&mut bits, &mut coeff, dsp, coefficients, n, 1);
+            }
         }
     }
     distortion as f32 + lambda * bits.0
