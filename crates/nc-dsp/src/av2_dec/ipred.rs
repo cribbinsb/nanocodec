@@ -375,6 +375,39 @@ fn mrl_idx(angle: i32) -> usize {
     ((angle & ANGLE_MRL_IDX_MASK) >> ANGLE_MRL_IDX_SHIFT) as usize
 }
 
+/// Run the x86 word both-edge luma predictor when the prepared block fits.
+#[cfg(target_arch = "x86_64")]
+pub fn try_predict_word_zone2(
+    dsp: &crate::Dsp,
+    mode: ImplMode,
+    (dst, offset, stride): (&mut [u16], usize, usize),
+    edge: SampleRef<'_, u16>,
+    (width, height): (usize, usize),
+    flags: i32,
+    (max_width, max_height): (i32, i32),
+    depth: BitDepth,
+) -> bool {
+    if !matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
+        || mode != ImplMode::Z2
+        || !(91..180).contains(&(flags & ANGLE_MASK))
+        || flags & ANGLE_IS_LUMA == 0
+        || flags & ANGLE_MULTI_MRL_FLAG != 0
+        || mrl_idx(flags) != 0
+        || !matches!(depth.bits(), 10 | 12)
+        || !matches!(width, 4 | 8 | 16 | 32 | 64)
+        || !matches!(height, 4 | 8 | 16 | 32 | 64)
+    {
+        return false;
+    }
+    let mut dst = Block::new(dst, offset, stride);
+    let limits = directional::PictureLimits {
+        max_width,
+        max_height,
+    };
+    directional::z2_word_x86(&mut dst, edge, width, height, flags, limits, depth);
+    true
+}
+
 /// Predicts `width` x `height` samples into `dst` (at `offset`, rows `stride`
 /// apart) with predictor `mode` from the edge buffer `edge` prepared by
 /// [`prepare_intra_edges`] (corner at `topleft`), as dav2d's

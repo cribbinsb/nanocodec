@@ -14,6 +14,9 @@
 
 use nc_common::{BitDepth, Sample};
 
+#[cfg(target_arch = "x86_64")]
+mod z2_word_x86;
+
 use super::ibp::IBP_WEIGHTS;
 use super::{
     ANGLE_HAS_LEFT_FLAG, ANGLE_HAS_TOP_FLAG, ANGLE_IBP_FLAG, ANGLE_IS_LUMA, ANGLE_MASK,
@@ -324,10 +327,6 @@ pub(super) fn z1<T: Sample>(
 
 /// Zone 2: projects each sample onto the top edge, or the left edge where
 /// the projection passes the corner.
-#[allow(
-    clippy::too_many_lines,
-    reason = "keep shared edge preparation and both projected runs in the measured predictor"
-)]
 pub(super) fn z2<T: Sample>(
     dst: &mut Block<'_, T>,
     edge: SampleRef<'_, T>,
@@ -337,9 +336,60 @@ pub(super) fn z2<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z2_prepared::<_, false>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |_, _, _, _| {},
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z2_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z2_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, left, geometry| {
+            z2_word_x86::predict(dst, above, left, geometry, (width, height), depth);
+        },
+    );
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep shared edge preparation and both projected runs in the measured predictor"
+)]
+fn z2_prepared<T: Sample, const TILES: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    tiles: impl FnOnce(&mut Block<'_, T>, &[T], &[T], (T, i32, i32)),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle > VERTICAL && angle < HORIZONTAL);
+    debug_assert!(!TILES || (mrl == 0 && flags & ANGLE_IS_LUMA != 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z2, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -350,10 +400,6 @@ pub(super) fn z2<T: Sample>(
     let dx = DERIVATIVE[(HORIZONTAL - angle) as usize];
     let wh = width + height;
 
-    // filt: padding, the corner, the line margin, the top run, padding;
-    // `filt[top + 1]` is the corner of line mrl_idx.
-    let mut filt = [T::default(); 1 + 1 + 3 + 64 + 1];
-    let top = mrl;
     let strength_t = if filter && flags & ANGLE_HAS_TOP_FLAG != 0 {
         filter_strength(
             wh,
@@ -363,6 +409,31 @@ pub(super) fn z2<T: Sample>(
     } else {
         0
     };
+    let strength_l = if filter && flags & ANGLE_HAS_LEFT_FLAG != 0 {
+        filter_strength(
+            wh,
+            HORIZONTAL - angle,
+            flags & ANGLE_SMOOTH_LEFT_EDGE_FLAG != 0,
+        )
+    } else {
+        0
+    };
+
+    if TILES && strength_t == 0 && strength_l == 0 {
+        // With neither edge filtered, load_edge would copy these exact
+        // samples. Only the vector padding and left reversal remain.
+        tiles(
+            dst,
+            edge.slice(1, width),
+            edge.slice(-(height as isize), height),
+            (edge.slice(0, 1)[0], dx, dy),
+        );
+        return;
+    }
+    // filt: padding, the corner, the line margin, the top run, padding;
+    // `filt[top + 1]` is the corner of line mrl_idx.
+    let mut filt = [T::default(); 1 + 1 + 3 + 64 + 1];
+    let top = mrl;
     let sz_t = 1 + width + mrl;
     let lim_to = sz_t as i32 + limits.max_width - width as i32;
     load_edge(
@@ -379,15 +450,6 @@ pub(super) fn z2<T: Sample>(
     // corner, padding; `filt2[left - (k + 2)]` is left sample k.
     let mut filt2 = [T::default(); 1 + 1 + 3 + 64 + 1];
     let left = height + 2;
-    let strength_l = if filter && flags & ANGLE_HAS_LEFT_FLAG != 0 {
-        filter_strength(
-            wh,
-            HORIZONTAL - angle,
-            flags & ANGLE_SMOOTH_LEFT_EDGE_FLAG != 0,
-        )
-    } else {
-        0
-    };
     let sz_l = 1 + height + mrl;
     let lim_from = height as i32 - limits.max_height;
     let src = edge.slice(-((height + mrl) as isize), sz_l);
@@ -400,6 +462,16 @@ pub(super) fn z2<T: Sample>(
     );
     filt2[sz_l + 1] = filt2[sz_l];
     filt2[0] = filt2[1];
+
+    if TILES {
+        tiles(
+            dst,
+            &filt[2..2 + width],
+            &filt2[1..=height],
+            (filt[1], dx, dy),
+        );
+        return;
+    }
 
     let margin = 1 + mrl as i32;
     for y in 0..height {

@@ -219,6 +219,18 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             (request.tw4 << UNIT) as usize,
             (request.th4 << UNIT) as usize,
         );
+        if T::try_intra_word(
+            self.dsp,
+            mode,
+            (data, offset, stride),
+            SampleRef::new(&self.edge, topleft),
+            (tw, th),
+            request.intra_flags,
+            (max_width, max_height),
+            depth,
+        ) {
+            return;
+        }
         ipred::predict(
             mode,
             data,

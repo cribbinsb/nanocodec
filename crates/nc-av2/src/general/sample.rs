@@ -12,7 +12,7 @@
 use nc_common::{BitDepth, Picture, PlaneView, PlaneViewMut};
 use nc_dsp::av1_film_grain::Av1FilmGrainParams;
 use nc_dsp::av2_dec::coefficient::Av2Pixel;
-use nc_dsp::av2_dec::gdf;
+use nc_dsp::av2_dec::{gdf, ipred};
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp, Pixel};
 
 /// The coefficient storage of samples `T` (dav2d's `coef`: `i16` at 8
@@ -30,6 +30,20 @@ pub trait Av2Sample: Pixel + Av2Pixel {
 
     /// [`Self::eight`] of a mutable slice.
     fn eight_mut(samples: &mut [Self]) -> Option<&mut [u8]>;
+
+    /// Predict the prepared transform using a native word kernel if one applies.
+    fn try_intra_word(
+        _dsp: &Dsp,
+        _mode: ipred::ImplMode,
+        _dst: (&mut [Self], usize, usize),
+        _edge: ipred::SampleRef<'_, Self>,
+        _size: (usize, usize),
+        _flags: i32,
+        _limits: (i32, i32),
+        _depth: BitDepth,
+    ) -> bool {
+        false
+    }
 
     /// [`gdf::gdf_add`]: a block's GDF corrections at `scale` added to
     /// `dst` (rows `stride` apart).
@@ -143,6 +157,20 @@ impl Av2Sample for u8 {
 }
 
 impl Av2Sample for u16 {
+    #[cfg(target_arch = "x86_64")]
+    fn try_intra_word(
+        dsp: &Dsp,
+        mode: ipred::ImplMode,
+        dst: (&mut [Self], usize, usize),
+        edge: ipred::SampleRef<'_, Self>,
+        size: (usize, usize),
+        flags: i32,
+        limits: (i32, i32),
+        depth: BitDepth,
+    ) -> bool {
+        ipred::try_predict_word_zone2(dsp, mode, dst, edge, size, flags, limits, depth)
+    }
+
     #[inline]
     fn eight(_: &[Self]) -> Option<&[u8]> {
         None
