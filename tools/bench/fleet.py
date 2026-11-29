@@ -345,6 +345,16 @@ class WorkQueue:
             self.total += len(fresh)
             self.pending = sorted(self.pending + fresh, key=queue_order)
 
+    def cancel(self, ids: set[str]) -> int:
+        """Drop the pending jobs among `ids` (a cancelled screen's, tools/bench/devpool.py):
+        they are quarantined as cancelled; jobs already on a box finish. How many dropped."""
+        with self.lock:
+            dropped = [j for j in self.pending if j["id"] in ids]
+            self.pending = [j for j in self.pending if j["id"] not in ids]
+            for job in dropped:
+                self.quarantined[job["id"]] = "cancelled (devpool cancel)"
+            return len(dropped)
+
     def adopt_settled(self, jobs: list[dict]) -> None:
         """Jobs an earlier driver of the same pool already settled (their records and streams
         on the PC, tools/bench/devpool.py): known and settled, never handed out again."""

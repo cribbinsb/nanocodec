@@ -81,6 +81,8 @@ FLEET_BUDGET_USD = 8.0
 INBOX_UNITS = 2
 POLL_S = 10
 DONE_MARK = "POOL_DONE"
+#: A pool's cancelled requests: one empty file per request name, which the driver polls.
+CANCELLED = "cancelled"
 #: How long a request whose routing raised waits before it is tried again.
 ROUTE_RETRY_S = 300
 LOCK = "pool.lock"
@@ -321,7 +323,26 @@ class Driver:
         # 15226 coded streams and the next driver coded them all again)
         self.earlier = earlier_settled(self.home, series, getattr(pool, "started", ""))
 
+    def cancel_requested(self) -> None:
+        """Drop the unstarted jobs of every request named in CANCELLED (`devpool.py cancel`) and
+        route it as cancelled, so its screen ends with NO VERDICT at once."""
+        cancelled = self.home / CANCELLED
+        for mark in sorted(cancelled.glob("*")) if cancelled.exists() else []:
+            request = self.open.get(mark.name)
+            if request is not None:
+                ids = {j["id"] for j in request["jobs"]}
+                dropped = self.pool.queue.cancel(ids)
+                target = series_dir(Path(request["run"]), self.series)
+                target.mkdir(parents=True, exist_ok=True)
+                (target / DONE_MARK).write_text(json.dumps({
+                    "settled": 0, "cancelled": True,
+                    "quarantined": {i: "cancelled (devpool cancel)" for i in ids}}) + "\n")
+                del self.open[mark.name]
+                print(f"request {mark.name}: cancelled ({dropped} jobs dropped)", flush=True)
+            mark.unlink()
+
     def step(self, now: float) -> None:
+        self.cancel_requested()
         for name, request in unrouted(self.home).items():
             if name not in self.open:
                 self.open[name] = request
@@ -435,6 +456,10 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--boxes", type=int, help="default: the chip's DEFAULT_BOXES")
     sv.add_argument("--fleet-budget", type=float, default=FLEET_BUDGET_USD)
     sv.add_argument("--idle-minutes", type=float, default=IDLE_MINUTES)
+    ca = sub.add_parser("cancel", help="drop queued requests' unstarted jobs (a live driver "
+                        "polls for it; no restart)")
+    ca.add_argument("--series", required=True, choices=sorted(TYPES))
+    ca.add_argument("requests", nargs="+", help="request names (a run directory's name)")
     st = sub.add_parser("stop")
     st.add_argument("--series", required=True, choices=sorted(TYPES))
     st.add_argument("--force", action="store_true",
@@ -445,6 +470,13 @@ def main(argv: list[str] | None = None) -> None:
     if a.step == "serve":
         a.boxes = a.boxes or DEFAULT_BOXES[a.series]
         serve(a)
+    elif a.step == "cancel":
+        cancelled = pool_dir(a.series) / CANCELLED
+        cancelled.mkdir(parents=True, exist_ok=True)
+        for name in a.requests:
+            (cancelled / Path(name).name.removesuffix(".json")).write_text("")
+        print(f"{len(a.requests)} request(s) marked cancelled; the {a.series} driver drops them "
+              f"at its next step")
     elif a.step == "stop":
         stop_pool(a.series, a.force, a.reason)
     else:

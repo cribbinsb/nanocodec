@@ -56,3 +56,11 @@ def test_a_job_that_never_settles_is_quarantined_not_looped():
 def test_a_dev_screen_takes_v6_divergence_up_to_its_own_bound():
     import report
     assert report.REFERENCE_DIVERGENCE < report.DEV_REFERENCE_DIVERGENCE <= 0.10
+
+
+def test_a_cancelled_requests_pending_jobs_are_dropped():
+    queue = fleet.WorkQueue([])
+    queue.add([job("a", 1, 1.0, "u1"), job("b", 2, 1.0, "u2")])
+    assert queue.cancel({"b"}) == 1 and "b" in queue.quarantined
+    assert [j["id"] for j in queue.take("box", set())] == ["a"]
+    assert queue.take("box", set()) is None
