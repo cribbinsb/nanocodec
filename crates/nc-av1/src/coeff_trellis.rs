@@ -77,7 +77,6 @@ impl TrellisQuantizer {
         let base_ac_step = i64::from(quantizer.ac_step);
         let max_level = quantizer.max_level;
         self.candidates.clear();
-        self.candidates.reserve(eob);
         if let Some((&dc_p, ac_scan)) = scan.split_first() {
             let pos = usize::from(dc_p);
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
@@ -92,7 +91,9 @@ impl TrellisQuantizer {
                 let error = (magnitude - ((i64::from(level) * dc_step) >> log_scale)) as f64;
                 (error * error * to_sse) as f32
             }));
-            for &p in ac_scan {
+            // `extend` from a mapped slice iterator reserves once and
+            // writes without a capacity check per position.
+            self.candidates.extend(ac_scan.iter().map(|&p| {
                 let pos = usize::from(p);
                 let ac_step = matrix.map_or(base_ac_step, |w| {
                     i64::from(crate::transform::weighted_quant_step(quantizer, w, pos))
@@ -101,12 +102,11 @@ impl TrellisQuantizer {
                 let plain = u32::from(levels[pos].unsigned_abs());
                 if plain == 0 && (magnitude << (log_scale + 1)) < ac_step {
                     let error = magnitude as f64;
-                    self.candidates.push(Candidates {
+                    return Candidates {
                         levels: [0, 0, 0],
                         distortion: [(error * error * to_sse) as f32, 0.0, 0.0],
                         count: 1,
-                    });
-                    continue;
+                    };
                 }
                 let past_half =
                     2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * ac_step;
@@ -115,11 +115,11 @@ impl TrellisQuantizer {
                 } else {
                     plain
                 };
-                self.candidates.push(Candidates::around(nearest, |level| {
+                Candidates::around(nearest, |level| {
                     let error = (magnitude - ((i64::from(level) * ac_step) >> log_scale)) as f64;
                     (error * error * to_sse) as f32
-                }));
-            }
+                })
+            }));
         }
         self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
@@ -147,10 +147,11 @@ impl TrellisQuantizer {
 const STATE_DIAGONALS: usize = 3;
 
 /// The scan's geometry and context offsets, prepared with the encoder's
-/// magnitude walk. Slot 0 is the current anti-diagonal's storage.
+/// magnitude walk.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Position {
-    slots: [u8; STATE_DIAGONALS],
+    /// Whether this position's anti-diagonal differs from that of the
+    /// position coded before it (the next one in scan order).
     starts_diagonal: bool,
     shift: u8,
     base_offset: u8,
@@ -173,11 +174,6 @@ impl Position {
         let col = pos >> height;
         let diagonal = row + col;
         let previous_diagonal = (previous_pos & ((1 << height) - 1)) + (previous_pos >> height);
-        let slots = [
-            (diagonal % STATE_DIAGONALS) as u8,
-            ((diagonal + 1) % STATE_DIAGONALS) as u8,
-            ((diagonal + 2) % STATE_DIAGONALS) as u8,
-        ];
         let range_offset = if pos == 0 {
             0
         } else if row < 2 && col < 2 {
@@ -186,7 +182,6 @@ impl Position {
             14
         };
         Self {
-            slots,
             starts_diagonal: previous_diagonal != diagonal,
             shift: (row * 4) as u8,
             base_offset,
@@ -204,20 +199,39 @@ impl Position {
 /// comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextState {
-    /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`; row `r` (`0..32`)
-    /// occupies bits `4 * r .. 4 * r + 4`.
+    /// The current diagonal, then the two after it in scan order (the ones
+    /// its contexts read); row `r` (`0..32`) occupies bits `4 * r` to
+    /// `4 * r + 4`. Entering a new diagonal slides the window by one, which
+    /// is exact because each scan step stays on its anti-diagonal or moves
+    /// to the adjacent one (`default_scans_step_one_anti_diagonal_at_a_time`).
+    /// A position that starts a diagonal is priced before the slide, so it
+    /// reads the window one slot lower. Fixed indices replace a slot per
+    /// diagonal (`diagonal % 3`), which cost three bounds checks a price.
     magnitudes: [PackedTrellisDiagonal; STATE_DIAGONALS],
 }
 
 const _: () = assert!(MAX_BASE_BR_RANGE <= 15);
 
 impl ContextState {
+    /// The windows at the coefficient's row of the two diagonals after its
+    /// own, read before [`Self::enter`]: until a coefficient that starts a
+    /// diagonal enters it, those two diagonals sit one slot lower.
+    #[inline]
+    fn neighbour_diagonals(&self, at: Position) -> (u32, u32) {
+        // An index of 0 or 1 (and one more) needs no bounds check.
+        let first = usize::from(!at.starts_diagonal);
+        (
+            self.magnitudes[first].window(at.shift),
+            self.magnitudes[first + 1].window(at.shift),
+        )
+    }
+
     /// `coeff_base` sum only (for [`RateModel::zero_step`], which needs no `br`).
     #[inline(always)]
     fn base_sum(&self, at: Position) -> u32 {
         const _: () = assert!(super::BASE_CONTEXT_LEVEL_MAX == 3);
-        let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift) & 0xFF;
-        let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
+        let (next, after) = self.neighbour_diagonals(at);
+        let next = next & 0xFF;
         let five = next | ((after & 0xFFF) << 8);
         let above_three = ((five >> 2) | (five >> 3)) & 0x11111;
         let saturated = (five | (above_three * 3)) & 0x33333;
@@ -230,8 +244,7 @@ impl ContextState {
     #[inline]
     fn neighbour_sums(&self, at: Position) -> (u32, u32) {
         const _: () = assert!(super::BASE_CONTEXT_LEVEL_MAX == 3);
-        let next = self.magnitudes[usize::from(at.slots[1])].window(at.shift);
-        let after = self.magnitudes[usize::from(at.slots[2])].window(at.shift);
+        let (next, after) = self.neighbour_diagonals(at);
         // (r, c+1), (r+1, c) on the next diagonal; (r+1, c+1) on the one
         // after; and the farther (r, c+2), (r+2, c) read by `coeff_base`.
         let next = next & 0xFF;
@@ -246,17 +259,17 @@ impl ContextState {
         (base, br)
     }
 
-    /// Enter the coefficient's diagonal, clearing the one that fell out
-    /// of the context window, and return the current slot.
+    /// Enter the coefficient's diagonal, dropping the one that fell out of
+    /// the context window, and return the current diagonal.
     #[inline]
     fn enter(&mut self, at: Position) -> &mut PackedTrellisDiagonal {
-        let slot = &mut self.magnitudes[usize::from(at.slots[0])];
         // Paths visit every position after starting, and a new path
-        // starts with all slots empty even if it starts mid-diagonal.
+        // starts with all diagonals empty even if it starts mid-diagonal.
         if at.starts_diagonal {
-            *slot = PackedTrellisDiagonal::EMPTY;
+            let [current, next, _] = self.magnitudes;
+            self.magnitudes = [PackedTrellisDiagonal::EMPTY, current, next];
         }
-        slot
+        &mut self.magnitudes[0]
     }
 }
 
@@ -466,15 +479,22 @@ impl CoeffRateModel for RateModel<'_> {
 
     /// [`Self::level_rates`] of a zero (only its `coeff_base` symbol, under
     /// the survivor's context: a survivor has coded a level, so its state is
-    /// never the initial one), then [`Self::advance`].
-    #[inline]
+    /// never the initial one), then [`Self::advance`]. Inlined into the
+    /// search: most trellised positions can only be zero, and the call
+    /// saved and restored five registers around a body of about fifty
+    /// instructions.
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: LLVM kept the plain #[inline] version out of line"
+    )]
+    #[inline(always)]
     fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
         let at = self.positions[scan_pos];
         let base_sum = state.base_sum(at);
         let ctx = base_context(scan_pos, base_sum, at.base_offset);
         let cost = self.cdfs.base[self.context][self.plane as usize][ctx].cost_q9(0);
         // A scan visits a row only once per diagonal. This nibble is
-        // already zero, including after a slot is cleared on entry.
+        // already zero, including after the window slides on entry.
         state.enter(at);
         q9_to_bits(cost)
     }
@@ -554,6 +574,20 @@ mod tests {
                 .map(|&p| usize::from(p) % n + usize::from(p) / n)
                 .collect();
             assert!(diagonals.windows(2).all(|w| w[0] <= w[1]), "{tx:?}");
+        }
+    }
+
+    /// The sliding [`ContextState`] window needs each step of a scan to
+    /// stay on its anti-diagonal or move to the adjacent one.
+    #[test]
+    fn default_scans_step_one_anti_diagonal_at_a_time() {
+        for tx in SIZES.into_iter().chain(rectangles()) {
+            let n = 1 << tx.coded_height_log2();
+            let diagonals: Vec<usize> = scan(tx)
+                .iter()
+                .map(|&p| usize::from(p) % n + usize::from(p) / n)
+                .collect();
+            assert!(diagonals.windows(2).all(|w| w[1] - w[0] <= 1), "{tx:?}");
         }
     }
 
