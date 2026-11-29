@@ -116,3 +116,10 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
+# rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there
+# scored +0.20 / +0.24 and +0.09 / +0.05; here dropping them -0.82 / -0.93).
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0

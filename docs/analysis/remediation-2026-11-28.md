@@ -6,6 +6,37 @@ candidate, so it can be fixed and brought back through the gate (CLAUDE.md: impr
 Pareto front, priced on both chips). The ledger records each with the outcome "remediate".
 Background: docs/analysis/front-regression-rca-2026-11-28.md.
 
+**The key-frame allowance (+0.3) and why (owner, 2026-11-29).** A change that makes key frames
+smaller (a periodic-key or first-key cap) is kept up to a score of +0.3 on both chips, against
+the front gate's "below 0", because smaller keys bring benefits these screens do not measure.
+Large key frames are generally bad: they add latency and delay at the receiver (a key that
+overfills the buffer arrives late, and the frames behind it wait) and reduce error resilience
+(a large key is more packets to lose, and while it is lost nothing decodes). The J score sees
+none of that, so the allowance prices it.
+
+## High priority: key-frame size repairs (owner, 2026-11-29)
+
+Every rejected key-cap and key-size change is a high-priority repair: find a cap that holds
+within the +0.3 allowance on both chips (looser caps, a stillness-dependent lift, a first-key
+cap with the loan kept, or the cap with the CPU it saves spent elsewhere), screen it on the
+rung's accepted state, and land it. Scores c8i / c8g; details in each codec's section below.
+
+| codec | rung(s) | key-size change still off | best score measured | state now |
+|---|---|---|---|---|
+| H.264 | every rung | stillness periodic-key cap (0.4, still 1) | medium +0.55 / +0.57, fast +0.51 / +0.41, veryfast +1.09 / +1.04, slower +0.33 / +0.33 | no stillness cap anywhere; try 0.7 and 0.85 (HEVC, VVC, VP9 hold there) |
+| H.264 | veryfast, faster, fast, slow | R2 first-key cap parts (key_cap_frames_first 12, keep_loan, cold damp) | veryfast +0.28 / +0.30 for them (the others gain without them) | on at medium and slower only |
+| AV1 | veryfast | stillness key cap 0.7 | +0.20 / +0.28 (passes the screen) | fails static_recovery's layered Veryfast (frame 28 47.81 against 51.27 dB): find a cap that passes both |
+| AV1 | veryfast, faster | R2 first-key cap parts | veryfast full R2 +1.88 (c8i only); faster full R2 and refine-only fail | off |
+| AV1 | fast | R2 first-key cap part (fast takes the refinement only) | see the AV1 section | off at fast, on at slow and slower |
+| AV2 | slow | stillness key cap | 0.4: +0.69 / +0.68; 0.6: +0.69 / +0.69 | off (a `Non-monotone:` exception); try 0.8 / 0.9 |
+| AV2 | fast, faster | R2 first-key cap, loan and damping | fast +0.57 / +0.57 (with the refinement) | off |
+| VP9 | every rung | R2 first-key cap (cap only at fast: +1.03 / +1.06) | fast +1.03 / +1.06 | off everywhere |
+| VP9 | veryfast | stillness key cap 0.85 | +0.33 / +0.49 | veryfast holds 0.95 (+0.13 / +0.08); try 0.9 |
+| HEVC | medium | first key's cap 0.8 (as the other rungs) | +0.72 / +0.74 | medium's first key stays at 1.0 |
+| HEVC | fast | R2 first-key cap part | -0.07 / -0.09 against the refinement alone (see the HEVC section) | off at fast |
+| VVC | every rung | R2 first-key cap (key_cap_frames_first 12, keep_loan, cold damp) | medium cap alone +1.56 / +1.56 | off everywhere |
+| VVC | every rung | stillness key cap 0.4 | +0.49 .. +0.74 | rungs hold 0.7 within the allowance; 0.4 is the repair target |
+
 **CPU.** Rented leave-one-out on b1641c918 (`aws_cpu_ab.py --plan plan-loo.json`). Each lever is
 set back on the head and timed against the head: c8i.2xlarge and c8g.2xlarge, three clips of the
 history's fast subset (videocall `ho_vcd2_38ab…`, drone `ho_wm_drone_deutsche…`, crowd
@@ -404,7 +435,7 @@ monotone (CLAUDE.md "Monotone ladder"):
 | change | veryfast | faster | fast | medium | slow | slower |
 |---|---|---|---|---|---|---|
 | R2 refinement (refine-only) | +0.01 / +0.01 off | -1.47 / -1.58 on | on | on | -1.61 / -1.61 on | on (full R2 -1.66 / -1.66) |
-| R2 cap parts | off (+0.28 / +0.30 for them) | off (-0.62 / -0.61 without) | off (-0.82 / -0.93) | off (+0.20 / +0.24, +0.09 / +0.05 for them: below the 0.3 bar for a checkerboard) | off (-0.69 / -0.67) | on (+0.61 / +0.61 without) |
+| R2 cap parts | off (+0.28 / +0.30 for them) | off (-0.62 / -0.61 without) | off (-0.82 / -0.93) | on (owner, 2026-11-29: `Non-monotone:`, dropping them +0.20 / +0.24 and +0.09 / +0.05) | off (-0.69 / -0.67) | on (+0.61 / +0.61 without) |
 | startup_temporal_ref 0.18 | -0.72 / -0.68 on | -0.67 / -0.61 on | on | on | -0.60 / -0.60 on | -0.40 / -0.41 on |
 | scaling lists | -0.17 / +0.12 off | -1.62 / -1.96 on | on | on | -0.91 / -1.02 on | +0.58 / +0.57 off (`Non-monotone:`, slow -1.28 / -1.37) |
 | split_gate 1.8 + nonbase_min_quantizer 0.5 | +0.03 / +0.09 off | -0.22 / -0.22 on (`Non-monotone:`) | +0.12 / +0.21 off | off | off | off |

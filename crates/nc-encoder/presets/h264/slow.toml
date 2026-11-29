@@ -54,5 +54,11 @@ decision.subpel_seed_shift_zero_mv = 0
 
 # Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): R2
 # first-key refinement without its cap parts -1.61 / -1.61, cold-start temporal scaling
-# -0.60 / -0.60 and the scaling lists -0.91 / -1.02 come from the Default (dropping the cap
-# parts -0.69 / -0.67 here).
+# -0.60 / -0.60 and the scaling lists -0.91 / -1.02 come from the Default.
+
+# Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
+# rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there
+# scored +0.20 / +0.24 and +0.09 / +0.05; here dropping them -0.69 / -0.67).
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0

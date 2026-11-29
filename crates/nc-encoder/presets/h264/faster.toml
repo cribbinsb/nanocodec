@@ -118,10 +118,16 @@ decision.subpel_seed_shift_zero_mv = 0
 
 # Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): R2
 # first-key refinement without its cap parts -1.47 / -1.58, cold-start temporal scaling
-# -0.67 / -0.61 and the scaling lists -1.62 / -1.96 come from the Default, as does the cap
-# parts' off (dropping them -0.62 / -0.61 here).
+# -0.67 / -0.61 and the scaling lists -1.62 / -1.96 come from the Default.
 # Non-monotone: h264.split_gate_lambda and decision.nonbase_min_quantizer on at faster only:
 # -0.22 / -0.22 here (and -0.34 / -0.40 on the replay chain) against +0.12 / +0.21 at fast and
 # +0.03 / +0.09 at veryfast, so 0.34 / 0.43 apart at the neighbour on both chips.
 h264.split_gate_lambda = 1.8
 decision.nonbase_min_quantizer = 0.5
+
+# Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
+# rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there
+# scored +0.20 / +0.24 and +0.09 / +0.05; here dropping them -0.62 / -0.61).
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0
