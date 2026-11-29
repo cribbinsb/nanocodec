@@ -62,3 +62,17 @@ claimed to be exact. Each is screened as a code change: `nceval.quick --arm RUNG
 | 8c8c4732d | AV2 colour, timing and levels; bit-rate-aware levels | AV2 fast, faster, slow, slower (CBR) | AV2 fast, run 20261128-235423-av2-fast-31691442 | pending |
 | 3e951f329 | VP9 spatial SVC in libvpx's layout (every layer shown, error resilient) | VP9 l2-fast, l2-medium, l3-fast, l3-medium (every stream) | unscreened: the SVC rungs have no front slope (`vp9@l2-*` and `vp9@l3-*` are not in eval/configs/front_k.json), so the screen refuses them | none |
 | b1cea6354 | VP9 forward updates of the coefficient pivot on error-resilient frames | VP9 l2-fast, l2-medium, l3-fast, l3-medium | unscreened, as above | none |
+
+## VP9 replay chain (2026-11-29)
+
+Each VP9 adoption since 1f425f5ef, replayed in landing order on the 11-23 baseline (d59c940fb)
+through the timed dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the rung's front
+slope; score = dJ + k dCPU, kept only when below 0 on both chips). Figures are c8i / c8g.
+
+| change (commit) | rung | dJ | dCPU | score | decision |
+|---|---|---|---|---|---|
+| structure.unified 1 (614de0397) | fast | -0.69 % | +1.53 / +1.04 % | -0.42 / -0.51 | kept |
+| R2 first-key refinement set (e16600efe, 4c5f3b587) | fast | +1.02 % | +1.39 / +1.70 % | +1.26 / +1.32 | rejected; repairs on screen |
+| R2 first-key refinement set | medium | +0.36 % | +3.40 / +3.01 % | +0.92 / +0.86 | rejected; repairs on screen |
+
+Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`.

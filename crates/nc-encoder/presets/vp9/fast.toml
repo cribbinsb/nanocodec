@@ -80,8 +80,11 @@ nonbase.vp9.inter_intra_dc_only = 1
 rate.period_ceiling = 0
 # Pinned before VP9 Default's key still boost (2026-11-14).
 rate.key_still_boost = 0
-# Pinned before VP9 Default's unified reference plan (2026-11-15).
-structure.unified = 0
+# The Default's unified reference plan (the second reference on high-quality frames), replayed
+# 2026-11-29 through the timed front gate (614de0397; docs/analysis/remediation-2026-11-28.md
+# "VP9 replay chain"): dev screen at k 0.173, J -0.69 %, CPU +1.53 % (c8i) / +1.04 % (c8g),
+# score -0.42 / -0.51, IMPROVES THE FRONT.
+structure.unified = 1
 # Pinned before VP9 Default's inherited cadence depth (2026-11-15).
 structure.inherited_depth = 0
 persist.reuse_level_price = 0
