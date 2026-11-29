@@ -1057,9 +1057,14 @@ def slot(fleet: Fleet, index: int) -> None:
             outcome = serve_box(fleet, name, zone)
             print(f"{name}: {outcome}")
         except BoxRefused as why:
-            fleet.failure = f"{name}: {why}"
-            fleet.stop.set()
-            raise
+            if not fleet.persistent:
+                fleet.failure = f"{name}: {why}"
+                fleet.stop.set()
+                raise
+            # a warm pool serves many screens: the box's jobs went back to the queue when it
+            # ended (a poison job is quarantined after RELEASE_LIMIT boxes) and the pool goes
+            # on (2026-11-29: one clip short of its window, V9, ended the whole c8i pool)
+            print(f"{name}: refused ({why}); replacing")
         except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
             print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}; replacing")
             if isinstance(why, NoCapacity) and not fleet.zone_fallback:
