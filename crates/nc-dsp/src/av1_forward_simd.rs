@@ -301,6 +301,21 @@ pub(crate) unsafe fn avx512(
     if kind == Av1TxType::Idtx && unsafe { identity::try_icl(tx, residual, stride, out) } {
         return;
     }
+    if kind == Av1TxType::DctDct {
+        // SAFETY: the checked entry covers the block; the 8-bit residuals
+        // meet the exact ICL word stages' proved per-axis bounds.
+        unsafe {
+            match (tx.width(), tx.height()) {
+                (16, 32) => {
+                    return crate::txfm::avx512_forward::av1_rect::<16>(residual, stride, out);
+                }
+                (32, 16) => {
+                    return crate::txfm::avx512_forward::av1_rect::<32>(residual, stride, out);
+                }
+                _ => {}
+            }
+        }
+    }
     if tx.width() >= 16 && tx.coded_height() >= 16 {
         // SAFETY: AVX-512 is enabled and 16 divides both `width` and `coded_height`.
         unsafe { forward_sized::<crate::simd::avx512::I32x16>(tx, kind, residual, stride, out) };

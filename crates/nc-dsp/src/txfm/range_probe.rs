@@ -467,3 +467,37 @@ fn typed_graphs_fit_i16_for_l1_at_most_their_limits() {
         assert_eq!(l1_limit(Kernel1d::FlipAdst, 16), ADST_L1_LIMIT);
     });
 }
+
+/// Both 2:1 rectangular word DCTs have a stronger middle shift than 16×16.
+/// Bound the fixed Q13 row graph against the real output of each column graph.
+#[test]
+#[allow(clippy::large_stack_arrays, reason = "dedicated range-proof stack")]
+fn av1_rect_words_fit_8bit_inputs() {
+    fn middle_bound<const N: usize>(graph: impl Fn(&[Gain; N], &mut [Gain; N])) -> i128 {
+        let input = core::array::from_fn(Gain::input);
+        let mut output = [Gain::zero(); N];
+        graph(&input, &mut output);
+        output
+            .iter()
+            .map(|value| {
+                let (_, gain) = value.gains();
+                let bound = ((255 << 2) * gain + value.error + SCALE - 1) / SCALE;
+                assert!(bound + 8 <= i128::from(i16::MAX));
+                (bound + 8) >> 4
+            })
+            .max()
+            .unwrap()
+    }
+
+    with_large_stack(|| {
+        let columns16 = |x: &[Gain; 16], y: &mut [Gain; 16]| dct::fdct16(x, y, cospi(13), 13);
+        let columns32 = |x: &[Gain; 32], y: &mut [Gain; 32]| dct::fdct32(x, y, cospi(12), 12);
+        let rows32 = |x: &[Gain; 32], y: &mut [Gain; 32]| dct::fdct32(x, y, cospi(13), 13);
+        let (_, row16_limit) = output_limits(columns16, 16);
+        let (_, row32_limit) = output_limits(rows32, 32);
+        let input16 = middle_bound(columns32);
+        let input32 = middle_bound(columns16);
+        assert!(input16 <= row16_limit && input32 <= row32_limit);
+        println!("AV1 rect DCT row bounds {input16}/{row16_limit} and {input32}/{row32_limit}");
+    });
+}
