@@ -210,6 +210,40 @@ off, as a correct mechanism for the clips it fixes.
 +13.65 / +13.24 %, score +0.88 / +0.83 at k 0.106. The fixed-camera wins are too rare in the
 pool to pay the CPU. VVC, with the steeper slope (k 0.18), was not run.
 
+## D2 re-fit: stopped at the separability check
+
+**The fit set.** The 63 dev-pool clips of the day's draw (the H.264 screen's; 62 coded, one
+failed in the harness). Each was coded at AV1 medium, 150 frames, the benchmark's 4 CBR rates,
+flat and forced L1T3 (`layers.count` 3, `layers.adaptive` 0). That is 504 build-box encodes, $0
+on the pools.
+
+**The pool is not the fast subset.** Forced layered is +14.2 % mean PSNR-YUV BD-rate on the
+pool. Only 8 of the 62 clips gain:
+
+| clip | layered vs flat |
+|---|---|
+| pan_jaad_0223 | -16.2 % |
+| pp22_detail_crowd | -14.6 % |
+| otw_homes_00015 | -11.3 % |
+| in_to_tree | -9.9 % |
+| pan_jaad 0101, 0147 | -4.9, -4.6 % |
+| vc1k outdoor slow | -2.2 % |
+
+The other 54 lose, and the videocall, lowlight and static classes lose +10..+72 %.
+
+- **Oracle:** a perfect per-clip choice is worth only -1.03 % here, against -3.0 % on the 30
+  fast-subset clips. That subset over-represents smooth drone and waterfall content.
+- **The gate cannot separate them.** Replaying the gate's per-mini-GOP rule (smoothed camera
+  motion, compensable and static share, jitter, 0.9 enter ratio) from the flat runs' rate logs
+  over a grid of 1,680 threshold sets:
+  - the best set layers about 1 % of mini-GOPs and scores +0.03 % (5-fold held out +0.09 %);
+  - H.264's set would score +4.79 % (worst clip +35 %), the engine's +6.72 %.
+- **Stopped** before any screen money, at the plan's stop point. AV1 medium stays flat.
+
+**A consequence to check.** H.264 runs this gate at every rung (codec default `layers.count` 3).
+If H.264 behaves as AV1 on the pool, flat H.264 could gain. The free check: the same 62 clips at
+H.264 medium, flat against the current gated L1T3 (496 build-box encodes).
+
 ## Expected front gain
 
 | fix | gain | CPU | status |
