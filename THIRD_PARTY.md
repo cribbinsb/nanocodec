@@ -1166,6 +1166,11 @@ AV2 decoder deblocking also adapts dav2d's uniform threshold reuse in
 BSD-2-Clause). The checked Rust line walker prepares regular and cropped
 filter descriptors once per direction when the frame's thresholds agree.
 
+The AV2 x86 Wiener classifier in `crates/nc-dsp/src/av2_dec/wiener.rs`
+adapts dav2d's reuse of overlapping 2×2 derivative contributions
+from `src/x86/wiener_avx2.asm` and `src/looprestoration_tmpl.c`
+(`calc_features`, BSD-2-Clause).
+
 The AV2 64×64 inverse reconstruction in `crates/nc-dsp/src/av2_txfm/`
 adapts the register expansion and predictor add of `write_64x32`
 in `src/x86/itx_avx2.asm`, with the same AV2 paired butterflies.

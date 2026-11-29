@@ -283,6 +283,59 @@ impl ClassModel {
         depth: BitDepth,
     ) -> usize {
         let features = features(window, (x as isize, y as isize));
+        self.index_from_features(features, skips, depth)
+    }
+
+    /// Class indices of the complete 4×4 blocks of a restoration column,
+    /// in row order. Adjacent blocks share one row and one column of their
+    /// 2×2 second-derivative contributions (dav2d `calc_features`).
+    /// The window contains AV2 samples at up to 12 bits.
+    #[cfg(any(test, target_arch = "x86_64"))]
+    #[must_use]
+    #[inline(never)]
+    pub fn feature_indices<T: Sample>(
+        &self,
+        window: &Window<'_, T>,
+        (columns, rows): (usize, usize),
+        skips: &[usize],
+        depth: BitDepth,
+    ) -> Vec<usize> {
+        debug_assert!(depth.bits() <= 12);
+        let mut indices = Vec::with_capacity(columns * rows);
+        if columns == 0 || rows == 0 {
+            return indices;
+        }
+        let tiles_across = 2 * columns + 1;
+        let mut tiles = vec![[0; 3]; 3 * tiles_across];
+        let (mut above, rest) = tiles.split_at_mut(tiles_across);
+        let (middle, mut below) = rest.split_at_mut(tiles_across);
+        feature_tiles(window, 0, above);
+        for by in 0..rows {
+            feature_tiles(window, 4 * by + 2, middle);
+            feature_tiles(window, 4 * by + 4, below);
+            let block_skips = &skips[by * columns..(by + 1) * columns];
+            for (bx, &skip) in block_skips.iter().enumerate() {
+                let start = 2 * bx;
+                let row = |tiles: &[[u16; 3]]| {
+                    let [a, b, c] = tiles[start..start + 3] else {
+                        unreachable!("the class spans three derivative tiles");
+                    };
+                    std::array::from_fn::<_, 3, _>(|i| {
+                        u32::from(a[i]) + u32::from(b[i]) + u32::from(c[i])
+                    })
+                };
+                let a = row(above);
+                let b = row(middle);
+                let c = row(below);
+                let features = std::array::from_fn(|i| a[i] + b[i] + c[i]);
+                indices.push(self.index_from_features(features, skip, depth));
+            }
+            std::mem::swap(&mut above, &mut below);
+        }
+        indices
+    }
+
+    fn index_from_features(&self, features: [u32; 3], skips: usize, depth: BitDepth) -> usize {
         let shift = depth.above_eight();
         let round = (1 << shift) >> 1;
         let below = self.changeover.is_some_and(|changeover| skips < changeover);
@@ -296,6 +349,41 @@ impl ClassModel {
             index |= level << (FEATURE_INDEX_BITS * (2 - i as u32));
         }
         self.offset + index
+    }
+}
+
+/// A row of adjacent 2×2 derivative tiles, starting one column to the
+/// left of the output. Each value uses one extra sample on either side.
+#[cfg(any(test, target_arch = "x86_64"))]
+fn feature_tiles<T: Sample>(window: &Window<'_, T>, y: usize, out: &mut [[u16; 3]]) {
+    let left = WINDOW_BORDER - 2;
+    let count = out.len() * 2 + 2;
+    let at = |dy| {
+        let start = (y + left + dy) * window.stride + left;
+        &window.samples[start..start + count]
+    };
+    let [top, upper, lower, bottom] =
+        [at(0), at(1), at(2), at(3)].map(|row| row.windows(4).step_by(2));
+    for (tile, (((top, upper), lower), bottom)) in
+        out.iter_mut().zip(top.zip(upper).zip(lower).zip(bottom))
+    {
+        let rows = [top, upper, lower, bottom]
+            .map(|row| <&[T; 4]>::try_from(row).expect("four-sample windows"));
+        let mut sums = [0; 3];
+        for row in 1..3 {
+            let [above, centre, below] = [rows[row - 1], rows[row], rows[row + 1]];
+            for x in 1..3 {
+                let m = 2 * centre[x].to_i32();
+                let vertical = above[x].to_i32() + below[x].to_i32() - m;
+                let anti = above[x + 1].to_i32() + below[x - 1].to_i32() - m;
+                let diagonal = above[x - 1].to_i32() + below[x + 1].to_i32() - m;
+                sums[0] += vertical.unsigned_abs();
+                sums[1] += anti.unsigned_abs();
+                sums[2] += diagonal.unsigned_abs();
+            }
+        }
+        // Four derivatives of at most 2 × 4095 each fit in u16.
+        *tile = sums.map(|sum| sum as u16);
     }
 }
 
@@ -334,4 +422,69 @@ pub fn skip_counts(rows: [&[bool]; 3]) -> Vec<usize> {
     (0..rows[1].len())
         .map(|b| row_count(rows[0], b) + 4 * row_count(rows[1], b) + row_count(rows[2], b))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compare_feature_rows<T: Sample>(depth: BitDepth, (columns, rows): (usize, usize)) {
+        let stride = 4 * columns + 2 * WINDOW_BORDER + 3;
+        let height = 4 * rows + 2 * WINDOW_BORDER;
+        let mask = (1_u32 << depth.bits()) - 1;
+        let skips: Vec<_> = (0..columns * rows)
+            .map(|i| i * 17 % (MAX_SKIP_COUNT + 1))
+            .collect();
+        let model = ClassModel::new(77);
+        for pattern in 0..3 {
+            let mut state = 1_u32;
+            let samples: Vec<_> = (0..stride * height)
+                .map(|i| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let value = match pattern {
+                        0 => (state >> 16) & mask,
+                        1 => {
+                            if (i / stride + i % stride).is_multiple_of(2) {
+                                mask
+                            } else {
+                                0
+                            }
+                        }
+                        _ => mask,
+                    };
+                    depth.clip_to::<T>(value as i32)
+                })
+                .collect();
+            let window = Window {
+                samples: &samples,
+                stride,
+            };
+            let actual = model.feature_indices(&window, (columns, rows), &skips, depth);
+            let expected: Vec<_> = skips
+                .iter()
+                .enumerate()
+                .map(|(i, &skip)| {
+                    model.feature_index(
+                        &window,
+                        (4 * (i % columns), 4 * (i / columns)),
+                        skip,
+                        depth,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "depth {depth:?}, size {columns}×{rows}, pattern {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn wiener_feature_rows_match_independent_blocks() {
+        for shape in [(1, 1), (1, 16), (3, 2), (16, 1), (16, 14), (16, 16)] {
+            compare_feature_rows::<u8>(BitDepth::EIGHT, shape);
+            compare_feature_rows::<u16>(BitDepth::TEN, shape);
+            compare_feature_rows::<u16>(BitDepth::new(12).expect("AV2 twelve bit"), shape);
+        }
+    }
 }

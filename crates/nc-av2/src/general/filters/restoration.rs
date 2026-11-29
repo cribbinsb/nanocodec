@@ -235,18 +235,36 @@ fn restore_luma<T: Sample>(
             };
             let classified =
                 unit.kind == kind::PC_WIENER || (wiener.frame_filters && wiener.classes > 1);
+            #[cfg(not(target_arch = "x86_64"))]
             let skips = if classified {
                 stripe_skip_counts(maps, stripe, (left, w))
             } else {
                 Vec::new()
             };
             let blocks_across = w / BLOCK;
-            for by in 0..stripe.height() / BLOCK {
+            let blocks_down = stripe.height() / BLOCK;
+            #[cfg(target_arch = "x86_64")]
+            let indices = if classified {
+                let skips = stripe_skip_counts(maps, stripe, (left, w));
+                frame
+                    .model
+                    .feature_indices(&view, (blocks_across, blocks_down), &skips, depth)
+            } else {
+                Vec::new()
+            };
+            for by in 0..blocks_down {
                 for bx in 0..blocks_across {
                     let (x, y) = (bx * BLOCK, by * BLOCK);
                     let class = classified.then(|| {
-                        let skip = skips[by * blocks_across + bx];
-                        let index = frame.model.feature_index(&view, (x, y), skip, depth);
+                        #[cfg(target_arch = "x86_64")]
+                        let index = indices[by * blocks_across + bx];
+                        #[cfg(not(target_arch = "x86_64"))]
+                        let index = frame.model.feature_index(
+                            &view,
+                            (x, y),
+                            skips[by * blocks_across + bx],
+                            depth,
+                        );
                         usize::from(FEATURE_CLASS[index])
                     });
                     let filter = luma_filter(unit, wiener, class, frame);
