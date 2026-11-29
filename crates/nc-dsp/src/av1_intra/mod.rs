@@ -33,6 +33,10 @@ pub(crate) mod avx2;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod zones_word_x86;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 pub(crate) mod zones_avx2;
 
 #[cfg(target_arch = "aarch64")]

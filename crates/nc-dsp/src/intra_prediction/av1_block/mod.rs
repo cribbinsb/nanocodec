@@ -29,6 +29,8 @@ mod edge;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use directional::{ZONE_TABLE, ZONE2_MARGIN, Zone};
 pub(crate) use directional::{ZoneBlock, ZoneKernel};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use directional::{with_above, with_both};
 
 use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
 

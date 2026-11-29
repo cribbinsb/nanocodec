@@ -59,7 +59,7 @@ const HALF_TABLE: i8 = 16;
 ///
 /// AVX2 must be enabled in the caller.
 #[inline(always)]
-unsafe fn lane_grid(width: usize) -> (__m256i, __m256i) {
+pub(super) unsafe fn lane_grid(width: usize) -> (__m256i, __m256i) {
     // SAFETY: AVX2 is enabled (caller contract).
     unsafe {
         match width {
@@ -146,7 +146,7 @@ impl Table {
 ///
 /// AVX2 must be enabled in the caller.
 #[inline(always)]
-unsafe fn weight(position: __m256i, upsample: u32) -> __m256i {
+pub(super) unsafe fn weight(position: __m256i, upsample: u32) -> __m256i {
     // SAFETY: AVX2 is enabled (caller contract).
     unsafe {
         let scaled = _mm256_sll_epi16(position, _mm_cvtsi32_si128(upsample as i32));
@@ -161,7 +161,7 @@ unsafe fn weight(position: __m256i, upsample: u32) -> __m256i {
 ///
 /// AVX2 must be enabled in the caller.
 #[inline(always)]
-unsafe fn base(position: __m256i, upsample: u32) -> __m256i {
+pub(super) unsafe fn base(position: __m256i, upsample: u32) -> __m256i {
     // SAFETY: AVX2 is enabled (caller contract).
     unsafe {
         let shift = POSITION_BITS - upsample as i32;

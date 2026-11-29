@@ -854,6 +854,18 @@ impl Av1Pixel for u16 {
         use crate::intra_prediction::IntraMode;
         use crate::intra_prediction::av1_block::Square;
         let intra = &kernels.dsp.high.av1_intra;
+        #[cfg(target_arch = "x86_64")]
+        if let IntraKind::Directional { angle, edge_filter } = kind
+            && let Some(predict) = intra.directional_word
+            && ((1..90).contains(&angle)
+                || ((91..180).contains(&angle) && edges.shape().0 <= 16 && edges.shape().1 <= 16))
+            && edges.depth().bits() <= 12
+        {
+            // SAFETY: the table matches this CPU and the checked angle,
+            // geometry and sample depth are supported by the word kernel.
+            unsafe { predict(edges, angle, edge_filter, dst) };
+            return;
+        }
         edges.predict_full(
             |square, prediction, dst| match prediction {
                 Square::Angle(angle) => {

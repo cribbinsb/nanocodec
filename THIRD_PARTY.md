@@ -508,6 +508,8 @@ uses their grouped prepared edges and multiply-high one-axis rounding.
 The one-axis NEON word smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_word_neon.rs`
 uses the paired narrow layout and four-row multiply-high schedule from
 dav1d 1.5.4's `src/arm/64/ipred16.S`.
+The high-depth directional predictor in `crates/nc-dsp/src/av1_intra/zones_word_x86.rs`
+uses their width-specific grouped rows and rounded word interpolation.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
