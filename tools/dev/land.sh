@@ -379,9 +379,12 @@ pre_land_checks() {
     [[ -z "${plan[python]:-}" ]] || timed "python byte-compile" python3 -m py_compile ${plan[python]} ||
         die "python byte-compile failed: not landed"
     # The owner's monotone-ladder rule (2026-11-29): a preset or default change may not leave
-    # a new checkerboard along a codec's speed ladder without a `Non-monotone:` reason (0.1 s).
-    timed "preset ladder monotone" python3 tools/ci/check_preset_monotone.py --base "$1" ||
-        die "a preset pattern is non-monotone along the ladder: not landed"
+    # a new checkerboard along a codec's speed ladder without a `Non-monotone:` reason (0.1 s;
+    # a tree without the check, such as the landing tests' toy repositories, has no presets).
+    if [[ -f tools/ci/check_preset_monotone.py ]]; then
+        timed "preset ladder monotone" python3 tools/ci/check_preset_monotone.py --base "$1" ||
+            die "a preset pattern is non-monotone along the ladder: not landed"
+    fi
     local file
     for file in ${plan[shell]:-}; do bash -n "$file" || die "bash -n $file failed: not landed"; done
     local -a checked=() tested=()
