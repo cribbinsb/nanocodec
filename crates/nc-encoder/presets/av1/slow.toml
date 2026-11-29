@@ -52,3 +52,7 @@ rate.startup_temporal_ref = 0
 rate.first_key_refine_qp = 0
 rate.key_cap_buffer = 1
 rate.key_cap_buffer_still = 0
+# Cadence depth above 1 on fully inherited scenes (60610ba58), replayed 2026-11-29 on the 11-23
+# baseline: timed dev screen (c8i / c8g) dJ -1.40 %, dCPU -3.26 / -3.32 %, score -1.67 / -1.67.
+structure.depth_max = 1.35
+structure.depth_deep_max_noise = 0.75
