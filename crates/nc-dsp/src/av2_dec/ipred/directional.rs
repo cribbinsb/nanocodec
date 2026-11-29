@@ -324,6 +324,10 @@ pub(super) fn z1<T: Sample>(
 
 /// Zone 2: projects each sample onto the top edge, or the left edge where
 /// the projection passes the corner.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep shared edge preparation and both projected runs in the measured predictor"
+)]
 pub(super) fn z2<T: Sample>(
     dst: &mut Block<'_, T>,
     edge: SampleRef<'_, T>,
