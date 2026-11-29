@@ -37,6 +37,10 @@ pub(crate) mod avx512;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+pub(crate) mod avx512_filter;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 mod zones_word_x86;
 
 #[cfg(target_arch = "x86_64")]

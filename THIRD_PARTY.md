@@ -568,7 +568,10 @@ sum-of-squares accumulation and sixteen-lane projection.
 The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
 `filter_patches`) follow the byte-pair multiply-adds of `ipred_filter_8bpc`
 (`FILTER_XMM`) in `src/x86/ipred_avx2.asm` and its `filter_intra_taps`
-layout.
+layout. The Ice Lake filter-intra byte path
+(`crates/nc-dsp/src/av1_intra/avx512_filter.rs`) follows the VNNI groups
+and diagonal traversal in `src/x86/ipred_avx512.asm` (dav1d 1.5.4,
+BSD-2-Clause).
 
 The AV1 AVX2 whole-block directional predictor
 (`crates/nc-dsp/src/av1_intra/zones_avx2.rs`) follows `ipred_z1_8bpc`,

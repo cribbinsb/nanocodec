@@ -79,7 +79,7 @@ impl FilterIntraMode {
 
 /// Taps per mode, per output sample of the patch (row-major), per input
 /// (corner, above 0..3, left 0..1).
-const FILTER_TAPS: [[[i32; TAPS]; PATCH_W * PATCH_H]; 5] = [
+pub(crate) const FILTER_TAPS: [[[i32; TAPS]; PATCH_W * PATCH_H]; 5] = [
     [
         [-6, 10, 0, 0, 0, 12, 0],
         [-5, 2, 10, 0, 0, 9, 0],

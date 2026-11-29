@@ -443,6 +443,20 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            // SAFETY: the table was built for the full Ice Lake feature set.
+            if unsafe {
+                crate::av1_intra::avx512_filter::try_predict(
+                    (edges.above_row(), edges.left_column(), edges.corner()),
+                    (edges.size(), edges.size()),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         let kernel = self.av1_filter_intra;
         edges.predict_filter_with(
             // SAFETY: the table was built for a supported ISA; the kernel
@@ -593,6 +607,21 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            let (above, left, corner) = edges.edges();
+            // SAFETY: the table was built for the full Ice Lake feature set.
+            if unsafe {
+                crate::av1_intra::avx512_filter::try_predict(
+                    (above, left, corner),
+                    edges.shape(),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         let kernel = self.av1_filter_intra;
         edges.predict_filter_with(
             // SAFETY: the table was built for a supported ISA; the kernel
