@@ -7136,6 +7136,28 @@ impl Dsp {
         self.vvc_intra_predict_checked(side, mode, top, left, corner, true, out)
     }
 
+    /// Predict in the natural orientation using validated edges borrowed
+    /// across a VVC direction search.
+    ///
+    /// # Panics
+    /// If the direction is invalid or `out` is shorter than one block.
+    #[must_use]
+    pub fn vvc_intra_predict_oriented_with_refs(
+        &self,
+        mode: crate::VvcIntraMode,
+        refs: crate::VvcIntraRefs<'_>,
+        out: &mut [u8],
+    ) -> bool {
+        if let crate::VvcIntraMode::Angular { direction, .. } = mode {
+            crate::vvc_intra::check_direction(direction);
+        }
+        let (side, top, left, corner) = refs.parts();
+        assert!(out.len() >= side * side);
+        // SAFETY: the ISA, borrowed reference edges, direction and output
+        // bounds have been checked.
+        unsafe { (self.vvc_intra)(side, mode, top, left, corner, true, out) }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn vvc_intra_predict_checked(
         &self,

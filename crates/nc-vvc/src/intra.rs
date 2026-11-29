@@ -372,18 +372,6 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         }
     }
 
-    /// [`Self::predict`] in the kernel's natural orientation: true when
-    /// `out` holds the block transposed (horizontal directions), for
-    /// transpose-invariant costs such as SATD.
-    fn predict_oriented(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) -> bool {
-        if EDGE > SMALL_EDGE && self.side > SQUARE_KERNEL_MAX_SIDE {
-            self.predict(dsp, selected, out);
-            return false;
-        }
-        let (mode, edges) = self.mode(selected);
-        dsp.vvc_intra_predict_oriented(self.side, mode, &edges.top, &edges.left, edges.corner, out)
-    }
-
     /// The DSP mode of direction `selected` and the references it reads.
     fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges<EDGE>) {
         // Square-block integer diagonals exceed the normative filter threshold
@@ -703,7 +691,8 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
 /// SATD against the source plus √λ times the direction's bits.
 struct DirectionProxy<'a> {
     dsp: &'a Dsp,
-    references: &'a References,
+    raw: nc_dsp::VvcIntraRefs<'a>,
+    smooth: Option<nc_dsp::VvcIntraRefs<'a>>,
     source: &'a nc_common::PlaneView<'a>,
     /// The source transposed: SATD is transpose invariant, so horizontal
     /// directions are ranked in the kernel's transposed layout without
@@ -722,9 +711,13 @@ impl<'a> DirectionProxy<'a> {
     ) -> Self {
         let mut transposed = [0u8; SEARCH_SAMPLES];
         nc_dsp::transpose_square(source, &mut transposed);
+        let borrow_edges = |edges: &'a Edges<SMALL_EDGE>| {
+            nc_dsp::VvcIntraRefs::new(references.side, &edges.top, &edges.left, edges.corner)
+        };
         Self {
             dsp,
-            references,
+            raw: borrow_edges(&references.raw),
+            smooth: references.smooth.as_ref().map(borrow_edges),
             source,
             transposed,
             prediction: [0; SEARCH_SAMPLES],
@@ -735,9 +728,15 @@ impl<'a> DirectionProxy<'a> {
     /// The proxy cost of direction `m` with MPM list `candidates`.
     fn cost(&mut self, m: u8, contexts: &Contexts, candidates: [u8; 6]) -> f32 {
         let n = self.source.width();
-        let transposed =
-            self.references
-                .predict_oriented(self.dsp, m, &mut self.prediction[..n * n]);
+        let edges = match self.smooth {
+            Some(smooth) if needs_filtered_edges(true, n, m) => smooth,
+            _ => self.raw,
+        };
+        let transposed = self.dsp.vvc_intra_predict_oriented_with_refs(
+            dsp_mode(m, true),
+            edges,
+            &mut self.prediction[..n * n],
+        );
         let predicted = nc_common::PlaneView::new(&self.prediction, n, n, n).unwrap();
         let source_transposed = nc_common::PlaneView::new(&self.transposed, n, n, n).unwrap();
         let source = if transposed {

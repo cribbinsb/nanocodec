@@ -49,6 +49,42 @@ pub enum VvcIntraMode {
     },
 }
 
+/// Borrowed byte-range references shared by all square VVC search
+/// candidates that use the same reference filter.
+#[derive(Debug, Clone, Copy)]
+pub struct VvcIntraRefs<'a> {
+    side: usize,
+    top: &'a [i32],
+    left: &'a [i32],
+    corner: i32,
+}
+
+impl<'a> VvcIntraRefs<'a> {
+    /// Validate the entire angular edge extent once.
+    ///
+    /// # Panics
+    /// If the side is unsupported, an edge is shorter than twice the side,
+    /// or any sample is outside the byte range.
+    #[must_use]
+    pub fn new(side: usize, top: &'a [i32], left: &'a [i32], corner: i32) -> Self {
+        check_square_side(side);
+        let top = &top[..2 * side];
+        let left = &left[..2 * side];
+        check_references(top, left, corner, BitDepth::EIGHT);
+        Self {
+            side,
+            top,
+            left,
+            corner,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn parts(self) -> (usize, &'a [i32], &'a [i32], i32) {
+        (self.side, self.top, self.left, self.corner)
+    }
+}
+
 /// `(side, mode, top, left, corner, transposed_ok, out) -> transposed`: with
 /// `transposed_ok`, horizontal angular directions may be written transposed
 /// (their natural computation order), which the result reports.
@@ -165,16 +201,26 @@ pub(crate) fn check_square(
     out_len: usize,
     depth: BitDepth,
 ) {
-    assert!([4, 8, 16, 32].contains(&side));
+    check_square_side(side);
     let required = match mode {
         VvcIntraMode::Angular { direction, .. } => {
-            assert!((2..=66).contains(&direction));
+            check_direction(direction);
             2 * side
         }
         _ => side + 1,
     };
     assert!(out_len >= side * side && top.len() >= required && left.len() >= required);
     check_references(&top[..required], &left[..required], corner, depth);
+}
+
+#[inline]
+fn check_square_side(side: usize) {
+    assert!([4, 8, 16, 32].contains(&side));
+}
+
+#[inline]
+pub(crate) fn check_direction(direction: u8) {
+    assert!((2..=66).contains(&direction));
 }
 
 /// Check the inputs of a rectangular prediction
@@ -196,7 +242,7 @@ pub(crate) fn check_rect<'a>(
     assert!(top.len() >= 2 * width && left.len() >= 2 * height);
     assert!(out_len >= width * height);
     if let VvcIntraMode::Angular { direction, .. } = mode {
-        assert!((2..=66).contains(&direction));
+        check_direction(direction);
     }
     let (top, left) = (&top[..2 * width], &left[..2 * height]);
     check_references(top, left, corner, depth);

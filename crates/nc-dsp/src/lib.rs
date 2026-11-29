@@ -199,7 +199,8 @@ pub use vvc_recon::{vvc_act_inverse, vvc_joint_chroma};
 mod vvc_intra;
 pub use vvc_intra::rectangular::vvc_intra_filter_references;
 pub use vvc_intra::{
-    VvcIntraMode, vvc_cclm_downsample, vvc_cclm_downsample_collocated, vvc_cclm_predict,
+    VvcIntraMode, VvcIntraRefs, vvc_cclm_downsample, vvc_cclm_downsample_collocated,
+    vvc_cclm_predict,
 };
 
 mod vvc_alf;
