@@ -261,3 +261,9 @@ rate.base_mc_aq_qp = 0
 # Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
 # here: timed front gate (2026-11-29) score +0.03 [-0.08, +0.18] / +0.02 [-0.10, +0.17], short of the gate.
 rate.key_aq_qp = 0
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium and slower only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

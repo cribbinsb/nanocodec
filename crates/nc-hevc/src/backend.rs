@@ -1670,6 +1670,24 @@ impl CodecBackend for HevcBackend {
         ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
         ("decision.subpel_seed_shift_size", -0.005_502_83),
         ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
+        // 8x8 inter CUs where finer motion pays (`fine_floor.rs`, keyed on the motion
+        // search's own evidence): per superblock the floor is 8x8 where the 8x8 vectors' SAD
+        // is at least 5 % under the 16x16 vectors' (motion gain 1, bias -0.05), less the
+        // camera's motion (camera -1: a moving camera keeps 16x16), else 16x16. The 11-24 gate
+        // on camera motion and static share opened on every fixed camera, so still scenes and
+        // phone calls lost (slower, 63 clips: +0.54 upper bound; otw399 +4.6 %, vc1k +3.4..+4.0 %)
+        // beside the crowd and surveillance gains; the motion gain separates them
+        // (docs/analysis/salvage-review-2026-11-29.md). Adoption screens on families the
+        // failed screen did not code (draw 2026-11-29, both chips, score dJ + k dCPU):
+        // medium (61 clips, k 0.106) dJ -1.25 %, dCPU +3.10 / +2.83 %, -0.92 / -0.95, upper
+        // bound -0.41; slower (61 clips, k 0.097) dJ -1.76 %, dCPU +4.17 / +3.06 %,
+        // -1.36 / -1.47, upper bound -0.74. Slow, between them, takes it unscreened (monotone
+        // ladder); faster and fast pin the plain 16x16 floor (not screened), veryslow its
+        // ungated 8x8 floor.
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
     ];
 
     // A flat field-by-field initialisation of the backend's state.

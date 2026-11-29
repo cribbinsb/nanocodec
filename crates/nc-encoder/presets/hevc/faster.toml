@@ -197,3 +197,9 @@ rate.key_aq_qp = 0
 rate.key_cap_frames_first = 12
 rate.first_key_keep_loan = 1
 rate.first_key_cold_learn_damp = 0.7
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium and slower only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
