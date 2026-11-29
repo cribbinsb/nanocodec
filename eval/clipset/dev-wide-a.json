@@ -1,0 +1,182 @@
+{
+ "name": "dev-wide-a",
+ "_comment": "A wide dev-screen stage (tools/bench/devscreen.py select-wide; NC_DEV_SET): the dev pool's class mix, disjoint from dev-screen.json, never a sealed or held-out clip.",
+ "clips": [
+  {
+   "name": "pool_wildtrack_cam1",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8068.2,
+   "content_class": "crowd",
+   "frames_available": 600,
+   "family": "wt-cam-01",
+   "grade": "A"
+  },
+  {
+   "name": "pool_wildtrack_cam3",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8067.8,
+   "content_class": "crowd",
+   "frames_available": 150,
+   "family": "wt-cam-03",
+   "grade": "A"
+  },
+  {
+   "name": "pool_chad_1_093",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 8046.3,
+   "content_class": "crowd",
+   "frames_available": 150,
+   "family": "1_093_1",
+   "grade": "A"
+  },
+  {
+   "name": "pool_meva_bus_g506",
+   "width": 644,
+   "height": 360,
+   "fps": 30.0,
+   "source_kbps": 1632.0,
+   "content_class": "static",
+   "frames_available": 600,
+   "family": "2018-03-07.17-00-00.17-05-00.bus.g506.r13",
+   "grade": "A"
+  },
+  {
+   "name": "pool_meva_hospital_g301",
+   "width": 640,
+   "height": 360,
+   "fps": 30.0,
+   "source_kbps": 1117.3,
+   "content_class": "static",
+   "frames_available": 150,
+   "family": "2018-03-11.11-40-08.11-45-08.hospital.g301.r13",
+   "grade": "A"
+  },
+  {
+   "name": "pool_otw_homes_00004",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8046.2,
+   "content_class": "static",
+   "frames_available": 150,
+   "family": "00004",
+   "grade": "A"
+  },
+  {
+   "name": "long_pan_bdd_00c12bd0",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 5784.6,
+   "content_class": "pan",
+   "frames_available": 600,
+   "family": "00c12bd0-bb46e479",
+   "grade": "A"
+  },
+  {
+   "name": "pool_pan_bdd100_bdd_00d7268f_fd4487be",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 4693.6,
+   "content_class": "pan",
+   "frames_available": 150,
+   "family": "00d7268f-fd4487be",
+   "grade": "A"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689555587",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8179.4,
+   "content_class": "videocall",
+   "frames_available": 150,
+   "family": "android_indoor_slowmotion_darklight_1280x720_30_3689555587",
+   "grade": "A"
+  },
+  {
+   "name": "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3685591356",
+   "width": 720,
+   "height": 1280,
+   "fps": 30.0,
+   "source_kbps": 8172.4,
+   "content_class": "videocall",
+   "frames_available": 150,
+   "family": "android_indoor_fastmotion_goodlight_720x1280_30_3685591356",
+   "grade": "A"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3684826429",
+   "width": 720,
+   "height": 1280,
+   "fps": 29.833,
+   "source_kbps": 8196.5,
+   "content_class": "videocall",
+   "frames_available": 150,
+   "family": "android_indoor_slowmotion_goodlight_720x1280_30_3684826429",
+   "grade": "A"
+  },
+  {
+   "name": "pool_lowlight_cevo_inof_md_indoor_night_ohcam_0",
+   "width": 1280,
+   "height": 720,
+   "fps": 15.0,
+   "source_kbps": 2254.9,
+   "content_class": "lowlight",
+   "frames_available": 150,
+   "family": "inof_md_indoor_night_ohcam_002",
+   "grade": "A"
+  },
+  {
+   "name": "lowlight_bdd_00ce95b0",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 5229.0,
+   "content_class": "lowlight",
+   "frames_available": 150,
+   "family": "00ce95b0-84be34a3",
+   "grade": "A"
+  },
+  {
+   "name": "pool_handheld_mot17_10_540p",
+   "width": 960,
+   "height": 540,
+   "fps": 30.0,
+   "source_kbps": 2079.0,
+   "content_class": "bodycam",
+   "frames_available": 150,
+   "family": "mot17-10",
+   "grade": "B"
+  },
+  {
+   "name": "pool_midnight_sun",
+   "width": 1280,
+   "height": 720,
+   "fps": 25.0,
+   "source_kbps": 8293.2,
+   "content_class": "texture",
+   "frames_available": 150,
+   "family": "midnight_sun",
+   "grade": "A"
+  },
+  {
+   "name": "external_roundabout_c003_1080p",
+   "width": 1920,
+   "height": 1080,
+   "fps": 15.0,
+   "source_kbps": 5895.5,
+   "content_class": "drone",
+   "frames_available": 150,
+   "family": "roundabouthd_c003",
+   "grade": "A"
+  }
+ ]
+}

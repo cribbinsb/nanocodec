@@ -7,7 +7,14 @@
     python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
         --base-commit PARENT --commit SHA      # a code change: the build before against after
     python3 tools/bench/devscreen.py select        # (re)write the DEV clip set, DEV_SET
+    python3 tools/bench/devscreen.py select-wide   # the wide sets, WIDE_SETS (16 + 48 clips)
     python3 tools/bench/devscreen.py clips         # its raw clips, DEV_CLIPS (once)
+    NC_DEV_SET=eval/clipset/dev-wide-a.json python3 -m nceval.quick ...   # a wide stage
+
+`NC_DEV_SET` names another clip set for `screen`, `judge` and `clips` (give `judge` the same):
+the wide sets are the reliability doc's re-check of noise-sized steps
+(docs/analysis/screen-reliability-2026-11-29.md section 7.1: 64 clips, 16 first, judged on the
+chip-averaged per-clip score); their clips share DEV_CLIPS.
 
 `nceval.quick` runs `screen`; it is the one acceptance path (owner, 2026-11-28: a dev screen
 IS a benchmark run). Nothing here times, decodes or scores on its own: it is the benchmark's
@@ -75,7 +82,7 @@ from nceval import bdj, checkrun, front_k, heartbeat, launch, levers, preset_mon
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 #: The DEV clip set (checked in): fixed, from the dev pool (nceval.pool), never a sealed or
 #: held-out clip (owner, 2026-11-28).
-DEV_SET = REPO / "eval" / "clipset" / "dev-screen.json"
+DEV_SET = Path(os.environ.get("NC_DEV_SET", REPO / "eval" / "clipset" / "dev-screen.json"))
 #: The screens' durable home: the DEV set's raw clips, the runs, the score index.
 HOME = DATA / "bench" / "devscreen"
 DEV_CLIPS = HOME / "clips"
@@ -197,6 +204,76 @@ def write_set() -> None:
                     "the dev pool, the fast subset's class mix, never a sealed or held-out clip.",
         "clips": clips}, indent=1) + "\n")
     print(f"{len(clips)} clips -> {DEV_SET}")
+
+
+#: The wide sets (`select-wide`): the dev pool's class mix over 64 clips in two stages, 16 then
+#: 48, disjoint from the 12-clip DEV set's clips and families (the replay was accepted on those).
+#: Texture has 2 in the second stage, crowd one more: the pool's other texture clips decode short.
+WIDE_SETS = {"dev-wide-a": {"crowd": 3, "static": 3, "pan": 2, "videocall": 3, "lowlight": 2,
+                            "bodycam": 1, "texture": 1, "drone": 1},
+             "dev-wide-b": {"crowd": 10, "static": 9, "pan": 9, "videocall": 7, "lowlight": 6,
+                            "bodycam": 4, "texture": 2, "drone": 1}}
+#: The share of a class's wide clips coded at the long window, where the clip is long enough
+#: (about 26 of 64 in the reliability doc; the pool has fewer long clips in some classes).
+WIDE_LONG_SHARE = 0.4
+#: Pool clips a wide set leaves out, with the reason.
+WIDE_EXCLUDED = {"pool_barscene": "decodes to 144 frames, not the 150 the pool lists",
+                 "pool_barscene_pristine": "decodes to 144 frames, not the 150 the pool lists",
+                 "external_antare_box_bwc_720p": "decodes to 100 frames, not the 150 the pool lists",
+                 "texture_aerial3200_720p": "decodes to 130 frames, not the 150 the pool lists",
+                 "texture_stockholm_360p": "decodes to 130 frames, not the 150 the pool lists",
+                 "texture_tunnelflag_720p": "decodes to 130 frames, not the 150 the pool lists"}
+
+
+def select_wide(pool: list) -> dict[str, list[dict]]:
+    """{set name: clips}: per class, grade A first, then the most frames, then the name; one
+    clip per source family over both sets, none of the DEV set's clips or families; each
+    stage's first WIDE_LONG_SHARE of a class's clips with the long window's frames coded at it."""
+    dev = json.loads((REPO / "eval" / "clipset" / "dev-screen.json").read_text())["clips"]
+    families = {c["family"] for c in dev}
+    names = {c["name"] for c in dev}
+    out: dict[str, list[dict]] = {}
+    for set_name, counts in WIDE_SETS.items():
+        chosen = []
+        for content_class, count in counts.items():
+            members = sorted((c for c in pool if c.content_class == content_class
+                              and whole_ladder(c) and c.name not in names
+                              and c.name not in WIDE_EXCLUDED),
+                             key=lambda c: (c.grade != "A", -c.frames, c.name))
+            longs = round(WIDE_LONG_SHARE * count)
+            taken = 0
+            for clip in members:
+                if taken == count:
+                    break
+                if clip.family in families:
+                    continue
+                long_window = taken < longs and clip.frames >= LONG
+                chosen.append({"name": clip.name, "width": clip.width, "height": clip.height,
+                               "fps": clip.fps, "source_kbps": round(clip.source_kbps, 1),
+                               "content_class": content_class,
+                               "frames_available": LONG if long_window else SHORT,
+                               "family": clip.family, "grade": clip.grade})
+                families.add(clip.family)
+                taken += 1
+            if taken < count:
+                raise SystemExit(f"{set_name}: the dev pool has {taken} usable {content_class} "
+                                 f"clips, not {count}")
+        check_unsealed(chosen)
+        out[set_name] = chosen
+    return out
+
+
+def write_wide_sets() -> None:
+    for set_name, clips in select_wide(pool_clips()).items():
+        path = REPO / "eval" / "clipset" / f"{set_name}.json"
+        path.write_text(json.dumps({
+            "name": set_name,
+            "_comment": "A wide dev-screen stage (tools/bench/devscreen.py select-wide; "
+                        "NC_DEV_SET): the dev pool's class mix, disjoint from dev-screen.json, "
+                        "never a sealed or held-out clip.",
+            "clips": clips}, indent=1) + "\n")
+        print(f"{len(clips)} clips ({sum(c['frames_available'] == LONG for c in clips)} long) "
+              f"-> {path}")
 
 
 def dev_clips() -> list[dict]:
@@ -861,10 +938,13 @@ def main(argv: list[str] | None = None) -> None:
     judge_p.add_argument("--pool-boxes", type=int, default=None)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
     sub.add_parser("select")
+    sub.add_parser("select-wide")
     sub.add_parser("clips")
     a = ap.parse_args(argv)
     if a.step == "select":
         write_set()
+    elif a.step == "select-wide":
+        write_wide_sets()
     elif a.step == "clips":
         make_clips()
     else:
