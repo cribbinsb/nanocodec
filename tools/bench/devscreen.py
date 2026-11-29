@@ -473,6 +473,8 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
     then copies its scores by stream SHA-256). {series: failure} for steps that failed."""
     failures: dict[str, str] = {}
     scored_c8i = threading.Event()
+    if "c8i" not in runs:  # a retry of one chip's clips (`retry_missing`)
+        scored_c8i.set()
 
     def one(series: str) -> None:
         run = runs[series]
@@ -620,15 +622,66 @@ def describe(result: dict) -> str:
     return "\n".join(lines)
 
 
+#: The suffix of a screen's one re-request of the clips a chip lacks (`retry_missing`).
+RETRY_SUFFIX = "-retry"
+
+
+def retry_missing(runs: dict[str, Path], missing: dict[str, dict], decoder: Path,
+                  pool: dict) -> tuple[dict[str, dict], dict[str, str]]:
+    """Code once more, for both arms, the clips a chip lacks quality or CPU for (owner,
+    2026-11-29: never score over fewer clips, which drops a content class), and give each
+    chip's points with those clips' points replaced by the retry's: ({series: points},
+    {series: failure}). A whole-chip miss ("all") is not retried here."""
+    retry_runs, retried = {}, {}
+    for series, lacking in missing.items():
+        if "all" in lacking or series not in runs:
+            continue
+        run = runs[series]
+        name = run.name.removesuffix(f"-{series}") + RETRY_SUFFIX
+        target = RUNS / f"{name}-{series}"
+        prefix = run.name.removesuffix(f"-{series}") + "/"
+        jobs = [{**j, "id": name + "/" + j["id"].removeprefix(prefix)}
+                for j in json.loads((run / "jobs.json").read_text()) if j["input"] in lacking]
+        if not jobs:
+            continue
+        if not target.exists():
+            make_run(name, series, jobs)
+            (target / ARM_FILE).write_text((run / ARM_FILE).read_text()
+                                           if (run / ARM_FILE).exists() else "{}")
+            devpool.submit(series, target, jobs)
+        else:
+            devpool.adopt(series, target)
+        print(f"{run.name}: re-requesting {len(jobs)} jobs of {sorted(lacking)} once", flush=True)
+        retry_runs[series], retried[series] = target, set(lacking)
+    failures = measure(retry_runs, decoder, pool) if retry_runs else {}
+    points = {}
+    for series, run in runs.items():
+        own = load_points(run)
+        if series in retry_runs:
+            own = {i: p for i, p in own.items() if p["input"] not in retried[series]}
+            own.update(load_points(retry_runs[series]))
+            if devpool.done(retry_runs[series], series):  # scored streams are not kept
+                fleet.prune(retry_runs[series], series, modes=("cbr",))
+        points[series] = own
+    return points, failures
+
+
 def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Path],
           clips: list[dict], pool: dict) -> dict:
-    """One arm, once its jobs are submitted: routed, scored, judged, its streams pruned."""
+    """One arm, once its jobs are submitted: routed, scored, judged, its streams pruned. A
+    chip lacking some clips re-requests them once (`retry_missing`) before NO VERDICT."""
     started = time.monotonic()
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     failures = measure(runs, builds["x86_64"], pool)
     base = f"nanocodec-{a.codec}@{arm.preset}"
+    planned = sorted(c["name"] for c in clips)
     result = verdict({s: load_points(r) for s, r in runs.items()}, base, base + CAND_SUFFIX, k,
-                     sorted(c["name"] for c in clips))
+                     planned)
+    if result["missing"]:
+        points, retry_failures = retry_missing(runs, result["missing"], builds["x86_64"], pool)
+        failures.update({f"{s} retry": why for s, why in retry_failures.items()})
+        result = verdict(points, base, base + CAND_SUFFIX, k, planned)
+        result["retried"] = True
     result.update({"status": "done", "stage": "devscreen", "codec": a.codec,
                    "preset": arm.preset, "params": list(arm.params),
                    "base_params": list(arm.base_params), "commit": commit,
