@@ -110,6 +110,9 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | chroma ramp, coarse -14 over qindex 90..150 (83bb61993) | medium | +0.21 % | +0.57 / +0.67 % | +0.30 / +0.32 | rejected; repair 120..180 on screen |
 | planner.split_override 1 | medium | -0.07 % | +0.64 / +0.57 % | +0.04 / +0.02 | rejected |
 | key_aq_qp 4 | slow / slower (on mcaq) | +0.01 / +0.01 % | about 0 | +0.02 / +0.03, -0.01 / -0.00 | rejected (neutral) |
+| rate-scaling gates, depth removal and non-base 0.5 (c59f979bc) | faster (on startup_temporal_ref) | -0.46 % | +0.77 / +0.62 % | -0.24 [-0.61, +0.04] / -0.28 [-0.66, +0.01] | kept |
+| planner.split_override 1 | slower (on mcaq) | -0.09 % | +0.21 / +0.28 % | -0.07 / -0.07 | rejected (threshold) |
+| base_mc_aq_qp 4 | veryfast | 0.00 % | -0.02 / -0.19 % | -0.01 / -0.08 | rejected (threshold) |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
