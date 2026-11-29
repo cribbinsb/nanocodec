@@ -332,10 +332,8 @@ mod tests {
         // Fast keeps whole-frame rate control when the Default adopted in-frame
         // steering (2026-11-29 replay; not screened here).
         expected.set("rate.in_frame", 0.0);
-        // Fast keeps the 11-23 start-up, first key and key cap when the Default
-        // adopted their 2026-11-29 replays (not screened here, or rejected).
-        expected.set("rate.startup_temporal_ref", 0.0);
-        expected.set("rate.first_key_refine_qp", 0.0);
+        // Fast keeps the 11-23 key cap when the Default adopted its 2026-11-29
+        // replay (rejected here); it takes the Default's start-up and first key.
         expected.set("rate.key_cap_buffer", 1.0);
         expected.set("rate.key_cap_buffer_first", 0.0);
         expected.set("rate.key_cap_buffer_still", 0.0);

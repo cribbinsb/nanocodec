@@ -67,10 +67,15 @@ rate.key_cap_buffer_first = 0.8
 # score -0.94 / -0.96).
 # In-frame rate steering (the Default's since its 2026-11-29 replay) off: not screened here.
 rate.in_frame = 0
-# The Default's 2026-11-29 replays not taken here (not screened, or rejected;
+# The full R2 first-key refinement (e16600efe: the Default's refinement plus its first-key cap
+# part), replayed 2026-11-29 on the 11-23 baseline on cadence depth above 1: timed dev screen
+# (c8i / c8g) dJ -0.83 %, dCPU +2.53 / +2.12 %, score -0.64 / -0.67.
+rate.key_cap_frames_first = 12
+rate.first_key_keep_loan = 1
+rate.first_key_cold_learn_damp = 0.7
+# The Default's other 2026-11-29 replays not taken here (not screened, or rejected;
 # docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
 rate.startup_temporal_ref = 0
-rate.first_key_refine_qp = 0
 rate.key_cap_buffer = 1
 rate.key_cap_buffer_still = 0
 # Cadence depth above 1 on fully inherited scenes (60610ba58), replayed 2026-11-29 on the 11-23
