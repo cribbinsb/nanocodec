@@ -6,11 +6,15 @@ use super::{Rect, SaoFns, SaoStats, generic};
 use crate::simd::avx512_i16::I16x32;
 
 pub(crate) fn install(fns: &mut SaoFns) {
-    fns.stats = stats;
+    fns.stats = if std::arch::is_x86_feature_detected!("popcnt") {
+        stats::<true>
+    } else {
+        stats::<false>
+    };
 }
 
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
-unsafe fn stats(
+unsafe fn stats<const PACKED: bool>(
     src: &[u8],
     src_stride: usize,
     rec: &[u8],
@@ -18,8 +22,6 @@ unsafe fn stats(
     offs: (isize, isize),
     rect: Rect,
 ) -> SaoStats {
-    // A cropped 31/63-wide CTB would leave 31 scalar samples per row with
-    // 32 lanes, versus 15 with AVX2. Keep that existing path until measured.
     let width = rect.x1 - rect.x0;
     // A single 32-wide sampled row cannot amortise the wider reduction:
     // SDE measured 484 vs 415 kernel instructions before routing (API +9.6%).
@@ -32,6 +34,8 @@ unsafe fn stats(
     unsafe {
         if width.is_multiple_of(32) && !short {
             wide_stats(src, src_stride, rec, rec_stride, offs, rect)
+        } else if PACKED {
+            super::avx2_stats::stats(src, src_stride, rec, rec_stride, offs, rect)
         } else {
             super::avx2::stats(src, src_stride, rec, rec_stride, offs, rect)
         }

@@ -135,6 +135,10 @@ pub(crate) fn category(edge: i32) -> Option<usize> {
 #[allow(unsafe_code)]
 mod avx2_bytes;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_stats;
+
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon_bytes;

@@ -847,7 +847,7 @@ fn check_hevc_strong_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut C
 /// width64 does so at rows63/64/65. Short and cropped rectangles also cover
 /// dispatch setup, sampled final-row weighting and the AVX2 tail fallback.
 fn check_sao_stats_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
-    for width in [16, 31, 32, 33, 63, 64, 65] {
+    for width in [8, 15, 16, 31, 32, 33, 63, 64, 65] {
         let heights: &[usize] = match width {
             32 => &[0, 1, 2, 3, 127, 128, 129],
             64 => &[0, 1, 2, 3, 63, 64, 65],

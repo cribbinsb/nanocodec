@@ -156,6 +156,42 @@ Used in `crates/nc-encoder`:
 The AV1 bitstream format is covered by the Alliance for Open Media Patent
 License 1.0.
 
+## uvg266 — BSD-3-Clause
+
+Copyright (c) 2021, Tampere University, ITU/ISO/IEC, project contributors.
+All rights reserved.
+Source: https://github.com/ultravideo/uvg266 (commit d82f9cb22d0360f15f7771ebdd10a3336a16b62e).
+License: https://github.com/ultravideo/uvg266/blob/d82f9cb22d0360f15f7771ebdd10a3336a16b62e/LICENSE.
+
+Used in `crates/nc-dsp/src/sao/avx2_stats.rs`: packed byte classification,
+population counts and sum-of-differences organization from
+`src/strategies/avx2/sao-avx2.c`.
+
+> Redistribution and use in source and binary forms, with or without modification,
+> are permitted provided that the following conditions are met:
+>
+> * Redistributions of source code must retain the above copyright notice, this
+>   list of conditions and the following disclaimer.
+>
+> * Redistributions in binary form must reproduce the above copyright notice, this
+>   list of conditions and the following disclaimer in the documentation and/or
+>   other materials provided with the distribution.
+>
+> * Neither the name of the Tampere University or ITU/ISO/IEC nor the names of its
+>   contributors may be used to endorse or promote products derived from
+>   this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+> ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+> WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+> ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+> (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+> LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+> ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+> SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## kvazaar — BSD-3-Clause
 
 Copyright (c) 2021, Tampere University, ITU/ISO/IEC, project contributors.
