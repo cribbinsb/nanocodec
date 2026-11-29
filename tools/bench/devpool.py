@@ -154,15 +154,29 @@ def stage(series: str, reference: Path, x264: Path, clips: list[Path]) -> Path:
     return home
 
 
+#: The shared checkout of the integration branch (land.sh keeps it at the landed head): every
+#: driver runs its devpool.py, whichever worktree's screen starts it (2026-11-29: chains'
+#: stale worktrees started drivers without the restart and routing fixes).
+SHARED_CHECKOUT = Path(os.environ.get("NC_INTEGRATION_TREE",
+                                      Path.home() / "stuff" / "cribbinsb" / "nanocodec"))
+
+
+def driver_script() -> Path:
+    """The devpool.py a new driver runs: the shared checkout's, else this one."""
+    shared = SHARED_CHECKOUT / "tools" / "bench" / "devpool.py"
+    return shared if shared.exists() else HERE / "devpool.py"
+
+
 def start(series: str, boxes: int | None, fleet_budget: float, idle_minutes: float) -> None:
-    """A detached driver for the chip, in a memory-capped scope (fleet.require_capped_scope);
-    `boxes` None: the chip's DEFAULT_BOXES."""
-    boxes = boxes or DEFAULT_BOXES[series]
+    """A detached driver for the chip, in a memory-capped scope (fleet.require_capped_scope),
+    running the shared checkout's devpool.py (`driver_script`) at its own default box count
+    unless `boxes` is given."""
     home = pool_dir(series)
     log = open(home / "pool.log", "a")
+    sizes = ["--boxes", str(boxes)] if boxes else []
     subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "-p",
-                      f"MemoryMax={DRIVER_MEMORY}", sys.executable, str(HERE / "devpool.py"),
-                      "serve", "--series", series, "--boxes", str(boxes), "--fleet-budget",
+                      f"MemoryMax={DRIVER_MEMORY}", sys.executable, str(driver_script()),
+                      "serve", "--series", series, *sizes, "--fleet-budget",
                       str(fleet_budget), "--idle-minutes", str(idle_minutes)],
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
