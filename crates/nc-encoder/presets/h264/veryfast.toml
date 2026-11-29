@@ -31,6 +31,13 @@ analysis.window_half_width = 2
 analysis.window_half_height = 1
 decision.static_zero_vector = 1
 h264.exact_ranking = 0
+# The bilinear ranking's two best sub-pel finalists re-ranked on the exact 6-tap filter
+# (3b89ae275, 2026-11-23: final check J -0.73 % [-1.05, -0.46] at +2.0 / +3.3 % CPU), lost when
+# the 11-23 baseline reset (d59c940fb) and not replayed. Without it the bilinear filter picks
+# the wrong fraction on fine moving texture: ho_wm_texture_nohsngithiang_falls (a waterfall)
+# lost 38.7 % PSNR-YUV BD (2026-11-29 bisect, the fast front's worst clip). Wide dev stage (16
+# fresh clips, c8i): dJ -2.63 %, dCPU +4.40 %, score -1.10 [-2.40, -0.21].
+decision.exact_finalists = 2
 # The bilinear ranking's winner refinement keeps only H.264's own variance
 # gate (`h264.subpel_skip_variance`): the engine's seed gate there
 # (`decision.codec_subpel_seed_lambdas`, 0.1 from DEFAULT_PARAMS) saved
