@@ -37,5 +37,8 @@ def test_build_jobs_swap_only_the_binary_and_interleave_builds(tmp_path):
                                 {"a" * 40: binary, "b" * 40: binary}, "run")
     assert [j["family"] for j in jobs] == ["nanocodec-av1@fast~" + c * 12 for c in "abba"]
     assert all(j["argv"][1:] == ["encode", "--x"] for j in jobs)
-    assert len({j["unit"] for j in jobs}) == 2
-    assert [j["unit_order"] for j in jobs] == [0, 1, 0, 1]
+    assert len({j["unit"] for j in jobs}) == 1  # 4 s of work: one unit
+    assert [j["unit_order"] for j in jobs] == [0, 1, 2, 3]
+    slow = [{**template, "expected_s": 50.0}, {**template, "rung": 500, "expected_s": 50.0}]
+    assert len({j["unit"] for j in fastfront.build_jobs(slow, {"a" * 40: binary,
+                                                             "b" * 40: binary}, "run")}) == 2

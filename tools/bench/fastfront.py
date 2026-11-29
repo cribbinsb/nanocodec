@@ -430,17 +430,24 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
 
 
 def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> list[dict]:
-    """Each measured build's twin of every template job, family `<base>~<commit12>`; one unit
-    per job, its builds back to back on one box and core, in alternating order along the
-    ladder (A B, B A, ...). A unit per clip and family held up to 8 slow 600-frame encodes on
-    one box (2026-11-29 pipe-clean: its last units set the wall, ~12 min each)."""
+    """Each measured build's twin of every template job, family `<base>~<commit12>`. A unit is
+    one clip and family's rungs, as many in a row as fill fleet.UNIT_SECONDS of expected work
+    (at least one), the builds back to back on one box and core in alternating order along the
+    ladder (A B, B A, ...). Whole clip-and-family units held up to 8 slow 600-frame encodes on
+    one box (2026-11-29 pipe-clean: its last units set the wall, ~12 min each); one-job units
+    spent most of a box's time on the hand-outs (the next run: ~3 jobs a minute a box)."""
     order = sorted(builds)
-    jobs, rung_index = [], {}
+    jobs, rung_index, filling = [], {}, {}
     for t in templates:
         family_unit = f"{t['input']}|{t['base_family']}{'~k600' if t['single_key'] else ''}"
         index = rung_index.get(family_unit, 0)
         rung_index[family_unit] = index + 1
-        unit = f"{family_unit}|{t['rung']}"
+        seconds = t["expected_s"] * len(order)
+        chunk, held = filling.get(family_unit, (0, 0.0))
+        if held and held + seconds > fleet.UNIT_SECONDS:
+            chunk, held = chunk + 1, 0.0
+        filling[family_unit] = (chunk, held + seconds)
+        unit = f"{family_unit}|{chunk}"
         sides = order if index % 2 == 0 else order[::-1]
         for position, commit in enumerate(sides):
             tag = commit[:12]
@@ -452,7 +459,7 @@ def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> lis
                          "argv": [f"{{BIN}}/nanocodec-{tag}", *t["argv"][1:]],
                          "binary_source": str(builds[commit]),
                          "binary_sha256": fleet.sha256(builds[commit]),
-                         "unit": unit, "unit_order": position})
+                         "unit": unit, "unit_order": len(order) * index + position})
     return jobs
 
 
