@@ -995,3 +995,18 @@ Five quiet paired whole-encode rounds of shipped AV1 presets against
 −0.318/−0.302%, all 48 streams identical. These modest gains leave further
 CDEF opportunity. See the [full receipt](../handoff/astra-kernels-20261117.md#full-neon-cdef-landing-candidate-0c6b1add8)
 for the matched dav1d comparison, retained 4x4 costs and validation.
+
+### AV2 x86 four-tap directional interpolation (2026-11-29)
+
+The shared AV2 run uses paired byte dot products on both x86 dispatch
+tiers. Each pair fits a signed word, and saturation of their sum
+occurs only where rounding and clipping already produce 255. The
+zero phase uses the existing contiguous copy pattern. The scalar
+reference and the NEON and SIMD128 implementations remain available
+through the same dispatch.
+
+On Sapphire Rapids, paired release encodes on Crowd and Pan use
+0.39–0.41% fewer AVX2 cycles and 0.22–0.28% fewer Ice Lake cycles
+at AV2 Medium. All paired streams match exactly. The AV2 Faster
+control makes no calls to the updated routine on Crowd, and its
+instruction count is unchanged within 0.001%.
