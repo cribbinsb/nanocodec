@@ -187,6 +187,15 @@ slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % inte
 | rate.base_mc_aq_qp repair 1 (qp 6), on startup_temporal_ref | fast | -0.03 % | +1.18 / +1.13 % | +0.17 / +0.16 | rejected: remediate |
 | rate.key_aq_qp 4 (ec23bf15f) | fast | -0.05 % | -0.07 / +0.10 % | -0.06 / -0.03 | rejected |
 | rate.key_aq_qp 4 | medium | +0.05 % | +0.04 / -0.02 % | +0.06 / +0.05 | rejected |
+| rate.aq_strength 0.25 (aec8a7737), on startup_temporal_ref | fast | +0.04 % | +4.16 / +4.88 % | +0.76 / +0.88 | rejected |
+| rate.aq_strength 0.25, on startup_temporal_ref + base_mc_aq | medium | -0.31 % | +2.71 / +2.88 % | +0.18 / +0.21 | rejected; repair (0.5) on screen |
+| planner.split_override 1 (c1c8f9d27), on startup_temporal_ref | fast | +0.03 % | +1.20 / +1.31 % | +0.24 / +0.26 | rejected |
+| planner.split_override 1, on startup_temporal_ref + base_mc_aq | medium | +0.10 % | +0.37 / +0.29 % | +0.17 / +0.16 | rejected |
+| rate.key_cap_buffer 0.4, first 1, still 1 (e0b983f17), on startup_temporal_ref + R2 refinement | fast | +0.66 % | -0.07 / +0.48 % | +0.65 / +0.74 | rejected (past the key exception's +0.3); repair (0.7) on screen |
+| rate.startup_temporal_ref 0.18 | faster | -0.22 % | -0.93 / -0.74 % | -0.31 / -0.29 | kept |
+| R2 repair 2 (refinement alone), on startup_temporal_ref | faster | -0.40 % | +3.07 / +3.08 % | -0.09 / -0.09 | rejected: remediate |
+| rate.startup_temporal_ref 0.18 | slow | -0.32 % | -0.54 / -0.59 % | -0.38 / -0.39 | kept |
+| R2 repair 2 (refinement alone), on startup_temporal_ref | slow | -0.53 % | +2.07 / +2.29 % | -0.31 / -0.28 | kept (slow.toml) |
 
 Not replayed (no VVC CBR stream change): constant_qp, the default-off engine additions, the
 fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key_model 2 only;
