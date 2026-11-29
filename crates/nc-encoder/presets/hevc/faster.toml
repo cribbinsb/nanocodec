@@ -186,3 +186,20 @@ decision.subpel_seed_shift_zero_mv = 0
 # Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
 # (-1.02 / -0.42 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
 rate.key_cap_buffer_first = 0.8
+
+# Timed front gate replay (2026-11-29; dev screen on d59c940fb, 12 clips, CBR ladder, 150 f and 600 f).
+# Causal R2 first-key refinement (e16600efe; the engine default stays off: HEVC fast
+# did not pass): c8i dJ -0.94 % dCPU +1.61 %, score -0.44 [-0.88, -0.02]; c8g dCPU +2.13 %, -0.28 [-0.74, +0.15] (k 0.308).
+rate.key_cap_frames_first = 12
+rate.first_key_keep_loan = 1
+rate.first_key_refine_qp = 9
+rate.first_key_refine_frame = 2
+rate.first_key_refine_mv_shoulder = 1
+rate.first_key_refine_cam_shoulder = 1
+rate.first_key_refine_cam_scale = 2
+rate.first_key_cold_learn_damp = 0.7
+rate.r1_inter_min_3 = 1
+rate.r1_rd_split = 1
+rate.r1_lambda_scale = 0.7
+# Upward-only cold-start temporal scaling (5f6676444), on the R2 set: c8i dJ -0.19 % dCPU -0.60 %, score -0.37 [-1.33, +0.18]; c8g dCPU -0.79 %, -0.43 [-1.40, +0.14].
+rate.startup_temporal_ref = 0.18
