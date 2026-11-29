@@ -1221,6 +1221,9 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="step", required=True)
     add_screen_arguments(sub.add_parser("screen"))
     judge_p = sub.add_parser("judge", help="take up screens already submitted (resume)")
+    # a resumed adoption screen may submit its stage 2 (`submit_arm`)
+    judge_p.add_argument("--dry-run", action="store_true",
+                         help="plan a stage 2 still to submit, submit nothing")
     judge_p.add_argument("runs", nargs="+", help="run names or directories (either chip's, "
                                                  "or the name without the chip)")
     judge_p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
