@@ -31,7 +31,7 @@ use crate::tables::{
 };
 use crate::transform::TxSize;
 use nc_common::eob::{GROUP_START as EOB_GROUP_START, group as eob_group};
-use nc_dsp::Av1TxType;
+use nc_dsp::{Av1DenseLevels, Av1TxType};
 use nc_encoder::journaled_fields;
 use nc_encoder::symbol_cost::BitCounter;
 
@@ -681,6 +681,7 @@ const EXT_TX_SETS_INTER: usize = 4;
 /// `base_q_idx` (`init_coeff_cdfs`).
 #[derive(Debug, Clone)]
 pub struct CoeffCdfs {
+    dense_levels: Av1DenseLevels,
     intra_tx_type: [[[Cdf<TX_TYPES>; INTRA_MODES]; EXT_TX_SIZES]; EXT_TX_SETS_INTRA],
     inter_tx_type: [[Cdf<TX_TYPES>; EXT_TX_SIZES]; EXT_TX_SETS_INTER],
     txb_skip: [[Cdf<2>; TXB_SKIP_CONTEXTS]; TX_SIZES],
@@ -701,8 +702,14 @@ pub struct CoeffCdfs {
 impl CoeffCdfs {
     /// The default CDFs for quantiser context `q_ctx` (0..4).
     #[must_use]
+    #[cfg(test)]
     pub fn new(q_ctx: usize) -> Self {
+        Self::with_dense_levels(q_ctx, Av1DenseLevels::default())
+    }
+
+    pub(crate) fn with_dense_levels(q_ctx: usize, dense_levels: Av1DenseLevels) -> Self {
         Self {
+            dense_levels,
             intra_tx_type: INTRA_EXT_TX_CDF.cdfs(),
             inter_tx_type: INTER_EXT_TX_CDF.cdfs(),
             txb_skip: TXB_SKIP_CDF[q_ctx].cdfs(),
@@ -759,7 +766,7 @@ impl CoeffCdfs {
         );
         with_level_map!(tx, map => {
             if levels.len() >= tx.coded_area() && dense_square(tx, eob) {
-                let base = map.prepare_dense(tx, levels, eob);
+                let base = map.prepare_dense(self.dense_levels, tx, levels, eob);
                 magnitudes.write::<_, _, _, true>(w, cdfs, map, &base);
             } else {
                 magnitudes.write::<_, _, _, false>(w, cdfs, map, &[]);
@@ -845,7 +852,7 @@ impl CoeffCdfs {
         let dc_sign = &mut self.dc_sign[pt][ctx.dc_sign];
         with_level_map!(tx, map => {
             if levels.len() >= tx.coded_area() && dense_square(tx, eob) {
-                let base = map.prepare_dense(tx, levels, eob);
+                let base = map.prepare_dense(self.dense_levels, tx, levels, eob);
                 magnitudes.cost::<_, _, true>(&mut counter, cdfs, dc_sign, map, &base);
             } else {
                 magnitudes.cost::<_, _, false>(&mut counter, cdfs, dc_sign, map, &[]);
@@ -1075,14 +1082,14 @@ const fn base_eob_context(scan_idx: usize, area: usize) -> usize {
 
 /// How far (in rows or columns) the `coeff_base` / `coeff_br` contexts look
 /// past a coefficient.
-const CONTEXT_REACH: usize = 2;
+const CONTEXT_REACH: usize = Av1DenseLevels::REACH;
 /// Stride of the map for the largest coded transform (32x32): its side
 /// plus the reach.
 const MAP_STRIDE: usize = map_stride(32);
 /// Entries of that map: `MAP_STRIDE` columns of `MAP_STRIDE` rows.
 const MAP_SIZE: usize = MAP_STRIDE * MAP_STRIDE;
 /// Magnitude saturation in the `coeff_base` context sum.
-const BASE_CONTEXT_LEVEL_MAX: u8 = 3;
+const BASE_CONTEXT_LEVEL_MAX: u8 = Av1DenseLevels::CAP;
 
 fn dense_square(tx: TxSize, eob: usize) -> bool {
     let side = tx.width_log2();
@@ -1178,33 +1185,15 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
     /// Prepare the dense padded level map and raster base contexts before
     /// scanning, as in libaom's `av1_txb_init_levels` and
     /// `av1_get_nz_map_contexts`. The EOB table masks the uncoded tail.
-    fn prepare_dense(&mut self, tx: TxSize, levels: &[i16], eob: usize) -> [u8; SIZE] {
-        let side = STRIDE - CONTEXT_REACH;
-        debug_assert_eq!(self.column, side);
-        let area = side * side;
-        let mut contexts = [0; SIZE];
-        let eob = eob as u16;
-        let levels = levels[..area].chunks_exact(side);
-        let order = eob_table(tx)[..area].chunks_exact(side);
-        for ((column, scan), padded) in levels
-            .zip(order)
-            .zip(self.magnitudes.as_chunks_mut::<STRIDE>().0)
-        {
-            for ((out, &level), &index) in padded[..side].iter_mut().zip(column).zip(scan) {
-                let magnitude = level.unsigned_abs().min(u16::from(BASE_CONTEXT_LEVEL_MAX)) as u8;
-                *out = if index <= eob { magnitude } else { 0 };
-            }
-        }
-
-        let columns = self.magnitudes.as_chunks::<STRIDE>().0;
-        for (x, base) in contexts[..area].chunks_exact_mut(side).enumerate() {
-            let [column, next, far] = [&columns[x], &columns[x + 1], &columns[x + 2]];
-            for (y, ctx) in base.iter_mut().enumerate() {
-                let count = column[y + 1] + column[y + 2] + next[y] + next[y + 1] + far[y];
-                *ctx = ((count + 1) >> 1).min(4);
-            }
-        }
-        contexts
+    fn prepare_dense(
+        &mut self,
+        kernel: Av1DenseLevels,
+        tx: TxSize,
+        levels: &[i16],
+        eob: usize,
+    ) -> [u8; SIZE] {
+        debug_assert_eq!(self.column, STRIDE - CONTEXT_REACH);
+        kernel.prepare::<STRIDE, SIZE>(levels, eob_table(tx), eob as u16, &mut self.magnitudes)
     }
 
     /// The context neighbourhood of the coefficient at map index `at`.

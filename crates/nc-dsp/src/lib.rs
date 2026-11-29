@@ -31,6 +31,9 @@ mod av1_forward;
 mod av1_forward_simd;
 mod av1_intra;
 mod av1_inverse;
+#[allow(unsafe_code)]
+mod av1_level_map;
+pub use av1_level_map::Av1DenseLevels;
 pub mod av1_mc;
 pub mod av1_restoration;
 pub mod av1_symbol;

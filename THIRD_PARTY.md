@@ -1522,6 +1522,16 @@ field-sequence output pairing). The VTM decoder is the reference of the
 foreign-stream corpus (`tools/dev/vvc_foreign_corpus.py`); it is run, not
 linked.
 
+## AV1 Ice Lake coefficient level maps — SVT-AV1 BSD-2-Clause
+
+`crates/nc-dsp/src/av1_level_map/icl.rs` uses byte packing inspired by
+SVT-AV1 v4.3.0 `Source/Lib/ASM_AVX512/encodetxb_avx512.c`
+(Copyright 2019 Intel Corporation). The Rust kernel caps i16 magnitudes
+at three, masks the uncoded coefficients and computes AV1's base
+contexts with register shifts before writing the padded map.
+[BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
+and [AOM Patent License](docs/licenses/svt-av1-forward/PATENTS.md).
+
 ## AVX-512 motion-cost layouts — SVT-AV1 and libaom
 
 `crates/nc-dsp/src/pixel/avx512.rs` reimplements 64-byte SAD accumulation

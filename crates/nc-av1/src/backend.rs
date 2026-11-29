@@ -1613,6 +1613,7 @@ impl CodecBackend for Av1Backend {
         let width = superres
             .as_ref()
             .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
+        let dsp = Dsp::new();
         Ok(Self {
             lambda_scale: 1.0,
             grids: LayerGrids::new(width, config.height),
@@ -1622,7 +1623,10 @@ impl CodecBackend for Av1Backend {
             reference_held: false,
             steps: QuantSteps::for_qindex(config.quantizer),
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
-            cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
+            cdfs: Box::new(CdfContext::new(
+                coeff_cdf_q_ctx(config.quantizer),
+                nc_dsp::Av1DenseLevels::for_dsp(&dsp),
+            )),
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
             frame_ids: configured_frame_ids(&params, config),
@@ -1660,7 +1664,7 @@ impl CodecBackend for Av1Backend {
             kind: FrameKind::Key,
             current: None,
             writer: SymbolWriter::new(),
-            dsp: Dsp::new(),
+            dsp,
             scratch: Scratch::new(),
             still_skipped: None,
             encoder_info: None,
@@ -2391,7 +2395,12 @@ impl CodecBackend for Av1Backend {
         self.tx_mode = self.frame_tx_mode();
         self.grids.txfm.start_frame();
         match self.kind {
-            FrameKind::Key => *self.cdfs = CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
+            FrameKind::Key => {
+                *self.cdfs = CdfContext::new(
+                    coeff_cdf_q_ctx(self.frame_q_idx),
+                    nc_dsp::Av1DenseLevels::for_dsp(&self.dsp),
+                );
+            }
             FrameKind::Inter => {
                 let saved = self.slot_cdfs[plan.references.reference.slot]
                     .as_deref()
