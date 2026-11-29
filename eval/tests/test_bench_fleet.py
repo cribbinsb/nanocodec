@@ -634,6 +634,11 @@ def test_no_box_launches_past_the_accounts_stop_line(monkeypatch):
     assert not fleet.Fleet.may_launch(fake) and fake.running == 1
 
 
+def test_the_stop_line_is_read_live_from_the_file():
+    """A running driver sees a raised stop line: the file's line parses to the constant."""
+    assert fleet.account_stop_usd() == fleet.ACCOUNT_STOP_USD
+
+
 def test_the_preflight_counts_each_streams_bytes():
     """The disk check counts what the PC will hold: a CBR stream at its target (with the
     margin), a Fixed QP stream at the measured bytes per pixel."""

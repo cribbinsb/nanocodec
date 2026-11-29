@@ -1317,8 +1317,8 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   10 min, measured), its demand-weighted share of the live spot headroom (quota L-34B43A08,
   1200 vCPU, less every live spot instance, the build box's 96 and 96 for other agents, and
   within the `bench` purposes' 1000-vCPU cap) and `--pool-boxes` (default 48); no budget
-  (owner, 2026-11-29: the account's stop line, `fleet.ACCOUNT_STOP_USD`, checked at every
-  launch, is the one spend control); it does not grow while more than two rounds of scoring commands wait for the GPU.
+  (owner, 2026-11-29: the account's stop line, `fleet.ACCOUNT_STOP_USD`, re-read from the file at
+  every launch so a raise reaches running drivers, is the one spend control); it does not grow while more than two rounds of scoring commands wait for the GPU.
   Boxes over the target end once the lower target has held for the idle time. Changes go to
   pool.log with their reason; `devpool.py status` shows target against actual and
   `devpool.py plan` is a dry run on the live queue and quota (`size --series --boxes N` sets

@@ -458,16 +458,25 @@ pre_land_checks() {
 # index is the tree of an older commit and it has no unstaged edits (stale,
 # not someone's work). update-ref moves the branch it has checked out, not
 # its files. Landing does not depend on this tree: a problem is only logged.
+# The lock's fd is closed before returning: a child started later (the detached prebuild)
+# would otherwise inherit it and hold the lock for its whole run (2026-11-29: a 3-min prebuild
+# kept the next landing's sync out, so the shared checkout stayed on the old stop line).
 sync_integration_tree() {
-    local tree=$integration head index commit
+    local tree=$integration
     [[ -e "$tree/.git" ]] || return 0
     [[ "$(git -C "$tree" symbolic-ref -q HEAD)" == "refs/heads/$target" ]] || return 0
     exec 7>>"$data_root/run/integration-sync.lock"
-    if ! flock -w "$SYNC_LOCK_TIMEOUT" 7; then
+    if flock -w "$SYNC_LOCK_TIMEOUT" 7; then
+        sync_integration_tree_locked "$tree"
+    else
         printf '== note: %s not synced: its lock was held %ds (by: %s)\n' "$tree" "$SYNC_LOCK_TIMEOUT" \
             "$(cat "$data_root/run/integration-sync.holder" 2>/dev/null || echo unknown)"
-        return 0
     fi
+    exec 7>&-
+}
+
+sync_integration_tree_locked() {
+    local tree=$1 head index commit
     printf '%s pid %d since %s\n' "$branch" $$ "$(date +%T)" >"$data_root/run/integration-sync.holder"
     git -C "$tree" update-index -q --refresh >/dev/null || true
     if ! git -C "$tree" diff --quiet; then

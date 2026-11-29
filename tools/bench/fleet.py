@@ -118,6 +118,18 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: mess", so $950, pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
 ACCOUNT_STOP_USD = 950.0
+STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
+
+
+def account_stop_usd() -> float:
+    """The stop line as this file on disk now has it, so a long-running pool driver picks up a
+    raise when it lands (2026-11-29: a driver started at $930 refused every launch after the
+    raise to $950 until restarted). ACCOUNT_STOP_USD if the file cannot be read."""
+    try:
+        found = STOP_LINE.search(Path(__file__).read_text())
+    except OSError:
+        found = None
+    return float(found.group(1)) if found else ACCOUNT_STOP_USD
 LEDGER_READ_TRIES = 5
 
 
@@ -636,8 +648,9 @@ class Fleet:
         with self.lock:
             if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
                 return False
-            if account_spent() + (self.running + 1) * self.a.budget > ACCOUNT_STOP_USD:
-                print(f"the account's stop line ${ACCOUNT_STOP_USD:.0f} would be passed: no "
+            stop_line = account_stop_usd()
+            if account_spent() + (self.running + 1) * self.a.budget > stop_line:
+                print(f"the account's stop line ${stop_line:.0f} would be passed: no "
                       "more boxes")
                 return False
             self.running += 1
@@ -2579,10 +2592,10 @@ def preflight(a) -> None:
     envelope = estimate * (1 + ENVELOPE_MARGIN)
     print(f"cost estimate ${estimate:.2f}; envelope to approve ${envelope:.2f} "
           f"(+{ENVELOPE_MARGIN:.0%})")
-    spent = account_spent()
+    spent, stop_line = account_spent(), account_stop_usd()
     print(f"account: ${spent:.2f} booked; with the envelope ${spent + envelope:.2f} "
-          f"(stop line ${ACCOUNT_STOP_USD:.0f})")
-    if spent + envelope > ACCOUNT_STOP_USD:
+          f"(stop line ${stop_line:.0f})")
+    if spent + envelope > stop_line:
         failures.append("the envelope passes the account's stop line")
     streams = sum(expected_stream_bytes(job) for run in a.runs
                   for job in json.loads((run / "jobs.json").read_text()))
