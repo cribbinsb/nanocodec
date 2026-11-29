@@ -45,3 +45,20 @@ From 11-24 to 11-28 a missing dCPU was scored as 0 %, so a speed-up at equal or 
 quality read as neutral or WORSE and was rejected. Every rejected or killed row of those days
 is being re-priced (a separate agent prices all 2197 unpriced rows). Any that improves the front
 once priced is listed here. Pending.
+
+## Code changes
+
+Code commits since 11-23 (98069a8b3) that change streams with every preset and default value
+held at the 11-23 baseline. Found by a header-stripped scan (parameter sets, sequence headers,
+AUD/TD and SEI/metadata removed) of one changing stream per codec over each commit's gate build,
+the baseline values forced with `--param`, and confirmed against the commit's parent. None
+claimed to be exact. Each is screened as a code change: `nceval.quick --arm RUNG:
+--base-commit PARENT --commit SHA` (the build before against the build after, same values).
+
+| commit | change | streams it changes | screen | verdict |
+|---|---|---|---|---|
+| 6efa4646a | the inheritance measure reads the quantizer the blocks were coded at | HEVC slow, veryslow; VVC medium, slow; AV1 slow, slower; AV2 medium (CBR) | HEVC slow, run 20261128-232358-hevc-slow-b06ae3a2 | pending |
+| 9d4a3d34b | stream headers: frame timing in every codec, levels from size and rate | AV1 every rung, VVC veryslow and medium (CBR): picture data identical until mid-stream, fixed QP identical | AV1 medium, run 20261128-234705-av1-medium-d00c27c8 | pending |
+| 8c8c4732d | AV2 colour, timing and levels; bit-rate-aware levels | AV2 fast, faster, slow, slower (CBR) | AV2 fast, run 20261128-235423-av2-fast-31691442 | pending |
+| 3e951f329 | VP9 spatial SVC in libvpx's layout (every layer shown, error resilient) | VP9 l2-fast, l2-medium, l3-fast, l3-medium (every stream) | unscreened: the SVC rungs have no front slope (`vp9@l2-*` and `vp9@l3-*` are not in eval/configs/front_k.json), so the screen refuses them | none |
+| b1cea6354 | VP9 forward updates of the coefficient pivot on error-resilient frames | VP9 l2-fast, l2-medium, l3-fast, l3-medium | unscreened, as above | none |
