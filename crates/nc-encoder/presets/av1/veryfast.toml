@@ -227,3 +227,10 @@ rate.cadence_startup_period = 8
 # failed static_recovery's layered AV1 Veryfast check (frame 28: the starved key's static half
 # 47.65 dB against the undisturbed stream's 51.27, bound 2.5 dB): held at 0.8.
 rate.key_cap_buffer = 0.8
+# The walk's quarter stage after an unmoved half stage is replaced by the step a parabola
+# through the half stage's costs predicts (adapt.quarter at target 0.02, 71e88d783), replayed
+# 2026-11-29 on the 11-23 baseline. Timed dev screen (12 clips, CBR ladder, c8i / c8g, k from
+# nceval.front_k): dJ -0.25 / -0.25 %, dCPU -1.45 / -1.44 %, score -1.08 / -1.07.
+adapt.quarter = 1
+adapt.quarter_target = 0.02
+decision.subpel_quarter_predict = 2
