@@ -151,3 +151,18 @@ quant.trellis_key = 0
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+
+# The Default's R2 first-key refinement and cold-start temporal scaling (4c5f3b587) do not
+# pay at this rung (timed front gate 2026-11-29, c8i / c8g: +0.29 % dJ, +1.75 / +1.74 % CPU: score +0.58 / +0.58); the engine's old values.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_refine_qp = 0
+rate.first_key_refine_frame = 1
+rate.first_key_refine_mv_shoulder = 1.5
+rate.first_key_refine_cam_shoulder = 1.5
+rate.first_key_refine_cam_scale = 4
+rate.first_key_cold_learn_damp = 0
+rate.r1_inter_min_3 = 0
+rate.r1_rd_split = 0
+rate.r1_lambda_scale = 0
+rate.startup_temporal_ref = 0

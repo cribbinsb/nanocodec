@@ -984,6 +984,23 @@ impl CodecBackend for Av2Backend {
         // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
         // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
         ("rate.key_cap_buffer_first", 0.8),
+        // Causal R2 first-key refinement and upward-only cold-start temporal scaling
+        // (4c5f3b587, replayed 2026-11-29 through the timed front gate on the 11-23 baseline,
+        // docs/analysis/remediation-2026-11-28.md "AV2 chain"): medium score -0.74 / -0.76
+        // (c8i / c8g; dJ -0.97 %, dCPU +1.84 / +1.66 %), slow -0.84 / -0.84, slower
+        // -1.06 / -1.07. Fast and faster pin the engine's old values (they do not pay there).
+        ("rate.key_cap_frames_first", 12.0),
+        ("rate.first_key_keep_loan", 1.0),
+        ("rate.first_key_refine_qp", 9.0),
+        ("rate.first_key_refine_frame", 2.0),
+        ("rate.first_key_refine_mv_shoulder", 1.0),
+        ("rate.first_key_refine_cam_shoulder", 1.0),
+        ("rate.first_key_refine_cam_scale", 2.0),
+        ("rate.first_key_cold_learn_damp", 0.7),
+        ("rate.r1_inter_min_3", 1.0),
+        ("rate.r1_rd_split", 1.0),
+        ("rate.r1_lambda_scale", 0.7),
+        ("rate.startup_temporal_ref", 0.18),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
