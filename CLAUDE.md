@@ -239,6 +239,15 @@ tools/  eval/  docs/
   figure means no verdict, never "0 % CPU". (2026-11-24..28: the CPU half silently scored
   0 % and three days of adoptions moved the front backwards:
   docs/analysis/front-regression-rca-2026-11-28.md.)
+- **Monotone ladder (owner, 2026-11-29).** A feature's on/off pattern across a codec's
+  presets is monotone along the speed ladder: a CPU-costing feature runs from one rung to the
+  slow end, a CPU-saving one from the fast end to one rung. Screen a change at the two end
+  rungs of its range and at medium (each on its accepted state): all pass, on throughout; all
+  fail, off; mixed, one switch point found by bisecting. A checkerboard has a real cost and
+  suggests noise or overfitting: it stands only with a `Non-monotone:` reason citing the
+  measured interaction (both chips, |score difference| > ~0.3) in the commit or beside the
+  pin. `tools/ci/check_preset_monotone.py` enforces it at landing; the dev screen reports
+  the nearest monotone assignment (docs/PROCEDURES.md "Three-stage checks").
 - **Every ledger row has quality AND cost (owner, 2026-11-28).** Each attempted or
   adopted change in the ledger carries its quality figure and its CPU cost on both chips,
   or a written reason why a cost is not needed (e.g. "exact: streams identical"). A row

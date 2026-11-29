@@ -1297,6 +1297,15 @@ python3 tools/bench/devpool.py status | stop --series c8i
   the rung that differs (e.g. HEVC's first-key cap, +0.74 against -0.67). Landed
   checkerboards of near-threshold scores (|score| < about 0.2) are made monotone by the same
   rule from their ledger scores, re-screening only where the switch point is ambiguous.
+  Tooling: land.sh runs `tools/ci/check_preset_monotone.py --base <head>`, which refuses a
+  change that leaves a parameter's effective values (engine default, `DEFAULT_PARAMS`,
+  `slowest.toml`, the rung's file) non-monotone along the ladder unless the commit message
+  or a `# Non-monotone:` comment above the pin names the parameter and the measured reason;
+  `--all` lists every existing checkerboard for the clean-up. A dev screen that judges one
+  change at two or more rungs prints and records (`"ladders"` in its JSON) whether the
+  passing set is monotone and, if not, the nearest monotone assignment toward the end its
+  CPU sign prefers and the summed score that choice gives up (`nceval.preset_monotone`):
+  that assignment is the default.
 - **Arms:** `--preset` with `--param`, every `--arm RUNG:NAME=V,...` and every `--plan` entry
   (`{"preset", "params", "base_params"}`) is one screen; a call submits them all at once and
   judges each as it comes back. `--base-param` is the base of every arm: a base not yet

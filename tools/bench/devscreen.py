@@ -70,7 +70,7 @@ import devpool  # noqa: E402  (beside this file)
 import fleet  # noqa: E402
 import plan  # noqa: E402
 import report  # noqa: E402
-from nceval import bdj, checkrun, front_k, heartbeat, launch, levers, rate_ladder  # noqa: E402
+from nceval import bdj, checkrun, front_k, heartbeat, launch, levers, preset_monotone, rate_ladder  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 #: The DEV clip set (checked in): fixed, from the dev pool (nceval.pool), never a sealed or
@@ -419,7 +419,8 @@ def resume(a) -> dict:
         a.base_commit_canonical = build_cache.canonical(base_commit) if base_commit else None
         print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
         results += judge_all(a, submitted, commit, binaries(commit), clips, pool)
-    return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results}
+    return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
+            "ladders": ladder_choices(results)}
 
 # --- the stages ----------------------------------------------------------------------------
 
@@ -789,8 +790,35 @@ def screen(a) -> dict:
     results = judge_all(a, submitted, commit, builds, clips, pool)
     wall = round(time.monotonic() - started)
     print(f"{len(arms)} arm(s) in {wall} s", flush=True)
+    ladders = ladder_choices(results)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "commit": commit,
-            "wall_seconds": wall, "arms": results}
+            "wall_seconds": wall, "arms": results, "ladders": ladders}
+
+
+def ladder_choices(results: list[dict]) -> list[dict]:
+    """For each change judged at two or more rungs, whether its passing rungs are monotone
+    along the ladder and, if not, the nearest monotone assignment and its summed score loss
+    (nceval.preset_monotone; owner, 2026-11-29: the monotone choice is the default)."""
+    by_change: dict[tuple[str, ...], list[preset_monotone.RungResult]] = {}
+    for result in results:
+        chips = result.get("chips") or {}
+        if result.get("verdict") == NO_VERDICT or len(chips) < len(SERIES):
+            continue
+        by_change.setdefault(tuple(result["params"]), []).append(preset_monotone.RungResult(
+            result["preset"], max(c["score"] for c in chips.values()),
+            result["verdict"] == IMPROVES,
+            sum(c["dcpu_pct"] for c in chips.values()) / len(chips)))
+    out = []
+    for params, rungs in by_change.items():
+        if len({r.rung for r in rungs}) < 2:
+            continue
+        choice = preset_monotone.choose(rungs)
+        print(f"ladder {' '.join(params)}: {choice.describe()}", flush=True)
+        out.append({"params": list(params), "monotone": choice.monotone,
+                    "passing": sorted(choice.passing, key=preset_monotone.LADDER.index),
+                    "monotone_on": sorted(choice.on, key=preset_monotone.LADDER.index),
+                    "toward": choice.toward, "summed_score_loss": choice.loss})
+    return out
 
 
 def add_screen_arguments(p: argparse.ArgumentParser) -> None:
