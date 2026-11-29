@@ -37,6 +37,33 @@ rung's accepted state, and land it. Scores c8i / c8g; details in each codec's se
 | VVC | every rung | R2 first-key cap (key_cap_frames_first 12, keep_loan, cold damp) | medium cap alone +1.56 / +1.56 | off everywhere |
 | VVC | every rung | stillness key cap 0.4 | +0.49 .. +0.74 | rungs hold 0.7 within the allowance; 0.4 is the repair target |
 
+### Content-adaptive first-key size: closed (2026-11-29)
+
+Question (owner): shrink the first key, leaving the R2 refinement to recover it, only where
+that pays, using signals the encoder has at frame 0. Closed without a screen, on stored data:
+
+- **Bound.** Every stored timed screen that toggles R2's cap parts alone (16 rung screens:
+  H.264 all six rungs and medium twice, HEVC five, VVC medium, VP9 medium and fast, AV2 fast;
+  the 12 DEV clips each; `~/nanocodec-data/bench/devscreen/results/chain-h264-r4.json`,
+  `chain-h264-rB.json`, `chain-h264-rD.json`, `20261129-0{14917-vp9,25951-hevc,31554-hevc}.json`,
+  `20261129-vvc-chain-medium-r2-repairs.json`, `chain-av2-batch2-fast.json`). A perfect per-clip
+  choice of cap or no cap gains only -0.4 to -1.3 % J (c8i), as the 11-25 oracle found
+  (-0.90..-1.25 %, `first-key-2026-11-25.md` §6).
+- **Who gains is set by motion, not stillness.** The cap's mean dJ per clip over the 16
+  screens: static `long_static_chirla` +4.3 %, `chad` +2.1 %, `aboda` +1.8 % (the cap loses:
+  a still scene inherits the key for the whole GOP); `ducks_take_off` -2.5 %, VC-1K iOS
+  medium motion -1.5 %, lowlight -1.0 %, handheld -0.8 % (the cap gains: the key goes stale).
+- **That signal is not causal at frame 0 under the benchmark.** Motion needs frame 1. The
+  shipped encoder already caps the first key on start-up camera motion (`rate.first_key_lookahead`,
+  backend 0.3 / 0.5 buffers in all six codecs, worth +1.3..+3.0 % J when off), but the benchmark
+  turns it off (`rate.first_key_lookahead_off=1`: the references run with no lookahead). From
+  frame 0 alone the 11-25 study found the gaining clips unpredictable, and the frame-0 size
+  models (`rate.first_key_model` 1/2, the survival curve) and the learned key-value network
+  did not change that.
+- **Verdict.** No frame-0 design can beat about 1 % J, and none is known that reaches it. The
+  first key's size stays as the replay left it; key-size work goes to the periodic-key caps
+  below.
+
 **CPU.** Rented leave-one-out on b1641c918 (`aws_cpu_ab.py --plan plan-loo.json`). Each lever is
 set back on the head and timed against the head: c8i.2xlarge and c8g.2xlarge, three clips of the
 history's fast subset (videocall `ho_vcd2_38ab…`, drone `ho_wm_drone_deutsche…`, crowd
@@ -448,11 +475,6 @@ recode_overflow 0.95, the key-frame intra trellis (two repairs at medium), exact
 Front checks (main 3bb19893f, score c8i / c8g): medium vs 11-25 -4.52 / -4.41, vs 0.9.0
 -0.70 / -0.97; fast vs 11-25 -5.47 / -5.17, vs 0.9.0 -1.34 / -1.66 (fast is unchanged by the
 rung landing).
-||||||| parent of 03df27090 (av1: replay the remaining 11-23..11-28 changes on a monotone ladder (key group, cadence, start-up, in-frame steering))
-Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
-cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.
-Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
-cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.
 
 ## AV1 replay chain (2026-11-29)
 
