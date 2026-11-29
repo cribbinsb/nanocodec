@@ -2419,6 +2419,50 @@ impl Dsp {
         unsafe { (self.cdef.find_dir)(&plane.data()[y * stride + x..], stride) }
     }
 
+    /// Visit the directions of coded CDEF units in the input order.
+    /// Adjacent units in one row share a 16-byte load on Ice Lake.
+    ///
+    /// # Panics
+    ///
+    /// If any 8×8 unit lies outside the plane.
+    pub fn cdef_visit_directions<T>(
+        &self,
+        plane: &PlaneView<'_>,
+        units: impl IntoIterator<Item = ((usize, usize), T)>,
+        mut visit: impl FnMut((usize, usize), T, (u8, i32)),
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            let mut units = units.into_iter().peekable();
+            let last_x = plane.width().checked_sub(16);
+            let last_y = plane.height().checked_sub(8);
+            while let Some(((x, y), entry)) = units.next() {
+                if last_x.is_some_and(|last| x <= last)
+                    && last_y.is_some_and(|last| y <= last)
+                    && let Some((next, other)) = units.next_if(|(next, _)| *next == (x + 8, y))
+                {
+                    let stride = plane.stride();
+                    // SAFETY: supported Ice Lake table. The checked geometry
+                    // covers sixteen bytes across eight rows.
+                    let [a, b] = unsafe {
+                        crate::cdef::direction_avx2::avx512::find_pair(
+                            &plane.data()[y * stride + x..],
+                            stride,
+                        )
+                    };
+                    visit((x, y), entry, a);
+                    visit(next, other, b);
+                } else {
+                    visit((x, y), entry, self.cdef_find_dir(plane, (x, y)));
+                }
+            }
+            return;
+        }
+        for (origin, entry) in units {
+            visit(origin, entry, self.cdef_find_dir(plane, origin));
+        }
+    }
+
     /// AV1 CDEF (§7.15.2) on the `size` x `size` block (`size` 8 for luma,
     /// 4 for 4:2:0 chroma) whose top-left sample is (`x`, `y`): read from the
     /// unfiltered `src`, written to the same position of `dst`, which views

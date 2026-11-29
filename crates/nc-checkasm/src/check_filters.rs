@@ -307,6 +307,23 @@ fn check_cdef_direction(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report:
             found[0], found[1]
         )
     });
+    let paired_positions = [(0, at.1), (8, at.1), at];
+    let expected = paired_positions.map(|p| reference.cdef_find_dir(&view, p));
+    let mut pairs = [(0, 0); 3];
+    candidate.cdef_visit_directions(
+        &view,
+        paired_positions
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (p, i)),
+        |p, i, result| {
+            assert_eq!(p, paired_positions[i]);
+            pairs[i] = result;
+        },
+    );
+    record(report, candidate.isa(), expected == pairs, || {
+        format!("CDEF adjacent and single directions {pairs:?}, reference {expected:?}")
+    });
 }
 
 /// SAO planes: wide enough for several vector steps per row, and tall
