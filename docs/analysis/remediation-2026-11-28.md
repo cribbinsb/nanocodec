@@ -114,9 +114,17 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | planner.split_override 1 | slower (on mcaq) | -0.09 % | +0.21 / +0.28 % | -0.07 / -0.07 | rejected (threshold) |
 | base_mc_aq_qp 4 | veryfast | 0.00 % | -0.02 / -0.19 % | -0.01 / -0.08 | rejected (threshold) |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
+| stillness key cap 0.85 / still 1.0 | faster (on gates) | +0.17 % | -0.45 / -0.23 % | +0.05 [-0.05, +0.15] / +0.11 [+0.00, +0.22] | kept under the key-frame exception |
+| stillness key cap 0.85 / still 1.0 | medium | +0.24 % | -0.23 / -0.08 % | +0.20 [+0.03, +0.40] / +0.22 [+0.07, +0.40] | kept under the key-frame exception |
+| stillness key cap 0.85 / still 1.0 | slow / slower (on mcaq) | +0.23 / +0.24 % | -0.41 / -0.34, -0.83 / -0.73 % | +0.19 / +0.20, +0.17 / +0.18 | kept under the key-frame exception; with fast, the VP9 codec default |
+| stillness key cap 0.85 / still 1.0 | veryfast (on retune + exact_finalists) | +0.38 % | -0.13 / +0.25 % | +0.33 / +0.49 | rejected (over +0.3); veryfast pins 1.0 |
+| chroma ramp 90..150 | slower / slow (on mcaq) | -0.05 / +0.20 % | -0.26 / -0.23, -0.16 / -0.40 % | -0.07 / -0.07, +0.18 / +0.16 | rejected (threshold) |
+| chroma ramp repair 120..180 | medium | +0.02 % | +0.21 / +0.20 % | +0.05 / +0.05 | rejected: remediate |
+| rate-scaling gates | veryfast | -0.40 % | +3.18 / +3.04 % | +0.91 / +0.85 | rejected |
+| planner.split_override 1 | slow (on mcaq) | -0.01 % | +0.61 / +0.78 % | +0.05 / +0.06 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
-`20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
+`chain-vp9-keycap-rungs.json`, `20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
 
 ## AV2 replay chain (2026-11-29)
 

@@ -29,7 +29,8 @@ rate.key_level_finer = 2
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_margin = 1.1
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (periodic keys take VP9's stillness-adaptive
+# 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.82 / -0.25 %).
 rate.key_cap_buffer_first = 0.8

@@ -171,11 +171,3 @@ rate.cadence_startup_period = 8
 # (docs/handoff/rate-control.md "Key distance").
 rate.key_cap_buffer_first = 1.0
 
-# Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on moving
-# scenes, lifted towards 1.0 on fixed-camera ones; the first key keeps its 1.0 above. Replayed
-# 2026-11-29 through the timed front gate under the key-frame exception (a change that only makes
-# keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9 replay chain"):
-# k 0.173, J +0.33 %, CPU -0.31 % (c8i) / -0.25 % (c8g), score +0.28 [+0.07, +0.52] / +0.29
-# [+0.09, +0.52]. The original 0.4 cost +0.87 / +0.88 and 0.7 +0.41 / +0.44.
-rate.key_cap_buffer = 0.85
-rate.key_cap_buffer_still = 1.0

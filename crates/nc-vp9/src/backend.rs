@@ -850,13 +850,23 @@ impl CodecBackend for Vp9Backend {
         // -0.72 / -0.73, slow -0.59 / -0.57, slower -0.57 / -0.55 (dJ -0.39 to -0.51 %, CPU -0.9
         // to -1.6 %). Every rung passes, so it is the codec default (the layered rungs follow).
         ("rate.startup_temporal_ref", 0.18),
-        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
+        // The first key at 0.8
         // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
         // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at
         // both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams keep their
         // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
         // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
         ("rate.key_cap_buffer_first", 0.8),
+        // Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on
+        // moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23
+        // baseline through the timed front gate under the key-frame exception (a change that only
+        // makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9
+        // replay chain"), score c8i / c8g: faster +0.05 / +0.11, fast +0.28 / +0.29, medium +0.20
+        // / +0.22, slow +0.19 / +0.20, slower +0.17 / +0.18 (J +0.17 to +0.33 %, CPU -0.08 to
+        // -0.83 %). The original 0.4 cost +0.35 to +0.88. VP9 veryfast (+0.33 / +0.49) and the
+        // layered rungs (not screened) pin their own caps.
+        ("rate.key_cap_buffer", 0.85),
+        ("rate.key_cap_buffer_still", 1.0),
         // Key intra modes by coded cost among the SATD-best three, trials
         // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
         // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw

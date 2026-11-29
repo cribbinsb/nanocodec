@@ -58,7 +58,8 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 2
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (periodic keys take VP9's stillness-adaptive
+# 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.27 / -0.45 %).
 rate.key_cap_buffer_first = 0.8
