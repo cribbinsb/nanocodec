@@ -60,12 +60,14 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
+sys.path.insert(0, str(REPO / "tools" / "ci"))
 import build_cache  # noqa: E402
+import check_preset_monotone as preset_values  # noqa: E402  (the presets' value model)
 import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
 import report  # noqa: E402
-from nceval import bdj, front_k, heartbeat, launch  # noqa: E402
+from nceval import bdj, checkrun, front_k, heartbeat, launch, levers  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 BENCH = DATA / "bench"
@@ -89,6 +91,15 @@ KINDS = (SHORT, LONG, SINGLE_KEY)
 #: The zero line of the front's BD-J (the benchmark report's J zero, report.ZERO_FAMILY).
 ZERO = report.ZERO_FAMILY["j"]
 BOOTSTRAP, INTERVAL, SEED = 1000, report.INTERVAL, report.BOOTSTRAP_SEED
+#: A measured build run with another commit's preset values: `<commit>@<settings commit>`.
+SETTINGS_SEP = "@"
+#: Values a parameter added since the settings commit takes when neither it nor the fallback
+#: (a later commit with the old values restored, `--settings-fallback`) has it: the old
+#: behaviour, by its doc ("fast rungs stop depth removal ... below relative quantizer 0.5",
+#: c59f979bc/b8fff441f: 0 never stops, as before them).
+OLD_BEHAVIOUR = {"light.planner.depth_removal_min_quantizer": 0}
+#: The codecs' own parameter prefixes: one codec's parameters are never passed to another.
+CODEC_PREFIXES = tuple(f"{c}." for c in preset_values.CODECS)
 #: The speed grid the front gap is averaged over.
 GAP_GRID = 400
 #: Expected spend: box-hours over the history's CPU-hours (references, canaries, set-up) and
@@ -429,8 +440,16 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
     return jobs
 
 
-def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> list[dict]:
-    """Each measured build's twin of every template job, family `<base>~<commit12>`. A unit is
+def tag_of(key: str) -> str:
+    """A measured build's family tag: `<commit12>`, or `<commit12>-at-<settings9>` for a build
+    run with another commit's preset values (`settings_params`)."""
+    commit, _, settings = key.partition(SETTINGS_SEP)
+    return commit[:12] + (f"-at-{settings[:9]}" if settings else "")
+
+
+def build_jobs(templates: list[dict], builds: dict[str, dict], name: str) -> list[dict]:
+    """Each measured build's twin of every template job, family `<base>~<tag>` (`tag_of`; a
+    build's `params`, {family: [name=value]}, are added to its jobs' argv). A unit is
     one clip and family's rungs, as many in a row as fill fleet.UNIT_SECONDS of expected work
     (at least one), the builds back to back on one box and core in alternating order along the
     ladder (A B, B A, ...). Whole clip-and-family units held up to 8 slow 600-frame encodes on
@@ -449,25 +468,33 @@ def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> lis
         filling[family_unit] = (chunk, held + seconds)
         unit = f"{family_unit}|{chunk}"
         sides = order if index % 2 == 0 else order[::-1]
-        for position, commit in enumerate(sides):
-            tag = commit[:12]
+        for position, key in enumerate(sides):
+            build, tag = builds[key], tag_of(key)
             family = f"{t['base_family']}~{tag}" + (report.SINGLE_KEY_SUFFIX if t["single_key"]
                                                      else "")
             job = {k: v for k, v in t.items() if k not in ("base_family", "single_key")}
+            argv = devscreen.with_params([f"{{BIN}}/nanocodec-{build['commit'][:12]}",
+                                          *t["argv"][1:]],
+                                         build.get("params", {}).get(t["base_family"], []))
             jobs.append({**job, "family": family,
-                         "id": f"{name}/{family}|{t['input']}|cbr{t['rung']}",
-                         "argv": [f"{{BIN}}/nanocodec-{tag}", *t["argv"][1:]],
-                         "binary_source": str(builds[commit]),
-                         "binary_sha256": fleet.sha256(builds[commit]),
+                         "id": f"{name}/{family}|{t['input']}|cbr{t['rung']}", "argv": argv,
+                         "binary_source": str(build["binary"]),
+                         "binary_sha256": fleet.sha256(build["binary"]),
                          "unit": unit, "unit_order": len(order) * index + position})
     return jobs
 
 
-def make_run(name: str, series: str, jobs: list[dict], clips_from: Path) -> Path:
+#: Each run's builds, {tag: key}, written beside its jobs (`collect` reads it).
+BUILDS_FILE = "builds.json"
+
+
+def make_run(name: str, series: str, jobs: list[dict], clips_from: Path,
+             keys: list[str]) -> Path:
     run = RUNS / f"{name}-{series}"
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / series).mkdir(parents=True)
     (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
+    (run / BUILDS_FILE).write_text(json.dumps({tag_of(k): k for k in keys}, indent=1) + "\n")
     for clip in sorted({j["input"] for j in jobs}):
         (run / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
             (clips_from / f"{clip}.yuv.zst").resolve())
@@ -498,24 +525,26 @@ def gate(builds: int, codecs: list[str] | None, a) -> None:
     print(f"plan: {encodes} encodes, ~{minutes:.0f} min, ~${usd:.2f}", flush=True)
 
 
-def measure(builds: dict[str, Path], codecs: list[str] | None, a) -> dict[str, dict[str, dict]]:
-    """Code the subset with each build on both chips' pools, score it, and give
-    {commit: {series: side}}."""
+def measure(builds: dict[str, dict], codecs: list[str] | None, a) -> dict[str, dict[str, dict]]:
+    """Code the subset with each build ({key: {"commit", "binaries": {machine: path},
+    "params"}}) on both chips' pools, score it, and give {key: {series: side}}."""
     subset = load_set()
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    name = f"{stamp}-{'-'.join(c[:9] for c in sorted(builds))}"
+    name = f"{stamp}-{'-'.join(tag_of(k)[:9] for k in sorted(builds))}"
     jobs_by_series, runs = {}, {}
     for series in SERIES:
+        machine = SERIES[series][0]
         jobs_by_series[series] = build_jobs(template_jobs(series, subset, codecs), {
-            c: b[SERIES[series][0]] for c, b in builds.items()}, name)
+            k: {**b, "binary": b["binaries"][machine]} for k, b in builds.items()}, name)
     RUNS.mkdir(parents=True, exist_ok=True)
     template = history_days()[history_of(subset["template_commit"])]
     for series, (machine, _) in SERIES.items():
         clips_from = template["runs"][series] / "stage" / "clips"
-        runs[series] = make_run(name, series, jobs_by_series[series], clips_from)
+        runs[series] = make_run(name, series, jobs_by_series[series], clips_from, list(builds))
         clip_files = sorted((runs[series] / "stage" / "clips").iterdir())
         # a pool staged before keeps its reference build; the subset's clips are added
-        devpool.stage(series, builds[sorted(builds)[0]][machine], devscreen.X264[machine],
+        devpool.stage(series, builds[sorted(builds)[0]]["binaries"][machine],
+                      devscreen.X264[machine],
                       clip_files)
         devpool.submit(series, runs[series], jobs_by_series[series])
         print(f"fast front {runs[series].name}: {len(jobs_by_series[series])} encodes",
@@ -526,13 +555,13 @@ def measure(builds: dict[str, Path], codecs: list[str] | None, a) -> dict[str, d
     return collect(runs, pool)
 
 
-def run_builds(run: Path) -> dict[str, Path]:
-    """{commit: its build on the run's chip} of a run's jobs (their `binary_source`)."""
-    builds = {}
-    for job in json.loads((run / "jobs.json").read_text()):
-        builds.setdefault(build_cache.canonical(job["argv"][0].rsplit("nanocodec-", 1)[1]),
-                          Path(job["binary_source"]))
-    return builds
+def run_builds(run: Path) -> dict[str, str]:
+    """{tag: build key} of a run (its BUILDS_FILE; a run written before it: its commits)."""
+    if (run / BUILDS_FILE).exists():
+        return json.loads((run / BUILDS_FILE).read_text())
+    commits = {build_cache.canonical(j["argv"][0].rsplit("nanocodec-", 1)[1])
+               for j in json.loads((run / "jobs.json").read_text())}
+    return {tag_of(c): c for c in commits}
 
 
 def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
@@ -540,7 +569,7 @@ def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
     stream SHA-256) even when some jobs were quarantined (a preset then compares over the
     clips and windows it has, and the result lists what is missing), as {commit: {series:
     side}}."""
-    decoder = next(iter(run_builds(runs["c8i"]).values()))
+    decoder = Path(json.loads((runs["c8i"] / "jobs.json").read_text())[0]["binary_source"])
     out: dict[str, dict[str, dict]] = {}
     for series in ("c8i", "c8g"):
         run = runs[series]
@@ -551,14 +580,68 @@ def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
                               devscreen.score_env(decoder)):
             print(f"{series}: scoring failed ({run / 'fastfront.log'})", flush=True)
         points = devscreen.load_points(run)
-        for commit in run_builds(run):
-            tag = commit[:12]
+        for tag, key in run_builds(run).items():
             own = {i: p for i, p in points.items() if p["family"].split("~")[1] == tag}
-            out.setdefault(commit, {})[series] = side(own, tag)
+            out.setdefault(key, {})[series] = side(own, tag)
     for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
         if devpool.done(run, series):
             fleet.prune(run, series, modes=("cbr",))
     return out
+
+
+# --- settings: one commit's code with another's preset values ----------------------------
+
+def effective_values(ref: str) -> dict[tuple[str, str], dict]:
+    """{(codec, rung): {parameter: value}} at `ref`: the engine default, the codec's
+    DEFAULT_PARAMS, slowest.toml on the codec's slowest rung, then the rung's own file (the
+    model of tools/ci/check_preset_monotone.py, which nc_encoder::presets follows)."""
+    tree = preset_values.Tree(ref)
+    engine = preset_values.engine_defaults(tree)
+    bundle = preset_values.pins(tree.read(preset_values.SLOWEST_BUNDLE) or "")
+    out = {}
+    for codec in preset_values.CODECS:
+        ladder = preset_values.rungs(tree, codec)
+        medium = {**engine, **preset_values.codec_defaults(tree, codec)}
+        for rung in ladder:
+            values = dict(medium)
+            if rung == ladder[-1] and rung != "medium":
+                values.update({k: v for k, (v, _) in bundle.items()})
+            if rung != "medium":
+                text = tree.read(f"{preset_values.PRESETS}/{codec}/{rung}.toml") or ""
+                values.update({k: v for k, (v, _) in preset_values.pins(text).items()})
+            out[(codec, rung)] = values
+    return out
+
+
+def settings_params(commit: str, settings: str, fallback: str | None) -> tuple[dict, list]:
+    """({family: [name=value]}: what makes `commit`'s build code with `settings`' preset
+    values, and the notes on what could not be set). A parameter `settings` lacks (added
+    since) takes `fallback`'s value (a commit that restored old values with the new code),
+    else OLD_BEHAVIOUR's; one neither has keeps `commit`'s value (noted). Another codec's
+    parameters are left out; a non-numeric value is noted and kept."""
+    new, old = effective_values(commit), effective_values(settings)
+    back = effective_values(fallback) if fallback else {}
+    params, notes = {}, []
+    for (codec, rung), values in sorted(new.items()):
+        family = f"{report.OURS_PREFIX}{codec}@{rung}"
+        if (codec, rung) not in old:
+            notes.append(f"{family}: no such rung at {settings[:9]}; its own values kept")
+            continue
+        pinned = []
+        for name, value in sorted(values.items()):
+            if name.startswith(CODEC_PREFIXES) and not name.startswith(f"{codec}."):
+                continue
+            was = old[(codec, rung)].get(name, back.get((codec, rung), {}).get(
+                name, OLD_BEHAVIOUR.get(name)))
+            if was is None:
+                notes.append(f"{family}: {name} has no old value; kept {value}")
+            elif isinstance(was, str) or isinstance(value, str):
+                if was != value:
+                    notes.append(f"{family}: {name} is {was!r} against {value!r}; kept")
+            elif was != value:
+                pinned.append(f"{name}={int(was) if float(was).is_integer() else was}")
+        params[family] = pinned
+    return params, notes
 
 
 # --- calibration --------------------------------------------------------------------------
@@ -602,9 +685,30 @@ def calibrate(measured: dict, stored: dict, series: str, families: list[str],
 # --- the command --------------------------------------------------------------------------
 
 def resolve_builds(a) -> tuple[str, list[str]]:
+    """(the judged build's key, the references' keys): a commit, or with --settings-of
+    `<commit>@<settings commit>`."""
     commit = build_cache.canonical(a.commit)
+    if a.settings_of:
+        commit += SETTINGS_SEP + build_cache.canonical(a.settings_of)
     refs = [history_of(r) or build_cache.canonical(r) for r in (a.against or DEFAULT_AGAINST)]
     return commit, refs
+
+
+def build_specs(keys: list[str], a) -> dict[str, dict]:
+    """Each measured build's commit, release binaries and parameters (`settings_params`)."""
+    specs = {}
+    for key in keys:
+        commit, _, settings = key.partition(SETTINGS_SEP)
+        params, notes = settings_params(commit, settings, a.settings_fallback) if settings \
+            else ({}, [])
+        for note in notes:
+            print(f"settings: {note}", flush=True)
+        binaries = devscreen.binaries(commit)
+        for family, pinned in params.items():  # before any box: an unknown name is refused
+            checkrun.check_known(binaries["x86_64"], codec_of(family),
+                                 levers.pairs_to_dict(pinned))
+        specs[key] = {"commit": commit, "binaries": binaries, "params": params, "notes": notes}
+    return specs
 
 
 def run(a) -> dict:
@@ -616,7 +720,10 @@ def run(a) -> dict:
         (history_days()[history_of(subset["template_commit"])]["runs"]["c8i"] / "jobs.json")
         .read_text()) if j["family"].startswith(report.OURS_PREFIX)}
         if not codecs or codec_of(f) in codecs)
-    to_measure = [c for c in dict.fromkeys([commit, *refs]) if history_of(c) is None]
+    # --paired times the stored references on the pools beside the build (their own stored
+    # CPU is then only checked against, `history_check`)
+    to_measure = [c for c in dict.fromkeys([commit, *refs])
+                  if history_of(c) is None or a.paired]
     calibration_build = history_of(CALIBRATION_BUILD) if a.calibrate else None
     measured: dict[str, dict[str, dict]] = {}
     if a.resume:  # a run already submitted (its process gone): collect it, code nothing
@@ -629,11 +736,18 @@ def run(a) -> dict:
         gate(len(commits), codecs, a)  # before any build or box
         if a.dry_run:
             return {"status": "dry run"}
-        measured = measure({c: devscreen.binaries(c) for c in commits}, codecs, a)
+        measured = measure(build_specs(commits, a), codecs, a)
     # a stored history build is always read from the history (a calibration's timing of it is
     # used for the factor only), so every run compares against the same reference data
     sides = {c: measured[c] if c in to_measure else {s: history_side(c, s) for s in SERIES}
              for c in dict.fromkeys([commit, *refs])}
+    for name in a.against_measured or []:  # an earlier run's builds, measured as this one
+        earlier = collect({s: RUNS / f"{name}-{s}" for s in SERIES},
+                          {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES})
+        for key, by_series in earlier.items():
+            sides[key] = by_series
+            refs.append(key)
+            to_measure.append(key)
     result = {"commit": commit, "against": refs, "codecs": codecs or "all", "clips": clips,
               "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
               "monitor_only": True, "measured": to_measure, "chips": {}}
@@ -642,6 +756,10 @@ def run(a) -> dict:
                                              history_side(calibration_build, s), s, families,
                                              clips) for s in SERIES}
         write_calibration(result["calibrated"], calibration_build)
+    if a.paired:  # each stored reference's pool CPU against its stored history CPU
+        result["history_check"] = {r: {s: calibrate(measured[r][s], history_side(r, s), s,
+                                                     families, clips) for s in SERIES}
+                                   for r in refs if history_of(r) and r in measured}
     factors = calibration()
     result["calibration"] = factors
     for series in SERIES:
@@ -667,9 +785,9 @@ def write_calibration(calibrated: dict, build: str) -> None:
         indent=1) + "\n")
 
 
-def label(commit: str) -> str:
-    entry = history_days().get(commit)
-    return f"{entry['day']} ({commit[:9]})" if entry else commit[:9]
+def label(key: str) -> str:
+    entry = history_days().get(key)
+    return f"{entry['day']} ({key[:9]})" if entry else tag_of(key)
 
 
 def describe(result: dict) -> str:
@@ -682,6 +800,12 @@ def describe(result: dict) -> str:
                      f"[{cal['interval'][0]:.3f}, {cal['interval'][1]:.3f}] over {cal['clips']} "
                      f"clips -> factor {cal['factor']:.3f}; streams identical "
                      f"{cal['streams_identical']}")
+    for ref, by_series in result.get("history_check", {}).items():
+        for series, cal in by_series.items():
+            lines.append(f"  history check {label(ref)} {series}: stored/pool CPU "
+                         f"{cal['measured_ratio']:.3f} [{cal['interval'][0]:.3f}, "
+                         f"{cal['interval'][1]:.3f}] (0.9.0's: the calibration); streams "
+                         f"identical {cal['streams_identical']}")
     for series, by_ref in result["chips"].items():
         refs = list(by_ref)
         lines.append(f"\n{series}: score = dJ + k dCPU (%, negative = better); call at "
@@ -806,6 +930,19 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--calibrate", action="store_true",
                     help=f"also time the history build {CALIBRATION_BUILD} on the pools and "
                          f"store each chip's CPU factor ({CALIBRATION.relative_to(REPO)})")
+    ap.add_argument("--settings-of", metavar="REF",
+                    help="run --commit's code with REF's preset values (engine and codec "
+                         "defaults and preset files) where its build has the parameter: the "
+                         "code's own effect against REF")
+    ap.add_argument("--settings-fallback", metavar="REF",
+                    help="with --settings-of: the values of parameters added since, from this "
+                         "commit (one that restored the old values with newer code)")
+    ap.add_argument("--paired", action="store_true",
+                    help="also time the stored references on the pools, beside the build, and "
+                         "compare against those timings (their history CPU is then checked)")
+    ap.add_argument("--against-measured", action="append", metavar="RUN",
+                    help="also compare against every build of an earlier fast-front run (its "
+                         "name under bench/fastfront/runs, without the chip)")
     ap.add_argument("--dry-run", action="store_true", help="plan and price; submit nothing")
     ap.add_argument("--resume", metavar="RUN",
                     help="collect a run already submitted (its name under bench/fastfront/runs, "

@@ -32,6 +32,13 @@
  },
  "template_commit": "042fd9eb19b7c26b1bc87523eb9c0988818dd23f",
  "history": {
+  "2026-11-23": {
+   "commit": "d52681f9e815ebd520d284d15e21c20c34cc9bd5",
+   "runs": {
+    "c8i": "bp4-fasthist-c8i",
+    "c8g": "bp4-fasthist-c8g"
+   }
+  },
   "2026-11-25": {
    "commit": "93af582292a64790de63b4663fbcd40d88e5fc7f",
    "runs": {

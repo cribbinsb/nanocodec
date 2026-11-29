@@ -33,12 +33,25 @@ def test_build_jobs_swap_only_the_binary_and_interleave_builds(tmp_path):
     template = {"id": "t", "family": "nanocodec-av1@fast~2026-11-28", "input": "clip",
                 "rung": 300, "argv": ["{BIN}/nanocodec-042fd9eb1", "encode", "--x"],
                 "base_family": "nanocodec-av1@fast", "single_key": False, "expected_s": 1.0}
-    jobs = fastfront.build_jobs([template, {**template, "rung": 500}],
-                                {"a" * 40: binary, "b" * 40: binary}, "run")
+    builds = {c * 40: {"commit": c * 40, "binary": binary} for c in "ab"}
+    jobs = fastfront.build_jobs([template, {**template, "rung": 500}], builds, "run")
     assert [j["family"] for j in jobs] == ["nanocodec-av1@fast~" + c * 12 for c in "abba"]
     assert all(j["argv"][1:] == ["encode", "--x"] for j in jobs)
     assert len({j["unit"] for j in jobs}) == 1  # 4 s of work: one unit
     assert [j["unit_order"] for j in jobs] == [0, 1, 2, 3]
     slow = [{**template, "expected_s": 50.0}, {**template, "rung": 500, "expected_s": 50.0}]
-    assert len({j["unit"] for j in fastfront.build_jobs(slow, {"a" * 40: binary,
-                                                             "b" * 40: binary}, "run")}) == 2
+    assert len({j["unit"] for j in fastfront.build_jobs(slow, builds, "run")}) == 2
+
+
+def test_a_settings_build_keeps_its_binary_and_adds_its_parameters(tmp_path):
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"x")
+    template = {"id": "t", "family": "nanocodec-av1@fast~2026-11-28", "input": "clip",
+                "rung": 300, "argv": ["{BIN}/nanocodec-042fd9eb1", "encode"],
+                "base_family": "nanocodec-av1@fast", "single_key": False, "expected_s": 1.0}
+    key = "a" * 40 + fastfront.SETTINGS_SEP + "b" * 40
+    builds = {key: {"commit": "a" * 40, "binary": binary,
+                    "params": {"nanocodec-av1@fast": ["x.y=1"]}}}
+    job, = fastfront.build_jobs([template], builds, "run")
+    assert job["family"] == "nanocodec-av1@fast~" + "a" * 12 + "-at-" + "b" * 9
+    assert job["argv"] == ["{BIN}/nanocodec-" + "a" * 12, "encode", "--param", "x.y=1"]

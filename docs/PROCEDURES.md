@@ -1566,6 +1566,16 @@ python3 -m nceval.fastfront validate       # the subset against the full stored 
   agreeing within noise). It also counts how many of its streams are the history's own.
   Measured 2026-11-29: c8i 0.947 [0.944, 0.950], c8g 1.033 [1.025, 1.041], every stream
   identical to the history's (1608/1608, 1677/1677).
+- **Decomposing a move:** `--settings-of REF [--settings-fallback REF2]` runs `--commit`'s
+  code with REF's effective preset values (engine and codec defaults, slowest.toml,
+  the rung files: tools/ci/check_preset_monotone.py's model), pinned per rung as
+  `--param`. A parameter added since REF takes REF2's value (a later commit that restored
+  old values). That is the code's own effect at fixed settings. `--paired` also times the
+  stored references on the pools beside the build (no factor needed, and their stored CPU
+  is checked); `--against-measured RUN` adds an earlier run's builds as references. On
+  2026-11-29, main's code at 11-25 values, paired against 11-25, gave dJ 0.00 to ±0.2 and
+  dCPU -1 to -13 %: combined front -0.60 % (c8i), -0.45 % (c8g). The 11-25 c8g history
+  CPU sits ~2.6 % below the 11-28 history's (pool check 1.007 against 1.033).
 - **Resume:** `--resume RUN` (the run's name under `bench/fastfront/runs`, without the chip)
   collects a run already submitted, with the same `--commit`/`--against`, and codes nothing.
   Quarantined jobs do not stop a run: it scores what was routed, and each preset compares
