@@ -76,6 +76,56 @@ clip's own round-1 change, given alone because that clip carries most of the cos
 **Quality.** The adoption's own unpriced screen. The full-J leave-one-out on the history protocol
 is pending: it runs through the timed screen path, which is being built.
 
+## Wide re-check and the fast front's outliers (2026-11-29 afternoon)
+
+**The fast front's big settings moves were two clips.** Main's settings against 11-25's (both on
+main's code, fast front run 20261129-111253) scored av1@veryfast -8.8 / -9.7, h264@veryfast
+-5.9 / -7.2 and h264@slower -3.6 / -3.3 for 11-25's values. Per clip, nearly all of it is
+`ho_wm_texture_nohsngithiang_falls` (a waterfall: -11.9, -36.8, -28.6 % dJ) and, at AV1,
+`hob_vcd2_7b68...` (-22.8 %); the other eight clips move about -1.5. The confirming dev screens
+(12 DEV clips) did not confirm the whole pin sets: av1@veryfast +1.32 / +1.53, h264@veryfast
++0.26 / +0.41 (DOES NOT IMPROVE). So the pin sets were not landed.
+
+**Bisect of the two clips** (4 rates, PSNR-YUV BD against main, each 11-25 pin alone; build box,
+2 min): the loss is one pin per rung.
+
+| rung | culprit (11-25 value, dropped since) | texture falls | vcd2 | everything else |
+|---|---|---|---|---|
+| av1@veryfast | `gate.partial_transform_min_quantizer` 0.5 | -18.6 % | -39.2 % | each under 1.2 % |
+| h264@veryfast | `decision.exact_finalists` 2 (lost at the 11-23 baseline reset, d59c940fb) | -38.7 % | -1.3 % | `adapt.refine` 1: vcd2 -9.1 % |
+| h264@slower | `refs.second` 2, `refs.second_full` 1 | -27.6 % | +0.7 % | the first-key group helps vcd2 (+13.9 % without it) |
+
+**Wide stage** (`devscreen.py select-wide`, 16 fresh dev-pool clips disjoint from the DEV set,
+NC_DEV_SET; the reliability doc's design): c8i figures (c8g stalled at the account stop line,
+below), score [95 % interval]:
+
+| arm | dJ | dCPU | score | decision |
+|---|---|---|---|---|
+| h264@veryfast `decision.exact_finalists=2` | -2.63 % | +4.40 % | -1.10 [-2.40, -0.21] | landed |
+| h264@veryfast `adapt.refine=1` (target 0.02) | -0.29 % | -0.12 % | -0.33 [-0.89, +0.07] | not significant; left |
+| h264@veryfast 11-25 pin set | -2.64 % | +4.55 % | -1.05 [-2.27, -0.26] | the finalists carry it |
+| av1@veryfast `gate.partial_transform_min_quantizer=0.5` | -1.14 % | +0.69 % | -0.75 [-2.06, +0.32] | see below |
+| av1@veryfast 11-25 pin set | -2.70 % | +1.88 % | -1.62 [-2.69, -0.61] | dev 12: +1.32 / +1.53; not landed |
+| av1@faster gate 0.5 | -0.22 % | +0.17 % | -0.15 [-0.77, +0.29] | neutral; left |
+| h264@slower `refs.second=2, second_full=1` | +0.86 % | +22.98 % | +1.14 [+0.56, +1.71] | BACK: main's slower kept |
+| h264@slower 11-25 pin set | +0.82 % | +59.2 % | +1.53 [-1.49, +4.51] | BACK: main's slower kept |
+
+h264@slower: the texture clip's -28.6 % is the second reference on fine repeating texture; on the
+pool it costs +23 % CPU for no quality, so it stays off. A repair candidate: the second reference
+gated on a pre-analysis texture/periodicity measure.
+
+**`rate.startup_temporal_ref` 0.18 taken out of every codec.** Its replay gain (22 rungs of
+12-clip screens) was 83 % one clip (pool_bodycam_knife_drawn_04). On the 16 wide clips at each
+codec's medium, taking it out scored: AV1 -0.54 / -0.53, AV2 -0.13 / -0.12, VVC -0.53 / -0.59
+(c8i / c8g), H.264 -0.79, HEVC -0.11, VP9 -0.17 (c8i). Every clip within about +-0.6 but a
+10 fps dark start (vc1k ... slowmotion_darklight) at about -12: a heavy-tailed effect either way,
+not a front gain. By the reliability doc's stage-one rule (keep only if the 16 clips' mean favours
+it) it comes out.
+
+**The R2 first-key refinement group holds.** Setting it back to 11-25 (qp 0, frame 1, shoulders
+1.5, cam scale 4) on the 16 wide clips: AV1 +1.74 / +1.79, AV2 +3.72 / +3.75, HEVC +1.68 / +1.69,
+H.264 +2.53 (c8i): kept everywhere it is on.
+
 ## Removed from the defaults
 
 | change (commit) | rung | CPU it cost, c8i / c8g (videocall c8i) | its quality evidence | why it fails the gate | where the CPU goes | fix candidate |
