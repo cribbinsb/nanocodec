@@ -132,6 +132,25 @@ it) it comes out.
 1.5, cam scale 4) on the 16 wide clips: AV1 +1.74 / +1.79, AV2 +3.72 / +3.75, HEVC +1.68 / +1.69,
 H.264 +2.53 (c8i): kept everywhere it is on.
 
+**Fast front of the head after these landings** (8e6ff6889, 30 clips, paired on the same boxes
+against 11-25 and 0.9.0; run 20261129-141630-8e6ff6889d82): front gap (BD-J at equal speed,
+negative = better) c8i / c8g.
+
+| codec | vs 11-25 | vs 0.9.0 |
+|---|---|---|
+| AV1 | +0.11 / -0.14 neutral | -0.34 / -0.37 neutral |
+| AV2 | +0.04 / +0.00 neutral | -0.16 / -0.21 neutral |
+| H.264 | -3.11 / -2.50 FORWARD | -0.57 / -0.61 neutral |
+| HEVC | -1.73 / -1.49 FORWARD | -0.40 / -0.24 (FORWARD c8i) |
+| VP9 | -0.19 / -0.52 FORWARD | -0.46 / -0.42 neutral |
+| VVC | -0.53 / -0.30 (FORWARD c8i) | -0.55 / -0.40 (FORWARD c8i) |
+| combined | -0.66 [-1.06, +0.24] / -0.28 [-0.86, +0.91] neutral | -0.85 [-1.39, -0.32] / -0.65 [-1.26, -0.01] FORWARD |
+
+Still BACK against 11-25 per preset: av1@veryfast +5.88 / +3.52 (dJ +5.9 / +5.2 %; the partial
+transform gate is on its adoption screen) and h264@slower +1.77 / +1.75 (dJ +2.3 %, CPU -42 %;
+its restore was BACK on the wide dev clips, +1.14 to +1.53: the history clips and the dev pool
+disagree at this rung's tiny k).
+
 **Tooling found on the way (all landed 2026-11-29):** the account's stop line is re-read live
 (2b8d840cf); land.sh's detached prebuild no longer holds the shared checkout's sync lock
 (2b8d840cf); a pool box that holds work but writes no record for 8 min is given up (d159d53ee;
