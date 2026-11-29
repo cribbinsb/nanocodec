@@ -205,3 +205,11 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
+
+# The bilinear ranking's winner refinement gate adapts per clip and frame role (adapt.refine,
+# as on H.264 Veryfast; ee61d9e89, docs/analysis/adaptive-thresholds-2026-11-23.md). Replayed
+# 2026-11-29 on the 11-23 baseline through the timed front gate (docs/analysis/
+# remediation-2026-11-28.md "VP9 replay chain"): k 0.279, J +0.09 %, CPU -0.65 % (c8i) /
+# -0.59 % (c8g), score -0.10 / -0.08, IMPROVES THE FRONT.
+adapt.refine = 1
+adapt.refine_target = 0.02

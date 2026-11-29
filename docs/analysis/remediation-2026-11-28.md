@@ -74,5 +74,9 @@ slope; score = dJ + k dCPU, kept only when below 0 on both chips). Figures are c
 | structure.unified 1 (614de0397) | fast | -0.69 % | +1.53 / +1.04 % | -0.42 / -0.51 | kept |
 | R2 first-key refinement set (e16600efe, 4c5f3b587) | fast | +1.02 % | +1.39 / +1.70 % | +1.26 / +1.32 | rejected; repairs on screen |
 | R2 first-key refinement set | medium | +0.36 % | +3.40 / +3.01 % | +0.92 / +0.86 | rejected; repairs on screen |
+| adapt.refine 1, refine_target 0.02 (ee61d9e89) | faster | +0.09 % | -0.65 / -0.59 % | -0.10 / -0.08 | kept |
+| veryfast retune without key moves (bce151b85) | veryfast | -1.47 % | -2.58 / -1.59 % | -2.54 / -2.13 | kept |
+| R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
-Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`.
+Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
+`20261129-vp9-chain-r1-faster-veryfast.json` (same directory).
