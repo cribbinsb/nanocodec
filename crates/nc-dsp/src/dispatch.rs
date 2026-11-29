@@ -404,6 +404,8 @@ impl Dsp {
         dsp.vvc_refinement = crate::vvc_refinement::kernels(Isa::Avx512);
         dsp.vvc_mts = crate::vvc_mts::kernels(Isa::Avx512);
         dsp.h264_intra_8x8 = crate::h264_intra::kernel(Isa::Avx512);
+        dsp.av1_directional = crate::av1_intra::directional(Isa::Avx512);
+        dsp.av1_smooth_paeth = crate::av1_intra::smooth_paeth(Isa::Avx512);
         dsp.nn = crate::nn::kernels(Isa::Avx512);
         dsp.high.install_avx512();
         Some(dsp)
