@@ -212,3 +212,10 @@ rate.key_cap_buffer_first = 0.8
 # IMPROVES THE FRONT.
 decision.subpel_quarter_predict = 1
 vp9.residual_bits_per_level = 3.7
+
+# The best 2 bilinear sub-pel finalists re-ranked on VP9's exact 8-tap luma filter
+# (decision.exact_finalists, 96363bc76; this rung ranks bilinear, vp9.exact_ranking 0). Replayed
+# 2026-11-29 on the retune above through the timed front gate (docs/analysis/
+# remediation-2026-11-28.md "VP9 replay chain"): k 0.412, J -2.79 %, CPU +4.28 % (c8i) /
+# +5.11 % (c8g), score -1.02 / -0.68, IMPROVES THE FRONT.
+decision.exact_finalists = 2

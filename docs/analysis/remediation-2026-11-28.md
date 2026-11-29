@@ -77,6 +77,7 @@ interval lies below 0 or the score is at most -0.10). Figures are c8i / c8g.
 | R2 first-key refinement set | medium | +0.36 % | +3.40 / +3.01 % | +0.92 / +0.86 | rejected; repairs on screen |
 | adapt.refine 1, refine_target 0.02 (ee61d9e89) | faster | +0.09 % | -0.65 / -0.59 % | -0.096 [-0.26, +0.05] / -0.079 [-0.24, +0.06] | rejected under the 2026-11-29 threshold (interval below 0 or score <= -0.10 on both chips); landed in 726f37ce1, taken out again |
 | veryfast retune without key moves (bce151b85) | veryfast | -1.47 % | -2.58 / -1.59 % | -2.54 / -2.13 | kept |
+| decision.exact_finalists 2 (96363bc76) | veryfast (on the retune) | -2.79 % | +4.28 / +5.11 % | -1.02 [-2.31, -0.03] / -0.68 [-1.71, +0.08] | kept |
 | R2 first-key refinement set | faster (on adapt.refine) | +0.32 % | -0.83 / -0.53 % | +0.09 / +0.17 | rejected |
 
 Results: `~/nanocodec-data/bench/devscreen/results/20261129-vp9-chain-r1r2-recovered.json`,
