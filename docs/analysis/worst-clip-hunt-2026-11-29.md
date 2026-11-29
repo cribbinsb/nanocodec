@@ -254,18 +254,42 @@ x1.019, worst +28.0 % (otw_homes_00015).
 H.264's gate already takes most of what layering offers. The low-light losses are a narrower
 lever (a low-light or noise term in the gate) for later.
 
-## Expected front gain
+## Outcome
 
-| fix | gain | CPU | status |
-|---|---|---|---|
-| D1 overshoot lift | about -0.3 % J at H.264 and AV1 medium on the 30-clip set (one clip -10..-14 %) | about -0.5 % | landed off; needs the pool screen |
-| D2 gate re-fit | up to -1.4..-3 % at HEVC, VP9 and AV1 (the oracle bound) | lower | needs a tune study |
-| D3 fine-floor gate at medium | -2..-4 % quality on the fixed-camera class | +10-25 % on those clips | the inclusion gate decides |
+| fix | verdict | numbers |
+|---|---|---|
+| D1 fade lift | DOES NOT IMPROVE (H.264 medium) | +0.26 / +0.25 over 63 clips; the bodycam that carried it is fixed by the compensable guard; not re-screened |
+| D3 camera-gated 8x8 floor | DOES NOT IMPROVE (HEVC medium, stage 1) | dJ -0.57 %, dCPU +13.5 %, score +0.86 |
+| D2 layer-gate re-fit | stopped at separability | pool oracle -1.03 %; best threshold set +0.03 % |
+| H.264 flat | no gain | +0.44 %, CPU x1.019 |
+
+No stream-changing change landed. The front is unchanged; the fast front was skipped.
+
+**Landed.**
+- `rate.level_step_overshoot` with its still and compensable guards, off (98ddc60aa,
+  de36b078d).
+- The stop line to $965 (577930695).
+- This write-up.
+
+**Spend.** About $0.3 on the pools: the ledger read $950.17 before the two screens and $950.47
+after.
+
+**Method lesson.** The fast-front set (30 clips) over-represents smooth drone and waterfall
+content: its per-clip levers came out about 3x larger than on the dev pool (layering oracle -3.0
+against -1.0 %). Size whole-clip fixes on dev-pool labels before screening.
+
+**Open, not pursued.**
+- D4: the fireworks key-frame size, for the key-frame work.
+- D5: H.264's gap to x264 on moving detailed content.
+- A low-light or noise term for H.264's layer gate (flat wins -5..-14 % on low light).
 
 ## Records
 
-- Ledger ideas: `worst-clip-fade-level-step-lift` (held), `worst-clip-adaptive-layer-gate`
-  (remediate), `worst-clip-fixed-camera-8x8-floor` (remediate).
-- Experiment specs and results:
-  `~/nanocodec-data/worktrees/worst-clip-hunt/remote-out/hunt/{b1..b5,s1..s3}` (deleted when the
-  worktree is cleaned).
+- Ledger ideas, all rejected:
+  - `worst-clip-fade-level-step-lift`
+  - `worst-clip-adaptive-layer-gate`
+  - `worst-clip-fixed-camera-8x8-floor`
+  - `worst-clip-h264-flat-vs-gated`
+- The two screens' rows: nceval.quick, 2026-11-29.
+- The experiment files (build-box specs and per-clip outputs) were deleted with the worktree;
+  the numbers above are the record.
