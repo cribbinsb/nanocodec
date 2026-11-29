@@ -891,6 +891,20 @@ impl Av1Pixel for u16 {
             |e, k, dst| unsafe { (intra.smooth_u16)(e, k, dst) },
             // SAFETY: `high` matches this CPU.
             |win, weight, out| unsafe { (intra.run_u16)(win, weight, out) },
+            |angle, edge_filter, dst| {
+                #[cfg(target_arch = "aarch64")]
+                if (1..90).contains(&angle)
+                    && edges.depth().bits() <= 12
+                    && kernels.dsp.isa() != crate::Isa::Scalar
+                {
+                    // All AArch64 SIMD tables include NEON.
+                    crate::av1_intra::zones_word_neon::above(edges, angle, edge_filter, dst);
+                    return true;
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                let _ = (angle, edge_filter, dst);
+                false
+            },
             None,
             kind,
             dst,

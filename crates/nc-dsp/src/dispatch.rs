@@ -569,6 +569,7 @@ impl Dsp {
             |e, k, dst| unsafe { (intra.smooth_u8)(e, k, dst) },
             // SAFETY: `self.high` matches this CPU's supported ISA.
             |win, weight, out| unsafe { (intra.run_u8)(win, weight, out) },
+            |_, _, _| false,
             zones.as_ref().map(|kernel| kernel as _),
             kind,
             dst,

@@ -26,11 +26,13 @@ pub mod cfl;
 mod directional;
 mod edge;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) use directional::with_both;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) use directional::with_one_edge;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use directional::{ZONE_TABLE, ZONE2_MARGIN, Zone};
 pub(crate) use directional::{ZoneBlock, ZoneKernel};
-#[cfg(target_arch = "x86_64")]
-pub(crate) use directional::{with_both, with_one_edge};
 
 use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
 
@@ -440,6 +442,7 @@ impl<T: Sample> BlockEdges<T> {
             Self::paeth_scalar,
             Self::smooth,
             crate::intra_prediction::directional::interpolate_run,
+            |_, _, _| false,
             None,
             kind,
             dst,
@@ -458,13 +461,15 @@ impl<T: Sample> BlockEdges<T> {
 
     /// [`Self::predict_with`] with custom rectangular Paeth, Smooth, and
     /// directional run kernels, and the whole-block directional kernel
-    /// `zones` if this ISA has one.
+    /// `zones` if this ISA has one. A checked directional entry can handle
+    /// the block through `try_directional` on its supported shapes.
     pub(crate) fn predict_full(
         &self,
         square: impl FnOnce(&IntraEdges<T>, Square, &mut PlaneViewMut<'_, T>),
         rect_paeth: impl FnOnce(&Self, &mut PlaneViewMut<'_, T>),
         rect_smooth: impl FnOnce(&Self, IntraKind, &mut PlaneViewMut<'_, T>),
         rect_run: impl Fn(&[T], usize, &mut [T]),
+        try_directional: impl Fn(u16, Option<EdgeFilterCtx>, &mut PlaneViewMut<'_, T>) -> bool,
         zones: Option<ZoneKernel<'_, T>>,
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_, T>,
@@ -477,22 +482,23 @@ impl<T: Sample> BlockEdges<T> {
         if w == h {
             match kind {
                 IntraKind::Dc => return dst.fill(self.dc()),
-                IntraKind::Directional {
-                    angle,
-                    edge_filter: None,
-                } => return square(&self.square, Square::Angle(angle), dst),
-                IntraKind::Directional {
-                    angle,
-                    edge_filter: Some(ctx),
-                } => match directional::prepared_square(self, angle, ctx) {
-                    directional::PreparedSquare::Unchanged => {
+                IntraKind::Directional { angle, edge_filter } => {
+                    if try_directional(angle, edge_filter, dst) {
+                        return;
+                    }
+                    let Some(ctx) = edge_filter else {
                         return square(&self.square, Square::Angle(angle), dst);
+                    };
+                    match directional::prepared_square(self, angle, ctx) {
+                        directional::PreparedSquare::Unchanged => {
+                            return square(&self.square, Square::Angle(angle), dst);
+                        }
+                        directional::PreparedSquare::Filtered(prepared) => {
+                            return square(&prepared, Square::Angle(angle), dst);
+                        }
+                        directional::PreparedSquare::Upsampled => {}
                     }
-                    directional::PreparedSquare::Filtered(prepared) => {
-                        return square(&prepared, Square::Angle(angle), dst);
-                    }
-                    directional::PreparedSquare::Upsampled => {}
-                },
+                }
                 _ => return square(&self.square, Square::Mode(square_mode(kind)), dst),
             }
         }
@@ -503,7 +509,9 @@ impl<T: Sample> BlockEdges<T> {
                 rect_smooth(self, kind, dst);
             }
             IntraKind::Directional { angle, edge_filter } => {
-                directional::predict_with_run(self, angle, edge_filter, dst, rect_run, zones);
+                if w == h || !try_directional(angle, edge_filter, dst) {
+                    directional::predict_with_run(self, angle, edge_filter, dst, rect_run, zones);
+                }
             }
         }
     }

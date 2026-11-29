@@ -248,7 +248,7 @@ pub(super) fn predict<T: Sample>(
 }
 
 /// Pass the prepared one-edge geometry to the target feature kernel.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
 pub(crate) fn with_one_edge<const LEFT: bool>(
     edges: &BlockEdges<u16>,
