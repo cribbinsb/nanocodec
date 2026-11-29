@@ -112,3 +112,11 @@ rate.first_key_refine_cam_scale = 2
 rate.r1_inter_min_3 = 1
 rate.r1_rd_split = 1
 rate.r1_lambda_scale = 0.7
+
+# The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its 0.4,
+# rising to 1.0 on fixed-camera scenes; the first key keeps 1.0. Timed dev screen on the above
+# (2026-11-29): dJ +0.31 %, dCPU -0.48 / -0.51 %, score +0.23 / +0.23 (c8i / c8g), kept
+# under the owner's key-frame allowance (smaller keys, at most +0.3). 0.4 scored +0.65 / +0.74.
+rate.key_cap_buffer = 0.7
+rate.key_cap_buffer_first = 1
+rate.key_cap_buffer_still = 1

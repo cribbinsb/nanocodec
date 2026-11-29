@@ -211,6 +211,10 @@ slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % inte
 | R2 repair 2 (refinement alone), on startup_temporal_ref | veryslow | -1.08 % | +0.46 / +0.47 % | -1.05 / -1.05 | kept (veryslow.toml) |
 | rate.key_cap_buffer 0.4, first 1, still 1, on startup_temporal_ref + base_mc_aq | medium | +0.60 % | -0.40 / -0.26 % | +0.53 / +0.56 | rejected (past +0.3) |
 | rate.aq_strength repair (0.5), on startup_temporal_ref + base_mc_aq | medium | -0.02 % | +4.38 / +4.49 % | +0.79 / +0.81 | rejected: remediate |
+| key cap repair: rate.key_cap_buffer 0.7, first 1, still 1, on startup_temporal_ref + R2 refinement | fast | +0.31 % | -0.48 / -0.51 % | +0.23 [+0.05, +0.43] / +0.23 [+0.05, +0.42] | kept under the key-frame allowance (<= +0.3) |
+| rate.base_mc_aq_qp 4, on startup_temporal_ref | faster | -0.22 % | +1.02 / +1.01 % | -0.12 / -0.12 | kept |
+| rate.key_aq_qp 4, on startup_temporal_ref | faster | -0.00 % | -0.06 / -0.13 % | -0.01 / -0.02 | rejected |
+| rate.base_mc_aq_qp 4, on startup_temporal_ref + R2 refinement | slow | -0.25 % | +0.23 / +0.14 % | -0.22 / -0.23 | kept |
 
 Not replayed (no VVC CBR stream change): constant_qp, the default-off engine additions, the
 fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key_model 2 only;
