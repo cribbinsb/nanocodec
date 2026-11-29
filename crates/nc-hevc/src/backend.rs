@@ -1596,9 +1596,12 @@ impl CodecBackend for HevcBackend {
         // at 1 key in 150 and in 300 frames, CPU per share on Graviton 3/4 and
         // Zen 5 at the rung's front k): J -0.68 % [-1.26, -0.10] at 1/150, -0.25 % [-0.64, +0.25] at 1/300, mean -0.47 % [-0.82, -0.08] BETTER (n 68), CPU +1.89 / +0.93 %. Fast and faster pin it off;
         // slow and slower search more (margins 1.1-1.5), so the ladder stays
-        // monotonic.
+        // monotonic. The margin narrowed to 1.3 in the timed front gate replay
+        // (2026-11-29, a repair of 3d8150112, which turned the search off: score
+        // +0.02 / +0.03): on the R2 first key, dJ -0.30 %, dCPU -0.12 / -0.28 %,
+        // score -0.31 [-0.78, +0.05] (c8i) / -0.33 [-0.79, +0.03] (c8g), k 0.106.
         ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.8474),
+        ("planner.key_rd_margin", 1.3),
         // Motion and sub-pel exits as linear threshold shifts (G2,
         // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
         // exits looser on non-base frames, zero-vector seeds and noisy
