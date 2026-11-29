@@ -69,6 +69,12 @@ fast −0.02 / −0.04 (numbers above; stripped header bytes over preset_identit
 AV1 10350 → 11550, AV2 5745 → 6621, HEVC 6660 → 7740, VVC 6030 → 6930). Fix candidates: the
 timing information only on keys or sequence headers; and the header bits pre-charged to rate
 control as a fixed overhead, so the coded frames do not absorb them.
+The same holds for `stream.encoder_info`'s metadata on every key (on by default again since
+7cc76ef49): in static_recovery's low-rate starved-key check it moved AV1 Veryfast's layered
+recovery from passing to 47.94 against 51.25 dB at frame 28 (bisected 2026-11-29: 7cc76ef49^
+passes, 7cc76ef49 fails, main with `stream.encoder_info 0` passes). Fix candidate: pre-charge the
+key-frame metadata OBU to rate control as a fixed overhead, so it does not starve keys in low-rate
+starts. Meanwhile the test codes without it, as the benchmark and dev screens do.
 
 ## VP9 replay chain (2026-11-29)
 

@@ -143,6 +143,11 @@ fn encode<B: CodecBackend>(
     // Isolate mid-stream `persist.reuse` recovery after STARVED_KEY from
     // the one-time frame-2 R2 first-key boost on the undisturbed stream.
     params.set("rate.first_key_refine_qp", 0.);
+    // The encoder information metadata on every key (stream.encoder_info, on by default since
+    // 7cc76ef49) costs a starved key at these test rates enough bits to move AV1 Veryfast's
+    // layered recovery (frame 28: 47.94 against 51.25 dB): the check is of the reuse term, not
+    // of metadata, so it codes without it.
+    params.set("stream.encoder_info", 0.);
     if !reuse {
         // The control arm also drops layer propagation: on a preset that
         // runs it (AV1 slow and slower), the moving half's coarser base
