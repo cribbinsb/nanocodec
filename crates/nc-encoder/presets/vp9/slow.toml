@@ -41,13 +41,3 @@ rate.key_cap_buffer_first = 0.8
 # at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0.28, -0.03] / -0.17 [-0.31, -0.06].
 rate.base_mc_aq_qp = 4
 
-# Chroma held at the luma quantizer on fine frames and ramped 14 qindex finer from qindex 120 to
-# 180 (83bb61993's mechanism, its window moved up as the chain's repair), replayed 2026-11-29 on
-# the 11-23 baseline plus startup_temporal_ref, base_mc_aq_qp 4 and the stillness key cap through
-# the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"): k 0.091,
-# J -0.21 %, CPU -0.16 % (c8i) / -0.24 % (c8g), score -0.22 [-0.51, +0.07] / -0.23 [-0.51, +0.06].
-# The original 90..150 window cost +0.18 / +0.16; slower and medium do not take either.
-vp9.chroma_delta_q = 0
-vp9.chroma_delta_q_coarse = -14
-vp9.chroma_delta_q_coarse_start = 120
-vp9.chroma_delta_q_coarse_end = 180
