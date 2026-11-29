@@ -726,9 +726,10 @@ shared AV1 filter arithmetic. These BSD-2-Clause sources credit
 VideoLAN/dav1d authors (2018), Martin Storsjo (2015 in `util.S`, 2019 in
 `loopfilter.S`), and Janne Grunau (2015 in `util.S`).
 
-Ideas only, no code: `crates/nc-dsp/src/constant_add/` adds a DC-only
-residual to 8-bit samples as a saturating byte add and subtract, as the DC
-paths of dav1d 1.5.4's `src/x86/itx_avx2.asm` do.
+Ideas only, no code: `crates/nc-dsp/src/constant_add/` uses a broadcast
+DC-only residual as in dav1d 1.5.4's `src/x86/itx_avx2.asm`. Its saturating
+byte add and subtract implement the reconstruction in byte lanes. The
+reference widens the predictors to words before adding the residual.
 
 High-bit-depth (`u16`, 10- and 12-bit) and shared `u8`/`u16` AV1 SIMD
 (`crates/nc-dsp/`), reimplemented in Rust over our lane types from dav1d
