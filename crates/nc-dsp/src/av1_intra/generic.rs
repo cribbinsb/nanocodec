@@ -208,6 +208,10 @@ pub(crate) use filter_patch_kernel;
 /// Instantiates one ISA's kernels: Paeth on `$v8` (4x4 two rows per
 /// vector) and `$wide`; smooth through the ISA module's own `smooth` from
 /// 8x8 (4x4 is the scalar code, which measured faster).
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 macro_rules! av1_intra_kernels {
     ($(#[$attr:meta])*; $v8:ty, $wide:ty) => {
         $(#[$attr])*
@@ -236,4 +240,8 @@ macro_rules! av1_intra_kernels {
     };
 }
 
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use av1_intra_kernels;

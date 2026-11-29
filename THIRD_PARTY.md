@@ -498,6 +498,8 @@ template addressing and overlap schedule in dav1d 1.5.4
 The byte DC and axial intra stores in
 `crates/nc-dsp/src/intra_prediction/row_fill.rs` use the four-row grouping
 of dav1d 1.5.4's `src/x86/ipred_avx2.asm`.
+The narrow byte smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_avx2.rs`
+uses the grouped byte pairs and biased word average from the same source.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d

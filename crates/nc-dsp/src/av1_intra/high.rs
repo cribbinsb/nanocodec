@@ -599,7 +599,7 @@ unsafe fn cfl_predict_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! high_intra_isa {
-    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path, $zones_u8:expr) => {
+    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path, $zones_u8:expr, $smooth_narrow:expr) => {
         mod $mod_name {
             use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 
@@ -684,6 +684,14 @@ macro_rules! high_intra_isa {
                 kind: IntraKind,
                 dst: &mut PlaneViewMut<'_, u8>,
             ) {
+                let narrow: Option<super::SmoothBlockFn<u8>> = $smooth_narrow;
+                if let Some(narrow) = narrow
+                    && edges.shape().0 <= 8
+                {
+                    // SAFETY: the packed byte kernel takes this prepared shape.
+                    unsafe { narrow(edges, kind, dst) };
+                    return;
+                }
                 // SAFETY: target_feature enabled by wrapper.
                 unsafe { smooth_block_lanes::<u8, $v4, $v8, $vwide>(edges, kind, dst) };
             }
@@ -757,7 +765,8 @@ high_intra_isa!(
     crate::simd::avx2::I16x8,
     crate::simd::avx2::I16x16,
     super::super::avx2::run_u8,
-    Some(super::super::zones_avx2::zones)
+    Some(super::super::zones_avx2::zones),
+    Some(crate::intra_prediction::smooth_avx2::block)
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -768,7 +777,8 @@ high_intra_isa!(
     crate::simd::avx2::I16x8,
     crate::simd::avx512_i16::I16x32,
     super::super::avx2::run_u8,
-    Some(super::super::zones_avx2::zones)
+    Some(super::super::zones_avx2::zones),
+    Some(crate::intra_prediction::smooth_avx2::block)
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -779,5 +789,6 @@ high_intra_isa!(
     crate::simd::neon::I16x8,
     crate::simd::neon::I16x8,
     super::super::neon::run_u8,
-    Some(super::super::zones_neon::zones)
+    Some(super::super::zones_neon::zones),
+    None
 );

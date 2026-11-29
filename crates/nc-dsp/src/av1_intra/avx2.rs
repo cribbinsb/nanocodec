@@ -7,33 +7,58 @@
 //! alone: seven multiplies and scalar gathers). Directional prediction runs
 //! its interpolation with the shared directional run (`crate::intra_runs`,
 //! byte multiply-adds) and transposes its column tiles 8x8 in registers.
-//! Smooth blends in unsigned 16-bit lanes (`smooth`); Paeth is the generic
-//! code.
+//! Smooth groups narrow byte blocks and blends wide rows in unsigned
+//! 16-bit lanes. Paeth uses the generic kernels.
 
 #![allow(clippy::inline_always)]
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi16, _mm_and_si128, _mm_avg_epu16, _mm_cvtepu8_epi16,
-    _mm_cvtsi128_si32, _mm_extract_epi32, _mm_insert_epi8, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_maddubs_epi16, _mm_mullo_epi16, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8,
-    _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_srai_epi16, _mm_srli_epi16, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_xor_si128, _mm256_add_epi16, _mm256_and_si256,
-    _mm256_avg_epu16, _mm256_castsi256_si128, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
-    _mm256_mullo_epi16, _mm256_set1_epi16, _mm256_srli_epi16, _mm256_sub_epi16, _mm256_xor_si256,
+    __m256i, _mm_add_epi16, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_insert_epi8, _mm_loadl_epi64,
+    _mm_loadu_si128, _mm_maddubs_epi16, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8,
+    _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_srai_epi16, _mm_storeu_si128, _mm256_add_epi16,
+    _mm256_and_si256, _mm256_avg_epu16, _mm256_castsi256_si128, _mm256_cvtepu8_epi16,
+    _mm256_extracti128_si256, _mm256_mullo_epi16, _mm256_set1_epi16, _mm256_srli_epi16,
+    _mm256_sub_epi16, _mm256_xor_si256,
 };
 
 use nc_common::PlaneViewMut;
 
+use crate::intra_prediction::av1_block::IntraKind;
 use crate::intra_prediction::directional::DirectionalKernels;
 use crate::intra_prediction::filter::{
     FILTER_INTRA_MAX_SIZE, FILTER_TAP_PAIRS, FilterGrid, FilterIntraMode, SCALE_BITS,
 };
 use crate::intra_prediction::{IntraEdges, IntraMode, SMOOTH_SHIFT, smooth_weights};
 
-super::generic::av1_intra_kernels!(#[target_feature(enable = "avx2")];
-    crate::simd::avx2::I16x8,
-    crate::simd::avx2::I16x16
-);
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn smooth_paeth(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+    use crate::simd::avx2::{I16x8, I16x16};
+
+    let n = edges.size();
+    // SAFETY: AVX2 is enabled and the prepared edges cover the block.
+    unsafe {
+        match mode {
+            IntraMode::Paeth if n == 4 => super::generic::paeth_4x4::<I16x8>(edges, dst),
+            IntraMode::Paeth if n == 8 => super::generic::paeth::<I16x8>(edges, dst),
+            IntraMode::Paeth => super::generic::paeth::<I16x16>(edges, dst),
+            _ if n <= 8 => {
+                assert!(dst.width() == n && dst.height() == n);
+                let kind = match mode {
+                    IntraMode::SmoothVertical => IntraKind::SmoothVertical,
+                    IntraMode::SmoothHorizontal => IntraKind::SmoothHorizontal,
+                    _ => IntraKind::Smooth,
+                };
+                crate::intra_prediction::smooth_avx2::predict(
+                    edges.above_row(),
+                    edges.left_column(),
+                    kind,
+                    dst,
+                );
+            }
+            _ => smooth(edges, mode, dst),
+        }
+    }
+}
 
 /// Patch width and height (`filter`'s 4x2 patches).
 const PATCH_W: usize = 4;
@@ -103,9 +128,8 @@ pub(crate) unsafe fn filter_patches(
     }
 }
 
-/// Outputs per step of the smooth kernels: a 128-bit and a 64-bit row.
+/// Outputs per step of the wide smooth kernel.
 const STEP: usize = 16;
-const HALF_STEP: usize = 8;
 
 /// AVX2 directional kernels.
 struct Avx2Directional;
@@ -197,34 +221,8 @@ fn smooth16(mode: IntraMode, row: SmoothRow, top: __m256i, wx: __m256i) -> __m25
     }
 }
 
-/// [`smooth16`] on eight lanes.
-#[inline(always)]
-fn smooth8(mode: IntraMode, row: SmoothRow, top: __m128i, wx: __m128i) -> __m128i {
-    // SAFETY: AVX2 is enabled (the caller's target feature); register
-    // operations only.
-    unsafe {
-        let vertical = _mm_add_epi16(
-            _mm_mullo_epi16(top, _mm_set1_epi16(row.wy)),
-            _mm_set1_epi16(row.vertical),
-        );
-        let horizontal = _mm_add_epi16(
-            _mm_mullo_epi16(wx, _mm_set1_epi16(row.slope)),
-            _mm_set1_epi16(row.horizontal),
-        );
-        let sum = match mode {
-            IntraMode::Smooth => {
-                let carry = _mm_and_si128(_mm_xor_si128(vertical, horizontal), _mm_set1_epi16(1));
-                _mm_sub_epi16(_mm_avg_epu16(vertical, horizontal), carry)
-            }
-            IntraMode::SmoothVertical => vertical,
-            _ => horizontal,
-        };
-        _mm_srli_epi16::<8>(_mm_add_epi16(sum, _mm_set1_epi16(SMOOTH_ROUND)))
-    }
-}
-
 /// AV1 smooth prediction (§7.11.2.6) of `mode`, one of the three smooth
-/// modes, on a side of 8 or more: 16 outputs per step (8 on 8x8).
+/// modes, on a side of 16 or more.
 #[target_feature(enable = "avx2")]
 unsafe fn smooth(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
     // One inlined copy per mode, so that no row tests the mode again.
@@ -246,7 +244,7 @@ unsafe fn smooth(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>
 #[inline(always)]
 unsafe fn smooth_rows(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
     let n = edges.size();
-    assert!(n >= HALF_STEP && dst.width() == n && dst.height() == n);
+    assert!(n >= STEP && dst.width() == n && dst.height() == n);
     let (above, left) = (edges.above_row(), edges.left_column());
     let weights = smooth_weights(n);
     let (bottom, right) = (left[n - 1], above[n - 1]);
@@ -256,16 +254,6 @@ unsafe fn smooth_rows(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMu
         for (y, (&wy, &l)) in weights.iter().zip(left).enumerate() {
             let row = SmoothRow::new(wy, l, bottom, right);
             let out = &mut dst.row_mut(y)[..n];
-            if n == HALF_STEP {
-                let top = _mm_cvtepu8_epi16(_mm_loadl_epi64(above[..HALF_STEP].as_ptr().cast()));
-                let wx = _mm_cvtepu8_epi16(_mm_loadl_epi64(weights[..HALF_STEP].as_ptr().cast()));
-                let value = smooth8(mode, row, top, wx);
-                _mm_storel_epi64(
-                    out[..HALF_STEP].as_mut_ptr().cast(),
-                    _mm_packus_epi16(value, value),
-                );
-                continue;
-            }
             for x0 in (0..n).step_by(STEP) {
                 let top =
                     _mm256_cvtepu8_epi16(_mm_loadu_si128(above[x0..][..STEP].as_ptr().cast()));
