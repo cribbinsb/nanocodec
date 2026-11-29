@@ -327,6 +327,8 @@ def pareto(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
 def front_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> float | None:
     """The mean of front(a) - front(b) in BD-J over the log speed range both fronts span
     (each front its Pareto points joined by chords); None when the ranges do not meet."""
+    if not a or not b:
+        return None
     fa, fb = pareto(a), pareto(b)
     lo, hi = max(fa[0][0], fb[0][0]), min(fa[-1][0], fb[-1][0])
     if hi < lo:
@@ -429,14 +431,16 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
 
 def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> list[dict]:
     """Each measured build's twin of every template job, family `<base>~<commit12>`; one unit
-    per clip and family, the builds interleaved rung by rung (A B, B A, ...), so the builds of
-    one unit run back to back on one box and core."""
+    per job, its builds back to back on one box and core, in alternating order along the
+    ladder (A B, B A, ...). A unit per clip and family held up to 8 slow 600-frame encodes on
+    one box (2026-11-29 pipe-clean: its last units set the wall, ~12 min each)."""
     order = sorted(builds)
     jobs, rung_index = [], {}
     for t in templates:
-        unit = f"{t['input']}|{t['base_family']}{'~k600' if t['single_key'] else ''}"
-        index = rung_index.get(unit, 0)
-        rung_index[unit] = index + 1
+        family_unit = f"{t['input']}|{t['base_family']}{'~k600' if t['single_key'] else ''}"
+        index = rung_index.get(family_unit, 0)
+        rung_index[family_unit] = index + 1
+        unit = f"{family_unit}|{t['rung']}"
         sides = order if index % 2 == 0 else order[::-1]
         for position, commit in enumerate(sides):
             tag = commit[:12]
@@ -448,7 +452,7 @@ def build_jobs(templates: list[dict], builds: dict[str, Path], name: str) -> lis
                          "argv": [f"{{BIN}}/nanocodec-{tag}", *t["argv"][1:]],
                          "binary_source": str(builds[commit]),
                          "binary_sha256": fleet.sha256(builds[commit]),
-                         "unit": unit, "unit_order": len(order) * index + position})
+                         "unit": unit, "unit_order": position})
     return jobs
 
 
@@ -512,18 +516,40 @@ def measure(builds: dict[str, Path], codecs: list[str] | None, a) -> dict[str, d
     pool = {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES}
     for series in SERIES:
         devpool.ensure(series, **pool)
-    decoder = next(iter(builds.values()))["x86_64"]
-    failures = devscreen.measure(runs, decoder, pool)
-    for series, why in failures.items():
-        print(f"{series}: {why}", flush=True)
-    out: dict[str, dict[str, dict]] = {c: {} for c in builds}
-    for series, run in runs.items():
+    return collect(runs, pool)
+
+
+def run_builds(run: Path) -> dict[str, Path]:
+    """{commit: its build on the run's chip} of a run's jobs (their `binary_source`)."""
+    builds = {}
+    for job in json.loads((run / "jobs.json").read_text()):
+        builds.setdefault(build_cache.canonical(job["argv"][0].rsplit("nanocodec-", 1)[1]),
+                          Path(job["binary_source"]))
+    return builds
+
+
+def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
+    """Each chip's run once its pool has routed it, scored (c8i first: c8g copies its scores by
+    stream SHA-256) even when some jobs were quarantined (a preset then compares over the
+    clips and windows it has, and the result lists what is missing), as {commit: {series:
+    side}}."""
+    decoder = next(iter(run_builds(runs["c8i"]).values()))
+    out: dict[str, dict[str, dict]] = {}
+    for series in ("c8i", "c8g"):
+        run = runs[series]
+        why = devscreen.wait_routed(run, series, pool)
+        if why:
+            print(f"{series}: {why}", flush=True)
+        if devscreen.run_step(devscreen.score_command(run, series), run / "fastfront.log",
+                              devscreen.score_env(decoder)):
+            print(f"{series}: scoring failed ({run / 'fastfront.log'})", flush=True)
         points = devscreen.load_points(run)
-        for commit in builds:
+        for commit in run_builds(run):
             tag = commit[:12]
             own = {i: p for i, p in points.items() if p["family"].split("~")[1] == tag}
-            out[commit][series] = side(own, tag)
-        if devpool.done(run, series):  # a scored stream is not kept (the bench entry's rule)
+            out.setdefault(commit, {})[series] = side(own, tag)
+    for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
+        if devpool.done(run, series):
             fleet.prune(run, series, modes=("cbr",))
     return out
 
@@ -586,7 +612,12 @@ def run(a) -> dict:
     to_measure = [c for c in dict.fromkeys([commit, *refs]) if history_of(c) is None]
     calibration_build = history_of(CALIBRATION_BUILD) if a.calibrate else None
     measured: dict[str, dict[str, dict]] = {}
-    if to_measure or calibration_build:
+    if a.resume:  # a run already submitted (its process gone): collect it, code nothing
+        runs = {series: RUNS / f"{a.resume}-{series}" for series in SERIES}
+        for series, run in runs.items():
+            devpool.adopt(series, run)
+        measured = collect(runs, {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES})
+    elif to_measure or calibration_build:
         commits = [*to_measure, *filter(None, [calibration_build])]
         gate(len(commits), codecs, a)  # before any build or box
         if a.dry_run:
@@ -769,6 +800,10 @@ def main(argv: list[str] | None = None) -> None:
                     help=f"also time the history build {CALIBRATION_BUILD} on the pools and "
                          f"store each chip's CPU factor ({CALIBRATION.relative_to(REPO)})")
     ap.add_argument("--dry-run", action="store_true", help="plan and price; submit nothing")
+    ap.add_argument("--resume", metavar="RUN",
+                    help="collect a run already submitted (its name under bench/fastfront/runs, "
+                         "without the chip) instead of coding again; give the same --commit, "
+                         "--against and --calibrate")
     ap.add_argument("--json", type=Path, help="also write the result here")
     launch.add_arguments(ap)
     a = ap.parse_args(argv)

@@ -1,0 +1,25 @@
+{
+ "_comment": "The fast front's machine factors (tools/bench/fastfront.py --calibrate): a measured CPU-second on the dev pools times this is one on the history's machines; 1 when the interval of the measured ratio holds 1.",
+ "build": "042fd9eb19b7c26b1bc87523eb9c0988818dd23f",
+ "date": "2026-11-29",
+ "c8i": {
+  "factor": 0.946604698710044,
+  "measured_ratio": 0.9466,
+  "interval": [
+   0.9436,
+   0.9498
+  ],
+  "clips": 10,
+  "streams_identical": "1608 of 1608"
+ },
+ "c8g": {
+  "factor": 1.0330833793200733,
+  "measured_ratio": 1.0331,
+  "interval": [
+   1.0253,
+   1.0408
+  ],
+  "clips": 10,
+  "streams_identical": "1677 of 1677"
+ }
+}
