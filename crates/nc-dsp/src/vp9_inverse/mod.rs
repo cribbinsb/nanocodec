@@ -49,7 +49,9 @@ fn scalar_add4(
 pub(crate) fn add_kernel(isa: Isa) -> AddKernel {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 | Isa::Avx512 => packed::avx2::inverse_add,
+        Isa::Avx2 => packed::avx2::inverse_add,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => packed::avx512::inverse_add,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => packed::neon::inverse_add,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -74,7 +76,9 @@ fn scalar_add(
 pub(crate) fn kernel(isa: Isa) -> Kernel {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 | Isa::Avx512 => packed::avx2::inverse,
+        Isa::Avx2 => packed::avx2::inverse,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => packed::avx512::inverse,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => packed::neon::inverse,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

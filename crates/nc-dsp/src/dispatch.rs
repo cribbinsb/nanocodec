@@ -374,6 +374,8 @@ impl Dsp {
         deblock::avx512::install(&mut dsp.deblock, granite);
         dsp.vp9_filter = crate::vp9_loop_filter::kernel(Isa::Avx512);
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
+        dsp.vp9_inverse = crate::vp9_inverse::kernel(Isa::Avx512);
+        dsp.vp9_inverse_add = crate::vp9_inverse::add_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
         sao::avx512::install(&mut dsp.sao);
         pixel::avx512::install(&mut dsp.pixel);
