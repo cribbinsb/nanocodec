@@ -334,6 +334,9 @@ follow the two-row byte taps in `common/x86/ih264_inter_pred_filters_ssse3.c`.
 The two-axis half-pel and adjacent quarter-pel schedule in
 `crates/nc-dsp/src/mc/avx2_h264_center.rs` follows the horizontal
 byte products and vertical word products in the same libavc file.
+The Ice Lake 16×16 implementation in `crates/nc-dsp/src/mc/avx512_h264.rs`
+uses the same rolling schedule and byte gathers from the dav1d pattern
+described below.
 The 4×4 H.264 intra predictor in `crates/nc-dsp/src/h264_intra/four.rs`
 and its target modules use the paired and truncated outer averages
 from `common/x86/ih264_luma_intra_pred_filters_ssse3.c` and
