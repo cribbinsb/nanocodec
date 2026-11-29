@@ -2349,6 +2349,17 @@ impl I16Pairs for I16x8 {
 }
 
 impl I16x8Shuffles for I16x8 {
+    #[inline(always)]
+    fn zip_pairs_lo(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(core::arch::x86_64::_mm_unpacklo_epi32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn zip_pairs_hi(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(core::arch::x86_64::_mm_unpackhi_epi32(self.0, other.0)) }
+    }
     type Wide = I32x4;
 
     #[inline(always)]

@@ -25,12 +25,22 @@ pub(crate) fn check_add(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    for log2 in 3..=5_u8 {
+    for log2 in 2..=5_u8 {
         let side = 1_usize << log2;
         let stride = side + 3;
+        let row_extents: &[usize] = if log2 == 2 {
+            &[0, 1, 2, 3, 4]
+        } else {
+            &[1, 2, 4, 5, 8, 9, side / 2 + 1, side]
+        };
+        let column_extents: &[usize] = if log2 == 2 {
+            &[0, 1, 2, 3, 4]
+        } else {
+            &[1, 3, 4, 8, 12, 16, side]
+        };
         for &(columns, rows) in &PASSES[..if log2 == 5 { 1 } else { 4 }] {
-            for nonzero_rows in [1, 2, 4, 5, 8, 9, side / 2 + 1, side] {
-                for nonzero_columns in [1, 3, 4, 8, 12, 16, side] {
+            for &nonzero_rows in row_extents {
+                for &nonzero_columns in column_extents {
                     let extent = (nonzero_rows.min(side), nonzero_columns.min(side));
                     for pattern in 0..3 {
                         for _ in 0..iterations.max(1) {

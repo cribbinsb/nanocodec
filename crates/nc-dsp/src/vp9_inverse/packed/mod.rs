@@ -17,6 +17,7 @@ pub(super) mod avx2;
 pub(super) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(super) mod simd128;
+mod small;
 
 const LANES: usize = 8;
 pub(super) const COS_BITS: u32 = 14;

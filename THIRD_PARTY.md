@@ -873,7 +873,11 @@ masks of `vp9_build_mask` / `vp9_adjust_mask` and their tables); `nc-dsp`'s
 transform + add (`vp9_inverse/`) follows the eob-class structure of
 `vpx_dsp/inv_txfm.c` and its SIMD versions (`vpx_idct*_1_add`, `_12`/`_10`/
 `_38`/`_34`/`_135` partial transforms, doubled-cosine `mulhrs` rotations);
-`txfm/sparse_lanes.rs` derives those partial graphs. The AVX2 VP9 vertical
+`txfm/sparse_lanes.rs` derives those partial graphs. The byte 4x4 fused
+inverse in `vp9_inverse/packed/small.rs` follows the packed row pairs,
+Q14 dot products, transposes, and strided reconstruction of
+`vpx_dsp/x86/inv_txfm_sse2.c` and
+`vp9/common/x86/vp9_idct_intrin_sse2.c`. The AVX2 VP9 vertical
 interpolation (`vp9_mc_simd/avx2.rs`) follows
 `vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (the rolling vertical filters
 and the two-dot `vpx_filter_block1d4_h8_avx2` horizontal filter), and

@@ -1110,6 +1110,10 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
         let high = self.zip_hi(other);
         [low.madd(low), high.madd(high)]
     }
+    /// Interleave the low two pairs of adjacent words from each input.
+    fn zip_pairs_lo(self, other: Self) -> Self;
+    /// Interleave the high two pairs of adjacent words from each input.
+    fn zip_pairs_hi(self, other: Self) -> Self;
     /// Lane `k` of the result is the sum of the lanes of `x[k]` (wrapping).
     fn sum_lanes4(x: [Self::Wide; 4]) -> Self::Wide;
 }

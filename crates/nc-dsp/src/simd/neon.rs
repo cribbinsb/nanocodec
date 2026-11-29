@@ -1205,6 +1205,29 @@ impl<const SVE2: bool> I16Pairs for I16x8Kernel<SVE2> {
 }
 
 impl I16x8Shuffles for I16x8 {
+    #[inline(always)]
+    fn zip_pairs_lo(self, other: Self) -> Self {
+        use core::arch::aarch64::{vreinterpretq_s16_s32, vreinterpretq_s32_s16, vzip1q_s32};
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s16_s32(vzip1q_s32(
+                vreinterpretq_s32_s16(self.0),
+                vreinterpretq_s32_s16(other.0),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn zip_pairs_hi(self, other: Self) -> Self {
+        use core::arch::aarch64::{vreinterpretq_s16_s32, vreinterpretq_s32_s16, vzip2q_s32};
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s16_s32(vzip2q_s32(
+                vreinterpretq_s32_s16(self.0),
+                vreinterpretq_s32_s16(other.0),
+            )))
+        }
+    }
     type Wide = I32x4;
 
     #[inline(always)]

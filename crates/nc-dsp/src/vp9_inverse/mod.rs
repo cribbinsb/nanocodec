@@ -19,6 +19,33 @@ pub(crate) type Kernel = unsafe fn(u8, Vp9Pass, Vp9Pass, &[i16], &mut [i16]);
 pub(crate) type AddKernel =
     unsafe fn(u8, Vp9Pass, Vp9Pass, &[i16], (usize, usize), &mut [u8], usize);
 
+/// Separate 4x4 entry keeps the tiny transform outside the large inverse frame.
+pub(crate) type Add4Kernel =
+    unsafe fn(Vp9Pass, Vp9Pass, &[i16; 16], (usize, usize), &mut [u8], usize);
+
+pub(crate) fn add4_kernel(isa: Isa) -> Add4Kernel {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 | Isa::Avx512 => packed::avx2::inverse_add4,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => packed::neon::inverse_add4,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => packed::simd128::inverse_add4,
+        _ => scalar_add4,
+    }
+}
+
+fn scalar_add4(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i16; 16],
+    nonzero: (usize, usize),
+    dst: &mut [u8],
+    stride: usize,
+) {
+    crate::vp9_txfm::vp9_inverse4_add(columns, rows, input, nonzero, dst, stride);
+}
+
 pub(crate) fn add_kernel(isa: Isa) -> AddKernel {
     match isa {
         #[cfg(target_arch = "x86_64")]

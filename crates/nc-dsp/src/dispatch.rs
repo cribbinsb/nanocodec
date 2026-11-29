@@ -173,6 +173,7 @@ pub struct Dsp {
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
     vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_inverse_add: crate::vp9_inverse::AddKernel,
+    vp9_inverse_add4: crate::vp9_inverse::Add4Kernel,
     av1_inverse: crate::av1_inverse::Av1InverseFns,
     av1_forward: crate::av1_forward::Av1ForwardFn,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
@@ -331,6 +332,7 @@ impl Dsp {
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             vp9_inverse_add: crate::vp9_inverse::add_kernel(isa),
+            vp9_inverse_add4: crate::vp9_inverse::add4_kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av1_forward: crate::av1_forward::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
@@ -681,6 +683,8 @@ impl Dsp {
     ///
     /// As [`Self::vp9_inverse_transform`], if a coefficient outside the
     /// extent is nonzero (debug builds), or if `dst` is too small.
+    // Keep the checked dispatch outside the decoder's reconstruction loop.
+    #[inline(never)]
     pub fn vp9_inverse_add(
         &self,
         log2: u8,
@@ -702,17 +706,28 @@ impl Dsp {
                 .enumerate()
                 .all(|(i, &c)| c == 0 || (i / side < nonzero.0 && i % side < nonzero.1))
         );
-        assert!(dst_stride >= side && dst.len() > (side - 1) * dst_stride + side - 1);
-        if log2 == 2 {
-            // 4x4 blocks are scalar on every ISA: fused, with libvpx's DC-only
-            // and zero-row shortcuts, they cost a few dozen operations.
-            crate::vp9_txfm::vp9_inverse4_add(columns, rows, input, nonzero, dst, dst_stride);
-            return;
-        }
+        assert!(
+            dst_stride >= side
+                && (side - 1)
+                    .checked_mul(dst_stride)
+                    .and_then(|last| last.checked_add(side))
+                    .is_some_and(|end| end <= dst.len())
+        );
         // SAFETY: the table matches the checked CPU ISA; the slices cover the
         // validated transform and destination block.
         unsafe {
-            (self.vp9_inverse_add)(log2, columns, rows, input, nonzero, dst, dst_stride);
+            if log2 == 2 {
+                (self.vp9_inverse_add4)(
+                    columns,
+                    rows,
+                    input.first_chunk().expect("checked 4x4 coefficients"),
+                    nonzero,
+                    dst,
+                    dst_stride,
+                );
+            } else {
+                (self.vp9_inverse_add)(log2, columns, rows, input, nonzero, dst, dst_stride);
+            }
         }
     }
 
