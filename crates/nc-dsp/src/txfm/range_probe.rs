@@ -501,3 +501,41 @@ fn av1_rect_words_fit_8bit_inputs() {
         println!("AV1 rect DCT row bounds {input16}/{row16_limit} and {input32}/{row32_limit}");
     });
 }
+
+/// Both AV1 8-point axes fit packed words, including equal-weight pre-adds.
+#[test]
+#[allow(clippy::large_stack_arrays, reason = "dedicated range-proof stack")]
+fn av1_typed8_word_stages_fit_8bit_inputs() {
+    use crate::av1_forward::fadst8;
+
+    with_large_stack(|| {
+        const BIT: u32 = 13;
+        let dct8 = |x: &[Gain; 8], y: &mut [Gain; 8]| dct::fdct8(x, y, cospi(BIT), BIT);
+        let adst8 = |x: &[Gain; 8], y: &mut [Gain; 8]| fadst8(x, y, BIT);
+        let inputs = core::array::from_fn(Gain::input);
+        let mut dct_outputs = [Gain::zero(); 8];
+        let mut adst_outputs = dct_outputs;
+        dct8(&inputs, &mut dct_outputs);
+        adst8(&inputs, &mut adst_outputs);
+        let input_limit = dct_outputs
+            .iter()
+            .chain(&adst_outputs)
+            .map(|node| node.amplitude_limit)
+            .min()
+            .unwrap();
+        assert!(input_limit >= 1020);
+        let middle_peak = dct_outputs
+            .iter()
+            .chain(&adst_outputs)
+            .map(|node| {
+                let (_, gain) = node.gains();
+                let peak = (1020 * gain + node.error + SCALE - 1) / SCALE;
+                (peak + 1) / 2
+            })
+            .max()
+            .unwrap();
+        assert!(middle_peak <= 2886 && middle_peak <= input_limit);
+        // Identity doubles one lane, and a flipped axis only permutes lanes.
+        assert!(2 * middle_peak <= i128::from(i16::MAX));
+    });
+}

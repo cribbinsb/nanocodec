@@ -287,7 +287,8 @@ pub(crate) unsafe fn avx2(
 ///
 /// # Safety
 ///
-/// Caller must guarantee AVX-512F/BW/DQ/VL and AVX2 are available on the CPU.
+/// Caller must guarantee the Ice Lake DSP tier (AVX2, AVX-512F/BW/DQ/VL
+/// and VNNI) is available on the CPU.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2")]
 pub(crate) unsafe fn avx512(
@@ -299,6 +300,11 @@ pub(crate) unsafe fn avx512(
 ) {
     // SAFETY: this entry guarantees the ISA and checked footprints.
     if kind == Av1TxType::Idtx && unsafe { identity::try_icl(tx, residual, stride, out) } {
+        return;
+    }
+    if tx.width() == 8 && tx.height() == 8 {
+        // SAFETY: the entry checked input/output and enables Ice Lake.
+        unsafe { crate::txfm::avx512_typed8::forward(kind, residual, stride, out) };
         return;
     }
     if kind == Av1TxType::DctDct {

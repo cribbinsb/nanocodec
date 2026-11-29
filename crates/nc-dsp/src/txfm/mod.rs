@@ -72,7 +72,7 @@
 //! read out of bounds; `Dsp` checks lengths up front for clear messages.
 
 pub(crate) mod dct;
-mod forward_lanes;
+pub(crate) mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 pub(crate) mod inverse_lanes;
@@ -104,6 +104,10 @@ mod avx512_quant;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx512_forward;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512_typed8;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
