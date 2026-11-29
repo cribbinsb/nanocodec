@@ -22,6 +22,13 @@ mod row_fill;
 #[allow(unsafe_code)]
 pub(crate) mod smooth_avx2;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod smooth_word_x86;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod word_rows_x86;
+
 pub use filter::FilterIntraMode;
 pub use row_fill::fill_left_16x16;
 
