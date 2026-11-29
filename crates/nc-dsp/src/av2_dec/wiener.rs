@@ -13,6 +13,12 @@
 
 use nc_common::{BitDepth, Sample};
 
+use crate::Dsp;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_wide;
+
 /// Rows and columns of context a window holds on each side of its block.
 pub const WINDOW_BORDER: usize = 4;
 /// Taps of a luma filter (symmetric pairs).
@@ -108,6 +114,66 @@ pub enum LumaFilter<'a> {
     NonSeparable(&'a [i8]),
     /// A pretrained PC-Wiener filter.
     Pretrained(&'a [i8; PRETRAINED_TAPS]),
+}
+
+/// Try the vector path for four adjacent 4×4 nonseparable byte blocks.
+/// Returns false without writing for other sample types, filters or geometry.
+#[allow(unsafe_code)]
+pub fn luma_quad_with_dsp<T: Sample>(
+    dsp: &Dsp,
+    window: &Window<'_, T>,
+    filters: [LumaFilter<'_>; 4],
+    (x, y): (usize, usize),
+    out: &mut [T],
+    stride: usize,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        const MAX_ABS: [u8; LUMA_TAPS] = [39, 39, 17, 17, 16, 16, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8];
+        let coefficients = |filter| {
+            let LumaFilter::NonSeparable(taps) = filter else {
+                return None;
+            };
+            let taps = taps.first_chunk::<LUMA_TAPS>()?;
+            taps.iter()
+                .zip(MAX_ABS)
+                .all(|(&tap, limit)| tap.unsigned_abs() <= limit)
+                .then_some(taps)
+        };
+        if matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
+            && T::BYTES == 1
+            && let Some(samples) = T::borrowed_le_bytes(window.samples)
+            && let [Some(first), Some(second), Some(third), Some(fourth)] =
+                filters.map(coefficients)
+            && let Some(width) = x.checked_add(16 + 2 * WINDOW_BORDER)
+            && let Some(height) = y.checked_add(4 + 2 * WINDOW_BORDER)
+            && let Some(rows) = samples.len().checked_div(window.stride)
+            && width <= window.stride
+            && height <= rows
+            && stride >= 16
+            && stride
+                .checked_mul(3)
+                .and_then(|end| end.checked_add(16))
+                .is_some_and(|end| end <= out.len())
+        {
+            let start = (y + WINDOW_BORDER) * window.stride + x + WINDOW_BORDER;
+            // SAFETY: the checks above cover the full stripe window and
+            // all four output rows, and the sealed one-byte sample type
+            // is u8. The coefficients fit the four signed-word groups.
+            unsafe {
+                avx2_wide::luma_quad(
+                    samples.as_ptr().add(start),
+                    window.stride as isize,
+                    out.as_mut_ptr().cast(),
+                    stride,
+                    [first, second, third, fourth],
+                );
+            }
+            return true;
+        }
+    }
+    let _ = (dsp, window, filters, x, y, out, stride);
+    false
 }
 
 /// The rounded, clipped output of a filter sum in tap units.
