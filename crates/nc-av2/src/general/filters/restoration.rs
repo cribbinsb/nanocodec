@@ -20,7 +20,7 @@ use nc_dsp::av2_dec::wiener_tables::{
     FEATURE_CLASS, FRAME_FILTER_OF_CLASS, PRETRAINED_FILTER_OF_CLASS, PRETRAINED_FILTERS,
 };
 
-use super::stripes::{Boundary, STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
+use super::stripes::{Boundary, STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes, window_columns};
 use super::{FilterMaps, RestorationUnit};
 use crate::general::frame_header::FrameHeader;
 use crate::general::frame_header::restoration::{NsWiener, kind};
@@ -181,8 +181,11 @@ fn fill_window<T: Sample>(
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width): (usize, usize),
-    (span_start, span_end): (usize, usize),
+    span: (usize, usize),
 ) {
+    let (columns, before) = window_columns(left, width, WINDOW_BORDER, span);
+    let row_width = width + 2 * WINDOW_BORDER;
+    let inside = columns.len();
     let rows = stripe.height() + 2 * WINDOW_BORDER;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
         let offset = j as isize - WINDOW_BORDER as isize;
@@ -190,12 +193,12 @@ fn fill_window<T: Sample>(
             (y, false) => source.row(y),
             (y, true) => deblocked.row(y),
         };
-        for (i, sample) in out[..width + 2 * WINDOW_BORDER].iter_mut().enumerate() {
-            let x = (left + i)
-                .saturating_sub(WINDOW_BORDER)
-                .clamp(span_start, span_end - 1);
-            *sample = row[x];
-        }
+        let samples = &row[columns.clone()];
+        let (prefix, remainder) = out[..row_width].split_at_mut(before);
+        let (middle, suffix) = remainder.split_at_mut(inside);
+        prefix.fill(samples[0]);
+        middle.copy_from_slice(samples);
+        suffix.fill(samples[inside - 1]);
     }
 }
 
