@@ -25,12 +25,14 @@ use super::{DiffFns, Variance, VarianceEnergy, bilinear_taps};
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
-    __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_avg_epu8, _mm256_castsi128_si256,
-    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maskz_loadu_epi8, _mm256_zextsi128_si256,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_castsi256_si512, _mm512_castsi512_si256,
-    _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
-    _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_mulhrs_epi16,
-    _mm512_permutex2var_epi8, _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512,
+    __m128i, __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_avg_epu8,
+    _mm256_castsi128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maskz_loadu_epi8,
+    _mm256_zextsi128_si256, _mm512_add_epi16, _mm512_add_epi32, _mm512_avg_epu8,
+    _mm512_broadcast_i32x4, _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_castsi512_si256,
+    _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti32x4,
+    _mm512_inserti64x4, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16,
+    _mm512_maskz_compress_epi64, _mm512_mulhrs_epi16, _mm512_permutex2var_epi8,
+    _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_epi32,
     _mm512_shuffle_i64x2, _mm512_sub_epi16, _mm512_unpackhi_epi8, _mm512_unpackhi_epi32,
     _mm512_unpacklo_epi8, _mm512_unpacklo_epi32,
 };
@@ -41,11 +43,7 @@ const LANES: usize = 32;
 pub(crate) fn install(table: &mut DiffFns) {
     table.variance_8x8_row = Some(super::x86_variance_row::icl);
     table.plane_sse = plane_sse;
-    table.halfpel_cross = Some([
-        halfpel_cross::<16>,
-        halfpel_cross::<32>,
-        halfpel_cross::<64>,
-    ]);
+    table.halfpel_cross = Some([halfpel_cross16, halfpel_cross::<32>, halfpel_cross::<64>]);
     table.variance[2..].copy_from_slice(&[variance16, variance_wide::<32>, variance_wide::<64>]);
     table.variance_energy[2..].copy_from_slice(&[energy::<16>, energy::<32>, energy::<64>]);
     table.sub_pixel_variance[2..].copy_from_slice(&[
@@ -53,6 +51,76 @@ pub(crate) fn install(table: &mut DiffFns) {
         sub_pixel_variance_wide::<32>,
         sub_pixel_variance_wide::<64>,
     ]);
+}
+
+/// Each 128-bit group holds one direction's 16 pixels in byte order.
+/// Wider blocks keep their separately accumulated 32-word directions.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn halfpel_cross16(src: &[u8], ss: usize, rf: &[u8], rs: usize, h: usize) -> [Variance; 4] {
+    let zero = _mm512_setzero_si512();
+    let mut cross = HalfpelCross16 {
+        sum: zero,
+        first: zero,
+        second: zero,
+    };
+    // SAFETY: the dispatch validated the full block and cross window.
+    unsafe { super::halfpel_cross::measure::<_, 16>(&mut cross, src, ss, rf, rs, h) };
+    let sum = _mm512_madd_epi16(cross.sum, _mm512_set1_epi16(1));
+    let squares = _mm512_add_epi32(cross.first, cross.second);
+    let partial = _mm512_add_epi32(
+        _mm512_unpacklo_epi32(sum, squares),
+        _mm512_unpackhi_epi32(sum, squares),
+    );
+    let totals = _mm512_add_epi32(partial, _mm512_shuffle_epi32::<0x4e>(partial));
+    let packed = _mm512_castsi512_si256(_mm512_maskz_compress_epi64(0x55, totals));
+    // SAFETY: the four 64-bit lanes have no padding and all are initialized.
+    let packed = unsafe { core::mem::transmute::<__m256i, [u64; 4]>(packed) };
+    packed.map(|v| Variance {
+        sum: v as i32,
+        sse: (v >> 32) as u32,
+    })
+}
+
+struct HalfpelCross16 {
+    sum: __m512i,
+    first: __m512i,
+    second: __m512i,
+}
+
+impl super::halfpel_cross::Cross for HalfpelCross16 {
+    type Pixels = __m128i;
+    const LANES: usize = 16;
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    unsafe fn load(ptr: *const u8) -> Self::Pixels {
+        // SAFETY: the cross traversal provides all sixteen pixels.
+        unsafe { _mm_loadu_si128(ptr.cast()) }
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn update(&mut self, source: Self::Pixels, middle: Self::Pixels, taps: [Self::Pixels; 4]) {
+        // SAFETY: only the Ice Lake wrapper uses this batch.
+        unsafe {
+            let taps = _mm512_inserti32x4::<3>(
+                _mm512_inserti32x4::<2>(
+                    _mm512_inserti32x4::<1>(_mm512_castsi128_si512(taps[0]), taps[1]),
+                    taps[2],
+                ),
+                taps[3],
+            );
+            let pred = _mm512_avg_epu8(_mm512_broadcast_i32x4(middle), taps);
+            let source = _mm512_broadcast_i32x4(source);
+            let subtract = _mm512_set1_epi16(-255);
+            let first = _mm512_maddubs_epi16(_mm512_unpacklo_epi8(source, pred), subtract);
+            let second = _mm512_maddubs_epi16(_mm512_unpackhi_epi8(source, pred), subtract);
+            // Each lane adds at most 2 * 64 differences of magnitude 255.
+            self.sum = _mm512_add_epi16(self.sum, _mm512_add_epi16(first, second));
+            self.first = _mm512_dpwssd_epi32(self.first, first, first);
+            self.second = _mm512_dpwssd_epi32(self.second, second, second);
+        }
+    }
 }
 
 /// Share the four half-pel averages in byte lanes before widening the
