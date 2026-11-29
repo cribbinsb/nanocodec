@@ -111,9 +111,10 @@ BENCH_VCPU_CAP = 1000
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
 #: The account's stop line (owner, 2026-11-26: the AWS cap is $900, raised by $100 from $800;
-#: the tools stop at $890):
+#: the tools stopped at $890; owner, 2026-11-28 ~20:50: "an additional $20 on top of the
+#: current budget" for the overnight front replay, so $910, pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 890.0
+ACCOUNT_STOP_USD = 910.0
 LEDGER_READ_TRIES = 5
 
 
