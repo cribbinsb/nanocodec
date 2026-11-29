@@ -73,3 +73,8 @@ rate.key_cap_buffer_first = 0.8
 # Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
 # here: timed front gate (2026-11-29) score +0.01 [-0.01, +0.04] / +0.01 [-0.01, +0.04], short of the gate.
 rate.key_aq_qp = 0
+# The R2 first key keeps its cap part here (e16600efe; the Default codes the refinement
+# alone): taking it off scored +0.39 [-0.81, +1.55] / +0.36 [-0.84, +1.52] (timed front gate, 2026-11-29).
+rate.key_cap_frames_first = 12
+rate.first_key_keep_loan = 1
+rate.first_key_cold_learn_damp = 0.7
