@@ -34,9 +34,11 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | `ext/vmafx-serve6` | + 0001-0011 (detached at ae647a2), generation 10 (0011 does not touch the server) | default from the 0011 landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
-A new build goes into a new directory. Then `VMAFX_DEFAULT` in
-`eval/nceval/metrics.py` moves to it, in one landed commit. Running jobs keep
-the binary they started with. Build any of them with the recipe in
+A new build goes into a new directory and is made current by a blue-green
+swap, `python3 -m nceval gpu-swap <dir>/build-cuda/tools/vmaf` (see "Blue-green
+swaps" below): no restart, no idle queue. `VMAFX_DEFAULT` in
+`eval/nceval/metrics.py` is only the fallback when there is no pointer file;
+move it in a later commit so fresh trees agree. Build any of them with the recipe in
 eval-throughput.md ("GPU VMAF"): `git -C ~/nanocodec-data/ext/vmafx worktree add
 <dir> 1068c699 && git -C <dir> am ~/nanocodec-data/ext/vmafx-patches/000*.patch`,
 then run `meson setup` / `meson compile` in `<dir>`.
@@ -485,3 +487,96 @@ shared source decode and the fan-out, while the card can take ~1500. Four
 GPU slots therefore use ~35 % of the card; eight points in one process gave
 595 frames/s against 520 (GIL and CPU contention). The remaining levers are
 CPU per point (decoder threads, a native fan-out), not the GPU.
+
+## Blue-green swaps, 2026-11-29
+
+Owner, 2026-11-29: a new scoring build never waits for an idle queue. The build
+new points score on is named by `~/nanocodec-data/ext/vmafx-current` (one line,
+the tool's absolute path; `gpuserve.CURRENT_BUILD`), which `metrics.vmafx_tool`
+reads for every point: `NC_VMAFX` (a pin) first, then the pointer, then
+`VMAFX_DEFAULT`. A point is one VMAFx run whose command, and so its build and
+server, is fixed when it is built, so no point is ever scored half on one build
+and half on the other. Points already running finish on the old server, which
+exits once idle.
+
+    python3 -m nceval gpu-swap NEW/build-cuda/tools/vmaf [--pair REF DIST WxH FPS]...
+
+1. **Identity first.** A built-in synthetic pair (640x360, 24 frames: gradient,
+   moving noisy texture, blocking and banding, so every feature, CAMBI and
+   SpEED included, scores non-zero) and each `--pair` (real decoded streams) are
+   scored with the production arguments (VMAF v1 with CAMBI's options, MS-SSIM,
+   XPSNR, `--precision max`) by the current build and by the new one, directly
+   and through the new build's server. `frames`, `pooled_metrics`,
+   `aggregate_metrics` and `feature_backends` must be equal; any difference
+   refuses the swap and leaves the pointer alone. About 5 s.
+2. **Generation.** A new server generation is refused without `--allow-drain`:
+   its first point drains the old pool, so a job pinned to the old build would
+   fail as retired. A kernel-only change keeps the generation and drains nothing.
+3. **Swap:** the pointer is replaced atomically (write, then rename).
+
+Bench passes (`tools/bench/localscore.py`) are pinned: a run resolves its build
+once, checks it against `proven-scorers.json` (D19) and gives every pass
+`NC_VMAFX` set to it, so a swap never moves a pass. A run started after a swap
+to a build not yet in `proven-scorers.json` is refused, as before; run
+`verify_scorer.py` for the new build (cloud spend) or decide whether a swap's
+bit-identity to a proven build counts as proof (owner decision, open).
+
+After a swap: add the new build directory to `tools/dev/retention.toml` and mark
+it (`retention.py mark`); keep the old build until no job pins it.
+
+## GPU code audit, 2026-11-29
+
+Question (owner): are there obvious bottlenecks in the VMAF / MS-SSIM / PSNR GPU
+code? nsys on one direct 720p run (FourPeople, 150 frames, x264 CRF 34, the
+production arguments with XPSNR; card otherwise ~5 % busy), plus code reading.
+
+Per 720p frame: 1.72 ms of kernels, 127 launches, one H2D upload of each
+picture (2.76 MB: reference + distorted, pinned, ~14 GB/s), 22 KB read back,
+~1.2 stream syncs.
+
+| kernel group | us/frame | share | launches/frame |
+|---|---|---|---|
+| ADM CM (`adm_cm_aim_line_kernel_2` 462, `i4_..._aim_..._fused` 158, `adm_cm_line_kernel_2` 147, `i4_adm_cm_line` 27) | 794 | 46 % | 8 |
+| CAMBI (`cambi_cvals` x5 342, radix hist/scan x25 19, the rest 49) | 410 | 24 % | 65 |
+| SpEED (`speed_linalg` 219: 4 blocks of 64 threads, the eigenvalues on one thread) | 276 | 16 % | 7 |
+| MS-SSIM (`vert_lcs` 76, decimate 33, reduce 30, horiz 23) | 170 | 10 % | 22 |
+| motion, XPSNR, ADM DWT/CSF | 71 | 4 % | 25 |
+
+Findings, in order of what they could buy:
+
+1. **The GPU does not bound today's scoring.** One run keeps the card "busy"
+   (any kernel running) 82 % of the time at ~600 frames/s while using a few of
+   its 170 SMs: `nvidia-smi` utilisation of 80-90 % means one or two runs in
+   flight, not a full card. One server saturates at ~1500 frames/s (4-6 runs,
+   2026-11-28) while a quick point runs at ~90 frames/s, bound by its CPU decode
+   and fan-out (section above). GPU kernel work raises the ceiling, not today's
+   throughput.
+2. **ADM CM is half the kernel time** (0.79 ms). `adm_cm_aim_line_kernel_2`
+   loops over columns per thread; a column split with a second integer pass
+   is exact ("Next" item 2). Expected: ~0.3 ms (~20 %) off a run's latency,
+   more ceiling if the server is SM-bound at saturation. Needs a VMAFx patch,
+   the identity check, then `gpu-swap`.
+3. **CAMBI is half the launches** (65 of 127; 25 are radix hist/scan steps of
+   ~0.8 us each). The server's ceiling at ~1500 frames/s is ~190k launches/s
+   through one context, so launches are the likely ceiling: fusing CAMBI's
+   radix passes per scale (-20 launches) would lift it by up to ~15 %.
+   Per-frame CUDA graphs were tried (2026-11-12) and cost more host CPU.
+4. **SpEED's `speed_linalg`** (0.22 ms, 4 blocks) runs the eigen solve on one
+   thread to keep speed.c's operation order; a parallel solver changes the
+   order, so it cannot stay bit-identical. Leave it.
+5. **Reference-side reuse is not worth it.** CAMBI is no-reference (distorted
+   only; FR-CAMBI is out of scope in VMAFx). The reference-only work is the
+   motion kernel (9 us), the reference half of SpEED's channels, ADM's
+   reference DWT and CSF denominators and MS-SSIM's reference pyramid: about
+   150 us (~9 %) of kernel time, and it shares launches with the distorted
+   side, so caching it saves neither launches nor latency, only SM time, at
+   the cost of a cross-run cache in the server.
+
+No waste found in transfers: each picture is uploaded once, from pinned memory;
+MS-SSIM and XPSNR read the same device pictures as VMAF (no re-upload).
+**PSNR is not on the GPU**: dev points take it from the encoder's `--sse-log`
+or Python (`PsnrSink`); only `score.py`'s direct mode asks VMAFx for it.
+**NVDEC** gave identical frames but no less CPU (aws-cost-guide.md, score.py
+OURS_DECODER_ENV): the frames still cross to the host for the FIFO into VMAFx.
+It only pays with decode to device memory handed to VMAFx's device import
+(`core/src/cuda/import_*.c`), a larger change.

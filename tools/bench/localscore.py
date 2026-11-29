@@ -42,6 +42,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import gpuscore  # noqa: E402
 from nceval.gpuserve import POOL_SIZE_ENV  # noqa: E402
+from nceval.metrics import VMAFX_ENV  # noqa: E402
 
 #: The pinned decoder build (procedure section 7: ffmpeg 8.0.1, with dav1d for AV1).
 PINNED_FFMPEG_DIR = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / \
@@ -244,8 +245,11 @@ def score_command(run: Path, out: Path, clips: Path, workers: int) -> list[str]:
             "--bin", str(LOCAL_DECODERS), "--metrics-backend", "vmafx"]
 
 
-def local_env() -> dict[str, str]:
+def local_env(tool: Path) -> dict[str, str]:
+    """The scoring processes' environment; `tool` pins the VMAFx build (the proven one the
+    pass checked), so a blue-green swap (nceval.gpuswap) never moves a pass mid-way."""
     env = dict(os.environ)
+    env[VMAFX_ENV] = str(tool)
     env["PATH"] = f"{PINNED_FFMPEG_DIR}{os.pathsep}{env.get('PATH', '')}"
     # The scoring service's VMAFx server count (one; NC_GPU_SCORE_SERVERS overrides), not
     # an inherited NC_VMAFX_SERVERS: every server is a CUDA context of its own, and the
@@ -257,8 +261,10 @@ def local_env() -> dict[str, str]:
     return env
 
 
-def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: int) -> Path:
-    """One local scoring pass over `encodes`; returns its scores.jsonl."""
+def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: int,
+             tool: Path) -> Path:
+    """One local scoring pass over `encodes` on the VMAFx build `tool`; returns its
+    scores.jsonl."""
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
     encodes = list({r["id"]: dict(r) for r in encodes}.values())  # a merged and a box record
@@ -328,7 +334,7 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     try:
         stage_clips(run, {r["id"].split("|")[1] for r in encodes}, clips)
         gpuscore.ensure_slice()
-        codes = run_shards(run, out, clips, workers, encodes)
+        codes = run_shards(run, out, clips, workers, encodes, tool)
     finally:
         queue.release()
         shutil.rmtree(clips, ignore_errors=True)  # decoded clips: never kept
@@ -352,13 +358,15 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
 PROCESSES_ENV = "NC_LOCAL_SCORE_PROCESSES"
 
 
-def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[dict]) -> list[int]:
+def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[dict],
+               tool: Path) -> list[int]:
     """score.py over `encodes` in PROCESSES_ENV processes at once (each `workers` threads),
     each in its own directory beside `out` (sharing its streams); their scores are appended to
     out/scores.jsonl as each process ends. Returns the exit codes."""
     processes = max(1, min(int(os.environ.get(PROCESSES_ENV, 1)), len(encodes)))
     if processes == 1:
-        return [subprocess.run(score_command(run, out, clips, workers), env=local_env()).returncode]
+        return [subprocess.run(score_command(run, out, clips, workers),
+                               env=local_env(tool)).returncode]
     running = []
     for old in sorted(out.parent.glob("shard*")):  # a killed pass's shares: keep their scores
         if (old / "scores.jsonl").exists():
@@ -373,7 +381,7 @@ def run_shards(run: Path, out: Path, clips: Path, workers: int, encodes: list[di
         (shard / "encodes.jsonl").write_text(
             "\n".join(json.dumps(r) for r in encodes[k::processes]) + "\n")
         running.append((shard, subprocess.Popen(score_command(run, shard, clips, workers),
-                                                env=local_env())))
+                                                env=local_env(tool))))
     codes = []
     with open(out / "scores.jsonl", "a") as merged:
         for shard, proc in running:
@@ -482,11 +490,16 @@ def run_parity(a, base: Path, scores: Path, jobs: dict[str, dict], index: int,
     print(f"V27: {len(ids)} sampled streams agree with libvmaf 3.2.1 on CPU", flush=True)
 
 
-def scorer_identity() -> str:
-    """The SHA-256 of the VMAFx tool the GPU service runs (nceval.metrics)."""
-    import hashlib
+def scorer_tool() -> Path:
+    """The VMAFx tool the GPU service runs now (nceval.metrics: NC_VMAFX or the current
+    build), resolved."""
     from nceval import config, metrics
-    tool = metrics.vmafx_tool(config.load_paths())
+    return metrics.vmafx_tool(config.load_paths()).resolve()
+
+
+def scorer_identity(tool: Path) -> str:
+    """The SHA-256 of the VMAFx tool `tool`."""
+    import hashlib
     return hashlib.sha256(tool.read_bytes()).hexdigest()
 
 
@@ -640,7 +653,8 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 cloud_score: Callable[[argparse.Namespace], None]) -> None:
     """`fleet.py score` (the default, on the PC): passes until nothing is left (or, with --follow, until nothing
     new has arrived for that long); each pass is checked by V27, then merged."""
-    if not a.verify_scorer and not proven(scorer_identity()):
+    tool = scorer_tool()  # one build for the whole run: passes are pinned to it (local_env)
+    if not a.verify_scorer and not proven(scorer_identity(tool)):
         raise UnverifiedScorer("refused: this VMAFx build is not in "
                                f"{PROVEN_SCORERS}; verify it once with tools/bench/verify_scorer.py "
                                "(a separate procedure, D19)")
@@ -667,7 +681,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
         if todo:
             work = base / f"score{a.tag}local-{index}"
             try:
-                scores = run_pass(run, base, todo, work, workers)
+                scores = run_pass(run, base, todo, work, workers, tool)
             except GpuBusy as why:
                 # The GPU is shared (other projects too): a follower waits its turn instead
                 # of ending, which left a run's streams unscored until someone restarted it.
@@ -678,7 +692,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 continue
             if a.verify_scorer:  # tools/bench/verify_scorer.py, not a benchmark run
                 run_parity(a, base, scores, jobs, index, cloud_score)
-                record_proven(scorer_identity(), str(base / f"v27-{a.tag}v27-{index}.json"))
+                record_proven(scorer_identity(tool), str(base / f"v27-{a.tag}v27-{index}.json"))
                 return
             if not a.no_merge:
                 print(f"merged {merge_pass(base, scores)} records", flush=True)

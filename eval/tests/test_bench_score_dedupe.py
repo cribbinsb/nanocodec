@@ -98,7 +98,7 @@ def test_a_failed_attempts_empty_file_is_not_the_streams_file(tmp_path, monkeypa
     monkeypatch.setattr(localscore, "PINNED_FFMPEG_DIR", tmp_path)
     (tmp_path / "ffmpeg").write_text("")
     enc = {"id": "f|c|cbr500", "stream": "streams/a.hevc", "stream_sha256": "aa", "bytes": 5}
-    localscore.run_pass(run, base, [enc], work, 1)
+    localscore.run_pass(run, base, [enc], work, 1, tmp_path / "vmaf")
     linked = work / "out" / "streams" / "a.hevc"
     assert linked.samefile(twin / "streams" / "a.hevc")
 

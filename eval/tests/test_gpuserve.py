@@ -47,3 +47,14 @@ def test_an_older_tree_fails_instead_of_draining(tmp_path, monkeypatch):
 
 def test_a_tool_without_generations_is_unversioned(tmp_path):
     assert gpuserve.tool_generation(Path(tmp_path / "missing")) == gpuserve.UNVERSIONED_GENERATION
+
+
+def test_the_current_build_pointer_is_read_on_every_call_and_written_atomically(tmp_path):
+    assert gpuserve.current_tool(tmp_path) is None
+    (tmp_path / "ext").mkdir()
+    first, second = tmp_path / "a" / "vmaf", tmp_path / "b" / "vmaf"
+    gpuserve.set_current_tool(tmp_path, first)
+    assert gpuserve.current_tool(tmp_path) == first
+    gpuserve.set_current_tool(tmp_path, second)
+    assert gpuserve.current_tool(tmp_path) == second
+    assert [p.name for p in (tmp_path / "ext").iterdir()] == ["vmafx-current"]

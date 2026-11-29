@@ -309,11 +309,10 @@ def gpu_metrics_direct(source: Path, raw: Path, shown: YuvFormat, frames: int,
     `frames` frames and the decoded stream, and scores VMAF v1, MS-SSIM and PSNR on CUDA."""
     from nceval import config, metrics  # the repository's nceval: the PC only
     paths = config.load_paths()
-    spec = metrics.StreamSpec(source, shown, frames, 0.0, paths)
     report_path = work / "vmafx.json"
     argv = [*metrics.vmafx_command(paths), "-r", str(source), "-d", str(raw),
             "-w", str(shown.width), "-h", str(shown.height), "-p", "420", "-b", "8",
-            "--frame_cnt", str(frames), "--model", metrics._vmaf_v1_model_argument(spec),
+            "--frame_cnt", str(frames), "--model", metrics.vmaf_v1_model_argument(paths, shown),
             "--feature", "float_ms_ssim", "--feature", "psnr", "--backend", "cuda",
             "--precision", "max", "--json", "-o", str(report_path), "-q"]
     run(argv)
