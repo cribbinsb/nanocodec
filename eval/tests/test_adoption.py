@@ -1,0 +1,208 @@
+"""The adoption rule (nceval.adoption) and the sequential screen that applies it
+(tools/bench/devscreen.py): null and clear-effect decisions, futility, the key-size
+allowance, the worst-clip flag, the draw, and the two stages."""
+import argparse
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+sys.path.insert(0, str(REPO / "eval"))
+import devscreen  # noqa: E402
+from nceval import adoption  # noqa: E402
+
+K = 0.2
+
+
+def chips_of(dj: list[float], dcpu: dict[str, list[float]] | None = None) -> dict:
+    """devscreen's chip figures for per-clip dJ (shared by the chips) and per-chip dCPU."""
+    dcpu = dcpu or {"c8i": [0.0] * len(dj), "c8g": [0.0] * len(dj)}
+    out = {}
+    for series, cpu in dcpu.items():
+        per_clip = {f"clip{i}": {"dj_pct": j, "dcpu_pct": c} for i, (j, c) in
+                    enumerate(zip(dj, cpu))}
+        out[series] = {"per_clip": per_clip,
+                       "score": float(np.mean(dj) + K * np.mean(cpu))}
+    return out
+
+
+def normal(mean: float, sd: float, n: int, seed: int = 3) -> list[float]:
+    """n values with exactly this mean and sample SD (no sampling luck in a unit test)."""
+    x = np.random.default_rng(seed).normal(size=n)
+    return list(mean + sd * (x - x.mean()) / x.std(ddof=1))
+
+
+def test_a_null_change_is_not_adopted():
+    final = adoption.decide(chips_of(normal(0.0, 1.0, 64)), K, final=True)
+    assert final.verdict == adoption.DOES_NOT and final.upper > 0
+    stage1 = adoption.decide(chips_of(normal(0.05, 1.0, 16)), K, final=False)
+    assert stage1.verdict == adoption.DOES_NOT and not stage1.continues  # futile
+
+
+def test_a_clear_gain_goes_on_to_stage_two_and_is_adopted():
+    stage1 = adoption.decide(chips_of(normal(-1.0, 1.0, 16)), K, final=False)
+    assert stage1.continues
+    final = adoption.decide(chips_of(normal(-1.0, 1.0, 64)), K, final=True)
+    assert final.verdict == adoption.IMPROVES and final.upper < 0
+
+
+def test_a_small_mean_gain_inside_the_noise_is_not_adopted():
+    """-0.1 points at the measured spread of 1.0: below 0, but its bound is not."""
+    final = adoption.decide(chips_of(normal(-0.1, 1.0, 64)), K, final=True)
+    assert final.mean < 0 and final.verdict == adoption.DOES_NOT
+
+
+def test_each_chip_must_improve_too():
+    dj = normal(-1.0, 0.5, 64)
+    dear = {"c8i": [0.0] * 64, "c8g": [8.0] * 64}  # +8 % CPU on c8g alone: k*8 = 1.6 > 1
+    final = adoption.decide(chips_of(dj, dear), K, final=True)
+    assert final.chip_means["c8g"] > 0 and final.verdict == adoption.DOES_NOT
+
+
+def test_a_key_size_change_is_kept_up_to_the_allowance():
+    scores = normal(0.1, 0.3, 64)
+    assert adoption.decide(chips_of(scores), K, final=True).verdict == adoption.DOES_NOT
+    kept = adoption.decide(chips_of(scores), K, final=True,
+                           allowance=adoption.KEY_SIZE_ALLOWANCE)
+    assert kept.verdict == adoption.IMPROVES
+    assert adoption.decide(chips_of(normal(0.4, 0.3, 16)), K, final=False,
+                           allowance=adoption.KEY_SIZE_ALLOWANCE).verdict == adoption.DOES_NOT
+
+
+def test_a_catastrophic_clip_is_flagged_by_name_but_does_not_decide():
+    dj = normal(-2.0, 0.5, 64)
+    dj[7] = 12.0  # one clip much worse (2026-11-29: texture and drone clips lost 23-39 %)
+    final = adoption.decide(chips_of(dj), K, final=True, classes={"clip7": "texture"})
+    assert [(f["clip"], f["class"]) for f in final.flags] == [("clip7", "texture")]
+    assert final.verdict == adoption.IMPROVES  # a flag asks for a look; it never blocks
+
+
+def test_the_rule_holds_its_false_accepts_and_has_power():
+    null = adoption.operating_characteristics(0.0, 1.0, reps=4000)
+    assert null["accept"] < 0.06 and null["mean_clips"] < 45  # half stop at 16
+    harm = adoption.operating_characteristics(0.2, 0.6, reps=4000)
+    assert harm["accept"] < 0.005
+    gain = adoption.operating_characteristics(-0.5, 1.2, reps=4000)
+    assert gain["accept"] > 0.85
+
+
+# --- the draw --------------------------------------------------------------------------
+
+def fake_pool() -> list:
+    clips = []
+    for content_class, families in {"crowd": 30, "static": 25, "videocall": 20, "drone": 3,
+                                    "texture": 4}.items():
+        for f in range(families):
+            for member in range(2):  # two clips per family
+                clips.append(SimpleNamespace(
+                    name=f"{content_class}_{f}_{member}", family=f"{content_class}-{f}",
+                    content_class=content_class, width=1280, height=720, fps=30.0,
+                    source_kbps=9000.0, frames=600 if member else 150, grade="A"))
+    return clips
+
+
+def patch_draw(monkeypatch):
+    monkeypatch.setattr(devscreen, "whole_ladder", lambda clip: True)
+    monkeypatch.setattr(devscreen, "check_unsealed", lambda clips: None)
+    monkeypatch.setattr(devscreen, "prepared_frames", lambda: {})
+
+
+def test_the_draw_is_one_clip_per_family_in_the_pools_class_mix(monkeypatch):
+    patch_draw(monkeypatch)
+    first, rest = devscreen.draw(fake_pool(), "2026-11-29")
+    assert (len(first), len(rest)) == adoption.STAGES
+    drawn = first + rest
+    assert len({c["family"] for c in drawn}) == len(drawn)
+    counts = {c: sum(d["content_class"] == c for d in drawn) for c in ("crowd", "static")}
+    assert counts == {"crowd": 23, "static": 20}  # 64 x 60/164 and 64 x 50/164
+    assert sum(c["content_class"] == "crowd" for c in first) == 6  # each stage in the mix
+    assert all(c["frames_available"] == devscreen.LONG for c in drawn)  # a family's longest
+
+
+def test_the_draw_rotates_and_a_confirmation_draws_other_families(monkeypatch):
+    patch_draw(monkeypatch)
+    pool = fake_pool()
+    today = devscreen.draw(pool, "2026-11-29")
+    assert devscreen.draw(pool, "2026-11-29") == today
+    assert devscreen.draw(pool, "2026-11-30") != today
+    used = {c["family"] for stage in today for c in stage}
+    fresh = devscreen.draw(pool, "2026-11-29", used, stages=(10, 4))
+    assert not used & {c["family"] for stage in fresh for c in stage}
+
+
+def test_class_quotas_share_by_largest_remainder_within_what_a_class_has():
+    weights = {"a": 13, "b": 12, "c": 11, "d": 2}
+    assert devscreen.class_quotas(weights, weights, 16) == {"a": 5, "b": 5, "c": 5, "d": 1}
+    assert devscreen.class_quotas({"a": 2, "b": 50}, {"a": 50, "b": 50}, 10) == {"a": 2, "b": 8}
+
+
+# --- the two stages ----------------------------------------------------------------------
+
+BASE, CAND = "nanocodec-av1@fast", "nanocodec-av1@fast~cand"
+RUNGS = (300, 500, 800, 1200)
+
+
+def points_for(clips: dict[str, float]) -> dict:
+    """{id: point} with the candidate `gain` dB better on each clip, equal CPU."""
+    out = {}
+    for clip, gain in clips.items():
+        for i, rung in enumerate(RUNGS):
+            for family, quality in ((BASE, 30.0 + 3 * i), (CAND, 30.0 + 3 * i + gain)):
+                pooled = {"psnr_y": quality, "psnr_u": quality + 5, "psnr_v": quality + 5,
+                          "vmaf_v1": 2 * quality, "ms_ssim": 1 - 1 / quality}
+                pid = f"{family}|{clip}|cbr{rung}"
+                out[pid] = {"id": pid, "family": family, "input": clip, "rung": rung,
+                            "fps": "30/1", "frames": 150, "windows": [150], "w": 64, "h": 64,
+                            "frame_bytes": [rung * 1000 // 8 // 30] * 150, "pooled": pooled,
+                            "cpu_s": 1.0, "anchor_extra": False}
+    return out
+
+
+def fake_runs(tmp_path: Path, name: str, clips: list[str], stage: dict) -> dict[str, Path]:
+    runs = {}
+    for series in devscreen.SERIES:
+        run = tmp_path / f"{name}-{series}"
+        run.mkdir()
+        (run / "jobs.json").write_text(json.dumps([{"input": c, "class": "crowd"}
+                                                   for c in clips]))
+        (run / devscreen.ARM_FILE).write_text(json.dumps({"sequential": stage}))
+        runs[series] = run
+    return runs
+
+
+def run_sequential(tmp_path, monkeypatch, gains: list[float]) -> tuple[dict, list]:
+    """An adoption screen of one arm whose clips gain `gains` dB (16, then 48)."""
+    first = {f"s1_{i}": g for i, g in enumerate(gains[:16])}
+    second = {f"s2_{i}": g for i, g in enumerate(gains[16:])}
+    stage = {"stage": 1, "seed": "t", "key_size": False, "families": [], "next": []}
+    runs1 = fake_runs(tmp_path, "arm", list(first), stage)
+    runs2 = fake_runs(tmp_path, "arm-s2", list(second), {**stage, "stage": 2})
+    submitted = []
+    monkeypatch.setattr(devscreen, "stage2_runs",
+                        lambda *a: submitted.append("stage 2") or runs2)
+    monkeypatch.setattr(devscreen, "gather", lambda a, arm, runs, builds, pool, k: (
+        {s: points_for(first if runs is runs1 else second) for s in devscreen.SERIES}, {},
+        False))
+    monkeypatch.setattr(devscreen.front_k, "resolve", lambda codec, preset, k: (K, "test"))
+    a = argparse.Namespace(codec="av1", k=None, base_commit_canonical=None)
+    result = devscreen.judge_sequential(a, devscreen.Arm("fast", ("a.b=1",)), "c0ffee", runs1,
+                                        {}, {})
+    return result, submitted
+
+
+def test_a_futile_candidate_stops_after_stage_one(tmp_path, monkeypatch):
+    result, submitted = run_sequential(tmp_path, monkeypatch, [-0.05] * 64)  # worse
+    assert result["verdict"] == adoption.DOES_NOT and not submitted
+    assert result["decision"]["clips"] == 16 and "futile" in result["decision"]["reason"]
+
+
+def test_a_clear_gain_is_judged_over_both_stages(tmp_path, monkeypatch):
+    gains = list(0.1 + 0.05 * np.random.default_rng(5).normal(size=64))
+    result, submitted = run_sequential(tmp_path, monkeypatch, gains)
+    assert submitted == ["stage 2"]
+    assert result["verdict"] == adoption.IMPROVES and result["decision"]["clips"] == 64
+    assert set(result["stages"]) == {"1", "2"} and len(result["draw"]["clips"]) == 64

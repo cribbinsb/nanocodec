@@ -1273,16 +1273,24 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     (4 min wall in slices of 3); 4 SPRT rounds of 8 cost $0.11. Numbers are in
     docs/handoff/stop-network.md "SPSA pilot".
 
-### Three-stage checks (quick → queue → bundle)
+### Three-stage checks (fast loop → sized screen → fresh confirmation)
 
-**The acceptance screen is a benchmark run (owner, 2026-11-28; replaces the packed screens
-below for every acceptance).** `python3 -m nceval.quick` runs `tools/bench/devscreen.py
-screen`, the benchmark's own tools in a small configuration, and is the one acceptance path:
+**Every stream-changing adoption goes through one sized screen (owner, 2026-11-29: "improve
+the methodology so it's reliable"; docs/analysis/screen-reliability-2026-11-29.md).**
+`python3 -m nceval.quick` runs `tools/bench/devscreen.py screen`, the benchmark's own tools in
+a small configuration, and is the one adoption path:
 
 ```sh
+# 1. ideas, ranked fast (12 fixed clips, one stage: never an adoption)
+python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --fast-loop
+# 2. adoption: the day's draw, 16 clips then 48 more (--key-size for a key-frame-size change)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
-    [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--json OUT] \
-    [--pool-boxes MAX] [--idle-minutes 20] [--dry-run]
+    [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--key-size] \
+    [--draw SEED] [--json OUT] [--pool-boxes MAX] [--idle-minutes 20] [--dry-run]
+# 3. fresh confirmation of a bundle or a day's net progress: families the first did not code
+python3 -m nceval.quick --codec av1 --preset faster --param a.b=1,e.f=2 \
+    --disjoint-from RESULT.json
+python3 -m nceval.adoption              # the rule's false accepts and power (normal model)
 python3 tools/bench/devpool.py status | plan | stop --series c8i
 ```
 
@@ -1332,13 +1340,14 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   nothing queued for `--idle-minutes` (20) the pool stops its boxes and ends. Release builds
   come from aws_cpu_ab's build cache, built once per commit and architecture.
 
-- **Clips:** the fixed DEV set, `eval/clipset/dev-screen.json` (`devscreen.py select`): 12
-  clips of the dev pool in the fast subset's class mix (bodycam 2, static 2, videocall 2,
-  drone 2, crowd 2, texture 1, lowlight 1), every ladder rung within the 50 % cap, one clip
-  per source family, never a sealed or held-out clip (checked against fast-subset,
-  history-set and heldout*). Five are coded at 600 frames with a key every 150 (both windows
-  scored), seven at 150. Raw clips: `~/nanocodec-data/bench/devscreen/clips`
-  (`devscreen.py clips`, once).
+- **Clips (`devscreen.draw`):** a draw of the dev pool (181 usable clips in 146 source
+  families), one clip per family, classes in the pool's clip mix in each stage, every ladder
+  rung within the 50 % cap, never a sealed or held-out clip (checked against fast-subset,
+  history-set and heldout*); a family's longest clip, coded at 600 frames with a key every 150
+  (both windows scored) when it has them (about 10 to 25 % of a draw), else at 150. It rotates
+  daily (`--draw`, the UTC date by default): every screen of a day codes the same clips.
+  Raw clips are made on first use under `~/nanocodec-data/bench/devscreen/clips` (a name
+  keeps the frames it was first made with, `clips/frames.json`); at most the pool, ~22 GB.
 - **Plan:** `tools/bench/plan.py` for the rung's benchmark family (the record's CBR
   conditions, the full ladder); base = the commit's release build at the preset plus
   `--base-param`, candidate = the same plus `--param` (family `~cand`). AV1 faster: 96
@@ -1350,26 +1359,55 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
 - **Quality:** `fleet.py score` on this PC's GPU, the streams decoded by our own decoder
   (`NC_SCORE_OURS_DECODER`, the commit's x86 build); c8g copies c8i's scores by stream
   SHA-256 (our streams are bit-exact across chips). Scored streams are then pruned.
-- **Verdict (`devscreen.verdict`):** per chip, score = dJ + k·dCPU, dJ the set mean of
-  per-clip BD-J (candidate against base, the mean of a clip's windows), dCPU the set mean of
-  per-clip log ratios of CPU-seconds over the clip's ladder, from the same timed encodes; k
-  the rung's front slope. **IMPROVES THE FRONT** when the score is below 0 on both chips;
-  **DOES NOT IMPROVE** otherwise; **NO VERDICT** when any clip lacks quality or CPU on either
-  chip. One ledger row per chip (level `devscreen-c8i` / `devscreen-c8g`, quality and CPU).
+- **The rule (`nceval.adoption`):** per clip, score = dJ + k·dCPU (dJ the BD-J of
+  candidate against base, the mean of the clip's windows; dCPU the log ratio of CPU-seconds
+  over its ladder, from the same timed encodes; k the rung's front slope), averaged over the
+  chips (they share quality; their timing agrees to 0.06 points).
+  - **Stage 1, 16 clips:** stop as DOES NOT IMPROVE unless the mean is below 0.
+  - **Stage 2, 48 more:** **IMPROVES THE FRONT** only when the one-sided 95 % upper bound of
+    the mean over all 64 (Student t) is below 0 and each chip's mean is below 0; else **DOES
+    NOT IMPROVE**. **NO VERDICT** when any clip lacks quality or CPU on either chip.
+  - **Key-frame-size changes** (`--key-size`, a change that makes key frames smaller): the
+    owner's allowance, upper bound and chip means below +0.3.
+  - **Calibration** (`python3 -m nceval.adoption`, normal model at the measured spread for
+    each effect size): 4.5 % of null changes accepted (12 clips "below 0 on both chips": 50 %);
+    power 79 % for a 0.2-point gain, 83 % for 0.3, 92 % for 0.5; a +0.2 harm 0 %. Clips
+    coded: about 40 for a null change, 60 for a real gain, 20 for a harmful one.
+  - **Cost:** about $0.006 to $0.011 a clip and arm on both chips: $0.1 to $0.2 for a
+    change stopped at 16 clips, $0.4 to $0.7 for one coded at 64 (veryslow about 2.5 times);
+    about 10 min a stage on warm pools.
+  - **A rung is not a sample:** one change screened at several rungs is one test of the
+    clips (its per-clip response correlates across rungs, 0.96 for
+    `rate.startup_temporal_ref`). Re-screening an arm after DOES NOT IMPROVE is a second look
+    and needs a new day's draw.
+- **Worst-clip flag:** a clip whose dJ is worse than +8 % is printed as `LOOK:` with its name
+  and class, and listed in the ledger row's guards, whatever the mean says. It never decides:
+  look at the clip (its worst frames, what the change does there) before landing. +8 % is the
+  measured 99.9th percentile of per-clip dJ over 448 stream-changing arms (+5 % would flag a
+  third of 64-clip screens); the catastrophes it is for lost 23 to 39 % on one clip (11-29:
+  av1 veryfast without the partial-transform gate, h264 veryfast exact_finalists, h264 slower
+  second ref).
+- **Bundles and fresh confirmation (winner's curse):** a step is accepted because it scored
+  well on its clips, so it reads better there than on new ones (11-29: about 0.4 points). A
+  bundle of related changes (the same mechanism, or parameters that interact) is re-screened
+  together as one arm before it is declared in; unrelated changes need no re-test. A bundle,
+  and a day's net progress before it is quoted, is confirmed on a disjoint draw
+  (`--disjoint-from` the accepting screens' result files): the same rule, on families the
+  acceptance did not code.
+- **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
+  `devscreen.py select`; or NC_DEV_SET), one stage, FAST LOOP BETTER / WORSE by the score on
+  each chip: for ranking ideas in minutes, never an adoption (its rows are level
+  `devscreen-fastloop`).
+- **Ledger:** one row per arm (level `devscreen`, draw `adoption:<seed>`, quality and both
+  chips' CPU, the flags as guards).
 - **Retired:** the packed, untimed quick (L1 + probes), its opt-in CPU step (`--cpu-plan`,
   `--cpu-summary`, `aws_cpu_ab --decision-plan` for screens), `nceval.screen --clips adopt`
-  and `nceval.levels final-check`: each refuses with a pointer to `nceval.quick`. Ranking
-  runs (`nceval.screen --clips train|val|NAMES`, `--mode cqp`) and the tune searches stay.
-  The text below describes the retired path, kept until its code is removed.
-
-The default path for a preset change (owner, 2026-11-21), replacing the chain
-each lever used to run alone (final-check, L1/L2/L3, identity,
-static_recovery, conformance per lever and preset). Checks run in parallel
-against ONE base; a gain is re-tested on top of another only when the two
-change similar mechanisms. L2 is not part of the default path (on the
-ledger it changed L1's verdict on 13 of 228 candidates, while L3 after it
-and the final check still killed or left ambiguous most of what it passed);
-`nceval.screen --levels adopt` or `--max-level 2` keep it available.
+  and `nceval.levels final-check`: each refuses with a pointer to `nceval.quick`; with them
+  the queue-and-bundle path (`nceval.train`), whose rounds ran those screens. Ranking runs
+  (`nceval.screen --clips train|val|NAMES`, `--mode cqp`) and the tune searches stay.
+- **Still per landed change:** the `preset_identity` listing of changed presets,
+  `static_recovery` when frame structure, references or rate control change, and landing
+  conformance (`land.sh --verify`).
 
 **Dev conditions match the benchmark's (owner, 2026-11-24, a general rule).** Every
 dimension that changes a result is the benchmark's, through one shared definition, and
@@ -1425,80 +1463,6 @@ benchmark's 2 % limit, `report.REFERENCE_DIVERGENCE`); it refuses only past
 for benchmark runs. A pool job handed back unsettled three times is quarantined with its
 reason (`fleet.RELEASE_LIMIT`), so its screen gives NO VERDICT rather than looping.
 
-```sh
-# 1. per idea, here (~5 min target): L1 + a mini long-window probe -> KILL / CONTINUE
-#    (its CPU, optional at stage 1: --cpu-plan P, then aws_cpu_ab.py --decision-plan P
-#    --json S, then the same command with --cpu-summary S; "One measurement per decision")
-python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 [--cpu-summary S] \
-    --json ~/nanocodec-data/work/<agent>/quick-a.json
-# 2. queue it (refuses a KILL, an unknown idea slug, a report of another change)
-python3 -m nceval.train add --codec av1 --preset fast --param a.b=1 --idea SLUG \
-    --mechanism subpel-refine --quick-json .../quick-a.json
-python3 -m nceval.train list [--codec av1] [--all]      # the queue with stage-1 numbers
-python3 -m nceval.train drop ID [--reason TEXT]
-# 3. check the queue: every codec x preset at once on rented boxes (default), or one target
-python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
-```
-
-- **Stage 1, `nceval.quick` (per idea, on the PC):** anchor = the preset on the
-  head build (`binary_for.sh HEAD`), candidate = preset + `--param`. Side by
-  side: the day's L1 (24 clips, 150 f, single-point) and a probe in the final
-  check's protocol (every key share, "Key shares"; the two lowest rungs)
-  on 6 long clips of the day's L2 families, one per static / lowlight /
-  bodycam / drone / videocall first (the classes that killed tonight's
-  candidates; disjoint from L1 and from L3). KILL when L1 is confidently
-  worse, the probe's interval is above +0.5 %, its pulse is over the final
-  check's guard (0.25 dB) or one clip over 1.0 dB, or a probe class loses more
-  than 6 %; it never adopts. Records L1's lever rows and a `quick-probe` row.
-- **Stage 2, `nceval.train add`:** the candidate's code is already landed
-  default-off with identity; it carries its stage-1 report, CPU (x86 and
-  Jetson, combined 2:1 for J) and a mechanism tag (subpel-refine,
-  static-skip, partition, rate-control, intra-search, loop-filter,
-  mv-prediction, analysis, ...). The queue is
-  `~/nanocodec-data/results/train-queue.jsonl` (append-only, locked).
-- **Stage 3, `nceval.train run`:** per codec x preset, candidates with
-  different tags are independent units, each checked alone against the base;
-  each that passes lands on that evidence (no combined run, no re-run because
-  head moved). Candidates sharing a tag form a group; candidates that set any of
-  the same parameters are alternatives, never bundled: each runs alone against the
-  base and at most one passes (best net J, ties to the cheaper); on boxes
-  the group runs in one round as the whole bundle plus every leave-one-out
-  bundle (up to 6 members), a member whose marginal interval (full minus
-  leave-one-out, per clip on the same clips) is above 0 is ejected and its
-  leave-one-out arm is the verified bundle; `--local` runs groups serially
-  (eject the member whose stage-1 profile matches the failing pulse/class
-  guard, else keep the better half, up to `--max-rounds`). Each arm is two
-  standard screens on the day's draw: the final check
-  (`nceval.screen --clips adopt --levels final --final-frames 600`, the
-  measurement of `nceval.levels final-check`; since 2026-11-28 (owner, proportionate
-  checks) by default a stratified 12-clip subsample of L3's long clips, dealt round-robin
-  over the classes in the draw key's order (`levels.stratified_subsample`), at both key
-  shares (1 in 150 at 600 f and 1 in 300 at 900 f, the owner's 2026-11-22 rule) on the same
-  clips, each with its CPU (`--long-scope proportionate`; `train run --full` /
-  `--long-scope full`, every long clip at every key share, "Key shares", is for milestones
-  and releases): ~700 long encodes for a 6-rung round instead of ~1,400) and L3
-  (`--levels final`, 150 f, the rung's front slope as k (see "Objective" under
-  "Adoption rule: J_real")). Before its screens, every arm's CPU (bundles and
-  leave-one-out arms included) is measured on each screen's own encodes
-  (`train.measure_cpu`: each screen writes its `--cpu-plan`, one aws_cpu_ab run
-  times them all, each screen gets its verified charge; "One measurement per
-  decision"); leave-one-out marginals charge each arm its own CPU. Pass: L3 BETTER and the final check not
-  WORSE. The final check is always the full ladder (it alone computes the worst-1 % BD and
-  flicker guards; L3 stays single-point). A pass whose screens tripped a guard is
-  PASS-GUARD: its commit block lists them, and land.sh (`tools/dev/land_train_guards.py`)
-  refuses it until the message has a `Guard-justification: <why>` line (2026-11-23: H.264
-  veryfast 327c20052 landed on a single-point final check with its worst frames worse on
-  27/36 clips and was reverted). By default the round's screens run on rented spot boxes through
-  `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
-  cloud cache), all boxes at once: one box per codec x preset and check, whose screens
-  share one anchor (`train.pack`, up to `MAX_BOXES` = 12; since 2026-11-28: packing to
-  ~20 min a box ran a final check and an L3 back to back, ~60 min, for the box-minutes
-  of two ~30-min boxes); the round's encodes, boxes, wall time and $ are printed before it
-  starts (`round plan:`), its wall time and $ after, and each box's type, minutes, CPU-busy
-  share and cost as it ends. Only the long window's clips are staged for a final check
-  (`aws_measure.command_clips`). A GPU-scored run prices its local work as scoring only
-  (the box encodes), and a split to fit the 30-min budget is checked on the same slot
-  count it was split on, so a long window is split rather than refused late.
 - **Spot quota (coordinator, 2026-11-21):** the account has 512 standard spot
   vCPUs in each region, eu-north-1 for everyone first. A spot session whose region
   is full launches in eu-west-1, then eu-central-1, instead of waiting
@@ -1510,99 +1474,62 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   `aws_session.py` reads the quota and the account's spot usage before a
   launch and, when there is no room, prints `WAITING for spot quota` and
   waits in line (up to 90 min, then fails loudly; never a fallback to the
-  PC), always keeping the build box's 96 vCPU free while it is not running. `--plan` prints the arms,
-  expected times and the exact commands. Each arm's candidate preset is frozen
-  in `~/nanocodec-data/results/train/bundles/`; on a pass it prints the preset
-  diff and a commit-message block, marks the candidates `bundled-pass`, and
-  revises every member's idea record with the arm's rows and verdict
-  (ejected: `rejected`). It never lands.
-- **Still per idea:** landing the code default-off with `preset_identity`
-  306/306; conformance with the feature forced on at every preset; stage 1.
-- **Per landed unit (once, not per lever):** the final check and L3 (stage 3),
-  the `preset_identity` listing of changed presets, `static_recovery` when
-  frame structure, references or rate control change, and landing
-  conformance (`land.sh --verify`).
-- **Measured (2026-11-21, pipe-clean):** stage 1 took 3.8 min with the head's
-  anchors uncached at PC load 35-45 (10.9 min for a second idea whose anchors
-  were uncached too, with 1 free slot). Stage 3: one round of 3 single arms
-  (h264 fast x2, hevc faster) on 2 packed boxes, both c7a.24xlarge, took 10.4 min
-  wall and $0.18 in all. The 4-screen box took 8.9 min end to end (upload 2.85,
-  prepare 1.4, run 4.54 min) at 60 % CPU busy and $0.096; the 2-screen box took
-  8.1 min (run 3.84) at 53 % busy and $0.087. On the box the final check's level
-  took 3.7 min and L3 4.3 min, against ~20-30 min and ~20 min each on the
-  loaded PC.
-- **Limits:** long checks go to rented boxes, several at once, so the
-  one-heavy-job and ≤ 8-workers limits apply to the PC only. Stage 1 aborts
-  loudly after 20 min, a local screen after 40, a box run after 75.
+  PC), always keeping the build box's 96 vCPU free while it is not running.
 
 ### Fast front (a monitor of the whole front)
 
-**A MONITOR, NOT AN ACCEPTANCE TEST.** The fast front estimates in minutes how far a build moved
-our speed-quality front, every codec and preset on both chips, as an end-to-end sanity check
-after a batch of landings or daily. No change is adopted, rejected or tuned on it, so its clips
-never become a tuning set; acceptance stays with `nceval.quick`.
+**A MONITOR, NOT AN ACCEPTANCE TEST.** The fast front measures how far a build moved our
+speed-quality front, every codec and preset on both chips, as the end-to-end check of the
+adoptions. No change is adopted, rejected or tuned on it, so its clips never become a tuning
+set; adoption stays with `nceval.quick`.
 
 ```sh
 cd eval && python3 -m nceval.fastfront --commit A [--against REF ...] [--codec C ...] \
-    [--calibrate] [--dry-run] [--json OUT]
-python3 -m nceval.fastfront validate       # the subset against the full stored history
+    [--dry-run] [--json OUT]
+python3 tools/bench/fastfront.py auto      # the scheduler's run: main against its last build
 ```
 
-- **Subset** (`eval/clipset/fast-front.json`, `tools/bench/fastfront.py`): 10 of the history's
-  30 fast-subset clips (videocall 2, static 2, texture 2, drone, crowd, lowlight, bodycam), the
-  full CBR ladder and all 35 presets. The 8 short clips get the 150-frame window. The 2 long
-  clips get the 600-frame encode with a key every 150 (both windows) and the single-key
-  600-frame encode. That is 1680 encodes per build and chip. Every job is a job from the
-  11-28 history with only the build swapped (that day's benchmark conditions).
-- **Reuse:** a build already in the history (11-25 = 93af58229, 11-27 = 66b747e5b, 11-28 =
-  0.9.0 = 042fd9eb1) is read from the stored runs (`bench/bp4-fasthist-*`), quality and
-  CPU, with no encode. Only a new build is measured: through the dev screens' warm pools
-  (`devpool.submit`, oldest request first, never a pool restart), then scored as a dev
-  screen is (a stream already scored under `bench/` is copied by SHA-256).
-- **CPU basis:** the history timed on metal boxes, the pools on .2xlarge boxes of the same
-  CPU generations. `--calibrate` times 0.9.0 on the pools beside the build once and stores
-  one factor per chip, history CPU over pool CPU
-  (`eval/configs/fastfront-calibration.json`; 1 when its interval holds 1, the two then
-  agreeing within noise). It also counts how many of its streams are the history's own.
-  Measured 2026-11-29: c8i 0.947 [0.944, 0.950], c8g 1.033 [1.025, 1.041], every stream
-  identical to the history's (1608/1608, 1677/1677).
+- **Set** (`eval/clipset/fast-front.json`, `tools/bench/fastfront.py`): all 30 clips of the
+  fast subset, the full CBR ladder and all 35 presets: the 150-frame window on every clip (a
+  600-frame history clip cut to its first 150 frames, `bench/fastfront/clips`) and on 2 long
+  clips also the 600-frame encode with a key every 150 (both windows) and the single-key
+  600-frame encode. Every job is a job from the 11-28 history with only the build swapped
+  (that day's benchmark conditions). (Until 11-29 it was 10 clips chosen by a search against
+  the same history it was validated on: in-sample, as accurate on a new build as 10 random
+  clips.)
+- **Paired:** the build and each reference (default 0.9.0 = 042fd9eb1) are coded together on
+  the dev screens' warm pools, each clip and family's rungs one queue unit with the builds back
+  to back on one box and core (A B, B A, ...). No stored history CPU and no machine factor
+  (the factor added 0.5 to 1.0 points of per-clip noise). `--against-measured RUN` adds an
+  earlier run's builds, marked UNPAIRED.
 - **Decomposing a move:** `--settings-of REF [--settings-fallback REF2]` runs `--commit`'s
-  code with REF's effective preset values (engine and codec defaults, slowest.toml,
-  the rung files: tools/ci/check_preset_monotone.py's model), pinned per rung as
-  `--param`. A parameter added since REF takes REF2's value (a later commit that restored
-  old values). That is the code's own effect at fixed settings. `--paired` also times the
-  stored references on the pools beside the build (no factor needed, and their stored CPU
-  is checked); `--against-measured RUN` adds an earlier run's builds as references. On
-  2026-11-29, main's code at 11-25 values, paired against 11-25, gave dJ 0.00 to ±0.2 and
-  dCPU -1 to -13 %: combined front -0.60 % (c8i), -0.45 % (c8g). The 11-25 c8g history
-  CPU sits ~2.6 % below the 11-28 history's (pool check 1.007 against 1.033).
+  code with REF's effective preset values (engine and codec defaults, slowest.toml, the rung
+  files: tools/ci/check_preset_monotone.py's model), pinned per rung as `--param`. A parameter
+  added since REF takes REF2's value (a later commit that restored old values). That is the
+  code's own effect at fixed settings.
 - **Resume:** `--resume RUN` (the run's name under `bench/fastfront/runs`, without the chip)
   collects a run already submitted, with the same `--commit`/`--against`, and codes nothing.
   Quarantined jobs do not stop a run: it scores what was routed, and each preset compares
   over the clips and windows it has.
-- **Per preset**, against each reference (default 11-25 and 0.9.0): dJ (the set mean of
-  per-clip BD-J of the build against the reference, a clip's windows averaged), dCPU (the set
-  mean of per-clip log CPU ratios) and score = dJ + k·dCPU, with k the rung's front slope
-  (`nceval.front_k`). The call is FORWARD at score <= -0.5, BACK at >= +0.5, neutral between.
-- **The front, one number:** each build's front is the Pareto set of its presets in
-  (log Mpx/CPU-s, BD-J against x264 medium~psnr on the subset), joined by chords. The front
-  moved by the mean vertical gap between the two fronts over the speed range both span,
-  i.e. BD-J at equal speed, negative = better. It is given per codec (the codec's own front)
-  and overall (the combined front of every codec measured), each with a 95 % bootstrap
-  interval over clips, and called FORWARD or BACK when the interval excludes 0. The summary
-  line reads "the front moved X % since 11-25 and Y % since 0.9.0". The per-codec and overall
-  mean preset scores are printed beside it.
-- **Validation** (`validate`, 2026-11-29): over the three day pairs × 35 presets × 2 chips
-  (210 scores), subset against full history: correlation 0.976, RMSE 0.40 points, worst error
-  1.39. Of the 94 history moves that exceed the noise (bootstrap interval excludes 0 and
-  |score| >= 0.5), none was called the wrong way and none was missed. Choosing the clips on two
-  pairs and testing on the third still gave no wrong-way call (0, 2 and 6 called neutral). The
-  combined front's gap has the full history's sign on all six chip × pair cases.
-- **Size:** a new build costs 1680 encodes per chip, about 1.4 CPU-h on c8i and 1.7 on c8g:
-  about $0.47 and 15 min once the pools reach it. A single codec (`--codec`) costs h264
-  ~$0.04, vp9 or av1 ~$0.06, hevc ~$0.07, vvc ~$0.11, av2 ~$0.12. `--calibrate` adds a second
-  build. The launch gate prices the plan before any build or box (~19 min for all codecs, over
-  the 15-min line, so an all-codec run passes `--justify`). Results go to
+- **Per preset**, against each reference: dJ (the set mean of per-clip BD-J, a clip's windows
+  averaged), dCPU (the set mean of per-clip log CPU ratios), score = dJ + k·dCPU with k the
+  rung's front slope, and its 95 % bootstrap interval over clips. No per-preset call: at 30
+  clips a preset's day move has an SE of about 0.5 points.
+- **The front, the calls:** each build's front is the Pareto set of its presets in
+  (log Mpx/CPU-s, BD-J against x264 medium~psnr on the set), joined by chords. The front moved
+  by the mean vertical gap between the two fronts over the speed range both span (BD-J at
+  equal speed, negative = better), per codec and over the combined front, each with a 95 %
+  bootstrap interval over clips, called FORWARD or BACK only when the interval excludes 0.
+- **Automatic (`auto`):** `tools/dev/verify_schedule.py tick` (the hourly verifier timer)
+  starts `fastfront.py auto --commit <main>` as the `nanocodec-fastfront` unit. It measures
+  main's head paired against the last build it measured (the first time, 0.9.0), at most once
+  in 20 h and only when main moved, and raises a watchdog alert (`alerts.log`, journal tag
+  `nanocodec-alert`) on any BACK call, so a regression shows within a day. Its record:
+  `~/nanocodec-data/bench/fastfront/auto.json`.
+- **Size:** two builds (the build and its reference) are 17,640 encodes over both chips:
+  about $1.5 and 19 min once the pools reach it (the launch gate prices the plan before any
+  build or box; over 15 min, so a run by hand passes `--justify`). A single codec (`--codec`)
+  costs h264 ~$0.11; the others in proportion to their encode time. Results go to
   `~/nanocodec-data/bench/fastfront/results/<stamp>-<commit>.{json,txt}`.
 
 ### Measure speed

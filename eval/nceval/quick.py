@@ -1,37 +1,42 @@
-"""The acceptance screen: small benchmark runs of base against candidate, on warm pools.
+"""The adoption screen: benchmark runs of base against candidate, on warm pools, sized to decide.
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes MAX] [--dry-run]
+        [--commit HEAD] [--base-commit SHA] [--k K] [--key-size] [--draw SEED] \\
+        [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
-The one acceptance path (owner, 2026-11-28: a dev screen IS a benchmark run). It runs
+The one adoption path for a stream-changing change (owner, 2026-11-28: a dev screen IS a
+benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
 `tools/bench/devscreen.py screen`, the benchmark's own tools in a small configuration:
 
   - each arm (--preset with --param, every --arm, every --plan entry) is the rung's
-    benchmark family on the fixed DEV clip set (eval/clipset/dev-screen.json: 12 clips of
-    the dev pool in the fast subset's class mix, videocall included, never a sealed or
-    held-out clip), the full CBR ladder under the benchmark's conditions, 150-frame windows
-    and 600-frame windows with a key every 150;
-  - base (the commit at the rung, plus --base-param: also a base not yet accepted, so a
-    chain can screen its next step before this one's verdict) and candidate (plus the arm's
-    parameters), interleaved per clip on one core of a warm pool's c8i.2xlarge and
-    c8g.2xlarge spot boxes (tools/bench/devpool.py; fleet.py and box.py: one timed encode at
-    a time on the timing CPU); all arms of a call, and all calls, share the pools;
-  - the stored streams decoded by our own decoder and scored on this PC's GPU
-    (tools/bench/score.py);
-  - each arm's verdict, per chip, dJ + k dCPU from those same encodes, k the rung's front
-    slope (nceval.front_k): IMPROVES THE FRONT when below 0 on both chips, DOES NOT IMPROVE
-    otherwise, NO VERDICT when any clip lacks its quality or its CPU.
+    benchmark family on the day's draw of the dev pool (one clip per source family, the
+    pool's class mix, never a sealed or held-out clip), the full CBR ladder under the
+    benchmark's conditions, base and candidate interleaved per clip on one core of the warm
+    pools' c8i.2xlarge and c8g.2xlarge spot boxes, scored on this PC's GPU;
+  - per clip, score = dJ + k dCPU from those same encodes (k the rung's front slope),
+    averaged over the chips;
+  - the sequential rule (`nceval.adoption`): 16 clips, stopped as DOES NOT IMPROVE unless
+    their mean is below 0; then 48 more, IMPROVES THE FRONT only when the one-sided 95 %
+    upper bound of the mean over all 64 is below 0 and each chip's mean is below 0
+    (`--key-size`: below +0.3 for a change that makes key frames smaller); NO VERDICT when
+    any clip lacks its quality or its CPU. A clip worse by more than 8 % in dJ is named for a
+    look whatever the mean says.
+  - `--disjoint-from RESULT` draws only families that result did not code: the fresh
+    confirmation of a bundle, or of a day's net progress, against the winner's curse.
+  - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
+    for ranking ideas only, never an adoption.
 
 `--resume` takes up screens already submitted whose calling process is gone (a crash, a timeout,
 a closed session): it waits for their pool requests to be routed into the named runs (names or
 directories under ~/nanocodec-data/bench/devscreen/runs, either chip's), then judges and records
-them as the screen would (`devscreen.py judge`). Resubmitting would code them again.
+them as the screen would (`devscreen.py judge`; an adoption screen goes on to its stage 2).
 
-Each arm is one lever-ledger row (quality and both chips' CPU, level "devscreen").
-The packed, untimed screen this replaced and its opt-in CPU step (--cpu-plan, --cpu-summary)
-are retired: their options are refused with this pointer.
+Each arm is one lever-ledger row (quality and both chips' CPU; level "devscreen" for an
+adoption screen, "devscreen-fastloop" for a ranking). The packed, untimed screen this replaced
+and its opt-in CPU step (--cpu-plan, --cpu-summary) are retired: their options are refused
+with this pointer.
 """
 
 from __future__ import annotations
@@ -42,14 +47,14 @@ import sys
 import time
 from pathlib import Path
 
-from . import heartbeat, levers
+from . import adoption, heartbeat, levers
 from .config import load_paths
 
 REPO = Path(__file__).resolve().parents[2]
 DEVSCREEN = REPO / "tools" / "bench" / "devscreen.py"
-LEVEL = "devscreen"
-#: The screen's verdicts (tools/bench/devscreen.py, which a test keeps equal).
-IMPROVES, DOES_NOT, NO_VERDICT = "IMPROVES THE FRONT", "DOES NOT IMPROVE", "NO VERDICT"
+LEVEL, FAST_LOOP_LEVEL = "devscreen", "devscreen-fastloop"
+#: The screen's verdicts (nceval.adoption's).
+IMPROVES, DOES_NOT, NO_VERDICT = adoption.IMPROVES, adoption.DOES_NOT, adoption.NO_VERDICT
 #: How each chip's CPU change is recorded in the ledger.
 CPU_HOW = {"c8i": "dev screen: paired timed encodes on c8i.2xlarge (CPU-s, same encodes as J)",
            "c8g": "dev screen: paired timed encodes on c8g.2xlarge (CPU-s, same encodes as J)"}
@@ -62,9 +67,9 @@ RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--binary": "give --commit: both chips' release builds of a commit are timed",
            "--key-shares": "the DEV set codes the benchmark's windows (150, and 600 with a key "
                            "every 150)",
-           "--rotation": "the DEV clip set is fixed", "--local": "the screen runs on rented "
+           "--rotation": "the draw rotates daily (--draw SEED)", "--local": "the screen runs on rented "
            "timing boxes and this PC's GPU", "--workers": "the boxes time one encode at a time",
-           "--over-budget": "the screen's size is fixed"}
+           "--over-budget": "the screen's size is the adoption rule's (nceval.adoption)"}
 
 
 def default_json(codec: str) -> Path:
@@ -98,6 +103,8 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
         if not chips:
             continue  # no verdict: nothing measured to record (its reasons are in the JSON)
         quality = next(iter(chips.values()))
+        draw = arm.get("draw")
+        flags = (arm.get("decision") or {}).get("flags") or []
         cpu = {}
         for series, chip in chips.items():
             pct_field, how_field = CPU_FIELDS[series]
@@ -105,8 +112,12 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),
-            overrides=levers.pairs_to_dict(arm["params"]), rate="cbr", level=LEVEL,
-            draw="dev-screen", n=quality["clips"], j=quality["dj_pct"],
+            overrides=levers.pairs_to_dict(arm["params"]), rate="cbr",
+            level=LEVEL if draw else FAST_LOOP_LEVEL,
+            draw=f"adoption:{draw['seed']}" if draw else "dev-screen", n=quality["clips"],
+            j=quality["dj_pct"],
+            guards=[f"look: {f['clip']} dJ {f['dj_pct']:+.1f} %" for f in flags] if draw
+            else None,
             lo=quality["dj_low"], hi=quality["dj_high"], **cpu, k=arm["k"],
             change=code_change(arm), verdict=arm["verdict"], commit=arm["commit"][:12],
             source=source, kind="live"))

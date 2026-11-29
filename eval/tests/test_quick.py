@@ -76,10 +76,10 @@ def test_the_verdict_charges_k_times_the_cpu_of_the_same_encodes():
     chip = result["chips"]["c8i"]
     assert chip["dj_pct"] < 0 and math.isclose(chip["dcpu_pct"], 1.0, rel_tol=1e-9)
     assert math.isclose(chip["score"], chip["dj_pct"] + 0.4 * chip["dcpu_pct"])
-    assert result["verdict"] == devscreen.IMPROVES
+    assert result["verdict"] == devscreen.FAST_BETTER  # the fast loop ranks, never adopts
     dearer = series(CLIPS, gain_db=0.5, cpu_ratio=1.5)
     result = devscreen.verdict({"c8i": better, "c8g": dearer}, BASE, CAND, 0.4, CLIPS)
-    assert result["verdict"] == devscreen.DOES_NOT  # it must improve on both chips
+    assert result["verdict"] == devscreen.FAST_WORSE  # it must rank better on both chips
 
 
 def test_the_verdict_names_are_shared():
@@ -299,24 +299,27 @@ def test_an_arm_is_one_costed_ledger_row_with_both_chips():
                         "dcpu_pct": cpu, "score_low": -1, "score_high": 0}
     result = {"arms": [{"codec": "av1", "preset": "fast", "params": ["a.b=1"],
                         "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
-                        "chips": {"c8i": chip(1.0), "c8g": chip(2.0)}},
+                        "chips": {"c8i": chip(1.0), "c8g": chip(2.0)},
+                        "draw": {"seed": "2026-11-29", "families": [], "clips": []},
+                        "decision": {"flags": [{"clip": "x", "dj_pct": 9.0}]}},
                        {"codec": "av1", "preset": "fast", "params": ["a.b=2"],
                         "base_params": [], "k": 0.2, "verdict": quick.NO_VERDICT,
                         "commit": "c" * 40, "chips": {}}]}
     [row] = quick.ledger_rows(result, "test")
     assert (row["x86_pct"], row["jetson_pct"], row["j"], row["lo"]) == (1.0, 2.0, -0.5, -0.9)
     assert levers.costed(row) and row["level"] == quick.LEVEL
+    assert row["draw"] == "adoption:2026-11-29" and row["guards"] == ["look: x dJ +9.0 %"]
 
 
 def test_one_arm_whose_judgement_raises_leaves_the_others_judged(monkeypatch, capsys):
-    def judge(a, arm, commit, runs, builds, clips, pool):
+    def judge(a, arm, commit, runs, builds, pool):
         if arm.preset == "slow":
             raise FileNotFoundError("encodes.jsonl")
         return {"verdict": devscreen.IMPROVES, "preset": arm.preset}
     monkeypatch.setattr(devscreen, "judge", judge)
     a = argparse.Namespace(codec="vp9", base_commit_canonical=None)
     arms = [(devscreen.Arm("fast", ("a.b=1",)), {}), (devscreen.Arm("slow", ("a.b=1",)), {})]
-    results = devscreen.judge_all(a, arms, "c0ffee", {}, [], {})
+    results = devscreen.judge_all(a, arms, "c0ffee", {}, {})
     assert [r["verdict"] for r in results] == [devscreen.IMPROVES, devscreen.NO_VERDICT]
     assert "encodes.jsonl" in results[1]["missing"]["all"]
 
@@ -431,7 +434,7 @@ def test_each_arm_is_recorded_as_soon_as_it_is_judged(monkeypatch):
     monkeypatch.setattr(devscreen.levers, "record", lambda rows, what: recorded.append(rows))
     chip = {"clips": 12, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0}
 
-    def judge(a, arm, commit, runs, builds, clips, pool):
+    def judge(a, arm, commit, runs, builds, pool):
         if arm.preset == "slow":
             assert len(recorded) == 1  # the first arm's row is in before the next is judged
         return {"verdict": devscreen.IMPROVES, "codec": "vp9", "preset": arm.preset,
@@ -441,6 +444,6 @@ def test_each_arm_is_recorded_as_soon_as_it_is_judged(monkeypatch):
     a = argparse.Namespace(codec="vp9", base_commit_canonical=None, record=True,
                            json=Path("out.json"))
     arms = [(devscreen.Arm("fast", ("a.b=1",)), {})]
-    devscreen.judge_all(a, arms, "c0ffee", {}, [], {})
-    devscreen.judge_all(a, [(devscreen.Arm("slow", ("a.b=1",)), {})], "c0ffee", {}, [], {})
+    devscreen.judge_all(a, arms, "c0ffee", {}, {})
+    devscreen.judge_all(a, [(devscreen.Arm("slow", ("a.b=1",)), {})], "c0ffee", {}, {})
     assert [rows[0]["base"] for rows in recorded] == ["fast", "slow"]

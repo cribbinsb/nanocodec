@@ -1,44 +1,42 @@
 #!/usr/bin/env python3
-"""The fast front: how far a build moved our speed-quality front, from a small fixed subset of
-the history measurement, every codec and preset, both chips.
+"""The fast front: how far a build moved our speed-quality front, every codec and preset, both
+chips, paired against a reference build on the same boxes.
 
-    python3 -m nceval.fastfront --commit A [--against REF ...] [--codec C ...] [--calibrate]
-        [--dry-run] [--json OUT]
-    python3 tools/bench/fastfront.py validate      # the subset against the full history
+    python3 -m nceval.fastfront --commit A [--against REF ...] [--codec C ...] [--dry-run]
+        [--json OUT]
+    python3 tools/bench/fastfront.py auto     # main's head against the last build it measured
 
-**A MONITOR, NOT AN ACCEPTANCE TEST.** It is an end-to-end sanity check of progress, run after
-a batch of landings or daily. No change is ever adopted, rejected or tuned on it, so its clips
-never become a tuning set; acceptance stays with `nceval.quick` (tools/bench/devscreen.py).
+**A MONITOR, NOT AN ACCEPTANCE TEST.** It is the end-to-end check of progress, run by the
+scheduler once a day when main moved (`auto`, from tools/dev/verify_schedule.py) and by hand
+after a batch of landings. No change is ever adopted, rejected or tuned on it, so its clips
+never become a tuning set; adoption stays with `nceval.quick` (tools/bench/devscreen.py).
 
-  - **Subset** (`eval/clipset/fast-front.json`): 10 of the history's 30 fast-subset clips,
-    the full CBR ladder (300/500/800/1200 at 720p30), the 150-frame window on 8 short clips
-    and, on 2 long clips, the 600-frame encode (keys every 150: both windows) and the
-    single-key 600-frame encode; all 35 families: 1680 encodes per build and chip. Chosen
-    offline from the stored history (`validate`): it calls the direction of every history
-    move that exceeds the noise.
-  - **Reuse:** a build already in the history (its days in the set file: 11-25, 11-27, 11-28
-    = 0.9.0) is read from the stored history runs, its quality and its CPU, with no encode. A
-    new build is measured on the subset only: the 11-28 history jobs as templates (that
-    day's benchmark conditions), the build's release binary in place of the day's.
-  - **Timing:** the dev screens' warm pools (tools/bench/devpool.py: c8i.2xlarge and
-    c8g.2xlarge, box.py, references and canaries; the history timed the same CPU generations
-    on whole metal boxes). A measured CPU is scaled to the history's machines by one factor
-    per chip (`eval/configs/fastfront-calibration.json`), measured once by `--calibrate`:
-    a history build timed on the pools beside the new build, its CPU against its stored
-    history CPU. A factor whose interval holds 1 is stored as 1 (the two agree within noise).
+  - **Set** (`eval/clipset/fast-front.json`): all 30 clips of the fast subset, the full CBR
+    ladder (300/500/800/1200 at 720p30), the 150-frame window on every clip (a 600-frame
+    history clip cut to its first 150 frames, CUTS) and, on 2 long clips, the 600-frame encode
+    (keys every 150: both windows) and the single-key 600-frame encode; all 35 families. Each
+    job is a job of the 11-28 history (that day's benchmark conditions) with only the build
+    swapped.
+  - **Paired:** the build and every reference are coded together, each clip and family's
+    rungs one queue unit with the builds back to back on one box and core in alternating
+    order (A B, B A, ...), so the box's level cancels in each CPU ratio and no machine factor
+    is needed (2026-11-29: the history-against-pool factor added 0.5-1.0 points of noise per
+    clip). Timing: the dev screens' warm pools (tools/bench/devpool.py: c8i.2xlarge and
+    c8g.2xlarge, box.py, references and canaries).
   - **Quality:** the measured streams scored on this PC's GPU as the dev screens score them
     (fleet.py score; a stream already scored anywhere under bench/ is copied by SHA-256).
-  - **Per preset:** against each reference (default 11-25 = 93af58229 and 0.9.0 =
-    042fd9eb1): dJ, the set mean of per-clip BD-J of the build against the reference (a
-    clip's windows averaged), dCPU, the set mean of per-clip log CPU ratios, and the score
-    dJ + k dCPU with k the rung's front slope (nceval.front_k): FORWARD at or below
-    -CALL_THRESHOLD, BACK at or above it, NEUTRAL between.
+  - **Per preset:** against each reference (default 0.9.0 = 042fd9eb1): dJ, the set mean of
+    per-clip BD-J of the build against the reference (a clip's windows averaged), dCPU, the
+    set mean of per-clip log CPU ratios, and the score dJ + k dCPU with k the rung's front
+    slope (nceval.front_k), with a 95 % bootstrap interval over clips. No call per preset:
+    at 30 clips a preset's day-to-day move has an SE of about 0.5 points.
   - **The front** (`front_gap`): each build's front is the Pareto set of its families in
-    (log Mpx/CPU-s, BD-J against x264 medium~psnr on the subset), joined by chords; the
-    front moved by the mean vertical gap between the build's front and the reference's over
-    the speed range both span: BD-J at equal speed, negative = better. Per codec on the
-    codec's own front, and overall on the combined front of every codec measured, each with
-    a 95 % bootstrap interval over clips; FORWARD or BACK when the interval excludes 0.
+    (log Mpx/CPU-s, BD-J against x264 medium~psnr on the set), joined by chords; the front
+    moved by the mean vertical gap between the build's front and the reference's over the
+    speed range both span: BD-J at equal speed, negative = better. Per codec on the codec's
+    own front, and overall on the combined front of every codec measured, each with a 95 %
+    bootstrap interval over clips; FORWARD or BACK only when the interval excludes 0.
+  - **Alert:** `auto` raises a watchdog alert (nceval.heartbeat.alert) on any BACK call.
 
 Results: ~/nanocodec-data/bench/fastfront/results/<stamp>-<commit>.{json,txt}.
 """
@@ -50,6 +48,7 @@ import datetime
 import json
 import math
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -72,18 +71,20 @@ from nceval import bdj, checkrun, front_k, heartbeat, launch, levers  # noqa: E4
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 BENCH = DATA / "bench"
 SET = REPO / "eval" / "clipset" / "fast-front.json"
-CALIBRATION = REPO / "eval" / "configs" / "fastfront-calibration.json"
 HOME = BENCH / "fastfront"
 RUNS, RESULTS, CACHE = HOME / "runs", HOME / "results", HOME / "history-cache"
+#: The set's 150-frame cuts of 600-frame history clips (kept with bench/).
+CUTS = HOME / "clips"
+#: `auto`'s record: the last build it measured, when, and its result.
+AUTO_STATE = HOME / "auto.json"
 SERIES = devscreen.SERIES
-#: The references when --against is not given: 11-25 and 0.9.0 (the 11-28 history day).
-DEFAULT_AGAINST = ("93af58229", "042fd9eb1")
-#: The history build --calibrate times beside the new one (0.9.0).
-CALIBRATION_BUILD = "042fd9eb1"
-#: A preset's call: |score| at or past this (percentage points of J at the rung's k) is a move.
-#: The validation's noise floor (`validate`): history moves this small are not called.
-CALL_THRESHOLD = 0.5
+#: The reference when --against is not given (each reference is coded again, paired): 0.9.0.
+DEFAULT_AGAINST = ("042fd9eb1",)
 FORWARD, BACK, NEUTRAL = "FORWARD", "BACK", "neutral"
+#: `auto` measures main's head at most this often: a day's landings in one run (~$1.7).
+AUTO_MIN_HOURS = 20.0
+AUTO_JUSTIFY = ("the daily end-to-end front check: every codec and preset on both chips, "
+                "paired (owner, 2026-11-29)")
 #: The window kinds: the 150-frame window (of a 150- or 600-frame encode), the 600-frame
 #: window with a key every 150, the single-key 600-frame encode (`~k600`).
 SHORT, LONG, SINGLE_KEY = "150", "600", "k600"
@@ -215,8 +216,8 @@ def series_files(run: Path, series: str) -> list[Path]:
 
 
 def history_side(commit: str, series: str) -> dict:
-    """A stored history build on one chip, every fast-subset clip (`validate` reads them all),
-    through the benchmark report's checks (V23, V6)."""
+    """A stored history build on one chip (its CPU prices a plan: `template_jobs`), through the
+    benchmark report's checks (V23, V6)."""
     entry = history_days()[commit]
     run, day = entry["runs"][series], entry["day"]
 
@@ -257,18 +258,15 @@ def bd_log(test: list, anchor: list) -> float | None:
     return math.log1p(float(np.mean(rates)) / 100)
 
 
-def kinds_of(clip: str, subset: dict | None) -> tuple[str, ...]:
-    """The windows read on a clip: the subset's (its long clips all three, the rest the short
-    window), or every window the history has (`subset` None: the full history)."""
-    if subset is None:
-        return KINDS
+def kinds_of(clip: str, subset: dict) -> tuple[str, ...]:
+    """The windows read on a clip: its long clips all three, the rest the short window."""
     return KINDS if clip in subset["long_clips"] else (SHORT,)
 
 
-def clip_pairs(a: dict, b: dict, family: str, clips: list[str], subset: dict | None,
-               factor_a: float = 1.0, factor_b: float = 1.0) -> dict[str, tuple[float, float]]:
-    """{clip: (dJ log, dCPU log)} of build `a` against build `b` (CPU scaled by each side's
-    machine factor) over the clips where both have a BD and a timed encode in common."""
+def clip_pairs(a: dict, b: dict, family: str, clips: list[str],
+               subset: dict) -> dict[str, tuple[float, float]]:
+    """{clip: (dJ log, dCPU log)} of build `a` against build `b` over the clips where both have
+    a BD and a timed encode in common."""
     out = {}
     for clip in clips:
         kinds = kinds_of(clip, subset)
@@ -279,9 +277,8 @@ def clip_pairs(a: dict, b: dict, family: str, clips: list[str], subset: dict | N
         common = [k for k in set(ca) & set(cb) if ca[k][0] is not None and cb[k][0] is not None
                   and (k[0] != f"{SINGLE_KEY}{LONG}" or SINGLE_KEY in kinds)]
         if logs and common:
-            out[clip] = (float(np.mean(logs)), math.log(
-                sum(ca[k][0] for k in common) * factor_a / (sum(cb[k][0] for k in common)
-                                                            * factor_b)))
+            out[clip] = (float(np.mean(logs)), math.log(sum(ca[k][0] for k in common)
+                                                        / sum(cb[k][0] for k in common)))
     return out
 
 
@@ -295,17 +292,20 @@ def family_k(family: str) -> float:
 
 
 def preset_row(pairs: dict[str, tuple[float, float]], family: str) -> dict:
+    """A preset's figures and the 95 % bootstrap interval of its score over clips."""
     j = float(np.mean([v[0] for v in pairs.values()]))
     t = float(np.mean([v[1] for v in pairs.values()]))
     k = family_k(family)
-    score = pct(j) + k * pct(t)
-    call = FORWARD if score <= -CALL_THRESHOLD else BACK if score >= CALL_THRESHOLD else NEUTRAL
-    return {"clips": len(pairs), "dj_pct": pct(j), "dcpu_pct": pct(t), "k": k, "score": score,
-            "call": call}
+    per_clip = np.array([100 * v[0] + k * 100 * v[1] for v in pairs.values()])
+    boot = per_clip[np.random.default_rng(SEED).integers(
+        0, len(per_clip), (BOOTSTRAP, len(per_clip)))].mean(axis=1)
+    lo, hi = np.quantile(boot, [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2])
+    return {"clips": len(pairs), "dj_pct": pct(j), "dcpu_pct": pct(t), "k": k,
+            "score": pct(j) + k * pct(t), "low": float(lo), "high": float(hi)}
 
 
 def front_points(build: dict, zero: dict, families: list[str], clips: list[str],
-                 subset: dict | None, factor: float) -> dict[str, dict[str, tuple[float, float]]]:
+                 subset: dict) -> dict[str, dict[str, tuple[float, float]]]:
     """{family: {clip: (BD-J log against the zero line, log Mpx per CPU-second)}}."""
     out: dict[str, dict] = {}
     for family in families:
@@ -319,7 +319,7 @@ def front_points(build: dict, zero: dict, families: list[str], clips: list[str],
                      if c is not None and (encode != f"{SINGLE_KEY}{LONG}"
                                            or SINGLE_KEY in kinds_of(clip, subset))]
             if logs and timed:
-                speed = sum(px for _, px in timed) / (sum(c for c, _ in timed) * factor) / 1e6
+                speed = sum(px for _, px in timed) / sum(c for c, _ in timed) / 1e6
                 out.setdefault(family, {})[clip] = (float(np.mean(logs)), math.log(speed))
     return out
 
@@ -395,19 +395,19 @@ def codec_of(family: str) -> str:
 
 
 def compare(a: dict, b: dict, zero: dict, families: list[str], clips: list[str],
-            subset: dict | None, factor_a: float, factor_b: float) -> dict:
+            subset: dict) -> dict:
     """One build against one reference on one chip: the preset rows, the per-codec mean
     scores and the front gaps."""
     rows = {}
     for family in families:
-        pairs = clip_pairs(a, b, family, clips, subset, factor_a, factor_b)
+        pairs = clip_pairs(a, b, family, clips, subset)
         if pairs:
             rows[family] = preset_row(pairs, family)
     codecs = sorted({codec_of(f) for f in rows})
     mean_scores = {c: float(np.mean([r["score"] for f, r in rows.items() if codec_of(f) == c]))
                    for c in codecs}
-    fa = front_points(a, zero, families, clips, subset, factor_a)
-    fb = front_points(b, zero, families, clips, subset, factor_b)
+    fa = front_points(a, zero, families, clips, subset)
+    fb = front_points(b, zero, families, clips, subset)
     return {"presets": rows, "mean_score": mean_scores,
             "mean_score_all": float(np.mean(list(mean_scores.values()))) if mean_scores else None,
             "fronts": gaps(fa, fb, families, clips)}
@@ -415,9 +415,18 @@ def compare(a: dict, b: dict, zero: dict, families: list[str], clips: list[str],
 
 # --- measuring a new build ----------------------------------------------------------------
 
+def short_window(job: dict) -> dict:
+    """A 600-frame history job (keys every 150) as its 150-frame twin: the set codes only the
+    long clips at 600 frames."""
+    argv = list(job["argv"])
+    argv[argv.index("--frames") + 1] = SHORT
+    return {**job, "frames": int(SHORT), "windows": [int(SHORT)], "argv": argv}
+
+
 def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[dict]:
-    """The subset's jobs of the template history day (its benchmark conditions), with each
-    job's history CPU as its expected seconds (the queue hands out the longest first)."""
+    """The set's jobs of the template history day (its benchmark conditions), with each
+    job's history CPU as its expected seconds (the queue hands out the longest first); a
+    short clip of the set whose history encode is 600 frames gets its 150-frame twin."""
     template = history_days()[history_of(subset["template_commit"])]
     run, day = template["runs"][series], template["day"]
     clips, longs = set(subset["clips"]), set(subset["long_clips"])
@@ -428,15 +437,15 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
         if job["input"] not in clips or not family.startswith(report.OURS_PREFIX) \
                 or f"~{day}" not in job["family"] or (codecs and codec_of(family) not in codecs):
             continue
-        if job["frames"] > int(SHORT) and job["input"] not in longs:
-            raise SystemExit(f"{job['id']}: a long encode on a short clip of the subset")
         if single and job["input"] not in longs:
             continue
         encode = f"{SINGLE_KEY if single else 'key'}{job['frames']}"
         expected = stored.get((family, job["input"]), {}).get((encode, job["rung"]))
+        seconds = expected[0] if expected and expected[0] else 10.0
+        if job["frames"] > int(SHORT) and job["input"] not in longs:
+            job, seconds = short_window(job), seconds * int(SHORT) / job["frames"]
         jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
-                     "base_family": family, "single_key": single,
-                     "expected_s": expected[0] if expected and expected[0] else 10.0})
+                     "base_family": family, "single_key": single, "expected_s": seconds})
     return jobs
 
 
@@ -488,16 +497,33 @@ def build_jobs(templates: list[dict], builds: dict[str, dict], name: str) -> lis
 BUILDS_FILE = "builds.json"
 
 
-def make_run(name: str, series: str, jobs: list[dict], clips_from: Path,
-             keys: list[str]) -> Path:
+def cut_clip(source: Path, frame_bytes: int) -> Path:
+    """The first 150 frames of a 600-frame history clip, made once under CUTS (box.py checks
+    that a clip holds exactly its job's frames, V9)."""
+    cut = CUTS / source.name
+    if not cut.exists():
+        CUTS.mkdir(parents=True, exist_ok=True)
+        partial = cut.with_suffix(".part")
+        subprocess.run(f"zstd -dc {source} | head -c {frame_bytes * int(SHORT)} | zstd -q -f "
+                       f"-o {partial}", shell=True, check=True)
+        partial.rename(cut)
+    return cut
+
+
+def make_run(name: str, series: str, jobs: list[dict], clips_from: Path, keys: list[str],
+             cuts: set[str]) -> Path:
+    """One chip's run directory: its jobs, its builds and its clips (links to the history's,
+    or for `cuts`, the 600-frame history clips coded at 150 frames, to their cuts)."""
     run = RUNS / f"{name}-{series}"
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / series).mkdir(parents=True)
     (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
     (run / BUILDS_FILE).write_text(json.dumps({tag_of(k): k for k in keys}, indent=1) + "\n")
-    for clip in sorted({j["input"] for j in jobs}):
-        (run / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
-            (clips_from / f"{clip}.yuv.zst").resolve())
+    for clip, job in sorted({j["input"]: j for j in jobs}.items()):
+        source = clips_from / f"{clip}.yuv.zst"
+        if clip in cuts:
+            source = cut_clip(source, job["w"] * job["h"] * 3 // 2)
+        (run / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(source.resolve())
     return run
 
 
@@ -540,7 +566,8 @@ def measure(builds: dict[str, dict], codecs: list[str] | None, a) -> dict[str, d
     template = history_days()[history_of(subset["template_commit"])]
     for series, (machine, _) in SERIES.items():
         clips_from = template["runs"][series] / "stage" / "clips"
-        runs[series] = make_run(name, series, jobs_by_series[series], clips_from, list(builds))
+        runs[series] = make_run(name, series, jobs_by_series[series], clips_from, list(builds),
+                                cut_clips(series, subset))
         clip_files = sorted((runs[series] / "stage" / "clips").iterdir())
         # a pool staged before keeps its reference build; the subset's clips are added
         devpool.stage(series, builds[sorted(builds)[0]]["binaries"][machine],
@@ -553,6 +580,14 @@ def measure(builds: dict[str, dict], codecs: list[str] | None, a) -> dict[str, d
     for series in SERIES:
         devpool.ensure(series, **pool)
     return collect(runs, pool)
+
+
+def cut_clips(series: str, subset: dict) -> set[str]:
+    """The set's short clips whose history encode is 600 frames (`short_window`)."""
+    template = history_days()[history_of(subset["template_commit"])]["runs"][series]
+    return {j["input"] for j in json.loads((template / "jobs.json").read_text())
+            if j["frames"] > int(SHORT) and j["input"] in subset["clips"]
+            and j["input"] not in subset["long_clips"]}
 
 
 def run_builds(run: Path) -> dict[str, str]:
@@ -644,44 +679,6 @@ def settings_params(commit: str, settings: str, fallback: str | None) -> tuple[d
     return params, notes
 
 
-# --- calibration --------------------------------------------------------------------------
-
-def calibration() -> dict[str, float]:
-    """{series: factor} the measured CPU is multiplied by (1 when none is stored)."""
-    if not CALIBRATION.exists():
-        return {s: 1.0 for s in SERIES}
-    stored = json.loads(CALIBRATION.read_text())
-    return {s: stored.get(s, {}).get("factor", 1.0) for s in SERIES}
-
-
-def calibrate(measured: dict, stored: dict, series: str, families: list[str],
-              clips: list[str]) -> dict:
-    """The history build's stored CPU over its pool CPU, the geometric mean over every
-    (family, clip) both timed, with a bootstrap interval over clips; and how many of its
-    streams are the history's own (the conditions are the same when all are)."""
-    per_clip: dict[str, list[float]] = {}
-    same = total = 0
-    for family in families:
-        for clip in clips:
-            m, h = measured["cpu"].get((family, clip), {}), stored["cpu"].get((family, clip), {})
-            common = [k for k in set(m) & set(h) if m[k][0] and h[k][0]]
-            for k in common:
-                total += 1
-                same += m[k][2] == h[k][2]
-            if common:
-                per_clip.setdefault(clip, []).append(math.log(sum(h[k][0] for k in common)
-                                                              / sum(m[k][0] for k in common)))
-    names = sorted(per_clip)
-    logs = np.array([np.mean(per_clip[c]) for c in names])
-    rng = np.random.default_rng(SEED)
-    boot = logs[rng.integers(0, len(names), (BOOTSTRAP, len(names)))].mean(axis=1)
-    lo, hi = np.exp(np.quantile(boot, [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2]))
-    ratio = math.exp(float(logs.mean()))
-    return {"measured_ratio": ratio, "interval": [float(lo), float(hi)],
-            "factor": 1.0 if lo <= 1.0 <= hi else ratio, "clips": len(names),
-            "streams_identical": f"{same} of {total}"}
-
-
 # --- the command --------------------------------------------------------------------------
 
 def resolve_builds(a) -> tuple[str, list[str]]:
@@ -712,6 +709,7 @@ def build_specs(keys: list[str], a) -> dict[str, dict]:
 
 
 def run(a) -> dict:
+    """The build and each reference coded together on the pools (paired), then compared."""
     subset = load_set()
     clips = subset["clips"]
     commit, refs = resolve_builds(a)
@@ -720,69 +718,76 @@ def run(a) -> dict:
         (history_days()[history_of(subset["template_commit"])]["runs"]["c8i"] / "jobs.json")
         .read_text()) if j["family"].startswith(report.OURS_PREFIX)}
         if not codecs or codec_of(f) in codecs)
-    # --paired times the stored references on the pools beside the build (their own stored
-    # CPU is then only checked against, `history_check`)
-    to_measure = [c for c in dict.fromkeys([commit, *refs])
-                  if history_of(c) is None or a.paired]
-    calibration_build = history_of(CALIBRATION_BUILD) if a.calibrate else None
-    measured: dict[str, dict[str, dict]] = {}
+    keys = list(dict.fromkeys([commit, *refs]))
     if a.resume:  # a run already submitted (its process gone): collect it, code nothing
         runs = {series: RUNS / f"{a.resume}-{series}" for series in SERIES}
-        for series, run in runs.items():
-            devpool.adopt(series, run)
-        measured = collect(runs, {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES})
-    elif to_measure or calibration_build:
-        commits = [*to_measure, *filter(None, [calibration_build])]
-        gate(len(commits), codecs, a)  # before any build or box
+        for series, run_dir in runs.items():
+            devpool.adopt(series, run_dir)
+        sides = collect(runs, {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES})
+    else:
+        gate(len(keys), codecs, a)  # before any build or box
         if a.dry_run:
             return {"status": "dry run"}
-        measured = measure(build_specs(commits, a), codecs, a)
-    # a stored history build is always read from the history (a calibration's timing of it is
-    # used for the factor only), so every run compares against the same reference data
-    sides = {c: measured[c] if c in to_measure else {s: history_side(c, s) for s in SERIES}
-             for c in dict.fromkeys([commit, *refs])}
-    for name in a.against_measured or []:  # an earlier run's builds, measured as this one
+        sides = measure(build_specs(keys, a), codecs, a)
+    unpaired = []
+    for name in a.against_measured or []:  # an earlier run's builds: other boxes, unpaired
         earlier = collect({s: RUNS / f"{name}-{s}" for s in SERIES},
                           {"boxes": None, "idle_minutes": devpool.IDLE_MINUTES})
         for key, by_series in earlier.items():
-            sides[key] = by_series
-            refs.append(key)
-            to_measure.append(key)
-    result = {"commit": commit, "against": refs, "codecs": codecs or "all", "clips": clips,
+            if key != commit:
+                sides[key] = by_series
+                refs.append(key)
+                unpaired.append(key)
+    result = {"commit": commit, "against": refs, "unpaired": unpaired, "codecs": codecs or "all",
+              "clips": clips,
               "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-              "monitor_only": True, "measured": to_measure, "chips": {}}
-    if calibration_build:
-        result["calibrated"] = {s: calibrate(measured[calibration_build][s],
-                                             history_side(calibration_build, s), s, families,
-                                             clips) for s in SERIES}
-        write_calibration(result["calibrated"], calibration_build)
-    if a.paired:  # each stored reference's pool CPU against its stored history CPU
-        result["history_check"] = {r: {s: calibrate(measured[r][s], history_side(r, s), s,
-                                                     families, clips) for s in SERIES}
-                                   for r in refs if history_of(r) and r in measured}
-    factors = calibration()
-    result["calibration"] = factors
+              "monitor_only": True, "chips": {}}
     for series in SERIES:
         zero = zero_line(series)
-        factor_of = {c: factors[series] if c in to_measure else 1.0 for c in sides}
         result["chips"][series] = {ref: compare(sides[commit][series], sides[ref][series], zero,
-                                                families, clips, subset, factor_of[commit],
-                                                factor_of[ref])
+                                                families, clips, subset)
                                    for ref in refs if ref != commit}
     return result
 
 
-def write_calibration(calibrated: dict, build: str) -> None:
-    CALIBRATION.write_text(json.dumps({
-        "_comment": "The fast front's machine factors (tools/bench/fastfront.py --calibrate): "
-                    "a measured CPU-second on the dev pools times this is one on the history's "
-                    "machines; 1 when the interval of the measured ratio holds 1.",
-        "build": build,
-        "date": datetime.date.today().isoformat(),
-        **{s: {"factor": v["factor"], "measured_ratio": round(v["measured_ratio"], 4),
-               "interval": [round(x, 4) for x in v["interval"]], "clips": v["clips"],
-               "streams_identical": v["streams_identical"]} for s, v in calibrated.items()}},
-        indent=1) + "\n")
+def back_calls(result: dict) -> list[str]:
+    """Each codec's or the combined front's BACK call, as one line each."""
+    return [f"{series}: {'combined front' if group == 'all' else group} BACK "
+            f"{g['gap']:+.2f} % [{g['low']:+.2f}, {g['high']:+.2f}] since {label(ref)}"
+            for series, by_ref in result["chips"].items() for ref, comparison in by_ref.items()
+            for group, g in comparison["fronts"].items()
+            if group != "front" and g["call"] == BACK]
+
+
+def auto(a) -> int:
+    """The scheduler's run: main's head, paired against the last build `auto` measured (else
+    DEFAULT_AGAINST), at most every AUTO_MIN_HOURS and only when main moved; an alert on any
+    BACK call."""
+    state = json.loads(AUTO_STATE.read_text()) if AUTO_STATE.exists() else {}
+    head = build_cache.canonical(a.commit)
+    if state.get("commit") == head:
+        print(f"fast front: {head[:9]} already measured")
+        return 0
+    started = state.get("started")
+    if started and (datetime.datetime.now(datetime.timezone.utc)
+                    - datetime.datetime.fromisoformat(started)).total_seconds() \
+            < AUTO_MIN_HOURS * 3600:
+        print(f"fast front: the last run started {started}, under {AUTO_MIN_HOURS:g} h ago")
+        return 0
+    a.commit, a.against = head, [state["commit"]] if state.get("commit") else None
+    a.justify = a.justify or AUTO_JUSTIFY
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    AUTO_STATE.parent.mkdir(parents=True, exist_ok=True)
+    AUTO_STATE.write_text(json.dumps({**state, "started": now, "running": head}, indent=1) + "\n")
+    result = run(a)
+    path = save(result)
+    print(describe(result))
+    backs = back_calls(result)
+    for line in backs:
+        heartbeat.alert("fastfront", f"{head[:9]} {line} (results: {path})")
+    AUTO_STATE.write_text(json.dumps({"commit": head, "started": now, "result": str(path),
+                                      "back": backs}, indent=1) + "\n")
+    return 1 if backs else 0
 
 
 def label(key: str) -> str:
@@ -792,34 +797,25 @@ def label(key: str) -> str:
 
 def describe(result: dict) -> str:
     lines = [f"FAST FRONT (a monitor, never an acceptance test) of {result['commit'][:12]} "
-             f"against {', '.join(label(r) for r in result['against'])}; codecs: "
-             f"{result['codecs']}; {len(result['clips'])} clips; CPU factors "
-             f"{result['calibration']}"]
-    for series, cal in result.get("calibrated", {}).items():
-        lines.append(f"  calibration {series}: history/pool CPU {cal['measured_ratio']:.3f} "
-                     f"[{cal['interval'][0]:.3f}, {cal['interval'][1]:.3f}] over {cal['clips']} "
-                     f"clips -> factor {cal['factor']:.3f}; streams identical "
-                     f"{cal['streams_identical']}")
-    for ref, by_series in result.get("history_check", {}).items():
-        for series, cal in by_series.items():
-            lines.append(f"  history check {label(ref)} {series}: stored/pool CPU "
-                         f"{cal['measured_ratio']:.3f} [{cal['interval'][0]:.3f}, "
-                         f"{cal['interval'][1]:.3f}] (0.9.0's: the calibration); streams "
-                         f"identical {cal['streams_identical']}")
+             f"against {', '.join(label(r) for r in result['against'])}, paired on the same "
+             f"boxes; codecs: {result['codecs']}; {len(result['clips'])} clips"]
+    if result.get("unpaired"):
+        lines.append("  UNPAIRED (an earlier run's boxes): "
+                     + ", ".join(label(r) for r in result["unpaired"]))
     for series, by_ref in result["chips"].items():
         refs = list(by_ref)
-        lines.append(f"\n{series}: score = dJ + k dCPU (%, negative = better); call at "
-                     f"+-{CALL_THRESHOLD}")
-        lines.append(f"  {'preset':24s}" + "".join(f" | vs {label(r):22s} dJ    dCPU  score call   "
-                                                  for r in refs))
+        lines.append(f"\n{series}: score = dJ + k dCPU (%, negative = better) [95 % interval "
+                     "over clips]; calls per codec only, when the front's interval excludes 0")
+        lines.append(f"  {'preset':24s}" + "".join(f" | vs {label(r):22s} dJ    dCPU  score "
+                                                  "[interval]   " for r in refs))
         families = sorted({f for r in refs for f in by_ref[r]["presets"]})
         for family in families:
             cells = []
             for r in refs:
                 row = by_ref[r]["presets"].get(family)
                 cells.append(f" | {row['dj_pct']:+6.2f} {row['dcpu_pct']:+6.1f} "
-                             f"{row['score']:+6.2f} {row['call']:8s}" + " " * 18 if row
-                             else " | " + "-" * 46)
+                             f"{row['score']:+6.2f} [{row['low']:+.2f}, {row['high']:+.2f}]"
+                             + " " * 12 if row else " | " + "-" * 46)
             lines.append(f"  {family.removeprefix(report.OURS_PREFIX):24s}" + "".join(cells))
         for group in [*sorted({codec_of(f) for f in families}), "all"]:
             cells = []
@@ -847,89 +843,23 @@ def save(result: dict) -> Path:
     return path
 
 
-# --- validation: the subset against the full history ---------------------------------------
-
-def validate() -> dict:
-    """Every pair of stored history days, per chip and preset: the subset's score against the
-    full history's (every fast-subset clip both days have, every window); its correlation, its
-    worst error, and its direction calls against the history's significant moves (its
-    bootstrap interval over clips excludes 0 and |score| >= CALL_THRESHOLD). Also the
-    combined front's gap, subset against full."""
-    subset = load_set()
-    days = sorted(history_days().items(), key=lambda kv: kv[1]["day"])
-    pairs = [(days[i][0], days[j][0]) for i in range(len(days)) for j in range(i + 1, len(days))]
-    rows, fronts = [], []
-    rng = np.random.default_rng(SEED)
-    for series in SERIES:
-        zero = zero_line(series)
-        sides = {c: history_side(c, series) for c, _ in days}
-        for old, new in pairs:
-            families = sorted({f for f, _, _ in sides[new]["q"]})
-            full_clips = sorted({c for f, c, _ in sides[old]["q"]} & {c for f, c, _ in
-                                                                        sides[new]["q"]})
-            for family in families:
-                full = clip_pairs(sides[new], sides[old], family, full_clips, None)
-                part = clip_pairs(sides[new], sides[old], family, subset["clips"], subset)
-                if not full or not part:
-                    continue
-                f_row, p_row = preset_row(full, family), preset_row(part, family)
-                s = np.array([100 * v[0] + f_row["k"] * 100 * v[1] for v in full.values()])
-                boot = s[rng.integers(0, len(s), (BOOTSTRAP, len(s)))].mean(axis=1)
-                lo, hi = np.quantile(boot, [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2])
-                rows.append({"series": series, "old": old, "new": new, "family": family,
-                             "full": f_row["score"], "subset": p_row["score"],
-                             "significant": bool((lo > 0 or hi < 0)
-                                                 and abs(f_row["score"]) >= CALL_THRESHOLD)})
-            gap_full = front_gap(*[[family_point(v, full_clips) for v in
-                                    front_points(sides[c], zero, families, full_clips, None,
-                                                 1.0).values()] for c in (new, old)])
-            gap_part = front_gap(*[[family_point(v, subset["clips"]) for v in
-                                    front_points(sides[c], zero, families, subset["clips"],
-                                                 subset, 1.0).values()] for c in (new, old)])
-            fronts.append({"series": series, "old": old, "new": new, "full": gap_full,
-                           "subset": gap_part})
-    full, part = np.array([r["full"] for r in rows]), np.array([r["subset"] for r in rows])
-    significant = [r for r in rows if r["significant"]]
-    wrong = [r for r in significant if r["subset"] * r["full"] < 0
-             and abs(r["subset"]) >= CALL_THRESHOLD]
-    missed = [r for r in significant if abs(r["subset"]) < CALL_THRESHOLD]
-    return {"rows": rows, "fronts": fronts, "presets": len(rows),
-            "correlation": float(np.corrcoef(full, part)[0, 1]),
-            "rmse": float(np.sqrt(np.mean((part - full) ** 2))),
-            "max_error": float(np.max(np.abs(part - full))),
-            "significant": len(significant), "wrong_direction": len(wrong),
-            "missed": len(missed)}
-
-
-def describe_validation(v: dict) -> str:
-    lines = [f"subset against the full history over {v['presets']} (chip, day pair, preset) "
-             f"scores: correlation {v['correlation']:.3f}, RMSE {v['rmse']:.2f}, worst error "
-             f"{v['max_error']:.2f} points; of {v['significant']} significant history moves "
-             f"{v['wrong_direction']} called the wrong way and {v['missed']} not called"]
-    for f in v["fronts"]:
-        lines.append(f"  {f['series']} {f['old'][:9]} -> {f['new'][:9]}: combined front gap "
-                     f"full {f['full']:+.2f}, subset {f['subset']:+.2f}")
-    return "\n".join(lines)
-
-
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         prog="python3 -m nceval.fastfront",
         description="The fast front: a MONITOR of how far a build moved the speed-quality "
-                    "front (every codec and preset, both chips) on a small fixed subset of the "
-                    "history measurement. Never an acceptance test: no change is adopted on "
-                    "it, so its clips never become a tuning set (use nceval.quick).",
-        epilog="`validate` checks the subset against the full stored history.")
-    ap.add_argument("step", nargs="?", choices=("run", "validate"), default="run")
+                    "front (every codec and preset, both chips, 30 clips), paired against a "
+                    "reference build on the same boxes. Never an acceptance test: no change "
+                    "is adopted on it, so its clips never become a tuning set (use "
+                    "nceval.quick).",
+        epilog="`auto` is the scheduler's daily run: main's head against the last build it "
+               "measured, with an alert on any BACK call.")
+    ap.add_argument("step", nargs="?", choices=("run", "auto"), default="run")
     ap.add_argument("--commit", default="HEAD", help="the build to judge (default HEAD)")
     ap.add_argument("--against", action="append", metavar="REF",
-                    help="a reference build (repeatable; default 11-25 = 93af58229 and 0.9.0 = "
-                         "042fd9eb1); a stored history build is read, never coded again")
+                    help="a reference build, coded again beside the build (repeatable; "
+                         "default 0.9.0 = 042fd9eb1)")
     ap.add_argument("--codec", action="append", metavar="C",
                     help="only this codec (repeatable; default every codec)")
-    ap.add_argument("--calibrate", action="store_true",
-                    help=f"also time the history build {CALIBRATION_BUILD} on the pools and "
-                         f"store each chip's CPU factor ({CALIBRATION.relative_to(REPO)})")
     ap.add_argument("--settings-of", metavar="REF",
                     help="run --commit's code with REF's preset values (engine and codec "
                          "defaults and preset files) where its build has the parameter: the "
@@ -937,27 +867,21 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--settings-fallback", metavar="REF",
                     help="with --settings-of: the values of parameters added since, from this "
                          "commit (one that restored the old values with newer code)")
-    ap.add_argument("--paired", action="store_true",
-                    help="also time the stored references on the pools, beside the build, and "
-                         "compare against those timings (their history CPU is then checked)")
     ap.add_argument("--against-measured", action="append", metavar="RUN",
                     help="also compare against every build of an earlier fast-front run (its "
-                         "name under bench/fastfront/runs, without the chip)")
+                         "name under bench/fastfront/runs, without the chip): UNPAIRED, other "
+                         "boxes")
     ap.add_argument("--dry-run", action="store_true", help="plan and price; submit nothing")
     ap.add_argument("--resume", metavar="RUN",
                     help="collect a run already submitted (its name under bench/fastfront/runs, "
-                         "without the chip) instead of coding again; give the same --commit, "
-                         "--against and --calibrate")
+                         "without the chip) instead of coding again; give the same --commit "
+                         "and --against")
     ap.add_argument("--json", type=Path, help="also write the result here")
     launch.add_arguments(ap)
     a = ap.parse_args(argv)
-    if a.step == "validate":
-        v = validate()
-        print(describe_validation(v))
-        if a.json:
-            a.json.write_text(json.dumps(v, indent=1) + "\n")
-        return
     with heartbeat.current():
+        if a.step == "auto":
+            raise SystemExit(auto(a))
         result = run(a)
     if result.get("status") == "dry run":
         return

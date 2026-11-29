@@ -223,13 +223,11 @@ tools/  eval/  docs/
   without a stated reason, no idle boxes. Every tool that rents spot is designed for reclaims (the guide's
   four rules: copy off as units finish, act on the notice, retry only what is missing, a
   reclaim test).
-- **Parallel checks against one base (owner, 2026-11-21).** Preset changes go
-  quick → queue → bundle (`nceval.quick`, `nceval.train`; docs/PROCEDURES.md
-  "Three-stage checks"): checks run in parallel against one base; a gain is
-  re-tested on top of another only when the two change similar mechanisms;
-  long checks go to rented boxes, several at once, so the one-heavy-job and
-  ≤ 8-workers limits apply to the PC only; L2 is not part of the default
-  path; the AWS budget is $300.
+- **Parallel checks against one base (owner, 2026-11-21).** Changes go fast loop → sized
+  screen → fresh confirmation (`nceval.quick`; docs/PROCEDURES.md "Three-stage checks"):
+  checks run in parallel against one base; related changes are re-screened together as a
+  bundle, unrelated ones are not; long checks go to rented boxes, several at once, so the
+  one-heavy-job and ≤ 8-workers limits apply to the PC only; the AWS budget is $300.
 - **Have we tried it? (owner, 2026-11-18).** Before starting an idea, run
   `python3 -m nceval.levers ideas search WORDS`; every brief's final step records
   each idea it tried, landed or not, with `python3 -m nceval.levers ideas add`
@@ -239,10 +237,12 @@ tools/  eval/  docs/
 
 - **THE INCLUSION GATE: IMPROVES THE PARETO FRONT (owner, 2026-11-28, overrides every
   other acceptance wording).** A stream- or speed-changing change is included only if it
-  moves its rung's measured speed-quality front forward: dJ + k·dCPU < 0 at the rung's
-  measured front slope k (`eval/configs/front_k.json`), on BOTH chips (c8i and c8g), with
-  quality and CPU from the SAME pinned, timed encodes, exactly as the benchmark times them.
-  Neutral or marginal is out: no "+0.3 %" allowance, no "no ladder holes" exception (a
+  moves its rung's measured speed-quality front forward on the sized screen
+  (`nceval.quick`, `nceval.adoption`): the 95 % upper bound of the per-clip dJ + k·dCPU
+  (k the rung's front slope, `eval/configs/front_k.json`) below 0 and each chip's mean
+  (c8i and c8g) below 0, with quality and CPU from the SAME pinned, timed encodes, exactly
+  as the benchmark times them. Neutral or marginal is out: no allowance (except the
+  owner's +0.3 for a change that makes key frames smaller), no "no ladder holes" exception (a
   failing rung is pinned off and goes on the remediation list). A missing quality or CPU
   figure means no verdict, never "0 % CPU". (2026-11-24..28: the CPU half silently scored
   0 % and three days of adoptions moved the front backwards:
@@ -272,20 +272,16 @@ tools/  eval/  docs/
     callgrind count) when a similar attempt measured slower before, or a kernel
     is restructured (new data layout, packing or lane width), not just trimmed.
   - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
-    comes only from the pool levels on the day's rotating draw (the default
-    `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
-    whole ~190-clip graded pool, rotated clips and start frames, decided on a
-    bootstrap interval of per-clip J). No agent picks its clips; fixed sets
-    (`--clips train|val|names`) only rank ideas. TEST and adv12 stay sealed for
-    milestones.
+    comes only from the sized screen on the day's rotating draw of the graded pool
+    (`nceval.quick`), and a bundle or a day's net progress is confirmed on a disjoint
+    draw. No agent picks its clips; fixed sets (`--fast-loop`, `--clips
+    train|val|names`) only rank ideas. TEST and adv12 stay sealed for milestones.
   - **Proportionate checks (owner, 2026-11-28, replaces "L3 + full final-check for every
     preset bundle"):** size the check to the risk, never run the whole pool on every
-    rung by default. Land on: a confident quick-screen win, no WORSE on the long windows
-    run on a stratified ~10-12-clip subsample (one per pool class) at ONE key share on
-    the main rungs (medium + one fast), and the inclusion gate above (priced). Changes
-    that touch keys, RC or long-run behaviour need those long windows (a 150-frame screen
-    has one key); others do not. Other rungs' long windows run after landing; pin off any
-    that come out WORSE. Full-pool final checks are for milestones and releases only.
+    rung by default. Land on the sized screen's IMPROVES at the rungs the monotone-ladder
+    rule screens (its draw codes the long window on its long clips, so key and rate
+    changes are covered) and a look at any clip it flags. Full-pool final checks are for
+    milestones and releases only.
     (2026-11-28: ~850 long encodes per rung x 7 rungs for one AV1 key change wasted
     hours and money.)
   - **A codec `DEFAULT_PARAMS` or engine-default change reaches every preset
