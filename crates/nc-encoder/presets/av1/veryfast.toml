@@ -225,8 +225,17 @@ rate.cadence_startup_period = 8
 # rate.key_cap_buffer 1.0 for periodic keys (the first key at 0.8) passed nceval.train here
 # (2026-11-23, base 764c45048: final check -1.53 / -0.97 % at 1/150 / 1/300, L3 identical) but
 # failed static_recovery's layered AV1 Veryfast check (frame 28: the starved key's static half
-# 47.65 dB against the undisturbed stream's 51.27, bound 2.5 dB): held at 0.8.
-rate.key_cap_buffer = 0.8
+# 47.65 dB against the undisturbed stream's 51.27, bound 2.5 dB): held at 0.8. That failure was
+# the key metadata's (stream.encoder_info, 7cc76ef49: the same frame, 47.94 against 51.25), which
+# the check has coded without since; on 9a884f731 it passes 13/13 with the cap below, and its
+# layered recovery is the same at every cap from 0.6 to 1.0. The stillness-adaptive cap as the
+# slower rungs (key-size repair, salvage-review-2026-11-29): periodic keys on moving scenes at
+# 0.7 of the buffer, fixed-camera scenes and the first key at 0.8 as before, so no key grows.
+# Adoption screen with the key-frame allowance (draw 2026-11-29, 63 clips, both chips, k 0.573):
+# dJ +0.15 %, dCPU -0.08 / +0.07 %, score +0.10 / +0.19, upper bound +0.27 below +0.30.
+rate.key_cap_buffer = 0.7
+rate.key_cap_buffer_first = 0.8
+rate.key_cap_buffer_still = 0.8
 # The walk's quarter stage after an unmoved half stage is replaced by the step a parabola
 # through the half stage's costs predicts (adapt.quarter at target 0.02, 71e88d783), replayed
 # 2026-11-29 on the 11-23 baseline. Timed dev screen (12 clips, CBR ladder, c8i / c8g, k from
