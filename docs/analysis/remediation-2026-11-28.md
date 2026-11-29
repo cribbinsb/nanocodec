@@ -155,11 +155,16 @@ slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % inte
 | R2 first-key refinement set (e16600efe) | fast | +0.50 % | +3.34 / +3.52 % | +1.07 / +1.10 | rejected |
 | R2 first-key refinement set | medium | +0.00 % | +2.14 / +2.21 % | +0.39 / +0.41 | rejected |
 | R2 repair 1: the first-key cap alone (key_cap_frames_first 12, keep_loan 1, cold_learn_damp 0.7) | medium | +1.48 % | +0.41 / +0.43 % | +1.56 / +1.56 | rejected: the cap is the quality loss |
-| R2 repair 2: the refinement alone (refine_qp 9, frame 2, shoulders, r1_*), no cap | medium | -0.78 % | +2.75 / +2.48 % | -0.27 [-0.92, +0.26] / -0.32 [-0.97, +0.20] | passes on the baseline; re-screening on the accepted state |
+| R2 repair 2: the refinement alone (refine_qp 9, frame 2, shoulders, r1_*), no cap | medium | -0.78 % | +2.75 / +2.48 % | -0.27 [-0.92, +0.26] / -0.32 [-0.97, +0.20] | passes on the baseline |
 | rate.startup_temporal_ref 0.18 (5f6676444) | fast | -0.31 % | -0.80 / -1.00 % | -0.45 / -0.48 | kept |
 | rate.startup_temporal_ref 0.18 | medium | -0.34 % | -0.69 / -0.61 % | -0.47 [-1.29, -0.01] / -0.45 | kept |
 | rate.base_mc_aq_qp 4 (e26b2447d), on the above | fast | -0.32 % | +1.33 / +1.41 % | -0.10 [-0.56, +0.36] / -0.08 [-0.55, +0.37] | rejected; repair (qp 6) on screen |
 | rate.base_mc_aq_qp 4, on the above | medium | -0.34 % | +0.50 / +0.46 % | -0.25 / -0.26 | kept |
+| R2 repair 2 (refinement alone), on startup_temporal_ref | fast | -0.80 % | +3.49 / +3.25 % | -0.20 / -0.24 | kept (fast.toml) |
+| R2 repair 2, on startup_temporal_ref + base_mc_aq | medium | -0.54 % | +2.81 / +2.91 % | -0.02 / -0.01 | rejected: remediate |
+| rate.base_mc_aq_qp repair 1 (qp 6), on startup_temporal_ref | fast | -0.03 % | +1.18 / +1.13 % | +0.17 / +0.16 | rejected: remediate |
+| rate.key_aq_qp 4 (ec23bf15f) | fast | -0.05 % | -0.07 / +0.10 % | -0.06 / -0.03 | rejected |
+| rate.key_aq_qp 4 | medium | +0.05 % | +0.04 / -0.02 % | +0.06 / +0.05 | rejected |
 
 Not replayed (no VVC CBR stream change): constant_qp, the default-off engine additions, the
 fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key_model 2 only;
