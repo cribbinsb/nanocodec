@@ -45,7 +45,7 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 3
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (measured with periodic keys at the flat 1.0):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.67 / -0.34 %).
 rate.key_cap_buffer_first = 0.8
@@ -87,7 +87,7 @@ rate.r1_inter_min_3 = 1
 rate.r1_rd_split = 1
 rate.r1_lambda_scale = 0.7
 
-# The VVC Default's stillness-adaptive key cap (0.7 / still 1.0, 2026-11-29 replay chain) is
-# not yet screened on this rung: periodic keys keep the flat 1.0 cap.
-rate.key_cap_buffer = 1
-rate.key_cap_buffer_still = 0
+# The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0; the first key
+# keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed
+# dev screen, c8i / c8g):
+# score +0.26 / +0.25 (dJ +0.33 %, dCPU -0.72 / -0.81 %; 0.4 scored +0.56 / +0.55).

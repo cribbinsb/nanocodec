@@ -256,6 +256,27 @@ slope; score = dJ + k dCPU; kept only when, on both chips, the score's 95 % inte
 | rate.aq_strength 0.25, on startup_temporal_ref + R2 refinement | slower | -0.01 % | +2.24 / +2.44 % | +0.22 / +0.24 | rejected: remediate |
 | rate.key_aq_qp 4, on startup_temporal_ref + R2 refinement | veryslow | -0.02 % | +0.20 / +0.15 % | +0.00 / -0.00 | rejected: remediate |
 | rate.aq_strength 0.25, on startup_temporal_ref + R2 refinement | veryslow | -0.55 % | +1.77 / +1.95 % | -0.40 / -0.38 | kept (veryslow.toml) |
+| stillness key cap 0.4 (first 1, still 1), on startup_temporal_ref + base_mc_aq | faster | +0.52 % | -0.32 / -0.47 % | +0.49 / +0.48 | rejected (past +0.3) |
+| key cap repair (0.7, first 1, still 1), on the same | faster | +0.25 % | -0.34 / -0.34 % | +0.21 [+0.09, +0.36] / +0.21 [+0.10, +0.35] | kept under the key-frame allowance |
+| stillness key cap 0.4 (still 1; first key 0.8), on the accepted state | slow | +0.56 % | -0.37 / -0.15 % | +0.52 / +0.55 | rejected (past +0.3) |
+| key cap repair 0.7 (still 1; first 0.8) | slow | +0.27 % | -0.39 / -0.27 % | +0.23 / +0.24 | kept under the key-frame allowance |
+| stillness key cap 0.4 (still 1; first 0.8), on startup_temporal_ref + R2 refinement | slower | +0.63 % | -0.77 / -0.84 % | +0.56 / +0.55 | rejected (past +0.3) |
+| key cap repair 0.7 | slower | +0.33 % | -0.72 / -0.81 % | +0.26 / +0.25 | kept under the key-frame allowance |
+| stillness key cap 0.4 (still 1; first 0.8), on startup_temporal_ref + R2 refinement + VAQ | veryslow | +0.65 % | -0.55 / -0.49 % | +0.61 / +0.61 | rejected (past +0.3) |
+| key cap repair 0.7 | veryslow | +0.32 % | -0.26 / -0.27 % | +0.29 / +0.29 | kept under the key-frame allowance |
+| planner.split_override 1, on startup_temporal_ref + R2 refinement | slower | +0.00 % | +0.30 / +0.21 % | +0.03 / +0.02 | rejected: off on every rung |
+| planner.split_override 1, on startup_temporal_ref + R2 refinement + VAQ | veryslow | +0.07 % | +0.34 / +0.21 % | +0.10 / +0.09 | rejected: off on every rung |
+| CSF trellis 0.5 + SSIM-RD 0.5 (c2d47c6f5, bc65f21c4), on the accepted state | slow | -2.01 % | +6.26 / +5.85 % | -1.33 [-2.38, -0.46] / -1.38 [-2.44, -0.49] | passes |
+| CSF trellis + SSIM-RD, on startup_temporal_ref + R2 refinement | slower | -1.29 % | +4.67 / +4.33 % | -0.82 [-1.78, -0.07] / -0.86 [-1.83, -0.08] | passes |
+| CSF trellis + SSIM-RD, on startup_temporal_ref + R2 refinement + VAQ | veryslow | -0.34 % | +4.06 / +3.83 % | +0.00 / -0.02 | fails on top of variance AQ; repair (without VAQ) on screen |
+
+Monotone ladder clean-up (owner rule 2026-11-29, from the scores above; no re-screens):
+rate.base_mc_aq_qp 4 goes on at fast (-0.10 / -0.08, at the threshold between passing faster
+and medium), so it is on faster..slow and off slower, veryslow; the R2 refinement goes off at
+fast (-0.20 / -0.24, its neighbours faster and medium fail; under the 0.3 bar for a
+non-monotone exception), so it is on slow..veryslow; rate.key_aq_qp 4 goes off at slow (the only
+passing rung, -0.04 / -0.05), so it is off everywhere; the stillness key cap 0.7 is on at every
+rung (each within the key-frame allowance); split_override is off everywhere.
 
 Not replayed (no VVC CBR stream change): constant_qp, the default-off engine additions, the
 fixed-QP profile commits (d0bf64eb4, 6b6450187, a36a0a583), e726dcb16 (first_key_model 2 only;

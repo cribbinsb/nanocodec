@@ -96,27 +96,12 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The VVC Default's base-frame MC AQ (rate.base_mc_aq_qp 4) fails the timed dev screen here
-# (2026-11-29, on startup_temporal_ref: dJ -0.32 %, dCPU +1.33 / +1.41 %, score -0.10 / -0.08).
-rate.base_mc_aq_qp = 0
-
-# Causal R2 first-key refinement (e16600efe) without its first-key cap
-# (rate.key_cap_frames_first stays 0: the cap alone lost J +1.48 % on medium). Timed dev
-# screen on startup_temporal_ref (2026-11-29): dJ -0.80 %, dCPU +3.49 / +3.25 %, score
-# -0.20 / -0.24 (c8i / c8g). Medium fails the gate with it (-0.02 / -0.01) and keeps it off.
-rate.first_key_refine_qp = 9
-rate.first_key_refine_frame = 2
-rate.first_key_refine_mv_shoulder = 1
-rate.first_key_refine_cam_shoulder = 1
-rate.first_key_refine_cam_scale = 2
-rate.r1_inter_min_3 = 1
-rate.r1_rd_split = 1
-rate.r1_lambda_scale = 0.7
-
-# The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its 0.4,
-# rising to 1.0 on fixed-camera scenes; the first key keeps 1.0. Timed dev screen on the above
-# (2026-11-29): dJ +0.31 %, dCPU -0.48 / -0.51 %, score +0.23 / +0.23 (c8i / c8g), kept
-# under the owner's key-frame allowance (smaller keys, at most +0.3). 0.4 scored +0.65 / +0.74.
-rate.key_cap_buffer = 0.7
-rate.key_cap_buffer_first = 1
-rate.key_cap_buffer_still = 1
+# Replay chain (2026-11-29), monotone ladder (owner rule, CLAUDE.md "Monotone ladder"):
+# - base-frame MC AQ (rate.base_mc_aq_qp 4) is on, as on faster, medium and slow: here it
+#   scored -0.10 / -0.08 (c8i / c8g), at the threshold, between passing faster (-0.12 / -0.12)
+#   and medium (-0.25 / -0.26).
+# - the R2 first-key refinement stays off, as on faster and medium: it passed here (-0.20 /
+#   -0.24) but failed on both neighbours (faster -0.09 / -0.09, medium -0.02 / -0.01); the
+#   difference is under the rule's 0.3. It is on from slow down.
+# - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23
+#   here, under the key-frame allowance.

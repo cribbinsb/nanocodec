@@ -22,7 +22,7 @@ filter.usage_quiet_share = 0
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
 planner.key_rd_split = 0
 rate.key_level_finer = 0
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (measured with periodic keys at the flat 1.0):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.33 / -0.45 %).
 rate.key_cap_buffer_first = 0.8
@@ -65,11 +65,7 @@ rate.r1_inter_min_3 = 1
 rate.r1_rd_split = 1
 rate.r1_lambda_scale = 0.7
 
-# The VVC Default's stillness-adaptive key cap (0.7 / still 1.0, 2026-11-29 replay chain) is
-# not yet screened on this rung: periodic keys keep the flat 1.0 cap.
-rate.key_cap_buffer = 1
-rate.key_cap_buffer_still = 0
-# Key-frame temporal-persistence AQ (ec23bf15f), on the above with base_mc_aq: dJ -0.03 %,
-# dCPU -0.12 / -0.19 %, score -0.044 [-0.097, -0.0001] / -0.052 [-0.103, -0.010]: both
-# intervals below 0 (the gate's rule), a marginal gain.
-rate.key_aq_qp = 4
+# The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0; the first key
+# keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed
+# dev screen, c8i / c8g):
+# score +0.23 / +0.24 (dJ +0.27 %, dCPU -0.39 / -0.27 %; 0.4 scored +0.52 / +0.55).
