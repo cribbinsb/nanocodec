@@ -238,15 +238,13 @@ WIDE_SETS = {"dev-wide-a": {"crowd": 3, "static": 3, "pan": 2, "videocall": 3, "
 #: The share of a class's wide clips coded at the long window, where the clip is long enough
 #: (about 26 of 64 in the reliability doc; the pool has fewer long clips in some classes).
 WIDE_LONG_SHARE = 0.4
-#: Pool clips the wide sets and the adoption draw leave out, with the reason: each decodes
-#: short of the frames the pool lists (found as a draw prepared them).
+#: Pool clips a wide set leaves out, with the reason.
 WIDE_EXCLUDED = {"pool_barscene": "decodes to 144 frames, not the 150 the pool lists",
                  "pool_barscene_pristine": "decodes to 144 frames, not the 150 the pool lists",
                  "external_antare_box_bwc_720p": "decodes to 100 frames, not the 150 the pool lists",
                  "texture_aerial3200_720p": "decodes to 130 frames, not the 150 the pool lists",
                  "texture_stockholm_360p": "decodes to 130 frames, not the 150 the pool lists",
-                 "texture_tunnelflag_720p": "decodes to 130 frames, not the 150 the pool lists",
-                 "pool_tango_pristine": "decodes short of the 150 frames the pool lists"}
+                 "texture_tunnelflag_720p": "decodes to 130 frames, not the 150 the pool lists"}
 
 
 def select_wide(pool: list) -> dict[str, list[dict]]:
