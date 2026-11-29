@@ -15,17 +15,16 @@ use super::scalar::{fix_dc, quantize_tail};
 use super::{Av1Quantizer, QuantTerms, Reciprocal, TxfmFns, WordQuant};
 use core::arch::x86_64::{
     __m512i, _mm_cvtsi32_si128, _mm256_maskz_loadu_epi16, _mm512_abs_epi16, _mm512_abs_epi32,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_and_si512, _mm512_castsi512_si256,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_castsi512_si256,
     _mm512_cmpge_epu32_mask, _mm512_cmplt_epi32_mask, _mm512_cmpneq_epi32_mask,
     _mm512_cvtepi16_epi32, _mm512_extracti64x4_epi64, _mm512_mask_add_epi32,
     _mm512_mask_blend_epi32, _mm512_mask_cvtepi32_storeu_epi16, _mm512_mask_storeu_epi16,
     _mm512_mask_storeu_epi32, _mm512_mask_sub_epi16, _mm512_mask_sub_epi32,
     _mm512_maskz_loadu_epi16, _mm512_maskz_loadu_epi32, _mm512_min_epi32, _mm512_min_epu16,
-    _mm512_movepi16_mask, _mm512_mul_epi32, _mm512_mul_epu32, _mm512_mulhi_epi16,
-    _mm512_reduce_add_epi32, _mm512_reduce_add_epi64, _mm512_set1_epi16, _mm512_set1_epi32,
-    _mm512_set1_epi64, _mm512_setzero_si512, _mm512_sll_epi32, _mm512_slli_epi32,
-    _mm512_slli_epi64, _mm512_srai_epi16, _mm512_srl_epi16, _mm512_srl_epi64, _mm512_srli_epi64,
-    _mm512_sub_epi32, _mm512_test_epi16_mask,
+    _mm512_movepi16_mask, _mm512_mul_epi32, _mm512_mul_epu32, _mm512_reduce_add_epi32,
+    _mm512_reduce_add_epi64, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_set1_epi64,
+    _mm512_setzero_si512, _mm512_sll_epi32, _mm512_slli_epi32, _mm512_slli_epi64, _mm512_srl_epi16,
+    _mm512_srl_epi64, _mm512_srli_epi64, _mm512_sub_epi32, _mm512_test_epi16_mask,
 };
 
 pub(super) fn install(table: &mut TxfmFns) {
@@ -142,26 +141,38 @@ unsafe fn quantize_words<D: Words32>(
     let shift = _mm_cvtsi32_si128(terms.shift as i32);
     let cap = _mm512_set1_epi16(q.ac.cap as i16);
     let zero = _mm512_setzero_si512();
-    let mut nonzero = 0;
-    for i in (0..len).step_by(32) {
-        let mask = u32::MAX >> (32 - (len - i).min(32));
+    let packet = |i, mask| {
         // SAFETY: only valid lanes are read; input and output may alias,
         // and each vector is read before its levels are stored.
         let c = unsafe { _mm512_maskz_loadu_epi16(mask, src.add(i)) };
         let numerator = _mm512_add_epi16(_mm512_abs_epi16(c), offset);
-        // Every reciprocal has its high bit set: the signed high product
-        // plus both unsigned corrections is the unsigned one.
-        let correction = _mm512_and_si512(_mm512_srai_epi16::<15>(numerator), reciprocal);
-        let high = _mm512_mulhi_epi16(numerator, reciprocal);
-        let quotient = _mm512_srl_epi16(
-            _mm512_add_epi16(_mm512_add_epi16(high, numerator), correction),
-            shift,
-        );
+        // LLVM splits the unsigned intrinsic into two widened halves
+        // in this loop. Keep one multiply across all 32 word lanes.
+        let high: __m512i;
+        // SAFETY: AVX-512BW enables the registers and unsigned word product.
+        unsafe {
+            core::arch::asm!(
+                "vpmulhuw {high}, {numerator}, {reciprocal}",
+                high = lateout(zmm_reg) high,
+                numerator = in(zmm_reg) numerator,
+                reciprocal = in(zmm_reg) reciprocal,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        let quotient = _mm512_srl_epi16(high, shift);
         let magnitude = _mm512_min_epu16(quotient, cap);
         let signed = _mm512_mask_sub_epi16(magnitude, _mm512_movepi16_mask(c), zero, magnitude);
         // SAFETY: the same mask bounds the store to the valid output lanes.
         unsafe { D::store32_words(dst.add(i), mask, signed) };
-        nonzero += _mm512_test_epi16_mask(signed, signed).count_ones();
+        _mm512_test_epi16_mask(signed, signed).count_ones()
+    };
+    let full = len / 32 * 32;
+    let mut nonzero = 0;
+    for i in (0..full).step_by(32) {
+        nonzero += packet(i, u32::MAX);
+    }
+    if full != len {
+        nonzero += packet(full, u32::MAX >> (32 - (len - full)));
     }
     // SAFETY: the vector pass wrote `dst[0]`.
     unsafe { fix_dc(dst, dc, nonzero, q) }
