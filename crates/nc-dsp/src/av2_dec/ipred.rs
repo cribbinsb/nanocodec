@@ -418,6 +418,9 @@ pub fn try_predict_word_directional(
             directional::z1_word_x86
         }
         ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_x86,
+        ImplMode::Z3 if (181..270).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z3_word_x86
+        }
         _ => return false,
     };
     if !matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)

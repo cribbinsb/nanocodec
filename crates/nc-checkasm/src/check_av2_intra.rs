@@ -88,7 +88,7 @@ fn check_word_directional(
         ImplMode, SampleRef,
     };
 
-    const CORNER: usize = 64;
+    const CORNER: usize = 128;
     const SHAPES: [(usize, usize); 9] = [
         (4, 4),
         (4, 8),
@@ -100,9 +100,10 @@ fn check_word_directional(
         (32, 32),
         (64, 64),
     ];
-    const DIRECTIONS: [(ImplMode, [i32; 7]); 2] = [
+    const DIRECTIONS: [(ImplMode, [i32; 7]); 3] = [
         (ImplMode::Z1, [3, 31, 39, 45, 61, 73, 87]),
         (ImplMode::Z2, [93, 104, 119, 135, 151, 166, 177]),
+        (ImplMode::Z3, [183, 194, 203, 212, 225, 247, 267]),
     ];
 
     if !matches!(candidate.isa(), Isa::Avx2 | Isa::Avx512) {
@@ -114,7 +115,7 @@ fn check_word_directional(
             let depth = BitDepth::new(bits).unwrap();
             let max = depth.max() as u16;
             let extreme = rng.below(2) == 0;
-            let edge: [u16; 3 * CORNER + 1] = core::array::from_fn(|_| {
+            let edge: [u16; 2 * CORNER + 1] = core::array::from_fn(|_| {
                 if extreme {
                     if rng.below(2) == 0 { 0 } else { max }
                 } else {

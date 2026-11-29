@@ -18,6 +18,8 @@ use nc_common::{BitDepth, Sample};
 mod z1_word_x86;
 #[cfg(target_arch = "x86_64")]
 mod z2_word_x86;
+#[cfg(target_arch = "x86_64")]
+mod z3_word_x86;
 
 use super::ibp::IBP_WEIGHTS;
 use super::{
@@ -586,9 +588,47 @@ pub(super) fn z3<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z3_prepared::<_, false>(dst, edge, width, height, flags, limits, depth, |_, _, _| {});
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z3_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z3_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, left, derivative| {
+            z3_word_x86::predict(dst, left, derivative, (width, height), depth);
+        },
+    );
+}
+
+fn z3_prepared<T: Sample, const WORD: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    columns: impl FnOnce(&mut Block<'_, T>, &[T], i32),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle > HORIZONTAL);
+    debug_assert!(!WORD || (mrl == 0 && flags & ANGLE_IS_LUMA != 0 && flags & ANGLE_IBP_FLAG == 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z3, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -597,11 +637,6 @@ pub(super) fn z3<T: Sample>(
     let dy = DERIVATIVE[(VERTICAL_DOWN - angle) as usize];
     let max_base_y = (width + height + 2 * mrl) as i32 - 1;
 
-    // filt: two samples of padding, the bottom-left and left runs bottom to
-    // top, the line margin and the corner, one of padding; `filt[left - k]`
-    // is left sample k.
-    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
-    let left = 1 + width + height + 2 * mrl;
     let use_filter = flags & (ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_LEFT_FLAG)
         == ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_LEFT_FLAG
         && mrl == 0;
@@ -617,7 +652,21 @@ pub(super) fn z3<T: Sample>(
     let sz = 1 + mrl + width + height + 2 * mrl;
     let lim_from = height as i32 - limits.max_height;
     let src = edge.slice(1 - sz as isize, sz);
+    if WORD && strength == 0 {
+        columns(dst, src, dy);
+        return;
+    }
+    // filt: two samples of padding, the bottom-left and left runs bottom to
+    // top, the line margin and the corner, one of padding; `filt[left - k]`
+    // is left sample k.
+    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
+    let left = 1 + width + height + 2 * mrl;
+
     load_edge(&mut filt[2..2 + sz], src, strength, lim_from, sz as i32 - 1);
+    if WORD {
+        columns(dst, &filt[2..2 + sz], dy);
+        return;
+    }
     filt[0] = filt[2];
     filt[1] = filt[2];
     filt[sz + 2] = filt[sz + 1];
