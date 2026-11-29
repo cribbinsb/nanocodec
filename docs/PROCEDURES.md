@@ -1564,6 +1564,12 @@ python3 -m nceval.fastfront validate       # the subset against the full stored 
   one factor per chip, history CPU over pool CPU
   (`eval/configs/fastfront-calibration.json`; 1 when its interval holds 1, the two then
   agreeing within noise). It also counts how many of its streams are the history's own.
+  Measured 2026-11-29: c8i 0.947 [0.944, 0.950], c8g 1.033 [1.025, 1.041], every stream
+  identical to the history's (1608/1608, 1677/1677).
+- **Resume:** `--resume RUN` (the run's name under `bench/fastfront/runs`, without the chip)
+  collects a run already submitted, with the same `--commit`/`--against`, and codes nothing.
+  Quarantined jobs do not stop a run: it scores what was routed, and each preset compares
+  over the clips and windows it has.
 - **Per preset**, against each reference (default 11-25 and 0.9.0): dJ (the set mean of
   per-clip BD-J of the build against the reference, a clip's windows averaged), dCPU (the set
   mean of per-clip log CPU ratios) and score = dJ + k·dCPU, with k the rung's front slope
