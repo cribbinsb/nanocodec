@@ -247,10 +247,10 @@ pub(super) fn predict<T: Sample>(
     predict_with_run(edges, angle, edge_filter, dst, interpolate_run, None);
 }
 
-/// Pass the prepared zone-1 edge and its geometry to a width-specific kernel.
+/// Pass the prepared one-edge geometry to the target feature kernel.
 #[cfg(target_arch = "x86_64")]
 #[inline]
-pub(crate) fn with_above(
+pub(crate) fn with_one_edge<const LEFT: bool>(
     edges: &BlockEdges<u16>,
     angle: u16,
     filter: Option<EdgeFilterCtx>,
@@ -258,16 +258,27 @@ pub(crate) fn with_above(
     predict: impl FnOnce(&[u16], usize, usize, bool, &mut PlaneViewMut<'_, u16>),
 ) {
     let span = edges.width + edges.height;
-    let dx = DERIVATIVE[usize::from(angle)] as usize;
+    let derivative = DERIVATIVE[usize::from(if LEFT { MAX_ANGLE - angle } else { angle })] as usize;
     let preparation = filter.map_or((0, false), |ctx| {
-        one_edge_preparation::<_, false>(edges, angle, ctx)
+        one_edge_preparation::<_, LEFT>(edges, angle, ctx)
     });
     if preparation == (0, false) {
-        return predict(&edges.square.above, span - 1, dx, false, dst);
+        let samples = if LEFT {
+            &edges.square.left
+        } else {
+            &edges.square.above
+        };
+        return predict(samples, span - 1, derivative, false, dst);
     }
-    let above = prepare_above(edges, preparation);
-    let last = (span - 1) << above.upsample;
-    predict(above.from(0), last, dx, above.upsample != 0, dst);
+    let prepared = prepare_one_edge::<_, LEFT>(edges, preparation);
+    let last = (span - 1) << prepared.upsample;
+    predict(
+        prepared.from(0),
+        last,
+        derivative,
+        prepared.upsample != 0,
+        dst,
+    );
 }
 
 /// Prepare a narrow zone-2 block with the same filter and corner policy
@@ -346,19 +357,23 @@ fn one_edge_preparation<T: Sample, const LEFT: bool>(
     (strength, edge::use_upsample(span, delta, smooth))
 }
 
-fn prepare_above<T: Sample>(edges: &BlockEdges<T>, (strength, upsample): (usize, bool)) -> Line<T> {
+fn prepare_one_edge<T: Sample, const LEFT: bool>(
+    edges: &BlockEdges<T>,
+    (strength, upsample): (usize, bool),
+) -> Line<T> {
     let span = edges.width + edges.height;
-    let mut above = line(&edges.square.above, edges.square.corner, span);
-    edge::filter(
-        &mut above.samples,
-        edges.above_inside + edges.height + 1,
-        strength,
-    );
+    let (samples, inside, extension) = if LEFT {
+        (&edges.square.left, edges.left_inside, edges.width)
+    } else {
+        (&edges.square.above, edges.above_inside, edges.height)
+    };
+    let mut prepared = line(samples, edges.square.corner, span);
+    edge::filter(&mut prepared.samples, inside + extension + 1, strength);
     if upsample {
-        edge::upsample(&mut above.samples, span, edges.depth);
-        above.upsample = 1;
+        edge::upsample(&mut prepared.samples, span, edges.depth);
+        prepared.upsample = 1;
     }
-    above
+    prepared
 }
 
 /// Predict `dst` from `edges` at `angle` degrees with caller-supplied
@@ -390,7 +405,10 @@ pub(crate) fn predict_with_run<T: Sample>(
     let span = w + h;
     if angle < VERTICAL {
         let mut above = match edge_filter {
-            Some(ctx) => prepare_above(edges, one_edge_preparation::<_, false>(edges, angle, ctx)),
+            Some(ctx) => prepare_one_edge::<_, false>(
+                edges,
+                one_edge_preparation::<_, false>(edges, angle, ctx),
+            ),
             None => line(&edges.square.above, edges.square.corner, span),
         };
         let dx = DERIVATIVE[usize::from(angle)];
@@ -411,19 +429,13 @@ pub(crate) fn predict_with_run<T: Sample>(
         return;
     }
     if angle > HORIZONTAL {
-        let mut left = line(&edges.square.left, edges.square.corner, span);
-        if let Some(ctx) = edge_filter {
-            let smooth = ctx.smooth();
-            let delta = i32::from(angle) - i32::from(HORIZONTAL);
-            if edges.avail.have_left {
-                let strength = edge::filter_strength(span, delta, smooth);
-                edge::filter(&mut left.samples, edges.left_inside + w + 1, strength);
-            }
-            if edge::use_upsample(span, delta, smooth) {
-                edge::upsample(&mut left.samples, span, edges.depth);
-                left.upsample = 1;
-            }
-        }
+        let mut left = match edge_filter {
+            Some(ctx) => prepare_one_edge::<_, true>(
+                edges,
+                one_edge_preparation::<_, true>(edges, angle, ctx),
+            ),
+            None => line(&edges.square.left, edges.square.corner, span),
+        };
         let dy = DERIVATIVE[usize::from(MAX_ANGLE - angle)];
         let max_base = ((span as i32) - 1) << left.upsample;
         left.pad_after(max_base);

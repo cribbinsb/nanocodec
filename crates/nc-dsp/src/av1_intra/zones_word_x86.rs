@@ -1,20 +1,21 @@
 //! High-depth AV1 directional prediction. The width-specific grouped rows,
 //! clamped edge extension, and rounded word interpolation follow dav1d
-//! 1.5.4 `ipred_z1_16bpc` and `ipred_z2_16bpc` in `src/x86/ipred16_avx2.asm` and
+//! 1.5.4 `ipred_z1_16bpc` through `ipred_z3_16bpc` in `src/x86/ipred16_avx2.asm` and
 //! `src/x86/ipred16_avx512.asm` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
 #![allow(clippy::inline_always)]
 
 use core::arch::x86_64::{
-    __m128i, __m256i, __m512i, _mm_castsi128_pd, _mm_cvtsi32_si128, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_set1_epi16, _mm_setr_epi8, _mm_shuffle_epi8, _mm_storeh_pd,
-    _mm_storel_epi64, _mm_storeu_si128, _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi32,
-    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpgt_epi16, _mm256_extracti128_si256,
-    _mm256_i32gather_epi32, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_max_epi16,
-    _mm256_mulhrs_epi16, _mm256_mullo_epi16, _mm256_packus_epi32, _mm256_set_m128i,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_slli_epi16,
-    _mm256_srai_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16,
-    _mm256_unpacklo_epi16, _mm512_add_epi16, _mm512_and_si512, _mm512_castsi512_si256,
+    __m128i, __m256i, __m512i, _mm_add_epi16, _mm_castsi128_pd, _mm_cvtsi32_si128, _mm_loadl_epi64,
+    _mm_loadu_si128, _mm_mulhrs_epi16, _mm_set1_epi16, _mm_setr_epi8, _mm_setzero_si128,
+    _mm_shuffle_epi8, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi32, _mm256_blendv_epi8,
+    _mm256_castsi256_si128, _mm256_cmpgt_epi16, _mm256_extracti128_si256, _mm256_i32gather_epi32,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_max_epi16, _mm256_mulhrs_epi16,
+    _mm256_mullo_epi16, _mm256_packus_epi32, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_slli_epi16, _mm256_srai_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    _mm512_add_epi16, _mm512_and_si512, _mm512_castsi512_si256, _mm512_cmpgt_epu16_mask,
     _mm512_cmplt_epi16_mask, _mm512_extracti64x4_epi64, _mm512_loadu_si512,
     _mm512_mask_blend_epi16, _mm512_mask_loadu_epi16, _mm512_min_epu16, _mm512_mulhrs_epi16,
     _mm512_mullo_epi16, _mm512_permutex2var_epi16, _mm512_permutexvar_epi16, _mm512_set1_epi16,
@@ -27,13 +28,13 @@ use nc_common::PlaneViewMut;
 
 use super::zones_avx2::{base, lane_grid, weight};
 use crate::intra_prediction::av1_block::{
-    BlockEdges, EdgeFilterCtx, ZONE_TABLE, Zone, ZoneBlock, with_above, with_both,
+    BlockEdges, EdgeFilterCtx, ZONE_TABLE, Zone, ZoneBlock, with_both, with_one_edge,
 };
 
 const EDGE_SAMPLES: usize = 128;
 const MAX_WIDTH: usize = 64;
 
-/// Zone 1 at every transform shape and zone 2 up to 16×16.
+/// One-edge prediction at every transform shape and zone 2 up to 16×16.
 pub(super) unsafe fn predict<const ICL: bool>(
     edges: &BlockEdges<u16>,
     angle: u16,
@@ -46,6 +47,20 @@ pub(super) unsafe fn predict<const ICL: bool>(
         (dst.width(), dst.height()),
         "intra destination size"
     );
+    if angle > 180 {
+        with_one_edge::<true>(
+            edges,
+            angle,
+            filter,
+            dst,
+            |edge, last, dy, upsample, dst| {
+                // SAFETY: the table selected this ISA, and the dimensions and
+                // source edge were validated by the common prediction driver.
+                unsafe { predict_left::<ICL>(edge, last, dy, upsample, dst) };
+            },
+        );
+        return;
+    }
     if angle > 90 {
         with_both(edges, angle, filter, dst, |block, dst| {
             // SAFETY: dispatch selected the ISA and the validated narrow
@@ -64,7 +79,7 @@ pub(super) unsafe fn predict<const ICL: bool>(
         });
         return;
     }
-    with_above(
+    with_one_edge::<false>(
         edges,
         angle,
         filter,
@@ -90,11 +105,11 @@ pub(super) unsafe fn predict<const ICL: bool>(
                 }
                 if ICL && width <= 16 && last < 32 {
                     return match (width, upsample) {
-                        (4, false) => above_icl_narrow::<4, false>(edge, last, dx, dst),
-                        (4, true) => above_icl_narrow::<4, true>(edge, last, dx, dst),
-                        (8, false) => above_icl_narrow::<8, false>(edge, last, dx, dst),
-                        (8, true) => above_icl_narrow::<8, true>(edge, last, dx, dst),
-                        _ => above_icl_narrow::<16, false>(edge, last, dx, dst),
+                        (4, false) => single_icl_narrow::<4, false, false>(edge, last, dx, dst),
+                        (4, true) => single_icl_narrow::<4, true, false>(edge, last, dx, dst),
+                        (8, false) => single_icl_narrow::<8, false, false>(edge, last, dx, dst),
+                        (8, true) => single_icl_narrow::<8, true, false>(edge, last, dx, dst),
+                        _ => single_icl_narrow::<16, false, false>(edge, last, dx, dst),
                     };
                 }
 
@@ -325,7 +340,7 @@ const fn narrow_positions<const W: usize, const UP: bool>() -> ([i16; 32], [i16;
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn above_icl_narrow<const W: usize, const UP: bool>(
+unsafe fn single_icl_narrow<const W: usize, const UP: bool, const LEFT: bool>(
     line: &[u16],
     last: usize,
     dx: usize,
@@ -347,9 +362,29 @@ unsafe fn above_icl_narrow<const W: usize, const UP: bool>(
         let rows = _mm512_loadu_si512(rows.as_ptr().cast());
         let last = _mm512_set1_epi16(last as i16);
         let delta = _mm512_set1_epi16(step as i16);
-        let batch_step = _mm512_set1_epi16(((32 / W) * step) as i16);
+        let (mut position, batch_step) = if LEFT {
+            let columns = if UP {
+                _mm512_srli_epi16::<7>(columns)
+            } else {
+                _mm512_srli_epi16::<6>(columns)
+            };
+            let one = _mm512_set1_epi16(1);
+            let leftward = _mm512_mullo_epi16(_mm512_add_epi16(columns, one), delta);
+            let down = _mm512_sll_epi16(
+                _mm512_sub_epi16(rows, one),
+                _mm_cvtsi32_si128(6 + i32::from(UP)),
+            );
+            (
+                _mm512_add_epi16(leftward, down),
+                _mm512_set1_epi16(((32 / W) << (6 + usize::from(UP))) as i16),
+            )
+        } else {
+            (
+                _mm512_add_epi16(_mm512_mullo_epi16(rows, delta), columns),
+                _mm512_set1_epi16(((32 / W) * step) as i16),
+            )
+        };
         let frac_mask = _mm512_set1_epi16(62);
-        let mut position = _mm512_add_epi16(_mm512_mullo_epi16(rows, delta), columns);
         for row in (0..height).step_by(32 / W) {
             let index = _mm512_min_epu16(_mm512_srli_epi16::<6>(position), last);
             let fract = _mm512_slli_epi16::<9>(_mm512_and_si512(position, frac_mask));
@@ -562,6 +597,179 @@ unsafe fn both_icl<const W: usize>(block: &ZoneBlock<'_, u16>, dst: &mut PlaneVi
             store_icl::<W>(values, target.add(row * stride), stride, height);
             x = _mm512_sub_epi16(x, x_step);
             y = _mm512_add_epi16(y, y_step);
+        }
+    }
+}
+
+/// Predict in 4×8 or 8×8 register tiles. Each column interpolates one
+/// contiguous (or upsampled) run and the rows are stored after a transpose.
+#[target_feature(enable = "avx2")]
+unsafe fn left_tiles<const W: usize, const H: usize, const UP: bool>(
+    line: &[u16],
+    last: usize,
+    step: usize,
+    dst: &mut PlaneViewMut<'_, u16>,
+) {
+    use crate::deblock::samples::transpose;
+    use crate::simd::avx2::I16x8;
+
+    let height = dst.height();
+    let width = dst.width();
+    let stride = dst.stride();
+    let target = dst.data_mut().as_mut_ptr();
+    // SAFETY: the source extends through each shifted eight-pixel load.
+    // The destination offset and store width are inside the validated view.
+    unsafe {
+        for x in (0..width).step_by(W) {
+            for y in (0..height).step_by(H) {
+                let mut columns = [I16x8(_mm_setzero_si128()); 8];
+                for (j, column) in columns[..W].iter_mut().enumerate() {
+                    let position = (x + j + 1) * step;
+                    let base = ((position >> 6) + (y << usize::from(UP))).min(last);
+                    let (a, b) = edge_pair::<H, UP>(line.as_ptr().add(base));
+                    let frac = _mm_set1_epi16(((position & 0x3e) << 9) as i16);
+                    *column = I16x8(_mm_add_epi16(
+                        a,
+                        _mm_mulhrs_epi16(_mm_sub_epi16(b, a), frac),
+                    ));
+                }
+                let rows = transpose(columns);
+                let out = target.add(y * stride + x);
+                for (r, values) in rows[..H].iter().enumerate() {
+                    let out = out.add(r * stride).cast();
+                    if W == 4 {
+                        _mm_storel_epi64(out, values.0);
+                    } else {
+                        _mm_storeu_si128(out, values.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read a word from up to 128 prepared samples, in two 64-word tables.
+#[inline(always)]
+unsafe fn left_sample<const WIDE: bool>(table: [__m512i; 4], index: __m512i) -> __m512i {
+    // SAFETY: Ice Lake is enabled. The caller clamps the index.
+    unsafe {
+        let low = _mm512_permutex2var_epi16(table[0], index, table[1]);
+        if WIDE {
+            let high = _mm512_permutex2var_epi16(table[2], index, table[3]);
+            let use_high = _mm512_cmpgt_epu16_mask(index, _mm512_set1_epi16(63));
+            _mm512_mask_blend_epi16(use_high, low, high)
+        } else {
+            low
+        }
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn left_icl_wide<const W: usize, const WIDE: bool>(
+    line: &[u16],
+    last: usize,
+    dy: usize,
+    dst: &mut PlaneViewMut<'_, u16>,
+) {
+    let height = dst.height();
+    let stride = dst.stride();
+    let out = dst.data_mut().as_mut_ptr();
+    let rows_per_group = 32 / W.min(32);
+    let (rows, columns) = const { narrow_positions::<W, false>() };
+    // SAFETY: the table masks keep reads within the prepared edge. The
+    // width- and height-specific stores write complete groups of rows.
+    unsafe {
+        let last_pixel = _mm512_set1_epi16(line[last] as i16);
+        let mut table = [last_pixel; 4];
+        for (chunk, samples) in table.iter_mut().enumerate().take(if WIDE { 4 } else { 2 }) {
+            let start = 32 * chunk;
+            let valid = (last + 1).saturating_sub(start).min(32);
+            let mask = ((1u64 << valid) - 1) as u32;
+            *samples = _mm512_mask_loadu_epi16(last_pixel, mask, line.as_ptr().add(start).cast());
+        }
+        let one = _mm512_set1_epi16(1);
+        let rows = _mm512_sub_epi16(_mm512_loadu_si512(rows.as_ptr().cast()), one);
+        let columns = _mm512_srli_epi16::<6>(_mm512_loadu_si512(columns.as_ptr().cast()));
+        let last = _mm512_set1_epi16(last as i16);
+        let delta = _mm512_set1_epi16(dy as i16);
+        let next_group = _mm512_set1_epi16(rows_per_group as i16);
+        for x in (0..W).step_by(32) {
+            let cols = _mm512_add_epi16(columns, _mm512_set1_epi16((x + 1) as i16));
+            let position = _mm512_mullo_epi16(cols, delta);
+            let frac = _mm512_slli_epi16::<9>(_mm512_and_si512(position, _mm512_set1_epi16(0x3e)));
+            let mut index = _mm512_add_epi16(_mm512_srli_epi16::<6>(position), rows);
+            for y in (0..height).step_by(rows_per_group) {
+                let index0 = _mm512_min_epu16(index, last);
+                let index1 = _mm512_min_epu16(_mm512_add_epi16(index0, one), last);
+                let a = left_sample::<WIDE>(table, index0);
+                let b = left_sample::<WIDE>(table, index1);
+                let values = _mm512_add_epi16(a, _mm512_mulhrs_epi16(_mm512_sub_epi16(b, a), frac));
+                let row = out.add(y * stride + x);
+                if W >= 32 {
+                    _mm512_storeu_si512(row.cast(), values);
+                } else {
+                    store_icl::<W>(values, row, stride, height);
+                }
+                index = _mm512_add_epi16(index, next_group);
+            }
+        }
+    }
+}
+
+/// Use one column edge for the whole block.
+#[inline(always)]
+unsafe fn predict_left<const ICL: bool>(
+    edge: &[u16],
+    last: usize,
+    dy: usize,
+    upsample: bool,
+    dst: &mut PlaneViewMut<'_, u16>,
+) {
+    let w = dst.width();
+    let h = dst.height();
+    // SAFETY: the caller checked the shape, edge and CPU.
+    unsafe {
+        if ICL && last < 32 {
+            return match (w, upsample) {
+                (4, false) => single_icl_narrow::<4, false, true>(edge, last, dy, dst),
+                (4, true) => single_icl_narrow::<4, true, true>(edge, last, dy, dst),
+                (8, false) => single_icl_narrow::<8, false, true>(edge, last, dy, dst),
+                (8, true) => single_icl_narrow::<8, true, true>(edge, last, dy, dst),
+                _ => single_icl_narrow::<16, false, true>(edge, last, dy, dst),
+            };
+        }
+        if ICL {
+            // Larger blocks do not upsample. A second 64-word table
+            // covers the legal shapes whose edge extends past 64.
+            return match (w, last >= 64) {
+                (8, false) => left_icl_wide::<8, false>(edge, last, dy, dst),
+                (16, false) => left_icl_wide::<16, false>(edge, last, dy, dst),
+                (16, true) => left_icl_wide::<16, true>(edge, last, dy, dst),
+                (32, false) => left_icl_wide::<32, false>(edge, last, dy, dst),
+                (32, true) => left_icl_wide::<32, true>(edge, last, dy, dst),
+                (64, true) => left_icl_wide::<64, true>(edge, last, dy, dst),
+                _ => unreachable!("valid high-depth AV1 transform shape"),
+            };
+        }
+        let up = usize::from(upsample);
+        let step = dy << up;
+        let mut padded = [MaybeUninit::<u16>::uninit(); EDGE_SAMPLES + 16];
+        let final_load = ((step * w) >> 6) + ((h.max(8)) << up);
+        let line = if final_load <= last {
+            edge
+        } else {
+            let base = padded.as_mut_ptr().cast::<u16>();
+            core::ptr::copy_nonoverlapping(edge.as_ptr(), base, last);
+            let end = last + (8 << up) + 1;
+            padded[last..end].fill(MaybeUninit::new(edge[last]));
+            core::slice::from_raw_parts(base, end)
+        };
+        match (h == 4, upsample, w == 4) {
+            (true, false, _) => left_tiles::<4, 4, false>(line, last, step, dst),
+            (true, true, _) => left_tiles::<4, 4, true>(line, last, step, dst),
+            (false, true, _) => left_tiles::<4, 8, true>(line, last, step, dst),
+            (false, false, true) => left_tiles::<4, 8, false>(line, last, step, dst),
+            (false, false, false) => left_tiles::<8, 8, false>(line, last, step, dst),
         }
     }
 }

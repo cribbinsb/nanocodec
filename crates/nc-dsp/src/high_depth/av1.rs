@@ -858,7 +858,8 @@ impl Av1Pixel for u16 {
         if let IntraKind::Directional { angle, edge_filter } = kind
             && let Some(predict) = intra.directional_word
             && ((1..90).contains(&angle)
-                || ((91..180).contains(&angle) && edges.shape().0 <= 16 && edges.shape().1 <= 16))
+                || ((91..180).contains(&angle) && edges.shape().0 <= 16 && edges.shape().1 <= 16)
+                || (181..270).contains(&angle))
             && edges.depth().bits() <= 12
         {
             // SAFETY: the table matches this CPU and the checked angle,
