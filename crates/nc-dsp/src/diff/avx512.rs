@@ -24,11 +24,12 @@ use super::{DiffFns, Variance, VarianceEnergy, bilinear_taps};
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
-    __m256i, __m512i, _mm_loadu_si128, _mm256_avg_epu8, _mm256_castsi128_si256,
+    __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_avg_epu8, _mm256_castsi128_si256,
     _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maskz_loadu_epi8, _mm256_zextsi128_si256,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32,
-    _mm512_madd_epi16, _mm512_mulhrs_epi16, _mm512_reduce_add_epi32, _mm512_set1_epi16,
-    _mm512_setzero_si512, _mm512_shuffle_i64x2, _mm512_sub_epi16,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_castsi512_si256, _mm512_cvtepu8_epi16,
+    _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_madd_epi16, _mm512_mulhrs_epi16,
+    _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_i64x2,
+    _mm512_sub_epi16, _mm512_unpackhi_epi32, _mm512_unpacklo_epi32,
 };
 
 /// Word lanes per vector.
@@ -42,7 +43,7 @@ pub(crate) fn install(table: &mut DiffFns) {
         halfpel_cross::<32>,
         halfpel_cross::<64>,
     ]);
-    table.variance[2..].copy_from_slice(&[variance::<16>, variance::<32>, variance::<64>]);
+    table.variance[2..].copy_from_slice(&[variance16, variance::<32>, variance::<64>]);
     table.variance_energy[2..].copy_from_slice(&[energy::<16>, energy::<32>, energy::<64>]);
     table.sub_pixel_variance[2..].copy_from_slice(&[
         sub_pixel_variance_w16,
@@ -125,6 +126,46 @@ unsafe fn variance<const W: usize>(
 ) -> Variance {
     // SAFETY: the dispatcher's validated block contract is forwarded.
     unsafe { accumulate::<W, false>(src, ss, pred, ps, h).residual }
+}
+
+/// Square four rows in independent VNNI accumulators. Alternating them
+/// keeps the dot-product latency off the loop-carried accumulation path.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn variance16(src: &[u8], ss: usize, pred: &[u8], ps: usize, h: usize) -> Variance {
+    debug_assert!(
+        h.is_multiple_of(4) && covers(src.len(), ss, h, 16) && covers(pred.len(), ps, h, 16)
+    );
+    let zero = _mm512_setzero_si512();
+    let (mut sum, mut first, mut second) = (zero, zero, zero);
+    // SAFETY: each pair lies wholly in the validated plane. Word sums fit
+    // even when both row pairs accumulate in the same lanes (module docs).
+    unsafe {
+        let difference = |row| {
+            _mm512_sub_epi16(
+                load_pair(src, ss, row, row + 1, 0),
+                load_pair(pred, ps, row, row + 1, 0),
+            )
+        };
+        for y in (0..h).step_by(4) {
+            let (a, b) = (difference(y), difference(y + 2));
+            sum = _mm512_add_epi16(sum, _mm512_add_epi16(a, b));
+            first = _mm512_dpwssd_epi32(first, a, a);
+            second = _mm512_dpwssd_epi32(second, b, b);
+        }
+    }
+    let squares = _mm512_add_epi32(first, second);
+    let sum = _mm512_madd_epi16(sum, _mm512_set1_epi16(1));
+    // Finish both statistics together using the shared alternating lanes.
+    let pairs = _mm512_add_epi32(
+        _mm512_unpacklo_epi32(squares, sum),
+        _mm512_unpackhi_epi32(squares, sum),
+    );
+    let halves = _mm256_add_epi32(
+        _mm512_castsi512_si256(pairs),
+        _mm512_extracti64x4_epi64::<1>(pairs),
+    );
+    // SAFETY: the target feature includes AVX2 and the lane order matches.
+    unsafe { super::x86_narrow::finish(halves) }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]

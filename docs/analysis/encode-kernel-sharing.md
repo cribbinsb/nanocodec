@@ -1010,3 +1010,17 @@ On Sapphire Rapids, paired release encodes on Crowd and Pan use
 at AV2 Medium. All paired streams match exactly. The AV2 Faster
 control makes no calls to the updated routine on Crowd, and its
 instruction count is unchanged within 0.001%.
+
+### Ice Lake width-16 variance (2026-11-29)
+
+The shared full-pixel width-16 variance kernel keeps the two-row
+load layout. It accumulates square products into two independent
+VNNI registers and folds the signed and square sums together using
+the AVX2 packed reduction. The four-row loop uses the existing
+checked block sizes and shares the dispatch across codecs.
+
+Paired Sapphire Rapids release encodes on Crowd and Pan retain
+0.18–0.26% fewer instructions for AV1 and AV2 Faster. VP9 Faster
+Crowd uses 0.90% and 0.94% fewer cycles in two rounds. The paired
+HEVC repeats have cycle intervals spanning zero. All paired
+streams are byte-identical.
