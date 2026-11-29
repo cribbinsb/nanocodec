@@ -5107,6 +5107,16 @@ impl Dsp {
             unsafe { codec_txfm::avx2_h264::h264_forward_8x8_pixels(src, pred, out) };
             return;
         }
+        #[cfg(target_arch = "aarch64")]
+        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+            assert!(
+                src.width() >= 8 && src.height() >= 8,
+                "short H.264 8x8 source"
+            );
+            // SAFETY: the source extent and the ISA have been checked.
+            unsafe { codec_txfm::neon::h264_forward_8x8_pixels(src, pred, out) };
+            return;
+        }
         self.h264_forward_8x8_pixels_split(src, pred, out);
     }
 

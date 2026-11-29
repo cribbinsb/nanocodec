@@ -339,6 +339,33 @@ unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64])
         // SAFETY: the last row bound covers each eight-sample load.
         unsafe { vld1q_s16(residual.as_ptr().add(r * stride)) }
     });
+    h264_forward_8x8_rows(rows, out);
+}
+
+/// # Safety
+///
+/// NEON is enabled and the source view covers eight rows of eight samples.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_8x8_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &[u8; 64],
+    out: &mut [i16; 64],
+) {
+    let source = src.data().as_ptr();
+    let stride = src.stride();
+    let rows = core::array::from_fn(|r| {
+        // SAFETY: each source and predictor row contains eight bytes.
+        unsafe {
+            let source = vld1_u8(source.add(r * stride));
+            let prediction = vld1_u8(pred.as_ptr().add(r * 8));
+            vreinterpretq_s16_u16(vsubl_u8(source, prediction))
+        }
+    });
+    h264_forward_8x8_rows(rows, out);
+}
+
+#[inline(always)]
+fn h264_forward_8x8_rows(rows: [int16x8_t; 8], out: &mut [i16; 64]) {
     // SAFETY: NEON is enabled here.
     unsafe {
         // Lane r of columns[c] is residual (r, c); lane j of coefficients[r]
