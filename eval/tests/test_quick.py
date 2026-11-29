@@ -383,3 +383,25 @@ def test_a_request_whose_routing_raises_leaves_the_router_running(tmp_path, monk
     driver.step(2.0)  # logged once, not retried
     assert capsys.readouterr().out.count("routing failed") == 1
     assert driver.open and not devpool.done(run, "c8i")
+
+
+def test_a_screen_waits_through_pool_restarts_by_others(tmp_path, monkeypatch):
+    run = tmp_path / "r1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    # the pool goes down and comes back three times (deliberate restarts), then routes the run
+    states = iter([False, True, False, True, False, True, True])
+    ensured = []
+    monkeypatch.setattr(devpool, "running", lambda series: next(states))
+    monkeypatch.setattr(devpool, "ensure", lambda series, **pool: ensured.append(series))
+    calls = {"n": 0}
+
+    def done(run_, series):
+        calls["n"] += 1
+        if calls["n"] == 7:
+            (devpool.series_dir(run_, series) / devpool.DONE_MARK).write_text(
+                json.dumps({"quarantined": {}}))
+        return calls["n"] > 7
+    monkeypatch.setattr(devpool, "done", done)
+    monkeypatch.setattr(devscreen, "POLL_S", 0)
+    assert devscreen.wait_routed(run, "c8i", {}) is None
+    assert len(ensured) == 3

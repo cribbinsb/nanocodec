@@ -452,7 +452,11 @@ def wait_routed(run: Path, series: str, pool: dict) -> str | None:
     while not devpool.done(run, series):
         if time.monotonic() > deadline:
             return f"the {series} pool did not finish in {WAIT_MINUTES} min"
-        if not devpool.running(series):
+        if devpool.running(series):
+            # a pool is up (ours or one restarted by another): only pools that cannot come up
+            # in a row count (2026-11-29: two deliberate restarts failed queued screens)
+            starts = 0
+        else:
             if starts == POOL_STARTS:  # its boxes cannot launch: no endless restarts
                 return (f"the {series} pool ended {starts} times without routing it (its log: "
                         f"{devpool.pool_dir(series) / 'pool.log'})")
