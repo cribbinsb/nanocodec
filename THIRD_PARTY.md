@@ -1155,6 +1155,12 @@ The AV2 secondary transform in `crates/nc-dsp/src/av2_dec/stx/` adapts
 the paired input rows from `src/x86/stx_avx2.asm` and the Ice Lake
 word dot products from `src/x86/stx_avx512.asm`.
 
+The x86 AV2 horizontal deblock kernel in
+`crates/nc-dsp/src/deblock/av2_decide/horizontally_packed.rs` follows
+the packed endpoints and byte-row ramp schedule of pinned dav2d
+`src/x86/deblock_avx2.asm` at `237229e` (BSD-2-Clause). It uses
+the shared exact AV2 decision cascade and ramp constants.
+
 The AV2 64×64 inverse reconstruction in `crates/nc-dsp/src/av2_txfm/`
 adapts the register expansion and predictor add of `write_64x32`
 in `src/x86/itx_avx2.asm`, with the same AV2 paired butterflies.

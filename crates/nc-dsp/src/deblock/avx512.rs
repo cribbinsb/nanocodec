@@ -84,7 +84,7 @@ unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
     // this function enables the grouped ramp backend's ISA.
     unsafe {
         if segments.along == 1 {
-            super::av2_decide::horizontal::<gfni::Narrow>(plane, segments);
+            super::av2_decide::horizontal_avx2::<gfni::Narrow>(plane, segments);
         } else {
             super::av2_decide::vertical_with::<gfni::Narrow, avx512::B>(plane, segments);
         }

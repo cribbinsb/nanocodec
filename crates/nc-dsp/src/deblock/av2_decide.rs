@@ -40,6 +40,8 @@
 
 #[cfg(doc)]
 use super::av2::{AV2_CHUNK_MAX_Q, Av2ChunkFn};
+#[cfg(target_arch = "x86_64")]
+mod horizontally_packed;
 use super::av2::{
     AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, AV2_MAX_RAMP, Av2Segments,
     EDGE_STEP_SCALE, END_SHIFT, MAX_WIDTH, Q15_RAMP_FACTORS, Q15_RAMP_FACTORS_REVERSED,
@@ -48,6 +50,8 @@ use super::av2::{
     WIDE_TRANSITION_SHIFT,
 };
 use crate::lpf_bytes::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words, transpose};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use horizontally_packed::horizontal_avx2;
 
 const _: () = assert!(LANES == AV2_DECIDE_SEGMENTS && AV2_MAX_RAMP == LANES);
 
@@ -87,15 +91,17 @@ const fn octet_index(first: [isize; 2], i: isize) -> Option<usize> {
 
 /// Where a chunk's samples are, and how its moved samples go back.
 trait Chunk<B: QuadBytes> {
+    type Ends: Endpoints<W<B>>;
+    type Steps;
+
     /// The octet of positions `first` (see [`INNER`]) of lines `END_LINES`
     /// of every segment.
-    fn ends(&self, first: [isize; 2]) -> Ends<W<B>>;
-    /// p1, p0, q0, q1 of every line of every segment (`inner`: the first
-    /// and last lines' inner octet, already gathered).
-    fn step_samples(&self, inner: &Ends<W<B>>) -> [[W<B>; 4]; AV2_EDGE_LINES];
+    fn ends(&self, first: [isize; 2]) -> Self::Ends;
+    /// Clamped steps of every line, reusing the inner octet where useful.
+    fn steps(&self, inner: &Self::Ends, clamp: W<B>) -> Self::Steps;
     /// Apply the ramps of every segment: per lane the widths (zero: no
     /// ramp on that side), per line the clamped steps.
-    fn ramp(&mut self, widths: Widths<W<B>>, steps: [W<B>; AV2_EDGE_LINES]);
+    fn ramp(&mut self, widths: Widths<W<B>>, steps: Self::Steps);
 }
 
 /// One octet of positions of the segments' first and last lines.
@@ -167,6 +173,9 @@ impl Rows {
 }
 
 impl<B: QuadBytes> Chunk<B> for Rows {
+    type Ends = Ends<W<B>>;
+    type Steps = [W<B>; AV2_EDGE_LINES];
+
     #[inline(always)]
     fn ends(&self, first: [isize; 2]) -> Ends<W<B>> {
         let mut ends = Ends {
@@ -185,7 +194,7 @@ impl<B: QuadBytes> Chunk<B> for Rows {
     }
 
     #[inline(always)]
-    fn step_samples(&self, _inner: &Ends<W<B>>) -> [[W<B>; 4]; AV2_EDGE_LINES] {
+    fn steps(&self, _inner: &Ends<W<B>>, clamp: W<B>) -> Self::Steps {
         let mut samples = [[W::<B>::splat(0); 4]; AV2_EDGE_LINES];
         for j in 0..4 {
             let lines = self.lines::<B>(STEP_POSITION + j as isize);
@@ -193,7 +202,7 @@ impl<B: QuadBytes> Chunk<B> for Rows {
                 samples[j] = line.widen();
             }
         }
-        samples
+        clamped_steps(samples, clamp)
     }
 
     #[inline(always)]
@@ -276,6 +285,9 @@ impl<R> Columns<R> {
 }
 
 impl<B: QuadBytes, R: QuadBytes> Chunk<B> for Columns<R> {
+    type Ends = Ends<W<B>>;
+    type Steps = [W<B>; AV2_EDGE_LINES];
+
     #[inline(always)]
     fn ends(&self, first: [isize; 2]) -> Ends<W<B>> {
         Ends {
@@ -285,7 +297,7 @@ impl<B: QuadBytes, R: QuadBytes> Chunk<B> for Columns<R> {
     }
 
     #[inline(always)]
-    fn step_samples(&self, inner: &Ends<W<B>>) -> [[W<B>; 4]; AV2_EDGE_LINES] {
+    fn steps(&self, inner: &Ends<W<B>>, clamp: W<B>) -> Self::Steps {
         let octets = [
             inner.first,
             self.octet::<B>(INNER, 1),
@@ -296,7 +308,7 @@ impl<B: QuadBytes, R: QuadBytes> Chunk<B> for Columns<R> {
         for (samples, octet) in samples.iter_mut().zip(&octets) {
             samples.copy_from_slice(&octet[STEP_FIRST..STEP_FIRST + 4]);
         }
-        samples
+        clamped_steps(samples, clamp)
     }
 
     #[inline(always)]
@@ -347,48 +359,77 @@ const CLAMP_SCALES: WordTable = WordTable::new(&STEP_CLAMP_BY_WIDTH);
 
 /// The first and last lines of the segments: the inner octet, and the
 /// outer one once a lane reaches the wide tests.
-struct Lines<V> {
-    inner: Ends<V>,
-    outer: Option<Ends<V>>,
+/// The first and last line at each position, laid out for the backend.
+trait Endpoints<V> {
+    type Pair;
+    fn at(&self, position: usize) -> Self::Pair;
+    fn curvature(a: Self::Pair, b: Self::Pair, c: Self::Pair) -> V;
+    fn bend(edge: Self::Pair, next: Self::Pair, far: Self::Pair, distance: usize) -> V;
 }
 
-impl<V: MaskWords> Lines<V> {
-    /// Sample `i` across the edge (`q[i]` for `i ≥ 0`, `p[−i−1]` below) of
-    /// the first and last lines.
+impl<V: MaskWords> Endpoints<V> for Ends<V> {
+    type Pair = (V, V);
+
     #[inline(always)]
-    fn at(&self, i: isize) -> (V, V) {
-        let (ends, index) = match octet_index(INNER, i) {
-            Some(index) => (&self.inner, index),
-            None => (
-                self.outer.as_ref().expect("outer samples gathered"),
-                octet_index(OUTER, i).expect("position within the reach"),
-            ),
-        };
-        (ends.first[index], ends.last[index])
+    fn at(&self, position: usize) -> Self::Pair {
+        (self.first[position], self.last[position])
     }
 
-    /// The scalar `both(first, last, |l| l.second_derivative(first))`.
     #[inline(always)]
-    fn curvature(&self, first: isize) -> V {
-        let (a0, a1) = self.at(first);
-        let (b0, b1) = self.at(first + 1);
-        let (c0, c1) = self.at(first + 2);
+    fn curvature((a0, a1): (V, V), (b0, b1): (V, V), (c0, c1): (V, V)) -> V {
         mean(second_derivative(a0, b0, c0), second_derivative(a1, b1, c1))
     }
 
-    /// The scalar `both(first, last, |l| l.bend(distance, negative))`.
     #[inline(always)]
-    fn bend(&self, distance: usize, negative: bool) -> V {
-        let d = distance as isize;
-        let ((edge0, edge1), (next0, next1), (far0, far1)) = if negative {
-            (self.at(-1), self.at(-2), self.at(-d - 1))
-        } else {
-            (self.at(0), self.at(1), self.at(d))
-        };
+    fn bend((e0, e1): (V, V), (n0, n1): (V, V), (f0, f1): (V, V), distance: usize) -> V {
         mean(
-            deviation(edge0, next0, far0, distance),
-            deviation(edge1, next1, far1, distance),
+            deviation(e0, n0, f0, distance),
+            deviation(e1, n1, f1, distance),
         )
+    }
+}
+
+struct Lines<E> {
+    inner: E,
+    outer: Option<E>,
+}
+
+impl<E> Lines<E> {
+    #[inline(always)]
+    fn at<V>(&self, position: isize) -> E::Pair
+    where
+        E: Endpoints<V>,
+    {
+        let (ends, index) = match octet_index(INNER, position) {
+            Some(index) => (&self.inner, index),
+            None => (
+                self.outer.as_ref().expect("outer samples gathered"),
+                octet_index(OUTER, position).expect("position within the reach"),
+            ),
+        };
+        ends.at(index)
+    }
+
+    #[inline(always)]
+    fn curvature<V>(&self, first: isize) -> V
+    where
+        E: Endpoints<V>,
+    {
+        E::curvature(self.at(first), self.at(first + 1), self.at(first + 2))
+    }
+
+    #[inline(always)]
+    fn bend<V>(&self, distance: usize, negative: bool) -> V
+    where
+        E: Endpoints<V>,
+    {
+        let d = distance as isize;
+        let (edge, next, far) = if negative {
+            (-1, -2, -d - 1)
+        } else {
+            (0, 1, d)
+        };
+        E::bend(self.at(edge), self.at(next), self.at(far), distance)
     }
 }
 
@@ -473,14 +514,14 @@ impl<V: MaskWords> LaneFilters<V> {
 #[inline(always)]
 fn choose_widths<B: QuadBytes, C: Chunk<B>>(
     chunk: &C,
-    lines: &mut Lines<W<B>>,
+    lines: &mut Lines<C::Ends>,
     f: &LaneFilters<W<B>>,
 ) -> Option<W<B>> {
     let (zero, one) = (W::<B>::splat(0), W::<B>::splat(1));
     let mut cascade = Cascade::new();
     // Curvature just outside the edge on each side.
-    let outer_p = lines.curvature(-3);
-    let outer_q = lines.curvature(0);
+    let outer_p = lines.curvature::<W<B>>(-3);
+    let outer_q = lines.curvature::<W<B>>(0);
     let off = f.q.eq(zero).or(f.side.eq(zero));
     let short = one.gt(f.max_pos).or(f.max_neg.gt(f.max_pos));
     let curved = outer_p.gt(f.side).or(outer_q.gt(f.side));
@@ -490,7 +531,7 @@ fn choose_widths<B: QuadBytes, C: Chunk<B>>(
     }
     cascade.settle(f.max_pos.eq(one), 1);
     let side2 = f.side.shr::<{ TWO_SAMPLE_SIDE_SHIFT as i32 }>();
-    let transition = lines.curvature(-2).add(lines.curvature(-1));
+    let transition = lines.curvature::<W<B>>(-2).add(lines.curvature(-1));
     let two_limit = f.q.mul(W::<B>::splat(TWO_SAMPLE_TRANSITION as i16));
     cascade.settle(
         outer_p
@@ -536,15 +577,20 @@ fn choose_widths<B: QuadBytes, C: Chunk<B>>(
 /// Lanes not straight out to `tested` samples (the p side only where it
 /// may be modified that far), against the end threshold of `distance`.
 #[inline(always)]
-fn bent<V: MaskWords>(lines: &Lines<V>, f: &LaneFilters<V>, distance: usize, tested: usize) -> V {
+fn bent<V: MaskWords, E: Endpoints<V>>(
+    lines: &Lines<E>,
+    f: &LaneFilters<V>,
+    distance: usize,
+    tested: usize,
+) -> V {
     let end = f
         .side
         .mul(V::splat(distance as i16))
         .shr::<{ END_SHIFT as i32 }>();
     let p_tested = f.max_neg.gt(V::splat(tested as i16 - 1));
     p_tested
-        .and(lines.bend(tested, true).gt(end))
-        .or(lines.bend(tested, false).gt(end))
+        .and(lines.bend::<V>(tested, true).gt(end))
+        .or(lines.bend::<V>(tested, false).gt(end))
 }
 
 /// The clamped edge steps of every line: `4 · (3 · (q0 − p0) − (q1 −
@@ -589,7 +635,7 @@ fn filter<B: QuadBytes, C: Chunk<B>>(chunk: &mut C, segments: &Av2Segments) {
     };
     // The clamp of the larger width, the q side's.
     let clamp_scale = widths.pos.lookup(&CLAMP_SCALES);
-    let steps = clamped_steps(chunk.step_samples(&lines.inner), f.q.mul(clamp_scale));
+    let steps = chunk.steps(&lines.inner, f.q.mul(clamp_scale));
     chunk.ramp(widths, steps);
 }
 
@@ -614,8 +660,14 @@ const STEP_CLAMP_BY_WIDTH: [i16; MAX_WIDTH + 1] = {
 ///
 /// If a row within [`AV2_DECIDE_REACH`] of the edge does not hold the
 /// chunk's lines.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) unsafe fn horizontal<B: QuadBytes>(plane: &mut [u8], segments: &Av2Segments) {
+    filter::<B, _>(&mut checked_rows(plane, segments), segments);
+}
+
+#[inline(always)]
+fn checked_rows(plane: &mut [u8], segments: &Av2Segments) -> Rows {
     let reach = AV2_DECIDE_REACH * segments.across;
     let lines = AV2_DECIDE_SEGMENTS * AV2_EDGE_LINES;
     assert!(
@@ -626,14 +678,10 @@ pub(crate) unsafe fn horizontal<B: QuadBytes>(plane: &mut [u8], segments: &Av2Se
     );
     // SAFETY: q0 is inside the plane (asserted).
     let q0 = unsafe { plane.as_mut_ptr().add(segments.q0) };
-    // The assertion establishes the invariant of `Rows`.
-    filter::<B, _>(
-        &mut Rows {
-            q0,
-            across: segments.across as isize,
-        },
-        segments,
-    );
+    Rows {
+        q0,
+        across: segments.across as isize,
+    }
 }
 
 /// Filter a chunk of a vertical edge (`across == 1`).
