@@ -1429,6 +1429,30 @@ impl CodecBackend for Av1Backend {
         // layered Medium files follow Medium.
         ("rate.in_frame", 1.0),
         ("rate.in_frame_proactive", 1.0),
+        // Replayed 2026-11-29 on the 11-23 baseline through the timed dev screen (12 clips, CBR
+        // ladder, c8i / c8g, k 0.1412), each on in-frame steering, then together: dJ -1.45 %,
+        // dCPU +0.79 / +0.86 %, score -1.34 [-2.58, -0.22] / -1.33 [-2.55, -0.24]. The other
+        // single-layer rungs and the layered Fast files pin the 11-23 values (faster has its own
+        // start-up and key cap), the layered Medium files follow.
+        // Cold-start temporal scaling (5f6676444): alone score -0.40 / -0.42.
+        ("rate.startup_temporal_ref", 0.18),
+        // First-key refinement without the first-key cap part (e16600efe less
+        // key_cap_frames_first, first_key_keep_loan and first_key_cold_learn_damp; the full set
+        // scored +0.13 / +0.08): alone score -1.13 / -1.18.
+        ("rate.first_key_refine_qp", 9.0),
+        ("rate.first_key_refine_frame", 2.0),
+        ("rate.first_key_refine_mv_shoulder", 1.0),
+        ("rate.first_key_refine_cam_shoulder", 1.0),
+        ("rate.first_key_refine_cam_scale", 2.0),
+        ("rate.r1_inter_min_3", 1.0),
+        ("rate.r1_rd_split", 1.0),
+        ("rate.r1_lambda_scale", 0.7),
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, under the
+        // key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers
+        // +0.33 / +0.32).
+        ("rate.key_cap_buffer", 0.7),
+        ("rate.key_cap_buffer_first", 1.0),
+        ("rate.key_cap_buffer_still", 1.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool
         // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%

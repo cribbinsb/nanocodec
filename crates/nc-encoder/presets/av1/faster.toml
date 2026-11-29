@@ -285,3 +285,6 @@ rate.cadence_leaf_penalty = 2
 # Cold-start temporal scaling (5f6676444), replayed 2026-11-29: timed dev screen (c8i / c8g,
 # k 0.4275) dJ -0.34 %, dCPU -1.17 / -1.02 %, score -0.84 / -0.78.
 rate.startup_temporal_ref = 0.18
+# The Default's 2026-11-29 replays not taken here (not screened, or rejected;
+# docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
+rate.first_key_refine_qp = 0

@@ -72,6 +72,7 @@ rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
+# Medium's stillness-adaptive key cap (2026-11-29 replay; the layered Medium files follow Medium).
+rate.key_cap_buffer = 0.7
 # quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
 quant.trellis_lambda_scale = 0.6
