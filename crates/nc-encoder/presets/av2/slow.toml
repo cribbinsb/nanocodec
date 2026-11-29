@@ -12,9 +12,9 @@
 planner.rd_split = 1
 planner.rd_split_context = 1
 
-# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
-# stays off here: the quick gain was below the probe bar (L1 -0.17 %, probe -0.11 %); not queued.
-layers.propagation = 0
+# Inherits layers.propagation = 1 (the codec Default's flat-stream form,
+# docs/handoff/temporal-lambda.md): timed front gate 2026-11-29 on the accepted slow state
+# (8eab1b1c7 replayed), c8i / c8g: dJ -0.27 %, dCPU +1.45 / +1.13 %, score -0.20 / -0.22.
 # Slow takes the Default's key search and key trellis (2026-11-22, see the AV2
 # backend's DEFAULT_PARAMS).
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
