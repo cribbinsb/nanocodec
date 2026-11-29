@@ -9,13 +9,67 @@ use crate::simd::{
     I32Lanes,
     avx512::{I32x16, WordPairs16},
 };
+use core::arch::x86_64::{
+    _mm_loadl_epi64, _mm_test_epi16_mask, _mm256_loadu_si256, _mm256_test_epi16_mask,
+    _mm512_loadu_si512, _mm512_maskz_loadu_epi16, _mm512_test_epi16_mask,
+};
 use core::mem::MaybeUninit;
 
 pub(crate) fn install(table: &mut CodecTxfmFns) {
     super::avx512_h264::install(table);
+    table.nonzero_mask = nonzero_mask;
     table.hevc_forward[3..].copy_from_slice(&[forward16, forward32]);
     table.hevc_inverse[3..].copy_from_slice(&[inverse16, inverse32]);
     table.hevc_forward_bounded[2..].copy_from_slice(&[bounded16, bounded32]);
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn nonzero_mask(levels: &[i16]) -> u64 {
+    let ptr = levels.as_ptr();
+    match levels.len() {
+        16 => {
+            // SAFETY: slice covers 16 words; AVX-512BW/VL enabled.
+            let v = unsafe { _mm256_loadu_si256(ptr.cast()) };
+            u64::from(_mm256_test_epi16_mask(v, v))
+        }
+        64 => {
+            // SAFETY: slice covers 64 words; AVX-512BW enabled.
+            let (a, b) = unsafe {
+                (
+                    _mm512_loadu_si512(ptr.cast()),
+                    _mm512_loadu_si512(ptr.add(32).cast()),
+                )
+            };
+            u64::from(_mm512_test_epi16_mask(a, a))
+                | (u64::from(_mm512_test_epi16_mask(b, b)) << 32)
+        }
+        32 => {
+            // SAFETY: slice covers 32 words; AVX-512BW enabled.
+            let v = unsafe { _mm512_loadu_si512(ptr.cast()) };
+            u64::from(_mm512_test_epi16_mask(v, v))
+        }
+        4 => {
+            // SAFETY: slice covers 4 words (8 bytes); AVX-512BW/VL enabled.
+            let v = unsafe { _mm_loadl_epi64(ptr.cast()) };
+            u64::from(_mm_test_epi16_mask(v, v) & 0xf)
+        }
+        _ => {
+            let mut mask = 0u64;
+            let (chunks, rem) = levels.as_chunks::<32>();
+            for (i, chunk) in chunks.iter().enumerate() {
+                // SAFETY: chunk covers 32 words; AVX-512BW enabled.
+                let v = unsafe { _mm512_loadu_si512(chunk.as_ptr().cast()) };
+                mask |= u64::from(_mm512_test_epi16_mask(v, v)) << (32 * i);
+            }
+            if !rem.is_empty() {
+                let tail_mask = (1u32 << rem.len()) - 1;
+                // SAFETY: masked load only reads rem.len() words.
+                let v = unsafe { _mm512_maskz_loadu_epi16(tail_mask, rem.as_ptr().cast()) };
+                mask |= u64::from(_mm512_test_epi16_mask(v, v)) << (32 * chunks.len());
+            }
+            mask
+        }
+    }
 }
 
 /// One compact matrix loop per size, rather than an unrolled copy per pass.
