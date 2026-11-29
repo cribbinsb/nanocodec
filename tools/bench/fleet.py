@@ -100,7 +100,8 @@ ARM_NANOCODEC = Path.home() / "nanocodec-data" / "anchors" / "aarch64-graviton-o
 ARM_SCORE_TOOLS = ("vmaf", "aomdec", "vpxdec", "avmdec")
 VMAF_MODEL_NAME = "vmaf_v1.0.16_3d0h.json"
 #: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
-#: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
+#: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it. Every
+#: Purpose starting `bench` counts, the dev screens' warm pools (`bench-devpool`) included.
 BENCH_VCPU_CAP = 1000
 #: Zones the timing fleets avoid: on 2026-11-24, c8i.2xlarge spot in eu-north-1a was reclaimed
 #: 35 times in 7.7 box-hours (4.6 per box-hour) against 0.12 in 1b and 0.17 in 1c, and cost
@@ -461,6 +462,11 @@ class WorkQueue:
         with self.lock:
             return len(self.pending)
 
+    def outstanding_count(self) -> int:
+        """Jobs pending or on a box, not yet settled (a warm pool's demand, devpool.py)."""
+        with self.lock:
+            return len(self.pending) + sum(len(held) for held in self.inflight.values())
+
     def pending_seconds(self) -> float:
         with self.lock:
             return sum(j.get("expected_s", 1.0) for j in self.pending)
@@ -592,6 +598,9 @@ class Fleet:
         #: (no END until the driver stops or a box nears its lifetime), and each holds at most
         #: `inbox_units` units not yet coded, so a screen's units spread over the pool.
         self.persistent, self.inbox_units = persistent, inbox_units
+        #: The slots that may hold a box: those below `target` (a warm pool sizes it as its
+        #: queue and the quota move, devpool.Sizer); None for every slot (a benchmark run).
+        self.target: int | None = None
         # a warm pool serves dev screens: V6's divergence bound is the dev one (report)
         self.divergence = None
         if persistent:
@@ -632,6 +641,10 @@ class Fleet:
         with self.lock:
             self.running -= 1
             self.spent += cost
+
+    def wanted(self, index: int) -> bool:
+        """Whether slot `index` may hold a box now (`target`)."""
+        return self.target is None or index < self.target
 
     def record(self, row: dict) -> None:
         """The pool and outcome of each box (BP-3.11 rule 4), for the audit."""
@@ -709,8 +722,10 @@ class BoxFeed:
         boxes whose units were shorter than a reference interval)."""
         if self.ended:
             return
+        # a slot over a warm pool's target takes nothing more and ends (devpool.Sizer)
         near_end = utc_minutes_since(self.s.launched) > \
-            self.fleet.a.lifetime - LIFETIME_MARGIN_MIN
+            self.fleet.a.lifetime - LIFETIME_MARGIN_MIN or \
+            not self.fleet.wanted(slot_index(self.name))
 
         def uncoded_s() -> float:
             return sum(j.get("expected_s", 1.0) for j in self.fleet.queue.held(self.name)
@@ -752,13 +767,17 @@ def recorded_ids(box_dir: Path) -> set[str]:
     return ids
 
 
+def slot_index(name: str) -> int:
+    """The slot of a box name (`box<slot>-<started>-<attempt>`)."""
+    return int(name.removeprefix("box").split("-")[0])
+
+
 def loaded_slot(name: str, share: float) -> bool:
     """The packing test (owner, 2026-11-24): every round(1/share)-th slot's boxes carry
     background load on their idle cores; none at share 0."""
     if share <= 0:
         return False
-    slot_index = int(name.removeprefix("box").split("-")[0])
-    return slot_index % max(1, round(1 / share)) == 0
+    return slot_index(name) % max(1, round(1 / share)) == 0
 
 
 #: Canaries are short jobs (each is coded 3 times at 3 points of a box's run): the ones whose
@@ -809,7 +828,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     local = fleet.base / name
     keep = not a.discard_streams
     first = fleet.queue.take(name, set())
-    if first is None:
+    if first is None:  # another slot took the last unit: its launch was never made
+        fleet.ended(0.0)
         return "done"
     row: dict = {"box": name, "type": a.types[0], "preferred_zone": zone}
     session: list[Session] = []
@@ -966,10 +986,11 @@ def slot(fleet: Fleet, index: int) -> None:
     while barren < MAX_ATTEMPTS:
         if fleet.stop.is_set():
             return
-        if fleet.queue.pending_count() == 0:
+        if fleet.queue.pending_count() == 0 or not fleet.wanted(index):
             if not fleet.persistent:
                 return
-            fleet.stop.wait(POLL_S)  # a warm pool's slot launches again when work arrives
+            # a warm pool's slot launches again when work arrives and the target holds it
+            fleet.stop.wait(POLL_S)
             continue
         if not fleet.may_launch():
             print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
@@ -990,7 +1011,9 @@ def slot(fleet: Fleet, index: int) -> None:
             if isinstance(why, NoCapacity) and not fleet.zone_fallback:
                 fleet.zone_fallback = True
                 print(f"no capacity in the allowed zones: {', '.join(AVOID_ZONES)} allowed too")
-        barren = 0 if len(fleet.queue.settled) > before else barren + 1
+        # a box ended by a warm pool's shrink (devpool.Sizer) is no failure of its slot
+        useful = len(fleet.queue.settled) > before or not fleet.wanted(index)
+        barren = 0 if useful else barren + 1
     print(f"slot {index}: {MAX_ATTEMPTS} boxes in a row settled nothing; giving up")
 
 

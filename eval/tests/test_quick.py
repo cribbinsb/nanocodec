@@ -264,7 +264,8 @@ def test_a_pool_box_holds_two_units_and_is_never_ended_by_an_empty_queue():
             for u in "abcd" for i in range(2)]
     queue = fleet.WorkQueue(jobs)
     pool = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=180), queue=queue,
-                                 persistent=True, inbox_units=devpool.INBOX_UNITS)
+                                 persistent=True, inbox_units=devpool.INBOX_UNITS,
+                                 wanted=lambda index: True)
     session = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
     feed = fleet.BoxFeed(pool, session, "box0", "a")
     written = []
@@ -275,6 +276,21 @@ def test_a_pool_box_holds_two_units_and_is_never_ended_by_an_empty_queue():
     feed.top_up(recorded={j["id"] for j in queue.held("box0")})
     feed.top_up(recorded={j["id"] for j in queue.held("box0")})
     assert queue.pending_count() == 0 and not any(p.endswith("END") for p in written)
+
+
+def test_a_pool_box_over_the_target_takes_nothing_more_and_ends():
+    import datetime
+    import types
+    queue = fleet.WorkQueue([{"id": "s/a0", "unit": "a", "unit_order": 0, "input": "a"}])
+    pool = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=180), queue=queue,
+                                 persistent=True, inbox_units=devpool.INBOX_UNITS,
+                                 wanted=lambda index: index < 3)
+    session = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
+    feed = fleet.BoxFeed(pool, session, "box3-1-0", "a")
+    written = []
+    feed.write = lambda path, text: written.append(path)
+    feed.top_up(recorded=set())
+    assert written == ["bench/inbox/END"] and queue.pending_count() == 1
 
 
 def test_an_arm_is_one_costed_ledger_row_with_both_chips():

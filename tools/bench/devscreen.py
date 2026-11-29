@@ -3,7 +3,7 @@
 
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes MAX] [--dry-run]
     python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
         --base-commit PARENT --commit SHA      # a code change: the build before against after
     python3 tools/bench/devscreen.py select        # (re)write the DEV clip set, DEV_SET
@@ -752,9 +752,9 @@ def screen(a) -> dict:
     planned = {arm: screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
                                 clips) for arm in arms}
     encodes = sum(len(j) for j in planned.values())
+    sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
     launch.gate(f"dev screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per chip on the "
-                f"warm pools ({a.pool_boxes or devpool.DEFAULT_BOXES} boxes)", EXPECTED_MINUTES, EXPECTED_USD,
-                a.justify)
+                f"warm pools ({sizing} boxes)", EXPECTED_MINUTES, EXPECTED_USD, a.justify)
     builds = binaries(commit)
     base_builds = binaries(a.base_commit_canonical) if a.base_commit_canonical else None
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
@@ -842,7 +842,8 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dry-run", action="store_true",
                    help="plan, build and write the runs; submit nothing, start no pool")
     p.add_argument("--pool-boxes", type=int, default=None,
-                   help="timing boxes per chip when this call starts a pool")
+                   help="most timing boxes per chip when this call starts a pool (default: "
+                        "devpool.MAX_BOXES; the pool sizes itself below it)")
     p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD,
                    help="USD per chip for a pool this call starts (its boxes and replacements)")
     p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,

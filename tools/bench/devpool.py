@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """A warm pool of timing boxes per chip, shared by the dev screens (tools/bench/devscreen.py).
 
-    python3 tools/bench/devpool.py serve --series c8i [--boxes 6] [--idle-minutes 20] \\
+    python3 tools/bench/devpool.py serve --series c8i [--boxes MAX] [--idle-minutes 20] \\
         [--fleet-budget USD] [--reference BINARY]      # started by devscreen when none runs
     python3 tools/bench/devpool.py stop --series c8i --force --reason WHY   # end it now
-    python3 tools/bench/devpool.py size --series c8i --boxes 16   # the owner's pool size
+    python3 tools/bench/devpool.py size --series c8i --boxes 16   # the owner's cap
     python3 tools/bench/devpool.py status
+    python3 tools/bench/devpool.py plan        # dry run: the sizing on the live queue and quota
 
 A screen used to launch its own box per chip and spend ~1.5 min of its ~9 on the launch and
-setup and ~3.5 min coding its 96 encodes on one core. The pool keeps up to `--boxes` timing
-boxes per chip (fleet.py's queue boxes: box.py, one timed encode at a time on the timing CPU,
-references and canaries), staged once, and every screen's units go to whichever box is free.
+setup and ~3.5 min coding its 96 encodes on one core. The pool keeps timing boxes per chip
+(fleet.py's queue boxes: box.py, one timed encode at a time on the timing CPU, references and
+canaries), staged once, and every screen's units go to whichever box is free.
+
+  - **Size:** automatic (`Sizer`, owner 2026-11-29: "why isn't this fully automatic?"). Each
+    driver step sets the chip's target box count, the least of: its demand (jobs queued or on
+    a box over what one box codes in DEMAND_MINUTES, measured from the boxes' encodes.jsonl),
+    its share of the spot headroom (the live quota less every live spot instance and the
+    reserves, split between the chips by demand), the pool's fleet budget and `--boxes`
+    (MAX_BOXES). While the PC's GPU scoring queue holds more than GPU_BACKLOG_ROUNDS rounds
+    the target does not grow: more boxes would only queue more for the GPU. Slots below the
+    target launch boxes; a box over it takes no more units and ends once the lower target has
+    held for the idle time. Each change goes to pool.log with its reason, and `status` shows
+    target against actual.
 
   - **Requests:** a screen writes `requests/<name>.json` ({"run", "jobs", "pid"}) under the pool's
     directory (`submit`). The driver adds its jobs to one `fleet.WorkQueue`; each unit is one
@@ -40,6 +52,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import subprocess
 import sys
@@ -50,8 +63,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import fleet  # noqa: E402  (beside this file)
+import fleet  # noqa: E402  (beside this file; it puts eval/ and tools/dev on the path)
 import report  # noqa: E402
+from aws_session import BUILD_BOX_VCPUS, purpose_vcpus, spot_quota, spot_usage  # noqa: E402
+from nceval import gpuscore  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 POOL = DATA / "bench" / "devscreen" / "pool"
@@ -59,13 +74,34 @@ POOL = DATA / "bench" / "devscreen" / "pool"
 #: c8g.xlarge was tried in place of the .2xlarge (2026-11-29 A/A, docs/aws-cost-guide.md): round
 #: sd 0.6-2.8 % and means -0.1 to -1.5 %, too noisy for the gate's dCPU; the .2xlarge stays.
 TYPES = {"c8i": "c8i.2xlarge", "c8g": "c8g.2xlarge"}
-#: Boxes per chip: 16 + 16 2xlarge = 256 spot vCPU (coordinator, 2026-11-29 07:35). The account's
-#: spot quota is 1200 vCPU (service-quotas L-34B43A08) and the benchmark fleets hold at most
-#: fleet.BENCH_VCPU_CAP (1000) of it; the "200-vCPU cap" these pools were sized under all night
-#: is cpu_ab_shard.MAX_RUN_VCPUS, a limit of one CPU A/B run, which does not apply here. Equal
-#: counts per chip (coordinator 02:42: the queues swing between chips and chasing them costs
-#: more than it saves). Cost is set by the work, not the box count: boxes idle-stop quickly.
-DEFAULT_BOXES = {"c8i": 16, "c8g": 16}
+#: Boxes per chip at most (`--boxes` lowers it); the pool sizes itself below it (`Sizer`). The
+#: account's eu-north-1 spot quota is 1200 vCPU (service-quotas L-34B43A08), and every Purpose
+#: starting `bench`, these pools included, holds at most fleet.BENCH_VCPU_CAP (1000) of it.
+#: There is no 200-vCPU cap on the pools: that is cpu_ab_shard.MAX_RUN_VCPUS, the cap of one
+#: CPU A/B run (2026-11-29: the pools ran all night at 9 + 9 boxes under it, by mistake).
+MAX_BOXES = 48
+#: Demand: the boxes that code a chip's queued jobs in about this long.
+DEMAND_MINUTES = 10
+#: Jobs one box codes in DEMAND_MINUTES when the pool has no recent records of its own
+#: (measured 2026-11-29 over ~40 box-hours per chip: 151 on c8i, 134 on c8g).
+FALLBACK_JOBS_PER_BOX = 140
+#: The box records the measured rate reads (encodes.jsonl changed this recently), and how often
+#: it is measured again.
+RATE_WINDOW_H = 6
+RATE_REFRESH_S = 600
+#: How long the spot quota and the region's spot usage are kept before they are asked again.
+QUOTA_REFRESH_S = 3600
+USAGE_REFRESH_S = 60
+#: Spot vCPU the pools leave free beside the build box's (aws_session.BUILD_BOX_VCPUS): other
+#: agents' measurement boxes (one 24xlarge: aws_measure, a CPU A/B's share).
+OTHERS_RESERVE_VCPUS = 96
+#: The GPU ceiling: while more scoring commands wait for a place than this many rounds of the
+#: scoring service's places (gpuscore.SERVICE_COMMANDS), the pools do not grow.
+GPU_BACKLOG_ROUNDS = 2
+#: Each driver's last sizing (`Sizer`), read by the other chip's driver and by `status`; one
+#: older than SIZING_FRESH_S is from a driver no longer sizing.
+SIZING = "sizing.json"
+SIZING_FRESH_S = 120
 #: Idle stop: half aws_warm.py's 20 min, so a large pool never sits idle.
 IDLE_MINUTES = 10
 #: Per box: a spend cap and a lifetime; its slot replaces it when it ends. The session refuses
@@ -75,7 +111,8 @@ IDLE_MINUTES = 10
 BOX_BUDGET_USD = 0.32
 BOX_LIFETIME_MIN = 120
 #: The pool's fleet budget per chip by default (replacements included): every running box's
-#: cap is counted (fleet.Fleet.may_launch), so it must hold DEFAULT_BOXES caps.
+#: cap is counted (fleet.Fleet.may_launch), so the target never passes what it has left over
+#: BOX_BUDGET_USD (`Sizer`).
 FLEET_BUDGET_USD = 8.0
 #: Units a box holds not yet coded: the one it codes and the next, so a screen's 12 units
 #: spread over the pool instead of filling the first box's inbox.
@@ -87,7 +124,7 @@ CANCELLED = "cancelled"
 #: How long a request whose routing raised waits before it is tried again.
 ROUTE_RETRY_S = 300
 LOCK = "pool.lock"
-#: The pool owner's box count (`size`): it wins over a starter's --boxes, so a resize survives
+#: The pool owner's cap on its box count (`size`): it wins over a starter's --boxes, so it survives
 #: the screens that re-start a stopped pool at the size they were launched with (2026-11-29:
 #: two resizes to 16 came back at 9 within seconds, re-started by waiting screens).
 SIZE = "boxes"
@@ -190,8 +227,8 @@ def driver_script() -> Path:
 
 def start(series: str, boxes: int | None, fleet_budget: float, idle_minutes: float) -> None:
     """A detached driver for the chip, in a memory-capped scope (fleet.require_capped_scope),
-    running the shared checkout's devpool.py (`driver_script`) at its own default box count
-    unless `boxes` is given."""
+    running the shared checkout's devpool.py (`driver_script`), sized automatically under
+    `boxes` when given."""
     home = pool_dir(series)
     log = open(home / "pool.log", "a")
     sizes = ["--boxes", str(boxes)] if boxes else []
@@ -321,11 +358,192 @@ def fleet_args(series: str, boxes: int, fleet_budget: float) -> argparse.Namespa
     return a
 
 
-class Driver:
-    """The pool's queue and its requests: ingest, route, and the idle stop."""
+# --- the size ------------------------------------------------------------------------------
 
-    def __init__(self, series: str, pool: fleet.Fleet, idle_minutes: float) -> None:
+def size(demand: int, other_demand: int, free_vcpu: int, actual: int, other_actual: int,
+         gpu_waiting: int, budget_boxes: int, cap: int, box_vcpus: int) -> tuple[int, str]:
+    """(target boxes, the limit that set it) for one chip. The pools may hold the free spot
+    vCPU and the boxes both already hold; this chip takes its demand's share of that, or what
+    the other chip's demand leaves, whichever is more. With the GPU's scoring queue over
+    GPU_BACKLOG_ROUNDS rounds the target stays at most `actual` (no growth, no forced shrink)."""
+    room = max(0, free_vcpu) // box_vcpus + actual + other_actual
+    total = demand + other_demand
+    share = room if total == 0 else max(room * demand // total, room - other_demand)
+    limits = {"demand": demand, "headroom": share, "budget": budget_boxes, "cap": cap}
+    reason = min(limits, key=limits.__getitem__)  # the first of equal limits names it
+    target = max(0, limits[reason])
+    if target > actual and gpu_waiting > GPU_BACKLOG_ROUNDS * gpuscore.SERVICE_COMMANDS:
+        return actual, "gpu"
+    return target, reason
+
+
+def demand_boxes(outstanding: int, jobs_per_box: float) -> int:
+    """The boxes that code `outstanding` jobs in DEMAND_MINUTES."""
+    return math.ceil(outstanding / max(jobs_per_box, 1.0))
+
+
+def jobs_per_box(home: Path, series: str, now: float) -> float:
+    """Jobs one box codes in DEMAND_MINUTES: the pool's recent boxes' job records over the
+    boxes' spans (references and canaries included, as a box spends them), else
+    FALLBACK_JOBS_PER_BOX."""
+    jobs, seconds = 0, 0.0
+    for box in box_dirs(home, series):
+        path = box / "encodes.jsonl"
+        if not path.exists() or now - path.stat().st_mtime > RATE_WINDOW_H * 3600:
+            continue
+        records = fleet.box_records(box)
+        timed = [r for r in records if "start_unix" in r and "end_unix" in r]
+        if timed:
+            jobs += sum(1 for r in records if report.is_job(r))
+            seconds += max(r["end_unix"] for r in timed) - min(r["start_unix"] for r in timed)
+    if jobs == 0 or seconds <= 0:
+        return float(FALLBACK_JOBS_PER_BOX)
+    return jobs / seconds * DEMAND_MINUTES * 60
+
+
+def gpu_waiting() -> int:
+    """Scoring commands waiting for a place in the PC's GPU scoring service (gpuscore's
+    tickets whose process is alive)."""
+    tickets = gpuscore.queue_dir() / gpuscore.TICKET_DIR
+    if not tickets.exists():
+        return 0
+    return sum(1 for t in tickets.iterdir() if fleet.pid_alive(int(t.name.split("-")[1])))
+
+
+def requested_jobs(home: Path) -> int:
+    """Jobs of the requests not yet routed (the queue of a chip whose driver is not sizing:
+    an upper bound, its settled jobs included)."""
+    return sum(len(r["jobs"]) for r in unrouted(home).values()) if home.exists() else 0
+
+
+def read_sizing(series: str, now: float) -> dict | None:
+    """The chip's driver's last sizing, None when there is none fresh."""
+    path = pool_dir(series) / SIZING
+    try:
+        sizing = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return sizing if now - sizing.get("time", 0) <= SIZING_FRESH_S else None
+
+
+def other_series(series: str) -> str:
+    return next(s for s in TYPES if s != series)
+
+
+class SpotRoom:
+    """The region's spot vCPU free for the pools, from the live quota (kept QUOTA_REFRESH_S)
+    and every live spot instance (kept USAGE_REFRESH_S): the quota less them, the build box's
+    share and OTHERS_RESERVE_VCPUS, and never more than the benchmark cap leaves (the launch's
+    own rule, aws_session.Session.room, so a slot never waits on a launch it cannot make). Also
+    the pools' running boxes per chip (Purpose bench-devpool)."""
+
+    def __init__(self, ec2, region: str) -> None:
+        self.ec2, self.region = ec2, region
+        self.quota: tuple[float, int] | None = None
+        self.usage: tuple[float, int, dict[str, int]] | None = None
+
+    def free(self, now: float) -> tuple[int, dict[str, int]]:
+        """(free vCPU, {series: running pool boxes})."""
+        if self.quota is None or now - self.quota[0] > QUOTA_REFRESH_S:
+            self.quota = now, spot_quota(self.region)
+        if self.usage is None or now - self.usage[0] > USAGE_REFRESH_S:
+            used, _ = spot_usage(self.ec2)
+            bench = purpose_vcpus(self.ec2, fleet.PURPOSE)
+            free = min(self.quota[1] - used - BUILD_BOX_VCPUS - OTHERS_RESERVE_VCPUS,
+                       fleet.BENCH_VCPU_CAP - bench)
+            self.usage = now, free, self.pool_boxes()
+        return self.usage[1], self.usage[2]
+
+    def pool_boxes(self) -> dict[str, int]:
+        boxes = {series: 0 for series in TYPES}
+        pages = self.ec2.get_paginator("describe_instances").paginate(Filters=[
+            {"Name": "tag:Purpose", "Values": [f"{fleet.PURPOSE}-devpool"]},
+            {"Name": "instance-state-name", "Values": ["pending", "running"]}])
+        for page in pages:
+            for reservation in page["Reservations"]:
+                for instance in reservation["Instances"]:
+                    tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+                    if tags.get("Series") in boxes:
+                        boxes[tags["Series"]] += 1
+        return boxes
+
+
+class Sizer:
+    """The chip's target box count (module doc, "Size"), set on the pool each driver step.
+    A rise takes effect at once; a fall only once it has held for `hold_s` (the idle time), so
+    a short lull does not end warm boxes the next screen wants."""
+
+    def __init__(self, series: str, pool: fleet.Fleet, room: SpotRoom, cap: int,
+                 fleet_budget: float, hold_s: float) -> None:
+        self.series, self.pool, self.room, self.cap = series, pool, room, cap
+        self.fleet_budget, self.hold_s = fleet_budget, hold_s
+        self.home = pool_dir(series)
+        self.box_vcpus = fleet.BOX_VCPUS[TYPES[series]]
+        self.recent: list[tuple[float, int]] = []  # (time, raw target) over the hold
+        self.rate: tuple[float, float] | None = None  # (when, jobs per box)
+        self.reason = ""
+
+    def step(self, now: float) -> None:
+        wall = time.time()
+        if self.rate is None or now - self.rate[0] > RATE_REFRESH_S:
+            self.rate = now, jobs_per_box(self.home, self.series, wall)
+        demand = demand_boxes(self.pool.queue.outstanding_count(), self.rate[1])
+        other = other_series(self.series)
+        free, running = self.room.free(now)
+        sizing = read_sizing(other, wall)
+        other_demand = sizing["demand"] if sizing else demand_boxes(
+            requested_jobs(pool_dir(other)), FALLBACK_JOBS_PER_BOX)
+        budget = int((self.fleet_budget - self.pool.spent) // BOX_BUDGET_USD)
+        waiting = gpu_waiting()
+        actual = self.pool.running
+        raw, reason = size(demand, other_demand, free, actual, running[other], waiting,
+                           budget, self.cap, self.box_vcpus)
+        self.recent = [(t, v) for t, v in self.recent if now - t < self.hold_s] + [(now, raw)]
+        target = max(v for _, v in self.recent)
+        if target != raw:
+            reason = f"{reason} {raw}, held at {target} for the idle time"
+        if target != self.pool.target or reason != self.reason:
+            print(f"{time.strftime('%H:%M:%S')} size {self.pool.target} -> {target} ({reason}; "
+                  f"demand {demand} boxes, other chip {other_demand}; {free} spot vCPU free; "
+                  f"{waiting} waiting for the GPU; budget {budget} boxes; {actual} running)",
+                  flush=True)
+        self.pool.target, self.reason = target, reason
+        partial = self.home / f"{SIZING}.part"
+        partial.write_text(json.dumps({
+            "time": wall, "target": target, "actual": actual, "reason": reason,
+            "demand": demand, "free_vcpu": free, "gpu_waiting": waiting, "budget": budget}))
+        partial.rename(self.home / SIZING)
+
+
+def dry_run() -> None:
+    """The sizing each chip's driver would make now, from the live quota and spot usage (AWS
+    describe calls only) and the requests on disk (an upper bound on each queue)."""
+    import boto3
+    now = time.time()
+    room = SpotRoom(boto3.client("ec2", region_name=fleet.TIMING_REGION), fleet.TIMING_REGION)
+    free, running = room.free(now)
+    rate = {s: jobs_per_box(pool_dir(s), s, now) for s in TYPES}
+    demand = {s: demand_boxes(requested_jobs(pool_dir(s)), rate[s]) for s in TYPES}
+    waiting = gpu_waiting()
+    print(f"spot: {free} vCPU free for the pools; pool boxes running {running}; "
+          f"{waiting} commands waiting for the GPU")
+    for s in TYPES:
+        other = other_series(s)
+        target, reason = size(demand[s], demand[other], free, running[s], running[other],
+                              waiting, int(FLEET_BUDGET_USD // BOX_BUDGET_USD), MAX_BOXES,
+                              fleet.BOX_VCPUS[TYPES[s]])
+        print(f"{s}: {requested_jobs(pool_dir(s))} jobs requested, {rate[s]:.0f} jobs per box "
+              f"per {DEMAND_MINUTES} min -> demand {demand[s]}; target {target} ({reason}), "
+              f"{running[s]} running")
+
+
+class Driver:
+    """The pool's queue and its requests: ingest, route, the size and the idle stop."""
+
+    def __init__(self, series: str, pool: fleet.Fleet, idle_minutes: float,
+                 sizer: Sizer | None = None) -> None:
         self.series, self.pool, self.idle_s = series, pool, idle_minutes * 60
+        self.sizer = sizer
         self.home = pool_dir(series)
         self.open: dict[str, dict] = {}
         self.idle_since: float | None = None
@@ -380,6 +598,7 @@ class Driver:
                 self.pool.queue.adopt_settled(kept)
                 print(f"request {name}: {len(jobs)} jobs ({len(kept)} settled by an earlier "
                       f"driver)", flush=True)
+        self.resize(now)
         queue = self.pool.queue
         for name, request in list(self.open.items()):
             ids = {j["id"] for j in request["jobs"]}
@@ -409,6 +628,22 @@ class Driver:
             print(f"idle for {self.idle_s / 60:g} min: stopping the pool", flush=True)
             self.pool.stop.set()
 
+    def resize(self, now: float) -> None:
+        """The pool's target (`Sizer`); a sizing that fails keeps the last target and never
+        stops the routing. With its fleet budget spent and no box left, the pool ends."""
+        if self.sizer is None:
+            return
+        try:
+            self.sizer.step(now)
+        except Exception:  # noqa: BLE001 (an AWS describe error must not stop the router)
+            print(f"sizing failed, target kept at {self.pool.target}:\n"
+                  f"{traceback.format_exc()}", flush=True)
+            return
+        if self.pool.spent + BOX_BUDGET_USD > self.sizer.fleet_budget and not self.pool.running:
+            print(f"the fleet budget ${self.sizer.fleet_budget:.2f} is spent: stopping the pool",
+                  flush=True)
+            self.pool.stop.set()
+
     def loop(self) -> None:
         while not self.pool.stop.is_set():
             try:
@@ -433,7 +668,10 @@ def serve(a) -> None:
         stop = threading.Event()
         pool = fleet.Fleet(args, [], stop, planned=[], persistent=True, inbox_units=INBOX_UNITS)
         pool.base.mkdir(parents=True, exist_ok=True)
-        driver = Driver(a.series, pool, a.idle_minutes)
+        pool.target = 0  # no box until the first sizing
+        sizer = Sizer(a.series, pool, SpotRoom(pool.clients("ec2", args.region), args.region),
+                      a.boxes, a.fleet_budget, a.idle_minutes * 60)
+        driver = Driver(a.series, pool, a.idle_minutes, sizer)
         router = threading.Thread(target=driver.loop)
         router.start()
         logs = {i: pool.base / f"slot{i}-{pool.started}.log" for i in range(a.boxes)}
@@ -471,8 +709,11 @@ def status() -> None:
     for series in TYPES:
         home = pool_dir(series)
         open_requests = unrouted(home) if home.exists() else {}
+        sizing = read_sizing(series, time.time())
+        size_note = (f", {sizing['actual']} boxes of target {sizing['target']} "
+                     f"({sizing['reason']})" if sizing else "")
         print(f"{series}: {'running' if running(series) else 'not running'}, "
-              f"{len(open_requests)} requests waiting")
+              f"{len(open_requests)} requests waiting{size_note}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -480,7 +721,8 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="step", required=True)
     sv = sub.add_parser("serve")
     sv.add_argument("--series", required=True, choices=sorted(TYPES))
-    sv.add_argument("--boxes", type=int, help="default: the chip's DEFAULT_BOXES")
+    sv.add_argument("--boxes", type=int, default=MAX_BOXES,
+                    help=f"most boxes (default {MAX_BOXES}); the pool sizes itself below it")
     sv.add_argument("--fleet-budget", type=float, default=FLEET_BUDGET_USD)
     sv.add_argument("--idle-minutes", type=float, default=IDLE_MINUTES)
     ca = sub.add_parser("cancel", help="drop queued requests' unstarted jobs (a live driver "
@@ -492,20 +734,23 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--force", action="store_true",
                     help="required: a stop ends the boxes and their work in flight")
     st.add_argument("--reason", default="", help="why, written to pool.log with the caller")
-    sz = sub.add_parser("size", help="the pool owner's box count, over any starter's --boxes")
+    sz = sub.add_parser("size", help="the pool owner's cap on its box count, over any starter's "
+                        "--boxes (remove the pool's `boxes` file for MAX_BOXES)")
     sz.add_argument("--series", required=True, choices=sorted(TYPES))
     sz.add_argument("--boxes", type=int, required=True)
     sub.add_parser("status")
+    sub.add_parser("plan", help="dry run: the sizing on the live queue and quota (describe "
+                   "calls only)")
     a = ap.parse_args(argv)
     if a.step == "serve":
         sized = pool_dir(a.series) / SIZE
-        a.boxes = int(sized.read_text()) if sized.exists() else a.boxes or DEFAULT_BOXES[a.series]
+        a.boxes = int(sized.read_text()) if sized.exists() else a.boxes
         serve(a)
     elif a.step == "size":
         pool_dir(a.series).mkdir(parents=True, exist_ok=True)
         (pool_dir(a.series) / SIZE).write_text(f"{a.boxes}\n")
-        print(f"{a.series}: the next driver runs {a.boxes} boxes (a running one keeps its "
-              f"count until it is stopped)")
+        print(f"{a.series}: the next driver sizes itself under {a.boxes} boxes (a running one "
+              f"keeps its cap until it is stopped)")
     elif a.step == "cancel":
         cancelled = pool_dir(a.series) / CANCELLED
         cancelled.mkdir(parents=True, exist_ok=True)
@@ -515,6 +760,8 @@ def main(argv: list[str] | None = None) -> None:
               f"at its next step")
     elif a.step == "stop":
         stop_pool(a.series, a.force, a.reason)
+    elif a.step == "plan":
+        dry_run()
     else:
         status()
 

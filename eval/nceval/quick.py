@@ -2,7 +2,7 @@
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes 6] [--dry-run]
+        [--commit HEAD] [--base-commit SHA] [--k K] [--json OUT] [--pool-boxes MAX] [--dry-run]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one acceptance path (owner, 2026-11-28: a dev screen IS a benchmark run). It runs

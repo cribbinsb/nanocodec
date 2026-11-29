@@ -1282,8 +1282,8 @@ screen`, the benchmark's own tools in a small configuration, and is the one acce
 ```sh
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--json OUT] \
-    [--pool-boxes 6] [--pool-budget 2.0] [--idle-minutes 20] [--dry-run]
-python3 tools/bench/devpool.py status | stop --series c8i
+    [--pool-boxes MAX] [--pool-budget 2.0] [--idle-minutes 20] [--dry-run]
+python3 tools/bench/devpool.py status | plan | stop --series c8i
 ```
 
 - **Monotone presets (owner, 2026-11-29).** A feature's on/off pattern across a codec's
@@ -1311,8 +1311,19 @@ python3 tools/bench/devpool.py status | stop --series c8i
   judges each as it comes back. `--base-param` is the base of every arm: a base not yet
   accepted, so a chain can screen step n+1 on top of step n while n's verdict is pending.
 - **Warm pools (`tools/bench/devpool.py`):** the first screen starts one driver per chip with
-  up to `--pool-boxes` spot timing boxes (c8i.2xlarge, c8g.2xlarge; fleet.py's queue boxes),
-  staged once with the DEV clips; every screen of every call takes boxes from them. A box
+  spot timing boxes (c8i.2xlarge, c8g.2xlarge; fleet.py's queue boxes), staged once with the
+  DEV clips; every screen of every call takes boxes from them. The size is automatic: each
+  driver step targets the least of the chip's demand (its queued jobs over what a box codes in
+  10 min, measured), its demand-weighted share of the live spot headroom (quota L-34B43A08,
+  1200 vCPU, less every live spot instance, the build box's 96 and 96 for other agents, and
+  within the `bench` purposes' 1000-vCPU cap), its fleet budget and `--pool-boxes` (default
+  48); it does not grow while more than two rounds of scoring commands wait for the GPU.
+  Boxes over the target end once the lower target has held for the idle time. Changes go to
+  pool.log with their reason; `devpool.py status` shows target against actual and
+  `devpool.py plan` is a dry run on the live queue and quota (`size --series --boxes N` sets
+  the owner's cap). Launches from the PC overlap (up
+  to 8 per region: `aws_session.MAX_LAUNCHES_IN_FLIGHT`, the room check atomic under the launch
+  lock, the room reserved until the instance is launched). A box
   holds at most two units not yet coded, so a screen's 12 units spread over the pool; each
   job carries its own build, sent to a box once and checked by box.py (V2). A lost box gives
   its unsettled units back (fleet's rule) and its slot launches a replacement within the
