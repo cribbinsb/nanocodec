@@ -1,5 +1,4 @@
-//! Encoder SAO statistics on thirty-two word lanes, reusing the shared
-//! classification and accumulation graph. Application and band kernels keep
+//! Encoder SAO statistics on Ice Lake byte and word lanes. Application and band kernels keep
 //! their inherited AVX2 pointers; decoder source-buffer handling is unchanged.
 
 use super::{Rect, SaoFns, SaoStats, generic};
@@ -32,7 +31,12 @@ unsafe fn stats<const PACKED: bool>(
     // SAFETY: dispatch checked the rectangle and neighbours; this wrapper
     // enables both lane implementations' CPU features.
     unsafe {
-        if width.is_multiple_of(32) && !short {
+        if PACKED
+            && (48..=64).contains(&width)
+            && rect.y1 - rect.y0 <= super::avx512_stats::MAX_ROWS
+        {
+            super::avx512_stats::stats(src, src_stride, rec, rec_stride, offs, rect)
+        } else if width.is_multiple_of(32) && !short {
             wide_stats(src, src_stride, rec, rec_stride, offs, rect)
         } else if PACKED {
             super::avx2_stats::stats(src, src_stride, rec, rec_stride, offs, rect)
