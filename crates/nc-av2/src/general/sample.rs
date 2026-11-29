@@ -168,7 +168,7 @@ impl Av2Sample for u16 {
         limits: (i32, i32),
         depth: BitDepth,
     ) -> bool {
-        ipred::try_predict_word_zone2(dsp, mode, dst, edge, size, flags, limits, depth)
+        ipred::try_predict_word_directional(dsp, mode, dst, edge, size, flags, limits, depth)
     }
 
     #[inline]

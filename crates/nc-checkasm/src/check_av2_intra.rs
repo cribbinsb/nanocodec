@@ -69,13 +69,18 @@ pub(crate) fn check_av2_intra(
     }
 
     #[cfg(target_arch = "x86_64")]
-    check_word_zone2(candidate, iterations, rng, report);
+    check_word_directional(candidate, iterations, rng, report);
 }
 
 /// Exercise the high-depth decoder entry, including clipped inputs,
 /// active edge filtering, odd output strides and padding canaries.
 #[cfg(target_arch = "x86_64")]
-fn check_word_zone2(candidate: &Dsp, iterations: usize, rng: &mut Rng, report: &mut CheckReport) {
+fn check_word_directional(
+    candidate: &Dsp,
+    iterations: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
     use nc_common::BitDepth;
     use nc_dsp::Isa;
     use nc_dsp::av2_dec::ipred::{
@@ -95,7 +100,10 @@ fn check_word_zone2(candidate: &Dsp, iterations: usize, rng: &mut Rng, report: &
         (32, 32),
         (64, 64),
     ];
-    const DIRECTIONS: [i32; 7] = [93, 104, 119, 135, 151, 166, 177];
+    const DIRECTIONS: [(ImplMode, [i32; 7]); 2] = [
+        (ImplMode::Z1, [3, 31, 39, 45, 61, 73, 87]),
+        (ImplMode::Z2, [93, 104, 119, 135, 151, 166, 177]),
+    ];
 
     if !matches!(candidate.isa(), Isa::Avx2 | Isa::Avx512) {
         return;
@@ -106,7 +114,7 @@ fn check_word_zone2(candidate: &Dsp, iterations: usize, rng: &mut Rng, report: &
             let depth = BitDepth::new(bits).unwrap();
             let max = depth.max() as u16;
             let extreme = rng.below(2) == 0;
-            let edge: [u16; 2 * CORNER + 1] = core::array::from_fn(|_| {
+            let edge: [u16; 3 * CORNER + 1] = core::array::from_fn(|_| {
                 if extreme {
                     if rng.below(2) == 0 { 0 } else { max }
                 } else {
@@ -123,37 +131,39 @@ fn check_word_zone2(candidate: &Dsp, iterations: usize, rng: &mut Rng, report: &
                 let limits = (width as i32 - 1, height as i32 - 1);
                 let mut out = vec![u16::MAX; 1 + stride * height];
                 let mut expected = out.clone();
-                for angle in DIRECTIONS {
-                    let flags = angle | ANGLE_IS_LUMA | filter;
-                    ipred::predict(
-                        ImplMode::Z2,
-                        &mut expected,
-                        1,
-                        stride,
-                        &edge,
-                        CORNER,
-                        width,
-                        height,
-                        flags,
-                        limits.0,
-                        limits.1,
-                        depth,
-                    );
-                    let ran = ipred::try_predict_word_zone2(
-                        candidate,
-                        ImplMode::Z2,
-                        (&mut out, 1, stride),
-                        SampleRef::new(&edge, CORNER),
-                        (width, height),
-                        flags,
-                        limits,
-                        depth,
-                    );
-                    record(report, candidate.isa(), ran && out == expected, || {
-                        format!(
-                            "av2_decode_word_z2 {width}x{height} angle={angle} depth={bits} filter={filter} extreme={extreme}"
-                        )
-                    });
+                for (mode, angles) in DIRECTIONS {
+                    for angle in angles {
+                        let flags = angle | ANGLE_IS_LUMA | filter;
+                        ipred::predict(
+                            mode,
+                            &mut expected,
+                            1,
+                            stride,
+                            &edge,
+                            CORNER,
+                            width,
+                            height,
+                            flags,
+                            limits.0,
+                            limits.1,
+                            depth,
+                        );
+                        let ran = ipred::try_predict_word_directional(
+                            candidate,
+                            mode,
+                            (&mut out, 1, stride),
+                            SampleRef::new(&edge, CORNER),
+                            (width, height),
+                            flags,
+                            limits,
+                            depth,
+                        );
+                        record(report, candidate.isa(), ran && out == expected, || {
+                            format!(
+                                "av2_decode_word_{mode:?} {width}x{height} angle={angle} depth={bits} filter={filter} extreme={extreme}"
+                            )
+                        });
+                    }
                 }
             }
         }

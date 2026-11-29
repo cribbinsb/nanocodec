@@ -998,6 +998,8 @@ Additional native AV2 modules reference the same pinned release:
 - `crates/nc-dsp/src/av2_dec/ipred/directional/z2_word_x86.rs` uses the
   two-tile word prediction, left transpose and edge selection from
   `avm_dsp/x86/intrapred_avx2.c`.
+- `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` uses its
+  width-specific upper-edge rows with the shared four-tap word arithmetic.
 - `src/sequence.rs` and `src/frame_header.rs`: final sequence tool groups and
   closed-loop keyframe prefixes, audited against `av2/encoder/bitstream.c`
   and the decoder's `obu.c` / `decodeframe.c`.

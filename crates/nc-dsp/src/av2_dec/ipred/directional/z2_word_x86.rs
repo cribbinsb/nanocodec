@@ -11,8 +11,8 @@ use core::arch::x86_64::{
     _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_setr_epi16, _mm_setzero_si128,
     _mm_shuffle_epi8, _mm_shufflelo_epi16, _mm_srai_epi32, _mm_storel_epi64, _mm_storeu_si128,
     _mm_unpacklo_epi64, _mm256_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256,
-    _mm256_madd_epi16, _mm256_set_m128i, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_shuffle_epi8,
-    _mm256_srai_epi32,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_permute4x64_epi64, _mm256_set_m128i,
+    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_srai_epi32,
 };
 
 use nc_common::{BitDepth, PlaneViewMut};
@@ -84,13 +84,32 @@ unsafe fn dot4(ab: __m128i, cd: __m128i, taps: [i32; 2], peak: __m128i) -> I16x8
 #[inline(always)]
 unsafe fn run<const N: usize>(line: &[u16; EDGE], position: i32, peak: __m128i) -> I16x8 {
     let base = (position >> 6).max(-(TILE as i32));
-    let [ab, cd] = TAP_PAIRS[((position & 0x3f) >> 1) as usize];
-    // SAFETY: the tile starts before the end of the 64-sample side and
-    // both ends are padded for the two overlapping eight-word loads.
+    let phase = ((position & 0x3f) >> 1) as usize;
+    // SAFETY: the tile stays in the prepared side. The clamped offset
+    // and both padding regions cover every tap pair.
     unsafe {
         let source = line.as_ptr().offset(LEAD + base as isize - 1);
-        let lo = _mm_loadu_si128(source.cast());
+        run_from_source::<N, false>(source, phase, peak)
+    }
+}
+
+/// Consecutive samples at one AV2 interpolation phase.
+///
+/// # Safety
+/// Enable AVX2 and supply eight initialized words for four outputs,
+/// or twelve for eight outputs (sixteen when `FULL` is enabled),
+/// starting one sample before the base.
+#[inline(always)]
+pub(super) unsafe fn run_from_source<const N: usize, const FULL: bool>(
+    source: *const u16,
+    phase: usize,
+    peak: __m128i,
+) -> I16x8 {
+    let [ab, cd] = TAP_PAIRS[phase];
+    // SAFETY: the caller validates the fixed forward loads.
+    unsafe {
         if N == 4 {
+            let lo = _mm_loadu_si128(source.cast());
             let pairs_ab = _mm_setr_epi8(0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7, 8, 9);
             let pairs_cd = _mm_setr_epi8(4, 5, 6, 7, 6, 7, 8, 9, 8, 9, 10, 11, 10, 11, 12, 13);
             let a = _mm_madd_epi16(_mm_shuffle_epi8(lo, pairs_ab), _mm_set1_epi32(ab));
@@ -102,8 +121,14 @@ unsafe fn run<const N: usize>(line: &[u16; EDGE], position: i32, peak: __m128i) 
             let w = _mm_srai_epi32::<{ FOUR_TAP_BITS as i32 }>(r);
             return I16x8(_mm_min_epu16(_mm_packus_epi32(w, w), peak));
         }
-        let hi = _mm_loadu_si128(source.add(4).cast());
-        let samples = _mm256_set_m128i(hi, lo);
+        let samples = if FULL {
+            // Lanes hold words 0–7 and 4–11 for the two sets of taps.
+            _mm256_permute4x64_epi64::<0x94>(_mm256_loadu_si256(source.cast()))
+        } else {
+            let lo = _mm_loadu_si128(source.cast());
+            let hi = _mm_loadu_si128(source.add(4).cast());
+            _mm256_set_m128i(hi, lo)
+        };
         let pairs_ab = _mm256_setr_epi8(
             0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7, 8, 9, 0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6,
             7, 8, 9,

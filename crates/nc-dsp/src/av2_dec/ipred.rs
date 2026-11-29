@@ -387,9 +387,40 @@ pub fn try_predict_word_zone2(
     (max_width, max_height): (i32, i32),
     depth: BitDepth,
 ) -> bool {
+    mode == ImplMode::Z2
+        && try_predict_word_directional(
+            dsp,
+            mode,
+            (dst, offset, stride),
+            edge,
+            (width, height),
+            flags,
+            (max_width, max_height),
+            depth,
+        )
+}
+
+/// Run an x86 word luma direction when the prepared block fits.
+#[cfg(target_arch = "x86_64")]
+pub fn try_predict_word_directional(
+    dsp: &crate::Dsp,
+    mode: ImplMode,
+    (dst, offset, stride): (&mut [u16], usize, usize),
+    edge: SampleRef<'_, u16>,
+    (width, height): (usize, usize),
+    flags: i32,
+    (max_width, max_height): (i32, i32),
+    depth: BitDepth,
+) -> bool {
+    let angle = flags & ANGLE_MASK;
+    let kernel: directional::ZoneFn<u16> = match mode {
+        ImplMode::Z1 if (1..90).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z1_word_x86
+        }
+        ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_x86,
+        _ => return false,
+    };
     if !matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
-        || mode != ImplMode::Z2
-        || !(91..180).contains(&(flags & ANGLE_MASK))
         || flags & ANGLE_IS_LUMA == 0
         || flags & ANGLE_MULTI_MRL_FLAG != 0
         || mrl_idx(flags) != 0
@@ -404,7 +435,7 @@ pub fn try_predict_word_zone2(
         max_width,
         max_height,
     };
-    directional::z2_word_x86(&mut dst, edge, width, height, flags, limits, depth);
+    kernel(&mut dst, edge, width, height, flags, limits, depth);
     true
 }
 

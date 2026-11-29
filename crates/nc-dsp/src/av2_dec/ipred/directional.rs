@@ -15,6 +15,8 @@
 use nc_common::{BitDepth, Sample};
 
 #[cfg(target_arch = "x86_64")]
+mod z1_word_x86;
+#[cfg(target_arch = "x86_64")]
 mod z2_word_x86;
 
 use super::ibp::IBP_WEIGHTS;
@@ -53,7 +55,7 @@ pub(super) struct PictureLimits {
 }
 
 /// One zone's predictor, for the multi-line and bi-prediction passes.
-type ZoneFn<T> =
+pub(super) type ZoneFn<T> =
     fn(&mut Block<'_, T>, SampleRef<'_, T>, usize, usize, i32, PictureLimits, BitDepth);
 
 /// Edge filter strengths by block size: for each largest `width + height`,
@@ -251,9 +253,47 @@ pub(super) fn z1<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z1_prepared::<_, false>(dst, edge, width, height, flags, limits, depth, |_, _, _| {});
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z1_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z1_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, derivative| {
+            z1_word_x86::predict(dst, above, derivative, (width, height), depth);
+        },
+    );
+}
+
+fn z1_prepared<T: Sample, const WORD: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    rows: impl FnOnce(&mut Block<'_, T>, &[T], i32),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle < VERTICAL);
+    debug_assert!(!WORD || (mrl == 0 && flags & ANGLE_IS_LUMA != 0 && flags & ANGLE_IBP_FLAG == 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z1, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -262,11 +302,6 @@ pub(super) fn z1<T: Sample>(
     let dx = DERIVATIVE[angle as usize];
     let max_base_x = (width + height + 2 * mrl) as i32 - 1;
 
-    // filt: one sample of left padding, the corner, the line margin, the
-    // top and top-right runs, two of right padding; `top` is the first top
-    // sample.
-    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
-    let top = 2 + mrl;
     let use_filter = flags & (ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_TOP_FLAG)
         == ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_TOP_FLAG
         && mrl == 0;
@@ -279,12 +314,27 @@ pub(super) fn z1<T: Sample>(
     } else {
         0
     };
+    if WORD && strength == 0 {
+        rows(dst, edge.slice(0, 1 + width + height), dx);
+        return;
+    }
+
+    // filt: one sample of left padding, the corner, the line margin, the
+    // top and top-right runs, two of right padding; `top` is the first top
+    // sample.
+    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
+    let top = 2 + mrl;
     let sz = 1 + mrl + width + height + 2 * mrl;
     let lim_to = sz as i32 + limits.max_width - width as i32;
     load_edge(&mut filt[1..=sz], edge.slice(0, sz), strength, 1, lim_to);
     filt[0] = filt[1];
     filt[sz + 1] = filt[sz];
     filt[sz + 2] = filt[sz];
+
+    if WORD {
+        rows(dst, &filt[top - 1..=top + max_base_x as usize], dx);
+        return;
+    }
 
     let last = filt[top + max_base_x as usize];
     for y in 0..height {
