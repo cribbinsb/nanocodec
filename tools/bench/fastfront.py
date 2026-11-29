@@ -499,13 +499,20 @@ BUILDS_FILE = "builds.json"
 
 def cut_clip(source: Path, frame_bytes: int) -> Path:
     """The first 150 frames of a 600-frame history clip, made once under CUTS (box.py checks
-    that a clip holds exactly its job's frames, V9)."""
+    that a clip holds exactly its job's frames, V9). The history's stage holds links, which
+    zstd skips unless given the file itself."""
     cut = CUTS / source.name
+    wanted = frame_bytes * int(SHORT)
     if not cut.exists():
         CUTS.mkdir(parents=True, exist_ok=True)
         partial = cut.with_suffix(".part")
-        subprocess.run(f"zstd -dc {source} | head -c {frame_bytes * int(SHORT)} | zstd -q -f "
+        subprocess.run(f"zstd -dcq {source.resolve()} | head -c {wanted} | zstd -q -f "
                        f"-o {partial}", shell=True, check=True)
+        size = int(subprocess.run(f"zstd -dcq {partial} | wc -c", shell=True, check=True,
+                                  capture_output=True, text=True).stdout)
+        if size != wanted:
+            partial.unlink()
+            raise SystemExit(f"{source.name}: a 150-frame cut of {size} bytes, not {wanted}")
         partial.rename(cut)
     return cut
 
