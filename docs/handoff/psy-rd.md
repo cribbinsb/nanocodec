@@ -99,6 +99,16 @@ here is a front claim. AV1 leaves pan_jaad_0117 unchanged (no final-stage pricin
 reached there). The visual effect (texture kept on grain and foliage) is the point;
 the branch's A/B files are in `~/nanocodec-data/psy-rd-visual/` (round 2 tune, local).
 
+### On by default? Adoption screen, 2026-11-29
+
+`nceval.quick` (benchmark conditions, both chips), `psy.rd_strength=2` at medium, commit
+07d702084: **HEVC DOES NOT IMPROVE** at stage 1 (16 clips: dJ +0.09 % on both chips, dCPU
++0.42 % c8i / +0.64 % c8g, score +0.15, upper bound +0.49): the four-clip -0.86 % above did
+not hold. **AV1**: stage 1 mean -0.05 (on to stage 2); stage 2's encodes finished but the
+local scoring was killed (`score.py` exit -9 under its 2 GB scope) and the screen
+re-requested all 368 jobs per chip, so it was cancelled within the $1.5 budget: no
+verdict. It stays off everywhere.
+
 ## Not ported (on `feature/psy-rd`)
 
 The branch's `--tune psy` also had SVT-AV1-HDR noise normalisation (`psy.noise_norm`,
