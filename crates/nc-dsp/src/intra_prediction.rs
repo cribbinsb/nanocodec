@@ -29,6 +29,10 @@ pub(crate) mod smooth_word_x86;
 #[allow(unsafe_code)]
 mod word_rows_x86;
 
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod smooth_word_neon;
+
 pub use filter::FilterIntraMode;
 pub use row_fill::fill_left_16x16;
 

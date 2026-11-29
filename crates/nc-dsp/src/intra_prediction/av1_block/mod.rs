@@ -388,7 +388,7 @@ impl<T: Sample> BlockEdges<T> {
         self.left_inside = height.min(max_y + 1 - y);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) const fn depth(&self) -> BitDepth {
         self.depth
     }

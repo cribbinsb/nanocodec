@@ -679,6 +679,38 @@ macro_rules! high_intra_isa {
                 unsafe { paeth_block_lanes::<u8, $v8, $vwide>(edges, dst) };
             }
 
+            #[cfg(target_arch = "aarch64")]
+            $(#[$feature])*
+            #[inline(never)]
+            unsafe fn smooth_u16_generic(
+                edges: &BlockEdges<u16>,
+                kind: IntraKind,
+                dst: &mut PlaneViewMut<'_, u16>,
+            ) {
+                // SAFETY: target_feature enabled by wrapper.
+                unsafe { smooth_block_lanes::<u16, $v4, $v8, $vwide>(edges, kind, dst) };
+            }
+
+            #[cfg(target_arch = "aarch64")]
+            $(#[$feature])*
+            unsafe fn smooth_u16(
+                edges: &BlockEdges<u16>,
+                kind: IntraKind,
+                dst: &mut PlaneViewMut<'_, u16>,
+            ) {
+                let packed: Option<super::TrySmoothWordFn> = $smooth_word;
+                if let Some(packed) = packed
+                    && matches!(kind, IntraKind::SmoothVertical | IntraKind::SmoothHorizontal)
+                    // SAFETY: the ISA table selects this kernel for this CPU.
+                    && unsafe { packed(edges, kind, dst) }
+                {
+                    return;
+                }
+                // SAFETY: both entries have this table's target features.
+                unsafe { smooth_u16_generic(edges, kind, dst) };
+            }
+
+            #[cfg(target_arch = "x86_64")]
             $(#[$feature])*
             unsafe fn smooth_u16(
                 edges: &BlockEdges<u16>,
@@ -814,5 +846,5 @@ high_intra_isa!(
     Some(super::super::zones_neon::zones),
     None,
     None,
-    None
+    Some(crate::intra_prediction::smooth_word_neon::try_block)
 );

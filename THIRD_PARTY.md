@@ -505,6 +505,9 @@ uses the packed distances and grouped rows from dav1d 1.5.4's
 `src/x86/ipred16_avx2.asm` and `src/x86/ipred16_avx512.asm`.
 The word smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_word_x86.rs`
 uses their grouped prepared edges and multiply-high one-axis rounding.
+The one-axis NEON word smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_word_neon.rs`
+uses the paired narrow layout and four-row multiply-high schedule from
+dav1d 1.5.4's `src/arm/64/ipred16.S`.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
