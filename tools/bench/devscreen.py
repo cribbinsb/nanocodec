@@ -639,6 +639,15 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     return result
 
 
+def record(a, result: dict) -> None:
+    """With --record, the arm's ledger row as soon as it is judged (nceval.quick's rows): a
+    call that is killed or still waiting on other arms has recorded what it judged
+    (2026-11-29: rows written only at a call's end were missing for hours)."""
+    if getattr(a, "record", False):
+        from nceval import quick
+        levers.record(quick.ledger_rows({"arms": [result]}, str(a.json)), "nceval.quick")
+
+
 def judge_all(a, submitted: list[tuple[Arm, dict[str, Path]]], commit: str,
               builds: dict[str, Path], clips: list[dict], pool: dict) -> list[dict]:
     """Every arm judged in its own thread; an arm whose judgement raises is NO VERDICT with
@@ -649,6 +658,7 @@ def judge_all(a, submitted: list[tuple[Arm, dict[str, Path]]], commit: str,
         arm, runs = submitted[index]
         try:
             results[index] = judge(a, arm, commit, runs, builds, clips, pool)
+            record(a, results[index])
         except (Exception, SystemExit) as why:  # noqa: BLE001 (reported in the result)
             print(f"{arm.preset} {' '.join(arm.params)}: judgement failed: {why!r}", flush=True)
             results[index] = {"status": "failed", "verdict": NO_VERDICT, "codec": a.codec,
@@ -743,6 +753,8 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                                          "build before against --commit's, the same values)")
     p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
     p.add_argument("--json", type=Path, help="write the result here")
+    p.add_argument("--record", action="store_true",
+                   help="write each arm's lever-ledger row as it is judged (nceval.quick)")
     p.add_argument("--dry-run", action="store_true",
                    help="plan, build and write the runs; submit nothing, start no pool")
     p.add_argument("--pool-boxes", type=int, default=None,
@@ -763,6 +775,8 @@ def main(argv: list[str] | None = None) -> None:
                                                  "or the name without the chip)")
     judge_p.add_argument("--k", type=float, help="CPU charge (default: each rung's front slope)")
     judge_p.add_argument("--json", type=Path, help="write the result here")
+    judge_p.add_argument("--record", action="store_true",
+                         help="write each arm's lever-ledger row as it is judged")
     judge_p.add_argument("--pool-boxes", type=int, default=None)
     judge_p.add_argument("--pool-budget", type=float, default=devpool.FLEET_BUDGET_USD)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)

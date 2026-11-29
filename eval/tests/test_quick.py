@@ -405,3 +405,23 @@ def test_a_screen_waits_through_pool_restarts_by_others(tmp_path, monkeypatch):
     monkeypatch.setattr(devscreen, "POLL_S", 0)
     assert devscreen.wait_routed(run, "c8i", {}) is None
     assert len(ensured) == 3
+
+
+def test_each_arm_is_recorded_as_soon_as_it_is_judged(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(devscreen.levers, "record", lambda rows, what: recorded.append(rows))
+    chip = {"clips": 12, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0}
+
+    def judge(a, arm, commit, runs, builds, clips, pool):
+        if arm.preset == "slow":
+            assert len(recorded) == 1  # the first arm's row is in before the next is judged
+        return {"verdict": devscreen.IMPROVES, "codec": "vp9", "preset": arm.preset,
+                "params": list(arm.params), "base_params": [], "k": 0.2, "commit": commit,
+                "chips": {"c8i": chip, "c8g": chip}}
+    monkeypatch.setattr(devscreen, "judge", judge)
+    a = argparse.Namespace(codec="vp9", base_commit_canonical=None, record=True,
+                           json=Path("out.json"))
+    arms = [(devscreen.Arm("fast", ("a.b=1",)), {})]
+    devscreen.judge_all(a, arms, "c0ffee", {}, [], {})
+    devscreen.judge_all(a, [(devscreen.Arm("slow", ("a.b=1",)), {})], "c0ffee", {}, [], {})
+    assert [rows[0]["base"] for rows in recorded] == ["fast", "slow"]

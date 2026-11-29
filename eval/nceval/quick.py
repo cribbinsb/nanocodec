@@ -37,7 +37,6 @@ are retired: their options are refused with this pointer.
 from __future__ import annotations
 
 import argparse
-import json
 import subprocess
 import sys
 import time
@@ -133,15 +132,14 @@ def main(argv: list[str] | None = None) -> None:
     out = Path(args.json) if args.json else default_json(args.codec)
     if args.resume:
         command = [sys.executable, str(DEVSCREEN), "judge", *args.resume, *rest,
-                   "--json", str(out)]
+                   "--json", str(out), "--record"]
     else:
         command = [sys.executable, str(DEVSCREEN), "screen", "--codec", args.codec, *rest,
-                   "--json", str(out), *(["--dry-run"] if args.dry_run else [])]
+                   "--json", str(out), *(["--dry-run"] if args.dry_run else ["--record"])]
     status = subprocess.call(command)
     if status != 0:
         raise SystemExit(f"the dev screen failed (exit {status})")
-    if not args.dry_run:
-        levers.record(ledger_rows(json.loads(out.read_text()), str(out)), "nceval.quick")
+    # each arm's row is written by the screen as it is judged (devscreen --record)
 
 
 if __name__ == "__main__":
