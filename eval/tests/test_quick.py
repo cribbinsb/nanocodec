@@ -220,6 +220,7 @@ def test_the_queue_takes_later_screens_and_says_when_it_is_idle():
 class FakePool:
     def __init__(self):
         self.queue, self.stop = fleet.WorkQueue([]), threading.Event()
+        self.started = "1"  # this driver's stamp (box names box<slot>-<started>-<generation>)
 
 
 def test_the_pool_routes_a_finished_request_and_stops_when_idle(tmp_path, monkeypatch):
@@ -335,3 +336,50 @@ def test_a_resumed_screen_adopts_its_request(tmp_path, monkeypatch):
     assert request["pid"] == os.getpid() and request["jobs"] == [{"id": "r1/j"}]
     (devpool.series_dir(run, "c8i") / devpool.DONE_MARK).write_text("{}")
     assert not devpool.adopt("c8i", run)  # routed: nothing to adopt
+
+
+def test_routing_takes_one_copy_per_job_whose_stream_is_still_here(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    job = "s1/f|x|cbr300"
+    request = {"run": str(run), "jobs": [{"id": job}]}
+
+    def box(name: str, stream: bool) -> None:
+        boxdir = home / "series" / "c8i" / name
+        (boxdir / "streams").mkdir(parents=True)
+        if stream:
+            (boxdir / "streams" / "s.ivf").write_bytes(name.encode())
+        records = [{"box": {"layout": "queue"}},
+                   {"id": job, "stream_sha256": "h", "stream": "streams/s.ivf"}]
+        (boxdir / "encodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    box("box0-215413-0", stream=False)  # an earlier driver's end removed its stream
+    box("box1-221230-0", stream=True)   # coded again by the next driver
+    box("box0-235340-0", stream=True)   # and once more by the latest
+    devpool.route(home, "c8i", request, {job}, {})
+    merged = [json.loads(line) for line in
+              (run / "series" / "c8i" / "encodes.jsonl").read_text().splitlines()]
+    assert [r.get("id") for r in merged].count(job) == 1
+    assert (run / "series" / "c8i" / "streams" / "s.ivf").read_bytes() == b"box0-235340-0"
+
+
+def test_a_request_whose_routing_raises_leaves_the_router_running(tmp_path, monkeypatch,
+                                                                    capsys):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    devpool.submit("c8i", run, [{"id": "s1/f|x|cbr300", "unit": "x", "input": "x"}])
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=1)
+    driver.step(0.0)
+    pool.queue.take("box0-1-0", set())
+    pool.queue.settle("box0-1-0", {"s1/f|x|cbr300"})
+
+    def broken(*_args):
+        raise FileNotFoundError("a removed stream")
+    monkeypatch.setattr(devpool, "route", broken)
+    driver.step(1.0)
+    driver.step(2.0)  # logged once, not retried
+    assert capsys.readouterr().out.count("routing failed") == 1
+    assert driver.open and not devpool.done(run, "c8i")

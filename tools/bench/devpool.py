@@ -44,6 +44,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -188,16 +189,30 @@ def unrouted(home: Path) -> dict[str, dict]:
     return out
 
 
+def box_started(box: Path) -> str:
+    """The stamp of the driver that ran a box (`box<slot>-<started>-<generation>`)."""
+    return box.name.split("-")[1]
+
+
 def route(home: Path, series: str, request: dict, settled: set[str],
           quarantined: dict[str, str]) -> None:
-    """A finished request's records and streams into its run (module doc)."""
+    """A finished request's records and streams into its run (module doc). Each settled job
+    takes one copy, the latest driver's whose stream is still on the PC: an earlier driver's
+    box keeps records whose streams its end removed, and a re-queued job was coded twice
+    (2026-11-29: linking such a missing stream killed both pools' routers)."""
     run, ids = Path(request["run"]), {j["id"] for j in request["jobs"]}
     target = series_dir(run, series)
-    for box in sorted((home / "series" / series).glob("box*")):
-        records = fleet.box_records(box)
-        if not any(r.get("id") in ids for r in records):
+    boxes = sorted((home / "series" / series).glob("box*"), key=lambda b: (box_started(b), b.name))
+    records = {box: fleet.box_records(box) for box in boxes}
+    chosen: dict[str, Path] = {}
+    for box in boxes:  # later drivers last: their copy wins
+        for r in records[box]:
+            if report.is_job(r) and r.get("id") in ids & settled and (box / r["stream"]).exists():
+                chosen[r["id"]] = box
+    for box in boxes:
+        if box not in chosen.values():
             continue
-        kept = [r for r in records if not report.is_job(r) or r.get("id") in ids & settled]
+        kept = [r for r in records[box] if not report.is_job(r) or chosen.get(r.get("id")) == box]
         (target / box.name / "streams").mkdir(parents=True, exist_ok=True)
         (target / box.name / "encodes.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in kept))
@@ -266,6 +281,7 @@ class Driver:
         self.home = pool_dir(series)
         self.open: dict[str, dict] = {}
         self.idle_since: float | None = None
+        self.unroutable: set[str] = set()  # requests whose routing raised (logged once)
         self.seq = 0  # requests in arrival order: the queue codes the oldest first (fleet.queue_order)
         # jobs earlier drivers of this pool settled (records and streams kept on the PC): a
         # restart keeps them instead of coding them again (2026-11-28: a restart's end deleted
@@ -286,10 +302,17 @@ class Driver:
         queue = self.pool.queue
         for name, request in list(self.open.items()):
             ids = {j["id"] for j in request["jobs"]}
-            if ids <= queue.settled | set(queue.quarantined):
+            if name in self.unroutable or not ids <= queue.settled | set(queue.quarantined):
+                continue
+            try:
                 route(self.home, self.series, request, queue.settled, queue.quarantined)
-                del self.open[name]
-                print(f"request {name}: routed", flush=True)
+            except Exception:  # noqa: BLE001 (one request's failure must not stop the router)
+                self.unroutable.add(name)
+                print(f"request {name}: routing failed, left open:\n{traceback.format_exc()}",
+                      flush=True)
+                continue
+            del self.open[name]
+            print(f"request {name}: routed", flush=True)
         if (self.home / STOP).exists():
             print("stopped (STOP)", flush=True)
             self.pool.stop.set()
@@ -303,7 +326,10 @@ class Driver:
 
     def loop(self) -> None:
         while not self.pool.stop.is_set():
-            self.step(time.monotonic())
+            try:
+                self.step(time.monotonic())
+            except Exception:  # noqa: BLE001 (a dead router routes nothing while boxes code)
+                print(f"router step failed:\n{traceback.format_exc()}", flush=True)
             self.pool.stop.wait(POLL_S)
 
 
