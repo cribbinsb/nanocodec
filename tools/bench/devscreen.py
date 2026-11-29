@@ -366,7 +366,9 @@ def draw(pool: list, seed: str, exclude_families: set[str] = frozenset(),
         stage = []
         for content_class, n in stage_quotas.items():
             for clip in picked[content_class][taken[content_class]:taken[content_class] + n]:
-                frames = LONG if clip.frames >= LONG else SHORT
+                # a clip shorter than the short window is coded whole (2026-11-29:
+                # pool_tango_pristine lists 147 frames, and its stage could not be prepared)
+                frames = LONG if clip.frames >= LONG else min(SHORT, clip.frames)
                 stage.append(clip_entry(clip, made.get(clip.name, frames)))
             taken[content_class] += n
         check_unsealed(stage)
