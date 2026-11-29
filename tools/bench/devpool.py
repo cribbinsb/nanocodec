@@ -167,8 +167,18 @@ def stage(series: str, reference: Path, x264: Path, clips: list[Path]) -> Path:
 #: The shared checkout of the integration branch (land.sh keeps it at the landed head): every
 #: driver runs its devpool.py, whichever worktree's screen starts it (2026-11-29: chains'
 #: stale worktrees started drivers without the restart and routing fixes).
-SHARED_CHECKOUT = Path(os.environ.get("NC_INTEGRATION_TREE",
-                                      Path.home() / "stuff" / "cribbinsb" / "nanocodec"))
+def shared_checkout() -> Path:
+    """NC_INTEGRATION_TREE, else the repository's main worktree (the first one git lists:
+    the shared checkout, wherever it lives), else this tree."""
+    if os.environ.get("NC_INTEGRATION_TREE"):
+        return Path(os.environ["NC_INTEGRATION_TREE"])
+    listed = subprocess.run(["git", "-C", str(HERE), "worktree", "list", "--porcelain"],
+                            capture_output=True, text=True).stdout.splitlines()
+    first = next((line.split(" ", 1)[1] for line in listed if line.startswith("worktree ")), None)
+    return Path(first) if first else HERE.parents[1]
+
+
+SHARED_CHECKOUT = shared_checkout()
 
 
 def driver_script() -> Path:
