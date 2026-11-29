@@ -417,3 +417,66 @@ recode_overflow 0.95, the key-frame intra trellis (two repairs at medium), exact
 Front checks (main 3bb19893f, score c8i / c8g): medium vs 11-25 -4.52 / -4.41, vs 0.9.0
 -0.70 / -0.97; fast vs 11-25 -5.47 / -5.17, vs 0.9.0 -1.34 / -1.66 (fast is unchanged by the
 rung landing).
+||||||| parent of 03df27090 (av1: replay the remaining 11-23..11-28 changes on a monotone ladder (key group, cadence, start-up, in-frame steering))
+Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
+cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.
+Landed: medium takes R2 + startup + scaling lists (DEFAULT_PARAMS), fast the same without the
+cap parts; veryfast, faster, slow and slower pin the 11-23 values until their screens.
+
+## AV1 replay chain (2026-11-29)
+
+Each AV1 adoption since 1f425f5ef, replayed on the 11-23 baseline (d59c940fb) through the timed
+dev screen (`nceval.quick`, 12 DEV clips, c8i and c8g, k the rung's front slope; score = dJ + k
+dCPU; kept when, on both chips, the score's 95 % interval lies below 0 or the score is at most
+-0.10; the stillness key cap up to +0.3). Until 07:20 one step at a time per rung; then, by the
+owner's monotone-ladder rule, each change at the two ends of its range and at medium on each
+rung's accepted state, passers confirmed per rung in one bundle per mechanism group, the pattern
+made monotone along veryfast, faster, fast, medium, slow, slower. Figures are c8i / c8g scores;
+"c8i" alone where the c8g pool lost the clips (release-limit quarantines, fixed in a9d3f8c32) and the
+c8i chip already fails.
+
+Landed (fdaf59292 and the monotone-ladder commit after it):
+
+| change (commit) | on at | scores |
+|---|---|---|
+| adapt.quarter (71e88d783) | veryfast, faster | vf -1.08 / -1.07; fast +0.04 / +0.06, medium +0.00 / +0.03, slower -0.01 (c8i): off there |
+| adaptive depth stage (463ba8a1a) | veryfast, faster | vf -0.07 / -0.16 (taken for a monotone ladder); fast +0.03 / +0.06, medium +0.02 / +0.04, slower +0.01 / +0.02 |
+| worst-cell zero gate (f4d740dc2) | faster, fast | faster -0.40 / -0.59; fast in its group bundle -0.20 / -0.10 more; medium -0.02 / -0.08, slower +0.15 / +0.15; veryfast +1.21 / +1.68 (keeps 64) |
+| cold-start temporal scaling (5f6676444) | every rung | vf -0.82 / -0.83, faster -0.84 / -0.78, fast -0.59 / -0.60, medium -0.40 / -0.42, slower -0.65 / -0.66 |
+| in-frame rate steering (504d4ebfa, e17cf092c) | every rung | vf -0.22 / -0.29, medium -0.20 / -0.21, slower -1.11 / -1.10 |
+| R2 refinement without the cap part (e16600efe) | fast, medium | fast -0.15 / -0.19, medium -1.13 / -1.18 |
+| full R2 with the first-key cap part | slow, slower | slow -0.63 / -0.63, slower -0.64 / -0.67 |
+| stillness key cap at 0.7 (e0b983f17) | faster to slower | vf +0.20 / +0.28 (first, still 0.8) passed but fails static_recovery (layered Veryfast, frame 28: 47.81 against 51.27 dB): veryfast keeps 0.8, remediate; faster +0.09 / +0.06 (at 0.4; now 0.7 for the ladder), fast +0.07 / +0.13, medium +0.07 / +0.06, slow -0.09 / -0.09, slower +0.14 / +0.15 (key-frame exception) |
+| key-frame intra bundle (519034459) | fast to slower | fast -0.67 / -0.59, medium -0.45 / -0.41, slower (with key RD shapes) -0.43 / -0.42 |
+| multi-set key CDEF (c477cd5ac) | fast (2 sets), medium to slower (4) | medium on the bundle -0.30 / -0.25 (2 sets -0.23 / -0.17), slower -0.15 / -0.15, fast on its group 2 sets -0.17 / -0.16 (4 sets -0.15 / -0.07) |
+| cadence leaf penalty 2 (6405c86c4) | faster to slower | faster -0.83 / -0.87, medium -0.58 / -0.62, slower -0.51 / -0.51 |
+| delta_q_res 2 (53620f8dd) | faster to slower | faster -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25; medium +0.02 / +0.02 (taken for a monotone ladder) |
+| cadence depth above 1 (60610ba58) | medium to slower | medium -1.41 / -1.42, slow -1.67 / -1.67, slower -1.51 / -1.51; inert at fast and faster |
+| trellis lambda 0.8 (6da497969) | medium (default), slow, slower | slow -1.12 / -1.14, slower -0.94 / -0.96 |
+
+Group confirmations: fast key group (bundle, cap 0.7, key CDEF 2) -0.51 / -0.45, its leaf
+penalty + delta_q_res + zero gate -0.95 / -0.91; medium depth + leaf + delta_q_res on bundle +
+CDEF -1.54 / -1.57; slower start-up + in-frame -1.71 / -1.69, key group (bundle, shapes, CDEF 4,
+cap 0.7) -0.41 / -0.39.
+
+Remediate (each rejected at every rung screened; fix candidates in the ledger rows):
+
+| change (commit) | scores |
+|---|---|
+| base-frame MC AQ 4 (e26b2447d) | fast -0.21 / -0.18 alone; medium -0.08 / -0.05, faster +0.56 / +0.74, veryfast +0.87 (c8i), slower +0.16 (c8i): off everywhere (no monotone run) |
+| key AQ 4 (ec23bf15f) | vf +0.04 / -0.02, faster -0.07 / -0.03, fast -0.03 / -0.01, medium -0.04 / -0.06, slower -0.01 / +0.00: neutral |
+| split override (c1c8f9d27) | vf +1.11 / +1.07, faster +0.74 / +0.60, fast +0.11 / +0.11, medium +0.27 / +0.24, slow +0.07 / +0.05 |
+| chroma ramp by quantiser (83bb61993) | vf +0.31 / +0.22, faster -0.06 / -0.06, fast -0.08 / -0.10, medium -0.02 / -0.00, slower +0.05 / +0.06 |
+| period-8 cadence (f8c4106f6, 04432ae16) | vf -0.07 / +0.07, faster +0.19 / +0.38, fast +0.09 / +0.09, medium -0.10 / -0.08, slow +0.18 / +0.17, slower +0.24 / +0.27 |
+| periodic keys without reuse offsets (fe264a625) | vf +0.01 / +0.03, medium +0.04 / +0.02, slower +0.03 / +0.04 |
+| first-key overflow guard (32a5bd739) | vf +0.02 / +0.10, fast +0.23 / +0.19, medium +0.01 / +0.02, slower -0.00 / +0.00 |
+| chroma skip zero veto off (0d9f32bc3) | vf +0.17 / +0.24, medium +0.68 / +0.70, slower +1.59 / +1.59 |
+| partial forward only at coarse q (fcbda51df) | vf +0.29 / +0.61, medium -0.01 / +0.01 |
+| rate-scaling gates 0.5 (c59f979bc) | faster +0.94 / +0.89, vf +0.81 / +1.08 |
+| VP9 veryfast key moves (fa55faa23) | vf +0.57 / +0.40 |
+| key-frame intra bundle at faster and veryfast | faster +0.27 / +0.52 (repairs: key intra modes only +0.74 / +0.88, restoration only -0.15 / -0.06), vf +2.12 / +2.36 |
+| full R2 at veryfast (coordinator request) | +1.88 (c8i; c8g lost) |
+| R2 at faster | full +0.86 / +1.08, refine-only +1.05 / +1.17 |
+
+Results: `~/nanocodec-data/bench/devscreen/results/chain-av1-batch1.json` to `chain-av1-batch11.json`,
+the chain's `~/nanocodec-data/scratch/chain-av1/result-*.json`.

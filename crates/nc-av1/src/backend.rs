@@ -1453,6 +1453,28 @@ impl CodecBackend for Av1Backend {
         ("rate.key_cap_buffer", 0.7),
         ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
+        // Replayed 2026-11-29 on the 11-23 baseline under the monotone-ladder rule (each change
+        // screened at both ends of its range and at medium, timed dev screen, c8i / c8g, score
+        // dJ + k dCPU; docs/analysis/remediation-2026-11-28.md, AV1 replay chain).
+        // Key-frame intra bundle (519034459): fast -0.67 / -0.59, medium -0.45 / -0.41, slower
+        // (with its key RD shapes) -0.43 / -0.42; faster +0.27 / +0.52 and veryfast +2.12 / +2.36
+        // pin it off. Multi-set key CDEF (c477cd5ac) on it: medium -0.30 / -0.25, slower
+        // -0.15 / -0.15; fast takes 2 sets (-0.17 / -0.16; 4 sets -0.15 / -0.07).
+        ("av1.keyframe_tx_type_search", 1.0),
+        ("av1.keyframe_chroma_modes", 2.0),
+        ("av1.restoration", 2.0),
+        ("av1.restoration_luma_taps", 5.0),
+        ("av1.cdef_key_sets", 4.0),
+        // Cadence leaf penalty 2 (6405c86c4): faster -0.83 / -0.87, medium -0.58 / -0.62, slower
+        // -0.51 / -0.51; veryfast +0.49 / +0.50 pins 1. delta_q_res 2 (53620f8dd): faster
+        // -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25, medium +0.02 / +0.02 (taken
+        // for a monotone ladder); veryfast +0.70 / +0.68 pins 0. Cadence depth above 1
+        // (60610ba58): medium -1.41 / -1.42, slow -1.67, slower -1.51; inert at fast and faster
+        // (dJ 0), veryfast pins it. Medium's three together: -1.54 / -1.57.
+        ("rate.cadence_leaf_penalty", 2.0),
+        ("av1.delta_q_res", 2.0),
+        ("structure.depth_max", 1.35),
+        ("structure.depth_deep_max_noise", 0.75),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool
         // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%

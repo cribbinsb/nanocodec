@@ -118,3 +118,14 @@ rate.startup_temporal_ref = 0
 rate.first_key_refine_qp = 0
 rate.key_cap_buffer_first = 0
 rate.key_cap_buffer_still = 0
+# The Default's 2026-11-29 monotone-ladder replays (key-frame intra bundle, key CDEF, leaf
+# penalty, delta_q_res, cadence depth) not screened on this layered rung: the 11-23 values.
+av1.keyframe_tx_type_search = 0
+av1.keyframe_chroma_modes = 0
+av1.restoration = 0
+av1.restoration_luma_taps = 7
+av1.cdef_key_sets = 0
+rate.cadence_leaf_penalty = 1
+av1.delta_q_res = 0
+structure.depth_max = 1
+structure.depth_deep_max_noise = 1.5

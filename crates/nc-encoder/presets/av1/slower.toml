@@ -58,27 +58,22 @@ planner.key_rd_margin = 1.2
 planner.key_rd_deeper = 1
 planner.key_rd_shallower = 1
 rate.key_level_finer = 3
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-0.78 / -0.37 %).
-rate.key_cap_buffer_first = 0.8
 # quant.trellis_lambda_scale: the AV1 default 0.8 (6da497969, replayed 2026-11-29 on the 11-23
 # baseline; timed dev screen, c8i / c8g: dJ -1.21 / -1.21 %, dCPU +3.50 / +3.22 %,
 # score -0.94 / -0.96).
-# In-frame rate steering (the Default's since its 2026-11-29 replay) off: not screened here.
-rate.in_frame = 0
 # The full R2 first-key refinement (e16600efe: the Default's refinement plus its first-key cap
 # part), replayed 2026-11-29 on the 11-23 baseline on cadence depth above 1: timed dev screen
 # (c8i / c8g) dJ -0.83 %, dCPU +2.53 / +2.12 %, score -0.64 / -0.67.
 rate.key_cap_frames_first = 12
 rate.first_key_keep_loan = 1
 rate.first_key_cold_learn_damp = 0.7
-# The Default's other 2026-11-29 replays not taken here (not screened, or rejected;
-# docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
-rate.startup_temporal_ref = 0
-rate.key_cap_buffer = 1
-rate.key_cap_buffer_still = 0
-# Cadence depth above 1 on fully inherited scenes (60610ba58), replayed 2026-11-29 on the 11-23
-# baseline: timed dev screen (c8i / c8g) dJ -1.17 %, dCPU -4.29 / -4.35 %, score -1.51 / -1.51.
-structure.depth_max = 1.35
-structure.depth_deep_max_noise = 0.75
+# Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g) and taken from the Default:
+# cold-start temporal scaling with in-frame rate steering (slower -1.71 / -1.69); the stillness
+# key cap at 0.7, first and still at 1 (slow -0.09 / -0.09, slower +0.14 / +0.15, under the
+# key-frame exception), which replaces this rung's first-key cap at 0.8; the key-frame intra
+# bundle with key CDEF at 4 sets (slower, with the key RD shapes below, and the key cap:
+# -0.41 / -0.39); cadence leaf penalty 2 and delta_q_res 2 (slower -0.51 / -0.51 and
+# -0.26 / -0.25); cadence depth above 1 (60610ba58: slow -1.67 / -1.67, slower -1.51 / -1.51).
+# Slow lies between screened rungs and takes the rest unscreened.
+planner.key_rd_shapes = 1
+av1.key_rect_partitions = 1

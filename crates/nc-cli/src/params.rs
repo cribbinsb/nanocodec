@@ -321,22 +321,18 @@ mod tests {
         // capped at 1.0 buffers (fast-end, 2026-11-22).
         expected.set("planner.key_rd_split", 0.0);
         expected.set("quant.trellis_key", 0.0);
-        // Fast keeps the zero-vector gates' superblock average when the engine
-        // default adopted the noise-relative cells (2026-11-22; not screened).
-        expected.set("analysis.zero_gate_cell", 64.0);
+        // Fast takes faster's worst-cell zero gate (2026-11-29 replay).
+        expected.set("analysis.zero_gate_cell", 32.0);
         // Fast keeps the old fixed-QP cadence when medium, slow and slower
         // adopted period 8 at base boost 4 (2026-11-22; not screened).
         expected.set("rate.cadence_period", 4.0);
         expected.set("rate.cadence_base_boost", 3.0);
         expected.set("rate.cadence_startup_period", 8.0);
-        // Fast keeps whole-frame rate control when the Default adopted in-frame
-        // steering (2026-11-29 replay; not screened here).
-        expected.set("rate.in_frame", 0.0);
-        // Fast keeps the 11-23 key cap when the Default adopted its 2026-11-29
-        // replay (rejected here); it takes the Default's start-up and first key.
-        expected.set("rate.key_cap_buffer", 1.0);
-        expected.set("rate.key_cap_buffer_first", 0.0);
-        expected.set("rate.key_cap_buffer_still", 0.0);
+        // Fast takes the Default's 2026-11-29 replays but key CDEF at 2 sets and
+        // no cadence depth above 1 (inert here).
+        expected.set("av1.cdef_key_sets", 2.0);
+        expected.set("structure.depth_max", 1.0);
+        expected.set("structure.depth_deep_max_noise", 1.5);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
