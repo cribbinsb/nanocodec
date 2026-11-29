@@ -68,7 +68,8 @@ tools/web/build.sh        # writes web/pkg/, web/pkg/relaxed/ and web/pkg/scalar
       <code>from_rgba(rgba)</code> (canvas pixels) or <code>from_planes(...)</code> (a WebCodecs
       <code>VideoFrame</code>'s YUV planes).</li>
     <li><code>new BrowserEncoder(codec, width, height, qp, fps, keyInterval, preset, overrides, filmGrain, colour,
-      stillCamera, spatialLayers)</code> creates a fixed-QP encoder (overrides, colour, stillCamera and spatialLayers may be undefined; the preset is a
+      stillCamera, spatialLayers, psyRd)</code> creates a fixed-QP encoder (overrides, colour, stillCamera, spatialLayers and psyRd may be
+      undefined; psyRd is the <a href="cli.html#psy-rd">psychovisual RD</a> strength, 0 or undefined = off; the preset is a
       rung of the <a href="presets.html">ladder</a>); <code>set_rate_control(targetKbps, peakKbps, bufferMs)</code>
       switches it to real-time rate control. <code>encode(source)</code> (or <code>encode_at(source,
       timestampUs)</code> for a live source) returns the packet as a <code>Uint8Array</code>;

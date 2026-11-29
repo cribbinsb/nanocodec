@@ -15,3 +15,9 @@ test('the CLI line signals the coded colour', () => {
   assert.deepEqual(cliColour('h264', 'bt601'), ['--colour bt601']);
   assert.deepEqual(cliColour('av2', 'bt601'), [], 'AV2 signals no colour');
 });
+
+test('the CLI line carries psychovisual RD only when on', () => {
+  assert.doesNotMatch(cliCommand(config, 60), /--psy-rd/);
+  assert.doesNotMatch(cliCommand({ ...config, psyRd: 0 }, 60), /--psy-rd/);
+  assert.match(cliCommand({ ...config, psyRd: 2 }, 60), / --psy-rd 2 /);
+});

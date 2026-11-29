@@ -70,7 +70,7 @@ export function cliColour(codec, colour) {
  * The `nanocodec encode` command with the settings of `config` (as Panel.config returns it)
  * for `frames` frames of samples of `colour` (default RGBA_COLOUR, the scene's): codec, size,
  * rate, key interval, quantizer seed, preset, spatial layers, overrides, film grain, the
- * still-camera noise handling, keys requested "On clip start" and the colour the browser
+ * still-camera noise handling, psychovisual RD, keys requested "On clip start" and the colour the browser
  * encoder signals, so the command codes the page's stream byte for byte.
  */
 export function cliCommand(config, frames, colour = RGBA_COLOUR) {
@@ -84,6 +84,7 @@ export function cliCommand(config, frames, colour = RGBA_COLOUR) {
   for (const setting of settingLines(config.overrides)) args.push(`--param ${setting}`);
   if (config.filmGrain) args.push('--film-grain');
   if (config.stillCamera) args.push('--still-camera');
+  if (config.psyRd) args.push(`--psy-rd ${config.psyRd}`);
   args.push(...cliColour(config.codec, colour));
   // Keys "On clip start" on a loop of whole frames are the periodic ones; otherwise requested at each loop.
   if (config.keyAtClipStart && config.loopTicks) {

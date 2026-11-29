@@ -173,7 +173,9 @@ are needed: each worker has its own ordinary WASM memory.
 - **Advanced** (per live version, collapsed by default): rate control, peak rate,
   rate buffer, keyframe interval, the SVC preset's shown layer, **Still-camera noise
   handling** (on by default; its tooltip explains it: nc-encoder `still_camera_params`,
-  the CLI's `--still-camera`, off in the engine's presets), then settings over the
+  the CLI's `--still-camera`, off in the engine's presets), **Psychovisual RD** (Off by
+  default, or strength 1, 2 or 4: nc-encoder `psy_rd.rs`, the CLI's `--psy-rd`; the rate
+  line says `psy-rd off` or its strength), then settings over the
   chosen preset. Its codec toggles appear only where the codec supports them (the codec module
   says which, `codec_options`):
   - **Film grain** (AV1): the encoder's experimental film grain synthesis at its
