@@ -1,0 +1,61 @@
+{
+ "_comment": "The fast front's subset (tools/bench/fastfront.py): a MONITOR of the speed-quality front, never an acceptance or tuning set; no change is adopted on it. 10 of the fast subset's 30 clips (eval/clipset/fast-subset.json), the full CBR ladder, all 35 families; the 150-frame window on the 8 short clips, and on the 2 long clips the 600-frame encode with a key every 150 (both windows) and the single-key 600-frame encode.",
+ "date": "2026-11-29",
+ "rule": "Chosen offline from the stored history (bench/bp4-fasthist-*): among the 24 fast-subset clips the 11-25 day has, at most 2 per class, every class and videocall present, the long clips 600-frame sources and every other clip a 150-frame source (so each job is a history job with the build swapped), by a seeded local search minimising, over both chips, the three day pairs and the 35 presets, the squared error of the score dJ + k dCPU against the full history's, its worst error, and wrong or missed direction calls. 10 clips with 2 long beat 8 (RMSE 0.40 against 0.56) for 8 % more CPU.",
+ "clips": [
+  "ho_vcd2_38ab396237c2e3d0014917609733b2a3",
+  "ho_wm_city_h_street_festival_37366897252_video",
+  "ho_wm_city_lexington_av_63_st_escalator_video_vc",
+  "ho_wm_drone_drone_video_of_j_neda_manor_july_2021",
+  "ho_wm_music_square_dancing_at_the_gjoa_haven_communi",
+  "ho_wm_night_intercitynotte_1963_on_the_train_ferry_f",
+  "ho_wm_texture_nohsngithiang_falls",
+  "hob_ugc_vlog_vlog_1080p_2394_crf_10_ss_00_t_20_0",
+  "hob_vcd2_7b688897b5bb4eeb7f64b96c72bf5733",
+  "hob_wm_texture_minnehaha_falls_minneapolis"
+ ],
+ "long_clips": [
+  "ho_wm_drone_drone_video_of_j_neda_manor_july_2021",
+  "ho_wm_texture_nohsngithiang_falls"
+ ],
+ "classes": {
+  "ho_vcd2_38ab396237c2e3d0014917609733b2a3": "videocall",
+  "ho_wm_city_h_street_festival_37366897252_video": "static",
+  "ho_wm_city_lexington_av_63_st_escalator_video_vc": "static",
+  "ho_wm_drone_drone_video_of_j_neda_manor_july_2021": "drone",
+  "ho_wm_music_square_dancing_at_the_gjoa_haven_communi": "crowd",
+  "ho_wm_night_intercitynotte_1963_on_the_train_ferry_f": "lowlight",
+  "ho_wm_texture_nohsngithiang_falls": "texture",
+  "hob_ugc_vlog_vlog_1080p_2394_crf_10_ss_00_t_20_0": "bodycam",
+  "hob_vcd2_7b688897b5bb4eeb7f64b96c72bf5733": "videocall",
+  "hob_wm_texture_minnehaha_falls_minneapolis": "texture"
+ },
+ "template_commit": "042fd9eb19b7c26b1bc87523eb9c0988818dd23f",
+ "history": {
+  "2026-11-25": {
+   "commit": "93af582292a64790de63b4663fbcd40d88e5fc7f",
+   "runs": {
+    "c8i": "bp4-fasthist-c8i",
+    "c8g": "bp4-fasthist-c8g"
+   }
+  },
+  "2026-11-27": {
+   "commit": "66b747e5beb4ec0cbc6a40afeb44baae1ecd7d86",
+   "runs": {
+    "c8i": "bp4-fasthist-2026-11-27-c8i",
+    "c8g": "bp4-fasthist-2026-11-27-c8g"
+   }
+  },
+  "2026-11-28": {
+   "commit": "042fd9eb19b7c26b1bc87523eb9c0988818dd23f",
+   "runs": {
+    "c8i": "bp4-fasthist-2026-11-28-c8i",
+    "c8g": "bp4-fasthist-2026-11-28-c8g"
+   }
+  }
+ },
+ "zero_runs": {
+  "c8i": "bp4-ours-refs-c8i",
+  "c8g": "bp4-ours-refs-c8g"
+ }
+}

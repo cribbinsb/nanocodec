@@ -1535,6 +1535,60 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   one-heavy-job and ≤ 8-workers limits apply to the PC only. Stage 1 aborts
   loudly after 20 min, a local screen after 40, a box run after 75.
 
+### Fast front (a monitor of the whole front)
+
+**A MONITOR, NOT AN ACCEPTANCE TEST.** The fast front estimates in minutes how far a build moved
+our speed-quality front, every codec and preset on both chips, as an end-to-end sanity check
+after a batch of landings or daily. No change is adopted, rejected or tuned on it, so its clips
+never become a tuning set; acceptance stays with `nceval.quick`.
+
+```sh
+cd eval && python3 -m nceval.fastfront --commit A [--against REF ...] [--codec C ...] \
+    [--calibrate] [--dry-run] [--json OUT]
+python3 -m nceval.fastfront validate       # the subset against the full stored history
+```
+
+- **Subset** (`eval/clipset/fast-front.json`, `tools/bench/fastfront.py`): 10 of the history's
+  30 fast-subset clips (videocall 2, static 2, texture 2, drone, crowd, lowlight, bodycam), the
+  full CBR ladder and all 35 presets. The 8 short clips get the 150-frame window. The 2 long
+  clips get the 600-frame encode with a key every 150 (both windows) and the single-key
+  600-frame encode. That is 1680 encodes per build and chip. Every job is a job from the
+  11-28 history with only the build swapped (that day's benchmark conditions).
+- **Reuse:** a build already in the history (11-25 = 93af58229, 11-27 = 66b747e5b, 11-28 =
+  0.9.0 = 042fd9eb1) is read from the stored runs (`bench/bp4-fasthist-*`), quality and
+  CPU, with no encode. Only a new build is measured: through the dev screens' warm pools
+  (`devpool.submit`, oldest request first, never a pool restart), then scored as a dev
+  screen is (a stream already scored under `bench/` is copied by SHA-256).
+- **CPU basis:** the history timed on metal boxes, the pools on .2xlarge boxes of the same
+  CPU generations. `--calibrate` times 0.9.0 on the pools beside the build once and stores
+  one factor per chip, history CPU over pool CPU
+  (`eval/configs/fastfront-calibration.json`; 1 when its interval holds 1, the two then
+  agreeing within noise). It also counts how many of its streams are the history's own.
+- **Per preset**, against each reference (default 11-25 and 0.9.0): dJ (the set mean of
+  per-clip BD-J of the build against the reference, a clip's windows averaged), dCPU (the set
+  mean of per-clip log CPU ratios) and score = dJ + k·dCPU, with k the rung's front slope
+  (`nceval.front_k`). The call is FORWARD at score <= -0.5, BACK at >= +0.5, neutral between.
+- **The front, one number:** each build's front is the Pareto set of its presets in
+  (log Mpx/CPU-s, BD-J against x264 medium~psnr on the subset), joined by chords. The front
+  moved by the mean vertical gap between the two fronts over the speed range both span,
+  i.e. BD-J at equal speed, negative = better. It is given per codec (the codec's own front)
+  and overall (the combined front of every codec measured), each with a 95 % bootstrap
+  interval over clips, and called FORWARD or BACK when the interval excludes 0. The summary
+  line reads "the front moved X % since 11-25 and Y % since 0.9.0". The per-codec and overall
+  mean preset scores are printed beside it.
+- **Validation** (`validate`, 2026-11-29): over the three day pairs × 35 presets × 2 chips
+  (210 scores), subset against full history: correlation 0.976, RMSE 0.40 points, worst error
+  1.39. Of the 94 history moves that exceed the noise (bootstrap interval excludes 0 and
+  |score| >= 0.5), none was called the wrong way and none was missed. Choosing the clips on two
+  pairs and testing on the third still gave no wrong-way call (0, 2 and 6 called neutral). The
+  combined front's gap has the full history's sign on all six chip × pair cases.
+- **Size:** a new build costs 1680 encodes per chip, about 1.4 CPU-h on c8i and 1.7 on c8g:
+  about $0.47 and 15 min once the pools reach it. A single codec (`--codec`) costs h264
+  ~$0.04, vp9 or av1 ~$0.06, hevc ~$0.07, vvc ~$0.11, av2 ~$0.12. `--calibrate` adds a second
+  build. The launch gate prices the plan before any build or box (~19 min for all codecs, over
+  the 15-min line, so an all-codec run passes `--justify`). Results go to
+  `~/nanocodec-data/bench/fastfront/results/<stamp>-<commit>.{json,txt}`.
+
 ### Measure speed
 
 - **Host instructions** (preferred): `valgrind --tool=callgrind <binary>

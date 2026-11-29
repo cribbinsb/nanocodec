@@ -536,7 +536,9 @@ def score_files(bench: Path) -> list[Path]:
             "bp4-*/runs/*/series/*/scores.jsonl",
             "bp4-*/runs/*/series/*/score*local-*/out/scores.jsonl",
             # the dev screens' runs (tools/bench/devscreen.py): a base stream scored once
-            "devscreen/runs/*/series/*/scores.jsonl")
+            "devscreen/runs/*/series/*/scores.jsonl",
+            # the fast front's runs (tools/bench/fastfront.py)
+            "fastfront/runs/*/series/*/scores.jsonl")
     return sorted({p for pat in pats for p in bench.glob(pat)})
 
 

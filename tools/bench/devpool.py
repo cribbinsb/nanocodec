@@ -183,20 +183,26 @@ def running(series: str) -> bool:
 
 
 def stage(series: str, reference: Path, x264: Path, clips: list[Path]) -> Path:
-    """The pool's stage, once per pool directory: the box tools, the reference build as
-    `nanocodec`, x264 (the second timing reference) and every clip (links)."""
+    """The pool's stage, made once per pool directory: the box tools, the reference build as
+    `nanocodec`, x264 (the second timing reference); and every clip of `clips` (links), also
+    added to a stage made before (the fast front's clips, tools/bench/fastfront.py): a box
+    reads a clip from the stage when its first job there is sent (fleet.put_clip), so a
+    running pool takes new clips without a restart."""
     home = pool_dir(series)
     if (home / "stage").exists():
-        return home
-    bins, cfg = home / "bin", home / "cfg"
-    bins.mkdir(parents=True, exist_ok=True)
-    cfg.mkdir(exist_ok=True)
-    for source, name in ((reference, "nanocodec"), (x264, "x264")):
-        if not (bins / name).exists():
-            (bins / name).symlink_to(source.resolve())
-    out = fleet.stage_tools(home, bins, cfg)
+        out = home / "stage"
+    else:
+        bins, cfg = home / "bin", home / "cfg"
+        bins.mkdir(parents=True, exist_ok=True)
+        cfg.mkdir(exist_ok=True)
+        for source, name in ((reference, "nanocodec"), (x264, "x264")):
+            if not (bins / name).exists():
+                (bins / name).symlink_to(source.resolve())
+        out = fleet.stage_tools(home, bins, cfg)
     for clip in clips:
-        (out / "clips" / clip.name).symlink_to(clip.resolve())
+        target = out / "clips" / clip.name
+        if not target.is_symlink() and not target.exists():
+            target.symlink_to(clip.resolve())
     return home
 
 
