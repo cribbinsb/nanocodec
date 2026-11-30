@@ -526,10 +526,10 @@ pub(crate) fn warp_filter_index(phase: i32) -> usize {
 
 /// [`warp_filter_index`] is `(phase + PHASE_ROUND) >> PHASE_SHIFT` (for
 /// kernels that compute it in vector lanes).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) const PHASE_SHIFT: u32 = DIFF_BITS;
 /// See [`PHASE_SHIFT`]: the rounding and the offset of phase 0.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) const PHASE_ROUND: i32 = (1 << (DIFF_BITS - 1)) + (PHASE_OFFSET << DIFF_BITS);
 
 /// Resolve the 8×8 warp phases and reference window before filtering.

@@ -758,7 +758,10 @@ kernel (`av1_mc/warp_neon.rs`) follows `warp_filter_horz_neon` and
 reductions, a rolling row window and transposed coefficients for vertical
 widening multiply-adds. BSD-2-Clause; Copyright 2018 VideoLAN/dav1d authors,
 Janne Grunau and Martin Storsjo. Our kernel restores the horizontal centering
-bias before the vertical pass and retains variable-shift i32 outputs.
+bias before the vertical pass and retains variable-shift i32 outputs. The
+NEON high-depth kernel follows dav1d 1.5.4 `warp_affine_8x8_16bpc_neon`
+(`src/arm/64/mc16.S`, BSD-2-Clause), with overlapping word windows in
+the horizontal pass and the same rolling vertical schedule as the byte kernel.
 The high-depth Ice Lake kernel (`av1_mc/warp_icl.rs`) follows the lane-wise
 filter gathers, packed tap shuffles and four rolling word-dot pairs of
 dav1d 1.5.4 `warp_affine_8x8_16bpc_avx512icl`

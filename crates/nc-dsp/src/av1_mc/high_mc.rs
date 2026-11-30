@@ -28,10 +28,11 @@ use super::convolve::{
 };
 use super::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filters, Kernel};
 use super::high_blend::{HighBlendFns, SCALAR_BLENDS};
+#[cfg(not(target_arch = "aarch64"))]
 use super::warp::warp_taps_i16;
-use super::warp_kernels::{
-    WARP_BLOCK, WINDOW_SIDE, WINDOW_STRIDE, WarpOut, WarpPhases, warp8x8_scalar_at,
-};
+#[cfg(not(target_arch = "aarch64"))]
+use super::warp_kernels::{WARP_BLOCK, WINDOW_SIDE, WINDOW_STRIDE};
+use super::warp_kernels::{WarpOut, WarpPhases, warp8x8_scalar_at};
 use super::{
     FILTER_BITS, INTER_ROUND1_COMPOUND, av1_compound_bias, inter_post_round, inter_round0,
     inter_round1_final, round2,
@@ -1795,6 +1796,7 @@ pub(crate) unsafe fn scaled_prep_lanes<V4, V8, VWide>(
 // -------------------------------------------------------------- Warp u16 ----
 
 #[inline(always)]
+#[cfg(not(target_arch = "aarch64"))]
 fn warp_products<V: I16x8Shuffles>(
     line: &[i16],
     offset: usize,
@@ -1810,6 +1812,7 @@ fn warp_products<V: I16x8Shuffles>(
 }
 
 #[inline(always)]
+#[cfg(not(target_arch = "aarch64"))]
 pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
     (window, stride): (&[u16], usize),
     phases: &WarpPhases,
@@ -2156,9 +2159,9 @@ mod vertical_sve2;
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use super::{
-        Av1Filters, Av1McAxis, Av1Taps, BitDepth, HighAv1McFns, PlaneView, PlaneViewMut, WarpOut,
-        WarpPhases, scaled_prep_lanes, scaled_put_lanes, unscaled_prep_halves, unscaled_prep_lanes,
-        unscaled_put_halves, unscaled_put_lanes, warp8x8_u16_lanes,
+        Av1Filters, Av1McAxis, Av1Taps, BitDepth, HighAv1McFns, PlaneView, PlaneViewMut,
+        scaled_prep_lanes, scaled_put_lanes, unscaled_prep_halves, unscaled_prep_lanes,
+        unscaled_put_halves, unscaled_put_lanes,
     };
     use crate::av1_mc::high_blend::neon::NEON_BLENDS;
     #[cfg(target_os = "linux")]
@@ -2805,23 +2808,12 @@ mod neon {
         unsafe { scaled_prep_lanes::<I16x4, I16x8, I16x8>(filters, window, size, axes, dst, depth) }
     }
 
-    #[target_feature(enable = "neon")]
-    unsafe fn warp8x8_neon(
-        window: (&[u16], usize),
-        phases: &WarpPhases,
-        rounds: (u32, u32),
-        out: &mut WarpOut,
-    ) {
-        // SAFETY: NEON is enabled by this wrapper.
-        unsafe { warp8x8_u16_lanes::<I16x8>(window, phases, rounds, out) }
-    }
-
     pub(super) const NEON_FNS: HighAv1McFns = HighAv1McFns {
         put: [put_w4, put_w8, put_w16, put_w32, put_w64],
         prep: [prep_w4, prep_w8, prep_w16, prep_w32, prep_w64],
         scaled_put: scaled_put_neon,
         scaled_prep: scaled_prep_neon,
-        warp8x8: warp8x8_neon,
+        warp8x8: crate::av1_mc::warp_neon::word,
         blend: NEON_BLENDS,
     };
 
