@@ -368,8 +368,43 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
   - A model from the key (key bits x refined share x ((key step / step)^exponent - 1)) bites,
     but it is not accurate enough. It removed 1-3 re-codes per codec, but also coarsened 1-4 of
     16 refinements that fit (the reference -0.1..-0.3 dB at those points) and missed others.
-- Open: a better refinement-size estimate (for example the AQ offsets' per-cell energy on the
-  key), or a cheaper re-code of the refinement frame. Until then VP9 keeps its old first key.
+- A third estimate, frame 0's deadzone survival curve (`first_key_model.rs` histograms)
+  scaled to the key's actual size, is safe (one false bind at -0.04 dB) but under-predicts the
+  static refinements that matter. It removed HEVC's re-codes (2 to 0, streams identical) but
+  none of VP9's 5 or AV1's 3. It is not landed (`ks/refine-room-survival.patch` in the
+  keysize-1130 worktree).
+- Open: a re-code that re-quantizes with the first coding's decisions (only the quantizer
+  changes). No backend has that path today; it is a per-codec engineering task. Until then
+  VP9 keeps its old first key.
+
+### The allocation curve at the uniform setup (2026-11-30, free)
+
+- **Build and conditions:** the landed build fd8df4abe (VP9 with the bundle and its prior by
+  parameter), medium, all 30 history clips x 4 CBR rates, 150 frames.
+- **What varies:** the first-key cap only. Everything else is the uniform setup.
+- **Measures:** the buffer share and key / mean P are medians. The cost is the PSNR-YUV BD-rate
+  against cap 12, median [mean], with still (static, video call) and moving clip means.
+- **Not J:** there is no VMAF or MS-SSIM; the 11-25 screens found J costs higher than PSNR for
+  smaller keys.
+- **Reading the share against the references:** their first key fills 0.14-0.19 of the buffer,
+  so the cap's share is roughly 0.42 ≈ 2.7x, 0.32 ≈ 2x, 0.24 ≈ 1.5x, 0.17 ≈ 1x.
+
+| codec | cap 12 share | cap 9: share, BD | cap 7: share, BD | cap 5: share, BD |
+|---|---|---|---|---|
+| H.264 | 0.43 | 0.32, +1.05 [+1.50] (still +2.32, moving +1.09) | 0.24, +2.03 [+2.61] (+3.63, +2.10) | 0.18, +5.37 [+4.81] (+6.75, +3.84) |
+| HEVC | 0.42 | 0.31, +0.72 [+0.93] (+2.26, +0.26) | 0.24, +1.69 [+2.25] (+4.39, +1.18) | 0.17, +4.11 [+3.94] (+6.12, +2.85) |
+| VVC | 0.42 | 0.32, +0.80 [+1.03] (+1.39, +0.86) | 0.24, +1.78 [+1.99] (+2.87, +1.55) | 0.17, +4.45 [+4.09] (+5.70, +3.29) |
+| AV1 | 0.43 | 0.32, +0.33 [+0.85] (+2.02, +0.26) | 0.24, +1.12 [+1.79] (+3.61, +0.88) | 0.17, +2.14 [+3.00] (+5.36, +1.82) |
+| VP9 | 0.43 | 0.32, +0.38 [+1.11] (+2.25, +0.54) | 0.25, +1.25 [+2.09] (+4.57, +0.86) | 0.17, +3.79 [+4.56] (+8.71, +2.49) |
+| AV2 | 0.36 | 0.27, +0.62 [+0.84] (+1.84, +0.35) | 0.20, +0.99 [+1.61] (+2.94, +0.95) | 0.13, +3.13 [+3.82] (+6.14, +2.66) |
+
+**Readings (the owner's decision):**
+- 2x the references (cap 9, a share of about 0.32) costs about +0.3..+1.1 % PSNR (median), about
+  +1 % mean, and +1.4..+2.3 % on still clips.
+- 1.5x (cap 7) costs +1..+2 % median.
+- Parity (cap 5) costs +2..+5 %.
+- The cost is concentrated on still and video-call clips, where the first key is inherited by
+  the whole GOP.
 
 ### Periodic keys: the current state (2026-11-30)
 
