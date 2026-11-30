@@ -2,7 +2,7 @@
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--base-commit SHA] [--k K] [--key-size] [--draw SEED] \\
+        [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
@@ -20,7 +20,8 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
   - the sequential rule (`nceval.adoption`): 16 clips, stopped as DOES NOT IMPROVE unless
     their mean is below 0; then 48 more, IMPROVES THE FRONT only when the one-sided 95 %
     upper bound of the mean over all 64 is below 0 and each chip's mean is below 0
-    (`--key-size`: below +0.3 for a change that makes key frames smaller); NO VERDICT when
+    (`--key-size`: below +0.3 for a change that makes key frames smaller; `--unify`: below +0.3
+    for a unification move, a setting made uniform or monotone or a special case removed); NO VERDICT when
     any clip lacks its quality or its CPU. A clip worse by more than 8 % in dJ is named for a
     look whatever the mean says.
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh

@@ -73,6 +73,24 @@ def test_a_key_size_change_is_kept_up_to_the_allowance():
                            allowance=adoption.KEY_SIZE_ALLOWANCE).verdict == adoption.DOES_NOT
 
 
+def test_a_unification_is_kept_up_to_its_allowance():
+    scores = normal(0.15, 0.3, 64)  # slightly worse: a special case removed at a small cost
+    assert adoption.decide(chips_of(scores), K, final=True).verdict == adoption.DOES_NOT
+    kept = adoption.decide(chips_of(scores), K, final=True,
+                           allowance=adoption.allowance_for({"unify": True}))
+    assert kept.verdict == adoption.IMPROVES and kept.allowance == adoption.UNIFY_ALLOWANCE
+    assert adoption.decide(chips_of(normal(0.5, 0.3, 64)), K, final=True,
+                           allowance=adoption.UNIFY_ALLOWANCE).verdict == adoption.DOES_NOT
+
+
+def test_a_stage_record_names_its_allowance():
+    assert adoption.allowance_for({"key_size": False}) == 0.0  # a record from before --unify
+    assert adoption.allowance_for({"key_size": True, "unify": False}) == \
+        adoption.KEY_SIZE_ALLOWANCE
+    assert adoption.allowance_for({"key_size": False, "unify": True}) == \
+        adoption.UNIFY_ALLOWANCE
+
+
 def test_a_catastrophic_clip_is_flagged_by_name_but_does_not_decide():
     dj = normal(-2.0, 0.5, 64)
     dj[7] = 12.0  # one clip much worse (2026-11-29: texture and drone clips lost 23-39 %)
@@ -192,6 +210,21 @@ def run_sequential(tmp_path, monkeypatch, gains: list[float]) -> tuple[dict, lis
     result = devscreen.judge_sequential(a, devscreen.Arm("fast", ("a.b=1",)), "c0ffee", runs1,
                                         {}, {})
     return result, submitted
+
+
+def test_a_unify_screen_judges_at_the_unification_allowance(tmp_path, monkeypatch):
+    first = {f"s1_{i}": -0.02 for i in range(16)}  # slightly worse clips (dB lost)
+    stage = {"stage": 1, "seed": "t", "key_size": False, "unify": True, "families": [],
+             "next": []}
+    runs1 = fake_runs(tmp_path, "arm", list(first), stage)
+    monkeypatch.setattr(devscreen, "stage2_runs", lambda *a: runs1)
+    monkeypatch.setattr(devscreen, "gather", lambda a, arm, runs, builds, pool, k: (
+        {s: points_for(first) for s in devscreen.SERIES}, {}, False))
+    monkeypatch.setattr(devscreen.front_k, "resolve", lambda codec, preset, k: (K, "test"))
+    a = argparse.Namespace(codec="av1", k=None, base_commit_canonical=None)
+    result = devscreen.judge_sequential(a, devscreen.Arm("fast", ("a.b=1",)), "c0ffee", runs1,
+                                        {}, {})
+    assert result["decision"]["allowance"] == adoption.UNIFY_ALLOWANCE
 
 
 def test_a_futile_candidate_stops_after_stage_one(tmp_path, monkeypatch):

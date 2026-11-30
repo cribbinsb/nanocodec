@@ -1380,6 +1380,13 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     NOT IMPROVE**. **NO VERDICT** when any clip lacks quality or CPU on either chip.
   - **Key-frame-size changes** (`--key-size`, a change that makes key frames smaller): the
     owner's allowance, upper bound and chip means below +0.3.
+  - **Unification moves** (`--unify`, owner 2026-11-30): a change whose purpose is one setting
+    where there were several. It makes a parameter uniform across codecs, makes it monotone
+    along a ladder, or removes a special case (a codec `DEFAULT_PARAMS` entry or a preset pin
+    with no 64-clip reason). It is accepted at the shared-first allowance: upper bound and
+    both chip means at most +0.3, and no worst-clip flag that a look shows to be a real
+    failure. A change that adds or tunes a special case is not a unification move and keeps
+    the plain rule (docs/analysis/perceptual-feature-audit-2026-11-30.md).
   - **Calibration** (`python3 -m nceval.adoption`, normal model at the measured spread for
     each effect size): 4.5 % of null changes accepted (12 clips "below 0 on both chips": 50 %);
     power 79 % for a 0.2-point gain, 83 % for 0.3, 92 % for 0.5; a +0.2 harm 0 %. Clips

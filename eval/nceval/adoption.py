@@ -16,8 +16,11 @@ the mean of the chips' dCPU.
   - **Stage 2, the decision:** after all sum(STAGES) clips, IMPROVES THE FRONT only when the
     one-sided CONFIDENCE upper bound of the mean score (Student t over clips) is below the
     allowance and each chip's own mean score is below it too.
-  - **Allowance:** 0, or KEY_SIZE_ALLOWANCE for a change that makes key frames smaller
-    (owner, 2026-11-29: docs/analysis/remediation-2026-11-28.md).
+  - **Allowance:** 0; KEY_SIZE_ALLOWANCE for a change that makes key frames smaller
+    (owner, 2026-11-29: docs/analysis/remediation-2026-11-28.md); UNIFY_ALLOWANCE for a
+    unification move, a change that makes a setting uniform across codecs or monotone along a
+    ladder, or removes a special case (owner, 2026-11-30: CLAUDE.md "Shared first";
+    docs/analysis/perceptual-feature-audit-2026-11-30.md section 6).
   - **Worst-clip flag:** any clip whose dJ is worse than WORST_CLIP_DJ_PCT is named for a
     look, whatever the mean says; it never decides.
 
@@ -43,6 +46,9 @@ STAGES = (16, 48)
 CONFIDENCE = 0.95
 #: A key-frame-size change is kept up to this score (owner, 2026-11-29).
 KEY_SIZE_ALLOWANCE = 0.3
+#: A unification move is kept up to this score (owner, 2026-11-30: the shared-first allowance;
+#: one setting where there were several is worth a small measured cost).
+UNIFY_ALLOWANCE = 0.3
 #: A clip whose dJ is worse than this many percent is flagged. Of 5376 per-clip dJ figures
 #: in 448 stream-changing dev-screen arms (bench/devscreen/results, 2026-11-29), 0.07 % were
 #: above +8 % (0.65 % above +5 %), so at 64 clips about 5 % of arms get a flag (34 % at +5 %:
@@ -52,6 +58,13 @@ IMPROVES, DOES_NOT, NO_VERDICT = "IMPROVES THE FRONT", "DOES NOT IMPROVE", "NO V
 #: The normal model's per-clip spread for an effect of a given size (the reliability doc's
 #: section 3.1: the spread grows with the effect), (|effect| up to, sigma).
 SIGMA_BY_EFFECT = ((0.0, 0.41), (0.2, 0.6), (0.3, 0.85), (0.5, 1.2), (1.0, 1.55))
+
+
+def allowance_for(stage: dict) -> float:
+    """The allowance a screen's stage record asks for: the largest of the key-size and the
+    unification allowances it names (a record from before `unify` existed has none)."""
+    return max([0.0] + [KEY_SIZE_ALLOWANCE] * bool(stage.get("key_size"))
+               + [UNIFY_ALLOWANCE] * bool(stage.get("unify")))
 
 
 @dataclass

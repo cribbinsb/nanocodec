@@ -3,7 +3,7 @@
 
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
-        [--commit HEAD] [--base-commit SHA] [--k K] [--key-size] [--draw SEED] \\
+        [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
     python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
         --base-commit PARENT --commit SHA      # a code change: the build before against after
@@ -49,7 +49,8 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     candidate whose chip-averaged mean score is not below 0; stage 2 codes the rest of the
     draw, and the candidate IMPROVES THE FRONT only when the one-sided 95 % upper bound of the
     mean score over all its clips is below 0 and each chip's mean is below 0 (`--key-size`:
-    below adoption.KEY_SIZE_ALLOWANCE). A clip worse by more than adoption.WORST_CLIP_DJ_PCT
+    below adoption.KEY_SIZE_ALLOWANCE; `--unify`, a unification move: below
+    adoption.UNIFY_ALLOWANCE). A clip worse by more than adoption.WORST_CLIP_DJ_PCT
     in dJ is flagged by name for a look; it never decides.
   - **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
     or NC_DEV_SET), one stage, ranked by the score on each chip: FAST LOOP BETTER or WORSE,
@@ -587,7 +588,7 @@ STAGE2_SUFFIX = "-s2"
 def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | None,
               stage: dict | None = None) -> None:
     """The run's arm; for an adoption screen also its `stage`: {"stage": 1 or 2, "seed",
-    "key_size", "families" (the whole draw's), "next" (stage 1: stage 2's clips)}."""
+    "key_size", "unify", "families" (the whole draw's), "next" (stage 1: stage 2's clips)}."""
     (run / ARM_FILE).write_text(json.dumps({
         "codec": codec, "preset": arm.preset, "params": list(arm.params),
         "base_params": list(arm.base_params), "commit": commit, "base_commit": base_commit,
@@ -1054,7 +1055,7 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     and the decision over every clip of both."""
     started = time.monotonic()
     stage = stage_of(runs)
-    allowance = adoption.KEY_SIZE_ALLOWANCE if stage["key_size"] else 0.0
+    allowance = adoption.allowance_for(stage)
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
@@ -1154,7 +1155,7 @@ def screen_clips(a) -> tuple[list[dict], dict | None]:
     first, rest = draw(pool_clips(), seed, exclude)
     print(f"draw {seed!r}: {len(first)} + {len(rest)} clips, one per family"
           + (f", none of {len(exclude)} families coded before" if exclude else ""), flush=True)
-    return first, {"stage": 1, "seed": seed, "key_size": a.key_size,
+    return first, {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
                    "families": sorted(c["family"] for c in first + rest), "next": rest}
 
 
@@ -1261,6 +1262,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--key-size", action="store_true",
                    help="a change that makes key frames smaller: accepted up to a score of "
                         f"+{adoption.KEY_SIZE_ALLOWANCE} (owner, 2026-11-29)")
+    p.add_argument("--unify", action="store_true",
+                   help="a unification move (a setting made uniform across codecs or monotone "
+                        "along a ladder, a special case removed): accepted up to a score of "
+                        f"+{adoption.UNIFY_ALLOWANCE} (owner, 2026-11-30, shared first)")
     p.add_argument("--draw", metavar="SEED", help="the clip draw (default: the UTC date, so "
                                                   "the clips rotate daily)")
     p.add_argument("--disjoint-from", action="append", default=[], metavar="RESULT.json",
