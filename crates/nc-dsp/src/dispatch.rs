@@ -466,6 +466,20 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.isa.has_neon() && std::arch::is_aarch64_feature_detected!("i8mm") {
+            // SAFETY: the runtime feature check enables I8MM.
+            if unsafe {
+                crate::av1_intra::neon_i8mm_filter::try_predict(
+                    (edges.above_row(), edges.left_column(), edges.corner()),
+                    (edges.size(), edges.size()),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx512 {
             // SAFETY: the table was built for the full Ice Lake feature set.
@@ -630,6 +644,21 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.isa.has_neon() && std::arch::is_aarch64_feature_detected!("i8mm") {
+            let (above, left, corner) = edges.edges();
+            // SAFETY: the runtime feature check enables I8MM.
+            if unsafe {
+                crate::av1_intra::neon_i8mm_filter::try_predict(
+                    (above, left, corner),
+                    edges.shape(),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx512 {
             let (above, left, corner) = edges.edges();
