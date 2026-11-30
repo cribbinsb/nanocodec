@@ -728,6 +728,26 @@ impl CoeffCdfs {
         }
     }
 
+    /// Code one transform block's coefficients to a [`crate::range_coder::SymbolWriter`],
+    /// taking the branch-free deferred-adapt fast path when active.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_block(
+        &mut self,
+        w: &mut crate::range_coder::SymbolWriter,
+        tx: TxSize,
+        plane: PlaneType,
+        syntax: TypeSyntax,
+        ctx: TxbContext,
+        levels: &[i16],
+        eob: usize,
+    ) -> u8 {
+        if let Some(mut fast) = w.deferred_adapt_sink() {
+            self.write(&mut fast, tx, plane, syntax, ctx, levels, eob)
+        } else {
+            self.write(w, tx, plane, syntax, ctx, levels, eob)
+        }
+    }
+
     /// Code one transform block's coefficients (AV1 §5.11.39), including the
     /// luma transform type, whose alphabet differs for intra and inter
     /// blocks. `levels` are signed, in libaom layout. Returns the entropy
@@ -1095,8 +1115,8 @@ fn dense_square(tx: TxSize, eob: usize) -> bool {
     let side = tx.width_log2();
     cfg!(target_arch = "x86_64")
         && side == tx.height_log2()
-        && side <= 4
-        && eob >= if side == 2 { 12 } else { tx.coded_area() / 2 }
+        && matches!(side, 3 | 4)
+        && eob >= tx.coded_area() / 2
 }
 
 /// The map for the largest coded transform.

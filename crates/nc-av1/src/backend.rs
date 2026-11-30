@@ -4282,7 +4282,7 @@ impl Av1Backend {
                     (plane == 0).then(|| tx.width_log2().max(tx.height_log2())),
                     || nonzero_levels(levels, residual.eob),
                 );
-                self.cdfs.coeff.write(
+                self.cdfs.coeff.write_block(
                     &mut self.writer,
                     tx,
                     plane_type,
@@ -4877,7 +4877,7 @@ impl Av1Backend {
             let levels = &self.scratch.tree_levels[offset..offset + coded_area];
             self.node_trials
                 .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, eob));
-            let value = self.cdfs.coeff.write(
+            let value = self.cdfs.coeff.write_block(
                 &mut self.writer,
                 tx,
                 PlaneType::Luma,
