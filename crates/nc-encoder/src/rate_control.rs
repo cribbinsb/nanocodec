@@ -889,6 +889,8 @@ pub(crate) struct RateController {
     r1_rd_split: bool,
     r1_lambda_scale: f64,
     startup_temporal_ref: f64,
+    /// `rate.first_key_bits_per_pixel` (0 = the codec's calibration).
+    first_key_bits_per_pixel: f64,
     last_refine_applied: bool,
     last_refine_mean_qp: f64,
     frame_min_quantizer: u32,
@@ -1091,6 +1093,7 @@ impl RateController {
             r1_rd_split: params.r1_rd_split >= 0.5,
             r1_lambda_scale: f64::from(params.r1_lambda_scale),
             startup_temporal_ref: f64::from(params.startup_temporal_ref),
+            first_key_bits_per_pixel: f64::from(params.first_key_bits_per_pixel),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,
             frame_min_quantizer: 0,
@@ -2281,11 +2284,16 @@ impl RateController {
         }
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
+        let calibrated = if key && self.first_key_bits_per_pixel > 0. {
+            self.first_key_bits_per_pixel
+        } else {
+            self.calibration.bootstrap_bits_per_pixel
+        };
         let bpp = self
             .settings
             .config
             .initial_bits_per_pixel
-            .unwrap_or(self.calibration.bootstrap_bits_per_pixel);
+            .unwrap_or(calibrated);
         let temporal_scale = if !key && self.startup_temporal_ref > 0. {
             (hint.temporal / hint.spatial.max(1.) / self.startup_temporal_ref).clamp(1., 4.)
         } else {
@@ -3713,6 +3721,27 @@ mod tests {
                 &LayerShare::WHOLE,
             ) > flat.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE)
         );
+    }
+    #[test]
+    fn first_key_prior_replaces_the_calibration_for_the_first_key_only() {
+        let first_two = |overrides: &[(&str, f32)]| {
+            let mut r = controller_with(500_000, overrides);
+            let key = r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            (key, r.bootstrap_step(false, HINT, 1e5))
+        };
+        let (calibrated_key, calibrated_inter) = first_two(&[]);
+        let calibration = RateModel::QP.bootstrap_bits_per_pixel as f32;
+        // The calibration's own value as the parameter plans the same key.
+        assert_eq!(
+            first_two(&[("rate.first_key_bits_per_pixel", calibration)]).0,
+            calibrated_key
+        );
+        // A lower prior (a codec whose keys code in fewer bits) plans a finer first key
+        // and leaves the first inter frame's bootstrap alone.
+        let (lower_key, lower_inter) =
+            first_two(&[("rate.first_key_bits_per_pixel", calibration * 0.6)]);
+        assert!(lower_key < calibrated_key);
+        assert_eq!(lower_inter, calibrated_inter);
     }
     #[test]
     fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {

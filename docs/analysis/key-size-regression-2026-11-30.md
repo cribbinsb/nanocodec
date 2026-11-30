@@ -257,3 +257,136 @@ lookahead). Under the benchmark's no-lookahead rule, any first-key cap pays this
 - `~/nanocodec-data/scratch/keysize-1130/` (`days.py`, `periodic.py`);
 - the worktree `keysize-1130/ks/` (`run.py` encodes on the box, `mkjobs.py`, `analyze.py`,
   `perclip.py`, `res1.jsonl`, `res2.jsonl`).
+
+## 6. Why HEVC and VVC seemed to pay more for the cap (owner challenge, 2026-11-30)
+
+**Question.** Sections 3 and 5 had HEVC/VVC (+1.2 / +1.6 %) and VP9 (+0.7 %) paying more than
+H.264, AV1 and AV2 (+0.1..+0.2 %) for the 12-frame cap. Is that noise, or a defect in how
+those codecs handle a capped key?
+
+**Runs** (free, build box, 3776 encodes, 405 s).
+- All 30 history clips, every class, 4 rates each. The conditions are those of section 3.
+- One build, main 0447354e3 plus one off-by-default parameter (below).
+- HEVC and VVC run at fast as well as medium, so the rung is not a confound.
+- Columns:
+  - "spend" is the first key's bytes over the budget rate control planned for it;
+  - "share" is its share of the 1 s buffer;
+  - the BD-rates are PSNR-YUV, per clip, against the rung's shipped arm.
+
+### The defect: H.264, HEVC and VVC share one first-key prior
+
+A first key has no rate model yet. Its quantizer comes from `bootstrap_step`, using the codec's
+`RateModel::bootstrap_bits_per_pixel`: the bits per pixel the codec is assumed to spend at the
+seed quantizer. H.264, HEVC and VVC all use the shared QP value, 0.08 (`RateModel::QP`). AV2 has
+its own.
+
+HEVC and VVC code a key in fewer bits than H.264 at the same QP, so the shared prior over-predicts
+their keys. Their first key is planned too coarse and leaves its budget unspent:
+
+| rung | first-key spend, shipped | spend at cap 12 | share at cap 12 |
+|---|---|---|---|
+| H.264 fast | 0.91 | 0.90 | 0.39 |
+| AV1 medium | 0.93 | 0.93 | 0.40 |
+| AV2 fast | 0.90 | 0.94 | 0.39 |
+| VP9 medium | 1.03 | 1.04 | 0.45 |
+| **HEVC fast / medium** | **0.81 / 0.79** | **0.81 / 0.75** | **0.34 / 0.33** |
+| **VVC fast / medium** | **0.86 / 0.84** | **0.83 / 0.81** | **0.36 / 0.35** |
+
+So under the same 12-frame cap, HEVC's and VVC's first key was 15-20 % smaller than the cap
+allows. That is a harder cap than the other codecs get, and its cost came out larger.
+
+**An example frame** (static video call vcd2 80e6…, 403 kbit/s). H.264 and HEVC both chose QP 31
+for the capped key. H.264's key spent 76 % of its budget and HEVC's 52 %. Frames 0-11 (bytes
+in mean frames, PSNR-YUV):
+- H.264: key 9.0 at 40.9 dB, refinement frame 13.6 at 43.9 dB;
+- HEVC: key 6.2 at 41.2 dB, refinement frame 14.6 at 44.7 dB;
+- VVC: key 7.0 at 41.5 dB, refinement 13.5 at 44.8 dB.
+
+### What the refinement does in each codec
+
+The refinement frame (`refine_frame 2`, `refine_qp 9`) recovers detail in HEVC and VVC as it
+does in H.264:
+- **Gain:** +3.0..+3.5 dB on frame 2, in all three codecs.
+- **QP:** the refinement frame sits 8 QP below the key in all three (31 → 23), on one QP scale.
+- **Cost:** 13.5-14.6 mean frames.
+- **Coding tools:** the R1 overrides (`r1_inter_min_3`, `r1_rd_split`, `r1_lambda_scale`) are set
+  in the engine (`encoder.rs`, planner and decision parameters), so every codec receives them.
+  Only AV1 also implements `set_r1_refine`, which turns off its skip bias. No other codec has
+  that skip bias.
+
+So suspects (a), (c) and (d) show no defect.
+
+### Testing the prior
+
+The new parameter `rate.first_key_bits_per_pixel` (default 0 = the codec's calibration) changes
+the first key's prior only. Every result is the per-clip BD-rate against the rung's shipped arm,
+30 clips.
+
+| rung | arm | spend | share | median | mean | p25 / p75 | clips over +3 % |
+|---|---|---|---|---|---|---|---|
+| H.264 fast | cap 12 | 0.90 | 0.39 | +0.25 | +1.30 | -1.10 / +3.43 | 9 |
+| AV1 medium | cap 12 | 0.93 | 0.40 | -0.08 | +0.23 | -1.09 / +1.13 | 3 |
+| AV2 fast | cap 12 | 0.94 | 0.39 | +0.74 | +0.53 | -0.46 / +2.18 | 3 |
+| VP9 medium | cap 12 | 1.04 | 0.45 | +0.64 | +0.42 | -0.80 / +2.50 | 6 |
+| HEVC fast | cap 12 | 0.81 | 0.34 | +2.00 | +2.48 | -0.18 / +4.16 | 12 |
+| HEVC fast | cap 12, prior 0.065 | 0.98 | 0.41 | **+0.96** | +1.18 | +0.18 / +2.10 | 5 |
+| HEVC medium | cap 12 | 0.75 | 0.33 | +0.88 | +1.42 | -0.31 / +2.07 | 6 |
+| HEVC medium | cap 12, prior 0.065 | 0.96 | 0.40 | **+0.41** | +0.71 | -0.37 / +1.10 | 2 |
+| VVC fast | cap 12 | 0.83 | 0.36 | +0.60 | +0.54 | -0.63 / +2.31 | 0 |
+| VVC fast | cap 12, prior 0.065 | 1.05 | 0.45 | **-0.73** | -0.36 | -1.58 / +1.03 | 1 |
+| VVC medium | cap 12 | 0.81 | 0.35 | +0.93 | +0.93 | +0.01 / +1.91 | 2 |
+| VVC medium | cap 12, prior 0.065 | 1.02 | 0.44 | **+0.23** | +0.26 | -0.82 / +1.26 | 3 |
+| HEVC fast / medium | no cap, prior 0.06 | 1.03 / 1.02 | 0.62 / 0.63 | -0.69 / -0.45 | -0.64 / -0.73 | | 0 / 0 |
+| VVC fast / medium | no cap, prior 0.06 | 1.09 / 1.05 | 0.69 / 0.66 | -0.69 / -0.47 | -0.62 / -0.76 | | 0 / 1 |
+| HEVC fast / medium | cap 12, scaling lists off | 0.83 / 0.77 | 0.36 / 0.34 | +0.49 / +0.36 | +0.31 / +0.22 | | 6 / 5 |
+| HEVC fast / medium | no cap, scaling lists off | | | -0.06 / -0.29 | -1.39 / -0.96 | | 0 / 0 |
+
+At a prior of 0.055 the HEVC and VVC first keys overshoot their plan: spend 1.12-1.22, a share
+of 0.48-0.53, close to uncapped. That arm does not compare at equal size, and it is left out of
+the table.
+
+**Readings.**
+- **The prior is a defect, and it explains much of the HEVC/VVC excess.** With the first-key
+  prior at 0.065, HEVC's and VVC's first keys spend their plan as H.264's do (0.96-1.05) and
+  reach the same share, 0.40-0.45. The cap then costs HEVC +0.4..+1.0 % and VVC -0.7..+0.2 %
+  (median), against +2.0 / +0.9 % and +0.6 / +0.9 % before.
+- **The prior also costs the shipped encoder.** Uncapped, a better prior alone gains
+  -0.45..-0.69 % (median) in HEVC and VVC: today's keys there are coded coarser than their
+  budget affords. That fix makes the uncapped key larger (share 0.62-0.69). Its natural pair is
+  the cap.
+- **The rest is noise and clip mix.**
+  - On 30 clips, H.264's cap cost has a mean of +1.30 %, with 9 clips over +3 % (the static and
+    video-call class). The 7-clip +0.2 % of section 3 was the draw.
+  - Per-clip interquartile ranges are 2-4 points. With the prior fixed, the six codecs' medians
+    (-0.7..+1.0) do not differ beyond that noise.
+  - VP9 is not a VP9 defect: its key spends its plan (1.03), and its cost is in line with the
+    others.
+- **Scaling lists (b) are not the cause.**
+  - HEVC's cap cost with the lists off (measured against the uncapped arm, lists off) is
+    +0.90 / +0.63 % median.
+  - The lists' own effect is one texture clip (-20 % off, all else about 0). That is a
+    separate lead, not part of the cap's cost.
+
+### Proposal: one R2 setup on every codec and rung
+
+The owner's goal is one setup: the same cap, refinement and values everywhere.
+1. **Calibrate the first-key prior per codec,** so that every codec's first key spends its plan.
+   - HEVC and VVC get their own value (about 0.065 by these runs; AV2 already has its own). A
+     `first_key_bits_per_pixel` in `RateModel`, or the codec's `bootstrap_bits_per_pixel` if
+     the first inter frame should move with it.
+   - This is a codec calibration (its bits per QP), not a tuning difference.
+   - It changes every HEVC and VVC stream's first key. Uncapped it measured -0.45..-0.69 %, but
+     it enlarges the key, so it should land together with step 2.
+2. **The whole R2 bundle on every codec and rung.**
+   - The values: `key_cap_frames_first 12`, `first_key_keep_loan 1`,
+     `first_key_cold_learn_damp 0.7`, `first_key_refine_qp 9`, `refine_frame 2`, shoulders 1,
+     `cam_scale 2`, and r1 1 / 1 / 0.7.
+   - With step 1, the free runs put it at a buffer share of 0.39-0.45 everywhere.
+   - Its cost against main is about -0.7..+1.0 % PSNR (median, 30 clips).
+3. **Screen 1 and 2 together** on the 64-clip adoption screen with `--key-size`, on both chips.
+   - That screen gives real J and CPU. In VP9 and VVC the refinement adds CPU at the rungs where
+     it is off today.
+   - The screen can set `rate.first_key_bits_per_pixel=0.065` on HEVC and VVC without a build.
+
+**Landed.** Only the parameter `rate.first_key_bits_per_pixel` (default 0, so streams are
+unchanged), with a unit test.

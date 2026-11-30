@@ -1540,6 +1540,13 @@ param_group! {
         // H.264 -0.74, VVC -0.53 (HEVC, VP9 below in the remediation doc), the clips within
         // about +-0.6 but one 10 fps dark start at about -12: a heavy-tailed coin flip, not a
         // front gain (docs/analysis/remediation-2026-11-28.md "Wide re-check").
+        /// The first key's prior, in bits per pixel at the seed quantizer, in place of the
+        /// codec's calibration (`RateModel::bootstrap_bits_per_pixel`, which also seeds
+        /// the first inter frame). H.264, HEVC and VVC share one calibration, and capped
+        /// HEVC and VVC first keys spend only 72-77 % of their budget against H.264's 88 %
+        /// (docs/analysis/key-size-regression-2026-11-30.md): this measures a codec's own.
+        first_key_bits_per_pixel: 0.0, [0.0, 1.0],
+            "rate control: bits per pixel at the seed quantizer that the first key's plan assumes (0 = the codec's calibration): lower plans the first key finer, closer to its budget where the calibration over-predicts",
         startup_temporal_ref: 0.0, [0.0, 1.0],
             "rate control: when > 0, scale frame-1 inter `bootstrap_step` `reference_bits` upward by `(temporal_hint / spatial_hint / this).clamp(1.0, 4.0)` so high-motion starts do not overshoot",
         // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,

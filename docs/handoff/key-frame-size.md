@@ -98,6 +98,22 @@ grew between 0.9.0 and 11-29 in every codec.**
     - **Periodic caps bind at their values.** 0.9.0 had 0.4 everywhere, so keys sat at a share
       of about 0.38 (p90 0.44). The reset and replay re-landed caps of 0.6-1.0, and the 11-29
       p90s sit at those caps. AV2 medium kept 0.4, and its periodic keys are unchanged.
+15. **11-30 HEVC/VVC cap cost: a prior defect, plus noise**
+    (`key-size-regression-2026-11-30.md` §6). 30 clips x 4 rates, free, PSNR only.
+    - **The defect.** H.264, HEVC and VVC share one first-key prior
+      (`RateModel::QP.bootstrap_bits_per_pixel` 0.08). HEVC and VVC first keys spend only
+      75-86 % of their plan, against 90-104 % in H.264, AV1, AV2 and VP9. So under the 12-frame
+      cap their key is 15-20 % smaller (share 0.33-0.36 against 0.39-0.40).
+    - **The fix.** A first-key prior of 0.065 restores spend and share. The cap's median cost then
+      falls: HEVC fast +2.00 → +0.96 %, HEVC medium +0.88 → +0.41 %, VVC fast +0.60 → -0.73 %,
+      VVC medium +0.93 → +0.23 %.
+    - **Uncapped,** the better prior alone gains -0.45..-0.69 % in HEVC and VVC, but it makes
+      their keys larger.
+    - **The rest is per-clip noise.** H.264's cap cost on 30 clips has a mean of +1.30 %, with
+      9 static or video-call clips over +3 %.
+    - **No defect** in the refinement frame (+3.0..+3.5 dB, 8 QP below the key, in all three
+      codecs), in the R1 overrides (engine-level), in scaling lists, or in VP9 (spend 1.03).
+    - **Landed:** the knob `rate.first_key_bits_per_pixel` (default 0, streams unchanged).
 
 ## Measurement lessons that bear on key-size decisions
 
@@ -109,13 +125,16 @@ grew between 0.9.0 and 11-29 in every codec.**
 
 ## Open (2026-11-30)
 
-- **Diagnosis done (item 14). The owner decides the screens**, each on the 64-clip adoption
-  screen with `--key-size` and both chips:
-  - (1) the R2 bundle with its 12-frame cap at every rung where it is off (the 0.9.0 first key);
-  - (2) caps of 7-9 frames, toward 2x the references;
-  - (3) periodic `rate.key_cap_buffer` 0.4 again.
-
-  None is within the +0.3 allowance on the evidence so far at H.264, HEVC and VVC (cap) or on the
-  replay screens (periodic 0.4: +0.33..+1.09). The free runs scored PSNR only, so J is unmeasured.
+- **Proposal: one R2 setup everywhere (owner: uniformity).** The owner decides the screen.
+  - The same bundle on every codec and rung: `key_cap_frames_first 12`, keep-loan 1, cold damp
+    0.7, `refine_qp 9`, `refine_frame 2`, shoulders 1, `cam_scale 2`, r1 1 / 1 / 0.7.
+  - Each codec's first-key prior calibrated so that its key spends its plan. HEVC and VVC need
+    about 0.065; the screen can set `rate.first_key_bits_per_pixel` without a build.
+  - Free-run cost: about -0.7..+1.0 % PSNR (median), for a first-key share of 0.39-0.45 in
+    every codec.
+  - To screen it as one bundle: the 64-clip adoption screen with `--key-size`, both chips, CPU
+    priced.
+  - Periodic keys: `rate.key_cap_buffer` 0.4 again is the 0.9.0 state (+0.33..+1.09 on the
+    replay screens).
 - AV2 slow periodic keys uncapped.
 - Fireworks clip (`wm_night_shanghai_bund`): key 9.8 kB at 41 dB vs x264 2.7 kB at 30 dB.
