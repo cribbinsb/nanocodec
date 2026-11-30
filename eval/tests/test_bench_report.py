@@ -218,6 +218,17 @@ def test_canary_drift_refuses_the_box_and_its_points_lose_only_their_speed(tmp_p
                                              for u in result["untimed_points"])
 
 
+def test_a_dev_screen_keeps_a_box_whose_canaries_drift_a_few_percent():
+    """The dev bound (DEV_REFERENCE_DIVERGENCE) widens V6's canary limits too: a 5 % drift
+    refuses a benchmark box, not a dev screen's; a broken box (25 %) is refused by both."""
+    def canaries(end):
+        return [{"box": "b", "canary": w, "id": f"canary-{w}|x", "cpu_s": t}
+                for w, t in (("start", 1.0), ("middle", 1.0), ("end", end))]
+    assert report.canary_failures(canaries(1.05))
+    assert not report.canary_failures(canaries(1.05), report.DEV_REFERENCE_DIVERGENCE)
+    assert report.canary_failures(canaries(1.25), report.DEV_REFERENCE_DIVERGENCE)
+
+
 def test_the_replay_counts_frames_over_the_bucket():
     # a 1 s bucket at 100 kbps, starting full on the decoder side: a 2-buffer first frame
     out = report.replay([25_000] + [400] * 29, 100, 30, 1.0)

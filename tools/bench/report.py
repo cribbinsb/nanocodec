@@ -501,7 +501,7 @@ def timed_records(series: str, records: list[dict], divergence: float = REFERENC
         raise ReportRefusal(f"V6: {series} has no canary records")
     if canaries:  # a timed series (an untimed packed run has neither)
         normalise(canaries, factors)
-        refused |= canary_failures(list(canaries.values()))
+        refused |= canary_failures(list(canaries.values()), divergence)
     slow = check_machine(series, records)
     valid = [r for r in bracketed(records)
              if SPEED_UNCHECKED or (not refused_window(r, refused, factors)
@@ -548,8 +548,16 @@ def check_machine(series: str, records: list[dict]) -> set[tuple[str, str]]:
     return slow
 
 
-def canary_failures(records: list[dict]) -> dict[str, str]:
-    """V6: the boxes whose canary set, at its middle or end, drifted from its own start."""
+def canary_failures(records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                    ) -> dict[str, str]:
+    """V6: the boxes whose canary set, at its middle or end, drifted from its own start. The
+    limits scale with the reference `divergence` the caller allows: the benchmark's
+    CANARY_SET and CANARY_ONE at REFERENCE_DIVERGENCE, a dev screen's five times wider at
+    DEV_REFERENCE_DIVERGENCE (owner, 2026-11-29: a dev screen refuses only a broken box;
+    2026-11-30: drifts of 2.5-4.3 % on c8g boxes left whole clips untimed and screens on
+    NO VERDICT after their one retry)."""
+    scale = divergence / REFERENCE_DIVERGENCE
+    set_limit, one_limit = CANARY_SET * scale, CANARY_ONE * scale
     runs: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list)))
     for r in records:
@@ -566,7 +574,7 @@ def canary_failures(records: list[dict]) -> dict[str, str]:
                 continue
             overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
             worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
-            if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:
+            if abs(overall - 1) > set_limit or abs(worst[1] - 1) > one_limit:
                 failures[box] = (f"V6: {box} canaries at {where}: set {overall:.3f}, "
                                  f"{worst[0]} {worst[1]:.3f}")
     return failures
