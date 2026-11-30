@@ -33,6 +33,29 @@ def test_headroom_is_split_by_demand_and_the_rest_goes_to_the_chip_that_wants_it
     assert size(5, free_vcpu=-200) == (0, "headroom")
 
 
+def test_the_stop_lines_room_is_split_by_demand_too():
+    """2026-11-30: with the stop line shared, the chip that launched first took all 18
+    boxes it allowed and the other chip none."""
+    assert devpool.size(103, 106, 800, 0, 0, 0, 80, 8, affordable=18) == (8, "stop line")
+    assert devpool.size(103, 106, 800, 18, 0, 0, 80, 8, affordable=18) == (8, "stop line")
+    assert devpool.size(103, 0, 800, 0, 0, 0, 80, 8, affordable=18) == (18, "stop line")
+    assert devpool.size(5, 5, 800, 0, 0, 0, 80, 8, affordable=18) == (5, "demand")
+
+
+def test_the_affordable_boxes_count_every_fleets_commitment(tmp_path, monkeypatch):
+    monkeypatch.setattr(fleet, "account_stop_usd", lambda: 965.0)
+    monkeypatch.setattr(fleet, "account_spent", lambda: 959.2)
+    pool = FakePool()
+    pool.commitment = tmp_path / "c8i.json"
+    budget = devpool.BOX_BUDGET_USD
+    # this chip holds 10 boxes, the other chip's pool 8, another fleet $1 of the room
+    pool.running = 10
+    (tmp_path / "c8g.json").write_text(json.dumps({"pid": os.getpid(), "usd": 8 * budget}))
+    (tmp_path / "other.json").write_text(json.dumps({"pid": os.getpid(), "usd": 1.0}))
+    assert devpool.affordable_boxes(pool, 10, 8) == devpool.math.floor(
+        (965.0 - 959.2 - 1.0) / budget)
+
+
 def test_the_cap_bounds_it():
     assert size(400, free_vcpu=4000, cap=48) == (48, "cap")
 
@@ -65,6 +88,7 @@ class FakePool:
 def test_the_sizer_grows_at_once_and_shrinks_after_the_hold(tmp_path, monkeypatch):
     monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
     monkeypatch.setattr(devpool, "gpu_waiting", lambda: 0)
+    monkeypatch.setattr(devpool, "affordable_boxes", lambda *_a: 1000)
     devpool.pool_dir("c8i").mkdir(parents=True)
     pool = FakePool()
     sizer = devpool.Sizer("c8i", pool, FakeRoom(), 48, hold_s=600)

@@ -1339,7 +1339,8 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   its unsettled units back (fleet's rule) and its slot launches a replacement while the
   account's stop line allows (every running box counted at its $0.32 cap, both chips' pools and
   any other live fleet's: `fleet.COMMITMENTS`, one file per fleet, checked and written under
-  one lock). With
+  one lock; each driver's target also takes only its demand's share of the boxes the stop
+  line's room allows both pools, `devpool.affordable_boxes`). With
   nothing queued for `--idle-minutes` (20) the pool stops its boxes and ends. Release builds
   come from aws_cpu_ab's build cache, built once per commit and architecture.
 - **Scoring on the PC (`localscore`):** each pass runs in an 8G scope with its in-memory decodes

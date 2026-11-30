@@ -377,20 +377,36 @@ def fleet_args(series: str, boxes: int) -> argparse.Namespace:
 # --- the size ------------------------------------------------------------------------------
 
 def size(demand: int, other_demand: int, free_vcpu: int, actual: int, other_actual: int,
-         gpu_waiting: int, cap: int, box_vcpus: int) -> tuple[int, str]:
+         gpu_waiting: int, cap: int, box_vcpus: int,
+         affordable: int | None = None) -> tuple[int, str]:
     """(target boxes, the limit that set it) for one chip. The pools may hold the free spot
-    vCPU and the boxes both already hold; this chip takes its demand's share of that, or what
+    vCPU and the boxes both already hold, and at most `affordable` boxes between them (the
+    stop line's room, `affordable_boxes`); this chip takes its demand's share of that, or what
     the other chip's demand leaves, whichever is more. With the GPU's scoring queue over
     GPU_BACKLOG_ROUNDS rounds the target stays at most `actual` (no growth, no forced shrink)."""
     room = max(0, free_vcpu) // box_vcpus + actual + other_actual
+    bound = "headroom"
+    if affordable is not None and affordable < room:
+        room, bound = max(0, affordable), "stop line"
     total = demand + other_demand
     share = room if total == 0 else max(room * demand // total, room - other_demand)
-    limits = {"demand": demand, "headroom": share, "cap": cap}
+    limits = {"demand": demand, bound: share, "cap": cap}
     reason = min(limits, key=limits.__getitem__)  # the first of equal limits names it
     target = max(0, limits[reason])
     if target > actual and gpu_waiting > GPU_BACKLOG_ROUNDS * gpuscore.SERVICE_COMMANDS:
         return actual, "gpu"
     return target, reason
+
+
+def affordable_boxes(pool: fleet.Fleet, actual: int, other_actual: int) -> int:
+    """The boxes both chips' pools may hold under the account's stop line at BOX_BUDGET_USD
+    each: the room the ledger and every other live fleet's commitment leave, plus the boxes
+    the pools already hold. Without it the stop line went to whichever chip launched first
+    (2026-11-30: c8i took all 18 boxes the room allowed and c8g none)."""
+    others = fleet.committed_elsewhere(pool.commitment) + pool.running * BOX_BUDGET_USD
+    pools = (actual + other_actual) * BOX_BUDGET_USD  # inside `others`: given back here
+    room = fleet.account_stop_usd() - fleet.account_spent() - others + pools
+    return max(0, math.floor(room / BOX_BUDGET_USD))
 
 
 def demand_boxes(outstanding: int, jobs_per_box: float) -> int:
@@ -512,8 +528,9 @@ class Sizer:
             requested_jobs(pool_dir(other)), FALLBACK_JOBS_PER_BOX)
         waiting = gpu_waiting()
         actual = self.pool.running
+        affordable = affordable_boxes(self.pool, actual, running[other])
         raw, reason = size(demand, other_demand, free, actual, running[other], waiting,
-                           self.cap, self.box_vcpus)
+                           self.cap, self.box_vcpus, affordable)
         self.recent = [(t, v) for t, v in self.recent if now - t < self.hold_s] + [(now, raw)]
         target = max(v for _, v in self.recent)
         if target != raw:
