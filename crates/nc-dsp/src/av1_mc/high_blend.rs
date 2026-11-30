@@ -28,7 +28,48 @@ use super::{av1_compound_bias, inter_post_round, round2};
 use crate::simd::{I16FilterLanes, I16Lanes};
 
 #[cfg(target_arch = "x86_64")]
+mod mask_avx2;
+#[cfg(target_arch = "x86_64")]
 mod mask_icl;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn packed_word_pair<const LANES: usize>(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    (w, h): (usize, usize),
+    dst: &PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool {
+    matches!(depth.bits(), 10 | 12)
+        && (4..=128).contains(&w)
+        && w.is_power_of_two()
+        && (1..=128).contains(&h)
+        && (w * h).is_multiple_of(LANES)
+        && p0.stride == w
+        && p1.stride == w
+        && p0.data.len() >= w * h
+        && p1.data.len() >= w * h
+        && dst.width() >= w
+        && dst.height() >= h
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn packed_word_mask<const LANES: usize>(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    mask: Av1Mask<'_>,
+    (w, h): (usize, usize),
+    dst: &PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool {
+    !mask.sub_y
+        && w <= 64
+        && packed_word_pair::<LANES>(p0, p1, (w, h), dst, depth)
+        && mask.stride == w << usize::from(mask.sub_x)
+        && mask.data.len() >= (w * h) << usize::from(mask.sub_x)
+}
 
 const MAX_BLOCK: usize = 128;
 const DISTANCE_BITS: u32 = 4;
@@ -1136,7 +1177,11 @@ pub(super) mod x86 {
         crate::simd::avx2::I16x8,
         crate::simd::avx512_i16::I16x32
     );
-    pub(crate) use avx2_impl::AVX2_BLENDS;
+    pub(super) const AVX2_MASK_FALLBACK: super::BlendMaskFn<u16> = avx2_impl::AVX2_BLENDS.mask;
+    pub(crate) const AVX2_BLENDS: super::HighBlendFns = super::HighBlendFns {
+        mask: super::mask_avx2::blend,
+        ..avx2_impl::AVX2_BLENDS
+    };
     pub(super) const AVX512_MASK_FALLBACK: super::BlendMaskFn<u16> =
         avx512_impl::AVX512_BLENDS.mask;
     pub(crate) const AVX512_BLENDS: super::HighBlendFns = super::HighBlendFns {

@@ -116,27 +116,6 @@ unsafe fn packed<const W: usize, const SUB_X: bool>(
     }
 }
 
-#[inline]
-fn supports(
-    p0: Av1CompoundPred<'_>,
-    p1: Av1CompoundPred<'_>,
-    (w, h): (usize, usize),
-    dst: &PlaneViewMut<'_, u16>,
-    depth: BitDepth,
-) -> bool {
-    matches!(depth.bits(), 10 | 12)
-        && (4..=128).contains(&w)
-        && w.is_power_of_two()
-        && (1..=128).contains(&h)
-        && (w * h).is_multiple_of(32)
-        && p0.stride == w
-        && p1.stride == w
-        && p0.data.len() >= w * h
-        && p1.data.len() >= w * h
-        && dst.width() >= w
-        && dst.height() >= h
-}
-
 #[inline(always)]
 unsafe fn dispatch<const SUB_X: bool>(
     a: *const i16,
@@ -169,12 +148,7 @@ pub(super) unsafe fn blend(
     dst: &mut PlaneViewMut<'_, u16>,
     depth: BitDepth,
 ) {
-    if !mask.sub_y
-        && w <= 64
-        && supports(p0, p1, (w, h), dst, depth)
-        && mask.stride == w << usize::from(mask.sub_x)
-        && mask.data.len() >= (w * h) << usize::from(mask.sub_x)
-    {
+    if super::packed_word_mask::<32>(p0, p1, mask, (w, h), dst, depth) {
         let a = p0.data.as_ptr();
         let b = p1.data.as_ptr();
         let weights = mask.data.as_ptr();
@@ -251,7 +225,7 @@ pub(super) unsafe fn blend_difference(
     dst: &mut PlaneViewMut<'_, u16>,
     depth: BitDepth,
 ) -> bool {
-    if !supports(p0, p1, (w, h), dst, depth) || mask.len() < w * h {
+    if !super::packed_word_pair::<32>(p0, p1, (w, h), dst, depth) || mask.len() < w * h {
         return false;
     }
     let a = p0.data.as_ptr();
