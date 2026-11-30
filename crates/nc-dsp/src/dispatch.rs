@@ -5280,7 +5280,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             assert!(
                 src.width() >= 8 && src.height() >= 8,
                 "short H.264 8x8 source"
@@ -5519,7 +5519,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             assert!(
                 src.width() >= 4 && src.height() >= 4,
                 "short H.264 4x4 source"
@@ -5566,7 +5566,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             // SAFETY: both pixel regions and the ISA are checked.
             unsafe { crate::codec_txfm::neon::h264_forward_luma_pixels(src, pred, out) };
             return;
@@ -5611,7 +5611,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.
@@ -5658,7 +5658,7 @@ impl Dsp {
             };
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.

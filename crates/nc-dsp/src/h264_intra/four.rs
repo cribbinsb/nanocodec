@@ -169,7 +169,7 @@ pub(crate) fn axial_satd(
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 | Isa::Avx512 => axial_avx2::axis_satd,
             #[cfg(target_arch = "aarch64")]
-            Isa::Neon | Isa::Sve2 => axial_neon::axis_satd,
+            isa if isa.has_neon() => axial_neon::axis_satd,
             _ => return None,
         };
         let edges = &refs.edges;
@@ -208,7 +208,7 @@ impl Kernels {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 | Isa::Avx512 => x86::KERNELS,
             #[cfg(target_arch = "aarch64")]
-            Isa::Neon | Isa::Sve2 => neon::KERNELS,
+            isa if isa.has_neon() => neon::KERNELS,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             Isa::Simd128 => wasm::KERNELS,
             _ => Self {

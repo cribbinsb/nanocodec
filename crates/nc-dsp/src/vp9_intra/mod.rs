@@ -125,7 +125,7 @@ pub(crate) fn kernel_high(isa: Isa) -> PredictHighFn {
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 | Isa::Avx512 => avx2::predict_high,
         #[cfg(target_arch = "aarch64")]
-        Isa::Neon | Isa::Sve2 => neon::predict_high,
+        isa if isa.has_neon() => neon::predict_high,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => simd128::predict_high,
         _ => reference::predict_at::<u16>,

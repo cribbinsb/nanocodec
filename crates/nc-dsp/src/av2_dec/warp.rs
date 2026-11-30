@@ -264,7 +264,7 @@ fn warp8_with_dsp(
         return false;
     };
     #[cfg(target_arch = "aarch64")]
-    if matches!(dsp.isa(), crate::Isa::Neon | crate::Isa::Sve2)
+    if dsp.isa().has_neon()
         && stride
             .checked_mul(MID_ROWS - 1)
             .and_then(|n| n.checked_add(WINDOW_STRIDE))

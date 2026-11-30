@@ -58,6 +58,17 @@ impl Isa {
         }
     }
 
+    /// Whether this checked `AArch64` ISA can use NEON kernels.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) const fn has_neon(self) -> bool {
+        match self {
+            Isa::Neon => true,
+            #[cfg(target_os = "linux")]
+            Isa::Sve2 => true,
+            _ => false,
+        }
+    }
+
     /// The fastest supported ISA.
     #[must_use]
     pub fn best() -> Isa {

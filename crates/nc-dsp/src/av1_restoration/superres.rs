@@ -283,7 +283,7 @@ impl Av1Superres {
         #[cfg(target_arch = "x86_64")]
         let (vector, window) = (matches!(isa, Isa::Avx2 | Isa::Avx512), avx2::SOURCE_WINDOW);
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        let (vector, window) = (matches!(isa, Isa::Neon | Isa::Sve2), neon::SOURCE_WINDOW);
+        let (vector, window) = (isa.has_neon(), neon::SOURCE_WINDOW);
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         let (vector, window) = (isa == Isa::Simd128, simd128::SOURCE_WINDOW);
         #[cfg(any(

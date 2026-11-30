@@ -438,12 +438,7 @@ pub fn try_predict_word_directional(
     #[cfg(target_arch = "x86_64")]
     let valid_isa = matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512);
     #[cfg(target_arch = "aarch64")]
-    let valid_isa = match dsp.isa() {
-        crate::Isa::Neon => true,
-        #[cfg(target_os = "linux")]
-        crate::Isa::Sve2 => true,
-        _ => false,
-    };
+    let valid_isa = dsp.isa().has_neon();
     if !valid_isa
         || flags & ANGLE_IS_LUMA == 0
         || flags & ANGLE_MULTI_MRL_FLAG != 0
