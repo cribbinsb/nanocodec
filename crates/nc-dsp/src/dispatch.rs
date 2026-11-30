@@ -5495,6 +5495,15 @@ impl Dsp {
         unsafe { (self.codec_txfm.nonzero_mask)(levels) }
     }
 
+    /// Bit `i` set when the coefficient at H.264 4×4 frame scan index
+    /// `i` is non-zero. The input block is in raster order.
+    #[must_use]
+    pub fn h264_scan_mask_4x4(&self, levels: &[i16; 16]) -> u16 {
+        // SAFETY: the fixed array covers the full coefficient block and
+        // the table matches the CPU's supported ISA.
+        unsafe { (self.codec_txfm.h264_scan_mask_4x4)(levels) }
+    }
+
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
     pub fn h264_quantize_8x8(&self, coeffs: &mut [i16; 64], q: &H264Quantizer) -> u32 {
         // SAFETY: as for `hevc_forward`.

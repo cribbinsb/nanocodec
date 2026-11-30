@@ -5,6 +5,33 @@
 /// H.264 frame zig-zag scan for a 4×4 coefficient block (§8.5.6, Table 8-13).
 pub const H264_ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
+/// Each byte of a 4x4 raster significance mask, permuted into zig-zag
+/// order. Two loads replace the per-nonzero bit walk during 4x4 RD pricing.
+const ZIGZAG_MASKS_4X4: [[u16; 256]; 2] = {
+    let mut table = [[0; 256]; 2];
+    let mut index = 0;
+    while index < H264_ZIGZAG_4X4.len() {
+        let pos = H264_ZIGZAG_4X4[index];
+        let (byte, bit) = (pos / 8, pos % 8);
+        let mut mask = 0;
+        while mask < 256 {
+            if mask & (1 << bit) != 0 {
+                table[byte][mask] |= 1 << index;
+            }
+            mask += 1;
+        }
+        index += 1;
+    }
+    table
+};
+
+/// Scalar scan mask for the full 4×4 block.
+pub(super) fn scalar_scan_mask(levels: &[i16; 16]) -> u16 {
+    let raster = super::generic::nonzero_mask(levels) as u16;
+    ZIGZAG_MASKS_4X4[0][usize::from(raster as u8)]
+        | ZIGZAG_MASKS_4X4[1][usize::from((raster >> 8) as u8)]
+}
+
 /// Raster indices of the four 4×4 blocks in one 8×8 macroblock quadrant.
 #[must_use]
 pub const fn h264_blocks_of_8x8(quadrant: usize) -> [usize; 4] {
@@ -125,8 +152,8 @@ fn run_matches(mask: u32) -> [u32; 3] {
 #[cfg(target_arch = "x86_64")]
 mod x86 {
     use core::arch::x86_64::{
-        _mm_abs_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_packs_epi16, _mm_set1_epi8,
-        _mm_shuffle_epi8, _mm_slli_epi16, _mm_testz_si128,
+        __m128i, _mm_abs_epi8, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_packs_epi16,
+        _mm_set1_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi16, _mm_testz_si128,
     };
 
     use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
@@ -138,16 +165,31 @@ mod x86 {
         adjacent.count_ones() + short.count_ones() + medium.count_ones()
     }
 
-    #[target_feature(enable = "avx2,popcnt")]
+    #[target_feature(enable = "avx2")]
     #[inline]
-    fn block_cost(levels: &[i16; 16]) -> Option<u32> {
-        // SAFETY: the two loads consume exactly sixteen levels.
-        let values = unsafe {
+    fn pack_levels(levels: &[i16; 16]) -> __m128i {
+        // SAFETY: each load consumes eight entries of the fixed-size block.
+        unsafe {
             _mm_packs_epi16(
                 _mm_loadu_si128(levels.as_ptr().cast()),
                 _mm_loadu_si128(levels.as_ptr().add(8).cast()),
             )
-        };
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(in crate::codec_txfm) unsafe fn scan_mask(levels: &[i16; 16]) -> u16 {
+        // Signed saturation preserves exactly which entries are zero.
+        // SAFETY: the shuffle table contains sixteen bytes.
+        let scan = unsafe { _mm_loadu_si128(SCAN.as_ptr().cast()) };
+        let ordered = _mm_shuffle_epi8(pack_levels(levels), scan);
+        !(_mm_movemask_epi8(_mm_cmpeq_epi8(ordered, _mm_setzero_si128())) as u16)
+    }
+
+    #[target_feature(enable = "avx2,popcnt")]
+    #[inline]
+    fn block_cost(levels: &[i16; 16]) -> Option<u32> {
+        let values = pack_levels(levels);
         if _mm_testz_si128(values, values) != 0 {
             return None;
         }
@@ -174,27 +216,50 @@ mod x86 {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub(super) use x86::avx2;
+pub(super) use x86::{avx2, scan_mask as avx2_scan_mask};
 
 #[cfg(target_arch = "aarch64")]
 mod arm {
     use core::arch::aarch64::{
-        vabsq_s8, vaddv_u8, vget_high_u8, vget_low_u8, vld1q_s16, vld1q_u8, vmaxvq_u8, vmulq_u8,
-        vqmovn_high_s16, vqmovn_s16, vqtbl1q_u8, vreinterpretq_u8_s8,
+        int8x16_t, uint8x16_t, vabsq_s8, vaddv_u8, vandq_u8, vget_high_u8, vget_low_u8, vld1q_s16,
+        vld1q_u8, vmaxvq_u8, vmulq_u8, vqmovn_high_s16, vqmovn_s16, vqtbl1q_u8,
+        vreinterpretq_u8_s8, vtstq_u8,
     };
 
     use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
 
+    /// Bit `i % 8` of each byte in the scan mask.
+    const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn pack_levels(levels: &[i16; 16]) -> int8x16_t {
+        // SAFETY: each load consumes eight entries of the fixed-size block.
+        unsafe {
+            let low = vqmovn_s16(vld1q_s16(levels.as_ptr()));
+            vqmovn_high_s16(low, vld1q_s16(levels.as_ptr().add(8)))
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn assemble_mask(bits: uint8x16_t) -> u16 {
+        u16::from(vaddv_u8(vget_low_u8(bits))) | (u16::from(vaddv_u8(vget_high_u8(bits))) << 8)
+    }
+
+    #[target_feature(enable = "neon")]
+    pub(in crate::codec_txfm) unsafe fn scan_mask(levels: &[i16; 16]) -> u16 {
+        let values = vreinterpretq_u8_s8(pack_levels(levels));
+        // SAFETY: both tables have sixteen bytes.
+        let (scan, weights) = unsafe { (vld1q_u8(SCAN.as_ptr()), vld1q_u8(WEIGHTS.as_ptr())) };
+        let ordered = vqtbl1q_u8(values, scan);
+        assemble_mask(vandq_u8(vtstq_u8(ordered, ordered), weights))
+    }
+
     #[target_feature(enable = "neon")]
     #[inline]
     fn block_cost(levels: &[i16; 16]) -> Option<u32> {
-        /// Bit `i % 8` of mask byte `i / 8`: the sum of each half is a byte mask.
-        const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        // SAFETY: the two loads consume exactly sixteen levels.
-        let values = unsafe {
-            let low = vqmovn_s16(vld1q_s16(levels.as_ptr()));
-            vqmovn_high_s16(low, vld1q_s16(levels.as_ptr().add(8)))
-        };
+        let values = pack_levels(levels);
         let magnitudes = vreinterpretq_u8_s8(vabsq_s8(values));
         match vmaxvq_u8(magnitudes) {
             0 => return None,
@@ -206,8 +271,7 @@ mod arm {
             let ordered = vqtbl1q_u8(magnitudes, vld1q_u8(SCAN.as_ptr()));
             vmulq_u8(ordered, vld1q_u8(WEIGHTS.as_ptr()))
         };
-        let mask =
-            u32::from(vaddv_u8(vget_low_u8(bits))) | (u32::from(vaddv_u8(vget_high_u8(bits))) << 8);
+        let mask = u32::from(assemble_mask(bits));
         let [adjacent, short, medium] = run_matches(mask);
         // The first bit and sixteen coefficients fit each field in 17 bits.
         // One count avoids three vector round trips from scalar registers.
@@ -225,27 +289,41 @@ mod arm {
 }
 
 #[cfg(target_arch = "aarch64")]
-pub(super) use arm::neon;
+pub(super) use arm::{neon, scan_mask as neon_scan_mask};
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm {
     use core::arch::wasm32::{
-        i8x16_abs, i8x16_bitmask, i8x16_narrow_i16x8, i8x16_splat, i8x16_swizzle, i16x8_shl,
-        v128_and, v128_any_true, v128_load,
+        i8x16_abs, i8x16_bitmask, i8x16_narrow_i16x8, i8x16_ne, i8x16_splat, i8x16_swizzle,
+        i16x8_shl, v128, v128_and, v128_any_true, v128_load,
     };
 
     use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
 
     #[target_feature(enable = "simd128")]
     #[inline]
-    fn block_cost(levels: &[i16; 16]) -> Option<u32> {
-        // SAFETY: the two loads consume exactly sixteen levels.
-        let values = unsafe {
+    fn pack_levels(levels: &[i16; 16]) -> v128 {
+        // SAFETY: each load consumes eight entries of the fixed-size block.
+        unsafe {
             i8x16_narrow_i16x8(
                 v128_load(levels.as_ptr().cast()),
                 v128_load(levels.as_ptr().add(8).cast()),
             )
-        };
+        }
+    }
+
+    #[target_feature(enable = "simd128")]
+    pub(in crate::codec_txfm) unsafe fn scan_mask(levels: &[i16; 16]) -> u16 {
+        // SAFETY: the shuffle table contains sixteen bytes.
+        let scan = unsafe { v128_load(SCAN.as_ptr().cast()) };
+        let ordered = i8x16_swizzle(pack_levels(levels), scan);
+        i8x16_bitmask(i8x16_ne(ordered, i8x16_splat(0)))
+    }
+
+    #[target_feature(enable = "simd128")]
+    #[inline]
+    fn block_cost(levels: &[i16; 16]) -> Option<u32> {
+        let values = pack_levels(levels);
         if !v128_any_true(values) {
             return None;
         }
@@ -271,4 +349,4 @@ mod wasm {
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-pub(super) use wasm::simd128;
+pub(super) use wasm::{scan_mask as simd128_scan_mask, simd128};

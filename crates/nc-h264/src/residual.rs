@@ -53,23 +53,20 @@ impl Scan {
         self.order[i]
     }
 
-    /// The non-zero levels of a block as a mask over scan indices: bit `i`
-    /// is set when the level at scan index `i` is non-zero, given `nonzero`,
-    /// the block's non-zero raster positions ([`Dsp::nonzero_mask`]).
-    fn significance(&self, nonzero: u64) -> u64 {
-        if nonzero & self.covered == 0 {
-            return 0;
+    /// The non-zero levels in scan order. SIMD 4×4 blocks shuffle the
+    /// narrowed coefficients before extracting the mask.
+    fn significance(&self, dsp: &Dsp, levels: &[i16]) -> u64 {
+        let count = self.len();
+        if matches!(count, 15 | 16)
+            && let Ok(block) = <&[i16; 16]>::try_from(levels)
+        {
+            return u64::from(dsp.h264_scan_mask_4x4(block) >> (16 - count));
         }
-        match self.order.len() {
-            // Chroma DC is already in scan order. The 4x4 AC scan drops
-            // the DC bit after permuting the two raster bytes.
-            4 => nonzero & self.covered,
-            len @ (15 | 16) => {
-                let low = ZIGZAG_MASKS_4X4[0][usize::from(nonzero as u8)];
-                let high = ZIGZAG_MASKS_4X4[1][usize::from((nonzero >> 8) as u8)];
-                u64::from((low | high) >> (16 - len))
-            }
-            _ => self.sparse_significance(nonzero),
+        let raster = dsp.nonzero_mask(levels);
+        if count == 4 {
+            raster & self.covered
+        } else {
+            self.sparse_significance(raster)
         }
     }
 
@@ -85,26 +82,6 @@ impl Scan {
         significant
     }
 }
-
-/// Each byte of a 4x4 raster significance mask, permuted into zig-zag
-/// order. Two loads replace the per-nonzero bit walk during 4x4 RD pricing.
-const ZIGZAG_MASKS_4X4: [[u16; 256]; 2] = {
-    let mut table = [[0; 256]; 2];
-    let mut index = 0;
-    while index < ZIGZAG_4X4.len() {
-        let pos = ZIGZAG_4X4[index];
-        let (byte, bit) = (pos / 8, pos % 8);
-        let mut mask = 0;
-        while mask < 256 {
-            if mask & (1 << bit) != 0 {
-                table[byte][mask] |= 1 << index;
-            }
-            mask += 1;
-        }
-        index += 1;
-    }
-    table
-};
 
 /// The 4x4 frame zig-zag scan (all 16 coefficients).
 pub static SCAN_4X4: Scan = Scan::new(&ZIGZAG_4X4);
@@ -195,7 +172,7 @@ pub fn write_residual_block(
     cbf_ctx_inc: usize,
 ) -> bool {
     debug_assert_eq!(scan.len(), cat.max_num_coeff());
-    let significant = scan.significance(dsp.nonzero_mask(levels));
+    let significant = scan.significance(dsp, levels);
     cabac.encode_decision(
         CODED_BLOCK_FLAG_OFFSET + cat.cbf_offset() + cbf_ctx_inc,
         significant != 0,
@@ -234,7 +211,7 @@ const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
 /// (`ctxBlockCat` 5). `levels` are its 64 levels in raster order, at least
 /// one of them non-zero; they are coded in zig-zag order.
 pub fn write_luma_8x8_block(cabac: &mut impl BinSink, dsp: &Dsp, levels: &[i16; 64]) {
-    let significant = SCAN_8X8.significance(dsp.nonzero_mask(levels));
+    let significant = SCAN_8X8.significance(dsp, levels);
     assert_ne!(significant, 0, "a coded 8x8 block has a non-zero level");
     let contexts = LevelContexts {
         significant: SIGNIFICANT_COEFF_8X8_OFFSET,
@@ -369,9 +346,14 @@ mod mask_tests {
 
     #[test]
     fn short_scan_masks_follow_scan_order() {
-        for scan in [&SCAN_CHROMA_DC, &SCAN_4X4, &SCAN_4X4_AC] {
-            for mask in 0..(1 << 16) {
-                assert_eq!(scan.significance(mask), scan.sparse_significance(mask));
+        let dsp = Dsp::with_isa(nc_dsp::Isa::Scalar).unwrap();
+        for mask in 0..(1u64 << 16) {
+            let levels: [i16; 16] = core::array::from_fn(|index| ((mask >> index) & 1) as i16);
+            for scan in [&SCAN_CHROMA_DC, &SCAN_4X4, &SCAN_4X4_AC] {
+                assert_eq!(
+                    scan.significance(&dsp, &levels),
+                    scan.sparse_significance(mask)
+                );
             }
         }
     }

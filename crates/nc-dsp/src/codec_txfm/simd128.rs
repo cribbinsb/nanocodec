@@ -20,6 +20,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.vvc_forward_dct = super::vvc_forward_simd::simd128;
     super::simd128_inverse::install(&mut table);
     table.nonzero_mask = nonzero_mask;
+    table.h264_scan_mask_4x4 = super::h264_levels::simd128_scan_mask;
     table.h264_eliminate_luma_4x4 = super::h264_levels::simd128;
     table.h264_eliminate_luma_8x8 = super::h264_levels8::simd128;
     table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);

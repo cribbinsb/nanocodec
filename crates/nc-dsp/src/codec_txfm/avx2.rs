@@ -37,6 +37,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.nonzero_mask = nonzero_mask;
+    table.h264_scan_mask_4x4 = super::h264_levels::avx2_scan_mask;
     if std::arch::is_x86_feature_detected!("popcnt") {
         table.h264_eliminate_luma_4x4 = super::h264_levels::avx2;
         table.h264_eliminate_luma_8x8 = super::h264_levels8::avx2;
