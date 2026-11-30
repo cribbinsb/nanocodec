@@ -1,8 +1,9 @@
 //! Palette expansion for AV1's byte indices and AV2's packed indices.
 //!
 //! The SIMD lookup follows dav1d 1.5.4 and dav2d 237229e
-//! (`src/x86/ipred_avx512.asm` and `ipred16_avx512.asm`, BSD-2-Clause,
-//! see `docs/licenses/dav1d` and `docs/licenses/dav2d`).
+//! (`src/x86/ipred_avx512.asm`, `ipred16_avx512.asm`, and dav1d's
+//! `src/arm/64/ipred.S` and `ipred16.S`, BSD-2-Clause, see
+//! `docs/licenses/dav1d` and `docs/licenses/dav2d`).
 
 use nc_common::{PlaneViewMut, Sample};
 
@@ -67,6 +68,26 @@ fn expand_rows<T: Sample, const PACKED: bool>(
         }
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let arm = isa == Isa::Neon;
+        #[cfg(target_os = "linux")]
+        let arm = arm || isa == Isa::Sve2;
+        if arm && matches!(width, 4 | 8 | 16 | 32 | 64) && (!PACKED || height.is_multiple_of(4)) {
+            let dst_stride = dst.stride();
+            // SAFETY: Arm dispatch enables NEON and both views cover all active rows.
+            unsafe {
+                neon::expand::<T, PACKED>(
+                    dst.data_mut().as_mut_ptr(),
+                    (width, height, dst_stride),
+                    colors,
+                    data,
+                    stride,
+                );
+            }
+            return;
+        }
+    }
     let _ = isa;
     for y in 0..height {
         expand_row::<T, PACKED>(dst.row_mut(y), colors, &data[y * stride..][..row_bytes]);
@@ -86,6 +107,199 @@ pub(crate) fn expand_row<T: Sample, const PACKED: bool>(
     } else {
         for (pixel, &index) in dst.iter_mut().zip(indices) {
             *pixel = colors[usize::from(index)];
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use core::arch::aarch64::{
+        uint8x16_t, vaddq_u8, vaddq_u16, vandq_u8, vcombine_u8, vcreate_u8, vdup_n_u8, vdupq_n_u8,
+        vdupq_n_u16, vgetq_lane_u32, vgetq_lane_u64, vld1_u8, vld1q_u8, vqtbl1q_u8,
+        vreinterpretq_u8_u16, vreinterpretq_u16_u8, vreinterpretq_u32_u8, vreinterpretq_u64_u8,
+        vshrq_n_u8, vst1q_u8, vzip1q_u8, vzip2q_u8,
+    };
+
+    use nc_common::Sample;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn load<const N: usize>(src: *const u8) -> uint8x16_t {
+        // SAFETY: the caller supplies exactly N bytes inside the checked map.
+        unsafe {
+            if N == 16 {
+                vld1q_u8(src)
+            } else {
+                let low = if N == 8 {
+                    vld1_u8(src)
+                } else {
+                    vcreate_u8(u64::from(src.cast::<u32>().read_unaligned()))
+                };
+                vcombine_u8(low, vdup_n_u8(0))
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn store<T: Sample, const W: usize, const N: usize>(
+        dst: *mut T,
+        stride: usize,
+        pixels: uint8x16_t,
+    ) {
+        // SAFETY: all N output pixels are inside the validated view.
+        unsafe {
+            if N * T::BYTES == 4 {
+                dst.cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(pixels)));
+            } else if N * T::BYTES == 8 {
+                dst.cast::<u64>()
+                    .write_unaligned(vgetq_lane_u64::<0>(vreinterpretq_u64_u8(pixels)));
+            } else if W * T::BYTES == 4 {
+                let rows = vreinterpretq_u32_u8(pixels);
+                dst.cast::<u32>().write_unaligned(vgetq_lane_u32::<0>(rows));
+                dst.add(stride)
+                    .cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<1>(rows));
+                dst.add(2 * stride)
+                    .cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<2>(rows));
+                dst.add(3 * stride)
+                    .cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<3>(rows));
+            } else if W * T::BYTES == 8 {
+                let rows = vreinterpretq_u64_u8(pixels);
+                dst.cast::<u64>().write_unaligned(vgetq_lane_u64::<0>(rows));
+                dst.add(stride)
+                    .cast::<u64>()
+                    .write_unaligned(vgetq_lane_u64::<1>(rows));
+            } else {
+                vst1q_u8(dst.cast(), pixels);
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn lookup<T: Sample, const W: usize, const N: usize>(
+        dst: *mut T,
+        stride: usize,
+        indices: uint8x16_t,
+        table: uint8x16_t,
+    ) {
+        // SAFETY: the caller checked the output span for N indices.
+        unsafe {
+            if T::BYTES == 1 {
+                store::<T, W, N>(dst, stride, vqtbl1q_u8(table, indices));
+            } else {
+                // Each word index i selects the two byte indices 2*i and 2*i+1.
+                let twice = vaddq_u8(indices, indices);
+                let offsets = vdupq_n_u16(0x0100);
+                let first = vreinterpretq_u8_u16(vaddq_u16(
+                    vreinterpretq_u16_u8(vzip1q_u8(twice, twice)),
+                    offsets,
+                ));
+                let first = vqtbl1q_u8(table, first);
+                if N == 4 {
+                    store::<T, W, 4>(dst, stride, first);
+                } else {
+                    store::<T, W, 8>(dst, stride, first);
+                }
+                if N == 16 {
+                    let second = vreinterpretq_u8_u16(vaddq_u16(
+                        vreinterpretq_u16_u8(vzip2q_u8(twice, twice)),
+                        offsets,
+                    ));
+                    let dst = dst.add(8 / W * stride + 8 % W);
+                    store::<T, W, 8>(dst, stride, vqtbl1q_u8(table, second));
+                }
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn rows<T: Sample, const PACKED: bool, const W: usize>(
+        dst: *mut T,
+        height: usize,
+        dst_stride: usize,
+        src: *const u8,
+        stride: usize,
+        table: uint8x16_t,
+    ) {
+        // SAFETY: full groups are present in the checked packed input. Byte
+        // input reads only active indices of a single row at a time.
+        unsafe {
+            if PACKED {
+                let group = if W <= 16 { 4 } else { 2 };
+                let low_mask = vdupq_n_u8(7);
+                for y in (0..height).step_by(group) {
+                    let start = src.add(y * (W / 2));
+                    let out = dst.add(y * dst_stride);
+                    if W == 4 {
+                        let packed = load::<8>(start);
+                        let ix = vzip1q_u8(vandq_u8(packed, low_mask), vshrq_n_u8::<4>(packed));
+                        lookup::<T, W, 16>(out, dst_stride, ix, table);
+                    } else {
+                        for x in (0..group * W).step_by(32) {
+                            let packed = load::<16>(start.add(x / 2));
+                            let low = vandq_u8(packed, low_mask);
+                            let high = vshrq_n_u8::<4>(packed);
+                            let first = out.add(x / W * dst_stride + x % W);
+                            let second = out.add((x + 16) / W * dst_stride + (x + 16) % W);
+                            lookup::<T, W, 16>(first, dst_stride, vzip1q_u8(low, high), table);
+                            lookup::<T, W, 16>(second, dst_stride, vzip2q_u8(low, high), table);
+                        }
+                    }
+                }
+            } else {
+                for y in 0..height {
+                    let src = src.add(y * stride);
+                    let dst = dst.add(y * dst_stride);
+                    match W {
+                        4 => lookup::<T, W, 4>(dst, dst_stride, load::<4>(src), table),
+                        8 => lookup::<T, W, 8>(dst, dst_stride, load::<8>(src), table),
+                        _ => {
+                            for x in (0..W).step_by(16) {
+                                lookup::<T, W, 16>(
+                                    dst.add(x),
+                                    dst_stride,
+                                    load::<16>(src.add(x)),
+                                    table,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn expand<T: Sample, const PACKED: bool>(
+        dst: *mut T,
+        (width, height, dst_stride): (usize, usize, usize),
+        colors: &[T; 8],
+        data: &[u8],
+        stride: usize,
+    ) {
+        // SAFETY: the entry bounds and validates all rows. Sample is sealed
+        // to u8 and u16, and the palette contains exactly eight entries.
+        unsafe {
+            let table = if T::BYTES == 1 {
+                load::<8>(colors.as_ptr().cast())
+            } else {
+                load::<16>(colors.as_ptr().cast())
+            };
+            let src = data.as_ptr();
+            match width {
+                4 => rows::<T, PACKED, 4>(dst, height, dst_stride, src, stride, table),
+                8 => rows::<T, PACKED, 8>(dst, height, dst_stride, src, stride, table),
+                16 => rows::<T, PACKED, 16>(dst, height, dst_stride, src, stride, table),
+                32 => rows::<T, PACKED, 32>(dst, height, dst_stride, src, stride, table),
+                64 => rows::<T, PACKED, 64>(dst, height, dst_stride, src, stride, table),
+                _ => unreachable!(),
+            }
         }
     }
 }
