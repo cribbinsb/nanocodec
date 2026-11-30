@@ -377,6 +377,9 @@ pub struct RatePlanTrace {
     pub budget_bits: f64,
     /// Bits the frame's model predicted at its quantizer.
     pub predicted_bits: f64,
+    /// The room before the frame's re-code ceiling at its plan
+    /// (`RateController::recode_quantizer`), in bits.
+    pub room_bits: f64,
     /// Inter level quantizer (before cadence offsets; the key's own on a key).
     pub level_quantizer: u32,
     /// Cadence offset applied, in QP units (negative is finer).
@@ -2674,6 +2677,7 @@ impl RateController {
         self.stats.plan = RatePlanTrace {
             budget_bits: self.last_budget,
             predicted_bits: self.last_predicted,
+            room_bits: self.strict_room(self.last_key),
             level_quantizer: level,
             cadence_offset,
             static_fraction: hint.static_fraction,

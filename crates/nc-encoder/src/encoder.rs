@@ -100,7 +100,7 @@ use crate::structure::{
 use crate::threshold_control::{FrameEvidence, Switch, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::{PartitionLog, Transplant};
-use decision_replay::{DecisionReplay, Replayed, Step};
+use decision_replay::{Coding, DecisionReplay, Node, Replayed, Step};
 use leaf_rd::LeafSearch;
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use rd_split::LeafTally;
@@ -415,6 +415,12 @@ pub struct Encoder<B: CodecBackend> {
     /// `rate.recode_replay`: overflow re-codes replay the previous
     /// coding's decisions (`decision_replay.rs`).
     recode_replay: bool,
+    /// `rate.recode_replay_max_octaves`: the largest step jump a re-code
+    /// replays across (0: any).
+    replay_max_octaves: f64,
+    /// `rate.recode_replay_record_room`: a first coding records only when
+    /// its re-code room is below this many predicted sizes (0: always).
+    replay_record_room: f64,
     /// The decisions of the frame's codings, for a replayed re-code.
     replay: DecisionReplay<B::LeafChoices>,
     /// How a frame's first coding may stop: halfway under
@@ -679,6 +685,8 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let rate_params = RateParams::from_overrides(&config.params);
         let recode_replay = rate_params.recode_replay >= 0.5;
+        let replay_max_octaves = f64::from(rate_params.recode_replay_max_octaves);
+        let replay_record_room = f64::from(rate_params.recode_replay_record_room);
         // Steered frames need block QP syntax; random decisions choose
         // their own offsets, and spatial layers share one buffer that this
         // per-layer steering does not see.
@@ -693,6 +701,8 @@ impl<B: CodecBackend> Encoder<B> {
             recode_identity,
             replay_identity,
             recode_replay,
+            replay_max_octaves,
+            replay_record_room,
             replay: DecisionReplay::default(),
             first_stop,
             hold: FrameHold::new(&config),
@@ -2558,7 +2568,7 @@ impl<B: CodecBackend> Encoder<B> {
                 pictures,
                 inter.as_ref(),
                 &planner_params,
-                (self.first_stop, false),
+                (self.first_stop, Coding::First),
             );
             let mut codings = 1;
             loop {
@@ -2579,6 +2589,7 @@ impl<B: CodecBackend> Encoder<B> {
                     None => break,
                 };
                 codings += 1;
+                let replays = replays && self.replay_spans(self.frame_quantizer, recode.quantizer);
                 // The frame would overflow the buffer: code it again,
                 // coarser (`RateController::recode_quantizer`).
                 plan = recode;
@@ -2597,7 +2608,14 @@ impl<B: CodecBackend> Encoder<B> {
                     pictures,
                     inter.as_ref(),
                     &planner_params,
-                    (StopRule::InFrame, replays),
+                    (
+                        StopRule::InFrame,
+                        if replays {
+                            Coding::ReplayedRecode
+                        } else {
+                            Coding::FullRecode
+                        },
+                    ),
                 );
             }
             let Ok(data) = coded else {
@@ -2736,7 +2754,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        self.replay.begin_coding(false, false);
+        self.replay.begin_coding((false, false), 0);
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
@@ -2929,7 +2947,7 @@ impl<B: CodecBackend> Encoder<B> {
             pictures,
             inter,
             planner_params,
-            (StopRule::Never, false),
+            (StopRule::Never, Coding::First),
         ) else {
             unreachable!("a coding that may not stop always finishes");
         };
@@ -3069,7 +3087,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
-        (stop, replays): (StopRule, bool),
+        (stop, coding): (StopRule, Coding),
     ) -> Result<Vec<u8>, StoppedCoding> {
         let FramePictures {
             source: coded_source,
@@ -3077,13 +3095,17 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        let record = self.records_decisions();
-        self.replay.begin_coding(record, record && replays);
+        let record = self.records_decisions(coding);
+        let replays = coding == Coding::ReplayedRecode;
+        let sb_log2 = self.backend.superblock_log2();
+        let superblocks = self.layer.coded_width.div_ceil(1 << sb_log2)
+            * self.layer.coded_height.div_ceil(1 << sb_log2);
+        self.replay
+            .begin_coding((record, record && replays), superblocks);
         // The superblocks the previous coding coded, replayed
         // (`decision_replay.rs`); empty unless this coding replays.
         let replayed = self.replay.take_previous();
         self.begin_coding(plan, record && replays);
-        let sb_log2 = self.backend.superblock_log2();
         self.begin_label_coding(plan, sb_log2);
         self.begin_in_frame(plan, sb_log2, stop == StopRule::InFrame);
         let columns = self.layer.coded_width.div_ceil(1 << sb_log2);
@@ -4634,7 +4656,9 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let Some((mode, chosen, intra_fallback, pricing)) = decided else {
                     // A static skip: coded at the frame quantizer.
-                    self.replay.push(Step::Decide { node });
+                    self.replay.push(Step::Decide {
+                        node: Node::of(node),
+                    });
                     return self.record_leaf_label(&node, None, (0, positions));
                 };
                 let picture = match chosen {

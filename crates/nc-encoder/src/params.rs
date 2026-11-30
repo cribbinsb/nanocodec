@@ -1672,6 +1672,10 @@ param_group! {
         /// Off by default (`decision_replay.rs`).
         recode_replay: 0.0, [0.0, 1.0],
             "rate control: an overflow re-code keeps the partitions, modes, vectors and references of the frame's previous coding and redoes only the quantizer-dependent coding (1 = on): a re-code for a fraction of a full coding's time",
+        recode_replay_record_room: 0.0, [0.0, 1000.0],
+            "replayed re-code (`rate.recode_replay`): a frame's first coding records its decisions only when its re-code room is below this many predicted frame sizes (0 = always): lower records fewer frames, and a frame re-coded unrecorded is re-coded in full",
+        recode_replay_max_octaves: 0.0, [0.0, 4.0],
+            "replayed re-code (`rate.recode_replay`): the largest quantizer step jump, in octaves, a re-code replays across; a larger one decides again (0 = any): lower re-decides more re-codes, at their full cost",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],

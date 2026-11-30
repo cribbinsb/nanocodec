@@ -409,8 +409,34 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
     decisions (smaller blocks, more vectors) cost more bits at the coarser quantizer, so the
     first replayed pass more often still overflows. A replay-aware exponent is the next lever
     if passes matter.
-  - **Next:** re-screen VP9's uniform first key with `rate.recode_replay 1` (the adoption
-    screen at medium, both chips, about 22 min and $0.54, as the 11-30 screen).
+  - **Screens (11-30, draw 2026-11-30, both chips, about $0.95):**
+    - VP9 uniform first key + replay (`--key-size`, 62 clips): IMPROVES THE FRONT, mean -0.41,
+      upper bound +0.17; dJ -0.77 %, dCPU +2.24 / +1.70 %. **Landed** (63684dafb): VP9's
+      first-key pins removed, its prior 0.031 in its rate model, `rate.recode_replay 1`.
+    - Replay alone (`--unify --stage1-only`, 15 clips): HEVC -0.09 (upper bound +0.01, dCPU
+      -0.25 / -0.43 %), **landed** in HEVC's DEFAULT_PARAMS; H.264 +0.04 (dCPU +0.55 / +0.65 %
+      on streams that never re-code: the log's cost); VVC +0.29 (dJ +0.29 %: static_chirla
+      +2.0, caucafall +1.25, mot17_02 +0.95). Not the engine default.
+  - **Toward one engine default (free work, 11-30 pm):**
+    - **The log's cost.** H.264 medium, no re-code, callgrind: +0.45..0.57 % instructions with
+      every frame recorded. The log stores 6-byte nodes and a superblock table sized once per
+      coding. `rate.recode_replay_record_room` (default 0 = record always) records a first
+      coding only when its re-code room is below that many predicted sizes. The 164
+      re-coded frames of 16800 (7 configurations x 16 points) all had room below 21.2 predicted
+      sizes. At 32 half the frames record (H.264 +0.34 % instructions); at 16, a quarter (+0.15 %),
+      but it misses 8 % of re-codes. At 32 the savings and streams match recording every frame.
+      The rate log has a new column, `room_bits`.
+    - **VVC's loss is not a missed re-decision.** It comes from decisions made for a much finer
+      quantizer, replayed far coarser. On static refinement bursts (first coding 2-3x its room)
+      the replayed coding is 7-26 % larger at the same quantizer, needs a further pass and
+      undershoots. Reproduced locally on the three clips (4 rates, PSNR BD): static_chirla
+      +1.85 %, caucafall +0.30 %, mot17_02 +0.19 %. On the 8-clip set VVC replay is -0.38 %.
+      `rate.recode_replay_max_octaves 0.5` (a re-code jumping more than half an octave of step
+      decides again) turns static_chirla to -1.06 % and mot17_02 to -0.14 %. Caucafall stays
+      +0.30 %, the 8-clip set goes from -0.38 to -0.11 %, and part of the saving is lost (VVC
+      re-coded-frame time 1.11 -> 0.96 s instead of 0.82 s; VP9 1.79 -> 1.43 s instead of 1.19 s).
+    - **Not done:** the AV1 and AV2 hooks (AV1 keeps the luma transform search, CfL and
+      `inter_frame_intra`'s choice inside `code_block`; AV1 replay without them saves nothing).
 
 **End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
 one before, draw 2026-11-30, 15 clips, both chips; mean score):

@@ -35,17 +35,63 @@ use crate::mv::Mv;
 use crate::partition::Block;
 use crate::shape::PartitionShape;
 
+/// Which coding of a frame [`Encoder::code_picture`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coding {
+    /// The frame's first coding (or the only one, for spatial layers).
+    First,
+    /// A re-code that decides everything again.
+    FullRecode,
+    /// A re-code that replays the last coding's decisions.
+    ReplayedRecode,
+}
+
+/// A block of the log, in 6 bytes where [`Block`] takes 24: the log is
+/// written for every leaf of every coding that may be re-coded, so its size
+/// is its cost (H.264 medium, nothing re-coded: +0.45 % instructions and
+/// +0.6 % CPU with full-size blocks). Picture coordinates are below 65536 in
+/// every codec (AV1 §5.5.1 and VP9 §6.2 code 16-bit frame sizes, the others
+/// less).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Node {
+    x: u16,
+    y: u16,
+    log2_width: u8,
+    log2_height: u8,
+}
+
+impl Node {
+    pub(super) fn of(block: Block) -> Self {
+        let coordinate = |v: usize| u16::try_from(v).expect("picture coordinates are below 65536");
+        Self {
+            x: coordinate(block.x),
+            y: coordinate(block.y),
+            log2_width: block.log2_width,
+            log2_height: block.log2_height,
+        }
+    }
+
+    fn block(self) -> Block {
+        Block {
+            x: usize::from(self.x),
+            y: usize::from(self.y),
+            log2_width: self.log2_width,
+            log2_height: self.log2_height,
+        }
+    }
+}
+
 /// One backend call of a committed coding.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step<C> {
     /// [`crate::CodecBackend::write_partition`].
-    Partition { node: Block, split: bool },
+    Partition { node: Node, split: bool },
     /// [`crate::CodecBackend::write_shape`].
-    Shape { node: Block, shape: PartitionShape },
+    Shape { node: Node, shape: PartitionShape },
     /// [`crate::CodecBackend::sub_block_motion`], its vectors at
     /// `vectors` in the log's vector store.
     SubBlocks {
-        node: Block,
+        node: Node,
         vectors: (u32, u32),
         split: bool,
     },
@@ -53,12 +99,12 @@ pub(crate) enum Step<C> {
     /// re-code's quantizer), with the backend's own choices for it
     /// ([`CodecBackend::coded_leaf_choices`]).
     Leaf {
-        node: Block,
+        node: Node,
         decision: BlockDecision,
         choices: Option<C>,
     },
     /// A leaf decided again by the normal leaf path.
-    Decide { node: Block },
+    Decide { node: Node },
 }
 
 /// The steps of one coding, per superblock.
@@ -81,10 +127,12 @@ impl<C> Default for CodingLog<C> {
 }
 
 impl<C: Copy> CodingLog<C> {
-    fn clear(&mut self) {
+    /// Empty, for a coding of `superblocks` superblocks.
+    fn reset(&mut self, superblocks: usize) {
         self.steps.clear();
         self.vectors.clear();
         self.superblocks.clear();
+        self.superblocks.resize(superblocks, None);
     }
 
     /// Superblock `index`'s steps, if this coding coded it.
@@ -151,17 +199,23 @@ impl<C> Default for DecisionReplay<C> {
 }
 
 impl<C: Copy> DecisionReplay<C> {
-    /// Start a coding: `record` its steps, and `replay` the last coding's
-    /// (else forget it: a new frame, or a full re-code).
-    pub fn begin_coding(&mut self, record: bool, replay: bool) {
+    /// Start a coding of `superblocks` superblocks: `record` its steps, and
+    /// `replay` the last coding's (else forget it: a new frame, or a full
+    /// re-code).
+    pub fn begin_coding(&mut self, (record, replay): (bool, bool), superblocks: usize) {
         if replay {
             std::mem::swap(&mut self.current, &mut self.previous);
         } else {
-            self.previous.clear();
+            self.previous.reset(0);
         }
-        self.current.clear();
+        self.current.reset(if record { superblocks } else { 0 });
         self.recording = record;
         self.open = None;
+    }
+
+    /// Whether this coding records its steps.
+    pub fn recording(&self) -> bool {
+        self.recording
     }
 
     /// Take the log this coding replays from (empty unless it replays).
@@ -189,9 +243,6 @@ impl<C: Copy> DecisionReplay<C> {
             return;
         };
         let log = &mut self.current;
-        if log.superblocks.len() <= index {
-            log.superblocks.resize(index + 1, None);
-        }
         log.superblocks[index] = Some((start, log.steps.len() as u32));
     }
 
@@ -202,7 +253,7 @@ impl<C: Copy> DecisionReplay<C> {
     }
 
     /// Record a [`Step::SubBlocks`].
-    pub fn push_sub_blocks(&mut self, node: Block, vectors: &[Mv], split: bool) {
+    pub fn push_sub_blocks(&mut self, node: Node, vectors: &[Mv], split: bool) {
         if !self.recording {
             return;
         }
@@ -277,33 +328,68 @@ impl<B: CodecBackend> Encoder<B> {
     /// identity test), and nothing else draws or watches the leaves
     /// (random decisions, the label dump, a partition transplant, spatial
     /// layers).
-    pub(super) fn records_decisions(&self) -> bool {
-        B::RECODE
-            && (self.replay_identity || (self.recode_replay && self.layer.rate_control.is_some()))
+    pub(super) fn records_decisions(&self, coding: Coding) -> bool {
+        let free = B::RECODE
             && self.random.is_none()
             && self.labels.is_none()
             && self.transplant.is_none()
-            && self.spatial.is_none()
+            && self.spatial.is_none();
+        free && (self.replay_identity || (self.recode_replay && self.may_overflow(coding)))
+    }
+
+    /// Whether `coding` may be re-coded, as far as recording it is
+    /// concerned: a re-code always (another may follow); a first coding
+    /// whose re-code room is below `rate.recode_replay_record_room` times
+    /// its predicted size (always while that is 0). What it skips: the log
+    /// of frames far inside the buffer, which are never re-coded. Why safe:
+    /// a frame that overflows anyway is re-coded in full. Measured (medium,
+    /// 7 configurations x 16 points, 16800 frames): the 164 re-coded frames
+    /// had room below 21.2 predicted sizes; at 32 half the frames record.
+    fn may_overflow(&self, coding: Coding) -> bool {
+        let Some(controller) = self.layer.rate_control.as_ref() else {
+            return false;
+        };
+        if coding != Coding::First || self.replay_record_room <= 0. {
+            return true;
+        }
+        let bounds = controller.in_frame_bounds();
+        bounds.recodable && bounds.room < self.replay_record_room * bounds.predicted
+    }
+
+    /// Whether a re-code from quantizer `from` to `to` replays the coding at
+    /// `from`: its quantizer step grows by at most
+    /// `rate.recode_replay_max_octaves` (0: any). Past it a full re-code
+    /// decides again: decisions made for a much finer quantizer keep small
+    /// blocks and coded residuals the coarse one would merge or skip.
+    pub(super) fn replay_spans(&self, from: u32, to: u32) -> bool {
+        self.replay_max_octaves <= 0.
+            || (self.sample_step(to) / self.sample_step(from)).log2() <= self.replay_max_octaves
     }
 
     /// Partition syntax of `node` ([`CodecBackend::write_partition`]),
     /// recorded.
     pub(super) fn partition_syntax(&mut self, node: Block, split: bool) {
         self.backend.write_partition(&node, split);
-        self.replay.push(Step::Partition { node, split });
+        self.replay.push(Step::Partition {
+            node: Node::of(node),
+            split,
+        });
     }
 
     /// Shape syntax of `node` ([`CodecBackend::write_shape`]), recorded.
     pub(super) fn shape_syntax(&mut self, node: Block, shape: PartitionShape) {
         self.backend.write_shape(&node, shape);
-        self.replay.push(Step::Shape { node, shape });
+        self.replay.push(Step::Shape {
+            node: Node::of(node),
+            shape,
+        });
     }
 
     /// The sub-block vectors of `node` ([`CodecBackend::sub_block_motion`]),
     /// recorded.
     pub(super) fn sub_block_syntax(&mut self, node: Block, vectors: &[Mv], split: bool) {
         self.backend.sub_block_motion(&node, vectors, split);
-        self.replay.push_sub_blocks(node, vectors, split);
+        self.replay.push_sub_blocks(Node::of(node), vectors, split);
     }
 
     /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
@@ -312,6 +398,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// own choices are those of its last coding only on inter frames (the
     /// key leaf search may restore an earlier one).
     pub(super) fn record_coded_leaf(&mut self, node: Block, decision: BlockDecision, inter: bool) {
+        if !self.replay.recording() {
+            return;
+        }
+        let node = Node::of(node);
         let step = if decision.intra == IntraChoice::default() {
             Step::Leaf {
                 node,
@@ -349,19 +439,19 @@ impl<B: CodecBackend> Encoder<B> {
                 recon: &mut *recon,
             };
             match step {
-                Step::Partition { node, split } => self.partition_syntax(node, split),
-                Step::Shape { node, shape } => self.shape_syntax(node, shape),
+                Step::Partition { node, split } => self.partition_syntax(node.block(), split),
+                Step::Shape { node, shape } => self.shape_syntax(node.block(), shape),
                 Step::SubBlocks {
                     node,
                     vectors,
                     split,
-                } => self.sub_block_syntax(node, log.vectors(vectors), split),
+                } => self.sub_block_syntax(node.block(), log.vectors(vectors), split),
                 Step::Leaf {
                     node,
                     decision,
                     choices,
-                } => self.replay_leaf(node, (decision, choices), pictures, inter),
-                Step::Decide { node } => self.code_leaf(node, None, pictures, inter),
+                } => self.replay_leaf(node.block(), (decision, choices), pictures, inter),
+                Step::Decide { node } => self.code_leaf(node.block(), None, pictures, inter),
             }
         }
     }
@@ -423,7 +513,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let choices = self.backend.coded_leaf_choices();
         self.replay.push(Step::Leaf {
-            node,
+            node: Node::of(node),
             decision,
             choices,
         });
@@ -438,7 +528,7 @@ mod tests {
 
     fn leaf(x: usize) -> Step<()> {
         Step::Leaf {
-            node: Block::square(x, 0, 3),
+            node: Node::of(Block::square(x, 0, 3)),
             decision: BlockDecision::new(PredictionMode::IntraDc),
             choices: None,
         }
@@ -447,7 +537,7 @@ mod tests {
     #[test]
     fn a_replayed_coding_reads_the_last_codings_superblocks() {
         let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding(true, false);
+        replay.begin_coding((true, false), 4);
         replay.begin_superblock(0);
         replay.push(leaf(0));
         replay.end_superblock();
@@ -455,7 +545,7 @@ mod tests {
         replay.push(leaf(8));
         replay.push(leaf(16));
         replay.end_superblock();
-        replay.begin_coding(true, true);
+        replay.begin_coding((true, true), 4);
         let previous = replay.take_previous();
         assert_eq!(previous.superblock(0), Some(&[leaf(0)][..]));
         assert_eq!(previous.superblock(1), Some(&[leaf(8), leaf(16)][..]));
@@ -465,34 +555,34 @@ mod tests {
     #[test]
     fn a_full_recode_forgets_the_last_coding() {
         let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding(true, false);
+        replay.begin_coding((true, false), 4);
         replay.begin_superblock(0);
         replay.push(leaf(0));
         replay.end_superblock();
-        replay.begin_coding(true, false);
+        replay.begin_coding((true, false), 4);
         assert_eq!(replay.take_previous().superblock(0), None);
     }
 
     #[test]
     fn a_wound_back_superblock_keeps_only_its_last_coding() {
         let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding(true, false);
+        replay.begin_coding((true, false), 4);
         replay.begin_superblock(0);
         replay.push(leaf(0));
         replay.begin_superblock(0);
         replay.push(leaf(8));
         replay.end_superblock();
-        replay.begin_coding(true, true);
+        replay.begin_coding((true, true), 4);
         assert_eq!(replay.take_previous().superblock(0), Some(&[leaf(8)][..]));
     }
 
     #[test]
     fn a_restored_candidate_keeps_its_sub_block_vectors() {
         let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding(true, false);
+        replay.begin_coding((true, false), 4);
         replay.begin_superblock(0);
         let vectors = [Mv { x: 4, y: 0 }, Mv { x: 0, y: 4 }];
-        let node = Block::square(0, 0, 4);
+        let node = Node::of(Block::square(0, 0, 4));
         let mark = replay.mark();
         replay.push_sub_blocks(node, &vectors, false);
         let mut kept = LogKept::default();
@@ -501,7 +591,7 @@ mod tests {
         replay.push_sub_blocks(node, &[Mv::ZERO; 3], true);
         replay.restore(mark, &kept);
         replay.end_superblock();
-        replay.begin_coding(true, true);
+        replay.begin_coding((true, true), 4);
         let previous = replay.take_previous();
         let [Step::SubBlocks { vectors: at, .. }] = previous.superblock(0).unwrap() else {
             panic!("one sub-block step");

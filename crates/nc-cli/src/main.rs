@@ -792,7 +792,7 @@ fn write_rate_row(
     };
     writeln!(
         log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{}",
+        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0}",
         frame.metadata.quantizer,
         stats.current_quantizer,
         frame.data.len(),
@@ -817,7 +817,8 @@ fn write_rate_row(
         stats.plan.temporal_hint,
         stats.plan.camera_motion,
         stats.plan.compensable,
-        stats.plan.first_coding_bits
+        stats.plan.first_coding_bits,
+        stats.plan.room_bits
     )
 }
 
@@ -1101,7 +1102,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     let (mut encoder, labels) = start_encoder::<B>(args, config)?;
     let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
     if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits").map_err(|error|error.to_string())?;
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits").map_err(|error|error.to_string())?;
     }
     let mut analysis_log = args
         .analysis_log
