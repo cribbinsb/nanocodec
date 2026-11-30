@@ -414,6 +414,43 @@ fn h264_prediction_at_eight_bits_matches_the_eight_bit_kernels() {
     }
 }
 
+#[test]
+fn h264_word_luma_preserves_sample_range_and_fallback() {
+    let dsp = Dsp::new();
+    let scalar = Dsp::with_isa(crate::Isa::Scalar).unwrap();
+    let size = BlockSize::new(8, 8).unwrap();
+    let filter = Filter::H264Luma;
+    for (bits, max) in [(8, 1023), (10, 1023), (10, 4095), (12, 4095)] {
+        let depth = BitDepth::new(bits).unwrap();
+        let mut samples = [0u16; 13 * 13];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            if !matches!(i % 6, 1 | 4) {
+                *sample = max;
+            }
+        }
+        let source = PlaneView::new(&samples, 13, 13, 13).unwrap();
+        for fx in 0..4 {
+            for fy in 0..4 {
+                let mut expected = [0u16; 64];
+                let mut actual = expected;
+                scalar.at(depth).predict(
+                    filter,
+                    size,
+                    &source,
+                    (fx, fy),
+                    &mut view(&mut expected, 8),
+                );
+                dsp.at(depth)
+                    .predict(filter, size, &source, (fx, fy), &mut view(&mut actual, 8));
+                assert_eq!(
+                    actual, expected,
+                    "{bits}-bit, max {max}, phase ({fx}, {fy})"
+                );
+            }
+        }
+    }
+}
+
 /// A square `side` view over `d`.
 fn view(d: &mut [u16], side: usize) -> PlaneViewMut<'_, u16> {
     PlaneViewMut::new(d, side, side, side).unwrap()

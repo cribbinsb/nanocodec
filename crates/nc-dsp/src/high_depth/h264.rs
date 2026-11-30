@@ -71,6 +71,69 @@ mod scalar {
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+macro_rules! word_luma_kernels {
+    ($name:ident, $features:literal, $four:path, $eight:path, $wide:path) => {
+        mod $name {
+            use super::{BitDepth, Convolve16Fn};
+            use crate::simd::I16Lanes;
+
+            #[target_feature(enable = $features)]
+            unsafe fn predict<V: I16Lanes, const W: usize>(
+                src: &[u16],
+                ss: usize,
+                dst: &mut [u16],
+                ds: usize,
+                h: usize,
+                frac: (usize, usize),
+                depth: BitDepth,
+            ) {
+                // SAFETY: this entry enables the required ISA.
+                unsafe {
+                    crate::mc::generic::h264_word_luma::<V, W>(src, ss, dst, ds, h, frac, depth)
+                }
+            }
+
+            pub(super) const LUMA: [Convolve16Fn; 5] = [
+                predict::<$four, 4>,
+                predict::<$eight, 8>,
+                predict::<$wide, 16>,
+                predict::<$wide, 32>,
+                predict::<$wide, 64>,
+            ];
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+word_luma_kernels!(
+    avx2,
+    "avx2",
+    crate::simd::avx2::I16x4,
+    crate::simd::avx2::I16x8,
+    crate::simd::avx2::I16x16
+);
+#[cfg(target_arch = "aarch64")]
+word_luma_kernels!(
+    neon,
+    "neon",
+    crate::simd::neon::I16x4,
+    crate::simd::neon::I16x8,
+    crate::simd::neon::I16x8
+);
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+word_luma_kernels!(
+    simd128,
+    "simd128",
+    crate::simd::simd128::I16x4,
+    crate::simd::simd128::I16x8,
+    crate::simd::simd128::I16x8
+);
+
 impl H264Fns {
     pub(crate) const SCALAR: Self = Self {
         predict: [
@@ -109,10 +172,19 @@ impl H264Fns {
             Isa::Simd128 => (words::luma_simd128, words::chroma_simd128),
             _ => (Self::SCALAR.deblock_luma, Self::SCALAR.deblock_chroma),
         };
+        let luma = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Avx512 => avx2::LUMA,
+            #[cfg(target_arch = "aarch64")]
+            isa if isa.has_neon() => neon::LUMA,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => simd128::LUMA,
+            _ => Self::SCALAR.predict[0],
+        };
         Self {
+            predict: [luma, Self::SCALAR.predict[1]],
             deblock_luma,
             deblock_chroma,
-            ..Self::SCALAR
         }
     }
 
