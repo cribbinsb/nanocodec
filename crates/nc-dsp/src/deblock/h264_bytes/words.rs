@@ -1,4 +1,4 @@
-//! Eight-line H.264 luma filtering in signed words through 12 bits.
+//! Eight-line H.264 luma and chroma filtering in signed words through 12 bits.
 //!
 //! The largest rounded strong sum is 8 * 4095 + 4. The normal delta
 //! uses a signed numerator of at most 5 * 4095 + 4 in magnitude.
@@ -8,7 +8,7 @@
 use nc_common::BitDepth;
 
 use super::{Edge, H264Math, LumaParams, STRONG_BS, luma_filter};
-use crate::deblock::{samples, scalar};
+use crate::deblock::{generic, samples, scalar};
 use crate::simd::{I16FilterLanes, I16x8Shuffles, I16x8Tiles};
 
 const MAX_BITS: u32 = 12;
@@ -166,13 +166,7 @@ fn luma<V: I16x8Tiles + I16x8Shuffles>(plane: &mut [u16], edge: &Edge, depth: Bi
             lines: TILE_LINES,
         };
         let values = samples::load_u16::<V>(plane, &geometry);
-        // Preserve the scalar behavior if a caller supplies samples
-        // above the stated depth, including unsigned values above i16::MAX.
-        let mut in_range = V::splat(-1);
-        for sample in values {
-            in_range = in_range.and(sample.eq_mask(sample.min_u16(limit)));
-        }
-        if in_range.eq_mask(V::splat(0)).any_nonzero() {
+        if !in_range(&values, limit) {
             scalar::luma_lines_at(plane, edge, depth, first..first + TILE_LINES);
             continue;
         }
@@ -189,6 +183,65 @@ fn luma<V: I16x8Tiles + I16x8Shuffles>(plane: &mut [u16], edge: &Edge, depth: Bi
             let out = [values[0], p2.0, p1.0, p0.0, q0.0, q1.0, q2.0, values[7]];
             samples::store_u16(plane, &geometry, out, (1, 7), max_sample);
         }
+    }
+}
+
+/// Preserve the scalar behavior for inputs above the stated sample depth.
+#[inline(always)]
+fn in_range<V: I16FilterLanes>(values: &[V], limit: V) -> bool {
+    let mut valid = V::splat(-1);
+    for &sample in values {
+        valid = valid.and(sample.eq_mask(sample.min_u16(limit)));
+    }
+    !valid.eq_mask(V::splat(0)).any_nonzero()
+}
+
+#[inline(always)]
+fn chroma<V: I16FilterLanes + I16x8Shuffles>(plane: &mut [u16], edge: &Edge, depth: BitDepth) {
+    if edge.bs == [0; 4] {
+        return;
+    }
+    if depth.bits() > MAX_BITS {
+        scalar::chroma_edge_at(plane, edge, depth);
+        return;
+    }
+    let max_sample = depth.max() as i16;
+    let limit = V::splat(max_sample);
+    let segments = |[a, b, c, d]: [i16; 4]| V::load(&[a, a, b, b, c, c, d, d]);
+    let bs = segments(edge.bs.map(i16::from));
+    let tc0 = segments(edge.tc0);
+    if edge.along == 1 {
+        let stride = edge.across;
+        let positions: [V; 4] = core::array::from_fn(|tap| {
+            let at = edge.base - 2 * stride + tap * stride;
+            V::load_u16(&plane[at..at + TILE_LINES])
+        });
+        if !in_range(&positions, limit) {
+            scalar::chroma_edge_at(plane, edge, depth);
+            return;
+        }
+        let [p0, q0] = generic::chroma_filter(edge, bs, tc0, positions);
+        for (at, value) in [(edge.base - stride, p0), (edge.base, q0)] {
+            value
+                .max(V::splat(0))
+                .min(limit)
+                .store_u16(&mut plane[at..at + TILE_LINES]);
+        }
+    } else {
+        let geometry = samples::Edge {
+            base: edge.base,
+            across: edge.across,
+            along: edge.along,
+            lines: TILE_LINES,
+        };
+        let mut values = samples::load_u16::<V>(plane, &geometry);
+        if !in_range(&values, limit) {
+            scalar::chroma_edge_at(plane, edge, depth);
+            return;
+        }
+        let positions = [values[2], values[3], values[4], values[5]];
+        [values[3], values[4]] = generic::chroma_filter(edge, bs, tc0, positions);
+        samples::store_u16(plane, &geometry, values, (3, 5), max_sample);
     }
 }
 
@@ -214,4 +267,28 @@ pub(crate) unsafe fn luma_neon(plane: &mut [u16], edge: &Edge, depth: BitDepth) 
 #[target_feature(enable = "simd128")]
 pub(crate) unsafe fn luma_simd128(plane: &mut [u16], edge: &Edge, depth: BitDepth) {
     luma::<crate::simd::simd128::I16x8>(plane, edge, depth);
+}
+
+/// # Safety
+/// AVX2 is enabled and the chroma footprint has been checked.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn chroma_avx2(plane: &mut [u16], edge: &Edge, depth: BitDepth) {
+    chroma::<crate::simd::avx2::I16x8>(plane, edge, depth);
+}
+
+/// # Safety
+/// NEON is enabled and the chroma footprint has been checked.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn chroma_neon(plane: &mut [u16], edge: &Edge, depth: BitDepth) {
+    chroma::<crate::simd::neon::I16x8>(plane, edge, depth);
+}
+
+/// # Safety
+/// SIMD128 is enabled and the chroma footprint has been checked.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+pub(crate) unsafe fn chroma_simd128(plane: &mut [u16], edge: &Edge, depth: BitDepth) {
+    chroma::<crate::simd::simd128::I16x8>(plane, edge, depth);
 }

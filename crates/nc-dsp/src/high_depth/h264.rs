@@ -94,17 +94,24 @@ impl H264Fns {
     };
 
     pub(crate) fn for_isa(isa: Isa) -> Self {
-        let deblock_luma: H264Edge16Fn = match isa {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        use crate::deblock::h264_bytes::words;
+        let (deblock_luma, deblock_chroma): (H264Edge16Fn, H264Edge16Fn) = match isa {
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 | Isa::Avx512 => crate::deblock::h264_bytes::words::luma_avx2,
+            Isa::Avx2 | Isa::Avx512 => (words::luma_avx2, words::chroma_avx2),
             #[cfg(target_arch = "aarch64")]
-            isa if isa.has_neon() => crate::deblock::h264_bytes::words::luma_neon,
+            isa if isa.has_neon() => (words::luma_neon, words::chroma_neon),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => crate::deblock::h264_bytes::words::luma_simd128,
-            _ => Self::SCALAR.deblock_luma,
+            Isa::Simd128 => (words::luma_simd128, words::chroma_simd128),
+            _ => (Self::SCALAR.deblock_luma, Self::SCALAR.deblock_chroma),
         };
         Self {
             deblock_luma,
+            deblock_chroma,
             ..Self::SCALAR
         }
     }
