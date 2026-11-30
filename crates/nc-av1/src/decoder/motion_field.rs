@@ -400,21 +400,32 @@ impl<'a> Projection<'a> {
                         mv: unit.mv(),
                         offset: span,
                     };
-                    // The run's units of one band of columns land on one
-                    // span of targets, clipped to that band's reach: one
-                    // fill per band rather than a test per unit.
-                    let mut x = x8;
-                    while x < run_end {
-                        let band = x & !(BAND_UNITS - 1);
-                        let band_end = (band + BAND_UNITS).min(run_end);
-                        let reach = band.saturating_sub(MAX_OFFSET_COLUMNS).max(columns.start)
-                            ..(band + BAND_UNITS + MAX_OFFSET_COLUMNS).min(columns.end);
-                        let first = (x as isize + shift).max(reach.start as isize);
-                        let end = (band_end as isize + shift).min(reach.end as isize);
+                    let distance = shift.unsigned_abs();
+                    if distance <= MAX_OFFSET_COLUMNS {
+                        // Every source stays within its band's reach, so all
+                        // targets in this run form one span within the tile.
+                        let first = (x8 as isize + shift).max(columns.start as isize);
+                        let end = (run_end as isize + shift).min(columns.end as isize);
                         if first < end {
                             field.units[row + first as usize..row + end as usize].fill(projected);
                         }
-                        x = band_end;
+                    } else if distance < BAND_UNITS + MAX_OFFSET_COLUMNS {
+                        // Larger shifts can keep only part of each band. A
+                        // shift of a full band plus its reach keeps no units.
+                        let mut x = x8;
+                        while x < run_end {
+                            let band = x & !(BAND_UNITS - 1);
+                            let band_end = (band + BAND_UNITS).min(run_end);
+                            let reach = band.saturating_sub(MAX_OFFSET_COLUMNS).max(columns.start)
+                                ..(band + BAND_UNITS + MAX_OFFSET_COLUMNS).min(columns.end);
+                            let first = (x as isize + shift).max(reach.start as isize);
+                            let end = (band_end as isize + shift).min(reach.end as isize);
+                            if first < end {
+                                field.units[row + first as usize..row + end as usize]
+                                    .fill(projected);
+                            }
+                            x = band_end;
+                        }
                     }
                 }
             }
