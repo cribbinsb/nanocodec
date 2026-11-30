@@ -66,8 +66,28 @@ impl WarpPhases {
         start + gamma * c as i32 + delta * r as i32
     }
 
-    /// All affine phases lie between their rectangle's minimum and maximum.
+    /// Rounded phase extrema before division into filter rows.
     /// Use i64 to validate the phases before unchecked table indexing.
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    #[inline]
+    pub(crate) fn rounded_bounds(&self, phase_round: i32) -> [(i64, i64); 2] {
+        let bound = |(start, dx, dy): (i32, i32, i32), first: i64, last: i64| {
+            let base = i64::from(start) + i64::from(phase_round);
+            let columns = 7 * i64::from(dx);
+            let (first, last) = (first * i64::from(dy), last * i64::from(dy));
+            (
+                base + columns.min(0) + first.min(last),
+                base + columns.max(0) + first.max(last),
+            )
+        };
+        [bound(self.x, -3, 11), bound(self.y, 0, 7)]
+    }
+
+    /// Whether the phase extrema are valid table indices on both axes.
     #[cfg(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
@@ -75,15 +95,9 @@ impl WarpPhases {
     ))]
     pub(crate) fn in_table(&self, phase_round: i32, shift: u32, count: usize) -> bool {
         let limit = (count as i64) << shift;
-        let bound = |(start, dx, dy): (i32, i32, i32), first: i64, last: i64| {
-            let base = i64::from(start) + i64::from(phase_round);
-            let columns = 7 * i64::from(dx);
-            let (first, last) = (first * i64::from(dy), last * i64::from(dy));
-            let lowest = base + columns.min(0) + first.min(last);
-            let highest = base + columns.max(0) + first.max(last);
-            lowest >= 0 && highest < limit
-        };
-        bound(self.x, -3, 11) && bound(self.y, 0, 7)
+        self.rounded_bounds(phase_round)
+            .into_iter()
+            .all(|(lowest, highest)| lowest >= 0 && highest < limit)
     }
 }
 
