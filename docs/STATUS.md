@@ -1,5 +1,9 @@
 # Status (updated 2026-11-08)
 
+**Key-frame (I-frame) size (2026-11-30):** the persistent record of everything found, tried and
+decided is [handoff/key-frame-size.md](handoff/key-frame-size.md). Read it before any key-frame
+work and update it after every finding.
+
 **RTP transport (2026-11-27, owner-approved):** new crate `nanocodec-rtp` packetizes and
 depacketizes our streams for RTP/WebRTC: H.264 (RFC 6184), HEVC (RFC 7798), VVC (RFC 9328),
 AV1 with the Dependency Descriptor built from the encoder's layer structure (L1Tn, L2/L3, K-SVC),

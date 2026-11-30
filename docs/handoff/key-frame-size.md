@@ -1,0 +1,97 @@
+# Key-frame size — persistent summary
+
+**Read this first before any key-frame (first key or periodic key) work. Update it after every
+finding, attempt or decision: it is the one place this history is kept** (owner, 2026-11-30:
+"I'm very tired of you constantly forgetting"). Detail lives in the linked docs and the ideas
+ledger (`cd eval && python3 -m nceval.levers ideas search first key` / `key cap`).
+
+## Owner position
+
+- Large key frames are a defect in themselves: delay, error resilience, buffer use. Being much
+  larger than "normal" (as defined by the reference encoders) is arguably a bug (2026-11-29).
+- **The first key is the biggest problem**; periodic keys are also a big problem (2026-11-30).
+- Changes that make keys smaller may be accepted at up to **+0.3** score (the key-size
+  allowance), because their benefits are not measured by the benchmark (2026-11-29).
+- Days of earlier work (Opus, Fable, Gemini, learned models) went into this; **that work got the
+  first key down a lot without material quality loss** (R2, below). Recover it before inventing.
+
+## Where we stand (measured 2026-11-30, `key-frame-size-vs-references-2026-11-29.md`)
+
+Our sizes over the reference median at the same clip and rate (0.9.0 → 11-29 build fedbc7c67):
+
+| codec / rung | first key | periodic key |
+|---|---|---|
+| H.264 veryfast / medium | 2.96 → 4.40 / 2.91 → 2.91 | 1.02 → 1.52 / 1.08 → 1.60 |
+| HEVC fast / medium | 2.87 → 4.02 / 3.17 → 4.11 | 0.86 → 1.16 / 0.87 → 1.17 |
+| AV1 veryfast / medium | 3.97 → 6.23 / 3.52 → 5.03 | 2.96 → 3.61 / 3.68 → 4.50 |
+| VP9 veryfast / medium | 1.21 → 1.66 / 0.92 → 1.34 | 2.21 → 2.51 / 2.25 → 2.73 |
+| VVC medium (vs HEVC refs) | 3.01 → 4.29 | 0.90 → 1.19 |
+| AV2 fast / medium (vs AV1 refs) | 3.51 → 5.69 / 2.98 → 2.98 | 3.76 → 5.26 / 3.67 → 3.67 |
+
+Our first key fills 70–95 % of the 1 s buffer; the references' 14–19 % (libvpx 0.38). **Keys
+grew between 0.9.0 and 11-29 in every codec.**
+
+## The history, in order
+
+1. **11-09 blanket first-key cap** (key_cap_buffer 0.2/0.3): rejected (crowd guard +5.6..+9.2 %).
+2. **11-14 .. 11-16 key reserve / key-period ceiling / pre-key quiet run-up:** adopted (better
+   periodic keys, not smaller ones).
+3. **11-21 key-frame study** (`docs/analysis/key-frame-study-2026-11-21.md`, `key-frame-rdo-…`):
+   key RD and intra-selection work; adopted pieces are about key efficiency, not size.
+4. **11-22 learned decisions / estimators** (`learned-decisions-2026-11-22.md`,
+   `learned-estimator-2026-11-22.md`): no learned key predictor shipped.
+5. **11-22/23 key caps by buffer:** periodic 1.0 / first 0.8 adopted on most rungs (764c45048,
+   43033f9ee, e84ef02c7).
+6. **11-24 first-key size model** (`first-key-size-model-2026-11-24.md`; `rate.first_key_model`,
+   deadzone survival curve, mode 2): AV1 fast only (32a5bd739), now off everywhere.
+7. **11-24/25 first-key caps in frames** (`first-key-2026-11-25.md`, summary
+   `first-key-summary-2026-11-25.md`): a cap of 10 / 8 / 6 mean frames costs +3 / +5 / +7 %
+   J (AV1 & H.264 medium); a perfect per-clip oracle gains only −0.9..−1.25 %; the clips that
+   gain cannot be picked at frame 0 (motion decides). Refinement P frame works but costs 11–17 %
+   more bits than one fine key; the two-step (cap 6 + refinement) recovers 51–64 % of the cap's
+   loss, break-even needs 84–87 %. Conclusion then: keep the first key's sizing.
+8. **11-26 R2 — the work that DID shrink the first key without loss** (e16600efe, "causal R2
+   first-key refinement by default"): a **12-frame first-key cap** (`rate.key_cap_frames_first
+   12`) plus causal refinement of the following frames plus keep-loan and cold-learn damping.
+   L3 n=98, strict buffer: **H.264 −1.15 %, VVC −0.83 %, AV1 −0.50 %, HEVC −0.97 % J (all
+   BETTER)**. This was a quality gain *and* a much smaller first key (12 frames' worth instead of
+   13–24 mean frames uncapped). Note: judged before CPU was priced (CPU charge went opt-in 11-23).
+9. **11-27 periodic-key cap study** (`periodic-key-cap-study-2026-11-27.md`): the
+   stillness-adaptive periodic-key cap (`rate.key_cap_buffer` with `key_cap_buffer_still`);
+   owner accepted up to ~+0.4 on VP9/VVC for ~30 % smaller keys.
+10. **11-28 AV1 key-intra bundle** (`av1-key-intra-2026-11-28.md`): key efficiency tools.
+11. **11-28/29 the replay** (main eed4ca3f7; `docs/analysis/remediation-2026-11-28.md`): every
+    change since 11-23 was re-judged one at a time, with CPU priced, on the 12-clip timed dev
+    screen. **R2 was split into its "refine" part and its "cap parts"** (12-frame cap,
+    keep-loan, cold-learn), and on many rungs the refinement was kept **without the cap**
+    (`rate.key_cap_frames_first = 0`): H.264 veryfast..fast and slow, HEVC fast and medium,
+    AV1 veryfast..medium, AV2 faster and fast; VVC and VP9 have no cap at all. **This is the
+    most likely way the 11-26 first-key reduction was lost** (2026-11-30: exactly the rungs
+    that kept the cap have an unchanged or smaller first key; the rest grew 30–60 %). The
+    replay's 12-clip screen was later shown unreliable (below), so its per-part rejections are
+    not trustworthy evidence against the bundle.
+12. **11-29 periodic-key repairs under the allowance:** H.264 0.85 every rung (b05800b92),
+    VP9 veryfast 0.9 (3c0c6608a), AV1 veryfast 0.7/still 0.8/first 0.8 (d3db6d60b; a stale
+    duplicate line silently overrode it until fedbc7c67). AV2 slow: no value within +0.3.
+    **Yet H.264 periodic keys still grew 1.0 → 1.5x: the caps do not bind as intended (open).**
+13. **11-29 content-adaptive first-key sizing: closed** (frame 0 has no usable signal without
+    lookahead; oracle bound ~1 %). The product's motion-gated first-key cap from the start-up
+    lookahead is ON in shipped defaults and OFF in the benchmark (references have no
+    lookahead); turning it off cost +1.3..+3.0 %.
+
+## Measurement lessons that bear on key-size decisions
+
+- The old 12-clip screen cannot separate typical effects from noise (per-clip SD ≈ 2.5× the
+  effect; 50 % of null changes passed): `docs/analysis/screen-reliability-2026-11-29.md`.
+  Use the 64-clip sequential adoption screen (`nceval.quick` default, `--key-size` for the
+  allowance).
+- Bundles that only work together must be screened together (R2 is the example).
+
+## Open (2026-11-30)
+
+- **Diagnosis running:** confirm R2's cap parts are the first-key regression; find the day/build
+  with the smallest first key; restore the whole R2 bundle on main and measure it free;
+  first-key size-vs-J curve per rung; why periodic caps do not bind. Write-up:
+  `docs/analysis/key-size-regression-2026-11-30.md`.
+- AV2 slow periodic keys uncapped.
+- Fireworks clip (`wm_night_shanghai_bund`): key 9.8 kB at 41 dB vs x264 2.7 kB at 30 dB.
