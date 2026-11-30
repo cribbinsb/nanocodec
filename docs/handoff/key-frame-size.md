@@ -73,11 +73,31 @@ grew between 0.9.0 and 11-29 in every codec.**
 12. **11-29 periodic-key repairs under the allowance:** H.264 0.85 every rung (b05800b92),
     VP9 veryfast 0.9 (3c0c6608a), AV1 veryfast 0.7/still 0.8/first 0.8 (d3db6d60b; a stale
     duplicate line silently overrode it until fedbc7c67). AV2 slow: no value within +0.3.
-    **Yet H.264 periodic keys still grew 1.0 → 1.5x: the caps do not bind as intended (open).**
+    H.264 periodic keys still grew from 1.0 to 1.5x. That is not a bug: the caps were loosened
+    (item 14).
 13. **11-29 content-adaptive first-key sizing: closed** (frame 0 has no usable signal without
     lookahead; oracle bound ~1 %). The product's motion-gated first-key cap from the start-up
     lookahead is ON in shipped defaults and OFF in the benchmark (references have no
     lookahead); turning it off cost +1.3..+3.0 %.
+14. **11-30 diagnosis** (`docs/analysis/key-size-regression-2026-11-30.md`). Stored history
+    streams plus 2184 free build-box encodes (7 clips x 4 rates, the benchmark's CBR argv, PSNR
+    only).
+    - **Smallest first key:** 11-27 and 11-28 (0.9.0), at a buffer share of about 0.40. Every
+      rung that grew on 11-29 is back at exactly its 11-25 size.
+    - **The cause:** R2's 12-frame cap, not its refinement. The d59c940fb baseline reset
+      removed it, and the replay kept the refinement without the cap.
+    - **R2 restored on main** with `--param` gives 0.9.0's first key exactly.
+    - **Its PSNR cost against main** (150 frames, BD-rate median over the 7 clips): H.264 fast
+      +0.2 %, AV1 medium +0.1 %, AV2 fast +0.2 %, VP9 medium +0.7 %, HEVC medium +1.2 %, VVC
+      medium +1.6 %. Most of it is the static video call, the inherited-key case: +8.6 % and
+      +13.3 % in H.264 and HEVC.
+    - **The curve:** caps of 9 / 7 / 5 frames give shares of 0.3 / 0.24 / 0.17 at about
+      +0.8..+2.0 / +1.2..+3.7 / +2.6..+5.1 % (median).
+    - **A buffer-share cap** costs the same as the frame cap at equal size. Keep-loan and
+      cold-learn change little.
+    - **Periodic caps bind at their values.** 0.9.0 had 0.4 everywhere, so keys sat at a share
+      of about 0.38 (p90 0.44). The reset and replay re-landed caps of 0.6-1.0, and the 11-29
+      p90s sit at those caps. AV2 medium kept 0.4, and its periodic keys are unchanged.
 
 ## Measurement lessons that bear on key-size decisions
 
@@ -89,9 +109,13 @@ grew between 0.9.0 and 11-29 in every codec.**
 
 ## Open (2026-11-30)
 
-- **Diagnosis running:** confirm R2's cap parts are the first-key regression; find the day/build
-  with the smallest first key; restore the whole R2 bundle on main and measure it free;
-  first-key size-vs-J curve per rung; why periodic caps do not bind. Write-up:
-  `docs/analysis/key-size-regression-2026-11-30.md`.
+- **Diagnosis done (item 14). The owner decides the screens**, each on the 64-clip adoption
+  screen with `--key-size` and both chips:
+  - (1) the R2 bundle with its 12-frame cap at every rung where it is off (the 0.9.0 first key);
+  - (2) caps of 7-9 frames, toward 2x the references;
+  - (3) periodic `rate.key_cap_buffer` 0.4 again.
+
+  None is within the +0.3 allowance on the evidence so far at H.264, HEVC and VVC (cap) or on the
+  replay screens (periodic 0.4: +0.33..+1.09). The free runs scored PSNR only, so J is unmeasured.
 - AV2 slow periodic keys uncapped.
 - Fireworks clip (`wm_night_shanghai_bund`): key 9.8 kB at 41 dB vs x264 2.7 kB at 30 dB.
