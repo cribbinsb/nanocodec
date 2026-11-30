@@ -149,9 +149,10 @@ vp9.intra_rd_candidates = 1
 # -6.46] BETTER, no guard. Not taken: the rate set (-0.59, but its rate
 # ceiling guard: 0.68% mean over target), the intra mode estimate (+0.27).
 decision.intra_gate_variance = 6.857
-# -11 since the 2026-11-23 retune (end of file).
+# -11 since the 2026-11-23 retune (end of file). Speed tier: the Default's -14 failed here
+# (nceval.quick --unify, draw 2026-11-30, 62 clips: +0.24, upper bound +0.45) while it passed at
+# faster and fast, so veryfast alone keeps the coarser chroma.
 vp9.chroma_delta_q = -11
-vp9.chroma_delta_gap_slope = 3
 planner.lambda_scale = 2.379
 
 # Not screened with the Default's exact ranking and winner walk (2026-11-20).

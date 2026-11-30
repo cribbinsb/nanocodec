@@ -68,3 +68,10 @@ rate.key_level_finer = 3
 # Slow lies between screened rungs and takes the rest unscreened.
 planner.key_rd_shapes = 1
 av1.key_rect_partitions = 1
+
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): -0.57, upper bound -0.21.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

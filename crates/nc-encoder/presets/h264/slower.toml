@@ -74,3 +74,10 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
+
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): -0.13, upper bound +0.05.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

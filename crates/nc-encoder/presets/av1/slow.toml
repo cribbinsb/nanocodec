@@ -45,3 +45,10 @@ planner.key_rd_split = 1
 # -0.41 / -0.39); cadence leaf penalty 2 and delta_q_res 2 (slower -0.51 / -0.51 and
 # -0.26 / -0.25); cadence depth above 1 (60610ba58: slow -1.67 / -1.67, slower -1.51 / -1.51).
 # Slow lies between screened rungs and takes the rest unscreened.
+
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): -0.49, upper bound -0.03.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

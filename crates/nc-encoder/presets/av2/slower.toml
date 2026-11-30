@@ -86,3 +86,10 @@ rate.key_level_finer = 2
 # Takes the Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
 # key_cap_buffer_still 1): timed front gate 2026-11-29 on the accepted slower state, c8i / c8g:
 # dJ +0.25 %, dCPU -0.93 / -1.01 %, score +0.19 / +0.19 (the key-frame exception, at most +0.3).
+
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): +0.17, upper bound +0.29.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

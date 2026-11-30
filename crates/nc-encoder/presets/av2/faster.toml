@@ -21,7 +21,6 @@ quant.trellis = 0
 av2.cdef = 1
 planner.depth_removal_qp_scale = 1
 av2.inter_chroma_rounding_delta_q7 = 0
-av2.chroma_delta_q_coarse = 0
 av2.inter_rounding_q7 = 32
 nonbase.av2.lambda_per_step_squared = 0.135
 rate.cadence_scale = 0.7

@@ -254,7 +254,6 @@ mod tests {
             "historical AV1 fast",
         )
         .unwrap();
-        expected.set("av1.chroma_delta_q", -24.0);
         expected.set("av1.chroma_noise_scale", 2.0);
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);
@@ -305,6 +304,8 @@ mod tests {
         // Fast takes the Default's CDEF settings, sub-pel move biases,
         // cheap-vector and seed refinement, pre-transform skip energy, model
         // and RD, and deblocking (light pipeline, 2026-11-16): no overrides.
+        // Fast takes the Default's chroma offset (2026-11-30 unification, its -24 pin gone).
+        expected.remove("av1.chroma_delta_q");
         expected.remove("av1.pre_tx_skip_energy");
         expected.remove("av1.pre_tx_skip_rd");
         // Fast keeps the rank margin, CDEF search rows and key-frame CfL it
