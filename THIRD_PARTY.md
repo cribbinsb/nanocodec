@@ -578,7 +578,10 @@ widening sums, `sgr_box5_vert_neon`'s saturating `z` and table lookup of
 `x` in place of a division).
 The Ice Lake variant (`sgr_avx2/icl.rs`) follows
 `src/x86/looprestoration_avx512.asm` for VBMI factor lookup, VNNI
-sum-of-squares accumulation and sixteen-lane projection.
+sum-of-squares accumulation and sixteen-lane projection. The 8-bit Wiener stripe
+(`wiener_icl.rs`) follows the same file's byte and word VNNI convolution
+for `wiener_filter7_8bpc`, with shared stripe validation and a register
+window for the intermediate rows.
 
 The AV1 Ice Lake inverse DCTs (`crates/nc-dsp/src/txfm/avx2_inverse.rs`,
 `avx512_inverse32.rs` and `avx512_inverse64.rs`) follow the packed row

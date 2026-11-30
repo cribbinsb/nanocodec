@@ -96,21 +96,19 @@ pub(super) unsafe fn run<V: WienerLanes>(
     }
 }
 
-/// [`run`] for one choice of tap counts.
+/// Validate a complete byte window and return its intermediate row extent.
 #[inline(always)]
-unsafe fn stripe<V: WienerLanes, const H5: bool, const V5: bool>(
-    horizontal: WienerTaps,
-    vertical: WienerTaps,
+pub(super) fn checked_window(
     (window, stride): (&[u8], usize),
     (w, h): (usize, usize),
-    ring: &mut [i16],
-    (dst, x, y): (&mut PlaneViewMut<'_>, usize, usize),
-) {
+    (dst, x, y): (&PlaneViewMut<'_>, usize, usize),
+    (h_step, v_step): (usize, usize),
+) -> Option<usize> {
     assert!(x <= dst.width() && w <= dst.width() - x);
     assert!(y <= dst.height() && h <= dst.height() - y);
-    assert!(V::H_STEP <= AV1_LR_OVERREAD && V::V_STEP <= AV1_LR_OVERREAD);
+    assert!(h_step <= AV1_LR_OVERREAD && v_step <= AV1_LR_OVERREAD);
     if w == 0 || h == 0 {
-        return;
+        return None;
     }
     let row_len = w.checked_add(AV1_LR_OVERREAD).expect("Wiener row extent");
     let source_len = row_len
@@ -124,6 +122,27 @@ unsafe fn stripe<V: WienerLanes, const H5: bool, const V5: bool>(
         .and_then(|offset| offset.checked_add(source_len))
         .expect("Wiener source extent");
     assert!(window.len() >= source_end);
+    Some(row_len)
+}
+
+/// [`run`] for one choice of tap counts.
+#[inline(always)]
+unsafe fn stripe<V: WienerLanes, const H5: bool, const V5: bool>(
+    horizontal: WienerTaps,
+    vertical: WienerTaps,
+    (window, stride): (&[u8], usize),
+    (w, h): (usize, usize),
+    ring: &mut [i16],
+    (dst, x, y): (&mut PlaneViewMut<'_>, usize, usize),
+) {
+    let Some(row_len) = checked_window(
+        (window, stride),
+        (w, h),
+        (dst, x, y),
+        (V::H_STEP, V::V_STEP),
+    ) else {
+        return;
+    };
     assert!(
         ring.len()
             >= WIENER_ROWS

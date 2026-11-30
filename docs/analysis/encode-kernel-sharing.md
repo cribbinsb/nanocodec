@@ -275,7 +275,7 @@ interior cases.
 | CDEF | `cdef/` (3497) | S A2 A5 N W | byte constraints; AVX2 paired MAC/Q15 rounding, ICL register tables/GFNI/VNNI | AV1 4.9 / 6.7, AV2 5.3 / 7.2 | AV1 §7.15 = AV2 8-bit | Already shared; NEON `block4_pair` added (2026-11-16, as SIMD128's: two interior 4x4 blocks per call) |
 | SAO | `sao/` (1680) | S A2 A5 N W | byte apply; NEON byte stats | HEVC 2.6 / 2.4, VVC 1.1 / 1.2 | HEVC §8.7.3 = H.266 §8.8.4 | Already shared; spread NEON byte stats |
 | VVC ALF | `vvc_alf/` | S A2 A5(linear row) N(+dot) W | i16 paired `pmaddwd`, ICL 32 independent pixels; other statistics inherit A2 | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
-| AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
+| AV1 LR (Wiener, SGR) | `av1_restoration/` | S A2 A5 N W | dav1d stripe arithmetic with shared border preparation | decoder; encoder when enabled | Wiener separable with one intermediate clamp; SGR uses box statistics | Ice Lake byte Wiener retains 32 output columns of horizontal intermediates in registers for encode and decode |
 
 The shared AV1/AV2 byte CDEF pair uses the same Ice Lake quarter filter
 for both blocks and loads each halo in eight-byte row pairs. It takes
