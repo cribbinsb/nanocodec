@@ -22,8 +22,9 @@
 //!   255) in the low 12 bits and `B` (at most 16 bits, plus its rounding)
 //!   above them. A neighbourhood weighted by 16 then still fits each field
 //!   (`16 · 255 < 2^12`), so the weighted sums of both are one add; radius 1
-//!   splits its 32 weights into two such halves (222 + 343 of a box row each
-//!   side).
+//!   normally splits its 32 weights into two halves (222 + 343 of a box
+//!   row each side). Ice Lake packs all 32 weights and keeps the projection
+//!   difference in a signed modular field.
 //! - **No filtered rows.** With `A = 256 − x` the filtered sample is
 //!   `16 · src + ((Σ B − Σ x · src + round) >> 9)`, so the projection works
 //!   on the difference `d` alone: `src + ((w0 · d0 + w1 · d1 + 2^10) >> 11)`,
@@ -63,7 +64,8 @@ pub(super) struct SumRow {
 }
 
 /// The `x` and `B` sums kept between output rows: the radius-2 565 rows
-/// (`x`, `B`), or the radius-1 222 row and one 343 row (packed).
+/// (`x`, `B`, or both packed in the first row on Ice Lake), or the
+/// radius-1 222 row and one 343 row (packed).
 pub(super) type Kept = (*mut i32, *mut i32);
 
 /// Which neighbourhood a single-pass output row takes.
@@ -107,8 +109,8 @@ pub(super) trait StripeLanes {
     unsafe fn sums5(src: *const u8) -> Self::Sums;
     /// Both radii's sums of one step, from one load.
     unsafe fn sums35(src: *const u8) -> (Self::Sums, Self::Sums);
-    /// Store the packed `x | B << 12` words of one step's box sums at step
-    /// `k` of `dst` (AV1 §7.17.3 `p`, `z`, `a2`, `b2`).
+    /// Store the packed `x` and `B` words of one step's box sums at
+    /// step `k` of `dst` (AV1 §7.17.3 `p`, `z`, `a2`, `b2`).
     unsafe fn store_packed(stats: Self::Stats, sums: Self::Sums, dst: *mut i32, k: usize);
     /// Keep a radius-1 box row's 222 and 343 rows (the first two box rows,
     /// which have no output row of their own).

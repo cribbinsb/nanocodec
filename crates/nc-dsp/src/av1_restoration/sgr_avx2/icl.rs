@@ -5,7 +5,7 @@ use super::{
     B_ROUND, BLEND_SHIFT, Kept, MTABLE_BITS, ONE_ROW_SHIFT, STEP, Single, Statistics, Sums,
     TWO_ROW_SHIFT, X_BITS,
 };
-use crate::av1_restoration::self_guided::x_by_xplus1;
+use crate::av1_restoration::self_guided::{RECIP_BITS, SGR_PARAMS, x_by_xplus1};
 use core::arch::x86_64::{
     __m512i, _mm_loadu_si128, _mm_mask_storeu_epi8, _mm_storeu_si128, _mm512_add_epi32,
     _mm512_and_si512, _mm512_broadcast_i64x4, _mm512_castsi256_si512, _mm512_castsi512_si256,
@@ -28,6 +28,55 @@ const FACTORS: [u8; 256] = {
     }
     table
 };
+
+// The largest stencil has total weight 32. Its 32 * 255 factors
+// fit 13 bits, leaving a signed 19-bit field for the projected delta.
+const PACKED_X_BITS: u32 = 13;
+const MAX_STENCIL_WEIGHT: u64 = 32;
+
+const fn projection_fits() -> bool {
+    let reciprocal_unit = 1_u64 << RECIP_BITS;
+    let mut set = 0;
+    while set < SGR_PARAMS.len() {
+        let [r5, s5, r3, s3] = SGR_PARAMS[set];
+        let mut pass = 0;
+        while pass < 2 {
+            let (radius, scale) = if pass == 0 { (r5, s5) } else { (r3, s3) };
+            if radius != 0 {
+                let side = (2 * radius + 1) as u64;
+                let count = side * side;
+                let reciprocal = (reciprocal_unit + count / 2) / count;
+                // Bound the difference between rounded B and x * mean,
+                // including the per-box projection bias and the floor.
+                let error = (255 * 255 * (reciprocal * count).abs_diff(reciprocal_unit)
+                    + B_ROUND as u64)
+                    .div_ceil(reciprocal_unit)
+                    + 1;
+                let limit = (1_u64 << (31 - PACKED_X_BITS)) / MAX_STENCIL_WEIGHT - error;
+                let mut z = 0;
+                while z < 255 {
+                    // Each contributing box contains the projected pixel q.
+                    // Cauchy–Schwarz gives (sum - n*q)^2 <= (n-1)*p.
+                    // Also p*s < (z + 1/2)*2^MTABLE_BITS. At z=255,
+                    // the factor is zero irrespective of the variance.
+                    let x = FACTORS[z] as u64;
+                    let scaled_p = (2 * z as u64 + 1) << (MTABLE_BITS - 1);
+                    if x * x * (count - 1) * scaled_p
+                        >= limit * limit * count * count * scale as u64
+                    {
+                        return false;
+                    }
+                    z += 1;
+                }
+            }
+            pass += 1;
+        }
+        set += 1;
+    }
+    true
+}
+
+const _: () = assert!(projection_fits());
 
 /// Exact `256 - A` for sixteen clipped 8-bit indices in dwords.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
@@ -154,24 +203,18 @@ pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) 
         let x = lookup_complement(z);
         let b = _mm512_add_epi32(
             _mm512_mullo_epi32(_mm512_madd_epi16(sum, reciprocal), x),
-            _mm512_set1_epi32(B_ROUND),
+            _mm512_set1_epi32(B_ROUND << (PACKED_X_BITS - X_BITS as u32)),
         );
-        let packed = _mm512_or_si512(_mm512_and_si512(b, _mm512_set1_epi32(-1 << X_BITS)), x);
+        let packed = _mm512_or_si512(
+            _mm512_and_si512(b, _mm512_set1_epi32(-1 << PACKED_X_BITS)),
+            x,
+        );
         _mm512_storeu_si512(dst.cast(), packed);
     }
 }
 
 // Projection from the packed horizontal neighborhoods. Each full vector
 // covers sixteen consecutive output columns and the same kept rows as AVX2.
-
-#[target_feature(enable = "avx512f")]
-#[inline]
-fn unpack(values: __m512i) -> (__m512i, __m512i) {
-    (
-        _mm512_and_si512(values, _mm512_set1_epi32((1 << X_BITS) - 1)),
-        _mm512_srli_epi32::<{ X_BITS as u32 }>(values),
-    )
-}
 
 #[target_feature(enable = "avx512f")]
 #[inline]
@@ -188,7 +231,7 @@ unsafe fn neighbours(packed: *const i32, col: usize) -> [__m512i; 3] {
 
 #[target_feature(enable = "avx512f")]
 #[inline]
-unsafe fn radius1(packed: *const i32, (ab222, ab343): Kept, col: usize) -> (__m512i, __m512i) {
+unsafe fn radius1(packed: *const i32, (ab222, ab343): Kept, col: usize) -> __m512i {
     // SAFETY: the stripe layout reserves space for every 16-column step.
     unsafe {
         let [left, centre, right] = neighbours(packed, col);
@@ -199,14 +242,29 @@ unsafe fn radius1(packed: *const i32, (ab222, ab343): Kept, col: usize) -> (__m5
         let p222 = ab222.add(col).cast();
         let p343 = ab343.add(col).cast();
         let old222 = _mm512_loadu_si512(p222);
-        let above = unpack(_mm512_add_epi32(old222, _mm512_loadu_si512(p343)));
-        let below = unpack(_mm512_add_epi32(old222, new343));
+        let doubled = _mm512_add_epi32(old222, old222);
+        let sides = _mm512_add_epi32(_mm512_loadu_si512(p343), new343);
         _mm512_storeu_si512(p222, new222);
         _mm512_storeu_si512(p343, new343);
-        (
-            _mm512_add_epi32(above.0, below.0),
-            _mm512_add_epi32(above.1, below.1),
-        )
+        _mm512_add_epi32(doubled, sides)
+    }
+}
+
+#[target_feature(enable = "avx512f")]
+#[inline]
+fn weigh565([left, centre, right]: [__m512i; 3]) -> __m512i {
+    let sum = _mm512_add_epi32(_mm512_add_epi32(left, right), centre);
+    _mm512_add_epi32(_mm512_add_epi32(_mm512_slli_epi32::<2>(sum), sum), centre)
+}
+
+#[target_feature(enable = "avx512f")]
+#[inline]
+pub(super) unsafe fn radius2_start(packed: *const i32, (ab565, _): Kept, w: usize) {
+    // SAFETY: the stripe layout reserves space for every 16-column step.
+    unsafe {
+        for col in (0..w).step_by(STEP) {
+            _mm512_storeu_si512(ab565.add(col).cast(), weigh565(neighbours(packed, col)));
+        }
     }
 }
 
@@ -214,25 +272,30 @@ unsafe fn radius1(packed: *const i32, (ab222, ab343): Kept, col: usize) -> (__m5
 #[inline]
 unsafe fn radius2<const BETWEEN: bool>(
     packed: *const i32,
-    (x565, b565): Kept,
+    (ab565, _): Kept,
     col: usize,
-) -> (__m512i, __m512i) {
+) -> __m512i {
     // SAFETY: the stripe layout reserves space for every 16-column step.
     unsafe {
-        let px = x565.add(col).cast();
-        let pb = b565.add(col).cast();
-        let kept = (_mm512_loadu_si512(px), _mm512_loadu_si512(pb));
+        let row = ab565.add(col).cast();
+        let kept = _mm512_loadu_si512(row);
         if !BETWEEN {
             return kept;
         }
-        let [left, centre, right] = neighbours(packed, col);
-        let sum = _mm512_add_epi32(_mm512_add_epi32(left, right), centre);
-        let weighed = _mm512_add_epi32(_mm512_add_epi32(_mm512_slli_epi32::<2>(sum), sum), centre);
-        let (x, b) = unpack(weighed);
-        _mm512_storeu_si512(px, x);
-        _mm512_storeu_si512(pb, b);
-        (_mm512_add_epi32(x, kept.0), _mm512_add_epi32(b, kept.1))
+        let next = weigh565(neighbours(packed, col));
+        _mm512_storeu_si512(row, next);
+        _mm512_add_epi32(next, kept)
     }
+}
+
+/// Leave B − x*q in the high field, modulo its width. Its exact signed
+/// value fits that field by `projection_fits`.
+#[target_feature(enable = "avx512f,avx512bw")]
+#[inline]
+fn project_packed(values: __m512i, pixels: __m512i) -> __m512i {
+    let x = _mm512_and_si512(values, _mm512_set1_epi32((1 << PACKED_X_BITS) - 1));
+    let product = _mm512_madd_epi16(x, pixels);
+    _mm512_sub_epi32(values, _mm512_slli_epi32::<PACKED_X_BITS>(product))
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -268,18 +331,18 @@ pub(super) unsafe fn mix_row<const BETWEEN: bool>(
     unsafe {
         for col in (0..dst.len()).step_by(STEP) {
             let pixels = _mm512_cvtepu8_epi32(_mm_loadu_si128(src.as_ptr().add(col).cast()));
-            let (x5, b5) = radius2::<BETWEEN>(packed5, five, col);
-            let (x3, b3) = radius1(packed3, three, col);
-            let d5 = _mm512_sub_epi32(b5, _mm512_madd_epi16(x5, pixels));
+            let factors5 = radius2::<BETWEEN>(packed5, five, col);
+            let factors3 = radius1(packed3, three, col);
+            let d5 = project_packed(factors5, pixels);
             let d5 = if BETWEEN {
-                _mm512_srli_epi32::<{ TWO_ROW_SHIFT as u32 }>(d5)
+                _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(d5)
             } else {
-                _mm512_srli_epi32::<{ ONE_ROW_SHIFT as u32 }>(d5)
+                _mm512_srai_epi32::<{ PACKED_X_BITS + ONE_ROW_SHIFT as u32 }>(d5)
             };
-            let d3 = _mm512_slli_epi32::<{ (16 - TWO_ROW_SHIFT) as u32 }>(_mm512_sub_epi32(
-                b3,
-                _mm512_madd_epi16(x3, pixels),
+            let d3 = _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(project_packed(
+                factors3, pixels,
             ));
+            let d3 = _mm512_slli_epi32::<16>(d3);
             let pair = _mm512_mask_blend_epi16(0xaaaa_aaaa, d5, d3);
             let delta = _mm512_srai_epi32::<{ (BLEND_SHIFT + 2) as u32 }>(_mm512_add_epi32(
                 _mm512_madd_epi16(pair, weights),
@@ -305,16 +368,16 @@ pub(super) unsafe fn single_row(
     unsafe {
         for col in (0..dst.len()).step_by(STEP) {
             let pixels = _mm512_cvtepu8_epi32(_mm_loadu_si128(src.as_ptr().add(col).cast()));
-            let (x, b) = match kind {
+            let factors = match kind {
                 Single::FiveBetween => radius2::<true>(packed, kept, col),
                 Single::FiveOn => radius2::<false>(packed, kept, col),
                 Single::Three => radius1(packed, kept, col),
             };
-            let delta = _mm512_sub_epi32(b, _mm512_madd_epi16(x, pixels));
+            let delta = project_packed(factors, pixels);
             let delta = if kind == Single::FiveOn {
-                _mm512_srai_epi32::<{ ONE_ROW_SHIFT as u32 }>(delta)
+                _mm512_srai_epi32::<{ PACKED_X_BITS + ONE_ROW_SHIFT as u32 }>(delta)
             } else {
-                _mm512_srai_epi32::<{ TWO_ROW_SHIFT as u32 }>(delta)
+                _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(delta)
             };
             let proj = _mm512_srai_epi32::<{ BLEND_SHIFT as u32 }>(_mm512_add_epi32(
                 round,

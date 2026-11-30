@@ -260,20 +260,20 @@ struct Statistics {
     count: i32,
     /// `s`.
     scale: __m256i,
-    /// `one_by_x(n)` in 16-bit lane 0 of each 32-bit lane.
+    /// `one_by_x(n)` in 16-bit lane 0 of each 32-bit lane, doubled on Ice Lake.
     reciprocal: __m256i,
 }
 
 impl Statistics {
     #[inline(always)]
-    fn new(count: i32, scale: u32) -> Self {
+    fn new<const ICL: bool>(count: i32, scale: u32) -> Self {
         // SAFETY: AVX2 is enabled in the calling kernel.
         unsafe {
             Self {
                 count,
                 // `s` is below 2^12 (`Sgr_Params`).
                 scale: _mm256_set1_epi32(scale as i32),
-                reciprocal: _mm256_set1_epi32(one_by_x(count as u32) as i32),
+                reciprocal: _mm256_set1_epi32((one_by_x(count as u32) as i32) << u32::from(ICL)),
             }
         }
     }
@@ -649,7 +649,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
 
     #[inline(always)]
     unsafe fn statistics(count: i32, scale: u32) -> Statistics {
-        Statistics::new(count, scale)
+        Statistics::new::<ICL>(count, scale)
     }
 
     #[inline(always)]
@@ -740,7 +740,13 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
     #[inline(always)]
     unsafe fn radius2_start(packed: *const i32, kept: Kept, w: usize) {
         // SAFETY: as the function's contract.
-        unsafe { radius2_start(packed, kept, w) }
+        unsafe {
+            if ICL {
+                icl::radius2_start(packed, kept, w);
+            } else {
+                radius2_start(packed, kept, w);
+            }
+        }
     }
 
     #[inline(always)]

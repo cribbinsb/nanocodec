@@ -49,7 +49,7 @@ pub(super) const PRJ_ONE: i32 = 1 << PRJ_BITS;
 
 /// `Sgr_Params` (AV1 §7.17.3): radius and scale of pass 0 and pass 1 by
 /// set; radius 0 skips that pass.
-const SGR_PARAMS: [[u32; 4]; 16] = [
+pub(super) const SGR_PARAMS: [[u32; 4]; 16] = [
     [2, 140, 1, 3236],
     [2, 112, 1, 2158],
     [2, 93, 1, 1618],
