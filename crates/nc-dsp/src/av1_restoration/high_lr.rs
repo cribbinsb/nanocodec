@@ -29,6 +29,8 @@ use super::self_guided::{
     filter_around as scalar_around, filter_between as scalar_between, filter_on as scalar_on,
     project_rows,
 };
+#[cfg(target_arch = "x86_64")]
+use super::self_guided::{SgrStripe, SgrStripeScratch};
 use super::sgr_lanes::{self, SgrLanes};
 use super::wiener::{WienerTaps, h_row_at, v_row_at};
 use super::{AV1_LR_BORDER, AV1_LR_OVERREAD};
@@ -126,6 +128,14 @@ pub(crate) type Around16Fn =
 pub(crate) type Blend16Fn =
     unsafe fn(src: &[u16], filtered: [&[i32]; 2], weights: [i32; 2], dst: &mut [u16], BitDepth);
 type Project16Fn = unsafe fn(ProjectionRows<'_>, &[u16], [i32; 2], &mut [u16], BitDepth);
+#[cfg(target_arch = "x86_64")]
+type SgrStripe16Fn = unsafe fn(
+    SgrStripe,
+    (&[u16], usize),
+    (usize, usize),
+    &mut SgrStripeScratch,
+    (&mut PlaneViewMut<'_, u16>, usize, usize),
+) -> bool;
 
 /// High-bit-depth (`u16`) loop restoration kernels for one ISA.
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +152,8 @@ pub(crate) struct HighLrFns {
     pub around: Around16Fn,
     pub blend: Blend16Fn,
     project: Option<Project16Fn>,
+    #[cfg(target_arch = "x86_64")]
+    sgr_five: Option<SgrStripe16Fn>,
 }
 
 fn scalar_box_ab16<const N: usize>(
@@ -169,6 +181,8 @@ impl HighLrFns {
         around: scalar_around::<u16, i32>,
         blend: blend_at::<u16, i32>,
         project: None,
+        #[cfg(target_arch = "x86_64")]
+        sgr_five: None,
     };
 
     pub fn for_isa(isa: Isa) -> Self {
@@ -176,7 +190,10 @@ impl HighLrFns {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => x86_avx2::FNS,
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx512 => x86_avx512::FNS,
+            Isa::Avx512 => Self {
+                sgr_five: Some(super::sgr_high_icl::stripe),
+                ..x86_avx512::FNS
+            },
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => neon_high::FNS,
             // As for 8 bits ([`super::kernels::kernels`]): SVE2 runs the NEON rows.
@@ -205,6 +222,24 @@ fn rows_cover<T>(rows: &[&[T]], n: usize) -> bool {
 
 impl RowKernels<u16> for HighLrBound<'_> {
     type Filtered = i32;
+
+    #[cfg(target_arch = "x86_64")]
+    fn sgr_stripe(
+        &self,
+        params: SgrStripe,
+        window: (&[u16], usize),
+        size: (usize, usize),
+        scratch: &mut SgrStripeScratch,
+        dst: (&mut PlaneViewMut<'_, u16>, usize, usize),
+    ) -> bool {
+        if self.depth != BitDepth::TEN || params.scales[0] == 0 || params.scales[1] != 0 {
+            return false;
+        }
+        self.fns.sgr_five.is_some_and(|stripe| {
+            // SAFETY: this entry is in the Ice Lake table and validates extents.
+            unsafe { stripe(params, window, size, scratch, dst) }
+        })
+    }
 
     fn weighted_radius_one(&self) -> bool {
         self.fns.project.is_some()
@@ -1036,6 +1071,8 @@ macro_rules! high_lr_isa {
                 around,
                 blend,
                 project: Some(project),
+                #[cfg(target_arch = "x86_64")]
+                sgr_five: None,
             };
         }
     };

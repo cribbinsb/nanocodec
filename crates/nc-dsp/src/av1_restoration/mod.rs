@@ -27,6 +27,8 @@ mod neon;
 mod self_guided;
 #[cfg(target_arch = "x86_64")]
 mod sgr_avx2;
+#[cfg(target_arch = "x86_64")]
+mod sgr_high_icl;
 mod sgr_lanes;
 #[cfg(target_arch = "aarch64")]
 mod sgr_neon;
