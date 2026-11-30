@@ -585,6 +585,31 @@ one before, draw 2026-11-30, 15 clips, both chips; mean score):
   references) at about +0.3..+0.6 % mean PSNR, or cap 7 with C = 12 (about 1.5x) at about
   +0.4..+0.9 % mean.
 
+### Cap 7 with `first_key_refine_cap_ref` 12: the adoption screen (2026-11-30 evening)
+
+Owner-approved, `nceval.quick --key-size` at medium against main (70b730f0d), arm
+`rate.key_cap_frames_first=7 rate.first_key_refine_cap_ref=12`, draw 2026-11-30, both chips.
+Score = dJ + k dCPU, mean [upper bound]; key share = median first-key share of the 1 s buffer,
+main -> arm; class = mean per-clip score on still (static, videocall) / moving clips.
+
+| codec | verdict | score | dJ | dCPU c8i / c8g | key share | still / moving |
+|---|---|---|---|---|---|---|
+| H.264 | DOES NOT IMPROVE (stage 1) | +1.08 [+2.02] | +0.97 % | +0.38 / +0.44 % | 0.44 -> 0.27 | +1.39 / +0.87 |
+| HEVC | DOES NOT IMPROVE (stage 1) | +0.63 [+1.48] | +0.63 % | -0.53 / +0.10 % | 0.42 -> 0.25 | +0.63 / +0.63 |
+| VVC | DOES NOT IMPROVE (stage 1) | +1.08 [+2.26] | +1.07 % | -0.12 / -0.01 % | 0.43 -> 0.25 | +1.87 / +0.56 |
+| AV1 | DOES NOT IMPROVE (62 clips) | +0.29 [+0.63] | +0.33 % | -0.38 / -0.33 % | 0.39 -> 0.22 | +0.77 / +0.00 |
+| VP9 | NO VERDICT (c8g streams lost) | c8i +0.43 [+1.13] | +0.41 % | +0.16 / - | 0.44 -> 0.26 | +0.97 / +0.09 |
+| AV2 | DOES NOT IMPROVE (stage 1) | +0.83 [+1.75] | +0.79 % | +0.28 / +0.06 % | 0.37 -> 0.20 | +1.46 / +0.42 |
+
+- Cap 7 cuts the first key by about 40 % (to 1.4-1.5x the references) but costs more in J
+  than the +0.3 allowance in every codec. Only AV1 is near it (mean +0.29, bound +0.63).
+- J costs exceed the PSNR window costs (H.264 dJ +0.97 % against +0.93 % PSNR mean; VVC +1.07
+  against +0.86), as the 11-25 screens found for smaller keys: the still classes still carry
+  most of it in H.264, VVC and AV2.
+- No codec passed medium, so the end-rung checks were not run. Nothing was landed;
+  `rate.first_key_refine_cap_ref` stays default off. Cap 9 with C = 12 (half the PSNR cost)
+  is the untested next step.
+
 ### Periodic keys: the current state (2026-11-30)
 
 - **No refinement after a periodic key.** `first_key_mc_block_refine` fires only at
