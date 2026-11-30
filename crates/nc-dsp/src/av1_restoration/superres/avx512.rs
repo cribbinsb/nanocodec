@@ -17,7 +17,9 @@ use core::slice::{from_raw_parts, from_raw_parts_mut};
 
 use nc_common::{BitDepth, Sample};
 
-use super::{EXTRA_BITS, FILTER_BITS, SCALE_BITS, TAPS_BEFORE, UPSCALE_FILTERS, UPSCALE_POSITIONS};
+use super::{
+    BYTE_TAPS, EXTRA_BITS, FILTER_BITS, SCALE_BITS, TAPS_BEFORE, UPSCALE_FILTERS, UPSCALE_POSITIONS,
+};
 
 const LANES: usize = 16;
 pub(super) const SOURCE_WINDOW: usize = 32;
@@ -25,27 +27,11 @@ const LAST_SAMPLE: i32 = SOURCE_WINDOW as i32 - 1;
 const PHASE_MASK: i32 = UPSCALE_POSITIONS as i32 - 1;
 const ROUND: i32 = 1 << (FILTER_BITS - 1);
 
-const fn negative_taps() -> [[i8; 8]; UPSCALE_POSITIONS] {
-    let mut taps = [[0; 8]; UPSCALE_POSITIONS];
-    let mut phase = 0;
-    while phase < taps.len() {
-        let mut k = 0;
-        while k < taps[phase].len() {
-            // Negation represents the normative +128 tap as signed −128.
-            taps[phase][k] = (-UPSCALE_FILTERS[phase][k]) as i8;
-            k += 1;
-        }
-        phase += 1;
-    }
-    taps
-}
-
-// Both tables are gathered as dword pairs. The wrapper preserves the
-// contiguous tap layout and gives each gather base dword alignment.
+// Word taps are gathered as dword pairs. Keep the original tap layout
+// and give the gather base dword alignment.
 #[repr(C, align(4))]
 struct Aligned<T>(T);
 
-static BYTE_TAPS: Aligned<[[i8; 8]; UPSCALE_POSITIONS]> = Aligned(negative_taps());
 static WORD_TAPS: Aligned<[[i16; 8]; UPSCALE_POSITIONS]> = Aligned(UPSCALE_FILTERS);
 
 const fn expand_first_bytes() -> [u8; 64] {
@@ -162,7 +148,7 @@ pub(super) unsafe fn row<T: Sample>(
 #[target_feature(enable = "bmi2,avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
 unsafe fn byte_row(src: &[u8], dst: &mut [u8], initial: i32, step: i32) {
     let mut axis = Axis::new(initial, step, src.len());
-    let taps = core::ptr::from_ref(&BYTE_TAPS).cast::<i32>();
+    let taps = BYTE_TAPS.as_ptr().cast::<i32>();
     // SAFETY: axis bounds every source origin and all 64 table phases.
     // Full stores require a full packet, and masked stores cover the tail.
     unsafe {

@@ -498,6 +498,8 @@ AV1 super-resolution on Ice Lake
 (`crates/nc-dsp/src/av1_restoration/superres/avx512.rs`) uses the
 negative signed-byte taps and 16-output dot-product layout from
 dav1d 1.5.4 `src/x86/mc_avx512.asm` and `src/x86/mc16_avx512.asm`.
+The AVX2 row shares this table and uses the signed byte-pair layout from
+`src/x86/mc_avx2.asm` with an exact two-byte split for word input.
 The contiguous source windows and clamped lane indices are Rust
 implementations of the same filter. See [COPYING](docs/licenses/dav1d/COPYING).
 

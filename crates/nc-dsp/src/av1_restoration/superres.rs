@@ -16,6 +16,9 @@ use crate::{Dsp, Isa};
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 mod avx512;
 
 /// `SUPERRES_SCALE_BITS`: positions are in 1/16384 samples.
@@ -104,6 +107,53 @@ const UPSCALE_FILTERS: [[i16; UPSCALE_TAPS]; UPSCALE_POSITIONS] = [
     [0, 0, -1, 2, 128, -1, 0, 0],
 ];
 
+/// Both x86 byte-dot layouts use negative tap bytes packed in dwords.
+#[cfg(target_arch = "x86_64")]
+const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
+    let mut table = [[0; 2]; UPSCALE_POSITIONS];
+    let mut phase = 0;
+    while phase < table.len() {
+        let taps = UPSCALE_FILTERS[phase];
+        let mut bytes = [0; UPSCALE_TAPS];
+        let mut i = 0;
+        while i < taps.len() {
+            let negative = -taps[i];
+            assert!(negative >= i8::MIN as i16 && negative <= i8::MAX as i16);
+            bytes[i] = negative as u8;
+            i += 1;
+        }
+        // AVX2 adds signed partials from both dot groups. Each of these
+        // unions has at most 128 positive or negative tap magnitude, so
+        // every pair and the sum of both pairs fit a signed halfword.
+        let mut group = 0;
+        while group < 4 {
+            let mut pos = 0;
+            let mut neg = 0;
+            let mut j = 0;
+            while j < 4 {
+                let tap = taps[group + j % 2 + j / 2 * 4];
+                if tap < 0 {
+                    neg -= tap;
+                } else {
+                    pos += tap;
+                }
+                j += 1;
+            }
+            assert!(pos <= 128 && neg <= 128);
+            group += 2;
+        }
+        table[phase] = [
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+        ];
+        phase += 1;
+    }
+    table
+}
+
+#[cfg(target_arch = "x86_64")]
+static BYTE_TAPS: [[i32; 2]; UPSCALE_POSITIONS] = negative_taps();
+
 /// The resampling of one plane's rows: the step and first position
 /// (AV1 §7.16, `stepX` and `initialSubpelX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +232,7 @@ impl Av1Superres {
         self.upscale_row_on(src, dst, depth, dsp.isa());
     }
 
-    #[allow(unsafe_code, reason = "dispatches the checked Ice Lake superres row")]
+    #[allow(unsafe_code, reason = "dispatches the checked x86 superres row")]
     pub(super) fn upscale_row_on<T: Sample>(
         &self,
         src: &[T],
@@ -193,25 +243,25 @@ impl Av1Superres {
         assert!(!src.is_empty(), "empty superres source row");
         let dst = &mut dst[..self.upscaled_width];
         #[cfg(target_arch = "x86_64")]
-        if isa == Isa::Avx512
-            && src.len() >= avx512::SOURCE_WINDOW
+        if matches!(isa, Isa::Avx2 | Isa::Avx512)
+            && src.len() >= avx2::SOURCE_WINDOW
             && i32::try_from(src.len()).is_ok()
             && (1..=1 << SCALE_BITS).contains(&self.step)
             // Leave room for the final packet to advance past the row.
             && dst.len() <= (i32::MAX as usize >> SCALE_BITS) - 16
             && (T::BYTES == 2 || depth == BitDepth::EIGHT)
         {
-            // SAFETY: every phase fits in a signed dword and successive
-            // sample positions advance by at most one. The selected ISA
-            // guarantees VBMI and VNNI. The source covers a window.
+            let initial = self.initial as i32 - (1 << SCALE_BITS);
+            let step = self.step as i32;
+            // SAFETY: signed dword phases advance by at most one sample
+            // at a time. The selected ISA and readable source window
+            // cover the chosen x86 kernel.
             unsafe {
-                avx512::row(
-                    src,
-                    dst,
-                    self.initial as i32 - (1 << SCALE_BITS),
-                    self.step as i32,
-                    depth,
-                );
+                if isa == Isa::Avx512 && src.len() >= avx512::SOURCE_WINDOW {
+                    avx512::row(src, dst, initial, step, depth);
+                } else {
+                    avx2::row(src, dst, initial, step, depth);
+                }
             }
             return;
         }
