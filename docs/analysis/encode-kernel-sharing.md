@@ -232,6 +232,15 @@ keep VVC's uncentred intermediate. On Graviton4, whole decode was 2.53%
 faster on DMVR_A_3 and 1.00% faster on the 90-frame VVenC crowd stream,
 with identical decoded frame hashes.
 
+### High-bit-depth Ice Lake affine warp (2026-11-30)
+
+The shared AV1/AV2 Ice Lake affine kernel keeps four vertical tap pairs
+in registers and generates two horizontal rows per update. The checked
+10- and 12-bit put and prep calls take 9–16% less time on Ice Lake.
+On two 30-frame external AV1 warp-heavy fixtures, Main10 and Main12 decode
+take 1.34% and 0.84% less median user CPU. The frame hashes match the
+previous Ice Lake path and AVX2.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
