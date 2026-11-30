@@ -23,6 +23,9 @@ mod avx512;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[allow(unsafe_code)]
 mod neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128;
 
 /// `SUPERRES_SCALE_BITS`: positions are in 1/16384 samples.
 const SCALE_BITS: u32 = 14;
@@ -113,7 +116,8 @@ const UPSCALE_FILTERS: [[i16; UPSCALE_TAPS]; UPSCALE_POSITIONS] = [
 /// SIMD byte-dot layouts use negative tap bytes packed in dwords.
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
     let mut table = [[0; 2]; UPSCALE_POSITIONS];
@@ -127,6 +131,12 @@ const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
             assert!(negative >= i8::MIN as i16 && negative <= i8::MAX as i16);
             bytes[i] = negative as u8;
             i += 1;
+        }
+        // SIMD128 adds corresponding products in signed words.
+        let mut lane = 0;
+        while lane < 4 {
+            assert!(taps[lane].unsigned_abs() + taps[lane + 4].unsigned_abs() <= 255);
+            lane += 1;
         }
         // AVX2 adds signed partials from both dot groups. Each of these
         // unions has at most 128 positive or negative tap magnitude, so
@@ -159,9 +169,28 @@ const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 static BYTE_TAPS: [[i32; 2]; UPSCALE_POSITIONS] = negative_taps();
+
+fn scalar_row<T: Sample>(src: &[T], dst: &mut [T], initial: i64, step: i64, depth: BitDepth) {
+    let last = src.len() as i64 - 1;
+    for (x, out) in dst.iter_mut().enumerate() {
+        let position = initial + x as i64 * step;
+        let sample = position >> SCALE_BITS;
+        let phase = ((position & SCALE_MASK) >> EXTRA_BITS) as usize;
+        let sum: i32 = UPSCALE_FILTERS[phase]
+            .iter()
+            .enumerate()
+            .map(|(k, &tap)| {
+                let at = (sample + k as i64 - TAPS_BEFORE).clamp(0, last) as usize;
+                i32::from(tap) * src[at].to_i32()
+            })
+            .sum();
+        *out = depth.clip_to((sum + (1 << (FILTER_BITS - 1))) >> FILTER_BITS);
+    }
+}
 
 /// The resampling of one plane's rows: the step and first position
 /// (AV1 §7.16, `stepX` and `initialSubpelX`).
@@ -255,9 +284,12 @@ impl Av1Superres {
         let (vector, window) = (matches!(isa, Isa::Avx2 | Isa::Avx512), avx2::SOURCE_WINDOW);
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         let (vector, window) = (matches!(isa, Isa::Neon | Isa::Sve2), neon::SOURCE_WINDOW);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let (vector, window) = (isa == Isa::Simd128, simd128::SOURCE_WINDOW);
         #[cfg(any(
             target_arch = "x86_64",
-            all(target_arch = "aarch64", target_endian = "little")
+            all(target_arch = "aarch64", target_endian = "little"),
+            all(target_arch = "wasm32", target_feature = "simd128")
         ))]
         if vector
             && src.len() >= window
@@ -281,25 +313,13 @@ impl Av1Superres {
                 }
                 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
                 neon::run(src, dst, initial, step, depth);
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                simd128::run(src, dst, initial, step, depth);
             }
             return;
         }
         let _ = isa;
-        let last = src.len() as i64 - 1;
-        for (x, out) in dst.iter_mut().enumerate() {
-            let position = -(1 << SCALE_BITS) + self.initial + x as i64 * self.step;
-            let sample = position >> SCALE_BITS;
-            let phase = ((position & SCALE_MASK) >> EXTRA_BITS) as usize;
-            let sum: i32 = UPSCALE_FILTERS[phase]
-                .iter()
-                .enumerate()
-                .map(|(k, &tap)| {
-                    let at = (sample + k as i64 - TAPS_BEFORE).clamp(0, last) as usize;
-                    i32::from(tap) * src[at].to_i32()
-                })
-                .sum();
-            *out = depth.clip_to((sum + (1 << (FILTER_BITS - 1))) >> FILTER_BITS);
-        }
+        scalar_row(src, dst, self.initial - (1 << SCALE_BITS), self.step, depth);
     }
 
     /// Upscale every row of `src` (as for [`Self::upscale_row`]) into
