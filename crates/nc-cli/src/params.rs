@@ -333,6 +333,12 @@ mod tests {
         expected.set("av1.cdef_key_sets", 2.0);
         expected.set("structure.depth_max", 1.0);
         expected.set("structure.depth_deep_max_noise", 1.5);
+        // Fast keeps the plain 16x16 inter floor when the Default adopted the
+        // 8x8 floor with its motion-gain gate (2026-11-30).
+        expected.set("planner.inter_min_log2", 4.0);
+        expected.set("planner.fine_floor_bias", 0.0);
+        expected.set("planner.fine_floor_motion_gain", 0.0);
+        expected.set("planner.fine_floor_camera", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

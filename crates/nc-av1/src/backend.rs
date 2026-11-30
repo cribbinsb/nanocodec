@@ -1391,6 +1391,20 @@ impl CodecBackend for Av1Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // 8x8 inter blocks where finer motion pays (`fine_floor.rs`), HEVC's gate with its
+        // values (docs/analysis/salvage-review-2026-11-29.md, L1; no AV1 syntax reason to
+        // differ): per superblock the floor is 8x8 where the 8x8 motion-search SAD is at least
+        // 5 % under the 16x16's, less the camera's motion, else 16x16. Adoption screens on
+        // families earlier screens of the gate did not code (both chips): medium (draw
+        // 2026-11-29, 61 clips, k 0.141) dJ -0.57 %, dCPU +2.38 / +2.15 %, score -0.24 / -0.27,
+        // upper bound -0.00; slower (draw 2026-11-30, 61 clips, k 0.079) dJ -1.09 %, dCPU
+        // +5.62 / +4.52 %, score -0.64 / -0.73, upper bound -0.30. Slow takes it unscreened
+        // between the two; the faster rungs and the spatial-layer files pin the plain 16x16
+        // floor (unscreened).
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0).
         // Codec reason: H.264 P_Skip and

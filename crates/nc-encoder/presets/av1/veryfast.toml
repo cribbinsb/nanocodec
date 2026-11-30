@@ -176,6 +176,11 @@ layers.adaptive_max_camera_jitter = 8
 # [-1.11, +0.15] (dCPU +7.4 %); with Fast's depth removal and full forward
 # transform too: +1.2 / -10.9 at 949 fps, slower than M13.
 planner.inter_min_log2 = 4
+# The Default's motion-gain gate on its 8x8 floor (salvage-review-2026-11-29) is off here: this
+# rung keeps the plain 16x16 floor (unscreened).
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
 av1.near_count = 3
 decision.codec_fullpel_probe = 1
 av1.chroma_skip_sad_num = 5

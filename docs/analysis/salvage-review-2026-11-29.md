@@ -156,6 +156,16 @@ medium -2.64 %, AV1 medium -1.47 %, AV1 slow -2.07 %, VP9 slow -1.72 %):
 | vvc@medium (k 0.184) | 61 | -1.59 % | +4.19 / +3.49 % | -0.82 / -0.95 | -0.33 | IMPROVES THE FRONT |
 | av1@medium (k 0.141) | 61 | -0.57 % | +2.38 / +2.15 % | -0.24 / -0.27 | -0.00 | IMPROVES THE FRONT (at the line) |
 | vp9@slow (k 0.091) | 61 | -0.87 % | +3.79 / +3.10 % | -0.52 / -0.58 | -0.24 | IMPROVES THE FRONT |
+| av1@slower (k 0.079; 11-30) | 61 | -1.09 % | +5.62 / +4.52 % | -0.64 / -0.73 | -0.30 | IMPROVES THE FRONT |
+| hevc@fast (k 0.25; 11-30) | 15 | -0.84 % | +3.73 / +3.53 % | +0.10 / +0.05 | +0.39 | DOES NOT IMPROVE (stage 1) |
+| vp9@medium (k 0.165; 11-30) | 15 | +0.16 % | +1.66 / +1.45 % | +0.43 / +0.40 | +0.73 | DOES NOT IMPROVE (stage 1) |
+
+The 11-30 screens (draw 2026-11-30, `--disjoint-from` the same codec's 11-29 screen of the gate,
+so none of its 61 families) extend the run: AV1 slower passes, so AV1 runs the gate medium..slower
+(slow unscreened between two passing rungs); HEVC fast and VP9 medium fail at stage 1, so HEVC
+stays medium..slower and VP9 slow only (each the fast end of its run). AV1 slower's 31 of 61
+clips gain, the gains on fixed cameras over moving people (caucafall walk -8.2 %, cevo indoor
+-5.6 %, pp22 crowd -5.5 %); worst clip +1.5 % (waterfall), no LOOK flag.
 
 **Landed.**
 - d3db6d60b: AV1 Veryfast stillness key cap (K2).
@@ -169,6 +179,8 @@ medium -2.64 %, AV1 medium -1.47 %, AV1 slow -2.07 %, VP9 slow -1.72 %):
 - AV1 medium passed at the line, but its monotone run would put the gate on slow and slower
   unscreened (no AV1 rung codes 8x8 today): not landed within this task's budget; the slower
   end's stage 1 is the next check.
+- AV1 medium..slower (11-30), after slower passed: in AV1 DEFAULT_PARAMS; fast, faster,
+  veryfast and the spatial-layer files pin the 16x16 floor.
 
 ## 3. Spend
 
@@ -182,9 +194,6 @@ line; the screens were run at the doc's measured $0.1-0.7 each and reported.
 
 | item | next step | cost |
 |---|---|---|
-| L1 at AV1 (medium passed at -0.23) | stage 1 at av1@slower (the slow end of its monotone run), then land medium..slower | about $0.5-1 |
-| L1 at HEVC fast | stage 1 at hevc@fast (build box -1.65 %; k 0.25 makes its CPU dearer) | about $0.3 |
-| L1 at VP9 medium | stage 1 at vp9@medium (the next rung toward the fast end) | about $0.3 |
 | L1 at AV2 | build-box quality on the design clips first, then a screen | $0, then about $0.3 |
 | L2 AV1 veryfast rate set | a re-screen on a new day's draw only if bundled with other veryfast rate work (0.15-point effect) | $0.3 |
 | L6 variance AQ | callgrind on/off at HEVC medium to find the per-block-QP coding cost | $0 |
