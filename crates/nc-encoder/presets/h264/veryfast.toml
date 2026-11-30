@@ -16,7 +16,6 @@ quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
 h264.split_gate_satd = 96
 h264.split_refine_steps = 1
-h264.intra4x4_gate_satd = 64
 analysis.hme_range_x = 8
 # Level-1 HME back on (2026-11-21, nceval.train k 0.6, base 9771674cf): L3 J -1.35 %
 # [-2.51, +0.24] n=108, final-check -2.88 % [-3.66, -2.33] n=34, no guard; cycles with
@@ -126,7 +125,6 @@ h264.intra8x8 = 1
 # Pinned before the Default's key-frame Intra_8x8 search (coded-cost modes, gate 4,
 # Intra_8x8 trellis; 2026-11-21): not screened for this preset.
 key.h264.intra8x8_rd_candidates = 0
-key.h264.intra8x8_gate_satd = 9.6
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 1
 
@@ -170,8 +168,9 @@ rate.first_key_cold_learn_damp = 0
 rate.first_key_refine_qp = 0
 rate.first_key_bits_per_pixel = 0.08
 
-# The fixed I_NxN SATD gates and no P-frame Intra_8x8 (h264.intra8x8 1 above): the speed tier
-# at the fast end. The λ-scaled gate the other rungs take (DEFAULT_PARAMS
-# decision.intra_split_lambdas) failed here with P-frame Intra_8x8 (nceval.quick --unify, draw
-# 2026-11-30, 62 clips: mean -0.21, upper bound +0.35, one videocall clip +18 %).
-decision.intra_split_lambdas = 0
+# The I_NxN gates are the shared λ-scaled gate every rung takes (DEFAULT_PARAMS
+# decision.intra_split_lambdas 0.651; the fixed SATD gate pins it made inert went with it), with
+# Intra_8x8 still in key frames only (h264.intra8x8 1 above): adoption screen 2026-11-30 (draw
+# 2026-11-30, 62 clips, c8i / c8g) IMPROVES THE FRONT, mean -0.25 (upper -0.03), dJ -0.53 %,
+# dCPU +0.54 / +1.07 %, no worst-clip flag. With P-frame Intra_8x8 as well it failed (mean
+# -0.21, upper +0.35, one videocall clip +18 %), so P-frame Intra_8x8 stays off at this rung.
