@@ -308,7 +308,7 @@ fn transpose8(rows: [__m128i; GROUP]) -> [__m128i; GROUP] {
 /// per 128-bit half), valid only inside the L1 limit: the 16x16 and larger
 /// drivers run sixteen transforms per batch, as dav1d's AVX2 inverses do.
 #[derive(Clone, Copy)]
-pub(super) struct Narrow16<const VNNI: bool = false>(__m256i);
+pub(super) struct Narrow16<const VNNI: bool = false>(pub(super) __m256i);
 
 /// [`round_narrow`] on sixteen lanes: the in-lane pack restores the order
 /// that the in-lane unpacks of the products took apart.
@@ -765,7 +765,7 @@ pub(super) unsafe fn inverse_16_sparse(
 /// structural zero half and keeps the intermediate tiles in registers.
 #[inline(never)]
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(crate) unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
+unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
     coeffs: &[C],
     dst: &mut [u8],
     stride: usize,
@@ -818,6 +818,26 @@ pub(crate) unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
     true
 }
 
+/// Select the inverse whose input bounds follow from the coefficient extent.
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(crate) unsafe fn try_dct16_icl<C: NarrowCoefficient>(
+    coeffs: &[C],
+    dst: &mut [u8],
+    stride: usize,
+    limit: usize,
+) -> bool {
+    // SAFETY: the caller supplies checked DCT buffers. The low-square
+    // contract guarantees structural zeros beyond the first eight.
+    unsafe {
+        if limit == GROUP {
+            try_dct16_low8_icl(coeffs, dst, stride)
+        } else {
+            try_av1_inverse16_icl::<C, true>((false, false), coeffs, dst, stride)
+        }
+    }
+}
+
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn inverse_16_sparse_icl(
     coeffs: &[i16],
@@ -828,7 +848,7 @@ pub(super) unsafe fn inverse_16_sparse_icl(
     // SAFETY: both functions accept the same checked coefficient and pixel
     // buffers. Both guards complete before any output changes.
     unsafe {
-        if limit != GROUP || !try_dct16_low8_icl(coeffs, dst, stride) {
+        if !try_dct16_icl(coeffs, dst, stride, limit) {
             inverse_16_sparse(coeffs, dst, stride, limit);
         }
     }
@@ -892,10 +912,10 @@ pub(crate) unsafe fn av1_inverse_add<C: NarrowCoefficient, const W: usize, const
     }
 }
 
-/// Two ADST16 passes on the checked coefficient tile. The guard is
-/// applied before each pass, since the rounded row output is its own input.
+/// Two dense 16-point passes on the checked coefficient tile. The guard
+/// precedes each pass because the rounded row output is its own input.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(crate) unsafe fn try_av1_inverse_adst16_icl<C: NarrowCoefficient>(
+pub(crate) unsafe fn try_av1_inverse16_icl<C: NarrowCoefficient, const DCT: bool>(
     (vertical_flip, horizontal_flip): (bool, bool),
     coeffs: &[C],
     dst: &mut [u8],
@@ -903,6 +923,7 @@ pub(crate) unsafe fn try_av1_inverse_adst16_icl<C: NarrowCoefficient>(
 ) -> bool {
     const SIDE: usize = 16;
     type Words = Narrow16<true>;
+    let kind = if DCT { Kernel1d::Dct } else { Kernel1d::Adst };
     let coefficients = &coeffs[..SIDE * SIDE];
     let first: [Words; SIDE] =
         core::array::from_fn(|col| C::narrow::<Words>(&coefficients[col * SIDE..]));
@@ -910,14 +931,14 @@ pub(crate) unsafe fn try_av1_inverse_adst16_icl<C: NarrowCoefficient>(
         let norm = values
             .iter()
             .fold(Words::norm_zero(), |sum, &v| v.accumulate_l1(sum));
-        Words::within_limit(norm, narrow_inverse::ADST_L1_LIMIT)
+        Words::within_limit(norm, narrow_inverse::l1_limit(kind, SIDE))
     };
     if !within_limit(&first) {
         return false;
     }
     let mut rows = first;
-    narrow_inverse::transform(Kernel1d::Adst, &first, &mut rows, SIDE);
-    if horizontal_flip {
+    narrow_inverse::transform(kind, &first, &mut rows, SIDE);
+    if !DCT && horizontal_flip {
         rows.reverse();
     }
     let shifted = rows.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
@@ -931,13 +952,13 @@ pub(crate) unsafe fn try_av1_inverse_adst16_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut result = columns;
-    narrow_inverse::transform(Kernel1d::Adst, &columns, &mut result, SIDE);
+    narrow_inverse::transform(kind, &columns, &mut result, SIDE);
     let span = (SIDE - 1)
         .checked_mul(stride)
         .and_then(|last| last.checked_add(SIDE))
         .expect("inverse destination span");
     let dst = &mut dst[..span];
-    let (start, step) = if vertical_flip {
+    let (start, step) = if !DCT && vertical_flip {
         ((SIDE - 1) * stride, -(stride as isize))
     } else {
         (0, stride as isize)

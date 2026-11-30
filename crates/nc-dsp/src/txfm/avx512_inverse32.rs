@@ -5,19 +5,21 @@
 #![allow(clippy::inline_always)]
 
 use super::COSPI_12;
-use super::avx2_inverse::{Narrow, inverse_32_sparse};
-use super::dct::{idct32_low8, idct32_low8_half_scheduled};
+use super::avx2_inverse::{Narrow, Narrow16, inverse_32_sparse};
+use super::dct::{idct32_low8, idct32_low8_half_scheduled, idct32_low16_half_scheduled};
 use super::generic::{INVERSE_COLUMN_SHIFT, INVERSE_COS_BIT};
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
 use super::narrow_inverse::NarrowLanes;
 use crate::simd::I16FilterLanes;
 use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
-    _mm256_loadu_si256, _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16, _mm512_adds_epu16,
-    _mm512_castsi128_si512, _mm512_cmpgt_epu16_mask, _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8,
-    _mm512_dpwssd_epi32, _mm512_inserti32x4, _mm512_max_epi16, _mm512_mulhrs_epi16,
-    _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512,
-    _mm512_srai_epi32, _mm512_sub_epi16, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
+    _mm256_adds_epu16, _mm256_loadu_si256, _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16,
+    _mm512_adds_epu16, _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_cmpgt_epu16_mask,
+    _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_dpwssd_epi32, _mm512_inserti32x4,
+    _mm512_inserti64x4, _mm512_max_epi16, _mm512_mulhrs_epi16, _mm512_packs_epi32,
+    _mm512_permutex2var_epi64, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setr_epi64,
+    _mm512_setzero_si512, _mm512_srai_epi32, _mm512_sub_epi16, _mm512_unpackhi_epi16,
+    _mm512_unpacklo_epi16,
 };
 
 const SIDE: usize = 32;
@@ -86,14 +88,19 @@ impl InverseLanes for I16x32 {
     }
 }
 
-/// Checked low-eight coefficient square. Higher EOBs retain the AVX2
-/// graph until an equally exact narrow schedule wins there.
+/// Checked low-eight and low-sixteen coefficient squares. Larger EOBs keep
+/// the guarded AVX2 driver.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(crate) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: dispatch validated both buffer extents. A failed guard writes
     // nothing, so fallback receives the original coefficients and pixels.
     unsafe {
-        if limit != LIVE || !low8(coeffs, dst, stride) {
+        let applied = match limit {
+            LIVE => low8(coeffs, dst, stride),
+            16 => low16(coeffs, dst, stride),
+            _ => false,
+        };
+        if !applied {
             inverse_32_sparse(coeffs, dst, stride, limit);
         }
     }
@@ -102,6 +109,7 @@ pub(crate) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, lim
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
     type Row = Narrow<true>;
+    let coeffs = &coeffs[..SIDE * SIDE];
     let row_zero = Row::splat(0);
     let mut input = [row_zero; SIDE];
     let mut norm = Row::norm_zero();
@@ -124,34 +132,81 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
             d,
         ))
     });
-    let columns = I16x32::transpose_groups8(tiles);
-    let mut input = [<I16x32 as InverseLanes>::splat(0); SIDE];
-    input[..LIVE].copy_from_slice(&columns);
-    let mut norm = _mm512_setzero_si512();
-    for value in columns {
-        norm = _mm512_adds_epu16(norm, _mm512_abs_epi16(value.0));
+    finish_columns(I16x32::transpose_groups8(tiles), dst, stride)
+}
+
+/// A sixteen-row YMM pass feeds two tile transposes and one ZMM column pass.
+#[inline(never)]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn low16(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
+    type Row = Narrow16<true>;
+    const ACTIVE: usize = 16;
+    let coeffs = &coeffs[..SIDE * SIDE];
+    let mut input = [Row::splat(0); SIDE];
+    let mut norms = [Row::norm_zero(); 2];
+    for (col, value) in input[..ACTIVE].iter_mut().enumerate() {
+        *value = Row::load_i16(&coeffs[col * SIDE..]);
+        let chain = col % 2;
+        norms[chain] = value.accumulate_l1(norms[chain]);
     }
-    if _mm512_cmpgt_epu16_mask(norm, _mm512_set1_epi16(NARROW_INVERSE_L1_LIMIT as i16)) != 0 {
+    if !Row::within_limit(
+        _mm256_adds_epu16(norms[0], norms[1]),
+        NARROW_INVERSE_L1_LIMIT,
+    ) {
+        return false;
+    }
+    let mut rows = input;
+    idct32_low16_half_scheduled(&input, &mut rows, &COSPI_12, BITS);
+
+    let transpose = |base: usize| {
+        I16x32::transpose_groups8(core::array::from_fn(|i| {
+            let left = rows[base + i].round_shift::<2>().0;
+            let right = rows[base + i + ACTIVE].round_shift::<2>().0;
+            I16x32(_mm512_inserti64x4::<1>(_mm512_castsi256_si512(left), right))
+        }))
+    };
+    let left = transpose(0);
+    let right = transpose(LIVE);
+    let columns: [I16x32; ACTIVE] = core::array::from_fn(|i| {
+        // Each 64-bit pair selects eight columns from one of the four tiles.
+        let order = if i < LIVE {
+            _mm512_setr_epi64(0, 1, 8, 9, 4, 5, 12, 13)
+        } else {
+            _mm512_setr_epi64(2, 3, 10, 11, 6, 7, 14, 15)
+        };
+        I16x32(_mm512_permutex2var_epi64(
+            left[i % LIVE].0,
+            order,
+            right[i % LIVE].0,
+        ))
+    });
+    finish_columns(columns, dst, stride)
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+fn finish_columns<const ACTIVE: usize>(
+    columns: [I16x32; ACTIVE],
+    dst: &mut [u8],
+    stride: usize,
+) -> bool {
+    let mut input = [<I16x32 as InverseLanes>::splat(0); SIDE];
+    input[..ACTIVE].copy_from_slice(&columns);
+    if !column_norm_fits(columns) {
         return false;
     }
     let mut output = [<I16x32 as InverseLanes>::splat(0); SIDE];
-    idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS);
-    let shift = _mm512_set1_epi16(1 << (15 - INVERSE_COLUMN_SHIFT));
+    if ACTIVE == LIVE {
+        idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+    } else {
+        idct32_low16_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+    }
     let destination = dst.as_mut_ptr();
     let add_row = |row: usize, value: I16x32| {
-        // SAFETY: output has 32 complete 32-pixel rows. The rounded word
-        // residual and zero-extended prediction sum are bounded by i16.
-        unsafe {
-            let pixels = destination.add(row * stride);
-            let pred = _mm512_cvtepu8_epi16(_mm256_loadu_si256(pixels.cast()));
-            let delta = _mm512_mulhrs_epi16(value.0, shift);
-            let sum = _mm512_max_epi16(_mm512_add_epi16(pred, delta), _mm512_setzero_si512());
-            _mm256_storeu_si256(pixels.cast(), _mm512_cvtusepi16_epi8(sum));
-        }
+        // SAFETY: output has 32 complete 32-pixel rows.
+        unsafe { add_row32(destination.add(row * stride), value) }
     };
-    // Consume each final butterfly pair together. Fixed indices let the
-    // compiler fold both adds directly into the output instead of saving
-    // all 32 vector rows to the stack before the reconstruction loop.
+    // Consume each final butterfly pair together.
     macro_rules! add_pairs {
         ($($row:literal),+ $(,)?) => {
             $(add_row($row, output[$row]);
@@ -160,4 +215,29 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
     }
     add_pairs!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     true
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(super) fn column_norm_fits<const ACTIVE: usize>(columns: [I16x32; ACTIVE]) -> bool {
+    let mut norm = _mm512_setzero_si512();
+    for value in columns {
+        norm = _mm512_adds_epu16(norm, _mm512_abs_epi16(value.0));
+    }
+    _mm512_cmpgt_epu16_mask(norm, _mm512_set1_epi16(NARROW_INVERSE_L1_LIMIT as i16)) == 0
+}
+
+/// Round and clip one 32-pixel row. The caller covers the writable span.
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(super) unsafe fn add_row32(pixels: *mut u8, value: I16x32) {
+    let shift = _mm512_set1_epi16(1 << (15 - INVERSE_COLUMN_SHIFT));
+    // SAFETY: the caller covers 32 writable pixels. The rounded residual
+    // and zero-extended prediction sum stay in the i16 range.
+    unsafe {
+        let pred = _mm512_cvtepu8_epi16(_mm256_loadu_si256(pixels.cast()));
+        let delta = _mm512_mulhrs_epi16(value.0, shift);
+        let sum = _mm512_max_epi16(_mm512_add_epi16(pred, delta), _mm512_setzero_si512());
+        _mm256_storeu_si256(pixels.cast(), _mm512_cvtusepi16_epi8(sum));
+    }
 }

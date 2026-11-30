@@ -274,37 +274,40 @@ pub(crate) fn fdct32_with_sum<V: super::forward_lanes::ForwardLanes>(
     return "\n".join(wrappers) + "\n" + full
 
 
-def inverse32_half_schedule(full: str, name: str = "idct32") -> str:
+def inverse_half_schedule(full: str, name: str, size: int) -> str:
     """Run independent odd/even halves to completion before the final merge.
 
     Preserve every expression and stage clamp. Check the independence when
     generating so a future upstream graph cannot silently break the schedule.
     """
     head, body = full.split("    // stage 0;", 1)
-    independent, merge = body.split("    // stage 9", 1)
+    half_size = size // 2
+    final_stage = 9 if size == 32 else 11
+    marker = f"    // stage {final_stage}"
+    independent, merge = body.split(marker, 1)
     halves: list[list[str]] = [[], []]
     for line in independent.splitlines():
         if not line.strip() or line.strip().startswith("//"):
             continue
         match = re.fullmatch(r"    (?:step|output)\[(\d+)\] = (.*);", line)
         if match is None:
-            raise ValueError(f"unrecognised inverse32 assignment: {line}")
-        half = int(match[1]) // 16
+            raise ValueError(f"unrecognised {name} assignment: {line}")
+        half = int(match[1]) // half_size
         dependencies = re.findall(r"(?:step|output)\[(\d+)\]", match[2])
-        if any(int(index) // 16 != half for index in dependencies):
-            raise ValueError(f"inverse32 cross-half dependency: {line}")
+        if any(int(index) // half_size != half for index in dependencies):
+            raise ValueError(f"{name} cross-half dependency: {line}")
         halves[half].append(line)
     head = head.replace(f"fn {name}<", f"fn {name}_half_scheduled<")
     head = head.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
-    if name == "idct32_low8":
+    if "_low" in name:
         lines = merge.splitlines()
-        assert not lines[0] and lines[-1] == "}" and len(lines) == 34
+        assert not lines[0] and lines[-1] == "}" and len(lines) == size + 2
         # Consume both results of each butterfly before loading the next pair.
         merge = "\n" + "\n".join(
-            line for index in range(16) for line in (lines[1 + index], lines[32 - index])
+            line for index in range(half_size) for line in (lines[1 + index], lines[size - index])
         ) + "\n}"
     return (head + "    // Independent odd half, then even half.\n"
-            + "\n".join(halves[1] + halves[0]) + "\n    // stage 9" + merge)
+            + "\n".join(halves[1] + halves[0]) + "\n" + marker + merge)
 
 
 NARROW_FORWARD_CFG = """#[cfg(any(
@@ -414,7 +417,7 @@ def main() -> None:
         parts.append(translated)
         parts.append("")
         if rust_name == "idct32":
-            parts.append(inverse32_half_schedule(translated))
+            parts.append(inverse_half_schedule(translated, rust_name, size))
             parts.append("")
     inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
     for size, limits in [(8, (4,)), (16, (8,)), (32, (8, 16)), (64, (8, 16, 32))]:
@@ -425,8 +428,8 @@ def main() -> None:
                 translated = translated.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
             parts.append(translated)
             parts.append("")
-            if size == 32 and limit == 8:
-                parts.append(inverse32_half_schedule(translated, name))
+            if size == 32 or (size == 64 and limit == 8):
+                parts.append(inverse_half_schedule(translated, name, size))
                 parts.append("")
     out_path.write_text("\n".join(parts))
 

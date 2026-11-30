@@ -565,6 +565,11 @@ The Ice Lake variant (`sgr_avx2/icl.rs`) follows
 `src/x86/looprestoration_avx512.asm` for VBMI factor lookup, VNNI
 sum-of-squares accumulation and sixteen-lane projection.
 
+The AV1 Ice Lake sparse inverse DCTs (`crates/nc-dsp/src/txfm/avx2_inverse.rs`,
+`avx512_inverse32.rs` and `avx512_inverse64.rs`) follow the packed row
+and column scheduling in dav1d 1.5.4's `src/x86/itx_avx512.asm`.
+They use the shared libaom transform graph with checked word bounds.
+
 The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
 `filter_patches`) follow the byte-pair multiply-adds of `ipred_filter_8bpc`
 (`FILTER_XMM`) in `src/x86/ipred_avx2.asm` and its `filter_intra_taps`
