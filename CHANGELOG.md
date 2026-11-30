@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.10.0 (2026-11-30)
+
+Builds published on crates.io carry source only; no PGO.
+
+### Results
+
+- The BP-4 benchmark pages (CBR, low delay, one thread) still measure development build 23c962d8b. The
+  history page adds this release's PGO build as its 2026-11-30 point, on the 30-clip fast subset, on Arm
+  (AWS Graviton 4) and x86 (Intel Granite Rapids): https://cribbinsb.github.io/nanocodec/results/.
+- Figures below are from our development checks (the day's rotating clip draw, J = PSNR-YUV, VMAF v1
+  and MS-SSIM in equal thirds, CBR benchmark conditions, CPU timed on c8i and c8g from the same encodes),
+  against the build before the change at the same preset; negative is better. They are not the benchmark
+  pages' results.
+
+### Encoders
+
+- **Replay and remediation of 11-23 to 11-28:** the encoder's preset and default values went back to
+  their 11-23 state, and each later adoption was replayed one at a time through a timed speed-quality
+  gate on both chips, kept only where it moved the rung's front forward, and switched on along a
+  contiguous range of each codec's preset ladder (no rung left out between two that take it). Changes
+  that did not pay were left out or kept off with a fix to try. Among the outcomes: cold-start temporal
+  scaling is off in every codec (its gain came mostly from one clip); periodic-key caps that shrink keys
+  on still content (H.264 0.85 on every rung; VP9, AV1, AV2 and VVC per rung).
+- **One first-key setup for every codec:** the same first-key cap and refinement in the engine defaults
+  on every rung, with each codec's first-key size estimate calibrated so that it spends about its plan
+  (HEVC and VVC had spent 75-86 %). Medium adoption checks: H.264 dJ -0.11 %, HEVC -0.07 %, VVC -0.50 %,
+  AV1 -0.66 %, AV2 +0.01 %, all passing the gate; VP9 joined after the replayed re-codes below (dJ
+  -0.77 %, CPU +1.7 to +2.2 %). H.264 and AV1 veryfast keep their earlier first key (they failed there).
+- **Replayed re-codes:** a frame re-coded because it overflowed the rate buffer now keeps the previous
+  coding's decisions (partitions, vectors, modes) and redoes only quantisation, reconstruction, filters
+  and entropy coding at the new quantiser; AV1, AV2 and VP9 also keep some of their own leaf choices.
+  Engine default in every codec. Time in re-coded frames, medium: VP9 -24 %, HEVC -24 %, H.264 -13 %,
+  VVC -12 %; medium checks dJ -0.13 to +0.09 % with CPU -0.7 to +0.5 %, all passing.
+- **Unification:** per-rung differences that did not pay were removed, each through the gate on 62
+  clips: one chroma offset per codec in AV1, AV2 and VP9; the contrast-sensitivity trellis with
+  SSIM-weighted RD from slow down in AV1 and AV2 and at slower in H.264 and VP9; H.264's psychovisual
+  decision term off and scaling lists on at every rung (medium -0.54 on the gate's score, CPU -2 %); a
+  shared lambda-scaled intra-split gate (H.264 faster to slower); VP9's non-base loop-filter switch gone.
+- **8x8 inter blocks gated on the motion search's 8x8 gain** (HEVC and AV1 medium to slower, VVC medium
+  and slow, VP9 slow): HEVC medium dJ -1.25 %, VVC medium -1.59 %, AV1 slower -1.09 %, at +2 to +6 % CPU.
+- **Psychovisual RD as a switch** (`--psy-rd STRENGTH`, the C API's `psy_rd`, the browser module and the
+  demo; default off): a texture-energy term in the mode decision, in all six codecs.
+- **Fixes:** VP9 no longer offers a new motion vector outside the decoders' vector bound (latent: no
+  shipped preset's stream changed); in-frame rate control no longer steers a frame by its own discarded
+  coding. The key-size re-code and its plan-first coding were removed (off on every rung).
+- **Speed:** further exact hot-path speed-ups (streams unchanged) across the six codecs.
+
+### Decoders
+
+- Further exact kernel speed-ups (output unchanged), mostly AV1 and AV2: inverse transforms, palette,
+  super-resolution rows, motion projection, loop restoration and intra prediction, on AVX2, AVX-512 and
+  NEON.
+
+### Platforms
+
+- **WebKit (Safari):** the browser module's SIMD128 build decodes every VP9 (305/305) and VVC (222/222)
+  conformance stream correctly in WebKit again. Both were WebKit JIT miscompiles (exact with its
+  optimizing tier off), avoided by restructuring our VP9 and VVC intra kernels; output unchanged.
+
+### Demo
+
+- Keyboard shortcuts: frame step, ten-frame jumps, play/pause, Home, layout, analysis, and `?` for the
+  list; a paused comparison stays paused when a setting changes. The psychovisual RD switch on the page.
+
 ## 0.9.0 (2026-11-28)
 
 Builds published on crates.io carry source only; no PGO.
