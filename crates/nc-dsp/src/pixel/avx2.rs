@@ -22,12 +22,13 @@ use core::arch::x86_64::{
     _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
     _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
     _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
-    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
-    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
-    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256,
-    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_or_si256,
+    _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setr_epi64x,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_ps, _mm256_slli_epi64,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use crate::simd::avx2::{I16x8, I16x16};
@@ -235,9 +236,83 @@ unsafe fn sad_x4_w64(
     [0, 1, 2, 3].map(|i| left[i] + right[i])
 }
 
-/// [`sad_quads_8x8`] for each block along a row.
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sad_quads_8x8_row(
+unsafe fn quad_pair(src: *const u8, ss: usize, rf: *const u8, rs: usize) -> (__m256i, __m256i) {
+    // SAFETY: the caller covers both complete rows in both planes.
+    let (a0, a1, b0, b1) = unsafe {
+        (
+            _mm256_loadu_si256(src.cast()),
+            _mm256_loadu_si256(src.add(ss).cast()),
+            _mm256_loadu_si256(rf.cast()),
+            _mm256_loadu_si256(rf.add(rs).cast()),
+        )
+    };
+    (
+        _mm256_sad_epu8(_mm256_unpacklo_epi32(a0, a1), _mm256_unpacklo_epi32(b0, b1)),
+        _mm256_sad_epu8(_mm256_unpackhi_epi32(a0, a1), _mm256_unpackhi_epi32(b0, b1)),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn quad_half(src: *const u8, ss: usize, rf: *const u8, rs: usize) -> __m256i {
+    // SAFETY: the caller covers four complete rows in both planes.
+    let ((a, b), (c, d)) = unsafe {
+        (
+            quad_pair(src, ss, rf, rs),
+            quad_pair(src.add(2 * ss), ss, rf.add(2 * rs), rs),
+        )
+    };
+    // All useful sums are at the bottom of each qword. Put two blocks'
+    // corresponding left/right sums in adjacent dwords.
+    _mm256_or_si256(
+        _mm256_add_epi16(a, c),
+        _mm256_slli_epi64::<32>(_mm256_add_epi16(b, d)),
+    )
+}
+
+/// SADs of the four 4×4 quadrants along a row of 8×8 blocks.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn sad_quads_8x8_row(
+    src: &[u8],
+    ss: usize,
+    rf: &[u8],
+    rs: usize,
+    out: &mut [[u16; 4]],
+) {
+    if out.len() > super::PAIRED_SAD_ROW_LIMIT {
+        // SAFETY: forward the row contract to the large-row kernel.
+        unsafe { sad_quads_row_large(src, ss, rf, rs, out) };
+        return;
+    }
+    let order = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7,
+        10, 11, 14, 15,
+    );
+    let (packets, tail) = out.as_chunks_mut::<4>();
+    // SAFETY: the row contract covers each 32-byte packet and the tail.
+    unsafe {
+        for (packet, quads) in packets.iter_mut().enumerate() {
+            let column = 32 * packet;
+            let a = src.as_ptr().add(column);
+            let b = rf.as_ptr().add(column);
+            let top = quad_half(a, ss, b, rs);
+            let bottom = quad_half(a.add(4 * ss), ss, b.add(4 * rs), rs);
+            let pixels = _mm256_shuffle_epi8(_mm256_packus_epi32(top, bottom), order);
+            _mm256_storeu_si256(quads.as_mut_ptr().cast(), pixels);
+        }
+        for (i, quads) in tail.iter_mut().enumerate() {
+            let column = 32 * packets.len() + 8 * i;
+            *quads = sad_quads_8x8(&src[column..], ss, &rf[column..], rs);
+        }
+    }
+}
+
+/// Large rows use the single-row byte-difference schedule.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn sad_quads_row_large(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],

@@ -53,6 +53,11 @@
 
 pub(crate) mod scalar;
 
+// Paired rows cover the measured cache-resident shapes. The
+// byte-difference schedule is faster on wider packed Zen 5 rows.
+#[cfg(target_arch = "x86_64")]
+const PAIRED_SAD_ROW_LIMIT: usize = 2560 / 8;
+
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
