@@ -623,15 +623,37 @@ def test_a_history_run_times_its_references_on_the_benchmark_build(tmp_path):
     assert any(j["argv"][0] == "{BIN}/nanocodec-ref" for j in fixed)
 
 
-def test_no_box_launches_past_the_accounts_stop_line(monkeypatch):
+def stop_line_fleet(commitments: Path, name: str):
+    import types
+    return types.SimpleNamespace(lock=threading.Lock(), spent=0.0, running=0,
+                                 commitment=commitments / f"{name}.json",
+                                 a=types.SimpleNamespace(budget=1.0, fleet_budget=100.0))
+
+
+def test_no_box_launches_past_the_accounts_stop_line(monkeypatch, tmp_path):
     """Owner, 2026-11-24 ($800 cap, stop at $790): a box whose worst case would take the
     account past the line is not launched, whatever the fleet's own budget allows."""
-    import types
-    fake = types.SimpleNamespace(lock=threading.Lock(), spent=0.0, running=0,
-                                 a=types.SimpleNamespace(budget=1.0, fleet_budget=100.0))
+    fake = stop_line_fleet(tmp_path, "one")
     monkeypatch.setattr(fleet, "account_spent", lambda: fleet.ACCOUNT_STOP_USD - 1.5)
     assert fleet.Fleet.may_launch(fake) and fake.running == 1
     assert not fleet.Fleet.may_launch(fake) and fake.running == 1
+
+
+def test_the_chips_fleets_share_the_room_under_the_stop_line(monkeypatch, tmp_path):
+    """2026-11-30: each chip's pool counted only its own boxes, so the two together could
+    commit twice the room left. A fleet counts the other live fleets' running boxes too, and
+    a box that ends gives its room back."""
+    monkeypatch.setattr(fleet, "account_spent", lambda: fleet.ACCOUNT_STOP_USD - 2.5)
+    c8i, c8g = stop_line_fleet(tmp_path, "c8i"), stop_line_fleet(tmp_path, "c8g")
+    assert fleet.Fleet.may_launch(c8i) and fleet.Fleet.may_launch(c8g)
+    assert not fleet.Fleet.may_launch(c8i) and not fleet.Fleet.may_launch(c8g)
+    fleet.Fleet.ended(c8g, 0.4)
+    assert fleet.Fleet.may_launch(c8i) and c8i.running == 2
+    assert not fleet.Fleet.may_launch(c8g)
+    # a fleet whose process has ended holds nothing
+    (tmp_path / "gone.json").write_text(json.dumps({"pid": 2 ** 22 + 1, "usd": 50.0}))
+    assert fleet.committed_elsewhere(c8i.commitment) == 0.0
+    assert not (tmp_path / "gone.json").exists()
 
 
 def test_the_stop_line_is_read_live_from_the_file():

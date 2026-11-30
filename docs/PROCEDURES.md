@@ -1321,8 +1321,9 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
 - **Warm pools (`tools/bench/devpool.py`):** the first screen starts one driver per chip with
   spot timing boxes (c8i.2xlarge, c8g.2xlarge; fleet.py's queue boxes), staged once with the
   DEV clips; every screen of every call takes boxes from them. The size is automatic: each
-  driver step targets the least of the chip's demand (its queued jobs over what a box codes in
-  10 min, measured), its demand-weighted share of the live spot headroom (quota L-34B43A08,
+  driver step targets the least of the chip's demand (its live requests' unsettled jobs over
+  what a box codes in 10 min, measured; never leftover queue entries of finished, cancelled or
+  abandoned requests), its demand-weighted share of the live spot headroom (quota L-34B43A08,
   1200 vCPU, less every live spot instance, the build box's 96 and 96 for other agents, and
   within the `bench` purposes' 1000-vCPU cap) and `--pool-boxes` (default 48); no budget
   (owner, 2026-11-29: the account's stop line, `fleet.ACCOUNT_STOP_USD`, re-read from the file at
@@ -1336,9 +1337,18 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   holds at most two units not yet coded, so a screen's 12 units spread over the pool; each
   job carries its own build, sent to a box once and checked by box.py (V2). A lost box gives
   its unsettled units back (fleet's rule) and its slot launches a replacement while the
-  account's stop line allows (every running box counted at its $0.32 cap). With
+  account's stop line allows (every running box counted at its $0.32 cap, both chips' pools and
+  any other live fleet's: `fleet.COMMITMENTS`, one file per fleet, checked and written under
+  one lock). With
   nothing queued for `--idle-minutes` (20) the pool stops its boxes and ends. Release builds
   come from aws_cpu_ab's build cache, built once per commit and architecture.
+- **Scoring on the PC (`localscore`):** each pass runs in an 8G scope with its in-memory decodes
+  under a 5 GB budget (score.py's ByteBudget), and at most two passes score at once (they wait
+  for a place, in order, inside the scoring service's 20G slice). A pass killed by a signal
+  (OOM, systemd-oomd) keeps what it scored and scores the rest again from the stored streams,
+  up to three times; a screen whose scoring still fails keeps its streams and re-encodes
+  nothing (`devscreen.py judge` scores them on resume). An adoption screen is priced per arm
+  from its rung's last 8 measured arms (`devscreen.measured_arm_usd`).
 
 - **Clips (`devscreen.draw`):** a draw of the dev pool (181 usable clips in 146 source
   families), one clip per family, classes in the pool's clip mix in each stage, every ladder

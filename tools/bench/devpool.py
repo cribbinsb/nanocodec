@@ -14,8 +14,9 @@ setup and ~3.5 min coding its 96 encodes on one core. The pool keeps timing boxe
 canaries), staged once, and every screen's units go to whichever box is free.
 
   - **Size:** automatic (`Sizer`, owner 2026-11-29: "why isn't this fully automatic?"). Each
-    driver step sets the chip's target box count, the least of: its demand (jobs queued or on
-    a box over what one box codes in DEMAND_MINUTES, measured from the boxes' encodes.jsonl),
+    driver step sets the chip's target box count, the least of: its demand (the live requests'
+    unsettled jobs over what one box codes in DEMAND_MINUTES, measured from the boxes'
+    encodes.jsonl),
     its share of the spot headroom (the live quota less every live spot instance and the
     reserves, split between the chips by demand) and `--boxes`
     (MAX_BOXES). While the PC's GPU scoring queue holds more than GPU_BACKLOG_ROUNDS rounds
@@ -112,6 +113,15 @@ IDLE_MINUTES = 10
 #: every launch at 3 h, and every c8g launch at 2 h).
 BOX_BUDGET_USD = 0.32
 BOX_LIFETIME_MIN = 120
+#: Expected spend of the pools' work: box-hours over the encodes' own hours (references,
+#: canaries, set-up) and the boxes' spot prices (BOX_BUDGET_USD's comment), USD per box-hour.
+BOX_OVERHEAD = 1.3
+BOX_USD_PER_HOUR = {"c8i": 0.106, "c8g": 0.125}
+#: The pools' spend over their jobs' own wall time at BOX_USD_PER_HOUR (the references and
+#: canaries bracketing every unit, set-up, idle holds): measured 2026-11-30 from the pools'
+#: logs since 2026-11-28 against every routed run's job records, c8i $15.05 of $7.49 (2.0x),
+#: c8g $23.12 of $9.71 (2.4x).
+JOB_WALL_OVERHEAD = 2.2
 #: Units a box holds not yet coded: the one it codes and the next, so a screen's 12 units
 #: spread over the pool instead of filling the first box's inbox.
 INBOX_UNITS = 2
@@ -489,11 +499,12 @@ class Sizer:
         self.rate: tuple[float, float] | None = None  # (when, jobs per box)
         self.reason = ""
 
-    def step(self, now: float) -> None:
+    def step(self, now: float, outstanding: int) -> None:
+        """`outstanding`: the jobs of the live requests not yet settled (`Driver.demand_jobs`)."""
         wall = time.time()
         if self.rate is None or now - self.rate[0] > RATE_REFRESH_S:
             self.rate = now, jobs_per_box(self.home, self.series, wall)
-        demand = demand_boxes(self.pool.queue.outstanding_count(), self.rate[1])
+        demand = demand_boxes(outstanding, self.rate[1])
         other = other_series(self.series)
         free, running = self.room.free(now)
         sizing = read_sizing(other, wall)
@@ -591,9 +602,18 @@ class Driver:
                 print(f"request {mark.name}: cancelled ({dropped} jobs dropped)", flush=True)
             mark.unlink()
 
+    def demand_jobs(self, live: dict[str, dict]) -> int:
+        """The jobs of the live requests (`unrouted`: their screens still run, not yet routed
+        or cancelled) not yet settled. Never the queue's own count: it kept the entries of
+        finished, cancelled or abandoned requests (2026-11-30: a pool held an idle box 20+ min
+        on a demand of ~25 jobs with no request waiting)."""
+        return self.pool.queue.unsettled_among(
+            {j["id"] for request in live.values() for j in request["jobs"]})
+
     def step(self, now: float) -> None:
         self.cancel_requested()
-        for name, request in unrouted(self.home).items():
+        live = unrouted(self.home)
+        for name, request in live.items():
             if name not in self.open:
                 self.open[name] = request
                 self.seq += 1
@@ -603,7 +623,7 @@ class Driver:
                 self.pool.queue.adopt_settled(kept)
                 print(f"request {name}: {len(jobs)} jobs ({len(kept)} settled by an earlier "
                       f"driver)", flush=True)
-        self.resize(now)
+        self.resize(now, self.demand_jobs(live))
         queue = self.pool.queue
         for name, request in list(self.open.items()):
             ids = {j["id"] for j in request["jobs"]}
@@ -633,13 +653,13 @@ class Driver:
             print(f"idle for {self.idle_s / 60:g} min: stopping the pool", flush=True)
             self.pool.stop.set()
 
-    def resize(self, now: float) -> None:
+    def resize(self, now: float, outstanding: int) -> None:
         """The pool's target (`Sizer`); a sizing that fails keeps the last target and never
         stops the routing."""
         if self.sizer is None:
             return
         try:
-            self.sizer.step(now)
+            self.sizer.step(now, outstanding)
         except Exception:  # noqa: BLE001 (an AWS describe error must not stop the router)
             print(f"sizing failed, target kept at {self.pool.target}:\n"
                   f"{traceback.format_exc()}", flush=True)

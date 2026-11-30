@@ -103,10 +103,6 @@ OLD_BEHAVIOUR = {"light.planner.depth_removal_min_quantizer": 0}
 CODEC_PREFIXES = tuple(f"{c}." for c in preset_values.CODECS)
 #: The speed grid the front gap is averaged over.
 GAP_GRID = 400
-#: Expected spend: box-hours over the history's CPU-hours (references, canaries, set-up) and
-#: the pools' spot prices (devpool.BOX_BUDGET_USD's comment), USD per box-hour.
-BOX_OVERHEAD = 1.3
-BOX_USD_PER_HOUR = {"c8i": 0.106, "c8g": 0.125}
 #: Expected wall beyond the encodes: box launch (~2 min) and the GPU scoring pass (~5 min).
 FIXED_MINUTES = 7.0
 
@@ -539,8 +535,8 @@ def plan_cost(jobs_by_series: dict[str, list[dict]]) -> tuple[float, float]:
     prices, the wall as the pools' auto size codes them (devpool: 10 min of work per box)."""
     usd, minutes = 0.0, 0.0
     for series, jobs in jobs_by_series.items():
-        box_hours = sum(j["expected_s"] for j in jobs) * BOX_OVERHEAD / 3600
-        usd += box_hours * BOX_USD_PER_HOUR[series]
+        box_hours = sum(j["expected_s"] for j in jobs) * devpool.BOX_OVERHEAD / 3600
+        usd += box_hours * devpool.BOX_USD_PER_HOUR[series]
         longest = max((j["expected_s"] for j in jobs), default=0) / 60
         minutes = max(minutes, devpool.DEMAND_MINUTES + longest)
     return FIXED_MINUTES + minutes, usd

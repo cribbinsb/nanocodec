@@ -120,11 +120,13 @@ CAND_SUFFIX = "~cand"
 #: screen, their idle stop (12 boxes x 20 min x ~$0.07/h ~ $0.28).
 EXPECTED_MINUTES = 8.0
 EXPECTED_USD = 0.5
-#: An adoption screen's: two stages of about 10 min each on warm pools; per arm about
-#: $0.006-0.011 a clip on both chips (the reliability doc's 7.1), so up to ~$0.7 for 64
-#: clips (veryslow about 2.5 times), plus the pools' idle stop.
+#: An adoption screen's: two stages of about 10 min each on warm pools; per arm its rung's
+#: measured cost (`measured_arm_usd`), else about $0.006-0.011 a clip on both chips (the
+#: reliability doc's 7.1), so up to ~$0.7 for 64 clips; plus the pools' idle stop.
 SEQUENTIAL_MINUTES = 22.0
 SEQUENTIAL_USD_PER_ARM = 0.7
+#: The recent arms of a rung `measured_arm_usd` prices from.
+MEASURED_ARMS = 8
 SEQUENTIAL_JUSTIFY = ("the sized sequential screen is the adoption rule (owner, 2026-11-29; "
                       "screen-reliability-2026-11-29: 12 clips cannot tell typical effects "
                       "from noise)")
@@ -668,6 +670,52 @@ def resume(a) -> dict:
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
             "ladders": ladder_choices(results)}
 
+# --- the price -----------------------------------------------------------------------------
+
+def run_box_seconds(run: Path, series: str) -> float:
+    """The box seconds a run's own jobs took (their records' wall times; the box records a
+    routed run keeps also hold the box's references and canaries, shared with the other
+    requests it coded, which devpool.JOB_WALL_OVERHEAD prices)."""
+    try:
+        ids = {j["id"] for j in json.loads((run / "jobs.json").read_text())}
+    except (OSError, json.JSONDecodeError):
+        return 0.0
+    seconds = 0.0
+    for path in (run / "series" / series).glob("box*/encodes.jsonl"):
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("id") in ids:
+                seconds += record.get("wall_s") or 0.0
+    return seconds
+
+
+def measured_arm_usd(codec: str, preset: str, runs: Path | None = None) -> float | None:
+    """The median box cost of the rung's last MEASURED_ARMS arms (every stage and retry, both
+    chips, at the pools' prices), None when none was measured. A rung's cost differs by over
+    ten times along a ladder; a flat figure priced every one-arm screen at ~$1.20."""
+    arms: dict[str, float] = {}
+    for run in sorted((runs or RUNS).glob(f"*-{codec}-{preset}-*")):
+        parts = run.name.split("-")  # <date>-<time>-<codec>-<preset>-<hash>[-s2][-retry]-<chip>
+        if len(parts) < 6 or parts[2:4] != [codec, preset] or parts[-1] not in SERIES:
+            continue
+        arm = "-".join(parts[:5])
+        arms[arm] = arms.get(arm, 0.0) + (run_box_seconds(run, parts[-1]) / 3600
+                                          * devpool.JOB_WALL_OVERHEAD
+                                          * devpool.BOX_USD_PER_HOUR[parts[-1]])
+    costs = [usd for _, usd in sorted(arms.items())[-MEASURED_ARMS:] if usd > 0]
+    return float(np.median(costs)) if costs else None
+
+
+def screen_usd(codec: str, arms: list[Arm]) -> float:
+    """An adoption screen's expected spend: each arm at its rung's measured cost (else
+    SEQUENTIAL_USD_PER_ARM), plus the pools' idle stop."""
+    per_arm = [measured_arm_usd(codec, arm.preset) for arm in arms]
+    return sum(SEQUENTIAL_USD_PER_ARM if usd is None else usd for usd in per_arm) + EXPECTED_USD
+
+
 # --- the stages ----------------------------------------------------------------------------
 
 def score_command(run: Path, series: str) -> list[str]:
@@ -734,7 +782,7 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
             if series != "c8i":
                 scored_c8i.wait()
             if run_step(score_command(run, series), log, score_env(decoder)):
-                failures[series] = f"scoring failed ({log})"
+                failures[series] = f"{SCORING_FAILED} ({log})"
         finally:
             if series == "c8i":
                 scored_c8i.set()
@@ -883,6 +931,15 @@ def describe(result: dict) -> str:
 
 #: The suffix of a screen's one re-request of the clips a chip lacks (`retry_missing`).
 RETRY_SUFFIX = "-retry"
+#: A chip's failure when its scoring pass failed (after localscore's own re-scoring of a
+#: killed pass): its streams are coded and kept, so nothing is re-encoded or pruned for it,
+#: and a resumed screen (`devscreen.py judge`) scores them again.
+SCORING_FAILED = "scoring failed"
+
+
+def rescorable(failures: dict[str, str]) -> set[str]:
+    """The chips whose streams are coded but not scored (a failed scoring pass)."""
+    return {s for s, why in failures.items() if why.startswith(SCORING_FAILED)}
 
 
 def retry_missing(runs: dict[str, Path], missing: dict[str, dict], decoder: Path,
@@ -919,7 +976,8 @@ def retry_missing(runs: dict[str, Path], missing: dict[str, dict], decoder: Path
         if series in retry_runs:
             own = {i: p for i, p in own.items() if p["input"] not in retried[series]}
             own.update(load_points(retry_runs[series]))
-            if devpool.done(retry_runs[series], series):  # scored streams are not kept
+            # scored streams are not kept; unscored ones stay for a resumed screen
+            if devpool.done(retry_runs[series], series) and series not in rescorable(failures):
                 fleet.prune(retry_runs[series], series, modes=("cbr",))
         points[series] = own
     return points, failures
@@ -934,11 +992,15 @@ def gather(a, arm: Arm, runs: dict[str, Path], builds: dict[str, Path], pool: di
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points = {s: load_points(r) for s, r in runs.items()}
     first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(runs["c8i"]))
-    if first["missing"]:
-        points, retry_failures = retry_missing(runs, first["missing"], builds["x86_64"], pool)
+    # a chip whose scoring failed lacks scores, not encodes: never coded again (2026-11-29: a
+    # killed scoring pass re-encoded all 368 jobs of a chip), and its streams stay to be scored
+    unscored = rescorable(failures)
+    lacking = {s: why for s, why in first["missing"].items() if s not in unscored}
+    if lacking:
+        points, retry_failures = retry_missing(runs, lacking, builds["x86_64"], pool)
         failures.update({f"{s} retry": why for s, why in retry_failures.items()})
     for series, run in runs.items():  # a scored stream is not kept (the bench entry's rule)
-        if devpool.done(run, series):  # an unrouted run has no streams here yet
+        if devpool.done(run, series) and series not in unscored:  # unrouted: no streams yet
             fleet.prune(run, series, modes=("cbr",))
     return points, failures, bool(first["missing"])
 
@@ -1117,7 +1179,7 @@ def screen(a) -> dict:
         launch.gate(f"adoption screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per "
                     f"chip in stage 1 of {len(clips)} clips, up to {len(stage['next'])} more "
                     f"clips each in stage 2, on the warm pools ({sizing} boxes)",
-                    SEQUENTIAL_MINUTES, SEQUENTIAL_USD_PER_ARM * len(arms) + EXPECTED_USD,
+                    SEQUENTIAL_MINUTES, screen_usd(a.codec, arms),
                     a.justify or SEQUENTIAL_JUSTIFY)
     else:
         launch.gate(f"fast loop {a.codec}: {len(arms)} arm(s), {encodes} encodes per chip on "

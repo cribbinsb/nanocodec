@@ -1,5 +1,7 @@
 """devpool's automatic size: the target per chip from demand, spot headroom, the GPU's
 scoring queue and the cap, and the pool's slots following it (fleet.Fleet.wanted)."""
+import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -67,15 +69,44 @@ def test_the_sizer_grows_at_once_and_shrinks_after_the_hold(tmp_path, monkeypatc
     pool = FakePool()
     sizer = devpool.Sizer("c8i", pool, FakeRoom(), 48, hold_s=600)
     sizer.rate = (0.0, 10.0)  # 10 jobs per box per window
-    pool.queue.add([{"id": str(i), "input": "c"} for i in range(55)])
-    sizer.step(0.0)
+    sizer.step(0.0, 55)
     assert pool.target == 6
     assert devpool.read_sizing("c8i", devpool.time.time())["target"] == 6
-    pool.queue.cancel({str(i) for i in range(55)})
-    sizer.step(300.0)
+    sizer.step(300.0, 0)
     assert pool.target == 6  # held
-    sizer.step(601.0)
+    sizer.step(601.0, 0)
     assert pool.target == 0
+
+
+def test_demand_counts_only_the_live_requests_unsettled_jobs(tmp_path, monkeypatch):
+    """2026-11-30: a pool held an idle box 20+ min on a stale demand of ~25 jobs: the queue
+    still held the entries of a finished screen's request and of an abandoned one."""
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    (home / "requests").mkdir(parents=True)
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=10)
+
+    def request(name, ids, pid):
+        run = tmp_path / "runs" / name
+        (run / "series" / "c8i").mkdir(parents=True)
+        jobs = [{"id": i, "input": "c"} for i in ids]
+        (home / "requests" / f"{name}.json").write_text(json.dumps(
+            {"run": str(run), "jobs": jobs, "pid": pid}))
+        return run, jobs
+
+    live_run, live_jobs = request("live", ["a", "b", "c"], os.getpid())
+    dead_run, dead_jobs = request("dead", [f"d{i}" for i in range(25)], 2 ** 22 + 1)
+    pool.queue.add(dead_jobs)  # left from a driver step while its screen ran
+    driver.step(0.0)
+    live = devpool.unrouted(home)
+    assert set(live) == {"live"}
+    assert driver.demand_jobs(live) == 3
+    pool.queue.settle("box0", {"a"})
+    pool.queue.cancel({"b"})
+    assert driver.demand_jobs(devpool.unrouted(home)) == 1
+    (devpool.series_dir(live_run, "c8i") / devpool.DONE_MARK).write_text("{}")
+    assert driver.demand_jobs(devpool.unrouted(home)) == 0  # routed: no demand left
 
 
 def test_slots_over_the_target_are_not_wanted():

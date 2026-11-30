@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import fnmatch
 import hashlib
 import io
@@ -132,6 +133,58 @@ def account_stop_usd() -> float:
         found = None
     return float(found.group(1)) if found else ACCOUNT_STOP_USD
 LEDGER_READ_TRIES = 5
+#: Every running fleet's committed spend (its running boxes at their caps, which the ledger
+#: books only when each box ends), one file per fleet: a fleet counts the others' against the
+#: stop line too. Until 2026-11-30 each driver counted only its own boxes, so the two chips'
+#: pools together could commit about twice the room left under the line.
+COMMITMENTS = Path.home() / "nanocodec-data" / "run" / "fleet-commitments"
+COMMITMENTS_LOCK = "lock"
+
+
+def committed_elsewhere(own: Path) -> float:
+    """The spend the other live fleets have committed (their files under `own`'s directory;
+    a file whose process has ended is removed). The caller holds the directory's lock."""
+    total = 0.0
+    for path in sorted(own.parent.glob("*.json")):
+        if path == own:
+            continue
+        try:
+            held = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if pid_alive(held.get("pid", 0)):
+            total += held.get("usd", 0.0)
+        else:
+            path.unlink(missing_ok=True)
+    return total
+
+
+class CommitmentLock:
+    """The commitments directory's lock: a check against the others' commitments and the
+    write of one's own are one step, so two fleets never both take the last room."""
+
+    def __init__(self, own: Path) -> None:
+        self.path = own.parent / COMMITMENTS_LOCK
+
+    def __enter__(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.path, "a")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+
+    def __exit__(self, *_exc) -> None:
+        fcntl.flock(self.handle, fcntl.LOCK_UN)
+        self.handle.close()
+
+
+def record_commitment(own: Path, usd: float) -> None:
+    """This fleet's committed spend (`usd`), or no file once it holds none. The caller holds
+    the directory's lock."""
+    if usd <= 0:
+        own.unlink(missing_ok=True)
+        return
+    partial = own.with_suffix(".part")
+    partial.write_text(json.dumps({"pid": os.getpid(), "usd": usd}))
+    partial.rename(own)
 
 
 def account_spent() -> float:
@@ -490,10 +543,11 @@ class WorkQueue:
         with self.lock:
             return len(self.pending)
 
-    def outstanding_count(self) -> int:
-        """Jobs pending or on a box, not yet settled (a warm pool's demand, devpool.py)."""
+    def unsettled_among(self, ids: set[str]) -> int:
+        """How many of `ids` are neither settled nor quarantined (a warm pool's demand: the
+        jobs of its live requests, devpool.Driver)."""
         with self.lock:
-            return len(self.pending) + sum(len(held) for held in self.inflight.values())
+            return len(ids - self.settled - set(self.quarantined))
 
     def pending_seconds(self) -> float:
         with self.lock:
@@ -639,6 +693,7 @@ class Fleet:
         self.clients = SharedClients()
         self.lock = threading.Lock()
         self.spent, self.running = 0.0, 0
+        self.commitment = COMMITMENTS / f"{os.getpid()}-{id(self)}.json"
         self.failure: str | None = None
         # the rehearsal's forced reclaim: the first box is terminated once it has settled a job
         self.chaos_pending = bool(getattr(a, "chaos", False))
@@ -654,22 +709,26 @@ class Fleet:
 
     def may_launch(self) -> bool:
         """Within the fleet's budget and under the account's stop line, counting each running
-        box at its own cap (the ledger books a box when it ends)."""
-        with self.lock:
+        box at its own cap (the ledger books a box when it ends), this fleet's and every other
+        live fleet's (`COMMITMENTS`)."""
+        with self.lock, CommitmentLock(self.commitment):
             if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
                 return False
             stop_line = account_stop_usd()
-            if account_spent() + (self.running + 1) * self.a.budget > stop_line:
-                print(f"the account's stop line ${stop_line:.0f} would be passed: no "
-                      "more boxes")
+            others = committed_elsewhere(self.commitment)
+            if account_spent() + others + (self.running + 1) * self.a.budget > stop_line:
+                print(f"the account's stop line ${stop_line:.0f} would be passed (other "
+                      f"fleets hold ${others:.2f} of it): no more boxes")
                 return False
             self.running += 1
+            record_commitment(self.commitment, self.running * self.a.budget)
             return True
 
     def ended(self, cost: float) -> None:
-        with self.lock:
+        with self.lock, CommitmentLock(self.commitment):
             self.running -= 1
             self.spent += cost
+            record_commitment(self.commitment, self.running * self.a.budget)
 
     def wanted(self, index: int) -> bool:
         """Whether slot `index` may hold a box now (`target`)."""
