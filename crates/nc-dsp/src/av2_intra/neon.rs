@@ -11,14 +11,14 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int8x8_t, int32x4_t, uint8x8_t, uint8x16_t, uint16x8_t, vcombine_u8, vcreate_s8, vcreate_u8,
-    vdupq_n_s32, vdupq_n_u8, vext_u8, vget_lane_u32, vget_low_u8, vld1_u8, vld1q_u8, vmlal_high_u8,
-    vmlal_u8, vmull_high_u8, vmull_u8, vqmovn_high_s32, vqmovn_s32, vqrshrn_high_n_u16,
-    vqrshrn_n_u16, vqrshrun_n_s16, vqsubq_u16, vqtbl1q_u8, vreinterpret_u32_u8, vst1_u8, vst1q_u8,
+    int8x8_t, int32x4_t, uint8x8_t, uint8x16_t, vcombine_u8, vcreate_s8, vcreate_u8, vdupq_n_s32,
+    vdupq_n_u8, vext_u8, vget_lane_u32, vget_low_u8, vld1_u8, vld1q_u8, vqmovn_high_s32,
+    vqmovn_s32, vqrshrn_n_u16, vqrshrun_n_s16, vqtbl1q_u8, vreinterpret_u32_u8, vst1_u8, vst1q_u8,
 };
 
 use crate::av2_intra::Av2IntraFns;
-use crate::intra_prediction::av2::{self as reference, FOUR_TAP};
+use crate::intra_prediction::av2::{self as reference, FOUR_TAP, FOUR_TAP_BITS};
+use crate::intra_runs::neon::{four_tap_16, sum8};
 use crate::mc::neon_dotprod::unsigned_dot_lane;
 use crate::simd::neon::{I16x4, I16x8};
 
@@ -129,18 +129,6 @@ unsafe fn run4_i8mm(window: &[u8], shift: usize, out: &mut [u8]) {
     reference::run4(&window[done..], shift, tail);
 }
 
-/// Keep the positive and negative sums separate until saturating subtraction.
-#[inline]
-#[target_feature(enable = "neon")]
-fn difference8(
-    [s0, s1, s2, s3]: [uint8x8_t; 4],
-    [outer0, inner1, inner2, outer3]: [uint8x8_t; 4],
-) -> uint16x8_t {
-    let positive = vmlal_u8(vmull_u8(s1, inner1), s2, inner2);
-    let negative = vmlal_u8(vmull_u8(s0, outer0), s3, outer3);
-    vqsubq_u16(positive, negative)
-}
-
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn load4(src: *const u8) -> uint8x8_t {
@@ -186,24 +174,16 @@ unsafe fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
                 vld1q_u8(src.add(2)),
                 vld1q_u8(src.add(3)),
             ];
-            let low = difference8(
-                [
-                    vget_low_u8(a),
-                    vget_low_u8(b),
-                    vget_low_u8(c),
-                    vget_low_u8(d),
-                ],
+            let packed = four_tap_16::<{ FOUR_TAP_BITS as i32 }, true>(
+                [a, b, c, d],
+                [outer0, inner1, inner2, outer3],
                 low_taps,
             );
-            let positive = vmlal_high_u8(vmull_high_u8(b, inner1), c, inner2);
-            let negative = vmlal_high_u8(vmull_high_u8(a, outer0), d, outer3);
-            let packed =
-                vqrshrn_high_n_u16::<7>(vqrshrn_n_u16::<7>(low), vqsubq_u16(positive, negative));
             vst1q_u8(dst.as_mut_ptr(), packed);
         }
         if tail.len() >= 8 {
             let src = window.as_ptr().add(done);
-            let sum = difference8(
+            let sum = sum8::<true>(
                 [
                     vld1_u8(src),
                     vld1_u8(src.add(1)),
@@ -218,7 +198,7 @@ unsafe fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
         }
         if tail.len() >= 4 {
             let src = window.as_ptr().add(done);
-            let sum = difference8(
+            let sum = sum8::<true>(
                 [
                     load4(src),
                     load4(src.add(1)),
