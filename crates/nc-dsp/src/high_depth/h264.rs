@@ -362,20 +362,22 @@ impl H264Pixel for u16 {
     }
 }
 
-/// Add `residual` (`n`x`n`, row-major) to `dst` with `Clip1` to `depth`.
-fn add_clipped<T: Sample>(
+/// Add an `N × N` row-major residual to the prediction at this depth.
+fn add_clipped<T: Sample, const N: usize>(
     residual: &[i32],
-    n: usize,
     dst: &mut PlaneViewMut<'_, T>,
     depth: BitDepth,
 ) {
     assert!(
-        dst.width() >= n && dst.height() >= n,
-        "destination smaller than {n}x{n}"
+        dst.width() >= N && dst.height() >= N,
+        "destination smaller than {N}x{N}"
     );
-    for (row, line) in residual.chunks_exact(n).enumerate() {
-        for (sample, &r) in dst.row_mut(row)[..n].iter_mut().zip(line) {
-            *sample = depth.clip_to(sample.to_i32() + r);
+    let stride = dst.stride();
+    let (residual_rows, _) = residual.as_chunks::<N>();
+    for (row, line) in dst.data_mut().chunks_mut(stride).zip(residual_rows) {
+        let row = row.first_chunk_mut::<N>().expect("checked row width");
+        for (sample, &delta) in row.iter_mut().zip(line) {
+            *sample = depth.clip_to(sample.to_i32() + delta);
         }
     }
 }
@@ -504,7 +506,7 @@ impl DepthKernels<'_> {
         let mut residual = [[0; 16]];
         self.dsp
             .h264_inverse_4x4(core::slice::from_ref(coeffs), &mut residual);
-        add_clipped(&residual[0], SIDE_4, dst, self.depth);
+        add_clipped::<T, SIDE_4>(&residual[0], dst, self.depth);
     }
 
     /// [`Self::h264_inverse_add_4x4`] of an 8x8 block (§8.5.13.2).
@@ -518,6 +520,6 @@ impl DepthKernels<'_> {
     ) {
         let mut residual = [0; 64];
         self.dsp.h264_inverse_8x8(coeffs, &mut residual);
-        add_clipped(&residual, SIDE_8, dst, self.depth);
+        add_clipped::<T, SIDE_8>(&residual, dst, self.depth);
     }
 }
