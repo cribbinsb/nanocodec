@@ -151,12 +151,32 @@ pub(super) unsafe fn convolve(
     dst_stride: usize,
     average: bool,
 ) {
-    // SAFETY: Dsp validated the buffers and this entry enables the tier.
+    // Keep the wide driver's rolling-row frame out of narrow blocks
+    // and whole-pel calls. The dispatcher has validated all spans.
+    // SAFETY: both kernels have their required ISA and checked extents.
     unsafe {
         if size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(32) || phase == (0, 0) {
             super::avx2::convolve(kind, src, stride, phase, size, dst, dst_stride, average);
             return;
         }
+        convolve_wide(kind, src, stride, phase, size, dst, dst_stride, average);
+    }
+}
+
+#[inline(never)]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
+unsafe fn convolve_wide(
+    kind: Vp9Filter,
+    src: &[u8],
+    stride: usize,
+    phase: (usize, usize),
+    size: (usize, usize),
+    dst: &mut [u8],
+    dst_stride: usize,
+    average: bool,
+) {
+    // SAFETY: Dsp validated the buffers and this entry enables the tier.
+    unsafe {
         macro_rules! filter {
             ($layout:expr, $avg:expr) => {
                 driver::convolve::<Avx512, 32, $layout, $avg>(
