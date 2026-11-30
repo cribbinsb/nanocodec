@@ -89,7 +89,7 @@ impl InverseLanes for I16x32 {
 /// Checked low-eight coefficient square. Higher EOBs retain the AVX2
 /// graph until an equally exact narrow schedule wins there.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(super) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, limit: usize) {
+pub(crate) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: dispatch validated both buffer extents. A failed guard writes
     // nothing, so fallback receives the original coefficients and pixels.
     unsafe {
