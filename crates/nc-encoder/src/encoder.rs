@@ -1163,22 +1163,13 @@ impl<B: CodecBackend> Encoder<B> {
             }
             if !rc_key
                 && forced.is_none()
-                && let Some((refine_qp, from, full, mv_sh, mv_sc, cam_sh, cam_sc, max_cam, pass)) =
-                    controller.first_key_mc_block_refine(quantizer)
+                && let Some(mut plan) = controller.first_key_mc_block_refine(quantizer)
                 && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())
-                && let Some(mean_qp) = aq.apply_first_key_mc_refine(
-                    pre,
-                    motion,
-                    refine_qp,
-                    from,
-                    full,
-                    mv_sh,
-                    mv_sc,
-                    cam_sh,
-                    cam_sc,
-                    hint.motion.map_or(0.0, |m| m.camera_motion).max(max_cam),
-                    pass,
-                )
+                && let Some(mean_qp) = {
+                    let frame_camera = hint.motion.map_or(0.0, |m| m.camera_motion);
+                    plan.camera_motion = plan.camera_motion.max(frame_camera);
+                    aq.apply_first_key_mc_refine(pre, motion, &plan)
+                }
             {
                 quantizer = controller.apply_first_key_mc_frame_shift(mean_qp);
             }

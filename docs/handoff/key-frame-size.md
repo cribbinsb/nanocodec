@@ -128,6 +128,11 @@ grew between 0.9.0 and 11-29 in every codec.**
     below). It removed VP9's static-clip CPU penalty, so VP9 took the uniform first key
     (63684dafb, IMPROVES, mean -0.41). Replay is now the engine default in every codec (record
     room 32, octave limit 0.5; `--unify` stage 1 passed in all six).
+18. **11-30 a smaller first key: spread vs deeper refinement** ("Making a smaller first key
+    cheap" below). Spreading the refinement over frames 2..N (N = 2-4, each frame finer, or band
+    by band) recovers little or loses. One deeper refinement on frame 2, deeper by what the cap
+    took, recovers 45-75 % of the cap-9 and cap-7 cost (PSNR). Landed default off:
+    `rate.first_key_refine_cap_ref`.
 
 ## Mechanism reference (2026-11-30)
 
@@ -255,7 +260,8 @@ applied in `encoder.rs` :2006).
 - **Evidence:** 12 gives a buffer share of about 0.40 (the 0.9.0 size). The window-cost curve
   is in `key-size-regression-2026-11-30.md` §3/§6.
 - **Recommendation:** the one allocation knob, uniform. Its value is the owner's trade-off from
-  the curve.
+  the curve. A cap below 12 goes with `rate.first_key_refine_cap_ref` 12 (the refinement makes up
+  what the cap took; "Making a smaller first key cheap").
 
 **First-key cap in buffers** (`rate.key_cap_buffer_first`).
 - **What it does:** caps the first key as a share of the buffer.
@@ -521,6 +527,63 @@ one before, draw 2026-11-30, 15 clips, both chips; mean score):
 - Parity (cap 5) costs +2..+5 %.
 - The cost is concentrated on still and video-call clips, where the first key is inherited by
   the whole GOP.
+
+### Making a smaller first key cheap (2026-11-30 evening, free)
+
+- **Where the cost is.** At cap 7 the refinement (key step - 9) starts from a coarser key, so
+  frame 2 is *smaller* than at cap 12 (still clips: by about 2.3 mean frames), and frames 0-7
+  stay 1-2 dB below cap 12. The reuse term (`reuse.rs`) catches up only on frame 8. Its price
+  follows the measured still run (a cell still for r frames is priced for r more), with one
+  refinement per doubling of reuse, so its first large refinement after the key comes at r = 8
+  (H.264 static videocall at cap 7: a 10.5 kB frame 8, larger than the key). From frame 10 on
+  the two caps are level. So the cost is the delay, not a lasting loss.
+- **Spreading (the lever proposed): tried and rejected** (`rate.first_key_refine_frames`, a
+  temporary build, not landed). Frames 2..N+1 each refine, each `qp_step` finer than the one
+  before, or one band of 64-sample rows each at the full depth (Gemini's 11-27 band idea, which
+  was for deferred periodic keys, `persist.reuse_keys 3`). Window runs as below, H.264 / HEVC /
+  AV1, mean BD against cap 12:
+  - cap 7 alone +2.81 / +2.33 / +1.88;
+  - N=2 step 3: +2.24 / +2.44 / +2.08; N=3 step 3: +1.91 / +2.43 / +2.03; N=4 step 3: +2.37 /
+    +2.48 / +2.22; N=2 step 5: +1.54 / +2.12 / +1.71; N=3 bands: +2.49 / +2.67 / +2.36.
+  - Each later refining frame re-codes the residual a little finer, which costs more than one
+    deeper step, and it doubles to triples the re-codes.
+  - Spreading at cap 12 (N=3 step 3) also costs: +0.6 / +0.5 / +0.6 mean.
+- **What works: refine deeper by what the cap took** (`rate.first_key_refine_cap_ref` C,
+  default 0 = off).
+  - On the first key, the octaves of planned key bits between a key capped at C mean frames and
+    the actual cap become extra refinement depth (one QP octave per octave of bits). It is 0
+    when neither cap binds or the cap is at least C.
+  - With C = 12 the cap-12 setup is unchanged (streams identical), and a smaller cap's frame 2
+    makes up the detail the key did not send.
+  - A fixed deeper `refine_qp` (cap 7 at 12 or 15, cap 9 at 12) gave the same picture; C ties
+    the depth to the cap, so no per-cap value is needed.
+- **The window runs** (main's code, the 30 history clips x 4 CBR rates, 150 frames, medium,
+  PSNR-YUV BD against cap 12; median [mean] (still, moving)):
+
+| codec | cap 9 | cap 9, C = 12 | cap 7 | cap 7, C = 12 |
+|---|---|---|---|---|
+| H.264 | +1.08 [+1.65] (+2.41, +1.27) | +0.44 [+0.50] (+0.70, +0.40) | +2.66 [+2.81] (+3.70, +2.37) | +1.05 [+0.93] (+0.72, +1.04) |
+| HEVC | +0.85 [+1.09] (+2.28, +0.49) | +0.36 [+0.34] (+0.35, +0.34) | +1.67 [+2.33] (+4.13, +1.42) | +1.04 [+0.80] (+0.94, +0.72) |
+| VVC | +0.73 [+1.10] (+1.53, +0.89) | +0.76 [+0.60] (+0.54, +0.63) | +1.81 [+2.03] (+3.01, +1.55) | +1.03 [+0.86] (+0.97, +0.80) |
+| AV1 | +0.31 [+0.73] (+1.57, +0.31) | +0.11 [+0.27] (+0.15, +0.33) | +1.29 [+1.88] (+3.55, +1.05) | +0.58 [+0.72] (+0.68, +0.74) |
+| VP9 | +0.93 [+1.24] (+2.36, +0.69) | +0.34 [+0.55] (+0.20, +0.72) | +1.25 [+2.21] (+4.70, +0.97) | +0.67 [+0.77] (+0.90, +0.70) |
+| AV2 | +0.82 [+0.90] (+1.96, +0.37) | +0.05 [+0.29] (+0.39, +0.24) | +0.99 [+1.58] (+3.03, +0.86) | +0.46 [+0.40] (+0.53, +0.33) |
+
+  - Recovered (mean): cap 9 45-70 % (VVC least), cap 7 58-75 %. Still and videocall clips
+    recover most: cap 7 goes from +3.0..+4.7 to +0.5..+1.0.
+  - C = 16 (deeper still) is no better. It helps still clips more (H.264 cap 7 still -1.13) but
+    costs moving ones (+1.33).
+  - Re-codes stay at or below cap 12's count (cap 9, C = 12: H.264 158 against 171).
+- **CPU** (PC timing core, 150-frame medium encodes at 500 kbit/s, a moving and a videocall
+  clip, medians of 3, against cap 12; cap 9 / cap 7 with C = 12, moving and videocall):
+  H.264 +0.4 -0.4 / -1.4 +0.8 %; HEVC -2.6 -3.3 / -4.1 -2.4 %; VVC +0.6 -4.2 / -0.5 -3.5 %;
+  AV1 +2.8 -0.3 / +2.5 -0.8 %; VP9 +0.7 +1.5 / +0.4 +1.5 %; AV2 +1.7 -1.2 / +1.7 -4.2 %. Within
+  noise; no systematic cost.
+- **Not J:** PSNR only, like the curve above. The screen with VMAF and MS-SSIM is the owner's
+  call (it needs budget).
+- **Proposed uniform setting:** cap 9 with C = 12 (a share of about 0.32, about 2x the
+  references) at about +0.3..+0.6 % mean PSNR, or cap 7 with C = 12 (about 1.5x) at about
+  +0.4..+0.9 % mean.
 
 ### Periodic keys: the current state (2026-11-30)
 

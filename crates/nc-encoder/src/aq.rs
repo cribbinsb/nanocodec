@@ -53,6 +53,33 @@ const LOG2_VARIANCE_SPAN: f64 = 14.;
 const RESERVED_REUSE_OFFSETS: usize = 1;
 
 /// Per-frame block AQ state of one encoder.
+/// What one frame refining the first key does
+/// ([`BlockAq::apply_first_key_mc_refine`], planned by
+/// `RateController::first_key_mc_block_refine` from `rate.first_key_refine_*`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FirstKeyRefine {
+    /// QP units finer than the frame's quantizer a fully weighted block is
+    /// coded at.
+    pub refine_qp: f64,
+    /// Motion-compensation goodness at which a block's weight starts (0)
+    /// and is full (1).
+    pub from: f64,
+    pub full: f64,
+    /// A block's `|mv|` (px) above which its weight decays, and the decay's
+    /// scale (0: none).
+    pub mv_shoulder: f64,
+    pub mv_scale: f64,
+    /// Camera motion (px/frame) above which every weight decays, and the
+    /// decay's scale (0: none).
+    pub cam_shoulder: f64,
+    pub cam_scale: f64,
+    /// The camera motion measured since the key.
+    pub camera_motion: f64,
+    /// `0` single-shot; `1` split, first frame (certain zero-vector blocks
+    /// only, recorded); `2` split, second frame (skips the blocks of 1).
+    pub pass: u8,
+}
+
 #[derive(Debug)]
 pub(crate) struct BlockAq {
     /// Variance term strength (`rate.aq_strength`, 0 = off).
@@ -313,24 +340,25 @@ impl BlockAq {
         self.total_weight = total;
     }
 
-    /// Zero-centered per-block MC-residual first-key refinement offsets on R1/R2.
-    /// `pass`: `0` = single-shot, `1` = split R1 (certain zero-MV blocks only, records mask),
-    /// `2` = split R2 (skips cells already refined in pass 1).
-    #[allow(clippy::too_many_arguments)]
+    /// Zero-centered per-block MC-residual first-key refinement offsets on
+    /// the frames refining the first key ([`FirstKeyRefine`]).
     pub fn apply_first_key_mc_refine(
         &mut self,
         pre: &PreAnalysis,
         motion: &MotionAnalysis,
-        refine_qp: f64,
-        from: f64,
-        full: f64,
-        mv_shoulder: f64,
-        mv_scale: f64,
-        cam_shoulder: f64,
-        cam_scale: f64,
-        camera_motion: f64,
-        pass: u8,
+        plan: &FirstKeyRefine,
     ) -> Option<f64> {
+        let FirstKeyRefine {
+            refine_qp,
+            from,
+            full,
+            mv_shoulder,
+            mv_scale,
+            cam_shoulder,
+            cam_scale,
+            camera_motion,
+            pass,
+        } = *plan;
         let pre_cells = pre.blocks.cells();
         let fine_cells = motion.fine.cells();
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
@@ -902,8 +930,18 @@ mod tests {
         let _ = analyzer.analyze(&pic);
         let f2 = analyzer.analyze(&pic);
         let motion = f2.motion.as_ref().expect("second frame has motion");
-        let mean_qp =
-            aq.apply_first_key_mc_refine(&pre, motion, 6.0, 0.5, 0.85, 1.0, 3.0, 1.0, 2.0, 0.0, 0);
+        let plan = FirstKeyRefine {
+            refine_qp: 6.0,
+            from: 0.5,
+            full: 0.85,
+            mv_shoulder: 1.0,
+            mv_scale: 3.0,
+            cam_shoulder: 1.0,
+            cam_scale: 2.0,
+            camera_motion: 0.0,
+            pass: 0,
+        };
+        let mean_qp = aq.apply_first_key_mc_refine(&pre, motion, &plan);
         assert!(mean_qp.is_some());
         // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
         assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);

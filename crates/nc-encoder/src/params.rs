@@ -1506,6 +1506,8 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
+        first_key_refine_cap_ref: 0.0, [0.0, 24.0],
+            "rate control, with `rate.first_key_refine_qp` and `rate.key_cap_frames_first`: the first-key cap (mean frames) whose key the refinement makes up to: when the cap is smaller, the refinement goes deeper by the octaves of key bits the cap took (one QP octave per octave of bits; 0 = off): a smaller first key at a smaller loss",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
