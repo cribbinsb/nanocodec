@@ -250,6 +250,12 @@ with identical decoded frame hashes.
 | VVC ALF | `vvc_alf/` | S A2 A5(linear row) N(+dot) W | i16 paired `pmaddwd`, ICL 32 independent pixels; other statistics inherit A2 | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
 | AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
 
+The shared AV1/AV2 byte CDEF pair uses the same Ice Lake quarter filter
+for both blocks and loads each halo in eight-byte row pairs. It takes
+15–19% less time per checked pair on Ice Lake. The 60-frame Faster
+encodes use 0.37–0.49% less user CPU time on AV1 and 0.12–0.36% on AV2.
+All four streams and the matched scalar and dav2d fixtures are exact.
+
 AV1 lane layout (av1-dec-gap-why, 2026-11-19): `deblock/lanes.rs`,
 `lanes/kernel.rs` and `lpf_bytes/avx2_full.rs` filter one edge line's units
 32 lines a vector with per-unit thresholds and widths (dav1d's
