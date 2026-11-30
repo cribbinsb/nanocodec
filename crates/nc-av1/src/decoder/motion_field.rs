@@ -213,15 +213,9 @@ pub(crate) struct ProjectionSource<'a> {
 /// (§7.9.2).
 struct Projection<'a> {
     motion: &'a SavedMotion,
-    /// Distance from the reference to the current frame, negated for a
-    /// reference behind it (dav1d `mfmv_ref2cur`).
-    to_current: i32,
-    /// A reference behind the current frame: projections move the other
-    /// way.
-    backward: bool,
-    /// By the reference a kept vector points to: the distance it spans, 0
-    /// when that vector does not project (dav1d `mfmv_ref2ref`).
-    spans: [i32; TOTAL_REFS],
+    /// By reference name: the distance a kept vector spans and its scale
+    /// factor. A zero span marks a vector that does not project.
+    references: [(i32, i32); TOTAL_REFS],
 }
 
 /// The motion field of the current frame (§7.9), one entry per 8x8 unit,
@@ -270,7 +264,7 @@ impl<'a> TemporalField<'a> {
             .resize(FIELD_ROWS * field.columns, ProjectedMv::NONE);
         let mut projections: [Option<Projection<'a>>; MFMV_STACK_SIZE] = Default::default();
         let mut count = 0;
-        let mut add = |source: &ProjectionSource<'a>, backward: bool| {
+        let mut add = |source: &ProjectionSource<'a>| {
             // A reference with no vectors to give does not take a place.
             let usable = !matches!(
                 source.header.frame_type,
@@ -278,7 +272,7 @@ impl<'a> TemporalField<'a> {
             ) && (source.header.size.mi_cols(), source.header.size.mi_rows())
                 == (mi_cols, mi_rows);
             if usable && count < MFMV_STACK_SIZE {
-                projections[count] = Projection::new(seq, order_hint, source, backward, field);
+                projections[count] = Projection::new(seq, order_hint, source, field);
                 count += 1;
             }
             usable
@@ -290,7 +284,7 @@ impl<'a> TemporalField<'a> {
             // LAST is an overlay of the frame GOLDEN shows when its
             // ALTREF is GOLDEN.
             if last.header.ref_order_hints[ALTREF_FRAME] != hint(GOLDEN_FRAME) {
-                add(last, true);
+                add(last);
             }
             stamp -= 1;
         }
@@ -298,7 +292,7 @@ impl<'a> TemporalField<'a> {
             if ahead(name)
                 && (name != ALTREF_FRAME || stamp >= 0)
                 && let Some(source) = &sources[name]
-                && add(source, false)
+                && add(source)
             {
                 stamp -= 1;
             }
@@ -306,7 +300,7 @@ impl<'a> TemporalField<'a> {
         if stamp >= 0
             && let Some(source) = &sources[LAST2_FRAME]
         {
-            add(source, true);
+            add(source);
         }
         Self { field, projections }
     }
@@ -347,23 +341,19 @@ impl<'a> Projection<'a> {
         seq: &Sequence,
         order_hint: u32,
         source: &ProjectionSource<'a>,
-        backward: bool,
         field: &MotionField,
     ) -> Option<Self> {
         let header = source.header;
         let distance = relative_distance(seq, header.order_hint, order_hint);
-        let to_current = if backward { -distance } else { distance };
         let sized = (source.motion.columns, source.motion.rows) == (field.columns, field.rows);
-        (to_current.abs() <= MAX_FRAME_DISTANCE && sized).then(|| Self {
+        (distance.abs() <= MAX_FRAME_DISTANCE && sized).then(|| Self {
             motion: source.motion,
-            to_current,
-            backward,
-            spans: std::array::from_fn(|name| {
+            references: std::array::from_fn(|name| {
                 let span = relative_distance(seq, header.order_hint, header.ref_order_hints[name]);
                 if name > INTRA_FRAME as usize && (1..=MAX_FRAME_DISTANCE).contains(&span) {
-                    span
+                    (span, distance * DIV_MULT[span as usize])
                 } else {
-                    0
+                    (0, 0)
                 }
             }),
         })
@@ -389,17 +379,14 @@ impl<'a> Projection<'a> {
                 .iter()
                 .position(|&next| next != unit)
                 .map_or(sources.end, |n| x8 + 1 + n);
-            let span = self.spans[unit.reference() as usize];
+            let (span, fraction) = self.references[unit.reference() as usize];
             if span != 0 {
-                let offset = project_mv(unit.mv(), self.to_current, span);
-                let target_y = y8.checked_add_signed(self.units(offset.row));
+                let mv = unit.mv();
+                let target_y = y8.checked_add_signed(Self::units(mv.row, fraction));
                 if let Some(target_y) = target_y.filter(|y| targets.contains(y)) {
                     let row = (target_y % FIELD_ROWS) * field.columns;
-                    let shift = self.units(offset.col);
-                    let projected = ProjectedMv {
-                        mv: unit.mv(),
-                        offset: span,
-                    };
+                    let shift = Self::units(mv.col, fraction);
+                    let projected = ProjectedMv { mv, offset: span };
                     let distance = shift.unsigned_abs();
                     if distance <= MAX_OFFSET_COLUMNS {
                         // Every source stays within its band's reach, so all
@@ -433,15 +420,12 @@ impl<'a> Projection<'a> {
         }
     }
 
-    /// Whole units a projected vector component moves (rounded toward
-    /// zero), in the direction of the current frame.
-    fn units(&self, v: i16) -> isize {
-        let units = (i32::from(v).abs() >> UNIT_SHIFT) as isize;
-        if (v < 0) == self.backward {
-            units
-        } else {
-            -units
-        }
+    /// The signed displacement in whole units, rounded toward zero.
+    /// Signed rounding is symmetric, so the backward projection's two
+    /// sign reversals cancel. A clamped component would still exceed
+    /// the band's reach.
+    fn units(v: i16, fraction: i32) -> isize {
+        (rounded_component(v, fraction) / (1 << UNIT_SHIFT)) as isize
     }
 }
 
@@ -454,17 +438,20 @@ pub(crate) fn project_mv(mv: Av1Mv, numerator: i32, denominator: i32) -> Av1Mv {
     debug_assert!(numerator.abs() <= MAX_FRAME_DISTANCE);
     debug_assert!((1..=MAX_FRAME_DISTANCE).contains(&denominator));
     let fraction = numerator * DIV_MULT[denominator as usize & (DIV_MULT.len() - 1)];
-    let scale = |v: i16| {
-        // `Round2Signed(product, 14)` without a branch: for a negative
-        // product, rounding the magnitude half up equals `(product + half
-        // - 1) >> 14` (as dav1d's `mv_projection`).
-        let product = i32::from(v) * fraction;
-        let half = 1 << (DIV_MULT_BITS - 1);
-        let rounded = (product + half + (product >> 31)) >> DIV_MULT_BITS;
-        rounded.clamp(-PROJECTED_MV_MAX, PROJECTED_MV_MAX) as i16
-    };
+    let scale =
+        |v| rounded_component(v, fraction).clamp(-PROJECTED_MV_MAX, PROJECTED_MV_MAX) as i16;
     Av1Mv {
         row: scale(mv.row),
         col: scale(mv.col),
     }
+}
+
+#[inline]
+fn rounded_component(v: i16, fraction: i32) -> i32 {
+    // `Round2Signed(product, 14)` without a branch: for a negative
+    // product, rounding the magnitude half up equals `(product + half
+    // - 1) >> 14` (as dav1d's `mv_projection`).
+    let product = i32::from(v) * fraction;
+    let half = 1 << (DIV_MULT_BITS - 1);
+    (product + half + (product >> 31)) >> DIV_MULT_BITS
 }
