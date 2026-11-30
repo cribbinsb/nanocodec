@@ -693,6 +693,10 @@ fn for_warp_tiles<T: Sample>(
 #[path = "warp/direct_byte.rs"]
 mod direct_byte;
 
+#[cfg(target_arch = "x86_64")]
+#[path = "warp/direct_word.rs"]
+pub(crate) mod direct_word;
+
 /// Write `values`, one row of a warped block's outputs, through `convert`
 /// into the start of `line`. A whole row of the 8x8 block is a loop over
 /// fixed-size arrays, which the compiler vectorises (the 8-bit clip

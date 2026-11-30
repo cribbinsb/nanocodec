@@ -1222,6 +1222,18 @@ impl Av1Pixel for u16 {
         sub: (bool, bool),
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::av1_mc::warp::direct_word::put(
+            (kernels.dsp, kernels.depth),
+            reference,
+            (model, shear),
+            position,
+            size,
+            sub,
+            dst,
+        ) {
+            return;
+        }
         let r0 = inter_round0(kernels.depth);
         let warp_fn = kernels.dsp.high.av1_mc.warp8x8;
         let kernel = |w: (&[u16], usize), phases: &WarpPhases, r1: u32, out: &mut WarpOut| {
@@ -1249,6 +1261,18 @@ impl Av1Pixel for u16 {
         sub: (bool, bool),
         dst: (&mut [i16], usize),
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::av1_mc::warp::direct_word::prep(
+            (kernels.dsp, kernels.depth),
+            reference,
+            (model, shear),
+            position,
+            size,
+            sub,
+            (&mut *dst.0, dst.1),
+        ) {
+            return;
+        }
         let r0 = inter_round0(kernels.depth);
         let warp_fn = kernels.dsp.high.av1_mc.warp8x8;
         let kernel = |w: (&[u16], usize), phases: &WarpPhases, r1: u32, out: &mut WarpOut| {
