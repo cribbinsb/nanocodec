@@ -3179,13 +3179,13 @@ enum TxMode {
 #[derive(Debug, Clone, Copy)]
 struct LumaLeaf {
     /// Offset in luma samples from the block's top-left corner.
-    dx: usize,
-    dy: usize,
+    dx: u8,
+    dy: u8,
     /// log2 of the transform side.
     log2: u8,
-    eob: usize,
+    eob: u16,
     /// Start of its levels in `Scratch::tree_levels`.
-    offset: usize,
+    offset: u16,
 }
 
 impl LumaLeaf {
@@ -4717,11 +4717,11 @@ impl Av1Backend {
                 }
             }
             leaves.push(LumaLeaf {
-                dx,
-                dy,
+                dx: dx as u8,
+                dy: dy as u8,
                 log2,
-                eob,
-                offset,
+                eob: eob as u16,
+                offset: offset as u16,
             });
             offset += coded_area;
         }
@@ -4811,16 +4811,18 @@ impl Av1Backend {
             let coded_area = tx.coded_area();
             let units = tx.size() >> MI_LOG2;
             let span = ContextSpan {
-                x4: (block.x + leaf.dx) >> MI_LOG2,
-                y4: ((block.y + leaf.dy) >> MI_LOG2) & (SB_MI_UNITS - 1),
+                x4: (block.x + usize::from(leaf.dx)) >> MI_LOG2,
+                y4: ((block.y + usize::from(leaf.dy)) >> MI_LOG2) & (SB_MI_UNITS - 1),
                 w4: units,
                 h4: units,
             };
             let (above, left) = self.context_slices(0, span);
             let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
-            let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
+            let offset = usize::from(leaf.offset);
+            let eob = usize::from(leaf.eob);
+            let levels = &self.scratch.tree_levels[offset..offset + coded_area];
             self.node_trials
-                .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, leaf.eob));
+                .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, eob));
             let value = self.cdfs.coeff.write(
                 &mut self.writer,
                 tx,
@@ -4828,7 +4830,7 @@ impl Av1Backend {
                 TypeSyntax::Inter,
                 ctx,
                 levels,
-                leaf.eob,
+                eob,
             );
             self.set_contexts(0, span, value);
         }
@@ -7858,7 +7860,8 @@ mod parameter_tests {
             .iter()
             .flat_map(|leaf| {
                 let area = TxSize::from_log2(leaf.log2).unwrap().coded_area();
-                backend.scratch.tree_levels[leaf.offset..leaf.offset + area].to_vec()
+                let offset = usize::from(leaf.offset);
+                backend.scratch.tree_levels[offset..offset + area].to_vec()
             })
             .collect();
         (levels, backend.planned_min_level(PlaneIndex::Y))

@@ -352,14 +352,11 @@ impl Dsp {
         let mut luma = luma_plane.view_mut();
         let mut chroma = [u_plane.view_mut(), v_plane.view_mut()];
         let (width, height) = (luma_lines.width(), luma_lines.height());
+        let max_y = height.min(luma_lines.filled_rows());
         let luma_filter = crate::dispatch::CdefPlane::new(self, LUMA_SIZE, luma_lines, &luma);
         let luma_out = luma.data_mut();
         let luma_samples = luma_lines.samples();
         let find_dir = self.cdef_kernels().find_dir;
-        assert!(
-            rows.end <= luma_lines.filled_rows(),
-            "CDEF band rows not copied yet"
-        );
         let chroma_420_filters = layout.is_420().then(|| {
             [
                 crate::dispatch::CdefPlane::new(self, CHROMA_SIZE, u_lines, &chroma[0]),
@@ -370,7 +367,7 @@ impl Dsp {
             assert!(
                 rows.contains(&unit.y)
                     && unit.x + LUMA_SIZE <= width
-                    && unit.y + LUMA_SIZE <= height,
+                    && unit.y + LUMA_SIZE <= max_y,
                 "CDEF unit outside the band being filtered"
             );
             let index = usize::from(unit.set);
