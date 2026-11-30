@@ -470,6 +470,15 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
       The engine defaults are now `rate.recode_replay 1`, `rate.recode_replay_record_room 32`
       and `rate.recode_replay_max_octaves 0.5`; VP9's and HEVC's own replay settings are
       removed.
+    - **End-rung checks** (`--unify --stage1-only`, the landed default d200f0218 against the
+      setting it replaced, 15 clips, both chips, about $1.7): all twelve pass, nothing pinned.
+      Mean score [upper bound]: AV1 fast -0.02 [+0.08], slower -0.11 [+0.09]; AV2 fast -0.02
+      [+0.21], slower -0.32 [+0.05]; H.264 fast +0.14 [+0.22], slower +0.05 [+0.10]; HEVC fast
+      -0.03 [+0.02], veryslow -0.01 [+0.01]; VP9 faster +0.00 [+0.03], slower +0.00 [+0.01];
+      VVC fast -0.12 [+0.04], veryslow +0.11 [+0.25].
+    - **Open:** H.264 fast pays +0.32 / +0.38 % CPU for the log on frames that never re-code
+      (dJ +0.04 %): the record gate still records half the frames, and a cheaper log or a
+      tighter gate would turn it into a saving. VVC veryslow's +0.11 is quality (dJ +0.13 %).
 
 **End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
 one before, draw 2026-11-30, 15 clips, both chips; mean score):
