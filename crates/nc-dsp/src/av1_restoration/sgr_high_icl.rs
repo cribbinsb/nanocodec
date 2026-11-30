@@ -1,5 +1,5 @@
-//! Main10 radius-two self-guided stripe after dav1d 1.5.4
-//! (`src/x86/looprestoration16_avx512.asm`, `sgr_filter_5x5_16bpc`,
+//! Main10 self-guided stripes after dav1d 1.5.4
+//! (`src/x86/looprestoration16_avx512.asm`, `sgr_filter_5x5_16bpc` and `sgr_filter_mix_16bpc`,
 //! BSD-2-Clause, see `docs/licenses/dav1d`). The caller's padded window
 //! supplies the stripe edges.
 
@@ -17,7 +17,7 @@ use core::arch::x86_64::{
 use nc_common::PlaneViewMut;
 
 use super::self_guided::{SgrStripe, SgrStripeScratch};
-use super::sgr_avx2::lookup_complement;
+use super::sgr_avx2::{lookup_complement, lookup_complement_words};
 use super::{AV1_LR_BORDER, grow};
 
 const STEP: usize = 32;
@@ -75,9 +75,9 @@ impl Row {
 
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
-unsafe fn horizontal<const DIRECT: bool>(src: *const u16, tail: bool) -> Sums {
+unsafe fn taps<const DIRECT: bool>(src: *const u16, tail: bool) -> [__m512i; 5] {
     let zero = _mm512_setzero_si512();
-    let [first, second, third, fourth, fifth] = if DIRECT {
+    if DIRECT {
         // SAFETY: the full-load entry checked the right-hand packet too.
         unsafe { core::array::from_fn(|tap| _mm512_loadu_si512(src.add(tap).cast())) }
     } else {
@@ -100,7 +100,15 @@ unsafe fn horizontal<const DIRECT: bool>(src: *const u16, tail: bool) -> Sums {
             _mm512_alignr_epi8::<6>(offset, first),
             _mm512_alignr_epi8::<8>(offset, first),
         ]
-    };
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+unsafe fn horizontal<const DIRECT: bool>(src: *const u16, tail: bool) -> Sums {
+    let zero = _mm512_setzero_si512();
+    // SAFETY: the caller validated the complete five-tap span.
+    let [first, second, third, fourth, fifth] = unsafe { taps::<DIRECT>(src, tail) };
     let sums_even = _mm512_add_epi16(_mm512_add_epi16(first, third), fifth);
     let sums_odd = _mm512_add_epi16(second, fourth);
     let words = _mm512_add_epi16(sums_even, sums_odd);
@@ -120,48 +128,75 @@ unsafe fn horizontal<const DIRECT: bool>(src: *const u16, tail: bool) -> Sums {
 }
 
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
-fn ab_half(sum: __m512i, sum8: __m512i, square: __m512i, scale: __m512i) -> (__m512i, __m512i) {
-    // AV1 rounds the 10-bit statistics to 8-bit before computing variance.
+#[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+fn index_half<const COUNT: i32>(sum8: __m512i, square: __m512i, scale: __m512i) -> __m512i {
     let square8 = _mm512_srli_epi32::<4>(_mm512_add_epi32(square, _mm512_set1_epi32(8)));
     let negative_variance = _mm512_min_epi32(
         _mm512_dpwssd_epi32(
-            _mm512_mullo_epi32(square8, _mm512_set1_epi32(-25)),
+            _mm512_mullo_epi32(square8, _mm512_set1_epi32(-COUNT)),
             sum8,
             sum8,
         ),
         _mm512_setzero_si512(),
     );
-    let z = _mm512_min_epu32(
+    _mm512_min_epu32(
         _mm512_srli_epi32::<20>(_mm512_add_epi32(
             _mm512_mullo_epi32(negative_variance, scale),
             _mm512_set1_epi32(1 << 19),
         )),
         _mm512_set1_epi32(255),
-    );
-    let x = lookup_complement(z);
-    // Carry eight rounding units per box. The weights sum to 16
-    // or 32, giving the projection's rounding offset for either row.
-    let mean = _mm512_srli_epi32::<12>(_mm512_add_epi32(
-        _mm512_mullo_epi32(_mm512_madd_epi16(sum, _mm512_set1_epi32(164)), x),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw")]
+fn mean_half<const RECIP: i32>(sum: __m512i, x: __m512i) -> __m512i {
+    _mm512_srli_epi32::<12>(_mm512_add_epi32(
+        _mm512_mullo_epi32(_mm512_madd_epi16(sum, _mm512_set1_epi32(RECIP)), x),
         _mm512_set1_epi32((1 << 11) + (8 << 12)),
-    ));
-    (x, mean)
+    ))
 }
 
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
-fn statistics(sums: Sums, scale: __m512i) -> Sums {
-    // The 5x5 sum is at most 25*1023 and stays in signed 16 bits.
+fn statistics_packed<const COUNT: i32, const RECIP: i32>(sums: Sums, scale: __m512i) -> Sums {
     let zero = _mm512_setzero_si512();
     let sum8 = _mm512_avg_epu16(_mm512_srli_epi16::<1>(sums.words), zero);
-    let (x0, b0) = ab_half(
+    let z0 = index_half::<COUNT>(_mm512_unpacklo_epi16(sum8, zero), sums.lo, scale);
+    let z1 = index_half::<COUNT>(_mm512_unpackhi_epi16(sum8, zero), sums.hi, scale);
+    let words = lookup_complement_words(_mm512_packs_epi32(z0, z1));
+    let b0 = mean_half::<RECIP>(
+        _mm512_unpacklo_epi16(sums.words, zero),
+        _mm512_unpacklo_epi16(words, zero),
+    );
+    let b1 = mean_half::<RECIP>(
+        _mm512_unpackhi_epi16(sums.words, zero),
+        _mm512_unpackhi_epi16(words, zero),
+    );
+    let lo = _mm512_permutex2var_epi64(b0, _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11), b1);
+    let hi = _mm512_permutex2var_epi64(b0, _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15), b1);
+    Sums { words, lo, hi }
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+fn ab_five(sum: __m512i, sum8: __m512i, square: __m512i, scale: __m512i) -> (__m512i, __m512i) {
+    let x = lookup_complement(index_half::<25>(sum8, square, scale));
+    (x, mean_half::<164>(sum, x))
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+fn statistics_five(sums: Sums, scale: __m512i) -> Sums {
+    let zero = _mm512_setzero_si512();
+    let sum8 = _mm512_avg_epu16(_mm512_srli_epi16::<1>(sums.words), zero);
+    let (x0, b0) = ab_five(
         _mm512_unpacklo_epi16(sums.words, zero),
         _mm512_unpacklo_epi16(sum8, zero),
         sums.lo,
         scale,
     );
-    let (x1, b1) = ab_half(
+    let (x1, b1) = ab_five(
         _mm512_unpackhi_epi16(sums.words, zero),
         _mm512_unpackhi_epi16(sum8, zero),
         sums.hi,
@@ -200,7 +235,7 @@ unsafe fn neighbours(raw: Row, j: usize) -> Sums {
 
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw")]
-fn project<const SHIFT: u32>(src: __m512i, stats: Sums, weight: __m512i) -> __m512i {
+fn difference<const SHIFT: u32>(src: __m512i, stats: Sums) -> __m512i {
     let zero = _mm512_setzero_si512();
     let col_lo = _mm512_unpacklo_epi16(src, zero);
     let col_hi = _mm512_unpackhi_epi16(src, zero);
@@ -212,7 +247,14 @@ fn project<const SHIFT: u32>(src: __m512i, stats: Sums, weight: __m512i) -> __m5
     let hi = _mm512_srai_epi32::<SHIFT>(_mm512_sub_epi32(b_hi, _mm512_madd_epi16(x_hi, col_hi)));
     // The filter minus the source at four extra bits fits a signed
     // word in Main10. pmulhrsw applies the exact eleven-bit projection.
-    let difference = _mm512_packs_epi32(lo, hi);
+    _mm512_packs_epi32(lo, hi)
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw")]
+fn project<const SHIFT: u32>(src: __m512i, stats: Sums, weight: __m512i) -> __m512i {
+    let zero = _mm512_setzero_si512();
+    let difference = difference::<SHIFT>(src, stats);
     let output = _mm512_add_epi16(src, _mm512_mulhrs_epi16(difference, weight));
     _mm512_min_epi16(_mm512_max_epi16(output, zero), _mm512_set1_epi16(1023))
 }
@@ -267,21 +309,26 @@ pub(super) unsafe fn stripe(
     {
         return false;
     }
-    let pitch = width + STEP;
-    let words = grow(&mut scratch.words, pitch * 5).as_mut_ptr();
-    let dwords = grow(&mut scratch.dwords, pitch * 5).as_mut_ptr();
     let dst_stride = dst.stride();
     let dst = dst.data_mut().as_mut_ptr();
-    // SAFETY: the window and destination spans are checked. Scratch
-    // contains all five padded rows in each element width.
-    unsafe {
-        let output = (dst.add(dst_y * dst_stride + dst_x), dst_stride);
-        let input = (window.as_ptr(), stride);
-        let size = (width, height);
-        if (width == 32 || (128..256).contains(&width)) && readable >= width + 36 {
-            stripe_rows::<true>(params, input, size, (words, dwords), output);
-        } else {
-            stripe_rows::<false>(params, input, size, (words, dwords), output);
+    let size = (width, height);
+    let input = (window.as_ptr(), stride);
+    // SAFETY: both the window and destination were checked above.
+    let output = unsafe { (dst.add(dst_y * dst_stride + dst_x), dst_stride) };
+    if params.scales[1] != 0 {
+        // SAFETY: input includes the masked right-hand statistics packet.
+        unsafe { mixed::stripe_mixed(params, input, size, scratch, output) };
+    } else {
+        let pitch = width + STEP;
+        let words = grow(&mut scratch.words, pitch * 5).as_mut_ptr();
+        let dwords = grow(&mut scratch.dwords, pitch * 5).as_mut_ptr();
+        // SAFETY: both rows and scratch sets are fully readable.
+        unsafe {
+            if (width == 32 || (128..256).contains(&width)) && readable >= width + 36 {
+                stripe_rows::<true>(params, input, size, (words, dwords), output);
+            } else {
+                stripe_rows::<false>(params, input, size, (words, dwords), output);
+            }
         }
     }
     true
@@ -318,7 +365,7 @@ unsafe fn stripe_rows<const DIRECT: bool>(
             last.store(j, recent);
             raw.store(
                 j,
-                statistics(first_pair.add(second_pair).add(recent), scale),
+                statistics_five(first_pair.add(second_pair).add(recent), scale),
             );
         }
         for j in (0..width).step_by(STEP) {
@@ -333,7 +380,10 @@ unsafe fn stripe_rows<const DIRECT: bool>(
                     .load(j)
                     .add(horizontal::<DIRECT>(penultimate.add(j), tail));
                 let fresh = horizontal::<DIRECT>(current.add(j), tail);
-                raw.store(j, statistics(newer.load(j).add(pair).add(fresh), scale));
+                raw.store(
+                    j,
+                    statistics_five(newer.load(j).add(pair).add(fresh), scale),
+                );
                 older.store(j, pair);
                 last.store(j, fresh);
             }
@@ -353,3 +403,5 @@ unsafe fn stripe_rows<const DIRECT: bool>(
         }
     }
 }
+
+mod mixed;

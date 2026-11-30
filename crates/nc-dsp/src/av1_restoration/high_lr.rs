@@ -153,7 +153,7 @@ pub(crate) struct HighLrFns {
     pub blend: Blend16Fn,
     project: Option<Project16Fn>,
     #[cfg(target_arch = "x86_64")]
-    sgr_five: Option<SgrStripe16Fn>,
+    sgr_stripe: Option<SgrStripe16Fn>,
 }
 
 fn scalar_box_ab16<const N: usize>(
@@ -182,7 +182,7 @@ impl HighLrFns {
         blend: blend_at::<u16, i32>,
         project: None,
         #[cfg(target_arch = "x86_64")]
-        sgr_five: None,
+        sgr_stripe: None,
     };
 
     pub fn for_isa(isa: Isa) -> Self {
@@ -191,7 +191,7 @@ impl HighLrFns {
             Isa::Avx2 => x86_avx2::FNS,
             #[cfg(target_arch = "x86_64")]
             Isa::Avx512 => Self {
-                sgr_five: Some(super::sgr_high_icl::stripe),
+                sgr_stripe: Some(super::sgr_high_icl::stripe),
                 ..x86_avx512::FNS
             },
             #[cfg(target_arch = "aarch64")]
@@ -232,10 +232,10 @@ impl RowKernels<u16> for HighLrBound<'_> {
         scratch: &mut SgrStripeScratch,
         dst: (&mut PlaneViewMut<'_, u16>, usize, usize),
     ) -> bool {
-        if self.depth != BitDepth::TEN || params.scales[0] == 0 || params.scales[1] != 0 {
+        if self.depth != BitDepth::TEN || params.scales[0] == 0 {
             return false;
         }
-        self.fns.sgr_five.is_some_and(|stripe| {
+        self.fns.sgr_stripe.is_some_and(|stripe| {
             // SAFETY: this entry is in the Ice Lake table and validates extents.
             unsafe { stripe(params, window, size, scratch, dst) }
         })
@@ -1072,7 +1072,7 @@ macro_rules! high_lr_isa {
                 blend,
                 project: Some(project),
                 #[cfg(target_arch = "x86_64")]
-                sgr_five: None,
+                sgr_stripe: None,
             };
         }
     };

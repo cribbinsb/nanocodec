@@ -12,9 +12,9 @@ use core::arch::x86_64::{
     _mm512_cvtepu16_epi32, _mm512_cvtusepi32_epi8, _mm512_inserti64x4, _mm512_loadu_si512,
     _mm512_madd_epi16, _mm512_mask_blend_epi16, _mm512_mask_blend_epi32, _mm512_max_epi32,
     _mm512_min_epu32, _mm512_mullo_epi32, _mm512_or_si512, _mm512_permutex2var_epi8,
-    _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i32x4, _mm512_slli_epi32,
-    _mm512_srai_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
-    _mm512_test_epi32_mask,
+    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i32x4,
+    _mm512_slli_epi32, _mm512_srai_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
+    _mm512_test_epi16_mask, _mm512_test_epi32_mask,
 };
 
 const FACTORS: [u8; 256] = {
@@ -238,5 +238,27 @@ pub(super) unsafe fn single_row(
             ));
             write_bytes(dst, col, _mm512_add_epi32(pixels, proj));
         }
+    }
+}
+
+/// Thirty-two clipped indices in words, with the complement in each low byte.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+#[inline]
+pub(in crate::av1_restoration) fn lookup_complement_words(z: __m512i) -> __m512i {
+    // SAFETY: all four complete 64-byte tables are readable.
+    unsafe {
+        let table = FACTORS.as_ptr();
+        let lo = _mm512_permutex2var_epi8(
+            _mm512_loadu_si512(table.cast()),
+            z,
+            _mm512_loadu_si512(table.add(64).cast()),
+        );
+        let hi = _mm512_permutex2var_epi8(
+            _mm512_loadu_si512(table.add(128).cast()),
+            z,
+            _mm512_loadu_si512(table.add(192).cast()),
+        );
+        let top = _mm512_test_epi16_mask(z, _mm512_set1_epi16(128));
+        _mm512_and_si512(_mm512_mask_blend_epi16(top, lo, hi), _mm512_set1_epi16(255))
     }
 }
