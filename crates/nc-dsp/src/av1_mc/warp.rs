@@ -532,19 +532,14 @@ pub(crate) const PHASE_SHIFT: u32 = DIFF_BITS;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const PHASE_ROUND: i32 = (1 << (DIFF_BITS - 1)) + (PHASE_OFFSET << DIFF_BITS);
 
-/// Block warp process (AV1 §7.11.3.5) for the 8x8 block at plane sample
-/// `(x, y)`: the source window around the block's warped centre (samples
-/// clamped to the plane) and the filter phases, warped by `kernel` (one
-/// 8x8 block, `Dsp::av1_warp8x8`'s contract) into `Round2(sum, round1)` for
-/// each of its samples, row by row.
-fn block_warp<T: Sample>(
-    kernel: &impl Fn((&[T], usize), &WarpPhases, u32, &mut WarpOut),
+/// Resolve the 8×8 warp phases and reference window before filtering.
+fn with_block_window<T: Sample, R>(
     reference: &PlaneView<'_, T>,
     (model, shear): (&[i32; 6], Av1Shear),
     (x, y): (usize, usize),
     (sub_x, sub_y): (bool, bool),
-    round1: u32,
-) -> WarpOut {
+    filter: impl FnOnce((&[T], usize), &WarpPhases) -> R,
+) -> R {
     let m64 = model.map(i64::from);
     let src_x = ((x + WARP_BLOCK / 2) << u32::from(sub_x)) as i64;
     let src_y = ((y + WARP_BLOCK / 2) << u32::from(sub_y)) as i64;
@@ -565,20 +560,12 @@ fn block_warp<T: Sample>(
     // Window row 0 is source row iy4 - 7, column 0 source column ix4 - 7.
     let reach = (WINDOW_SIDE / 2) as i64;
     let corner = (ix4 - reach, iy4 - reach);
-    let mut out = [0; WARP_BLOCK * WARP_BLOCK];
     if let Some(start) = interior_window(reference, corner) {
-        // The window lies inside the plane: read it in place.
-        kernel(
-            (&reference.data()[start..], reference.stride()),
-            &phases,
-            round1,
-            &mut out,
-        );
+        filter((&reference.data()[start..], reference.stride()), &phases)
     } else {
         let window = clamped_window(reference, corner);
-        kernel((&window, WINDOW_STRIDE), &phases, round1, &mut out);
+        filter((&window, WINDOW_STRIDE), &phases)
     }
-    out
 }
 
 /// Where the window whose top-left sample is `(left, top)` starts in
@@ -651,20 +638,15 @@ fn warp<T: Sample>(
     round1: u32,
     mut store_row: impl FnMut(usize, usize, &[i32]),
 ) {
-    assert!(
-        reference.width() > 0 && reference.height() > 0,
-        "empty warp reference"
-    );
-    for i8 in (0..h).step_by(WARP_BLOCK) {
-        for j8 in (0..w).step_by(WARP_BLOCK) {
-            let out = block_warp(
-                kernel,
-                reference,
-                (model, shear),
-                (x + j8, y + i8),
-                sub,
-                round1,
-            );
+    for_warp_tiles(
+        reference,
+        (model, shear),
+        (x, y),
+        (w, h),
+        sub,
+        |(i8, j8), window, phases| {
+            let mut out = [0; WARP_BLOCK * WARP_BLOCK];
+            kernel(window, phases, round1, &mut out);
             let columns = WARP_BLOCK.min(w - j8);
             for (r, row) in out
                 .as_chunks::<WARP_BLOCK>()
@@ -675,9 +657,41 @@ fn warp<T: Sample>(
             {
                 store_row(i8 + r, j8, &row[..columns]);
             }
+        },
+    );
+}
+
+/// Walk the same sampling tiles for raw and fused output.
+fn for_warp_tiles<T: Sample>(
+    reference: &PlaneView<'_, T>,
+    model: (&[i32; 6], Av1Shear),
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    sub: (bool, bool),
+    mut tile: impl FnMut((usize, usize), (&[T], usize), &WarpPhases),
+) {
+    assert!(
+        reference.width() > 0 && reference.height() > 0,
+        "empty warp reference"
+    );
+    for row in (0..h).step_by(WARP_BLOCK) {
+        for column in (0..w).step_by(WARP_BLOCK) {
+            with_block_window(
+                reference,
+                model,
+                (x + column, y + row),
+                sub,
+                |window, phases| {
+                    tile((row, column), window, phases);
+                },
+            );
         }
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[path = "warp/direct_byte.rs"]
+mod direct_byte;
 
 /// Write `values`, one row of a warped block's outputs, through `convert`
 /// into the start of `line`. A whole row of the 8x8 block is a loop over
@@ -725,6 +739,10 @@ pub fn av1_warp(
     sub: (bool, bool),
     dst: &mut PlaneViewMut<'_>,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if direct_byte::put(dsp, reference, (model, shear), position, (w, h), sub, dst) {
+        return;
+    }
     let kernel = |window: (&[u8], usize), phases: &WarpPhases, round1, out: &mut WarpOut| {
         dsp.av1_warp8x8(window, phases, round1, out);
     };
@@ -821,6 +839,18 @@ pub fn av1_warp_compound(
     dst: &mut [i16],
     dst_stride: usize,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if direct_byte::prep(
+        dsp,
+        reference,
+        (model, shear),
+        position,
+        (w, h),
+        sub,
+        (dst, dst_stride),
+    ) {
+        return;
+    }
     let kernel = |window: (&[u8], usize), phases: &WarpPhases, round1, out: &mut WarpOut| {
         dsp.av1_warp8x8(window, phases, round1, out);
     };
