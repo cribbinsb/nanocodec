@@ -2,12 +2,12 @@
 //! (`src/x86/mc16_avx2.asm`, BSD-2-Clause, see `docs/licenses/dav1d`).
 
 use core::arch::x86_64::{
-    __m256i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi16,
-    _mm256_add_epi32, _mm256_castsi256_si128, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_packus_epi32,
-    _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_srai_epi32, _mm256_srl_epi16,
-    _mm256_srli_epi16, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16,
-    _mm256_unpacklo_epi16,
+    __m256i, _mm_castsi128_pd, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_storeh_pd, _mm_storel_epi64,
+    _mm_storeu_si128, _mm256_add_epi16, _mm256_add_epi32, _mm256_castsi256_si128,
+    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_packus_epi32, _mm256_set1_epi8, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_srai_epi32, _mm256_srl_epi16, _mm256_srli_epi16, _mm256_storeu_si256,
+    _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
 };
 use nc_common::{BitDepth, PlaneViewMut};
 
@@ -21,10 +21,12 @@ unsafe fn store<const WIDTH: usize>(dst: *mut u16, stride: usize, pixels: __m256
     unsafe {
         match WIDTH {
             4 => {
-                let rows: [u64; 4] = core::mem::transmute(pixels);
-                for (row, data) in rows.into_iter().enumerate() {
-                    dst.add(row * stride).cast::<u64>().write_unaligned(data);
-                }
+                let top = _mm256_castsi256_si128(pixels);
+                let bottom = _mm256_extracti128_si256::<1>(pixels);
+                _mm_storel_epi64(dst.cast(), top);
+                _mm_storeh_pd(dst.add(stride).cast(), _mm_castsi128_pd(top));
+                _mm_storel_epi64(dst.add(2 * stride).cast(), bottom);
+                _mm_storeh_pd(dst.add(3 * stride).cast(), _mm_castsi128_pd(bottom));
             }
             8 => {
                 _mm_storeu_si128(dst.cast(), _mm256_castsi256_si128(pixels));
@@ -46,11 +48,9 @@ unsafe fn packed<const WIDTH: usize, const SUB_X: bool>(
     mask: *const u8,
     dst: *mut u16,
     stride: usize,
-    (width, height): (usize, usize),
+    height: usize,
     shift: u32,
 ) {
-    // Width zero selects full vectors at the caller's row width.
-    let width = if WIDTH == 0 { width } else { WIDTH };
     let rows = match WIDTH {
         4 => 4,
         8 => 2,
@@ -65,8 +65,8 @@ unsafe fn packed<const WIDTH: usize, const SUB_X: bool>(
         for block in 0..height / rows {
             let row = block * rows;
             let out = dst.add(row * stride);
-            for column in (0..width).step_by(16) {
-                let offset = row * width + column;
+            for column in (0..WIDTH).step_by(16) {
+                let offset = row * WIDTH + column;
                 let weights = if SUB_X {
                     let bytes = _mm256_loadu_si256(mask.add(2 * offset).cast());
                     let pairs = _mm256_maddubs_epi16(bytes, _mm256_set1_epi8(1));
@@ -116,9 +116,11 @@ unsafe fn dispatch<const SUB_X: bool>(
     // SAFETY: blend validated the incoming packed extents.
     unsafe {
         match size.0 {
-            4 => packed::<4, SUB_X>(first, second, mask, dst, stride, size, shift),
-            8 => packed::<8, SUB_X>(first, second, mask, dst, stride, size, shift),
-            _ => packed::<0, SUB_X>(first, second, mask, dst, stride, size, shift),
+            4 => packed::<4, SUB_X>(first, second, mask, dst, stride, size.1, shift),
+            8 => packed::<8, SUB_X>(first, second, mask, dst, stride, size.1, shift),
+            16 => packed::<16, SUB_X>(first, second, mask, dst, stride, size.1, shift),
+            32 => packed::<32, SUB_X>(first, second, mask, dst, stride, size.1, shift),
+            _ => packed::<64, SUB_X>(first, second, mask, dst, stride, size.1, shift),
         }
     }
 }
