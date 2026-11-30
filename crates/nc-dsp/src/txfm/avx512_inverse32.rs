@@ -6,7 +6,7 @@
 
 use super::COSPI_12;
 use super::avx2_inverse::{Narrow, inverse_32_sparse};
-use super::dct::idct32_low8;
+use super::dct::{idct32_low8, idct32_low8_half_scheduled};
 use super::generic::{INVERSE_COLUMN_SHIFT, INVERSE_COS_BIT};
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
 use super::narrow_inverse::NarrowLanes;
@@ -135,18 +135,29 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut output = [<I16x32 as InverseLanes>::splat(0); SIDE];
-    idct32_low8(&input, &mut output, &COSPI_12, BITS);
+    idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS);
     let shift = _mm512_set1_epi16(1 << (15 - INVERSE_COLUMN_SHIFT));
-    for (row, value) in output.into_iter().enumerate() {
+    let destination = dst.as_mut_ptr();
+    let add_row = |row: usize, value: I16x32| {
         // SAFETY: output has 32 complete 32-pixel rows. The rounded word
         // residual and zero-extended prediction sum are bounded by i16.
         unsafe {
-            let pixels = dst.as_mut_ptr().add(row * stride);
+            let pixels = destination.add(row * stride);
             let pred = _mm512_cvtepu8_epi16(_mm256_loadu_si256(pixels.cast()));
             let delta = _mm512_mulhrs_epi16(value.0, shift);
             let sum = _mm512_max_epi16(_mm512_add_epi16(pred, delta), _mm512_setzero_si512());
             _mm256_storeu_si256(pixels.cast(), _mm512_cvtusepi16_epi8(sum));
         }
+    };
+    // Consume each final butterfly pair together. Fixed indices let the
+    // compiler fold both adds directly into the output instead of saving
+    // all 32 vector rows to the stack before the reconstruction loop.
+    macro_rules! add_pairs {
+        ($($row:literal),+ $(,)?) => {
+            $(add_row($row, output[$row]);
+              add_row(SIDE - 1 - $row, output[SIDE - 1 - $row]);)+
+        };
     }
+    add_pairs!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     true
 }

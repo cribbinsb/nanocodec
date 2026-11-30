@@ -274,7 +274,7 @@ pub(crate) fn fdct32_with_sum<V: super::forward_lanes::ForwardLanes>(
     return "\n".join(wrappers) + "\n" + full
 
 
-def inverse32_half_schedule(full: str) -> str:
+def inverse32_half_schedule(full: str, name: str = "idct32") -> str:
     """Run independent odd/even halves to completion before the final merge.
 
     Preserve every expression and stage clamp. Check the independence when
@@ -294,8 +294,15 @@ def inverse32_half_schedule(full: str) -> str:
         if any(int(index) // 16 != half for index in dependencies):
             raise ValueError(f"inverse32 cross-half dependency: {line}")
         halves[half].append(line)
-    head = head.replace("fn idct32<", "fn idct32_half_scheduled<")
+    head = head.replace(f"fn {name}<", f"fn {name}_half_scheduled<")
     head = head.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
+    if name == "idct32_low8":
+        lines = merge.splitlines()
+        assert not lines[0] and lines[-1] == "}" and len(lines) == 34
+        # Consume both results of each butterfly before loading the next pair.
+        merge = "\n" + "\n".join(
+            line for index in range(16) for line in (lines[1 + index], lines[32 - index])
+        ) + "\n}"
     return (head + "    // Independent odd half, then even half.\n"
             + "\n".join(halves[1] + halves[0]) + "\n    // stage 9" + merge)
 
@@ -412,9 +419,13 @@ def main() -> None:
     inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
     for size, limits in [(32, (8, 16)), (64, (8, 16, 32))]:
         for limit in limits:
-            parts.append(translate(function_body(inverse, f"av1_idct{size}"),
-                                   f"idct{size}_low{limit}", size, limit))
+            name = f"idct{size}_low{limit}"
+            translated = translate(function_body(inverse, f"av1_idct{size}"), name, size, limit)
+            parts.append(translated)
             parts.append("")
+            if size == 32 and limit == 8:
+                parts.append(inverse32_half_schedule(translated, name))
+                parts.append("")
     out_path.write_text("\n".join(parts))
 
 
