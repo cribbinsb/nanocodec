@@ -929,13 +929,6 @@ impl CodecBackend for Vp9Backend {
         // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
         // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
         ("rate.key_cap_buffer_first", 0.8),
-        // The engine's uniform first key (2026-11-30) with replayed overflow re-codes
-        // (`rate.recode_replay`, `decision_replay.rs`): the refinement frame's re-codes no longer
-        // repeat its searches. Adoption screen at medium (`--key-size`, 62 clips, both chips,
-        // draw 2026-11-30): IMPROVES THE FRONT, mean -0.41, upper bound +0.17; dJ -0.77 %, dCPU
-        // +2.24 / +1.70 % (c8i / c8g). Without replay the same setup failed on CPU (mean -0.25,
-        // upper bound +0.34, dCPU +3.6 / +3.2 %).
-        ("rate.recode_replay", 1.0),
         // Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on
         // moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23
         // baseline through the timed front gate under the key-frame exception (a change that only

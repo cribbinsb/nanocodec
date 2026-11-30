@@ -1669,12 +1669,22 @@ param_group! {
             "early re-code: predicted share of the frame coded before a projection may stop it: higher waits for surer projections",
         recode_early_margin: 1.5, [1.0, 4.0],
             "early re-code: multiple of the room a projection must pass to stop the coding: higher stops only clear overflows",
-        /// Off by default (`decision_replay.rs`).
-        recode_replay: 0.0, [0.0, 1.0],
+        // On in every codec (2026-11-30, `decision_replay.rs`), with a record room of 32 and an
+        // octave limit of 0.5: `--unify` stage 1 at medium (draw 2026-11-30, 15 clips, both
+        // chips), mean score [upper bound]: H.264 -0.02 [+0.07], HEVC -0.09 [+0.09], VVC -0.02
+        // [+0.14], AV1 +0.05 [+0.20], VP9 -0.09 [+0.04], AV2 -0.14 [+0.01]. VP9 first took it
+        // with its uniform first key (IMPROVES, mean -0.41, upper bound +0.17).
+        recode_replay: 1.0, [0.0, 1.0],
             "rate control: an overflow re-code keeps the partitions, modes, vectors and references of the frame's previous coding and redoes only the quantizer-dependent coding (1 = on): a re-code for a fraction of a full coding's time",
-        recode_replay_record_room: 0.0, [0.0, 1000.0],
+        // 32: the 164 re-coded frames of 16800 (7 configurations x 16 points, medium) all had
+        // room below 21.2 predicted sizes; half the frames record (H.264 log cost +0.57 -> +0.34 %
+        // instructions), with the savings and streams of recording every frame.
+        recode_replay_record_room: 32.0, [0.0, 1000.0],
             "replayed re-code (`rate.recode_replay`): a frame's first coding records its decisions only when its re-code room is below this many predicted frame sizes (0 = always): lower records fewer frames, and a frame re-coded unrecorded is re-coded in full",
-        recode_replay_max_octaves: 0.0, [0.0, 4.0],
+        // 0.5: decisions made for a much finer quantizer cost more at the coarse one (VVC
+        // static refinement bursts 7-26 % larger at the same quantizer); static_chirla PSNR BD
+        // +1.85 -> -1.06 %, at about half the re-code saving.
+        recode_replay_max_octaves: 0.5, [0.0, 4.0],
             "replayed re-code (`rate.recode_replay`): the largest quantizer step jump, in octaves, a re-code replays across; a larger one decides again (0 = any): lower re-decides more re-codes, at their full cost",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",

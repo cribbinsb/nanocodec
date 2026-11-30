@@ -1369,12 +1369,6 @@ impl CodecBackend for HevcBackend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Replayed overflow re-codes (`rate.recode_replay`, `decision_replay.rs`): a re-code
-        // keeps the previous coding's decisions. Not the engine default: at medium (draw
-        // 2026-11-30, 15 clips, both chips, `--unify` stage 1) HEVC scored -0.09 (dJ -0.06 %,
-        // dCPU -0.25 / -0.43 %, upper bound +0.01), but H.264 +0.04 (dCPU +0.6 %) and VVC +0.29
-        // (dJ +0.29 %) did not gain.
-        ("rate.recode_replay", 1.0),
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on
         // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.

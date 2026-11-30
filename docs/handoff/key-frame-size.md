@@ -124,10 +124,10 @@ grew between 0.9.0 and 11-29 in every codec.**
     - VP9 -0.25 with an upper bound of +0.34: DOES NOT IMPROVE, on CPU. Its static clips' refinement frames
       overflow the strict buffer and are coded 2-3 times; it is pinned on its old values until
       that is fixed.
-17. **11-30 the replayed re-code** (`rate.recode_replay`, landed off; "The refinement-frame
-    re-code" below). It removes VP9's static-clip CPU penalty in local timing (uniform +5.4 % ->
-    +0.1 % against the old first key on the three flagged clips). The VP9 re-screen with it is
-    proposed, not run.
+17. **11-30 the replayed re-code** (`rate.recode_replay`; "The refinement-frame re-code"
+    below). It removed VP9's static-clip CPU penalty, so VP9 took the uniform first key
+    (63684dafb, IMPROVES, mean -0.41). Replay is now the engine default in every codec (record
+    room 32, octave limit 0.5; `--unify` stage 1 passed in all six).
 
 ## Mechanism reference (2026-11-30)
 
@@ -454,6 +454,22 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
       HEVC +0.06 / -0.04, VVC -0.11 / -0.38, AV1 -0.14 / -0.17, VP9 +0.11 / +0.11, AV2 +0.07 /
       +0.05 %. The limit halves the re-code saving but removes the VVC static-burst loss that
       failed this morning's screen (static_chirla +1.85 -> -1.06 %).
+    - **The uniform default, screened and landed (11-30 evening):** `--unify --stage1-only` at
+      medium, draw 2026-11-30, 15 clips, both chips, about $0.85. Every codec passed. Mean score
+      [upper bound], dJ, dCPU c8i / c8g:
+
+      | codec | score | dJ | dCPU |
+      |---|---|---|---|
+      | H.264 | -0.02 [+0.07] | -0.04 % | +0.08 / +0.16 % |
+      | HEVC | -0.09 [+0.09] | -0.09 % | -0.17 / +0.05 % |
+      | VVC | -0.02 [+0.14] | +0.03 % | -0.24 / -0.30 % |
+      | AV1 | +0.05 [+0.20] | +0.09 % | -0.31 / -0.24 % |
+      | VP9 | -0.09 [+0.04] | -0.13 % | +0.50 / +0.08 % |
+      | AV2 | -0.14 [+0.01] | -0.06 % | -0.70 / -0.51 % |
+
+      The engine defaults are now `rate.recode_replay 1`, `rate.recode_replay_record_room 32`
+      and `rate.recode_replay_max_octaves 0.5`; VP9's and HEVC's own replay settings are
+      removed.
 
 **End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
 one before, draw 2026-11-30, 15 clips, both chips; mean score):
