@@ -284,6 +284,14 @@ AV1/VP9 outer-filter equation unification remains the sharing agent's work.
 | `block_sums` vs `sample::moments_8x8_row` | | encoder | same (sum, sum of squares) | merge |
 | `block_copy` plain / rounded average / byte-to-word prep | S A2 A5 N W | all encoder prediction; reconstruction; AV1/VP9/AV2 encode and decode | removed private AV1/VP9/AV2 row copies | **Shared**: per-instance table, one exact-tail row schedule, width-specific entries. NEON moves 16 bytes / widens 16 samples; AVX2 moves32 / widens16; ICL moves64 / widens32; SIMD128 moves16 / widens16. Prep precision is `(sample << shift) - bias`; VP9 compound uses the rounded byte average. Native evidence and all-tier receipts: `docs/handoff/astra-shared-copies.md`. |
 
+The Ice Lake four-candidate SAD grid folds leaf and parent costs as block
+rows finish, following the NEON dot-product traversal. The shared encoder
+entry retains visibility masks and the earliest candidate on ties. Costs
+through 16×16 fit in unsigned words. The 32×32 and 64×64 costs use dwords.
+On Sapphire Rapids, checked all-row calls take 12–15% less time, and the
+180-frame AV2 Faster Crowd encode uses 0.70% fewer cycles. Lowlight varies
+by run, with a 0.29% increase in the longer repeat. All tested streams match.
+
 Scalar add-and-clip and SSE loops written in codec crates (to move onto the
 shared kernels): `nc-hevc/src/backend.rs:2481` (`reconstruct<N>`),
 `nc-vp9/src/recon.rs:326-346`, `nc-vvc/src/recon.rs:1109,1179`,
