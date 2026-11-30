@@ -162,7 +162,7 @@ Quality (CBR, `crates/nc-encoder/src/rate_control.rs`):
 | Allowance: peak channel, physical buffer, re-code ceiling 1.15, repayable loan | `key_allowance` 1686, `recode_ceiling` 1369, `repayable_key_bits` 1699 | repayable loan through F | no: physical bounds | - |
 | `rate.key_reserve` (room kept before a scheduled key) | `key_reserve_room` 1297 | frames to the key (for draining) | no | - |
 | `rate.key_still_boost` (off), `rate.key_hold_still` (off, user latency option) | `key_still_offset` 1616, `holds_still_key` 1668 | no | the still boost is a QP offset beside `key_level_finer`, so the finer term covers it additively | - |
-| `rate.key_recode_miss` (off), `rate.key_plan_first` (off) | `key_size_recode` 2326 | no | no: budget accuracy | - |
+| `rate.key_recode_miss`, `rate.key_plan_first` (removed 2026-11-30: off everywhere, measured worse 11-21) | - | - | - | - |
 | Reuse offsets on keys (`persist.reuse_keys` 2) | `reuse.rs` `ReuseTerm::key_cells` | no | not changed: per cell, planned from the cells' last coding | - |
 | `rate.prekey_quiet`, `rate.period_key_saving` | P frames before a key | frames to the key | - | - |
 

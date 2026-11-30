@@ -1616,22 +1616,6 @@ param_group! {
         // p95 1.11-1.14 (0.6.0's 1.4: p95 1.27-1.39).
         recode_overflow: 1.15, [0.0, 2.0],
             "rate control: codes a frame again, coarser, when it would fill a buffer drained at the target rate (a strict-CBR receiver, 1 s by default) past this multiple of its capacity, for backends that support re-coding (0 = never): 1 keeps the buffer, higher tolerates short overflows and re-codes less",
-        // Off: under a hard key budget a first key misses its target by log2
-        // SD 0.38-0.47, 9-11 % of them by 2x (docs/analysis/
-        // key-frame-study-2026-11-21.md section 4); measured there. On the
-        // hard-bound base (re-code ceiling 1) 0.5 cost J at every key cap
-        // (rc_oracle, medium, 24 clips, 150 f; cap 0.6: AV1 +0.36, HEVC
-        // +1.82, H.264 +0.36 %): the ceiling already bounds the key, and the
-        // re-code only shrinks keys that overshot a budget inside it.
-        key_recode_miss: 0.0, [0.0, 2.0],
-            "rate control: codes a key frame once more when its size misses its budget by more than this many octaves either way, at the step the miss implies (0 = never): lower hits the key budget closer, at one more key coding",
-        /// Off by default. With the key RD searches on, a re-code codes the
-        /// key twice with them; this codes the plan first (no search,
-        /// about a fifth of a searched key's time) and the searched key
-        /// once, at the step the plan's size, scaled by the last learned
-        /// searched-to-plan ratio, implies.
-        key_plan_first: 0.0, [0.0, 1.0],
-            "rate control, with the key size re-code on: a key frame with RD searches (partition or leaf) is coded first without them to learn its size, then once with them at the step rate control settles (1 = on): fewer searched codings of a key",
         // The first exponent: static refinement bursts, which cause most
         // overflows, are steep (VP9 `static_chirla_s000c3_360p` qindex 177 ->
         // 92 took 74 -> 12075 bytes, an exponent near 4); with the model's 1.1

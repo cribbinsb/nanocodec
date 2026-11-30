@@ -427,8 +427,6 @@ struct FrameCoding {
     trial: Option<(f64, f64)>,
     first_bits: Option<u64>,
     forced: bool,
-    /// Whether the key size re-code (`rate.key_recode_miss`) has run.
-    key_retargeted: bool,
 }
 /// The complexity hint inter levels are planned from: the
 /// running geometric mean of the inter hints with `rate.level_hint_weight`
@@ -900,9 +898,6 @@ pub(crate) struct RateController {
     key_still_applied: f64,
     /// When and how frames are re-coded into the buffer.
     recode: RecodeRule,
-    /// `rate.key_recode_miss`: octaves a key may miss its budget by before
-    /// it is coded again at the step the miss implies (0 = off).
-    key_recode_miss: f64,
     /// How the current frame has been coded so far (re-codes, forcing).
     coding: FrameCoding,
     last_key_index: u64,
@@ -1102,7 +1097,6 @@ impl RateController {
             startup_still_share: 0.,
             key_still_applied: 0.,
             recode: RecodeRule::of(params),
-            key_recode_miss: f64::from(params.key_recode_miss),
             coding: FrameCoding::default(),
             ladder,
             last_key_index: 0,
@@ -2730,7 +2724,6 @@ impl RateController {
     /// measured between the last two codings. At most `rate.recode_max` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
         self.overflow_recode(bits, true)
-            .or_else(|| self.key_size_recode(bits))
     }
 
     /// [`Self::recode_quantizer`] of a coding stopped part-way, as if it had
@@ -2780,50 +2773,6 @@ impl RateController {
         }
         self.coding.recodes += 1;
         self.coding.trial = Some((current_step, size));
-        self.current = quantizer;
-        self.last_predicted = goal;
-        Some(quantizer)
-    }
-
-    /// With `rate.key_recode_miss`, the quantizer to code the current key
-    /// again at when its `bits` missed its budget by more than that many
-    /// octaves, finer or coarser: the step the measured size implies under
-    /// the rate model's exponent, kept within the strict buffer's room. A
-    /// key's size is the least predictable of any frame's (no frame of its
-    /// kind before it), and under a hard key budget an undershoot wastes
-    /// the bits every later frame inherits from while an overshoot breaks
-    /// the bound. Once per key, after any overflow re-code.
-    fn key_size_recode(&mut self, bits: u64) -> Option<u32> {
-        if !self.last_key
-            || self.key_recode_miss <= 0.
-            || self.coding.forced
-            || self.coding.key_retargeted
-            || self.coding.recodes >= self.recode.max
-            || bits == 0
-        {
-            return None;
-        }
-        let size = bits as f64;
-        let goal = self
-            .last_budget
-            .min(self.recode.fill * self.strict_room(true).max(1.));
-        if (size / goal).log2().abs() <= self.key_recode_miss {
-            return None;
-        }
-        let step = self.steps[self.current as usize]
-            * (size / goal).powf(1. / self.settings.config.rate_exponent);
-        let quantizer = self.quantizer_for(step);
-        if quantizer == self.current {
-            return None;
-        }
-        self.learn(bits);
-        if self.coding.recodes == 0 {
-            self.stats.recoded_frames += 1;
-            self.coding.first_bits = Some(bits);
-        }
-        self.coding.recodes += 1;
-        self.coding.key_retargeted = true;
-        self.coding.trial = Some((self.steps[self.current as usize], size));
         self.current = quantizer;
         self.last_predicted = goal;
         Some(quantizer)
@@ -4342,29 +4291,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_key_that_misses_its_budget_is_recoded_once_towards_it() {
-        let options = [("rate.key_recode_miss", 0.5), ("rate.key_cap_buffer", 0.3)];
-        let mut r = controller_with(300_000, &options);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        let (q, budget) = (r.current, r.last_budget);
-        // Within half an octave: kept.
-        assert_eq!(r.recode_quantizer((1.3 * budget) as u64), None);
-        // A quarter of its budget: once more, finer, and only once.
-        let finer = r.recode_quantizer((0.25 * budget) as u64);
-        assert!(finer.is_some_and(|f| f < q));
-        assert_eq!(r.recode_quantizer((0.25 * budget) as u64), None);
-        // Four times its budget: coarser.
-        let mut r = controller_with(300_000, &options);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        let q = r.current;
-        let coarser = r.recode_quantizer((4. * r.last_budget) as u64);
-        assert!(coarser.is_some_and(|c| c > q));
-        // Off by default, and never for inter frames.
-        let mut r = controller(300_000);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        assert_eq!(r.recode_quantizer((0.25 * r.last_budget) as u64), None);
-    }
     #[test]
     fn the_inter_ceiling_recodes_bursts_but_not_the_key() {
         let mut r = controller_with(

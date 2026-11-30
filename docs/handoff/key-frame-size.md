@@ -207,10 +207,21 @@ DEFAULT_PARAMS, then the preset file (`ks/effective.py` in the keysize-1130 work
   - `refine_qp` 12 is -1.4 % on static and +1.5 % on moving; `refine_qp` 6 is +1.3 / +0.0 %.
   - In HEVC the refinement only matches a larger I. Scaling lists off take -3 % (static) off
     the refinement's cost.
+- **Persistence-scaled `refine_qp`** (tried 2026-11-30, a temporary build: the refining frame's
+  unchanged-block share moves `refine_qp` 9 toward 12 or 14):
+  - 3-frame BD against fixed 9, static / moving: H.264 -1.1 / -0.0 (to 12) and -3.3 / +0.2 (to
+    14); HEVC +0.5 / +0.1; AV1 -0.2 / +1.6; VVC -0.0 / -0.0.
+  - That is no consistent win, so it was not kept. The per-block weights and the mean shift
+    already scale the refinement's total with persistence.
+- **HEVC's refinement efficiency** (only level with its larger I, where H.264's refinement beats
+  its I by 3-5 %):
+  - It is not the scaling lists. With the lists off on both sides, the refinement and the larger
+    I stay level (static 15.0 mean frames for 42.17 dB against 13.9 for 42.22).
+  - Lists off gain PSNR in both codecs (HEVC -3 %, H.264 -1.5 % of the start bits), the
+    expected PSNR cost of perceptual lists, not a refinement defect.
+  - The likely reason is HEVC's stronger intra: there is less to gain by sending detail through
+    inter than in H.264, whose intra is weak.
 - **Recommendation:** ON uniformly with frame 2 and `refine_qp` 9.
-  - Open lead: make `refine_qp` follow measured persistence (finer on still pictures), worth
-    about 1-2 % of the start bits.
-  - Open defect: HEVC's refinement efficiency against its I frame.
 
 **The refinement frame's tools** (`rate.first_key_refine_inter_8x8`, `_rd_split`,
 `_lambda_scale`; renamed from `rate.r1_*` on 2026-11-30; `refine_tool_overrides` :3334,
@@ -304,21 +315,51 @@ One uniform key setup for every codec and rung. This is what the screens test.
 - **Periodic keys:** one `rate.key_cap_buffer`, with `_still` 1. Which value (0.4 as in 0.9.0,
   or 0.7) is the owner's decision.
 
+**CPU** (this PC, the reserved timing core, 150-frame encodes at 500 kbit/s, 2 clips, medians
+of 3, bundle against main's medium):
+- H.264 +0.2 / +4.1 %; HEVC -0.9 / -3.2 %; VVC -1.5 / +3.9 %;
+- AV1 -4.7 / -3.8 %; VP9 +5.5 / +6.3 % (refinement newly on); AV2 +0.4 / +2.6 %.
+
 **Code:**
 - The values go in the engine defaults (`params.rs`); the codec priors go in each backend's
   `RateModel`.
 - Every per-rung R2 and first-key pin leaves the presets and the codecs' DEFAULT_PARAMS. A pin
   stays only with a measured reason.
 
+### Periodic keys: the current state (2026-11-30)
+
+- **No refinement after a periodic key.** `first_key_mc_block_refine` fires only at
+  `stats.frames == first_key_refine_frame`, the stream's frame 2.
+- **What sizes a periodic key today:**
+  - `key_step` (:1756): the finer of its budget's step (the key boost repaid over
+    `key_repay_seconds`) and the inter level's quality, made finer on still scenes
+    (`key_still_boost`) and per still block (`persist.reuse_keys` 2, `reuse.rs`);
+  - bounded by `key_cap_buffer` (lifted toward `_still` on a fixed camera) and the key reserve
+    (`key_reserve`: the inter frames before a key keep room for it);
+  - key AQ (`key_aq_qp`, temporal persistence per block) is on at 4 rungs.
+- **Prior work:**
+  - Opus's 11-27 periodic-cap study (`periodic-key-cap-study-2026-11-27.md`,
+    `feature/midkey-study`) found the cap binds only where the key is inherited, and that no
+    allocation rule gave smaller keys at no loss.
+  - Fable's `feature/fable-midkey` and `diag/midkey-diag` carry the WIP deferred keys
+    (`persist.reuse_keys` 3), band-by-band refinement (`persist.reuse_key_spread`) and debt
+    payment (`persist.debt`), all default off and unmeasured.
+- **The design to test next (owner):** the same two mechanisms at every key.
+  - A uniform cap on the key.
+  - A refinement frame after it, with weights from the measured history of the last GOP
+    (persistence, camera, noise) instead of frames 1-2.
+  - Tested with the same 3-frame RD method around a key at frame 150, then confirmed on
+    windows with a key every 150.
+
 ### Dead ends
 
 **Removed 2026-11-30:**
 - `rate.key_cap_gop`: off everywhere. Measured +1.8 / +2.5 % (11-09) and as a layered-pulse
   cap at +12..+17 % J (11-16).
+- `rate.key_recode_miss` with `rate.key_plan_first`: off everywhere. The key size re-code
+  measured +0.36..+1.82 % J (11-21); the plan-first coding served only it.
 
 **Delete candidates** (off everywhere with negative or no evidence):
-- `rate.key_recode_miss` with `rate.key_plan_first`: +0.36..+1.82 % J (11-21). It is tangled
-  with the key search in `encoder.rs`, so it needs its own commit.
 - `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence.
 - `rate.key_repay_still_*`: no evidence.
 - `rate.first_key_full_motion` and `_fixed_camera`: held at +0.06.
