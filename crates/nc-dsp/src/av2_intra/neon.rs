@@ -11,10 +11,10 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int8x8_t, int32x4_t, uint8x8_t, uint8x16_t, vcombine_u8, vcreate_s8, vcreate_u8, vdupq_n_s32,
-    vdupq_n_u8, vext_u8, vget_lane_u32, vget_low_u8, vld1_u8, vld1q_u8, vmlal_high_u8, vmlal_u8,
-    vmull_high_u8, vmull_u8, vqmovn_high_s32, vqmovn_s32, vqrshrn_high_n_u16, vqrshrn_n_u16,
-    vqrshrun_n_s16, vqsubq_u16, vqtbl1q_u8, vreinterpret_u32_u8, vst1_u8, vst1q_u8,
+    int8x8_t, int32x4_t, uint8x8_t, uint8x16_t, uint16x8_t, vcombine_u8, vcreate_s8, vcreate_u8,
+    vdupq_n_s32, vdupq_n_u8, vext_u8, vget_lane_u32, vget_low_u8, vld1_u8, vld1q_u8, vmlal_high_u8,
+    vmlal_u8, vmull_high_u8, vmull_u8, vqmovn_high_s32, vqmovn_s32, vqrshrn_high_n_u16,
+    vqrshrn_n_u16, vqrshrun_n_s16, vqsubq_u16, vqtbl1q_u8, vreinterpret_u32_u8, vst1_u8, vst1q_u8,
 };
 
 use crate::av2_intra::Av2IntraFns;
@@ -129,16 +129,34 @@ unsafe fn run4_i8mm(window: &[u8], shift: usize, out: &mut [u8]) {
     reference::run4(&window[done..], shift, tail);
 }
 
-/// Sixteen samples from `samples[0..16]`.
-#[inline(always)]
-fn load(samples: &[u8]) -> uint8x16_t {
-    let samples = &samples[..STEP];
-    // SAFETY: NEON is enabled (callers' target feature); 16 checked bytes.
-    unsafe { vld1q_u8(samples.as_ptr()) }
+/// Keep the positive and negative sums separate until saturating subtraction.
+#[inline]
+#[target_feature(enable = "neon")]
+fn difference8(
+    [s0, s1, s2, s3]: [uint8x8_t; 4],
+    [outer0, inner1, inner2, outer3]: [uint8x8_t; 4],
+) -> uint16x8_t {
+    let positive = vmlal_u8(vmull_u8(s1, inner1), s2, inner2);
+    let negative = vmlal_u8(vmull_u8(s0, outer0), s3, outer3);
+    vqsubq_u16(positive, negative)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn load4(src: *const u8) -> uint8x8_t {
+    // SAFETY: the caller provides exactly four readable bytes.
+    vcreate_u8(u64::from(
+        unsafe { src.cast::<u32>().read_unaligned() }.to_le(),
+    ))
 }
 
 #[target_feature(enable = "neon")]
 unsafe fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
+    let window = &window[..out.len() + 3];
+    if shift == 0 {
+        out.copy_from_slice(&window[1..=out.len()]);
+        return;
+    }
     let taps = FOUR_TAP[shift];
     debug_assert!(taps[0] <= 0 && taps[1] >= 0 && taps[2] >= 0 && taps[3] <= 0);
     let magnitude = |tap: i32| vdupq_n_u8(tap.unsigned_abs() as u8);
@@ -148,31 +166,77 @@ unsafe fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
         magnitude(taps[2]),
         magnitude(taps[3]),
     );
-    let mut done = 0;
-    while done + STEP <= out.len() {
-        let s = [0, 1, 2, 3].map(|k| load(&window[done + k..]));
-        let positive_low = vmlal_u8(
-            vmull_u8(vget_low_u8(s[1]), vget_low_u8(inner1)),
-            vget_low_u8(s[2]),
-            vget_low_u8(inner2),
-        );
-        let negative_low = vmlal_u8(
-            vmull_u8(vget_low_u8(s[0]), vget_low_u8(outer0)),
-            vget_low_u8(s[3]),
-            vget_low_u8(outer3),
-        );
-        let positive_high = vmlal_high_u8(vmull_high_u8(s[1], inner1), s[2], inner2);
-        let negative_high = vmlal_high_u8(vmull_high_u8(s[0], outer0), s[3], outer3);
-        let packed = vqrshrn_high_n_u16::<7>(
-            vqrshrn_n_u16::<7>(vqsubq_u16(positive_low, negative_low)),
-            vqsubq_u16(positive_high, negative_high),
-        );
-        let dst = &mut out[done..done + STEP];
-        // SAFETY: 16 checked bytes.
-        unsafe { vst1q_u8(dst.as_mut_ptr(), packed) };
-        done += STEP;
+    let low_taps = [
+        vget_low_u8(outer0),
+        vget_low_u8(inner1),
+        vget_low_u8(inner2),
+        vget_low_u8(outer3),
+    ];
+    let scalar_len = out.len() % 4;
+    let (blocks, mut tail) = out.as_chunks_mut::<STEP>();
+    let mut done = blocks.len() * STEP;
+    // SAFETY: the window check covers one extra byte per tap offset, so
+    // each vector or short load ends inside it. Output chunks cover each store.
+    unsafe {
+        for (index, dst) in blocks.iter_mut().enumerate() {
+            let src = window.as_ptr().add(index * STEP);
+            let [a, b, c, d] = [
+                vld1q_u8(src),
+                vld1q_u8(src.add(1)),
+                vld1q_u8(src.add(2)),
+                vld1q_u8(src.add(3)),
+            ];
+            let low = difference8(
+                [
+                    vget_low_u8(a),
+                    vget_low_u8(b),
+                    vget_low_u8(c),
+                    vget_low_u8(d),
+                ],
+                low_taps,
+            );
+            let positive = vmlal_high_u8(vmull_high_u8(b, inner1), c, inner2);
+            let negative = vmlal_high_u8(vmull_high_u8(a, outer0), d, outer3);
+            let packed =
+                vqrshrn_high_n_u16::<7>(vqrshrn_n_u16::<7>(low), vqsubq_u16(positive, negative));
+            vst1q_u8(dst.as_mut_ptr(), packed);
+        }
+        if tail.len() >= 8 {
+            let src = window.as_ptr().add(done);
+            let sum = difference8(
+                [
+                    vld1_u8(src),
+                    vld1_u8(src.add(1)),
+                    vld1_u8(src.add(2)),
+                    vld1_u8(src.add(3)),
+                ],
+                low_taps,
+            );
+            vst1_u8(tail.as_mut_ptr(), vqrshrn_n_u16::<7>(sum));
+            tail = &mut tail[8..];
+            done += 8;
+        }
+        if tail.len() >= 4 {
+            let src = window.as_ptr().add(done);
+            let sum = difference8(
+                [
+                    load4(src),
+                    load4(src.add(1)),
+                    load4(src.add(2)),
+                    load4(src.add(3)),
+                ],
+                low_taps,
+            );
+            let bytes = vreinterpret_u32_u8(vqrshrn_n_u16::<7>(sum));
+            tail.as_mut_ptr()
+                .cast::<u32>()
+                .write_unaligned(vget_lane_u32::<0>(bytes).to_le());
+            tail = &mut tail[4..];
+            done += 4;
+        }
     }
-    reference::run4(&window[done..], shift, &mut out[done..]);
+    // Only one to three outputs reach the scalar loop after both short vectors.
+    reference::run4(&window[done..], shift, &mut tail[..scalar_len]);
 }
 
 super::generic::av2_smooth_kernel!(#[target_feature(enable = "neon")]; I16x4, I16x4, I16x8);
