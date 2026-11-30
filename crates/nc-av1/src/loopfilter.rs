@@ -260,12 +260,24 @@ fn filter_plane_edges(
             } else {
                 (run_start, y)
             };
-            scratch.runs.push(EdgeRun {
+            let run = EdgeRun {
                 x: origin.0,
                 y: origin.1,
                 lines: (run_end - run_start).next_multiple_of(EDGE_STEP),
                 filter: params.thresholds(level, length),
-            });
+            };
+            // Starts in a horizontal stripe already arrive in x order.
+            // Merge equal neighbors so dispatch validates their combined span.
+            if !vertical
+                && let Some(previous) = scratch.runs.last_mut()
+                && previous.y == run.y
+                && previous.x + previous.lines == run.x
+                && previous.filter == run.filter
+            {
+                previous.lines += run.lines;
+            } else {
+                scratch.runs.push(run);
+            }
         };
         for_each_run(start..end, across, plane, neighbour, &mut filter_run);
     }

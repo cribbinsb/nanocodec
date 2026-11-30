@@ -39,6 +39,16 @@ hung up, or whose inputs stall, is abandoned and frees its slot; a client
 that hears no heartbeat from its server fails. Each exits `STATUS_STALLED`
 with a message naming the server.
 
+Swaps are blue-green (owner, 2026-11-29). The build that new points score on
+is named by the pointer file CURRENT_BUILD under the data root
+(`current_tool`), read afresh for every point, so running jobs move to a new
+build without a restart. `python3 -m nceval gpu-swap TOOL` (nceval.gpuswap)
+first proves the new build bit-identical to the current one, then rewrites
+the pointer atomically. A point is one VMAFx run, its tool chosen when its
+command is built, so no point is ever scored half on one build and half on
+the other: points already running finish on the old server, which then exits
+idle. A swap within one server generation drains nothing.
+
 `python3 -m nceval gpu-status` lists the servers, their GPU memory and idle
 time.
 """
@@ -53,8 +63,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Servers per build (NC_VMAFX_SERVERS overrides).
-POOL_SIZE = 3
+#: Servers per build (NC_VMAFX_SERVERS overrides). 1 since 2026-11-28 (3 before): each
+#: server is a CUDA context, and the card time-slices contexts, so more servers score
+#: fewer frames per second (VMAFx alone, 720p VMAF v1 + MS-SSIM: 24 runs 1498 frames/s
+#: on one server, 1275 on three, 1193 on eight; 6 runs 1487 on one, 1235 on two).
+POOL_SIZE = 1
 POOL_SIZE_ENV = "NC_VMAFX_SERVERS"
 #: Where servers publish their state and log (vmaf_serve.cpp).
 STATE_DIR = Path("/tmp")
@@ -69,6 +82,12 @@ STATUS_STALLED = 88
 DRAIN_TIMEOUT_SECONDS = 10
 #: Generation of builds that predate generations (serve3, serve4).
 UNVERSIONED_GENERATION = 0
+
+
+#: The pointer file, under the data root, holding the absolute path of the VMAFx tool that
+#: new points score on (blue-green swaps, see the module doc). Absent: nceval.metrics'
+#: VMAFX_DEFAULT.
+CURRENT_BUILD = Path("ext/vmafx-current")
 
 
 class OlderThanLivePool(RuntimeError):
@@ -87,6 +106,25 @@ def build_identity(tool: Path) -> str:
 def server_name(tool: Path, index: int) -> str:
     """Scoring server `index` of this build of `tool` for this user."""
     return f"{name_prefix()}{build_identity(tool)}-{index}"
+
+
+def current_tool(data_root: Path) -> Path | None:
+    """The tool CURRENT_BUILD names, or None when there is no pointer."""
+    try:
+        text = (data_root / CURRENT_BUILD).read_text().strip()
+    except FileNotFoundError:
+        return None
+    if not text:
+        raise ValueError(f"{data_root / CURRENT_BUILD} is empty: it must name a VMAFx tool")
+    return Path(text)
+
+
+def set_current_tool(data_root: Path, tool: Path) -> None:
+    """Point new points at `tool`, atomically: a reader sees the old or the new path."""
+    pointer = data_root / CURRENT_BUILD
+    staged = pointer.with_name(f"{pointer.name}.{os.getpid()}.new")
+    staged.write_text(f"{tool.resolve()}\n")
+    os.replace(staged, pointer)
 
 
 def pool_size() -> int:

@@ -18,6 +18,17 @@
 // (capture.js). Pause stops on the next tick every view codes, and Step moves to
 // the next such tick, so paused views always show the same source instant.
 //
+// Stepping and seeking (exact sources): a step forward, or a jump, codes every
+// tick up to its target as fast as the pipeline takes them and pauses there
+// (`seekTo`), so the pictures are those playing would show. A step back restarts
+// the comparison and codes the stream again from its start up to the target, as
+// the encoders' state there (references, rate control) can only be rebuilt that
+// way; a looping clip's target is taken in its first loop (the same source
+// picture, fewer frames to code). A restart while paused (a setting changed, a
+// step back) returns to the paused instant the same way and stays paused. A
+// webcam, or a file sampled while it plays, steps forward only, and a restart
+// while paused pauses on its first frame. Keyboard shortcuts: shortcuts.js.
+//
 // Switching analysis on or off while comparing keeps the session: captures
 // wait until none is in flight, the views' decoders move to the other module
 // and decode the picture on screen again (pipeline.js `switchDecoders`), and a
@@ -32,7 +43,8 @@ import { FrameSource } from './capture.js';
 import { ViewSources } from './exact-source.js';
 import { CLIPS, CLIP_GROUPS, DEFAULT_CLIP, clipById, clipUrl } from './clips.js';
 import { DEFAULT_SCENE, SCENES, sceneById } from './scene.js';
-import { SOURCE_FPS, nextCommonTick, tickMs } from './timeline.js';
+import { SOURCE_FPS, commonStep, commonTickFrom, tickMs } from './timeline.js';
+import { JUMP_FRAMES, SHORTCUTS, shortcutFor, shortcutHelp } from './shortcuts.js';
 import { matchingSettings } from './view-settings.js';
 import { parseDemoQuery, parseSceneQuery } from './deep-link.js';
 import { trace, traceTail } from './trace.js';
@@ -61,6 +73,8 @@ const NOT_READY_RETRY_MS = 100;
 const KEEPING_UP = 0.95;
 // Delivery under this fraction of the slowest stage's own rate is not that stage's limit.
 const STAGE_BOUND = 0.8;
+// Why a step back does nothing on a source sampled live.
+const NO_REWIND = 'Stepping back needs a sample clip, the test scene or a file this browser reads frame by frame: a webcam, or a file sampled while it plays, steps forward only.';
 // Said of a clip or file the browser cannot decode frame by frame (exact-source.js), so it is sampled while it plays.
 const APPROXIMATE = 'sampled while it plays (this browser cannot read it frame by frame): numbers approximate';
 // The test scene drawn when the source is the scene (scene.js SCENES id).
@@ -75,6 +89,9 @@ let restartPending = false;
 let ended = false;
 // `pausing`: Pause was pressed; the views stop at the next tick they all code.
 let paused = false, pausing = false, pausedAt = 0, stepping = false;
+// `seekTo` (a tick, or null): the comparison codes every tick up to it unpaced, then
+// pauses there. `pendingSeek`: the tick the scheduled restart seeks to (a step back).
+let seekTo = null, pendingSeek = null;
 let nextDeadline = 0, firstDeliveredAt = 0, lastTick = -1;
 // Analysis was switched while comparing: no captures until the decoders have
 // moved to the other module (`switchDecoders`); `switchBusy` while they move.
@@ -166,6 +183,35 @@ async function sourceState(loopLength) {
 }
 function message(text = '') { notice.textContent = text; notice.hidden = !text; }
 function setPauseButton(label, pressed) { pauseButton.textContent = label; pauseButton.setAttribute('aria-pressed', String(pressed)); }
+/** The Pause button and the runtime label for a running comparison: seeking (it ends paused), paused or playing. */
+function showPlayback() {
+  const [label, pressed, runtime] = seekTo !== null ? ['Resume', true, 'Seeking…'] : paused ? ['Resume', true, 'Paused'] : ['Pause', false, 'Encoding + decoding live'];
+  setPauseButton(label, pressed); $('#runtime-label').textContent = runtime;
+}
+/** The tick the comparison is held at, or heading for, while paused, stepping or seeking; null while it plays. */
+function heldTick() {
+  if (pendingSeek !== null) return pendingSeek;
+  if (seekTo !== null) return seekTo;
+  return paused || pausing ? Math.max(lastTick, 0) : null;
+}
+/** The step of the ticks every view codes. */
+const commonTickStep = () => commonStep(panels.map(p => p.current.step));
+/**
+ * The first instant every view can show paused: a live encoder looking ahead shows
+ * its frame 0 only with its next frame (encode-worker.js), so with one, the second.
+ */
+const firstInstant = () => (panels.some(p => p.current.source === 'live') ? commonTickStep() : 0);
+/**
+ * Where a comparison restarted while held at `tick` pauses: on an exact source the
+ * same source instant in the first loop (a loop length and the common step apart show
+ * the same picture), on a tick every view codes; on a live source its first instant.
+ */
+function seekTarget(tick) {
+  if (!exact) return firstInstant();
+  const step = commonTickStep(), loop = exact.loopLength;
+  const folded = Number.isFinite(loop) ? tick % commonStep([loop, step]) : tick;
+  return Math.max(firstInstant(), folded - folded % step);
+}
 /**
  * End the comparison (its workers, and unless `keepSource` the camera and
  * video). A restart already scheduled still runs.
@@ -174,7 +220,7 @@ function stop(keepSource = false) {
   ++generation; clearTimeout(timer);
   switchWanted = false; switchBusy = false;
   comparison?.terminate(); comparison = null; speedHint.clear();
-  running = false; preparing = false; paused = false; pausing = false; ended = false;
+  running = false; preparing = false; paused = false; pausing = false; ended = false; seekTo = null;
   pauseButton.disabled = true; setPauseButton('Pause', false); stepButton.disabled = true;
   $("#keyframe").disabled = true;
   document.body.classList.remove('running');
@@ -191,14 +237,17 @@ function pause() {
 }
 function enterPause() {
   trace('paused', lastTick);
-  pausing = false; paused = true; pausedAt = performance.now(); clearTimeout(timer);
+  pausing = false; paused = true; seekTo = null; pausedAt = performance.now(); clearTimeout(timer);
   if (!exact && kind !== 'scene') video.pause();
-  setPauseButton('Resume', true);
+  showPlayback();
   stepButton.disabled = !exact && !frames.canStep;
-  $('#runtime-label').textContent = 'Paused';
 }
+/** Play on: from the paused instant, or from where a seek has got to (a step back still to start is dropped). */
 async function resume() {
-  if (!running || !paused) return;
+  if (!running) return;
+  pendingSeek = null;
+  if (seekTo !== null) { seekTo = null; showPlayback(); return; }
+  if (!paused) return;
   pauseButton.disabled = true; stepButton.disabled = true;
   await play(pausedAt);
 }
@@ -213,8 +262,7 @@ async function play(heldAt) {
     // Wall-clock sources continue from the instant on screen.
     frames.started = now - tickMs(lastTick + 1);
     paused = false; nextDeadline = now;
-    pauseButton.disabled = false; setPauseButton('Pause', false);
-    $('#runtime-label').textContent = 'Encoding + decoding live';
+    pauseButton.disabled = false; showPlayback();
     scheduleFrame(token);
   } catch (error) { if (token === generation) fail(error); }
 }
@@ -277,7 +325,8 @@ async function pump(token) {
       const tick = nextCodedTick(lastTick);
       if (exact.ended(tick)) { videoEnded(); return; }
       const due = clockOrigin + tickMs(tick), now = performance.now();
-      if (due > now) { timer = setTimeout(() => pump(token), due - now); return; }
+      // A seek runs unpaced: it only has to reach its tick.
+      if (due > now && seekTo === null) { timer = setTimeout(() => pump(token), due - now); return; }
       clockOrigin = Math.max(clockOrigin, now - tickMs(tick + 1));
       const shots = await exact.pictures(tick, comparison.coding(tick), ...largestView());
       if (!mayCapture()) { closeShots(shots); return; }
@@ -301,23 +350,57 @@ function largestView() {
   const largest = panels.map(p => p.current).reduce((a, b) => (b.width > a.width ? b : a));
   return [largest.width, largest.height];
 }
-/** While paused, show the next instant every view codes. */
-async function step() {
-  if (!paused || stepping || comparison.full) return;
-  const token = generation, tick = nextCommonTick(lastTick, panels.map(p => p.current.step));
+/**
+ * Move `frames` instants every view codes (negative: back), from where the comparison
+ * is held or heading; the first press while it plays pauses it (see the file comment).
+ */
+function stepBy(frames) {
+  if (!running || pausing || switchWanted || switchBusy) return;
+  if (heldTick() === null) { pause(); return; }
+  const target = commonTickFrom(heldTick(), panels.map(p => p.current.step), frames);
+  if (exact) { seek(target); return; }
+  if (frames < 0) { message(NO_REWIND); return; }
+  stepLive(target);
+}
+/**
+ * Show tick `target` paused, on an exact source. Ahead of the last tick sent, the
+ * running comparison codes up to it; otherwise the comparison restarts and codes up
+ * to it from the start (scheduled, so a burst of steps back restarts once).
+ */
+function seek(target) {
+  target = Math.max(firstInstant(), target);
+  trace('seek', target, lastTick);
+  if (pendingSeek === null && target > lastTick) {
+    seekTo = target;
+    if (paused) { paused = false; showPlayback(); scheduleFrame(generation); }
+    return;
+  }
+  if (pendingSeek === null && paused && target === lastTick) return;
+  pendingSeek = target;
+  showPlayback(); $('#runtime-label').textContent = 'Seeking…';
+  scheduleRestart('seek');
+}
+/** A live source (webcam, or a file sampled while it plays), paused: show tick `target`, ahead. */
+async function stepLive(target) {
+  if (!paused || stepping || comparison.full || !frames.canStep) return;
+  const token = generation;
   stepping = true; stepButton.disabled = true;
   try {
-    if (exact) {
-      const shots = await exact.pictures(tick, comparison.coding(tick), ...largestView());
-      if (token === generation) send(tick, shots); else closeShots(shots);
-    } else {
-      const shown = await frames.advanceTo(tick);
-      if (token === generation) capture(shown);
-    }
+    const shown = await frames.advanceTo(target);
+    if (token === generation) capture(shown);
   } catch (error) { if (token === generation) fail(error); }
   stepping = false;
   if (token === generation && paused && !switchWanted) stepButton.disabled = false;
   switchDecodersWhenIdle();
+}
+/** Back to the source's start (paused: its first instant every view shows), else playing from it. */
+function home() {
+  if (!running) return;
+  if (exact && heldTick() !== null) seek(firstInstant()); else scheduleRestart('home');
+}
+/** Space, K or the Pause button: play, pause, or start again once ended. */
+function togglePlayback() {
+  if (ended) start(); else if (heldTick() !== null && !pausing) resume(); else pause();
 }
 function fail(error) {
   const detail = error instanceof Error ? error.message : String(error);
@@ -326,6 +409,7 @@ function fail(error) {
   // due, and it runs with the new settings.
   stop(true);
   if (restartPending) return;
+  pendingSeek = null;
   showEnded('Restart');
   message(detail); $('#session-stats').textContent = 'Comparison stopped';
 }
@@ -335,7 +419,7 @@ function showEnded(label) {
 }
 /** A local file reached its end. */
 function videoEnded() {
-  stop(); showEnded('Play again');
+  stop(); pendingSeek = null; showEnded('Play again');
   $('#session-stats').textContent = `${delivered} frames compared · video ended`;
 }
 /** Start a new comparison RESTART_DELAY_MS after the last of a burst of calls (see the file comment). */
@@ -348,7 +432,8 @@ function scheduleRestart(reason) {
 /** A panel's setting changed: rate changes apply live, a new stream may switch the clip, others restart. */
 function settingsChanged(change, panel) {
   trace('settings', change ?? 'restart', panel?.letter, running ? 'running' : preparing ? 'starting' : 'stopped');
-  if (change === 'rate' && running) { pendingRateChange = true; describeViews(); return; }
+  // While paused a rate change restarts too, so the paused picture shows it (see the file comment).
+  if (change === 'rate' && running && heldTick() === null) { pendingRateChange = true; describeViews(); return; }
   if (change === 'network') {
     // An RTP link's network settings apply live; with no link running they wait for the next start.
     if (!running || !panel.overRtp) return;
@@ -478,7 +563,10 @@ function checkReferences() {
 }
 async function start() {
   clearTimeout(restartTimer); restartPending = false;
+  // A comparison held (paused, stepping, seeking) stays held: the new one seeks back to that tick.
+  const held = heldTick(); pendingSeek = null;
   stop(true); const token = generation;
+  seekTo = held;
   if (document.hidden) { trace('start deferred: the tab is hidden'); return; }
   if (kind === 'file' && !file) { $('#session-stats').textContent = 'Choose a video file to compare'; return; }
   trace('start', token, panels.map(p => `${p.letter}:${p.reference?.id ?? p.config().codec ?? p.config().source}`).join(' '));
@@ -518,7 +606,8 @@ async function start() {
     pendingRateChange = false;
     $("#keyframe").disabled = false; pauseButton.disabled = false;
     running = true; preparing = false; delivered = 0; firstDeliveredAt = 0; lastTick = -1; nextDeadline = clockOrigin = performance.now();
-    document.body.classList.add('running'); $('#runtime-label').textContent = 'Encoding + decoding live';
+    if (seekTo !== null) { seekTo = seekTarget(seekTo); trace('seek', seekTo, 'after restart'); }
+    document.body.classList.add('running'); showPlayback();
     scheduleFrame(token);
   } catch (error) { if (token === generation) fail(error); }
 }
@@ -567,7 +656,7 @@ function send(tick, shots, coding = comparison.coding(tick)) {
     pendingRateChange = false;
   }
   comparison.send(tick, shots, coding);
-  if (pausing && coding.every(Boolean)) enterPause();
+  if ((pausing || (seekTo !== null && tick >= seekTo)) && coding.every(Boolean)) enterPause();
 }
 /** Every view that codes `tick` decoded it: show them and update the session line. */
 function finishFrame(token, results, originals, tick) {
@@ -642,7 +731,10 @@ function pipelineState() {
 }
 /** The source changed (or the clip): stop at once, and restart on it (a video file once one is chosen). */
 function sourceChanged(next) {
+  // A held comparison stays paused, on the new source's first frame.
+  const held = heldTick() !== null;
   stop(); kind = next; message();
+  pendingSeek = held ? 0 : null;
   // Reference streams exist for the sample clips only.
   for (const panel of panels) panel.setClip(kind === 'clip' ? clip.id : null);
   for (const panel of panels) panel.setSourceKind(kind);
@@ -693,14 +785,39 @@ debugDialog.addEventListener('close', () => {
 // Page errors go to the event log the debug report keeps.
 window.addEventListener('error', event => trace('page error', event.message));
 window.addEventListener('unhandledrejection', event => trace('unhandled rejection', event.reason?.message ?? String(event.reason)));
-pauseButton.addEventListener('click', () => { if (ended) start(); else if (paused) resume(); else pause(); });
-stepButton.addEventListener('click', step);
+pauseButton.addEventListener('click', togglePlayback);
+stepButton.addEventListener('click', () => stepBy(1));
+// Keyboard shortcuts (shortcuts.js), listed by `?` and in the Pause button's tooltip.
+const keysHelp = $('#keys-help');
+keysHelp.innerHTML = SHORTCUTS.map(({ keys, help }) => `<span>${keys.map(key => `<kbd>${key}</kbd>`).join(' ')} ${help}</span>`).join('');
+pauseButton.title = shortcutHelp();
+const layoutPicker = $('#layout');
+const SHORTCUT_ACTIONS = {
+  toggle: togglePlayback,
+  forward: () => stepBy(1), back: () => stepBy(-1),
+  jumpForward: () => stepBy(JUMP_FRAMES), jumpBack: () => stepBy(-JUMP_FRAMES),
+  home,
+  layout: () => {
+    const options = [...layoutPicker.options];
+    layoutPicker.value = options[(layoutPicker.selectedIndex + 1) % options.length].value;
+    layoutPicker.dispatchEvent(new Event('change'));
+  },
+  analysis: () => $('#analysis-toggle').click(),
+  help: () => { keysHelp.hidden = !keysHelp.hidden; },
+};
+document.addEventListener('keydown', event => {
+  const action = document.querySelector('dialog[open]') ? null : shortcutFor(event);
+  if (!action) return;
+  event.preventDefault();
+  SHORTCUT_ACTIONS[action]();
+});
 video.addEventListener('error', () => { if (running) fail('The input video could not be read.'); });
 window.addEventListener('pagehide', () => { stop(); if (fileUrl) URL.revokeObjectURL(fileUrl); });
 // A hidden tab stops the comparison (and the camera); it restarts when shown again.
 // A start while hidden (page opened in a background tab) waits for that too.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (running || preparing) { stop(); trace('stopped: the tab is hidden'); } return; }
+  // A held comparison comes back paused on its instant (start()).
+  if (document.hidden) { if (running || preparing) { pendingSeek = heldTick(); stop(); trace('stopped: the tab is hidden'); } return; }
   if (!running && !preparing && !ended) scheduleRestart('tab shown');
 });
 /**

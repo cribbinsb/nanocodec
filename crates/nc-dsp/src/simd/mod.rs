@@ -776,6 +776,12 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     }
     /// Lane-wise minimum, comparing the lanes as unsigned 16-bit values.
     fn min_u16(self, other: Self) -> Self;
+    /// Absolute difference of two nonnegative samples in signed lane range.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn sample_abs_diff(self, other: Self) -> Self {
+        self.sub(other).abs()
+    }
     /// Lane-wise `max(self - other, 0)`, on the lanes as unsigned 16-bit
     /// values.
     fn sub_sat_u16(self, other: Self) -> Self;
@@ -1104,6 +1110,10 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
         let high = self.zip_hi(other);
         [low.madd(low), high.madd(high)]
     }
+    /// Interleave the low two pairs of adjacent words from each input.
+    fn zip_pairs_lo(self, other: Self) -> Self;
+    /// Interleave the high two pairs of adjacent words from each input.
+    fn zip_pairs_hi(self, other: Self) -> Self;
     /// Lane `k` of the result is the sum of the lanes of `x[k]` (wrapping).
     fn sum_lanes4(x: [Self::Wide; 4]) -> Self::Wide;
 }

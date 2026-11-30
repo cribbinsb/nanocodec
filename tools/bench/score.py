@@ -20,6 +20,8 @@ the encode stage's records and streams; nothing is re-encoded. Per stream:
   - the metrics of `nceval.jreal.HEADLINE_METRICS`: libvmaf's PSNR per plane, VMAF v1 and
         MS-SSIM, per frame and pooled (the report weights PSNR-YUV 6:1:1);
   - the frame sizes in bytes, for the report's bucket replay (section 7);
+  - each shorter window's pooled metrics (`window_pooled`, BP-4.0 windows, D7), so that the
+        report never reads the per-frame arrays;
   - V29/V30 the stream's own structure (`streamcheck`), read from its bytes with no extra
         decode: AV1/VP9 reordering (hidden frames) and key frames, every codec's first-frame key.
 
@@ -48,6 +50,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+import numpy as np
 
 HERE = Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
@@ -305,11 +309,10 @@ def gpu_metrics_direct(source: Path, raw: Path, shown: YuvFormat, frames: int,
     `frames` frames and the decoded stream, and scores VMAF v1, MS-SSIM and PSNR on CUDA."""
     from nceval import config, metrics  # the repository's nceval: the PC only
     paths = config.load_paths()
-    spec = metrics.StreamSpec(source, shown, frames, 0.0, paths)
     report_path = work / "vmafx.json"
     argv = [*metrics.vmafx_command(paths), "-r", str(source), "-d", str(raw),
             "-w", str(shown.width), "-h", str(shown.height), "-p", "420", "-b", "8",
-            "--frame_cnt", str(frames), "--model", metrics._vmaf_v1_model_argument(spec),
+            "--frame_cnt", str(frames), "--model", metrics.vmaf_v1_model_argument(paths, shown),
             "--feature", "float_ms_ssim", "--feature", "psnr", "--backend", "cuda",
             "--precision", "max", "--json", "-o", str(report_path), "-q"]
     run(argv)
@@ -324,6 +327,17 @@ def gpu_metrics_direct(source: Path, raw: Path, shown: YuvFormat, frames: int,
     pooled["vmaf_v1"] = metrics._libvmaf_printed(report["pooled_metrics"]["vmaf_v1"]["mean"])
     return {"pooled": {k: pooled[k] for k in METRIC_KEYS},
             "per_frame": {k: per_frame[k] for k in METRIC_KEYS}, "metrics_backend": VMAFX_BACKEND}
+
+
+def window_pooled(rec: dict, job: dict) -> dict[str, dict[str, float]]:
+    """{frames: pooled metrics} for each window of the job shorter than its encode (the job's
+    `windows`, BP-4.0 D7; JSON keys, so the frames are text): libvmaf's pooled value is the
+    per-frame mean, so a window's is the mean of its first frames' scores. The one definition:
+    the report computes it the same way for a record scored before it was stored."""
+    per_frame, frames = rec["per_frame"], job["frames"]
+    return {str(n): {k: float(np.mean(per_frame[k][:n])) for k in METRIC_KEYS if per_frame.get(k)}
+            for n in job.get("windows") or [frames]
+            if n != frames and per_frame and len(rec["frame_bytes"]) >= n}
 
 
 def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
@@ -381,6 +395,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
                 rec.update(gpu_metrics(source, raw, shown, num / den))
         else:
             rec.update(vmaf(source, raw, shown, work))
+        rec["window_pooled"] = window_pooled(rec, job)
         rec["end_unix"] = round(time.time(), 1)  # for the driver's measured rates
     finally:
         if memfd is not None:

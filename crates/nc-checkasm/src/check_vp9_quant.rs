@@ -84,14 +84,24 @@ fn check_largest_magnitude(
                 // One spike anywhere, including the scalar tail.
                 coefficients[rng.below(len)] = MIN_COEFFICIENT;
             }
+            let maximum = reference.vp9_largest_magnitude(&coefficients);
             report.cases += 1;
-            if candidate.vp9_largest_magnitude(&coefficients)
-                != reference.vp9_largest_magnitude(&coefficients)
-            {
+            if candidate.vp9_largest_magnitude(&coefficients) != maximum {
                 report.failures.push(format!(
                     "{} vp9_largest_magnitude len={len} pattern={pattern}",
                     candidate.isa()
                 ));
+            }
+            for limit in [0, maximum.saturating_sub(1), maximum, u32::MAX] {
+                report.cases += 1;
+                if candidate.vp9_coefficients_within_limit(&coefficients, limit)
+                    != (maximum <= limit)
+                {
+                    report.failures.push(format!(
+                        "{} vp9_coefficients_within_limit len={len} pattern={pattern} limit={limit}",
+                        candidate.isa()
+                    ));
+                }
             }
         }
     }

@@ -130,6 +130,12 @@ impl WideLanes for Narrow {
 
 impl Lanes for Narrow {
     #[inline(always)]
+    fn full_dct16_add(input: &[i16], dst: &mut [u8], stride: usize) {
+        // SAFETY: private lanes are reached through the checked AVX2 table.
+        unsafe { super::avx2_dense::dct16_add(input, dst, stride) }
+    }
+
+    #[inline(always)]
     fn load_i16(src: &[i16]) -> Self {
         let src = &src[..super::LANES];
         // SAFETY: the checked slice holds all eight i16 samples.
@@ -196,4 +202,22 @@ pub(crate) unsafe fn inverse_add(
     dst_stride: usize,
 ) {
     super::inverse_add::<Narrow>(log2, (columns, rows), input, nonzero, (dst, dst_stride));
+}
+
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn inverse_add4(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i16; 16],
+    nonzero: (usize, usize),
+    dst: &mut [u8],
+    stride: usize,
+) {
+    super::small::inverse_add::<crate::simd::avx2::I16x8>(
+        (columns, rows),
+        input,
+        nonzero,
+        dst,
+        stride,
+    );
 }

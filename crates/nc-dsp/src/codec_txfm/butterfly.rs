@@ -22,6 +22,12 @@
 
 use crate::simd::I32Lanes;
 
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(crate) mod paired;
+
 /// Samples of the first half of every basis vector the tables hold.
 pub(crate) const HALF_POINTS: usize = 32;
 

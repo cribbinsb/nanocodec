@@ -22,7 +22,7 @@ use nc_dsp::av2_dec::gdf::{
 use nc_dsp::av2_dec::gdf_tables::{INTER, INTRA};
 
 use super::FilterMaps;
-use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
+use super::stripes::{STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes, window_columns};
 use crate::general::frame_header::FrameHeader;
 use crate::general::sample::Av2Sample;
 
@@ -123,7 +123,7 @@ fn fill_window<T: Av2Sample>(
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width, depth): (usize, usize, BitDepth),
-    (span_start, span_end): (usize, usize),
+    span: (usize, usize),
 ) {
     let bits = depth.of::<T>().bits();
     let normalise = |sample: T| {
@@ -135,10 +135,8 @@ fn fill_window<T: Av2Sample>(
         }) as u16
     };
     // The columns the block may read: the frame's or its tile's.
-    let first = left.saturating_sub(GDF_BORDER).max(span_start);
-    let pre = first + GDF_BORDER - left;
-    let end = (left + width + GDF_BORDER).min(span_end);
-    let middle = end - first;
+    let (columns, pre) = window_columns(left, width, GDF_BORDER, span);
+    let middle = columns.len();
     let row_width = width + 2 * GDF_BORDER;
     let rows = stripe.height() + 2 * GDF_BORDER;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
@@ -149,10 +147,10 @@ fn fill_window<T: Av2Sample>(
         };
         let (prefix, out) = out[..row_width].split_at_mut(pre);
         let (pixels, suffix) = out.split_at_mut(middle);
-        prefix.fill(normalise(row[span_start]));
-        for (dst, &src) in pixels.iter_mut().zip(&row[first..end]) {
+        prefix.fill(normalise(row[span.0]));
+        for (dst, &src) in pixels.iter_mut().zip(&row[columns.clone()]) {
             *dst = normalise(src);
         }
-        suffix.fill(normalise(row[span_end - 1]));
+        suffix.fill(normalise(row[span.1 - 1]));
     }
 }

@@ -33,6 +33,18 @@ pub(crate) mod avx2;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+pub(crate) mod avx512;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512_filter;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod zones_word_x86;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 pub(crate) mod zones_avx2;
 
 #[cfg(target_arch = "aarch64")]
@@ -42,6 +54,10 @@ pub(crate) mod neon;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 pub(crate) mod zones_neon;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod zones_word_neon;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
@@ -97,6 +113,8 @@ pub(crate) fn directional(isa: Isa) -> DirectionalFn {
         Isa::Scalar => scalar_directional,
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => avx2::predict_angle,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => avx512::predict_angle,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::predict_angle,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -124,6 +142,8 @@ pub(crate) fn smooth_paeth(isa: Isa) -> SmoothPaethFn {
         Isa::Scalar => scalar_smooth_paeth,
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => avx2::smooth_paeth,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => avx512::smooth_paeth,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::smooth_paeth,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

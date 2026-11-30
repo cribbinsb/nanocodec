@@ -70,11 +70,9 @@ SMOKE_TIMEOUT_S = 300
 #: Engine bugs, not ours: (engine, build, codec) -> why. Those streams are still decoded and
 #: reported, but are not required. The module's output for them is checked exactly in
 #: the other engines and under node (tools/ci/wasm_conformance.sh).
-KNOWN_ENGINE_GAPS = {
-    ("webkit", "simd128", "vvc"): "JavaScriptCore's optimizing tier miscompiles the SIMD128 VVC "
-                       "module (nc_dsp::vvc_intra::high_simd::simd128::predict_rect; exact "
-                       "with JSC_useOMGJIT=0; docs/results/browser-engines-2026-11-27)",
-}
+#: None since 2026-11-30: WebKit's SIMD128 VVC gap was a JavaScriptCore shuffle miscompile
+#: that nc_dsp's VVC intra narrowing now avoids (docs/handoff/browser-demo.md).
+KNOWN_ENGINE_GAPS: dict[tuple[str, str, str], str] = {}
 WEBKIT_LIBS = DATA / "tools/webkit-noble-libs/root/usr/lib/x86_64-linux-gnu"
 
 

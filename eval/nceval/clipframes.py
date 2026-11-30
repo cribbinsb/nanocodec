@@ -205,14 +205,21 @@ class ClipFrames:
         return None
 
     def _copy_into(self, descriptor: int) -> None:
+        """The frames' bytes, from the file straight into the FIFO (sendfile: no frame
+        passes through Python, 2026-11-28: a read and a write of every frame here held
+        the GIL that a GPU-scoring process's other points pump their frames under)."""
+        offset = self.clip.start_frame * self.frame_size
         with self.clip.yuv.open("rb") as source:
-            source.seek(self.clip.start_frame * self.frame_size)
-            for index in range(self.frames):
-                frame = source.read(self.frame_size)
-                if len(frame) != self.frame_size:
-                    raise RuntimeError(f"{self.clip.name}: frame {self.clip.start_frame + index} "
-                                       "is past the end of the clip")
-                _write_all(descriptor, frame)
+            available = os.fstat(source.fileno()).st_size - offset
+            if available < self.frames * self.frame_size:
+                last = self.clip.start_frame + max(0, available) // self.frame_size
+                raise RuntimeError(f"{self.clip.name}: frame {last} is past the end of the clip")
+            end = offset + self.frames * self.frame_size
+            while offset < end:
+                sent = os.sendfile(descriptor, source.fileno(), offset, end - offset)
+                if not sent:
+                    raise RuntimeError(f"{self.clip.name}: the clip ended while being read")
+                offset += sent
 
     def _fan_out_into(self, descriptor: int, decode: SharedDecode, member: int) -> None:
         """Copy the shared decode's frames; if dropped from it, finish from our own."""

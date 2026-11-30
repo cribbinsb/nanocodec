@@ -26,6 +26,7 @@ use std::cell::{Cell, RefCell};
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::final_stage::{self, Finalists, InterFinalist};
 use crate::intra_estimate;
+use crate::intra_gate::IntraGate;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -1062,8 +1063,11 @@ impl Finish<'_> {
             // Below the gate the inter residual is too small for intra to
             // pay (and the screen to be worth its predictions).
             intra_gate_open: params.final_intra_candidate >= 0.5
-                && inter.distortion + inter.dc
-                    > final_intra_gate(params, lambda) * leaf_area::<B>(block) as f32,
+                && final_intra_gate(params).admits_above(
+                    inter.distortion + inter.dc,
+                    leaf_area::<B>(block) as f32,
+                    lambda,
+                ),
         };
         let choice = final_stage::decide(
             backend,
@@ -1965,7 +1969,8 @@ fn intra_or_inter<B: CodecBackend>(
 ) -> Choice {
     let area = leaf_area::<B>(block) as f32;
     // Rectangular leaves are inter only (`CodecBackend::partition_shapes`).
-    if is_square_leaf::<B>(block) && inter.distortion + inter.dc > intra_gate(params, lambda) * area
+    if is_square_leaf::<B>(block)
+        && intra_gate(params).admits_above(inter.distortion + inter.dc, area, lambda)
     {
         // The DC prediction's residual is the source about its mean: its
         // distortion is the source's AC energy.
@@ -2029,25 +2034,20 @@ fn intra_or_inter<B: CodecBackend>(
     }
 }
 
-/// The inter residual variance per luma sample above which DC intra is
-/// tried: `decision.intra_gate_lambdas` times λ where set, else the fixed
+/// The ranking's DC-intra gate ([`IntraGate`]): `decision.intra_gate_lambdas`
+/// λ of inter residual variance per luma sample where set, else the fixed
 /// `decision.intra_gate_variance`.
-fn intra_gate(params: &DecisionParams, lambda: f32) -> f32 {
-    if params.intra_gate_lambdas > 0.0 {
-        params.intra_gate_lambdas * lambda
-    } else {
-        params.intra_gate_variance
-    }
+fn intra_gate(params: &DecisionParams) -> IntraGate {
+    IntraGate::new(params.intra_gate_lambdas, params.intra_gate_variance)
 }
 
-/// The final stage's intra gate per luma sample:
-/// `decision.final_intra_gate_lambdas` times λ where set, else the
-/// ranking's [`intra_gate`].
-fn final_intra_gate(params: &DecisionParams, lambda: f32) -> f32 {
+/// The final stage's intra gate: `decision.final_intra_gate_lambdas` λ per
+/// luma sample where set, else the ranking's [`intra_gate`].
+fn final_intra_gate(params: &DecisionParams) -> IntraGate {
     if params.final_intra_gate_lambdas > 0.0 {
-        params.final_intra_gate_lambdas * lambda
+        IntraGate::Lambdas(params.final_intra_gate_lambdas)
     } else {
-        intra_gate(params, lambda)
+        intra_gate(params)
     }
 }
 
@@ -3352,6 +3352,8 @@ mod tests {
         saved: Option<(Mv, Vec<u8>, Variance)>,
     }
     impl CodecBackend for RankingCacheBackend {
+        type LeafChoices = ();
+
         const CACHE_EXACT_LUMA: bool = true;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self { saved: None })

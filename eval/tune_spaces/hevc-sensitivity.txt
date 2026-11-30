@@ -24,7 +24,7 @@ hevc.key_qp_offset_delta int
 hevc.early_merge_lambdas
 hevc.pre_transform_zero_scale
 hevc.tu16_chroma_concentration
-hevc.intra_nxn_min_cost
+decision.intra_split_lambdas
 hevc.inter_tu_split_min_cost
 hevc.column_zero_scale
 hevc.shave_gap int

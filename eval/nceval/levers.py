@@ -18,6 +18,11 @@ tools append to the machine-wide spool `$NC_DATA_ROOT/results/levers.jsonl`
 (NC_LEVERS_SPOOL overrides; tests point it at a temporary file); `sync`
 copies its new rows into the repo ledger. Readers take the union.
 
+The spool is the ledger of record: `sync` is run by hand and was not run after
+2026-11-21, so the repo copy lacks every later row (docs/analysis/front-regression-rca-
+2026-11-28.md §5). Count and audit from the spool, or from both through `read_rows` on
+each, never from the repo copy alone.
+
 Writers: nceval.screen (every mode), nceval.fixedqp ab/cost, the tune
 studies (each trial, sensitivity point and finalist; nceval.tune_pool),
 nceval.levels final-check and the standards lens (`nceval.ctc compare
@@ -78,6 +83,8 @@ from .interval import ADOPT_MIN_GAIN_PCT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER = REPO_ROOT / "eval" / "results" / "levers.jsonl"
+#: x86_how of a screen row whose CPU was not charged (kept, so the ledger shows it).
+CPU_MISSING = "missing: no CPU charge (quality only)"
 SPOOL_ENV = "NC_LEVERS_SPOOL"
 FIELDS = ("id", "codec", "base", "base_params", "base_values", "rate", "overrides", "change",
           "level", "draw", "n", "frames", "j", "lo", "hi", "psnr", "vmaf", "msssim", "xpsnr",
@@ -184,12 +191,37 @@ def append(rows: list[dict], path: Path | None = None) -> int:
 SCORED_ON_ENV = "NC_SCORED_ON"
 
 
+def costed(row: dict) -> bool:
+    """Whether a row carries its cost, or a written reason it needs none (owner, 2026-11-28:
+    every ledger row has quality and a cost entry, or says why no cost is needed, e.g.
+    x86_how "exact: streams identical"). CPU_MISSING is not a reason."""
+    how = row.get("x86_how")
+    return row.get("x86_pct") is not None or (bool(how) and how != CPU_MISSING)
+
+
+def unpriced_path() -> Path:
+    """Where `record` keeps the rows it refuses (beside the spool): kept, never the ledger."""
+    return spool_path().with_name("levers-unpriced.jsonl")
+
+
 def record(rows: list[dict], what: str) -> None:
-    """Live append from a measuring tool: never fails the run, but says so loudly."""
+    """Live append from a measuring tool: never fails the run, but says so loudly. A row
+    with neither a cost nor a reason for none (`costed`) is refused: it goes to
+    `unpriced_path()`, not the ledger, so its quality is kept for re-pricing."""
     scored = os.environ.get(SCORED_ON_ENV)
     if scored:
         rows = [{**row, "source": f"{row.get('source') or what}; scored on {scored}"}
                 for row in rows]
+    refused = [row for row in rows if not costed(row)]
+    rows = [row for row in rows if costed(row)]
+    if refused:
+        try:
+            append(refused, unpriced_path())
+        except (OSError, ValueError) as error:
+            print(f"!!! levers: could not keep the refused rows: {error}", file=sys.stderr)
+        print(f"\n!!! levers: {len(refused)} row(s) of {what} REFUSED: no cost and no reason "
+              f"for none (kept in {unpriced_path()} for re-pricing)\n", file=sys.stderr,
+              flush=True)
     try:
         added = append(rows)
         print(f"levers: {added} new row(s) of {what} in {spool_path()}", flush=True)
@@ -372,7 +404,7 @@ def stage_row(stage: dict, rate: str, clips, common: dict) -> dict:
                     f"{stage['stage']}", draw=clips, n=n or len(stage.get("per_clip") or {}),
                     frames=stage.get("frames"), j=j, **metrics, guards=verdict.get("guards"),
                     x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None
-                    else None, k=verdict.get("k_cpu"), verdict=stage.get("decision"))
+                    else CPU_MISSING, k=verdict.get("k_cpu"), verdict=stage.get("decision"))
 
 
 def levels_rows(result: dict, common: dict) -> list[dict]:
@@ -392,7 +424,7 @@ def levels_rows(result: dict, common: dict) -> list[dict]:
             n=stats.get("n"), frames=frames,
             j=unshift(stats.get("mean")), lo=unshift(stats.get("lo")), hi=unshift(stats.get("hi")),
             **metrics_of(stage.get("summary") or {}), guards=stats.get("guards"),
-            x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else None,
+            x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else CPU_MISSING,
             k=k, verdict=stats.get("decision")))
     return rows
 

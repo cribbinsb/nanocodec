@@ -121,7 +121,7 @@ unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
         if segments.along == 1 {
-            super::av2_decide::horizontal::<B>(plane, segments);
+            super::av2_decide::horizontal_avx2::<B>(plane, segments);
         } else {
             super::av2_decide::vertical::<B>(plane, segments);
         }

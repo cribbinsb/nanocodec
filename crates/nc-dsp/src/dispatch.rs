@@ -20,9 +20,9 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, H264Scaling, HEVC_MAX_LEVEL,
-    HevcForwardMode, HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS,
-    QUANT_MF_4X4_POS, h264_scale_level,
+    self, CodecTxfmFns, H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode,
+    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, MAX_MASK_LEVELS, QUANT_MF_4X4_POS,
+    h264_scale_level,
 };
 use crate::convert::{self, ConvertFns, DisplayMatrix};
 use crate::cpu::Isa;
@@ -45,7 +45,7 @@ use crate::simd::saturate_i16;
 use crate::txfm::{self, Av1Quantizer, DctSize, TxfmFns};
 
 /// Geometry and kernels shared by the blocks of one CDEF plane.
-struct CdefPlane<'a> {
+pub(crate) struct CdefPlane<'a> {
     source: &'a CdefSource,
     size: usize,
     width: usize,
@@ -59,7 +59,12 @@ struct CdefPlane<'a> {
 
 impl<'a> CdefPlane<'a> {
     #[inline]
-    fn new(dsp: &Dsp, size: usize, source: &'a CdefSource, dst: &PlaneViewMut<'_>) -> Self {
+    pub(crate) fn new(
+        dsp: &Dsp,
+        size: usize,
+        source: &'a CdefSource,
+        dst: &PlaneViewMut<'_>,
+    ) -> Self {
         let (interior, edge, index) = match size {
             8 => (dsp.cdef.block8_interior, dsp.cdef.block8, 1),
             4 => (dsp.cdef.block4_interior, dsp.cdef.block4, 0),
@@ -88,7 +93,7 @@ impl<'a> CdefPlane<'a> {
     }
 
     #[inline]
-    fn filter(&self, (x, y): (usize, usize), args: &CdefArgs, dst: &mut [u8]) {
+    pub(crate) fn filter(&self, (x, y): (usize, usize), args: &CdefArgs, dst: &mut [u8]) {
         let reach = crate::CDEF_PADDING;
         assert!(
             x <= self.width - self.size && y <= self.height - self.size,
@@ -173,6 +178,7 @@ pub struct Dsp {
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
     vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_inverse_add: crate::vp9_inverse::AddKernel,
+    vp9_inverse_add4: crate::vp9_inverse::Add4Kernel,
     av1_inverse: crate::av1_inverse::Av1InverseFns,
     av1_forward: crate::av1_forward::Av1ForwardFn,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
@@ -182,6 +188,7 @@ pub struct Dsp {
     av1_directional: crate::av1_intra::DirectionalFn,
     av1_smooth_paeth: crate::av1_intra::SmoothPaethFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
+    vp9_magnitude_limit: crate::vp9_quant::MagnitudeLimitFn,
     vp9_intra: crate::vp9_intra::PredictFn,
     h264_intra_4x4: crate::h264_intra::four::Kernels,
     h264_intra_8x8: crate::h264_intra::PredictFn,
@@ -331,6 +338,7 @@ impl Dsp {
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             vp9_inverse_add: crate::vp9_inverse::add_kernel(isa),
+            vp9_inverse_add4: crate::vp9_inverse::add4_kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av1_forward: crate::av1_forward::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
@@ -338,6 +346,7 @@ impl Dsp {
             av1_directional: crate::av1_intra::directional(isa),
             av1_smooth_paeth: crate::av1_intra::smooth_paeth(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
+            vp9_magnitude_limit: crate::vp9_quant::magnitude_limit_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
             h264_intra_4x4: crate::h264_intra::four::Kernels::for_isa(isa),
             h264_intra_8x8: crate::h264_intra::kernel(isa),
@@ -372,6 +381,10 @@ impl Dsp {
         deblock::avx512::install(&mut dsp.deblock, granite);
         dsp.vp9_filter = crate::vp9_loop_filter::kernel(Isa::Avx512);
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
+        dsp.vp9_inverse = crate::vp9_inverse::kernel(Isa::Avx512);
+        dsp.vp9_mc = crate::vp9_mc_simd::kernel(Isa::Avx512);
+        dsp.vp9_magnitude_limit = crate::vp9_quant::magnitude_limit_kernel(Isa::Avx512);
+        dsp.vp9_inverse_add = crate::vp9_inverse::add_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
         sao::avx512::install(&mut dsp.sao);
         pixel::avx512::install(&mut dsp.pixel);
@@ -400,9 +413,25 @@ impl Dsp {
         dsp.vvc_refinement = crate::vvc_refinement::kernels(Isa::Avx512);
         dsp.vvc_mts = crate::vvc_mts::kernels(Isa::Avx512);
         dsp.h264_intra_8x8 = crate::h264_intra::kernel(Isa::Avx512);
+        dsp.av1_directional = crate::av1_intra::directional(Isa::Avx512);
+        dsp.av1_smooth_paeth = crate::av1_intra::smooth_paeth(Isa::Avx512);
         dsp.nn = crate::nn::kernels(Isa::Avx512);
         dsp.high.install_avx512();
         Some(dsp)
+    }
+
+    /// Fill a checked destination from an eight-colour palette.
+    ///
+    /// Each byte index or packed nibble must be in 0..8.
+    /// # Panics
+    /// If the index rows do not cover `dst` or a packed row has odd width.
+    pub fn palette_predict<T: Sample>(
+        &self,
+        dst: &mut PlaneViewMut<'_, T>,
+        colors: &[T; 8],
+        indices: crate::PaletteIndices<'_>,
+    ) {
+        crate::palette::expand(self.isa, dst, colors, indices);
     }
 
     /// AV2 intra prediction of a `side`×`side` raster `dst` from `edges`,
@@ -437,6 +466,20 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            // SAFETY: the table was built for the full Ice Lake feature set.
+            if unsafe {
+                crate::av1_intra::avx512_filter::try_predict(
+                    (edges.above_row(), edges.left_column(), edges.corner()),
+                    (edges.size(), edges.size()),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         let kernel = self.av1_filter_intra;
         edges.predict_filter_with(
             // SAFETY: the table was built for a supported ISA; the kernel
@@ -460,6 +503,24 @@ impl Dsp {
         angle: u16,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use crate::intra_prediction::{
+                IntraMode,
+                directional::{HORIZONTAL, VERTICAL},
+            };
+            if matches!(self.isa, Isa::Avx2 | Isa::Avx512) && matches!(angle, VERTICAL | HORIZONTAL)
+            {
+                let mode = if angle == VERTICAL {
+                    IntraMode::Vertical
+                } else {
+                    IntraMode::Horizontal
+                };
+                // SAFETY: this is an axial mode and the checked table supports AVX2.
+                unsafe { edges.predict_byte_axis(mode, dst) };
+                return;
+            }
+        }
         // SAFETY: the table was built for a supported ISA; the kernel
         // checks the angle and the destination as the scalar code does.
         unsafe { (self.av1_directional)(edges, angle, dst) }
@@ -498,6 +559,12 @@ impl Dsp {
                 self.av1_intra_predict_angle(edges, angle, dst);
             }
             IntraMode::Dc | IntraMode::Vertical | IntraMode::Horizontal => {
+                #[cfg(target_arch = "x86_64")]
+                if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+                    // SAFETY: the match picked an axial mode and the table supports AVX2.
+                    unsafe { edges.predict_byte_axis(mode, dst) };
+                    return;
+                }
                 edges.predict(mode, dst);
             }
         }
@@ -517,6 +584,13 @@ impl Dsp {
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         use crate::intra_prediction::av1_block::{Square, ZoneBlock};
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512)
+            // SAFETY: the checked table supports AVX2.
+            && unsafe { edges.try_byte_axis(kind, dst) }
+        {
+            return;
+        }
         let intra = &self.high.av1_intra;
         let zones = intra.zones_u8.map(|kernel| {
             move |block: &ZoneBlock<'_, u8>, dst: &mut nc_common::PlaneViewMut<'_>| {
@@ -536,6 +610,7 @@ impl Dsp {
             |e, k, dst| unsafe { (intra.smooth_u8)(e, k, dst) },
             // SAFETY: `self.high` matches this CPU's supported ISA.
             |win, weight, out| unsafe { (intra.run_u8)(win, weight, out) },
+            |_, _, _| false,
             zones.as_ref().map(|kernel| kernel as _),
             kind,
             dst,
@@ -555,6 +630,21 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            let (above, left, corner) = edges.edges();
+            // SAFETY: the table was built for the full Ice Lake feature set.
+            if unsafe {
+                crate::av1_intra::avx512_filter::try_predict(
+                    (above, left, corner),
+                    edges.shape(),
+                    mode.symbol(),
+                    dst,
+                )
+            } {
+                return;
+            }
+        }
         let kernel = self.av1_filter_intra;
         edges.predict_filter_with(
             // SAFETY: the table was built for a supported ISA; the kernel
@@ -681,6 +771,8 @@ impl Dsp {
     ///
     /// As [`Self::vp9_inverse_transform`], if a coefficient outside the
     /// extent is nonzero (debug builds), or if `dst` is too small.
+    // Keep the checked dispatch outside the decoder's reconstruction loop.
+    #[inline(never)]
     pub fn vp9_inverse_add(
         &self,
         log2: u8,
@@ -702,17 +794,28 @@ impl Dsp {
                 .enumerate()
                 .all(|(i, &c)| c == 0 || (i / side < nonzero.0 && i % side < nonzero.1))
         );
-        assert!(dst_stride >= side && dst.len() > (side - 1) * dst_stride + side - 1);
-        if log2 == 2 {
-            // 4x4 blocks are scalar on every ISA: fused, with libvpx's DC-only
-            // and zero-row shortcuts, they cost a few dozen operations.
-            crate::vp9_txfm::vp9_inverse4_add(columns, rows, input, nonzero, dst, dst_stride);
-            return;
-        }
+        assert!(
+            dst_stride >= side
+                && (side - 1)
+                    .checked_mul(dst_stride)
+                    .and_then(|last| last.checked_add(side))
+                    .is_some_and(|end| end <= dst.len())
+        );
         // SAFETY: the table matches the checked CPU ISA; the slices cover the
         // validated transform and destination block.
         unsafe {
-            (self.vp9_inverse_add)(log2, columns, rows, input, nonzero, dst, dst_stride);
+            if log2 == 2 {
+                (self.vp9_inverse_add4)(
+                    columns,
+                    rows,
+                    input.first_chunk().expect("checked 4x4 coefficients"),
+                    nonzero,
+                    dst,
+                    dst_stride,
+                );
+            } else {
+                (self.vp9_inverse_add)(log2, columns, rows, input, nonzero, dst, dst_stride);
+            }
         }
     }
 
@@ -1261,6 +1364,28 @@ impl Dsp {
         // SAFETY: both views cover the block (checked above) and the table
         // matches a supported ISA (checked in `with_isa`).
         unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride(), w, h) }
+    }
+
+    /// The AC energy of each 8x8 tile of `src` into `out`, in raster order:
+    /// its normalised Hadamard absolute sum less its normalised DC (its
+    /// SATD minus its SAD against a zero block, on one scale; the `pixel`
+    /// module docs). The psychovisual RD term's texture measure.
+    ///
+    /// # Panics
+    ///
+    /// If an edge of `src` is not a multiple of 8, or `out` does not hold
+    /// one entry per tile.
+    pub fn ac_energy_8x8_tiles(&self, src: &PlaneView<'_>, out: &mut [u32]) {
+        let (w, h) = (src.width(), src.height());
+        assert!(
+            w.is_multiple_of(8) && h.is_multiple_of(8),
+            "AC energy tiles: {w}x{h} is not whole 8x8 tiles"
+        );
+        assert_eq!(out.len(), (w / 8) * (h / 8), "one AC energy per tile");
+        // SAFETY: the view covers `w` x `h` samples, whole 8x8 tiles, with
+        // one output per tile (checked above), and the table matches a
+        // supported ISA (checked in `with_isa`).
+        unsafe { (self.pixel.ac_energy_8x8)(src.data(), src.stride(), w, h, out) }
     }
 
     /// Four independently normalized 8x8 SATDs of a 16x16 block, ordered
@@ -2315,6 +2440,50 @@ impl Dsp {
         // SAFETY: the table matches this CPU (built after `is_supported`);
         // the kernel indexes its slice, which starts at the block.
         unsafe { (self.cdef.find_dir)(&plane.data()[y * stride + x..], stride) }
+    }
+
+    /// Visit the directions of coded CDEF units in the input order.
+    /// Adjacent units in one row share a 16-byte load on Ice Lake.
+    ///
+    /// # Panics
+    ///
+    /// If any 8×8 unit lies outside the plane.
+    pub fn cdef_visit_directions<T>(
+        &self,
+        plane: &PlaneView<'_>,
+        units: impl IntoIterator<Item = ((usize, usize), T)>,
+        mut visit: impl FnMut((usize, usize), T, (u8, i32)),
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 {
+            let mut units = units.into_iter().peekable();
+            let last_x = plane.width().checked_sub(16);
+            let last_y = plane.height().checked_sub(8);
+            while let Some(((x, y), entry)) = units.next() {
+                if last_x.is_some_and(|last| x <= last)
+                    && last_y.is_some_and(|last| y <= last)
+                    && let Some((next, other)) = units.next_if(|(next, _)| *next == (x + 8, y))
+                {
+                    let stride = plane.stride();
+                    // SAFETY: supported Ice Lake table. The checked geometry
+                    // covers sixteen bytes across eight rows.
+                    let [a, b] = unsafe {
+                        crate::cdef::direction_avx2::avx512::find_pair(
+                            &plane.data()[y * stride + x..],
+                            stride,
+                        )
+                    };
+                    visit((x, y), entry, a);
+                    visit(next, other, b);
+                } else {
+                    visit((x, y), entry, self.cdef_find_dir(plane, (x, y)));
+                }
+            }
+            return;
+        }
+        for (origin, entry) in units {
+            visit(origin, entry, self.cdef_find_dir(plane, origin));
+        }
     }
 
     /// AV1 CDEF (§7.15.2) on the `size` x `size` block (`size` 8 for luma,
@@ -4183,7 +4352,20 @@ impl Dsp {
         // A square DCT_DCT passes the side of its nonzero low square (the
         // table's contract), other transforms their nonzero rows.
         let nonzero_rows = if kind == Av1TxType::DctDct && width == height {
-            crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+            if cfg!(target_arch = "x86_64") && width == 8 {
+                #[cfg(target_arch = "x86_64")]
+                if eob <= 10
+                    && let Some(sparse) = self.av1_inverse.dct8_low4
+                {
+                    // SAFETY: the first ten diagonal positions have
+                    // row + col < 4. The table and views were checked above.
+                    unsafe { sparse(coeffs, dst.data_mut(), stride) };
+                    return;
+                }
+                8
+            } else {
+                crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+            }
         } else if height == 4 || eob >= tx.coded_area() {
             tx.coded_height()
         } else {
@@ -4454,6 +4636,11 @@ impl Dsp {
         if self.isa != Isa::Scalar {
             // SAFETY: the ISA and every slice's extent were checked above.
             return unsafe { txfm::neon::quantize_wide_eob(coeffs, &q, out, scan) };
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 && coeffs.len() >= 64 && coeffs.len().is_multiple_of(16) {
+            // SAFETY: the slices hold the same whole packets and the ISA is checked.
+            return unsafe { txfm::avx512_quant::quantize_wide_eob(coeffs, &q, out, scan) };
         }
         if self.isa == Isa::Scalar {
             return txfm::scalar::quantize_wide_eob(coeffs, &q, out, scan);
@@ -4886,11 +5073,9 @@ impl Dsp {
             coeffs.len() == forward.len() && out.len() == forward.len(),
             "scaled quantisation of a block of another size"
         );
-        out.copy_from_slice(coeffs);
-        // SAFETY: as for `hevc_forward`; one period of factors covers the
-        // block, and the factors are at most the flat multiplier, so the
-        // products keep `hevc_quantize`'s bound.
-        unsafe { (self.codec_txfm.quantize)(out, forward, q.offset, q.qbits, HEVC_MAX_LEVEL) }
+        // SAFETY: as for `hevc_forward`. The factors cover the block and are at
+        // most the flat multiplier, so the products keep `hevc_quantize`'s bound.
+        unsafe { (self.codec_txfm.hevc_quantize_scaled_from)(coeffs, q, forward, out) }
     }
 
     /// HEVC scaling (§8.6.3, eq. 8-309) of `levels` into `out` under a
@@ -5072,6 +5257,56 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_8x8)(residual, stride, out) }
     }
 
+    /// Transform the difference between the top-left 8x8 source block and
+    /// its raster-order predictor.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 8x8.
+    pub fn h264_forward_8x8_pixels(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 64],
+        out: &mut [i16; 64],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+            assert!(
+                src.width() >= 8 && src.height() >= 8,
+                "short H.264 8x8 source"
+            );
+            // SAFETY: the source extent and the ISA have been checked.
+            unsafe { codec_txfm::avx2_h264::h264_forward_8x8_pixels(src, pred, out) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if self.isa.has_neon() {
+            assert!(
+                src.width() >= 8 && src.height() >= 8,
+                "short H.264 8x8 source"
+            );
+            // SAFETY: the source extent and the ISA have been checked.
+            unsafe { codec_txfm::neon::h264_forward_8x8_pixels(src, pred, out) };
+            return;
+        }
+        self.h264_forward_8x8_pixels_split(src, pred, out);
+    }
+
+    /// Keep the portable residual scratch outside the SIMD path.
+    #[inline(never)]
+    fn h264_forward_8x8_pixels_split(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &[u8; 64],
+        out: &mut [i16; 64],
+    ) {
+        let size = BlockSize::new(8, 8).expect("valid H.264 transform size");
+        let pred = PlaneView::new(pred, 8, 8, 8).expect("8x8 predictor");
+        let mut residual = [0; 64];
+        self.residual(size, src, &pred, &mut residual, 8);
+        self.h264_forward_8x8(&residual, 8, out);
+    }
+
     /// H.264 inverse 8x8 transform (§8.5.13.2, including `(x + 32) >> 6`).
     pub fn h264_inverse_8x8(&self, coeffs: &[i32; 64], out: &mut [i32; 64]) {
         // SAFETY: as for `hevc_forward`.
@@ -5083,12 +5318,12 @@ impl Dsp {
     /// [`Self::h264_quantize_dc`] and overwritten by the caller); returns
     /// the number of non-zero levels.
     pub fn h264_quantize_4x4(&self, blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32 {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             // SAFETY: as for `hevc_forward`.
             unsafe { (self.codec_txfm.h264_quantize_luma)(blocks, q) }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let (qbits, offset) = q.forward_terms(0);
             let mf = &QUANT_MF_4X4_POS[q.rem];
@@ -5178,10 +5413,8 @@ impl Dsp {
 
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
     pub fn h264_quantize_8x8(&self, coeffs: &mut [i16; 64], q: &H264Quantizer) -> u32 {
-        let (qbits, offset) = q.forward_terms(1);
-        let mf = q.quant_mf_8x8();
         // SAFETY: as for `hevc_forward`.
-        unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, H264_MAX_LEVEL) }
+        unsafe { (self.codec_txfm.h264_quantize_8x8)(coeffs, q) }
     }
 
     /// Transform and quantise the four raster-order 8x8 blocks of a 16x16
@@ -5200,24 +5433,46 @@ impl Dsp {
         out: &mut [[i16; 64]; 4],
     ) -> [u32; 4] {
         check_square_i16(16, residual.len(), stride);
-        if q.scaling != H264Scaling::Flat {
-            // The fused kernels pack the flat multipliers; a scaling list's
-            // blocks take the separate transform and quantiser.
-            let mut counts = [0; 4];
-            for (i, block) in out.iter_mut().enumerate() {
-                if zero_mask & (1 << i) != 0 {
-                    block.fill(0);
-                    continue;
-                }
-                let start = (i / 2) * 8 * stride + (i % 2) * 8;
-                self.h264_forward_8x8(&residual[start..], stride, block);
-                counts[i] = self.h264_quantize_8x8(block, q);
-            }
-            return counts;
-        }
         // SAFETY: the complete macroblock is checked above, and dispatch
         // selects kernels only for an available ISA.
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
+    }
+
+    /// Quantize a 16x16 raster of 8-bit pixel differences and replace it
+    /// with unquantized coefficients in raster 8x8 quadrant order. Masked
+    /// quadrants are zero in both outputs.
+    pub fn h264_forward_quantize_mb_retaining(
+        &self,
+        input: &mut [[i16; 64]; 4],
+        zero_mask: u8,
+        q: &H264Quantizer,
+        out: &mut [[i16; 64]; 4],
+    ) -> [u32; 4] {
+        const STRIDE: usize = 16;
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 && zero_mask == 0 {
+            // SAFETY: the selected ISA is available and both arrays cover the block.
+            return unsafe {
+                codec_txfm::avx512_h264::forward_quantize_mb_retaining(input, q, out)
+            };
+        }
+        let residual = input.as_flattened();
+        for (i, block) in out.iter_mut().enumerate() {
+            if zero_mask & (1 << i) != 0 {
+                block.fill(0);
+                continue;
+            }
+            let start = (i / 2) * 8 * STRIDE + (i % 2) * 8;
+            self.h264_forward_8x8(&residual[start..], STRIDE, block);
+        }
+        *input = *out;
+        let mut counts = [0; 4];
+        for (i, block) in out.iter_mut().enumerate() {
+            if zero_mask & (1 << i) == 0 {
+                counts[i] = self.h264_quantize_8x8(block, q);
+            }
+        }
+        counts
     }
 
     /// H.264 transform and quantisation of one 4:2:0 chroma component's 8x8
@@ -5264,7 +5519,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             assert!(
                 src.width() >= 4 && src.height() >= 4,
                 "short H.264 4x4 source"
@@ -5311,7 +5566,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             // SAFETY: both pixel regions and the ISA are checked.
             unsafe { crate::codec_txfm::neon::h264_forward_luma_pixels(src, pred, out) };
             return;
@@ -5356,7 +5611,7 @@ impl Dsp {
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.
@@ -5383,7 +5638,18 @@ impl Dsp {
     ) -> ([i16; 4], u32) {
         let size = BlockSize::new(8, 8).expect("valid H.264 chroma block");
         #[cfg(target_arch = "x86_64")]
-        if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
+        if self.isa == Isa::Avx512 {
+            check_covers(size, src, "source");
+            check_covers(size, pred, "prediction");
+            // SAFETY: both pixel regions and AVX-512 support are checked.
+            return unsafe {
+                crate::codec_txfm::avx512_h264::h264_forward_quantize_chroma_pixels(
+                    src, pred, q, ac,
+                )
+            };
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx2 {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and AVX2 support are checked.
@@ -5392,7 +5658,7 @@ impl Dsp {
             };
         }
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.isa, Isa::Neon | Isa::Sve2) {
+        if self.isa.has_neon() {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.
@@ -5528,6 +5794,16 @@ impl Dsp {
         q: &H264Quantizer,
         dst: &mut PlaneViewMut<'_>,
     ) {
+        if let Some(add_inverse) = self.codec_txfm.h264_add_inverse_8x8 {
+            assert!(
+                dst.width() >= 8 && dst.height() >= 8,
+                "destination smaller than 8x8"
+            );
+            let stride = dst.stride();
+            // SAFETY: dst covers an 8x8 region and the native table is supported.
+            unsafe { add_inverse(levels, q, dst.data_mut(), stride) };
+            return;
+        }
         let mut scaled = [0; 64];
         self.h264_dequantize_8x8(levels, q, &mut scaled);
         self.h264_add_scaled_8x8(&scaled, dst);
@@ -6755,6 +7031,15 @@ impl Dsp {
         unsafe { (self.vp9_largest_magnitude)(coefficients) }
     }
 
+    /// Whether all VP9 transform coefficients have magnitude at most `limit`.
+    #[must_use]
+    pub fn vp9_coefficients_within_limit(&self, coefficients: &[i16], limit: u32) -> bool {
+        let limit = limit.min(u32::from(u16::MAX)) as u16;
+        // SAFETY: the table matches the checked CPU ISA; the kernel reads
+        // only within the slice.
+        unsafe { (self.vp9_magnitude_limit)(coefficients, limit) }
+    }
+
     /// VP9 intra prediction of a `side`x`side` transform block (4, 8, 16 or
     /// 32) from its gathered `edges` into `out` (row stride `side`).
     ///
@@ -6770,7 +7055,7 @@ impl Dsp {
         out: &mut [u8],
     ) {
         assert!(matches!(side, 4 | 8 | 16 | 32), "VP9 transform side {side}");
-        assert!(
+        debug_assert!(
             side == 4
                 || edges.above[side + 1..=2 * side]
                     .iter()
@@ -6800,6 +7085,23 @@ impl Dsp {
     #[inline]
     pub fn h264_intra_4x4(&self, refs: &crate::H264Intra4x4Refs, mode: u8) -> [u8; 16] {
         self.h264_intra_4x4.predict(refs, mode)
+    }
+
+    /// Score the vertical, horizontal and DC 4×4 predictions by SATD in
+    /// mode order. Returns `None` when the selected table has
+    /// no combined kernel or either border is unavailable.
+    ///
+    /// # Panics
+    ///
+    /// If a combined call is selected and the source is smaller than 4×4.
+    #[must_use]
+    #[inline]
+    pub fn h264_intra_4x4_axial_satd(
+        &self,
+        src: &PlaneView<'_>,
+        refs: &crate::H264Intra4x4Refs,
+    ) -> Option<[u32; 3]> {
+        crate::h264_intra::four::axial_satd(self.isa, src, refs)
     }
 
     /// Predict one H.264 4×4 intra mode from its raw border.
@@ -7111,6 +7413,28 @@ impl Dsp {
         out: &mut [u8],
     ) -> bool {
         self.vvc_intra_predict_checked(side, mode, top, left, corner, true, out)
+    }
+
+    /// Predict in the natural orientation using validated edges borrowed
+    /// across a VVC direction search.
+    ///
+    /// # Panics
+    /// If the direction is invalid or `out` is shorter than one block.
+    #[must_use]
+    pub fn vvc_intra_predict_oriented_with_refs(
+        &self,
+        mode: crate::VvcIntraMode,
+        refs: crate::VvcIntraRefs<'_>,
+        out: &mut [u8],
+    ) -> bool {
+        if let crate::VvcIntraMode::Angular { direction, .. } = mode {
+            crate::vvc_intra::check_direction(direction);
+        }
+        let (side, top, left, corner) = refs.parts();
+        assert!(out.len() >= side * side);
+        // SAFETY: the ISA, borrowed reference edges, direction and output
+        // bounds have been checked.
+        unsafe { (self.vvc_intra)(side, mode, top, left, corner, true, out) }
     }
 
     #[allow(clippy::too_many_arguments)]

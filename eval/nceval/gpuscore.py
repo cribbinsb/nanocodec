@@ -191,7 +191,8 @@ BATCH_PARALLEL = 3
 #: The machine-wide GPU slots: at most this many points score at once on the PC, whatever
 #: the commands (nceval.slots.gpu_slots); NC_GPU_SCORE_SLOTS overrides.
 LOCAL_SLOTS = int(os.environ.get("NC_GPU_SCORE_SLOTS", "4"))
-#: VMAFx servers the service scores on (NC_GPU_SCORE_SERVERS overrides).
+#: VMAFx servers the service scores on (NC_GPU_SCORE_SERVERS overrides): one, since the
+#: card time-slices the servers' contexts (gpuserve.POOL_SIZE has the measurements).
 VMAFX_SERVERS = int(os.environ.get("NC_GPU_SCORE_SERVERS", "1"))
 
 

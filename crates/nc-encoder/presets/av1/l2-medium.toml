@@ -27,7 +27,6 @@ planner.bias_base = 1129
 planner.bias_q_slope = 155.2
 av1.lambda_per_step_squared = 0.1265
 av1.chroma_delta_q = -34
-av1.chroma_delta_q_coarse = 0
 av1.chroma_noise_scale = 4.676
 av1.pre_tx_skip_score = 68.79
 av1.pre_tx_skip_energy = 15.18
@@ -72,27 +71,14 @@ analysis.zero_gate_cell = 64
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at the engine's stillness-adaptive cap (`rate.key_cap_buffer` 0.4 to
-# `rate.key_cap_buffer_still` 1.0, owner 2026-11-27); the first key keeps this rung's 0.8.
-rate.key_cap_buffer_first = 0.8
+# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
+# Medium's stillness-adaptive key cap (2026-11-29 replay; the layered Medium files follow Medium).
+rate.key_cap_buffer = 0.7
 # quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
 quant.trellis_lambda_scale = 0.6
-# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
-# fixed QP only, 2026-11-24).
-rate.cadence_leaf_penalty = 1
-
-# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
-# not screened at L3/FC on this rung.
-rate.in_frame = 0
-# The split override (2026-11-27) is not screened on this layered preset: the old value.
-planner.split_override = 0
-# The key-frame intra bundle of 2026-11-28 (docs/analysis/av1-key-intra-2026-11-28.md)
-# is not screened on this layered preset: the old values.
-av1.keyframe_tx_type_search = 0
-av1.keyframe_chroma_modes = 0
-av1.restoration = 0
-av1.restoration_luma_taps = 7
-
-# Multi-set key CDEF (the Default's `av1.cdef_key_sets` 4, 2026-11-28): not screened on the
-# layered presets; off here.
-av1.cdef_key_sets = 0
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium and slower only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

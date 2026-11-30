@@ -17,9 +17,12 @@
 //! Supported chroma shapes are every square and 2:1 rectangle with sides in
 //! `{4, 8, 16}` ([`SHAPES`]), so rectangular AV1 key partitions run directly
 //! without tiling into squares. [`BestAlphaFn`] evaluates four `±alpha` pairs
-//! (eight slopes) per pass over the block, sharing the `src`, `ac` and
-//! `p = ac * alpha` values (`-p` needs no multiply) while preserving the
+//! (eight slopes) per pass over the block, sharing the rounded prediction
+//! delta between opposite slopes while preserving the
 //! exact `0, +1, -1, ..., +16, -16` strict-`<` tie-breaking order.
+//! Its absolute-value rounded multiply follows libaom v3.15.3's `CfL`
+//! prediction in `av1/common/{x86/cfl_avx2,arm/cfl_neon}.c`
+//! (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media).
 
 /// Largest luma AC magnitude the lanes take: twice a 2x2 sum of 8-bit
 /// samples (the AC is that less the block mean, so within it).
@@ -37,6 +40,7 @@ use crate::simd::I16Lanes;
 /// Rounding of the scaled AC (AV1 `Round2Signed(.., 6)`).
 const SCALE_SHIFT: u32 = 6;
 const SCALE_HALF: i32 = 1 << (SCALE_SHIFT - 1);
+const Q15_ALPHA_SHIFT: u32 = 15 - SCALE_SHIFT;
 
 /// A `CfL` SSE (the scalar reference's contract): the `width` x `height`
 /// source block at the start of `src` (rows `stride` apart) against the
@@ -201,9 +205,37 @@ fn rows<V: I16Lanes>(
     V::acc_sum(acc) as u32
 }
 
+/// Prediction clipping expressed in the source-minus-prediction range.
+#[derive(Clone, Copy)]
+struct ErrorRange<V> {
+    dc_error: V,
+    min: V,
+    max: V,
+}
+
+/// Score both signs after one rounded multiply on the magnitude. Moving
+/// alpha left by nine makes the `Q15` shift exactly the `CfL` shift by six.
+/// Restoring the AC sign after rounding preserves ties away from zero.
+#[allow(clippy::inline_always, reason = "per vector in the alpha search")]
+#[inline(always)]
+fn add_pair<V: I16Lanes>(
+    acc: (V::Acc, V::Acc),
+    error: ErrorRange<V>,
+    ac: V,
+    magnitude: V,
+    alpha_q15: V,
+) -> (V::Acc, V::Acc) {
+    let delta = magnitude.mul_q15_round(alpha_q15).with_sign_of(ac);
+    let positive = error.dc_error.sub(delta).max(error.min).min(error.max);
+    let negative = error.dc_error.add(delta).max(error.min).min(error.max);
+    (
+        V::acc_add_sq(acc.0, positive),
+        V::acc_add_sq(acc.1, negative),
+    )
+}
+
 /// Fused slope search over a `width` x `height` block: computes `dc_sse`,
-/// then evaluates four `±alpha` pairs (8 slopes) per pass so `src` and `ac`
-/// are loaded once per 8 slopes and `-p = 0 - p` avoids a second multiply.
+/// then evaluates four `±alpha` pairs (8 slopes) per pass over the source.
 #[allow(clippy::inline_always, reason = "instantiated per ISA and width")]
 #[inline(always)]
 fn best_alpha_rows<V: I16Lanes>(
@@ -226,57 +258,66 @@ fn best_alpha_rows<V: I16Lanes>(
         return (0, 0, 0);
     }
 
-    let v_round = V::splat(SCALE_HALF as i16);
-    let v_zero = V::splat(0);
+    let v_max_sample = V::splat(i16::from(u8::MAX));
     let mut best_sse = dc_sse;
     let mut best_alpha = 0_i8;
 
     for base in [1_i8, 5, 9, 13] {
         let alphas = [base, base + 1, base + 2, base + 3];
-        let v_a0 = V::splat(i16::from(alphas[0]));
-        let v_a1 = V::splat(i16::from(alphas[1]));
-        let v_a2 = V::splat(i16::from(alphas[2]));
-        let v_a3 = V::splat(i16::from(alphas[3]));
-        let mut p0 = V::acc_zero();
-        let mut n0 = V::acc_zero();
-        let mut p1 = V::acc_zero();
-        let mut n1 = V::acc_zero();
-        let mut p2 = V::acc_zero();
-        let mut n2 = V::acc_zero();
-        let mut p3 = V::acc_zero();
-        let mut n3 = V::acc_zero();
+        let [alpha0, alpha1, alpha2, alpha3] = alphas;
+        let a0 = V::splat(i16::from(alpha0) << Q15_ALPHA_SHIFT);
+        let a1 = V::splat(i16::from(alpha1) << Q15_ALPHA_SHIFT);
+        let a2 = V::splat(i16::from(alpha2) << Q15_ALPHA_SHIFT);
+        let a3 = V::splat(i16::from(alpha3) << Q15_ALPHA_SHIFT);
+        let mut pair0 = (V::acc_zero(), V::acc_zero());
+        let mut pair1 = pair0;
+        let mut pair2 = pair0;
+        let mut pair3 = pair0;
 
         for (row, ac_row) in src.chunks(stride).zip(ac.chunks_exact(width)).take(height) {
             for (samples, ac_chunk) in row[..width]
                 .chunks_exact(V::LANES)
                 .zip(ac_row.chunks_exact(V::LANES))
             {
-                let s = V::load_u8(samples);
-                let a = V::load(ac_chunk);
-
-                let prod0 = a.mul(v_a0);
-                p0 = add_product::<V>(p0, s, prod0, v_dc, v_round);
-                n0 = add_product::<V>(n0, s, v_zero.sub(prod0), v_dc, v_round);
-
-                let prod1 = a.mul(v_a1);
-                p1 = add_product::<V>(p1, s, prod1, v_dc, v_round);
-                n1 = add_product::<V>(n1, s, v_zero.sub(prod1), v_dc, v_round);
-
-                let prod2 = a.mul(v_a2);
-                p2 = add_product::<V>(p2, s, prod2, v_dc, v_round);
-                n2 = add_product::<V>(n2, s, v_zero.sub(prod2), v_dc, v_round);
-
-                let prod3 = a.mul(v_a3);
-                p3 = add_product::<V>(p3, s, prod3, v_dc, v_round);
-                n3 = add_product::<V>(n3, s, v_zero.sub(prod3), v_dc, v_round);
+                let source = V::load_u8(samples);
+                let ac = V::load(ac_chunk);
+                let magnitude = ac.abs();
+                // Subtracting a clipped prediction from the source equals
+                // clipping the error to [source - 255, source]. Reuse that
+                // interval and the DC error for all eight slopes.
+                let error = ErrorRange {
+                    dc_error: source.sub(v_dc),
+                    min: source.sub(v_max_sample),
+                    max: source,
+                };
+                pair0 = add_pair::<V>(pair0, error, ac, magnitude, a0);
+                pair1 = add_pair::<V>(pair1, error, ac, magnitude, a1);
+                pair2 = add_pair::<V>(pair2, error, ac, magnitude, a2);
+                pair3 = add_pair::<V>(pair3, error, ac, magnitude, a3);
             }
         }
 
         let pairs = [
-            (alphas[0], V::acc_sum(p0) as u32, V::acc_sum(n0) as u32),
-            (alphas[1], V::acc_sum(p1) as u32, V::acc_sum(n1) as u32),
-            (alphas[2], V::acc_sum(p2) as u32, V::acc_sum(n2) as u32),
-            (alphas[3], V::acc_sum(p3) as u32, V::acc_sum(n3) as u32),
+            (
+                alpha0,
+                V::acc_sum(pair0.0) as u32,
+                V::acc_sum(pair0.1) as u32,
+            ),
+            (
+                alpha1,
+                V::acc_sum(pair1.0) as u32,
+                V::acc_sum(pair1.1) as u32,
+            ),
+            (
+                alpha2,
+                V::acc_sum(pair2.0) as u32,
+                V::acc_sum(pair2.1) as u32,
+            ),
+            (
+                alpha3,
+                V::acc_sum(pair3.0) as u32,
+                V::acc_sum(pair3.1) as u32,
+            ),
         ];
         for (a, pos_sse, neg_sse) in pairs {
             if pos_sse < best_sse {

@@ -22,13 +22,8 @@ decision.winner_walk_min_lambdas = 0
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 key.h264.intra8x8_rd_candidates = 3
-key.h264.intra8x8_gate_satd = 4
 key.h264.trellis_i8x8 = 1
 key.h264.trellis_intra_lambda_ratio = 0.4
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.22 / -0.45 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -51,7 +46,7 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
-# The split override (2026-11-27) is off here: final 600f +0.15 % J [+0.05, +0.24] (1/150).
-planner.split_override = 0
+
+# Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the scaling
+# lists -0.91 / -1.02 come from the Default; the first key takes the engine's uniform setup.
+

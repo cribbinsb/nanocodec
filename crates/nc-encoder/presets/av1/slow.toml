@@ -37,22 +37,18 @@ planner.key_rd_shallower = 1
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_split = 1
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.11 / -0.39 %).
-rate.key_cap_buffer_first = 0.8
-# Cadence depth above 1 (structure.depth_max 1.35, noise cap 0.75): kept on this rung when
-# medium dropped it (2026-11-24): re-validated under the benchmark's conditions, quick J
-# (L1 / 1/150 / 1/300) slow -0.50 / -0.73 / 0.00%, slower -0.40 / -0.77 / -0.80%.
-structure.depth_max = 1.35
-structure.depth_deep_max_noise = 0.75
-# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
-# fixed QP only, 2026-11-24).
-rate.cadence_leaf_penalty = 1
+# Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g) and taken from the Default:
+# cold-start temporal scaling with in-frame rate steering (slower -1.71 / -1.69); the stillness
+# key cap at 0.7, first and still at 1 (slow -0.09 / -0.09, slower +0.14 / +0.15, under the
+# key-frame exception), which replaces this rung's first-key cap at 0.8; the key-frame intra
+# bundle with key CDEF at 4 sets (slower, with the key RD shapes below, and the key cap:
+# -0.41 / -0.39); cadence leaf penalty 2 and delta_q_res 2 (slower -0.51 / -0.51 and
+# -0.26 / -0.25); cadence depth above 1 (60610ba58: slow -1.67 / -1.67, slower -1.51 / -1.51).
+# Slow lies between screened rungs and takes the rest unscreened.
 
-# Inherits rate.in_frame = 1 and rate.in_frame_proactive = 1 from AV1 Default. Re-screen
-# of Gemini R6b (d22dc4048, reverted in 0a0db3584), nceval.quick draw 2026-11-28: L1 J
-# -0.69 % [-1.16, +0.05] n=24, long-window probe -0.31 % [-0.50, -0.04] n=12; CPU A/B
-# c8i -1.07 / -1.81 %, c8g -0.98 / -2.03 % (keys every 150 / 300), k 0.0823.
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): -0.49, upper bound -0.03.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

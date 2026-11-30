@@ -91,18 +91,18 @@ def rows(values):
 
 def test_interval_stops_only_confident_losses():
     noisy = rows([(cls, j) for cls in ("crowd", "pan", "static") for j in (-3.0, 4.0)])
-    stats = interval.interval(noisy, None, 0.6)
+    stats = interval.interval(noisy, 0.0, 0.6)
     assert stats["n"] == 6 and stats["lo"] < 0.5 < stats["hi"]
     assert interval.decide(stats, final=False) == interval.CONTINUE
     clear = interval.interval(rows([(c, j) for c in ("crowd", "pan") for j in (2.0, 2.4)]),
-                              None, 0.6)
+                              0.0, 0.6)
     assert interval.decide(clear, final=False) == interval.WORSE
     gain = interval.interval(rows([(c, j) for c in ("crowd", "pan") for j in (-1.0, -0.6)]),
-                             None, 0.6)
+                             0.0, 0.6)
     assert interval.decide(gain, final=True) == interval.BETTER
     assert interval.decide(stats, final=True) == interval.AMBIGUOUS
     small = interval.interval(rows([(c, j) for c in ("crowd", "pan") for j in (0.2, 0.4)]),
-                              None, 0.6)
+                              0.0, 0.6)
     assert interval.decide(small, final=False) == interval.CONTINUE
     assert interval.decide(small, final=True) == interval.WORSE
 

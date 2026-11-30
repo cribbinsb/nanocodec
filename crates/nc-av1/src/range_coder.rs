@@ -122,6 +122,44 @@ impl SymbolSink for SymbolWriter {
     }
 }
 
+/// Fast [`SymbolSink`] for a deferred [`SymbolWriter`] with unjournaled
+/// adaptation: avoids per-symbol `deferred`, `adaptation`, and journal checks
+/// inside hot coefficient-coding loops.
+pub(crate) struct DeferredAdaptSink<'a>(&'a mut Vec<Interval>);
+
+impl SymbolSink for DeferredAdaptSink<'_> {
+    #[allow(
+        clippy::inline_always,
+        reason = "one call per coded symbol in the coefficient writer"
+    )]
+    #[inline(always)]
+    fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
+        let interval = if N == 2 {
+            Interval::binary(s != 0, cdf.icdf[0])
+        } else {
+            Interval::symbol(s, &cdf.icdf, nsyms)
+        };
+        self.0.push(interval);
+        cdf.adapt(s, nsyms);
+    }
+
+    #[inline]
+    fn write_literal_bit(&mut self, bit: bool) {
+        self.0.push(Interval::literal(bit));
+    }
+
+    #[inline]
+    fn write_literal(&mut self, value: u32, n: u32) {
+        if (2..=MAX_LITERAL_RUN).contains(&n) {
+            self.0.push(Interval::literals(value, n));
+        } else {
+            for i in (0..n).rev() {
+                self.0.push(Interval::literal((value >> i) & 1 != 0));
+            }
+        }
+    }
+}
+
 /// Codes symbols into a reserved place of a deferred [`SymbolWriter`]
 /// ([`SymbolWriter::span`]).
 #[derive(Debug)]
@@ -630,6 +668,14 @@ impl SymbolWriter {
             intervals: span_intervals,
             span,
         }
+    }
+
+    /// Fast sink when this writer is deferred and adapting without journaling
+    /// (the common coefficient-writing path outside node trials).
+    #[inline]
+    pub(crate) fn deferred_adapt_sink(&mut self) -> Option<DeferredAdaptSink<'_>> {
+        (self.deferred && self.adaptation == Adaptation::Adapt)
+            .then_some(DeferredAdaptSink(&mut self.recording.intervals))
     }
 
     /// Code symbol `s` from an alphabet of `nsyms` symbols with `cdf`, then

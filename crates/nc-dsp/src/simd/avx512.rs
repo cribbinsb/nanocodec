@@ -25,9 +25,72 @@ use core::arch::x86_64::{
 };
 use core::mem::MaybeUninit;
 
+/// Round eight signed word-pair products and saturate to words.
+///
+/// # Safety
+///
+/// The caller must enable AVX2 and AVX-512BW/VL/VNNI. The sum of
+/// each pair including the rounding constant must fit i32.
+#[inline(always)]
+pub(crate) unsafe fn round_word_pairs8<const BITS: i32>(
+    a: core::arch::x86_64::__m128i,
+    b: core::arch::x86_64::__m128i,
+    wa: i32,
+    wb: i32,
+) -> core::arch::x86_64::__m128i {
+    use core::arch::x86_64::{
+        _mm_unpackhi_epi16, _mm_unpacklo_epi16, _mm256_cvtsepi32_epi16, _mm256_dpwssd_epi32,
+        _mm256_set_m128i, _mm256_set1_epi32, _mm256_srai_epi32,
+    };
+    // SAFETY: the caller enables the required features and guarantees an exact dword dot.
+    unsafe {
+        let pair = _mm256_set_m128i(_mm_unpackhi_epi16(a, b), _mm_unpacklo_epi16(a, b));
+        let weights = _mm256_set1_epi32((wa & 0xffff) | (wb << 16));
+        let sum = _mm256_dpwssd_epi32(_mm256_set1_epi32(1 << (BITS - 1)), pair, weights);
+        _mm256_cvtsepi32_epi16(_mm256_srai_epi32::<BITS>(sum))
+    }
+}
+
+/// Round sixteen signed word-pair products and saturate to words.
+///
+/// # Safety
+///
+/// The caller must enable AVX2 and AVX-512BW/VL/VNNI. Each dot with
+/// its rounding constant must fit a dword.
+#[inline(always)]
+pub(crate) unsafe fn round_word_pairs16(
+    a: core::arch::x86_64::__m256i,
+    b: core::arch::x86_64::__m256i,
+    wa: i32,
+    wb: i32,
+    bit: u32,
+) -> core::arch::x86_64::__m256i {
+    use core::arch::x86_64::{
+        _mm256_dpwssd_epi32, _mm256_packs_epi32, _mm256_set1_epi32, _mm256_sra_epi32,
+        _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    };
+    // SAFETY: the caller guarantees the ISA and the two exact word dots.
+    unsafe {
+        let weights = _mm256_set1_epi32((wa & 0xffff) | (wb << 16));
+        let round = _mm256_set1_epi32(1 << (bit - 1));
+        let low = _mm256_dpwssd_epi32(round, _mm256_unpacklo_epi16(a, b), weights);
+        let high = _mm256_dpwssd_epi32(round, _mm256_unpackhi_epi16(a, b), weights);
+        let shift = _mm_cvtsi32_si128(bit as i32);
+        _mm256_packs_epi32(_mm256_sra_epi32(low, shift), _mm256_sra_epi32(high, shift))
+    }
+}
+
 /// Sixteen signed 32-bit transform lanes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct I32x16(pub(super) __m512i);
+
+impl I32x16 {
+    #[inline(always)]
+    pub(crate) fn to_sat16(self) -> core::arch::x86_64::__m256i {
+        // SAFETY: these lane values are used only in AVX-512F/BW/VL kernels.
+        unsafe { _mm512_cvtsepi32_epi16(self.0) }
+    }
+}
 
 impl WordPairLanes for I32x16 {
     type Pairs = WordPairs16;
@@ -307,7 +370,7 @@ impl I32Lanes for I32x16 {
     fn store_sat16(self, dst: &mut [i16]) {
         let dst = &mut dst[..16];
         // SAFETY: sixteen writable i16 values; this ISA is available.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm512_cvtsepi32_epi16(self.0)) }
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), self.to_sat16()) }
     }
 
     #[inline(always)]
@@ -408,6 +471,16 @@ impl I32Lanes for I32x16 {
 pub(crate) struct WordPairs16(__m512i);
 
 impl I32x16 {
+    /// Sign-extend sixteen packed words to the dword transform lanes.
+    ///
+    /// # Safety
+    /// The caller must support AVX-512F.
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    pub(crate) unsafe fn widen_i16(words: core::arch::x86_64::__m256i) -> Self {
+        Self(_mm512_cvtepi16_epi32(words))
+    }
+
     /// Pair lane values that the HEVC forward range proof keeps in i16.
     #[inline(always)]
     pub(crate) fn word_pairs(self, high: Self) -> WordPairs16 {

@@ -19,9 +19,9 @@ use nc_common::{PlaneViewMut, Sample};
 use super::{EDGE_LEN, IntraEdges, MAX_INTRA_SIZE};
 
 /// Angle of pure vertical prediction (degrees).
-const VERTICAL: u16 = 90;
+pub(crate) const VERTICAL: u16 = 90;
 /// Angle of pure horizontal prediction (degrees).
-const HORIZONTAL: u16 = 180;
+pub(crate) const HORIZONTAL: u16 = 180;
 /// Directional angles lie strictly between zero and this.
 const MAX_ANGLE: u16 = 270;
 /// Fractional bits of an edge position.

@@ -37,9 +37,19 @@ use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 use nc_encoder::symbol_cost::symbol_bits;
-use nc_encoder::{DebugRng, FlatGate, IntraModeSet, residual_quantises_to_zero, with_neighbours};
+use nc_encoder::{
+    DebugRng, FlatGate, IntraModeSet, PsyRd, residual_quantises_to_zero, with_neighbours,
+};
 
+mod leaf_choices;
+pub use leaf_choices::Av2LeafChoices;
+use leaf_choices::LeafChoiceSlots;
 mod node_trial;
+
+/// The texture-energy term's tiles (`nc_encoder::PsyRd`): 8x8, or 4x4 on
+/// a transform with an edge below 8, as the engine tiles its blocks.
+const PSY_TILE: usize = 8;
+const PSY_SMALL_TILE: usize = 4;
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
@@ -845,7 +855,9 @@ impl Quantizer {
                 levels,
             );
             coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
-        } else if cfg!(target_arch = "aarch64") {
+        } else if cfg!(target_arch = "aarch64")
+            || (self.dsp.isa() == nc_dsp::Isa::Avx512 && tx.coded_len() >= 64)
+        {
             transform::quantize_eob(&self.dsp, tx, coefficients, (qindex, rounding), levels)
         } else {
             let nonzero =
@@ -1110,6 +1122,8 @@ pub(crate) struct BlockCoder {
     filter_trial: Vec<u8>,
     /// Fixed probabilities of the per-block filter symbol.
     filter_symbols: FilterSymbols,
+    /// The leaf choices a replayed re-code hands back, and those coded.
+    leaf_choices: LeafChoiceSlots,
     /// Prediction and reconstruction of the current transform.
     tx_prediction: Vec<u8>,
     /// One intra mode candidate's prediction, reused across candidates.
@@ -1231,6 +1245,7 @@ impl BlockCoder {
             cached_luma_samples: Vec::with_capacity(MAX_PLANE_AREA),
             filter_trial: vec![0; MAX_PLANE_AREA],
             filter_symbols: FilterSymbols::new(),
+            leaf_choices: LeafChoiceSlots::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],
             type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
@@ -1406,11 +1421,17 @@ impl BlockCoder {
 
     /// The transform layouts to try for a block of side `1 << block_log2`.
     fn layouts(&mut self, block_log2: u32) -> [Option<Layout>; 2] {
+        if let Some(layout) = self.leaf_choices.replayed_layout() {
+            return [Some(layout), None];
+        }
         self.layouts_by(block_log2, self.options.split)
     }
 
     /// The luma layouts an intra block tries ([`CoderOptions::intra_split`]).
     fn intra_layouts(&mut self, block_log2: u32) -> [Option<Layout>; 2] {
+        if let Some(layout) = self.leaf_choices.replayed_layout() {
+            return [Some(layout), None];
+        }
         self.layouts_by(block_log2, self.options.intra_split)
     }
 
@@ -1448,6 +1469,16 @@ impl BlockCoder {
     /// and chroma modes and transform layout by rate and distortion.
     /// # Errors
     /// Propagates syntax errors.
+    /// The next block replays `choices` (`CodecBackend::replay_leaf_choices`).
+    pub fn replay_leaf_choices(&mut self, choices: Av2LeafChoices) {
+        self.leaf_choices.replay(choices);
+    }
+
+    /// The choices of the block coded last.
+    pub fn coded_leaf_choices(&self) -> Av2LeafChoices {
+        self.leaf_choices.coded()
+    }
+
     pub fn encode_intra(
         &mut self,
         (x, y): (usize, usize),
@@ -1456,6 +1487,7 @@ impl BlockCoder {
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
+        self.leaf_choices.begin_block();
         let block_log2 = size.ilog2();
         let (above, left) = self.state.mode_neighbours(x, y, size);
         let modes = ModeContext {
@@ -1481,6 +1513,9 @@ impl BlockCoder {
         let coded =
             self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        self.leaf_choices.coded_intra((luma, chroma));
+        self.leaf_choices.coded_layout(layout);
+        self.leaf_choices.end_block();
         self.last_inter_skipped = false;
         self.commit_delta_q(size, false);
         if !in_recon {
@@ -1876,6 +1911,9 @@ impl BlockCoder {
         pictures: (&Picture, &Picture),
     ) -> Vec<(Mode, Mode)> {
         self.ranked_luma.winner = None;
+        if let Some(modes) = self.leaf_choices.replayed_intra() {
+            return vec![modes];
+        }
         if let Some(random) = self.random.as_mut() {
             let luma = Mode::from_joint(random.below(intra_modes::LUMA_MODES as u64) as usize);
             let chroma_list = intra_modes::chroma_modes(luma);
@@ -2078,15 +2116,18 @@ impl BlockCoder {
     /// squared error and the coefficient bits of its luma coded as one
     /// transform, predicted from `reference` at `mv` or (`None`) by the
     /// last [`Self::final_intra_screen`] of this block (`None` without one).
-    /// Codes nothing; the inter prediction is the coder's own (the frame's
-    /// fixed filter, else the filter of uncoded modes).
+    /// The frame's texture-energy term `psy`, while on, adds its penalty of
+    /// the luma reconstruction to the squared error. Codes nothing; the
+    /// inter prediction is the coder's own (the frame's fixed filter, else
+    /// the filter of uncoded modes).
     pub fn final_luma_cost(
         &mut self,
         source: &Picture,
         (x, y): (usize, usize),
         size: usize,
         inter: Option<(&Picture, (i32, i32))>,
-    ) -> Option<(u64, f64)> {
+        psy: Option<PsyRd>,
+    ) -> Option<(f32, f64)> {
         let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
         let area = side * side;
         if let Some((reference, mv)) = inter {
@@ -2116,7 +2157,23 @@ impl BlockCoder {
         }
         let (distortion, bits, stats) =
             self.tx_prediction_cost(source, (x, y), size, inter.is_some());
-        stats.map(|_| (distortion, bits))
+        stats?;
+        let penalty = psy.map_or(0.0, |psy| {
+            let tile = if side >= PSY_TILE {
+                PSY_TILE
+            } else {
+                PSY_SMALL_TILE
+            };
+            let source = source
+                .plane(PlaneIndex::Y)
+                .view()
+                .sub_view(x, y, side, side)
+                .expect("blocks lie inside the picture");
+            let recon = PlaneView::new(&self.tx_reconstruction[..area], side, side, side)
+                .expect("square raster");
+            psy.view_penalty(&self.quantizer.dsp, tile, &source, &recon)
+        });
+        Some((distortion as f32 + penalty, bits))
     }
 
     /// SATD of `mode`'s whole-block prediction of `plane` (one transform of
@@ -2591,6 +2648,7 @@ impl BlockCoder {
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
+        self.leaf_choices.begin_block();
         self.inter_chroma_q9 = None;
         let (block, plane_sse) = self.predict_block((x, y), size, mv, source, reference)?;
         let block_log2 = size.ilog2();
@@ -2646,6 +2704,10 @@ impl BlockCoder {
             MotionSyntax::Written,
         )?;
         let skip = chosen.is_none();
+        if let Some((_, layout)) = chosen.as_ref() {
+            self.leaf_choices.coded_layout(*layout);
+        }
+        self.leaf_choices.end_block();
         self.last_inter_skipped = skip;
         self.commit_delta_q(size, skip);
         let layout = chosen.as_ref().map_or_else(
@@ -3862,8 +3924,17 @@ impl BlockCoder {
                 let filters = &InterpFilter::SWITCHABLE;
                 filters[random.below(filters.len() as u64) as usize]
             }
+            (FrameFilter::Switchable, Some(_), None)
+                if self.leaf_choices.replayed_filter().is_some() =>
+            {
+                self.leaf_choices
+                    .replayed_filter()
+                    .expect("checked by the guard")
+            }
             (FrameFilter::Switchable, Some(context), None) => {
-                return self.choose_filter(reference, source, (x, y), size, mv, context);
+                let chosen = self.choose_filter(reference, source, (x, y), size, mv, context)?;
+                self.leaf_choices.coded_filter(chosen.0);
+                return Ok(chosen);
             }
         };
         let key = CachedLuma {

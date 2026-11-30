@@ -22,10 +22,50 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.nonzero_mask = nonzero_mask;
     table.h264_eliminate_luma_4x4 = super::h264_levels::simd128;
     table.h264_eliminate_luma_8x8 = super::h264_levels8::simd128;
+    table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table
+}
+
+unsafe fn h264_add_inverse_8x8(
+    levels: &[i16; 64],
+    q: &super::H264Quantizer,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use core::arch::wasm32::{i16x8_replace_lane, v128_any_true, v128_or};
+
+    let scale = (q.level_scale_8x8(), q.per as i32 - 6);
+    // SAFETY: SIMD128 is enabled. All eight rows are present and the
+    // dispatcher checked the strided destination.
+    unsafe {
+        let has_ac = (levels[1] | levels[8] | levels[9]) != 0 || {
+            let levels_ptr = levels.as_ptr();
+            let first = i16x8_replace_lane::<0>(v128_load(levels_ptr.cast()), 0);
+            let first_pair = v128_or(first, v128_load(levels_ptr.add(8).cast()));
+            let second_pair = v128_or(
+                v128_load(levels_ptr.add(16).cast()),
+                v128_load(levels_ptr.add(24).cast()),
+            );
+            let third_pair = v128_or(
+                v128_load(levels_ptr.add(32).cast()),
+                v128_load(levels_ptr.add(40).cast()),
+            );
+            let last_pair = v128_or(
+                v128_load(levels_ptr.add(48).cast()),
+                v128_load(levels_ptr.add(56).cast()),
+            );
+            v128_any_true(v128_or(
+                v128_or(first_pair, second_pair),
+                v128_or(third_pair, last_pair),
+            ))
+        };
+        super::h264_inverse8::add_inverse_8x8_lanes::<crate::simd::simd128::I16x8>(
+            levels, scale, has_ac, dst, stride,
+        );
+    }
 }
 
 /// The H.264 8x8 decoder inverse in eight 16-bit lanes (`h264_inverse8`).

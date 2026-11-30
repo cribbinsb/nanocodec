@@ -15,9 +15,9 @@ use crate::hevc_intra::PlanarEdges;
 use crate::intra_runs::high::{run2_u16, run4_u16};
 use crate::simd::I16Lanes;
 
-use super::VvcIntraMode;
-use super::angular::{Angular, CUBIC, MAIN_LEN, MAX_SIDE};
+use super::angular::{Angular, CUBIC, MAX_SIDE};
 use super::rectangular::{self, ORIGIN, Projection};
+use super::{VvcIntraMode, narrow};
 
 const PDPC_REACH: usize = 3;
 const PDPC_SHIFT: u32 = 6;
@@ -38,12 +38,8 @@ unsafe fn square_non_angular<V: I16Lanes>(
 ) {
     let mut above = [0u16; MAX_SIDE + 1];
     let mut side = [0u16; MAX_SIDE + 1];
-    for (dst, &v) in above.iter_mut().zip(&top[..=n]) {
-        *dst = v as u16;
-    }
-    for (dst, &v) in side.iter_mut().zip(&left[..=n]) {
-        *dst = v as u16;
-    }
+    narrow::to_u16(&top[..=n], &mut above);
+    narrow::to_u16(&left[..=n], &mut side);
     let out = &mut out[..n * n];
     match mode {
         VvcIntraMode::Angular { .. } => unreachable!(),
@@ -159,11 +155,8 @@ unsafe fn square_angular<V: I16Lanes>(
     out: &mut [u16],
     max_val: i16,
 ) -> bool {
-    let angular = Angular::new(n, direction, luma, top, left, corner);
-    let mut main = [0u16; MAIN_LEN];
-    for (dst, &v) in main.iter_mut().zip(angular.main()) {
-        *dst = v as u16;
-    }
+    let angular = Angular::new(n, direction, luma, top, left, corner, |v| v as u16);
+    let main = angular.main();
     let pdpc_width = angular
         .pdpc_scale
         .map_or(0, |scale| (3usize << scale).min(n));
@@ -182,10 +175,11 @@ unsafe fn square_angular<V: I16Lanes>(
     for y in 0..n {
         let start = angular.row_start(y);
         let phase = angular.phase(y);
-        let side_row = angular.side_row(y);
         let mut side = [0i16; PDPC_SPAN];
-        for x in 0..pdpc_width {
-            side[x] = side_row[offsets[x]] as i16;
+        if pdpc_width > 0 {
+            for x in 0..pdpc_width {
+                side[x] = angular.side_at(y, offsets[x]) as i16;
+            }
         }
         let line = if in_place {
             &mut out[y * n..(y + 1) * n]
@@ -235,12 +229,8 @@ unsafe fn rect_smooth<V: I16Lanes>(
     let (log2_w, log2_h) = (width.ilog2(), height.ilog2());
     let mut above = [0u16; RECT_MAX];
     let mut side = [0u16; RECT_MAX];
-    for (d, &v) in above[..width].iter_mut().zip(&top[..width]) {
-        *d = v as u16;
-    }
-    for (d, &v) in side[..height].iter_mut().zip(&left[..height]) {
-        *d = v as u16;
-    }
+    narrow::to_u16(&top[..width], &mut above[..width]);
+    narrow::to_u16(&left[..height], &mut side[..height]);
     let out = &mut out[..width * height];
     if planar {
         let shift = log2_w + log2_h + 1;
@@ -418,9 +408,7 @@ unsafe fn rect_angular<V: I16Lanes>(
         prediction_size,
     );
     let mut main = [0u16; 5 * RECT_MAX + 8];
-    for (dst, &v) in main.iter_mut().zip(&p.main) {
-        *dst = v as u16;
-    }
+    narrow::to_u16(&p.main, &mut main);
     let (columns, rows) = if p.vertical {
         (width, height)
     } else {

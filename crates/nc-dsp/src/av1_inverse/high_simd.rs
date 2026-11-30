@@ -232,42 +232,51 @@ unsafe fn constant_add_u16_lanes<V4: I16Lanes, V8: I16Lanes, VWide: I16Lanes>(
     depth: BitDepth,
 ) {
     assert!(width == 4 || width == 8 || width.is_multiple_of(16));
-    assert!(height == 0 || (stride >= width && dst.len() >= (height - 1) * stride + width));
+    assert!(
+        height == 0
+            || (stride >= width
+                && (height - 1)
+                    .checked_mul(stride)
+                    .and_then(|last| last.checked_add(width))
+                    .is_some_and(|end| end <= dst.len()))
+    );
     let max_val = depth.max();
     let r16 = residual.clamp(-max_val, max_val) as i16;
     let hi16 = max_val as i16;
-    let (res_w, zero_w, hi_w) = (VWide::splat(r16), VWide::splat(0), VWide::splat(hi16));
-    let (res_8, zero_8, hi_8) = (V8::splat(r16), V8::splat(0), V8::splat(hi16));
-    let (res_4, zero_4, hi_4) = (V4::splat(r16), V4::splat(0), V4::splat(hi16));
+    let base = dst.as_mut_ptr();
+    // SAFETY: the window was validated above and each selected lane
+    // width divides the row. Rows retain their original stride.
+    unsafe {
+        if width == 4 {
+            constant_add_rows::<V4>(r16, hi16, width, height, base, stride);
+        } else if width >= VWide::LANES && width.is_multiple_of(VWide::LANES) {
+            constant_add_rows::<VWide>(r16, hi16, width, height, base, stride);
+        } else {
+            constant_add_rows::<V8>(r16, hi16, width, height, base, stride);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn constant_add_rows<V: I16Lanes>(
+    residual: i16,
+    maximum: i16,
+    width: usize,
+    height: usize,
+    dst: *mut u16,
+    stride: usize,
+) {
+    let (residual, zero, maximum) = (V::splat(residual), V::splat(0), V::splat(maximum));
     for y in 0..height {
-        let row = &mut dst[y * stride..y * stride + width];
-        let mut x = 0usize;
-        while x + VWide::LANES <= width {
-            // SAFETY: `row[x..]` holds `VWide::LANES` `u16` words in `0..=4095`.
+        for x in (0..width).step_by(V::LANES) {
+            // SAFETY: the caller checked the strided window and the lane width.
             unsafe {
-                let s = core::slice::from_raw_parts_mut(
-                    row[x..].as_mut_ptr().cast::<i16>(),
-                    VWide::LANES,
-                );
-                VWide::load(s).add(res_w).max(zero_w).min(hi_w).store(s);
-            }
-            x += VWide::LANES;
-        }
-        while V8::LANES < VWide::LANES && x + V8::LANES <= width {
-            // SAFETY: `row[x..]` holds `V8::LANES` `u16` words in `0..=4095`.
-            unsafe {
-                let s =
-                    core::slice::from_raw_parts_mut(row[x..].as_mut_ptr().cast::<i16>(), V8::LANES);
-                V8::load(s).add(res_8).max(zero_8).min(hi_8).store(s);
-            }
-            x += V8::LANES;
-        }
-        if x + V4::LANES <= width {
-            // SAFETY: `row[x..]` holds `V4::LANES` `u16` words in `0..=4095`.
-            unsafe {
-                let s =
-                    core::slice::from_raw_parts_mut(row[x..].as_mut_ptr().cast::<i16>(), V4::LANES);
-                V4::load(s).add(res_4).max(zero_4).min(hi_4).store(s);
+                let start = dst.add(y * stride + x);
+                V::load_u16_at(start)
+                    .add(residual)
+                    .max(zero)
+                    .min(maximum)
+                    .store_u16_at(start);
             }
         }
     }
@@ -533,7 +542,48 @@ mod neon {
         crate::simd::neon::I16x8,
         crate::simd::neon::I16x8
     );
-    pub(super) use neon_impl::neon_fns;
+    pub(super) fn neon_fns() -> super::HighAv1InverseFns {
+        const INDEX_8X8: usize = 1;
+        let mut table = neon_impl::neon_fns();
+        table.add_10[INDEX_8X8] = add_10_sparse8;
+        table
+    }
+
+    #[target_feature(enable = "neon")]
+    unsafe fn add_10_sparse8(
+        vertical: super::Kernel1d,
+        horizontal: super::Kernel1d,
+        coeffs: &[i32],
+        nonzero_rows: usize,
+        dst: &mut [u16],
+        stride: usize,
+        depth: nc_common::BitDepth,
+    ) {
+        // SAFETY: NEON, the coefficient extent and the destination bound
+        // are checked by the dispatch caller.
+        unsafe {
+            if (1..=4).contains(&nonzero_rows) {
+                crate::txfm::neon_inverse::inverse_8_sparse_rows_u16(
+                    [vertical, horizontal],
+                    coeffs,
+                    nonzero_rows,
+                    dst,
+                    stride,
+                    depth.max(),
+                );
+            } else {
+                neon_impl::add_10_narrow::<8, 8>(
+                    vertical,
+                    horizontal,
+                    coeffs,
+                    nonzero_rows,
+                    dst,
+                    stride,
+                    depth,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

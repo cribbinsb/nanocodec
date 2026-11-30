@@ -19,6 +19,9 @@ use crate::tree::{self, Tree};
 
 /// Largest NEWMV difference component the coded classes reach.
 pub(crate) const MAX_DIFFERENCE: i32 = 16_382;
+/// `MV_LOW` / `MV_UPP`: a vector's components lie strictly inside (libvpx
+/// `vp9_is_mv_valid`; its decoder marks a frame with one outside corrupt).
+pub(crate) const MV_LIMIT: i32 = 1 << 14;
 /// `kMvRefThresh`: reference components below 8 samples (1/8 units)
 /// allow 1/8 differences.
 const HIGH_PRECISION_LIMIT: i32 = 64;

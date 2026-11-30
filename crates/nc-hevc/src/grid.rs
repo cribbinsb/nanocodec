@@ -92,6 +92,18 @@ pub struct ReferenceAvailability {
 }
 
 impl ReferenceAvailability {
+    /// Whether the below-left extension of the block is available.
+    #[must_use]
+    pub const fn below_left(&self) -> bool {
+        self.below_left
+    }
+
+    /// Whether the above-right extension of the block is available.
+    #[must_use]
+    pub const fn above_right(&self) -> bool {
+        self.above_right
+    }
+
     /// Whether the reference unit at luma `(xn, yn)`, a left-column or
     /// above-row neighbour inside the picture, is available.
     #[must_use]

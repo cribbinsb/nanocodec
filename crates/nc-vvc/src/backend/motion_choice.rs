@@ -272,7 +272,7 @@ impl VvcBackend {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let (sse, coefficient_bits) = crate::inter_cost::residual_cost(
             &self.dsp,
-            s.frame.source,
+            (s.frame.source, None),
             cu,
             prediction,
             &self.contexts.coeff,
@@ -290,7 +290,7 @@ impl VvcBackend {
                 }
             }
         };
-        sse as f32 + self.lambda * (coefficient_bits + motion_bits)
+        sse + self.lambda * (coefficient_bits + motion_bits)
     }
 
     /// The sub-block merge list of `cu`.

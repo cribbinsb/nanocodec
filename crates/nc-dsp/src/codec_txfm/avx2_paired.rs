@@ -30,9 +30,30 @@
 #![allow(clippy::inline_always)]
 
 use super::DCT32;
-use super::generic::Line;
-use crate::simd::I32Lanes;
+use super::butterfly::paired::inverse_dct;
+use super::generic::{BoundedLine, HevcBasis, HevcIdct16, Line};
 use crate::simd::avx2::{I32x8, WordPairs8};
+use crate::simd::{I32Lanes, WordPairLanes};
+
+/// A single checked 16-point line for both inverse passes. The first pass
+/// receives signed words and clamps its output to words for the second.
+///
+/// # Safety
+/// AVX2 must be available. Input and output hold sixteen vectors each.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn inverse16(input: &[I32x8; 16], output: &mut [I32x8; 16], active: usize) {
+    if active <= 4 {
+        HevcIdct16::apply_bounded(input, output, active);
+        return;
+    }
+    let dot_add = |sum: I32x8, pair, weight| sum.add(I32x8::pair_dot(pair, weight));
+    if active <= 8 {
+        inverse_dct::<HevcBasis, I32x8, 16>(input, 8, output, dot_add);
+    } else {
+        inverse_dct::<HevcBasis, I32x8, 16>(input, 16, output, dot_add);
+    }
+}
 
 /// Input pairs of the largest (32-point) line.
 const MAX_PAIRS: usize = 16;

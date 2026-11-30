@@ -34,3 +34,9 @@ pub(super) unsafe fn largest_magnitude(coefficients: &[i16]) -> u32 {
     // SAFETY: the scalar reference has no preconditions.
     vector.max(unsafe { super::largest_magnitude(tail) })
 }
+
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn within_limit(coefficients: &[i16], limit: u16) -> bool {
+    // SAFETY: the limit table uses the same ISA as the maximum table.
+    unsafe { largest_magnitude(coefficients) <= u32::from(limit) }
+}

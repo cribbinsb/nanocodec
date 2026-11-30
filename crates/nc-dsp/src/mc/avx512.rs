@@ -18,6 +18,7 @@ const W32: usize = 3;
 const W64: usize = 4;
 
 pub(crate) fn install(table: &mut McFns) {
+    super::avx512_h264::install(table);
     table.vp9 = crate::vp9_mc_simd::families(crate::Isa::Avx512);
     table.av1[..3].copy_from_slice(&[
         av1_put::<Regular, 4>,

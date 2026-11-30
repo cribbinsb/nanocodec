@@ -43,7 +43,7 @@ use core::mem::MaybeUninit;
 
 use crate::av1_inverse::{Av1TxSize, Av1TxType, Kernel1d};
 use crate::simd::I32Lanes;
-use crate::txfm::{cospi, dct};
+use crate::txfm::{cospi, dct, forward_lanes::ForwardLanes};
 
 /// `round(2^12 * sqrt(2))`: the 2:1 rectangle and identity4/16 scale.
 pub(crate) const SQRT2: i32 = 5793;
@@ -118,7 +118,7 @@ const QUARTER_PI: usize = 32;
 /// `(cos * a + sin * b, sin * a - cos * b)`.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
+fn rotate<V: ForwardLanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(cospi[angle], a, cospi[64 - angle], b, bit);
     x[i + 1] = V::half_btf(cospi[64 - angle], a, -cospi[angle], b, bit);
@@ -128,7 +128,13 @@ fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], b
 /// `(-sin * a + cos * b, cos * a + sin * b)`.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
+fn rotate_mirrored<V: ForwardLanes>(
+    x: &mut [V],
+    i: usize,
+    angle: usize,
+    cospi: &[i32; 64],
+    bit: u32,
+) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(-cospi[64 - angle], a, cospi[angle], b, bit);
     x[i + 1] = V::half_btf(cospi[angle], a, cospi[64 - angle], b, bit);
@@ -138,7 +144,7 @@ fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i3
 /// becomes the sums, the second half the differences.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
+fn butterflies<V: ForwardLanes>(x: &mut [V], block: usize) {
     let half = block / 2;
     for start in (0..x.len()).step_by(block) {
         for i in start..start + half {
@@ -152,7 +158,7 @@ fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
 /// The signed input permutation of the 8- and 16-point ADST.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn permute_input<V: I32Lanes, const N: usize>(
+fn permute_input<V: ForwardLanes, const N: usize>(
     input: &[V; N],
     order: &[usize; N],
     negated: &[bool; N],
@@ -190,7 +196,7 @@ pub(crate) fn fadst4<V: I32Lanes>(input: &[V; 4], output: &mut [V; 4], bit: u32)
 /// Forward ADST8 (libaom `av1_fadst8`).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) fn fadst8<V: I32Lanes>(input: &[V; 8], output: &mut [V; 8], bit: u32) {
+pub(crate) fn fadst8<V: ForwardLanes>(input: &[V; 8], output: &mut [V; 8], bit: u32) {
     let cospi = cospi(bit);
     let mut x = permute_input(input, &ADST8_INPUT, &ADST8_NEGATED);
     rotate(&mut x, 2, QUARTER_PI, cospi, bit);
@@ -210,7 +216,7 @@ pub(crate) fn fadst8<V: I32Lanes>(input: &[V; 8], output: &mut [V; 8], bit: u32)
 /// Forward ADST16 (libaom `av1_fadst16`).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) fn fadst16<V: I32Lanes>(input: &[V; 16], output: &mut [V; 16], bit: u32) {
+pub(crate) fn fadst16<V: ForwardLanes>(input: &[V; 16], output: &mut [V; 16], bit: u32) {
     let cospi = cospi(bit);
     let mut x = permute_input(input, &ADST16_INPUT, &ADST16_NEGATED);
     for i in [2, 6, 10, 14] {

@@ -78,6 +78,24 @@ def test_a_box_that_stopped_itself_is_cleaned_up_to_when_it_stopped(registry):
     assert not (registry / "i-0.json").exists()
 
 
+def test_a_box_gone_from_ec2_is_booked_only_to_its_lifetime_or_idle_end(registry, monkeypatch):
+    """2026-11-29: six boxes that had ended on 11-28 were reaped 20 h later and booked to the
+    reap. A gone box ends by its hard lifetime, or its idle timer after its last release."""
+    import datetime
+    aws_warm.acquire("a", SPEC, lambda s: None)
+    record = json.loads((registry / "i-0.json").read_text())
+    record["launched"] = "2026-11-28T16:00:00Z"
+    (registry / "i-0.json").write_text(json.dumps(record))
+    monkeypatch.setattr(aws_warm, "describe", lambda session: None)
+    with aws_warm.registry_lock():
+        aws_warm.reap()
+    [(_, ended)] = FakeSession.cleaned
+    assert ended == datetime.datetime(2026, 11, 28, 20, 0, tzinfo=datetime.timezone.utc)
+    box = aws_warm.Box({**record, "last_release": "2026-11-28T17:00:00Z"})
+    assert box.latest_end() == datetime.datetime(2026, 11, 28, 17, aws_warm.IDLE_MINUTES,
+                                                 tzinfo=datetime.timezone.utc)
+
+
 def test_a_failed_setup_terminates_the_new_box(registry):
     def broken(session):
         raise RuntimeError("apt failed")

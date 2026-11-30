@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
-from nceval import heartbeat, launch  # noqa: E402
+from nceval import heartbeat, launch, levers  # noqa: E402
 
 import janitor  # noqa: E402  (tools/dev: our data's measured growth)
 
@@ -65,6 +65,9 @@ STATE_NAME = "watchdog-state.json"
 TIMER_UNIT = "nanocodec-watchdog"
 #: The legacy checks that are slow (ssh, the build box) run this often, not every minute.
 SLOW_CHECK_SECONDS = 10 * 60
+#: Ledger levels whose rows are acceptance evidence: each must carry its CPU charge
+#: (2026-11-28: from 11-26 to 11-28 none did, nobody saw it, and the front regressed).
+ADOPTION_LEVELS = re.compile(r"^(L1|L2|L3|final-check|quick-probe|screen:|adopt|final|devscreen)")
 
 
 @dataclass(frozen=True)
@@ -239,9 +242,39 @@ def legacy_checks(prev: dict, state: dict, now: float, data_root: Path) -> list[
     if now - prev.get("slow_checked", 0) >= SLOW_CHECK_SECONDS:
         state["slow_checked"] = now
         found += build_box_checks(now)
+        found += ledger_problems(now)
     else:
         state["slow_checked"] = prev.get("slow_checked", 0)
     return found
+
+
+def ledger_pricing(rows: list[dict], day: str) -> tuple[int, int, int]:
+    """(adoption-class rows, priced ones, ones with neither a cost nor a reason) of `day`."""
+    today = [r for r in rows if str(r.get("date", ""))[:10] == day
+             and ADOPTION_LEVELS.match(str(r.get("level") or ""))]
+    priced = sum(r.get("x86_pct") is not None for r in today)
+    unpriced = sum(not levers.costed(r) for r in today)
+    return len(today), priced, unpriced
+
+
+def ledger_problems(now: float) -> list[Problem]:
+    """An alert when today's acceptance rows carry no CPU charge (`ledger_pricing`)."""
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    try:
+        rows = levers.read_rows(levers.spool_path())
+    except OSError:
+        return []
+    total, priced, unpriced = ledger_pricing(rows, day)
+    try:
+        refused = ledger_pricing(levers.read_rows(levers.unpriced_path()), day)[0]
+    except OSError:
+        refused = 0
+    if not unpriced and not refused:
+        return []
+    return [Problem("UNPRICED", "ledger", f"{unpriced} of today's {total} ledger acceptance rows "
+                                          f"have no cost ({priced} priced), and {refused} rows were "
+                                          f"refused for no cost (levers-unpriced.jsonl): their "
+                                          f"verdicts are quality only, never adoptions")]
 
 
 def build_box_checks(now: float) -> list[Problem]:
@@ -299,6 +332,13 @@ def check(directory: Path, legacy: bool = True, now: float | None = None) -> lis
 
 
 def status(directory: Path, now: float) -> None:
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    try:
+        total, priced, _ = ledger_pricing(levers.read_rows(levers.spool_path()), day)
+        share = f"{100 * priced / total:.0f} %" if total else "n/a"
+        print(f"ledger {day}: {total} acceptance rows, {priced} priced ({share})")
+    except OSError:
+        print(f"ledger {day}: spool unreadable")
     for beat in read_beats(directory):
         if now - beat.get("updated", 0) > RECENT_SECONDS:
             continue

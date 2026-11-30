@@ -133,6 +133,7 @@ main() {
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
             revert_guard "$base"
             train_guard "$base"
+            priced_guard "$base"
             pre_land_checks "$base"
         elif touches_same_files "$checked_base" "$base"; then
             printf '== %s moved in files %s changes: checking again\n' "$target" "$branch"
@@ -257,6 +258,17 @@ train_guard() {
     die "refused: nceval.train guards tripped without a justification (above)"
 }
 
+# A preset or parameter-default change lands only with a `Priced:` (its CPU charge) or
+# `Exact:` (identical streams) line (tools/dev/land_priced.py; 2026-11-28: changes
+# adopted on quality alone, with a missing CPU charge scored as 0 %, slowed the front).
+priced_guard() {
+    local found status=0
+    found=$(python3 tools/dev/land_priced.py "$1" 2>&1 >/dev/null) || status=$?
+    ((status == 0)) && return 0
+    printf '%s\n' "$found" >&2
+    die "refused: a preset or default change without a priced verdict (above)"
+}
+
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).
 SITE_AUTHOR="land.sh <land.sh@nanocodec>"
 SITE_SUBJECT="site: regenerate the generated results data (python3 -m nceval.site)"
@@ -366,6 +378,13 @@ pre_land_checks() {
     local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     [[ -z "${plan[python]:-}" ]] || timed "python byte-compile" python3 -m py_compile ${plan[python]} ||
         die "python byte-compile failed: not landed"
+    # The owner's monotone-ladder rule (2026-11-29): a preset or default change may not leave
+    # a new checkerboard along a codec's speed ladder without a `Non-monotone:` reason (0.1 s;
+    # a tree without the check, such as the landing tests' toy repositories, has no presets).
+    if [[ -f tools/ci/check_preset_monotone.py ]]; then
+        timed "preset ladder monotone" python3 tools/ci/check_preset_monotone.py --base "$1" ||
+            die "a preset pattern is non-monotone along the ladder: not landed"
+    fi
     local file
     for file in ${plan[shell]:-}; do bash -n "$file" || die "bash -n $file failed: not landed"; done
     local -a checked=() tested=()
@@ -439,16 +458,25 @@ pre_land_checks() {
 # index is the tree of an older commit and it has no unstaged edits (stale,
 # not someone's work). update-ref moves the branch it has checked out, not
 # its files. Landing does not depend on this tree: a problem is only logged.
+# The lock's fd is closed before returning: a child started later (the detached prebuild)
+# would otherwise inherit it and hold the lock for its whole run (2026-11-29: a 3-min prebuild
+# kept the next landing's sync out, so the shared checkout stayed on the old stop line).
 sync_integration_tree() {
-    local tree=$integration head index commit
+    local tree=$integration
     [[ -e "$tree/.git" ]] || return 0
     [[ "$(git -C "$tree" symbolic-ref -q HEAD)" == "refs/heads/$target" ]] || return 0
     exec 7>>"$data_root/run/integration-sync.lock"
-    if ! flock -w "$SYNC_LOCK_TIMEOUT" 7; then
+    if flock -w "$SYNC_LOCK_TIMEOUT" 7; then
+        sync_integration_tree_locked "$tree"
+    else
         printf '== note: %s not synced: its lock was held %ds (by: %s)\n' "$tree" "$SYNC_LOCK_TIMEOUT" \
             "$(cat "$data_root/run/integration-sync.holder" 2>/dev/null || echo unknown)"
-        return 0
     fi
+    exec 7>&-
+}
+
+sync_integration_tree_locked() {
+    local tree=$1 head index commit
     printf '%s pid %d since %s\n' "$branch" $$ "$(date +%T)" >"$data_root/run/integration-sync.holder"
     git -C "$tree" update-index -q --refresh >/dev/null || true
     if ! git -C "$tree" diff --quiet; then

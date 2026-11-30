@@ -279,6 +279,8 @@ def cli_command(nanocodec: Path, config: dict, frames: int, colour: str | None, 
         args.append('--film-grain')
     if config.get('stillCamera'):
         args.append('--still-camera')
+    if config.get('psyRd'):
+        args += ['--psy-rd', str(config['psyRd'])]
     if colour and config['codec'] != 'av2':
         family, _, full = colour.partition('-')
         args += ['--colour', family, '--range', 'full' if full else 'limited']

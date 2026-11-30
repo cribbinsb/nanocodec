@@ -1,22 +1,136 @@
-"""Stage 1's verdict and probe draw (nceval.quick)."""
+"""The acceptance screen (nceval.quick -> tools/bench/devscreen.py): its plan, its one
+verdict, and the retired packed screen's refusals."""
+import argparse
+import json
+import math
+import os
 import sys
+import threading
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import checkrun, pool, quick
-from nceval.clips import Clip
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+sys.path.insert(0, str(REPO / "eval"))
+import box  # noqa: E402
+import devpool  # noqa: E402
+import devscreen  # noqa: E402
+import fleet  # noqa: E402
+from nceval import checkrun, levels, quick, screen  # noqa: E402
+
+BASE, CAND = "nanocodec-av1@faster", "nanocodec-av1@faster~cand"
+RUNGS = (300, 500, 800, 1200)
 
 
-def test_quick_verdict_kills_on_the_probe_pulse_and_class():
-    l1 = {"decision": "continue", "mean": 0.0, "lo": -0.5, "hi": 0.5, "n": 24,
-          "confidence": 0.9}
-    probe = {"mean": 0.2, "lo": -0.4, "hi": 0.8, "n": 6, "confidence": 0.9, "pulse": 0.1,
-             "pulse_max": 0.3, "classes": {"static": 1.0}}
-    assert quick.verdict(l1, {150: probe, 300: probe}) == ("CONTINUE", [])
-    decision, reasons = quick.verdict(l1, {150: probe, 300: {**probe, "pulse": 0.4,
-                                                             "classes": {"lowlight": 7.0}}})
-    assert decision == "KILL" and len(reasons) == 2
-    assert all(r.startswith("1/300: ") for r in reasons)  # a loss at either share kills
+def point(family: str, clip: str, rung: int, quality: float, cpu_s: float,
+          frames: int = 150) -> dict:
+    """A stored point as report.load_series gives it: rate from its frame bytes, the pooled
+    metrics, its encode's CPU time."""
+    per_frame_bytes = rung * 1000 // 8 // 30
+    pooled = {"psnr_y": quality, "psnr_u": quality + 5, "psnr_v": quality + 5,
+              "vmaf_v1": 2 * quality, "ms_ssim": 1 - 1 / quality}
+    return {"id": f"{family}|{clip}|cbr{rung}", "family": family, "input": clip, "rung": rung,
+            "fps": "30/1", "frames": frames, "windows": [frames], "w": 64, "h": 64,
+            "frame_bytes": [per_frame_bytes] * frames, "pooled": pooled, "cpu_s": cpu_s,
+            "anchor_extra": False}
+
+
+def series(clips: list[str], gain_db: float = 0.0, cpu_ratio: float = 1.0) -> dict:
+    """{id: point} of base and candidate on `clips`: the candidate `gain_db` better at each
+    rung and `cpu_ratio` times the base's CPU."""
+    points = {}
+    for clip in clips:
+        for i, rung in enumerate(RUNGS):
+            quality = 30.0 + 3 * i
+            for p in (point(BASE, clip, rung, quality, 1.0),
+                      point(CAND, clip, rung, quality + gain_db, cpu_ratio)):
+                points[p["id"]] = p
+    return points
+
+
+CLIPS = ["a", "b", "c"]
+
+
+def test_a_screen_without_cpu_on_a_chip_gives_no_verdict():
+    """Owner, 2026-11-28: a missing CPU figure is no verdict, never "0 % CPU"."""
+    untimed = {pid: {**p, "untimed": True} for pid, p in series(CLIPS, gain_db=0.5).items()}
+    result = devscreen.verdict({"c8i": series(CLIPS, gain_db=0.5), "c8g": untimed},
+                               BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT
+    assert set(result["missing"]["c8g"]) == set(CLIPS)
+    result = devscreen.verdict({"c8i": series(CLIPS, gain_db=0.5)}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "c8g" in result["missing"]
+
+
+def test_a_clip_without_quality_gives_no_verdict():
+    points = {pid: p for pid, p in series(CLIPS, gain_db=0.5).items()
+              if not (p["input"] == "b" and p["family"] == CAND and p["rung"] != 300)}
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
+
+
+def test_the_verdict_charges_k_times_the_cpu_of_the_same_encodes():
+    better = series(CLIPS, gain_db=0.5, cpu_ratio=1.01)
+    result = devscreen.verdict({"c8i": better, "c8g": better}, BASE, CAND, 0.4, CLIPS)
+    chip = result["chips"]["c8i"]
+    assert chip["dj_pct"] < 0 and math.isclose(chip["dcpu_pct"], 1.0, rel_tol=1e-9)
+    assert math.isclose(chip["score"], chip["dj_pct"] + 0.4 * chip["dcpu_pct"])
+    assert result["verdict"] == devscreen.FAST_BETTER  # the fast loop ranks, never adopts
+    dearer = series(CLIPS, gain_db=0.5, cpu_ratio=1.5)
+    result = devscreen.verdict({"c8i": better, "c8g": dearer}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.FAST_WORSE  # it must rank better on both chips
+
+
+def test_the_verdict_names_are_shared():
+    assert (quick.IMPROVES, quick.DOES_NOT, quick.NO_VERDICT) == \
+        (devscreen.IMPROVES, devscreen.DOES_NOT, devscreen.NO_VERDICT)
+
+
+def test_each_clip_is_one_unit_of_interleaved_pairs():
+    clips = [{"name": "x", "width": 1280, "height": 720, "fps": 30.0, "source_kbps": 9000,
+              "content_class": "crowd", "frames_available": 600}]
+    jobs = devscreen.screen_jobs("av1", "faster", ["a.b=1"], ["c.d=2"], clips)
+    assert len(jobs) == 2 * len(RUNGS) and {j["unit"] for j in jobs} == {"x"}
+    order = [j["family"] for j in sorted(jobs, key=lambda j: j["unit_order"])]
+    assert order == [BASE, CAND, CAND, BASE, BASE, CAND, CAND, BASE]  # A B, B A, ...
+    for job in jobs:
+        assert "c.d=2" in job["argv"]  # the base parameter on both sides
+        assert ("a.b=1" in job["argv"]) == (job["family"] == CAND)
+        assert job["frames"] == 600 and job["windows"] == [150, 600] and job["keyint"] == 150
+    queue = fleet.WorkQueue(jobs)
+    unit = queue.take("box", set())
+    assert [j["id"] for j in unit] == [j["id"] for j in sorted(jobs, key=lambda j: j["unit_order"])]
+    assert queue.take("box", set()) is None
+
+
+def test_the_dev_set_is_fixed_unsealed_and_in_the_fast_subsets_mix():
+    clips = devscreen.dev_clips()
+    devscreen.check_unsealed(clips)
+    classes = [c["content_class"] for c in clips]
+    assert {k: classes.count(k) for k in set(classes)} == devscreen.CLASS_COUNTS
+    assert len({c["family"] for c in clips}) == len(clips)
+    assert sum(c["frames_available"] == devscreen.LONG for c in clips) >= 4
+
+
+def test_the_retired_packed_screen_options_are_refused():
+    for option in ("--cpu-plan", "--cpu-summary", "--binary", "--rotation", "--local"):
+        with pytest.raises(SystemExit, match="retired"):
+            quick.refuse_retired(["--codec", "av1", f"{option}=x"])
+    quick.refuse_retired(["--codec", "av1", "--param", "a=1"])
+
+
+def test_the_pool_level_acceptance_modes_refuse_with_a_pointer():
+    args = lambda **kw: type("A", (), {"cpu_plan": None, "cpu_summary": None, "cpu_charge": None,
+                                       "mode": "real", "clips": None, **kw})()
+    with pytest.raises(SystemExit, match="nceval.quick"):
+        screen.refuse_acceptance(args())
+    with pytest.raises(SystemExit, match="nceval.quick"):
+        screen.refuse_acceptance(args(clips="train", cpu_summary="s.json"))
+    screen.refuse_acceptance(args(clips="train"))  # ranking stays
+    screen.refuse_acceptance(args(mode="cqp"))
+    with pytest.raises(SystemExit, match="nceval.quick"):
+        levels.main(["final-check", "--old", "a", "--new", "b"])
 
 
 def test_overlay_names_check_against_their_registered_parameter():
@@ -28,53 +142,308 @@ def test_overlay_names_check_against_their_registered_parameter():
     assert checkrun.base_name("quant.trellis") == "quant.trellis"
 
 
-def test_probe_worst_of_shares_feeds_the_queue():
-    share = lambda pulse, cls: {"pulse": pulse, "pulse_max": pulse, "classes": cls}
-    worst = quick.worst_of_shares({150: share(0.1, {"static": 1.0, "crowd": -1.0}),
-                                   300: share(0.3, {"static": -2.0})})
-    assert worst == {"pulse": 0.3, "pulse_max": 0.3, "classes": {"crowd": -1.0, "static": 1.0}}
+def screen_args(**kw):
+    return argparse.Namespace(**{"arm": [], "plan": None, "param": [], "preset": None,
+                                 "base_param": [], "base_commit": None, **kw})
 
 
-def clip(name, cls, frames=900):
-    return Clip(name=name, yuv=Path(f"/x/{name}.yuv"), width=64, height=64, fps=30.0,
-                frames=frames, source_kbps=1e4, content_class=cls, split="train",
-                family=name, start_frame=17)
+def test_arms_come_from_arm_plan_and_param_each_on_the_base(tmp_path):
+    plan = tmp_path / "arms.json"
+    plan.write_text(json.dumps([{"preset": "fast", "params": ["x=1"], "base_params": ["y=2"]}]))
+    arms = devscreen.arms_of(screen_args(arm=["faster:a=1,b=2"], plan=str(plan),
+                                         param=["c=3"], preset="medium", base_param=["s=9"]))
+    assert arms == [devscreen.Arm("faster", ("a=1", "b=2"), ("s=9",)),
+                    devscreen.Arm("fast", ("x=1",), ("s=9", "y=2")),
+                    devscreen.Arm("medium", ("c=3",), ("s=9",))]
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args())
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args(arm=["faster"]))
 
 
-def test_probe_takes_one_long_clip_per_target_class_from_l2_first():
-    adopt = [clip("s1", "static"), clip("s2", "static"), clip("l1", "lowlight"),
-             clip("short", "bodycam", frames=300), clip("c1", "crowd"), clip("c2", "crowd")]
-    draw = pool.Draw("k", 150, {pool.QUICK: [clip("b1", "bodycam")], pool.ADOPT: adopt,
-                                pool.FINAL: [clip("d1", "drone")]})
-    chosen = quick.probe_clips(draw, 600)
-    classes = [c.content_class for c in chosen]
-    assert classes[:3] == ["static", "lowlight", "bodycam"]  # bodycam from L1: L2's is short
-    assert "drone" not in classes  # never from L3, which the bundle's final check measures
-    assert len(chosen) == quick.PROBE_CLIPS and all(c.start_frame == 0 for c in chosen)
-    assert quick.probe_clips(draw, 600) == chosen
+def test_a_chips_jobs_name_their_screen_and_build(tmp_path):
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"build")
+    jobs = [{"id": f"{BASE}|x|cbr300", "argv": ["{BIN}/nanocodec", "encode"], "input": "x"}]
+    [job] = devscreen.chip_jobs(jobs, "s1", "abcdef1234567890", binary)
+    assert job["id"] == f"s1/{BASE}|x|cbr300" and job["id"].split("|")[1] == "x"
+    assert job["argv"] == ["{BIN}/nanocodec-abcdef123456", "encode"]
+    assert job["binary_source"] == str(binary) and job["binary_sha256"] == fleet.sha256(binary)
 
 
-def test_probes_run_only_when_l1_does_not_kill():
-    """Owner, 2026-11-25: the probes are ~83 % of a quick's frames; an L1 KILL is a KILL
-    whatever they show, so they are skipped; a candidate passing L1 gets every key share."""
-    calls = []
-    probe = lambda period: (lambda: calls.append(period) or {"c": period})
-    l1 = lambda decision: (lambda: {"levels": {pool.QUICK: {"decision": decision}}})
-    _, rows = quick.staged(l1("worse"), {150: probe(150), 300: probe(300)})
-    assert rows == {} and calls == []
-    _, rows = quick.staged(l1("neutral"), {150: probe(150), 300: probe(300)})
-    assert rows == {150: {"c": 150}, 300: {"c": 300}} and sorted(calls) == [150, 300]
+def test_a_code_change_arm_needs_no_parameters_and_runs_the_base_build(tmp_path):
+    arms = devscreen.arms_of(screen_args(arm=["fast:"], preset="medium", base_commit="p"))
+    assert arms == [devscreen.Arm("fast", ()), devscreen.Arm("medium", ())]
+    with pytest.raises(SystemExit):
+        devscreen.arms_of(screen_args(arm=["fast:"]))
+    after, before = tmp_path / "after", tmp_path / "before"
+    after.write_bytes(b"after")
+    before.write_bytes(b"before")
+    jobs = [{"id": f"{BASE}|x|cbr300", "family": BASE, "argv": ["{BIN}/nanocodec", "encode"]},
+            {"id": f"{BASE}~cand|x|cbr300", "family": BASE + devscreen.CAND_SUFFIX,
+             "argv": ["{BIN}/nanocodec", "encode"]}]
+    base, cand = devscreen.chip_jobs(jobs, "s1", "aaaaaaaaaaaaaaaa", after,
+                                     ("bbbbbbbbbbbbbbbb", before))
+    assert base["argv"][0] == "{BIN}/nanocodec-bbbbbbbbbbbb"
+    assert base["binary_sha256"] == fleet.sha256(before)
+    assert cand["argv"][0] == "{BIN}/nanocodec-aaaaaaaaaaaa"
+    assert cand["binary_sha256"] == fleet.sha256(after)
+    assert quick.code_change({"commit": "a" * 16, "base_commit": "b" * 16}) == \
+        "code bbbbbbbbbbbb..aaaaaaaaaaaa"
+    assert quick.code_change({"commit": "a" * 16}) is None
 
 
-def test_a_box_encode_round_codes_l1_and_every_probe_at_once(capsys):
-    """On the box nothing is scored, so L1 cannot stage the probes there: every stage is
-    encoded in the one round, and L1's refusal of its unscored set is only printed."""
-    calls = []
+def test_a_box_checks_a_jobs_own_build_once(tmp_path):
+    (tmp_path / "nanocodec-abc").write_bytes(b"build")
+    (tmp_path / "nanocodec-xyz").write_bytes(b"other")
+    job = {"argv": ["{BIN}/nanocodec-abc"],
+           "binary_sha256": fleet.sha256(tmp_path / "nanocodec-abc")}
+    state = {"bin": tmp_path, "hashes": {}}
+    assert box.job_binary(job, state) == job["binary_sha256"]
+    assert state["hashes"] == {"nanocodec-abc": job["binary_sha256"]}  # checked once
+    with pytest.raises(box.Refusal, match="V2"):
+        box.job_binary({"argv": ["{BIN}/nanocodec-xyz"], "binary_sha256": "0" * 64}, state)
 
-    def unscored():
-        calls.append("L1")
-        raise ValueError("nanocodec-av1@candidate: no point on a, b")
 
-    quick.encode_ahead(unscored, {150: lambda: calls.append(150), 300: lambda: calls.append(300)})
-    assert sorted(map(str, calls)) == ["150", "300", "L1"]
-    assert "encode-only: L1 encoded, ends unscored (ValueError" in capsys.readouterr().out
+def test_the_queue_takes_later_screens_and_says_when_it_is_idle():
+    queue = fleet.WorkQueue([])
+    assert queue.idle()
+    queue.add([{"id": "s/a", "unit": "u1", "unit_order": 0, "input": "c"}])
+    queue.add([{"id": "s/a", "unit": "u1", "unit_order": 0, "input": "c"}])  # once only
+    assert queue.total == 1 and not queue.idle()
+    unit = queue.take("box", set())
+    assert [j["id"] for j in unit] == ["s/a"] and not queue.idle()
+    queue.settle("box", {"s/a"})
+    assert queue.idle()
+
+
+class FakePool:
+    def __init__(self):
+        self.queue, self.stop = fleet.WorkQueue([]), threading.Event()
+        self.started = "1"  # this driver's stamp (box names box<slot>-<started>-<generation>)
+
+
+def test_the_pool_routes_a_finished_request_and_stops_when_idle(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    jobs = [{"id": "s1/f|x|cbr300", "unit": "x", "input": "x"}]
+    devpool.submit("c8i", run, jobs)
+    boxdir = home / "series" / "c8i" / "box0-1-0"
+    (boxdir / "streams").mkdir(parents=True)
+    (boxdir / "streams" / "s.ivf").write_bytes(b"stream")
+    records = [{"box": {"layout": "queue"}}, {"id": "reference|r|0", "reference": True,
+                                              "stream_sha256": "r"},
+               {"id": "s1/f|x|cbr300", "stream_sha256": "h", "stream": "streams/s.ivf"},
+               {"id": "s2/f|x|cbr300", "stream_sha256": "h2", "stream": "streams/t.ivf"}]
+    (boxdir / "encodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=1)
+    driver.step(0.0)
+    assert pool.queue.total == 1 and not devpool.done(run, "c8i")
+    pool.queue.take("box0-1-0", set())
+    pool.queue.settle("box0-1-0", {"s1/f|x|cbr300"})
+    driver.step(1.0)
+    assert devpool.done(run, "c8i") and not driver.open
+    merged = [json.loads(line) for line in
+              (run / "series" / "c8i" / "encodes.jsonl").read_text().splitlines()]
+    assert [r.get("id") for r in merged] == [None, "reference|r|0", "s1/f|x|cbr300"]
+    assert (run / "series" / "c8i" / "streams" / "s.ivf").read_bytes() == b"stream"
+    assert not devpool.unrouted(home)
+    driver.step(30.0)
+    assert not pool.stop.is_set()
+    driver.step(62.0)  # idle for over a minute: the pool stops
+    assert pool.stop.is_set()
+
+
+def test_a_pool_box_holds_two_units_and_is_never_ended_by_an_empty_queue():
+    import datetime
+    import types
+    jobs = [{"id": f"s/{u}{i}", "unit": u, "unit_order": i, "input": u}
+            for u in "abcd" for i in range(2)]
+    queue = fleet.WorkQueue(jobs)
+    pool = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=180), queue=queue,
+                                 persistent=True, inbox_units=devpool.INBOX_UNITS,
+                                 wanted=lambda index: True)
+    session = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
+    feed = fleet.BoxFeed(pool, session, "box0", "a")
+    written = []
+    feed.ensure_clip = lambda job: None
+    feed.write = lambda path, text: written.append(path)
+    feed.top_up(recorded=set())
+    assert len(written) == devpool.INBOX_UNITS  # the rest stays for the pool's other boxes
+    feed.top_up(recorded={j["id"] for j in queue.held("box0")})
+    feed.top_up(recorded={j["id"] for j in queue.held("box0")})
+    assert queue.pending_count() == 0 and not any(p.endswith("END") for p in written)
+
+
+def test_a_pool_box_over_the_target_takes_nothing_more_and_ends():
+    import datetime
+    import types
+    queue = fleet.WorkQueue([{"id": "s/a0", "unit": "a", "unit_order": 0, "input": "a"}])
+    pool = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=180), queue=queue,
+                                 persistent=True, inbox_units=devpool.INBOX_UNITS,
+                                 wanted=lambda index: index < 3)
+    session = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
+    feed = fleet.BoxFeed(pool, session, "box3-1-0", "a")
+    written = []
+    feed.write = lambda path, text: written.append(path)
+    feed.top_up(recorded=set())
+    assert written == ["bench/inbox/END"] and queue.pending_count() == 1
+
+
+def test_an_arm_is_one_costed_ledger_row_with_both_chips():
+    from nceval import levers
+    chip = lambda cpu: {"clips": 12, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1,
+                        "dcpu_pct": cpu, "score_low": -1, "score_high": 0}
+    result = {"arms": [{"codec": "av1", "preset": "fast", "params": ["a.b=1"],
+                        "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
+                        "chips": {"c8i": chip(1.0), "c8g": chip(2.0)},
+                        "draw": {"seed": "2026-11-29", "families": [], "clips": []},
+                        "decision": {"flags": [{"clip": "x", "dj_pct": 9.0}]}},
+                       {"codec": "av1", "preset": "fast", "params": ["a.b=2"],
+                        "base_params": [], "k": 0.2, "verdict": quick.NO_VERDICT,
+                        "commit": "c" * 40, "chips": {}}]}
+    [row] = quick.ledger_rows(result, "test")
+    assert (row["x86_pct"], row["jetson_pct"], row["j"], row["lo"]) == (1.0, 2.0, -0.5, -0.9)
+    assert levers.costed(row) and row["level"] == quick.LEVEL
+    assert row["draw"] == "adoption:2026-11-29" and row["guards"] == ["look: x dJ +9.0 %"]
+
+
+def test_one_arm_whose_judgement_raises_leaves_the_others_judged(monkeypatch, capsys):
+    def judge(a, arm, commit, runs, builds, pool):
+        if arm.preset == "slow":
+            raise FileNotFoundError("encodes.jsonl")
+        return {"verdict": devscreen.IMPROVES, "preset": arm.preset}
+    monkeypatch.setattr(devscreen, "judge", judge)
+    a = argparse.Namespace(codec="vp9", base_commit_canonical=None)
+    arms = [(devscreen.Arm("fast", ("a.b=1",)), {}), (devscreen.Arm("slow", ("a.b=1",)), {})]
+    results = devscreen.judge_all(a, arms, "c0ffee", {}, {})
+    assert [r["verdict"] for r in results] == [devscreen.IMPROVES, devscreen.NO_VERDICT]
+    assert "encodes.jsonl" in results[1]["missing"]["all"]
+
+
+def test_a_run_gives_back_its_arm_for_resume(tmp_path, monkeypatch):
+    clips = [{"name": "c1", "class": "static", "w": 640, "h": 360, "fps": "30/1",
+              "frames": 600}]
+    monkeypatch.setattr(devscreen, "dev_clips", lambda: clips)
+    monkeypatch.setattr(devscreen.plan, "plan", lambda *a, **k: [{
+        "id": "nanocodec-vp9@fast|c1|cbr300", "family": "nanocodec-vp9@fast", "input": "c1",
+        "codec": "vp9", "argv": ["nanocodec", "encode", "--preset", "fast"]}])
+    arm = devscreen.Arm("fast", ("x.y=2",), ("e.f=3",))
+    (tmp_path / "nanocodec").write_bytes(b"build")
+    jobs = devscreen.chip_jobs(devscreen.screen_jobs("vp9", "fast", list(arm.params),
+                                                     list(arm.base_params), clips),
+                               "run1", "d59c940fbd67aa", tmp_path / "nanocodec")
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    assert devscreen.read_arm(tmp_path) == {
+        "codec": "vp9", "preset": "fast", "params": ["x.y=2"], "base_params": ["e.f=3"],
+        "commit": "d59c940fbd67", "base_commit": None}
+    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None)
+    assert devscreen.read_arm(tmp_path)["commit"] == "d59c940fbd67aa"
+
+
+def test_a_resumed_screen_adopts_its_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    run = tmp_path / "runs" / "r1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    path = devpool.submit("c8i", run, [{"id": "r1/j"}])
+    path.write_text(json.dumps({**json.loads(path.read_text()), "pid": 0}))  # its screen ended
+    assert devpool.adopt("c8i", run)
+    request = json.loads(path.read_text())
+    assert request["pid"] == os.getpid() and request["jobs"] == [{"id": "r1/j"}]
+    (devpool.series_dir(run, "c8i") / devpool.DONE_MARK).write_text("{}")
+    assert not devpool.adopt("c8i", run)  # routed: nothing to adopt
+
+
+def test_routing_takes_one_copy_per_job_whose_stream_is_still_here(tmp_path, monkeypatch):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    job = "s1/f|x|cbr300"
+    request = {"run": str(run), "jobs": [{"id": job}]}
+
+    def box(name: str, stream: bool) -> None:
+        boxdir = home / "series" / "c8i" / name
+        (boxdir / "streams").mkdir(parents=True)
+        if stream:
+            (boxdir / "streams" / "s.ivf").write_bytes(name.encode())
+        records = [{"box": {"layout": "queue"}},
+                   {"id": job, "stream_sha256": "h", "stream": "streams/s.ivf"}]
+        (boxdir / "encodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    box("box0-215413-0", stream=False)  # an earlier driver's end removed its stream
+    box("box1-221230-0", stream=True)   # coded again by the next driver
+    box("box0-235340-0", stream=True)   # and once more by the latest
+    devpool.route(home, "c8i", request, {job}, {})
+    merged = [json.loads(line) for line in
+              (run / "series" / "c8i" / "encodes.jsonl").read_text().splitlines()]
+    assert [r.get("id") for r in merged].count(job) == 1
+    assert (run / "series" / "c8i" / "streams" / "s.ivf").read_bytes() == b"box0-235340-0"
+
+
+def test_a_request_whose_routing_raises_leaves_the_router_running(tmp_path, monkeypatch,
+                                                                    capsys):
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    run = tmp_path / "runs" / "s1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    devpool.submit("c8i", run, [{"id": "s1/f|x|cbr300", "unit": "x", "input": "x"}])
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=1)
+    driver.step(0.0)
+    pool.queue.take("box0-1-0", set())
+    pool.queue.settle("box0-1-0", {"s1/f|x|cbr300"})
+
+    def broken(*_args):
+        raise FileNotFoundError("a removed stream")
+    monkeypatch.setattr(devpool, "route", broken)
+    driver.step(1.0)
+    driver.step(2.0)  # logged once, not tried again at once
+    assert capsys.readouterr().out.count("routing failed") == 1
+    assert driver.open and not devpool.done(run, "c8i")
+    monkeypatch.setattr(devpool, "route", lambda *args: None)
+    driver.step(1.0 + devpool.ROUTE_RETRY_S)  # retried once the wait is over
+    assert not driver.open and not driver.unroutable
+
+
+def test_a_screen_waits_through_pool_restarts_by_others(tmp_path, monkeypatch):
+    run = tmp_path / "r1-c8i"
+    (run / "series" / "c8i").mkdir(parents=True)
+    # the pool goes down and comes back three times (deliberate restarts), then routes the run
+    states = iter([False, True, False, True, False, True, True])
+    ensured = []
+    monkeypatch.setattr(devpool, "running", lambda series: next(states))
+    monkeypatch.setattr(devpool, "ensure", lambda series, **pool: ensured.append(series))
+    calls = {"n": 0}
+
+    def done(run_, series):
+        calls["n"] += 1
+        if calls["n"] == 7:
+            (devpool.series_dir(run_, series) / devpool.DONE_MARK).write_text(
+                json.dumps({"quarantined": {}}))
+        return calls["n"] > 7
+    monkeypatch.setattr(devpool, "done", done)
+    monkeypatch.setattr(devscreen, "POLL_S", 0)
+    assert devscreen.wait_routed(run, "c8i", {}) is None
+    assert len(ensured) == 3
+
+
+def test_each_arm_is_recorded_as_soon_as_it_is_judged(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(devscreen.levers, "record", lambda rows, what: recorded.append(rows))
+    chip = {"clips": 12, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0}
+
+    def judge(a, arm, commit, runs, builds, pool):
+        if arm.preset == "slow":
+            assert len(recorded) == 1  # the first arm's row is in before the next is judged
+        return {"verdict": devscreen.IMPROVES, "codec": "vp9", "preset": arm.preset,
+                "params": list(arm.params), "base_params": [], "k": 0.2, "commit": commit,
+                "chips": {"c8i": chip, "c8g": chip}}
+    monkeypatch.setattr(devscreen, "judge", judge)
+    a = argparse.Namespace(codec="vp9", base_commit_canonical=None, record=True,
+                           json=Path("out.json"))
+    arms = [(devscreen.Arm("fast", ("a.b=1",)), {})]
+    devscreen.judge_all(a, arms, "c0ffee", {}, {})
+    devscreen.judge_all(a, [(devscreen.Arm("slow", ("a.b=1",)), {})], "c0ffee", {}, {})
+    assert [rows[0]["base"] for rows in recorded] == ["fast", "slow"]

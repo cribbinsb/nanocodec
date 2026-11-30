@@ -62,6 +62,9 @@ pub struct SessionConfig {
     /// The still-camera noise handling (`nc_encoder::still_camera_params`),
     /// under `params`.
     pub still_camera: bool,
+    /// The psychovisual RD strength (`psy.rd_strength`), over `params`;
+    /// `None` = unset (off unless `params` set it).
+    pub psy_rd: Option<f32>,
     /// Heuristic parameters set away from their defaults.
     pub params: ParamOverrides,
 }
@@ -89,6 +92,7 @@ impl SessionConfig {
             film_grain: false,
             film_grain_strength: None,
             still_camera: false,
+            psy_rd: None,
             params: ParamOverrides::default(),
         }
     }
@@ -221,6 +225,7 @@ impl Session {
                 .then_some(config.intra_refresh_period),
             ltr_interval: (config.ltr_interval > 0).then_some(config.ltr_interval),
             fixed_qp: config.target_kbps == 0,
+            psy_rd: config.psy_rd,
         }
         .apply(&mut params);
         let engine = EncoderConfig {

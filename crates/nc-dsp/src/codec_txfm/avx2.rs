@@ -16,13 +16,16 @@ use core::mem::MaybeUninit;
 
 use super::avx2_paired::{PairedFdct16, PairedFdct32};
 use super::generic::{self as g, Line, MAX_AREA};
-use super::{HevcForwardMode, HevcForwardStaging};
+use super::{HevcForwardMode, HevcForwardStaging, HevcTransform};
+use crate::simd::I32Lanes;
 use crate::simd::avx2::I32x8;
+use crate::txfm::generic::store_pass_sat16;
 
 use core::arch::x86_64::{
     _mm_cmpeq_epi8, _mm_loadl_epi64, _mm_loadu_si128, _mm_movemask_epi8, _mm_packs_epi16,
     _mm_setzero_si128, _mm256_cmpeq_epi8, _mm256_cmpeq_epi16, _mm256_loadu_si256,
-    _mm256_movemask_epi8, _mm256_packs_epi16, _mm256_permute4x64_epi64, _mm256_setzero_si256,
+    _mm256_movemask_epi8, _mm256_or_si256, _mm256_packs_epi16, _mm256_permute4x64_epi64,
+    _mm256_setzero_si256, _mm256_testz_si256,
 };
 
 /// The AVX2 table.
@@ -30,6 +33,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
     table.vvc_forward_dct = super::vvc_forward_simd::avx2;
     wide::install_bounded_inverse(&mut table);
+    table.hevc_inverse[HevcTransform::Dct16 as usize] = hevc_idct16_bounded;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.nonzero_mask = nonzero_mask;
@@ -39,8 +43,115 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     }
     super::avx2_h264_inverse::install(&mut table);
     super::avx2_h264::install(&mut table);
+    table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table
+}
+
+/// Scan all sixteen rows as words, returning the bounds for both inverse
+/// passes. The highest nonzero byte-mask pair gives the last column.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn dct16_extent(coeffs: &[i16]) -> (usize, usize) {
+    let rows = coeffs[..256].as_chunks::<16>().0;
+    let zero = _mm256_setzero_si256();
+    let mut occupied_columns = zero;
+    let mut active_rows = 0;
+    for (index, row) in rows.iter().enumerate() {
+        // SAFETY: each array holds sixteen words and the load allows unaligned input.
+        let row = unsafe { _mm256_loadu_si256(row.as_ptr().cast()) };
+        occupied_columns = _mm256_or_si256(occupied_columns, row);
+        if _mm256_testz_si256(row, row) == 0 {
+            active_rows = index + 1;
+        }
+    }
+    let occupied = !(_mm256_movemask_epi8(_mm256_cmpeq_epi16(occupied_columns, zero)) as u32);
+    let active_columns = (u32::BITS - occupied.leading_zeros()) as usize / 2;
+    (active_rows, active_columns)
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn hevc_idct16_bounded(coeffs: &[i16], out: &mut [i16]) {
+    const SIDE: usize = 16;
+    const AREA: usize = SIDE * SIDE;
+    let coeffs = &coeffs[..AREA];
+    let out = &mut out[..AREA];
+    // SAFETY: the checked array and AVX2 support meet the scan contract.
+    let (rows, columns) = unsafe { dct16_extent(coeffs) };
+    if rows == 0 {
+        out.fill(0);
+        return;
+    }
+    let (first, second) = g::HEVC_INVERSE_PASSES;
+    let zero = I32x8::splat(0);
+    let mut input = [zero; SIDE];
+    let mut output = [zero; SIDE];
+    let mut scratch = [MaybeUninit::<i16>::uninit(); AREA];
+    for x in (0..columns).step_by(I32x8::LANES) {
+        for (lane, row) in input[..rows].iter_mut().zip(coeffs.as_chunks::<SIDE>().0) {
+            *lane = I32x8::load_i16(&row[x..]);
+        }
+        // SAFETY: AVX2 is enabled and the input following rows is zero.
+        unsafe { super::avx2_paired::inverse16(&input, &mut output, rows) };
+        for value in &mut output {
+            *value = value.round_shift(first.shift);
+        }
+        // Saturating into the transposed word scratch implements the
+        // first pass's signed 16-bit clamp.
+        store_pass_sat16(&output, x, SIDE, &mut scratch);
+    }
+    // SAFETY: the first pass wrote every column through the measured bound.
+    let scratch = unsafe { g::written(&scratch, columns * SIDE) };
+    let out = g::as_uninit(out);
+    input.fill(zero);
+    for y in (0..SIDE).step_by(I32x8::LANES) {
+        for (lane, column) in input[..columns]
+            .iter_mut()
+            .zip(scratch.as_chunks::<SIDE>().0)
+        {
+            *lane = I32x8::load_i16(&column[y..]);
+        }
+        // SAFETY: AVX2 is enabled and the input following columns is zero.
+        unsafe { super::avx2_paired::inverse16(&input, &mut output, columns) };
+        second.apply(&mut output);
+        store_pass_sat16(&output, y, SIDE, out);
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn h264_add_inverse_8x8(
+    levels: &[i16; 64],
+    q: &super::H264Quantizer,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use core::arch::x86_64::{_mm256_and_si256, _mm256_or_si256, _mm256_testz_si256};
+
+    const AC_MASK: [i16; 16] = [
+        0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    ];
+    let scale = (q.level_scale_8x8(), q.per as i32 - 6);
+    // SAFETY: AVX2 is enabled. All four 16-coefficient chunks are present
+    // and the dispatcher checked the strided destination.
+    unsafe {
+        let has_ac = (levels[1] | levels[8] | levels[9]) != 0 || {
+            let p = levels.as_ptr();
+            let first = _mm256_and_si256(
+                _mm256_loadu_si256(p.cast()),
+                _mm256_loadu_si256(AC_MASK.as_ptr().cast()),
+            );
+            let a = _mm256_or_si256(first, _mm256_loadu_si256(p.add(16).cast()));
+            let b = _mm256_or_si256(
+                _mm256_loadu_si256(p.add(32).cast()),
+                _mm256_loadu_si256(p.add(48).cast()),
+            );
+            let all = _mm256_or_si256(a, b);
+            _mm256_testz_si256(all, all) == 0
+        };
+        super::h264_inverse8::add_inverse_8x8_lanes::<crate::simd::avx2::I16x8>(
+            levels, scale, has_ac, dst, stride,
+        );
+    }
 }
 
 /// The H.264 8x8 decoder inverse in eight 16-bit lanes (`h264_inverse8`).

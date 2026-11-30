@@ -78,15 +78,15 @@ unsafe fn tail(
     }
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,gfni")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni,gfni")]
 unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
     // SAFETY: the footprint is validated by dispatch and the chunk entry;
     // this function enables the grouped ramp backend's ISA.
     unsafe {
         if segments.along == 1 {
-            super::av2_decide::horizontal::<gfni::Narrow>(plane, segments);
+            super::av2_decide::horizontal_avx2::<gfni::Narrow>(plane, segments);
         } else {
-            super::av2_decide::vertical_with::<gfni::Narrow, avx512::B>(plane, segments);
+            super::av2_decide::vertical_avx512(plane, segments);
         }
     }
 }

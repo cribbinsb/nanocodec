@@ -204,3 +204,21 @@ pub(crate) unsafe fn inverse_add(
 ) {
     super::inverse_add::<Narrow>(log2, (columns, rows), input, nonzero, (dst, dst_stride));
 }
+
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse_add4(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i16; 16],
+    nonzero: (usize, usize),
+    dst: &mut [u8],
+    stride: usize,
+) {
+    super::small::inverse_add::<crate::simd::neon::I16x8>(
+        (columns, rows),
+        input,
+        nonzero,
+        dst,
+        stride,
+    );
+}

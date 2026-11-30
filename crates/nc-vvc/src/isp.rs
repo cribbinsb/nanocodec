@@ -223,6 +223,59 @@ fn region(part: &Block) -> Block {
     )
 }
 
+/// Largest ISP CU side (`1 << MAX_TB_LOG2` = 32) and region sample count
+/// (`32 * 8` = 256).
+const MAX_ISP_SIDE: usize = 1 << MAX_TB_LOG2;
+const MAX_ISP_SAMPLES: usize = MAX_ISP_SIDE * MAX_ISP_SIDE;
+const MAX_REGION_SAMPLES: usize = MAX_ISP_SIDE * (MAX_ISP_SIDE / PARTS);
+const MAX_ISP_REF_LEN: usize = 2 * MAX_ISP_SIDE;
+
+/// Stack-backed reference continuation for ISP regions (up to 32x32 CUs),
+/// returning `(ref_w, ref_h, corner)` and writing into `top_out`/`left_out`.
+fn edges_for_part_into(
+    (top, left, corner): (&[i32], &[i32], i32),
+    cu: &Block,
+    part: &Block,
+    split: Split,
+    previous: &[u8],
+    other_available: bool,
+    (top_out, left_out): (&mut [i32; MAX_ISP_REF_LEN], &mut [i32; MAX_ISP_REF_LEN]),
+) -> (usize, usize, i32) {
+    let (ref_w, ref_h) = (cu.width() + part.width(), cu.height() + part.height());
+    if part.x == cu.x && part.y == cu.y {
+        top_out[..ref_w].copy_from_slice(&top[..ref_w]);
+        left_out[..ref_h].copy_from_slice(&left[..ref_h]);
+        return (ref_w, ref_h, corner);
+    }
+    let (line_length, other_length) = match split {
+        Split::Horizontal => (ref_w, ref_h),
+        Split::Vertical => (ref_h, ref_w),
+    };
+    let (line_dst, other_dst) = match split {
+        Split::Horizontal => (&mut top_out[..line_length], &mut left_out[..other_length]),
+        Split::Vertical => (&mut left_out[..line_length], &mut top_out[..other_length]),
+    };
+    let prev_len = previous.len().min(line_length);
+    for (dst, &v) in line_dst[..prev_len].iter_mut().zip(previous) {
+        *dst = i32::from(v);
+    }
+    if prev_len < line_length {
+        line_dst[prev_len..].fill(i32::from(previous[previous.len() - 1]));
+    }
+    let (offset, other) = match split {
+        Split::Horizontal => (part.y - cu.y, left),
+        Split::Vertical => (part.x - cu.x, top),
+    };
+    let corner = if other_available {
+        other_dst.copy_from_slice(&other[offset..offset + other_length]);
+        other[offset - 1]
+    } else {
+        other_dst.fill(line_dst[0]);
+        line_dst[0]
+    };
+    (ref_w, ref_h, corner)
+}
+
 /// The luma predictions of one ISP CU's sub-partitions, in decoding order:
 /// each region is predicted from the CU's own references and the
 /// reconstructed line before it (§8.4.5.2.8), once, however many
@@ -232,8 +285,8 @@ pub(crate) struct Predictor<'a> {
     cu: Block,
     split: Split,
     mode: u8,
-    /// The last region predicted and its samples.
-    region: Option<(Block, Vec<u8>)>,
+    /// The last region predicted and its samples (stack buffer, no heap alloc).
+    region: Option<(Block, [u8; MAX_REGION_SAMPLES])>,
 }
 
 impl<'a> Predictor<'a> {
@@ -249,6 +302,68 @@ impl<'a> Predictor<'a> {
         }
     }
 
+    /// Predict sub-partition `index` into `out[..part.area()]` without heap
+    /// allocation. `previous` writes the reconstructed line into `prev_buf`
+    /// and returns its length.
+    fn predict_into(
+        &mut self,
+        dsp: &Dsp,
+        index: usize,
+        previous: impl FnOnce(&Block, &mut [u8; MAX_ISP_SIDE]) -> usize,
+        out: &mut [u8],
+    ) {
+        let (cu, split) = (self.cu, self.split);
+        let part = parts(&cu, split)[index];
+        let region = region(&part);
+        if self.region.as_ref().is_none_or(|(r, _)| *r != region) {
+            let first = region.x == cu.x && region.y == cu.y;
+            let mut prev_buf = [0u8; MAX_ISP_SIDE];
+            let prev_len = if first {
+                0
+            } else {
+                previous(&region, &mut prev_buf)
+            };
+            let other_available = match split {
+                Split::Horizontal => cu.x != 0,
+                Split::Vertical => cu.y != 0,
+            };
+            let mut top = [0i32; MAX_ISP_REF_LEN];
+            let mut left = [0i32; MAX_ISP_REF_LEN];
+            let (ref_w, ref_h, corner) = edges_for_part_into(
+                self.references.raw_edges(),
+                &cu,
+                &region,
+                split,
+                &prev_buf[..prev_len],
+                other_available,
+                (&mut top, &mut left),
+            );
+            let mut samples = [0u8; MAX_REGION_SAMPLES];
+            dsp.vvc_intra_predict_isp(
+                (cu.width(), cu.height()),
+                (region.width(), region.height()),
+                self.mode,
+                &top[..ref_w],
+                &left[..ref_h],
+                corner,
+                &mut samples[..region.area()],
+            );
+            self.region = Some((region, samples));
+        }
+        let (region, samples) = self.region.as_ref().expect("predicted above");
+        let area = part.area();
+        if *region == part {
+            out[..area].copy_from_slice(&samples[..area]);
+            return;
+        }
+        let offset = part.x - region.x;
+        let pw = part.width();
+        let rw = region.width();
+        for (row_idx, row) in samples[..region.area()].chunks_exact(rw).enumerate() {
+            out[row_idx * pw..row_idx * pw + pw].copy_from_slice(&row[offset..offset + pw]);
+        }
+    }
+
     /// The prediction of sub-partition `index`. `previous` gives the
     /// reconstructed line a region reads (see [`previous_line`]); it is
     /// called only when a new region starts after the first.
@@ -258,67 +373,47 @@ impl<'a> Predictor<'a> {
         index: usize,
         previous: impl FnOnce(&Block) -> Vec<u8>,
     ) -> Vec<u8> {
-        let (cu, split) = (self.cu, self.split);
-        let part = parts(&cu, split)[index];
-        let region = region(&part);
-        if self.region.as_ref().is_none_or(|(r, _)| *r != region) {
-            let first = region.x == cu.x && region.y == cu.y;
-            let line = if first { Vec::new() } else { previous(&region) };
-            let other_available = match split {
-                Split::Horizontal => cu.x != 0,
-                Split::Vertical => cu.y != 0,
-            };
-            let (top, left, corner) = edges_for_part(
-                self.references.raw_edges(),
-                &cu,
-                &region,
-                split,
-                &line,
-                other_available,
-            );
-            let mut samples = vec![0; region.area()];
-            dsp.vvc_intra_predict_isp(
-                (cu.width(), cu.height()),
-                (region.width(), region.height()),
-                self.mode,
-                &top,
-                &left,
-                corner,
-                &mut samples,
-            );
-            self.region = Some((region, samples));
-        }
-        let (region, samples) = self.region.as_ref().expect("predicted above");
-        if *region == part {
-            return samples.clone();
-        }
-        let offset = part.x - region.x;
-        samples
-            .chunks_exact(region.width())
-            .flat_map(|row| &row[offset..offset + part.width()])
-            .copied()
-            .collect()
+        let part = parts(&self.cu, self.split)[index];
+        let mut out = vec![0u8; part.area()];
+        self.predict_into(
+            dsp,
+            index,
+            |region, buf| {
+                let line = previous(region);
+                buf[..line.len()].copy_from_slice(&line);
+                line.len()
+            },
+            &mut out,
+        );
+        out
     }
 }
 
-/// The reconstructed line before prediction region `region` of `cu`: row
-/// `region.y - 1` (strips) or column `region.x - 1` (columns) of `cu`'s
-/// reconstruction `samples` (`width` per row).
-fn previous_line(
+/// Write [`previous_line`] into `out`, returning its length.
+fn previous_line_into(
     samples: &[u8],
     width: usize,
     cu: &Block,
     split: Split,
     region: &Block,
-) -> Vec<u8> {
+    out: &mut [u8; MAX_ISP_SIDE],
+) -> usize {
     match split {
         Split::Horizontal => {
             let row = region.y - cu.y - 1;
-            samples[row * width..(row + 1) * width].to_vec()
+            out[..width].copy_from_slice(&samples[row * width..(row + 1) * width]);
+            width
         }
         Split::Vertical => {
             let column = region.x - cu.x - 1;
-            samples.chunks_exact(width).map(|row| row[column]).collect()
+            let h = cu.height();
+            for (dst, row) in out[..h]
+                .iter_mut()
+                .zip(samples[..h * width].chunks_exact(width))
+            {
+                *dst = row[column];
+            }
+            h
         }
     }
 }
@@ -352,29 +447,37 @@ pub(crate) fn cost(
     (quant, lambda, bound): (recon::Quant, f32, f32),
     scratch: &mut recon::QuantScratch,
 ) -> f32 {
-    let mut c = contexts.clone();
     let mut bits = BitCost::default();
-    let tools = crate::headers::Tools {
-        isp: true,
-        ..crate::headers::Tools::default()
-    };
-    code_split(&mut bits, &mut c, tools, cu, Some(split)).expect("valid ISP flags");
-    crate::intra::mode(&mut bits, &mut c, mpm, mode, true).expect("valid intra mode");
+    if signalled(cu, MAX_TB_LOG2) {
+        let mut isp_mode = contexts.isp_mode;
+        let mut isp_split = contexts.isp_split;
+        bits.bin(&mut isp_mode, true).expect("valid ISP flags");
+        bits.bin(&mut isp_split, split == Split::Vertical)
+            .expect("valid ISP flags");
+    }
+    crate::intra::price_mode(&mut bits, contexts, mpm, mode, true);
+    let mut cbf_y_isp = contexts.cbf_y_isp;
+    let mut coeff_snapshot: Option<crate::coeff_contexts::CoeffContexts> = None;
     let width = cu.width();
-    let mut samples = vec![0u8; cu.area()];
+    let mut samples = [0u8; MAX_ISP_SAMPLES];
+    let mut pred_buf = [0u8; MAX_REGION_SAMPLES];
     let mut coded = [false; PARTS];
     let mut distortion = 0u64;
     let mut predictor = Predictor::new(cu_refs, cu, split, mode);
     for (index, part) in parts(cu, split).into_iter().enumerate() {
-        let mut pred = predictor.predict(dsp, index, |region| {
-            previous_line(&samples, width, cu, split, region)
-        });
+        let pred = &mut pred_buf[..part.area()];
+        predictor.predict_into(
+            dsp,
+            index,
+            |region, buf| previous_line_into(&samples[..cu.area()], width, cu, split, region, buf),
+            pred,
+        );
         let levels = recon::quantize_rect(
             dsp,
             source,
             PlaneIndex::Y,
             (part.x, part.y, part.width()),
-            &pred,
+            pred,
             quant,
             None,
             scratch,
@@ -385,15 +488,19 @@ pub(crate) fn cost(
             // CU without luma residual cannot use ISP (as `VVenC`).
             return f32::INFINITY;
         }
-        code_luma_flag(&mut bits, &mut c, index, &coded[..index], coded[index])
-            .expect("valid coded flag");
+        if index != PARTS - 1 || coded[..index].iter().any(|&f| f) {
+            let previous = index > 0 && coded[index - 1];
+            bits.bin(&mut cbf_y_isp[usize::from(previous)], coded[index])
+                .expect("valid coded flag");
+        }
         let (w, h) = (part.width(), part.height());
         {
-            let mut view = PlaneViewMut::new(&mut pred, w, w, h).unwrap();
+            let mut view = PlaneViewMut::new(pred, w, w, h).unwrap();
             recon::add(dsp, &mut view, levels, quant.scaling());
         }
         if coded[index] {
-            crate::coeff::emit_rect(&mut bits, &mut c.coeff, dsp, levels, (w, h), 0);
+            let coeff = coeff_snapshot.get_or_insert_with(|| contexts.coeff.clone());
+            crate::coeff::emit_rect(&mut bits, coeff, dsp, levels, (w, h), 0);
         }
         let source_view = source
             .plane(PlaneIndex::Y)

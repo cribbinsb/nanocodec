@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import fnmatch
 import hashlib
 import io
@@ -100,7 +101,8 @@ ARM_NANOCODEC = Path.home() / "nanocodec-data" / "anchors" / "aarch64-graviton-o
 ARM_SCORE_TOOLS = ("vmaf", "aomdec", "vpxdec", "avmdec")
 VMAF_MODEL_NAME = "vmaf_v1.0.16_3d0h.json"
 #: The vCPU all benchmark boxes together may hold in the region (coordinator, 2026-11-24: of the
-#: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it.
+#: 1200 spot quota, the rest is for the dev screens); a launch waits for room under it. Every
+#: Purpose starting `bench` counts, the dev screens' warm pools (`bench-devpool`) included.
 BENCH_VCPU_CAP = 1000
 #: Zones the timing fleets avoid: on 2026-11-24, c8i.2xlarge spot in eu-north-1a was reclaimed
 #: 35 times in 7.7 box-hours (4.6 per box-hour) against 0.12 in 1b and 0.17 in 1c, and cost
@@ -111,10 +113,81 @@ BENCH_VCPU_CAP = 1000
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
 #: The account's stop line (owner, 2026-11-26: the AWS cap is $900, raised by $100 from $800;
-#: the tools stop at $890):
+#: the tools stopped at $890; owner, 2026-11-28 ~20:50: "an additional $20 on top of the
+#: current budget" for the overnight front replay, so $910; owner, 2026-11-29 ~06:50: "you can
+#: have 20 more dollars", so $930; owner, 2026-11-29 afternoon: "have another $20, just fix this
+#: mess", so $950; owner via the coordinator, 2026-11-29 ~15:00: "about $15 more" for the
+#: worst-clip fixes and the fast front, so $965; owner via the coordinator, 2026-11-30: about
+#: $12 for the uniform first-key R2 screens, so $977; owner via the coordinator, 2026-11-30:
+#: about $29 for the perceptual-audit uniformity screens and the key-frame work's $12 within
+#: one line, so $1010; pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 890.0
+ACCOUNT_STOP_USD = 1010.0
+STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
+
+
+def account_stop_usd() -> float:
+    """The stop line as this file on disk now has it, so a long-running pool driver picks up a
+    raise when it lands (2026-11-29: a driver started at $930 refused every launch after the
+    raise to $950 until restarted). ACCOUNT_STOP_USD if the file cannot be read."""
+    try:
+        found = STOP_LINE.search(Path(__file__).read_text())
+    except OSError:
+        found = None
+    return float(found.group(1)) if found else ACCOUNT_STOP_USD
 LEDGER_READ_TRIES = 5
+#: Every running fleet's committed spend (its running boxes at their caps, which the ledger
+#: books only when each box ends), one file per fleet: a fleet counts the others' against the
+#: stop line too. Until 2026-11-30 each driver counted only its own boxes, so the two chips'
+#: pools together could commit about twice the room left under the line.
+COMMITMENTS = Path.home() / "nanocodec-data" / "run" / "fleet-commitments"
+COMMITMENTS_LOCK = "lock"
+
+
+def committed_elsewhere(own: Path) -> float:
+    """The spend the other live fleets have committed (their files under `own`'s directory;
+    a file whose process has ended is removed). The caller holds the directory's lock."""
+    total = 0.0
+    for path in sorted(own.parent.glob("*.json")):
+        if path == own:
+            continue
+        try:
+            held = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if pid_alive(held.get("pid", 0)):
+            total += held.get("usd", 0.0)
+        else:
+            path.unlink(missing_ok=True)
+    return total
+
+
+class CommitmentLock:
+    """The commitments directory's lock: a check against the others' commitments and the
+    write of one's own are one step, so two fleets never both take the last room."""
+
+    def __init__(self, own: Path) -> None:
+        self.path = own.parent / COMMITMENTS_LOCK
+
+    def __enter__(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.path, "a")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+
+    def __exit__(self, *_exc) -> None:
+        fcntl.flock(self.handle, fcntl.LOCK_UN)
+        self.handle.close()
+
+
+def record_commitment(own: Path, usd: float) -> None:
+    """This fleet's committed spend (`usd`), or no file once it holds none. The caller holds
+    the directory's lock."""
+    if usd <= 0:
+        own.unlink(missing_ok=True)
+        return
+    partial = own.with_suffix(".part")
+    partial.write_text(json.dumps({"pid": os.getpid(), "usd": usd}))
+    partial.rename(own)
 
 
 def account_spent() -> float:
@@ -146,6 +219,11 @@ BOX_DONE, BOX_FAILED = "box done", "box failed: "
 #: it LIFETIME_MARGIN_MIN before its lifetime ends.
 #: A job failed on this many boxes is quarantined: listed, not retried (review #5).
 QUARANTINE_AFTER = 2
+#: A job handed back unsettled this many times (its boxes ended with its record refused, e.g.
+#: by V6's reference divergence, or before it was coded) is quarantined, so it cannot loop:
+#: its request then routes and its screen gives NO VERDICT with the reason (2026-11-29: VP9
+#: faster/veryfast jobs refused by V6 on several boxes were coded again and again).
+RELEASE_LIMIT = 3
 #: A unit's expected encode seconds (RCA R10); a longer job is a unit of its own.
 UNIT_SECONDS = 120
 #: The share of a timing box's time spent on jobs (setup, references and canaries are the
@@ -153,11 +231,20 @@ UNIT_SECONDS = 120
 BOX_BUSY_SHARE = 0.77
 INBOX_SECONDS = 120
 POLL_S = 30
+#: How often a warm pool's slot refused at the spend limits looks again.
+BUDGET_WAIT_S = 120
 LIFETIME_MARGIN_MIN = 10
 #: A box whose log (box.py prints a heartbeat every minute) stops growing this long is given
 #: up and replaced. Not its records: a 1080p encode can take longer than this (2026-11-24: the
 #: AOM-CTC Fixed QP fleets lost boxes in the middle of long encodes on a records rule).
 BOX_STALL_MIN = 10
+#: A pool box (a persistent fleet's: dev screens, the fast front) holding work whose records
+#: stop this long is given up and replaced, its unsettled units back in the queue, though its
+#: log still grows (2026-11-29: several c8g boxes and one c8i box kept their heartbeat but
+#: wrote no record, holding their screens' jobs hostage). Pool units are short (UNIT_SECONDS),
+#: so the limit is this or RECORD_STALL_JOBS times the longest held job's expected time.
+RECORD_STALL_MIN = 8
+RECORD_STALL_JOBS = 3
 #: The clips a box keeps on its tmpfs (c8i.2xlarge: 16 GiB of memory), least recently used
 #: evicted first; the reference clip and clips with work in flight are never evicted.
 TMPFS_CLIP_BYTES = 6 << 30
@@ -227,13 +314,7 @@ def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
 
 def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path) -> None:
     jobs = json.loads(jobs_path.read_text())
-    out = run / "stage"
-    if out.exists():
-        raise SystemExit(f"refused: {out} exists (a staged run is frozen)")
-    (out / "nceval").mkdir(parents=True)
-    shutil.copytree(bin_dir, out / "bin", symlinks=False)
-    shutil.copytree(cfg_dir, out / "cfg", symlinks=False)
-    (out / "clips").mkdir()
+    out = stage_tools(run, bin_dir, cfg_dir)
     for name in sorted({j["input"] for j in jobs}):
         job = next(j for j in jobs if j["input"] == name)
         source = (clips / f"{name}.yuv.zst").resolve()  # zstd skips symbolic links
@@ -246,6 +327,21 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
             target.symlink_to(source)
         else:
             subprocess.run(["zstd", "-q", "-o", str(target)], input=raw[:frames_bytes], check=True)
+    shutil.copy(jobs_path, run / "jobs.json")
+    shutil.copy(jobs_path, out / "jobs.json")
+    say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
+
+
+def stage_tools(run: Path, bin_dir: Path, cfg_dir: Path) -> Path:
+    """A stage's tools, binaries and manifest, its clips directory empty (`stage` fills it from
+    the jobs; a warm pool links whole clips: tools/bench/devpool.py)."""
+    out = run / "stage"
+    if out.exists():
+        raise SystemExit(f"refused: {out} exists (a staged run is frozen)")
+    (out / "nceval").mkdir(parents=True)
+    shutil.copytree(bin_dir, out / "bin", symlinks=False)
+    shutil.copytree(cfg_dir, out / "cfg", symlinks=False)
+    (out / "clips").mkdir()
     for module in BOX_MODULES:
         target = out / "nceval" / module
         if module == "__init__.py":
@@ -254,8 +350,6 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
             shutil.copy(REPO / "eval" / "nceval" / module, target)
     for script in BOX_SCRIPTS:
         shutil.copy(REPO / "tools" / "bench" / script, out / script)
-    shutil.copy(jobs_path, run / "jobs.json")
-    shutil.copy(jobs_path, out / "jobs.json")
     manifest = {"procedure_commit": commit(),
                 "phase": {k: int(v) if v.isdigit() else v
                           for k, v in fairness.phase_values(fairness.load()).items()},
@@ -264,7 +358,7 @@ def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path)
                              if p.is_file()}}
     (run / "manifest.json").write_text(json.dumps(manifest, indent=1))
     shutil.copy(run / "manifest.json", out / "manifest.json")
-    say(f"staged {len(jobs)} jobs over {len(list((out / 'clips').iterdir()))} clips in {out}")
+    return out
 
 
 def prepare_command() -> str:
@@ -289,6 +383,11 @@ def serve_command(series: str, discard: bool, packed: int, background: bool = Fa
             f"{f'--packed {packed} ' if packed else ''}--out out)")
 
 
+def queue_order(job: dict) -> tuple[int, float]:
+    """WorkQueue's hand-out order: the oldest request (`queue_seq`), then the longest job."""
+    return job.get("queue_seq", 0), -job.get("expected_s", 1.0)
+
+
 class WorkQueue:
     """BP-3.11: the run's jobs, pending or in flight on a box, until settled (their record,
     with its stream's SHA-256, on the PC, and its time bracketed by references). A lost box's
@@ -299,17 +398,59 @@ class WorkQueue:
     in expected seconds, not jobs: a job longer than UNIT_SECONDS is a unit of its own, shorter
     ones fill a unit from one clip (the box's own clips first). A short queue's units shrink so
     every slot gets work. On 2026-11-24 a fill-in's last five 1080p VVenC encodes (up to 14 min
-    each) came last, on 2 boxes, and set its end."""
+    each) came last, on 2 boxes, and set its end.
+
+    Oldest request first: a job may carry `queue_seq` (a warm pool's request number, devpool.py),
+    and lower numbers go out first, longest first within one. Round-robin across a pool's ~140
+    requests made every verdict land at once, ~45 min after submission, so sequential chains
+    waited on everyone's speculation (2026-11-28); request by request, verdicts come back in
+    submission order. Jobs without it (a benchmark run) keep pure longest first."""
 
     def __init__(self, jobs: list[dict], slots: int = 1) -> None:
         self.lock, self.slots = threading.Lock(), slots
-        self.pending = sorted(jobs, key=lambda j: -j.get("expected_s", 1.0))
+        self.pending = sorted(jobs, key=queue_order)
         self.by_id = {j["id"]: j for j in jobs}
         self.inflight: dict[str, dict[str, dict]] = {}
         self.settled: set[str] = set()
         self.total = len(jobs)
         self.failures: dict[str, list[str]] = defaultdict(list)  # id -> one reason per box
         self.quarantined: dict[str, str] = {}
+        self.releases: dict[str, int] = {}  # id -> times handed back unsettled (`release`)
+
+    def add(self, jobs: list[dict]) -> None:
+        """More jobs, queued after those pending (a warm pool's later screens:
+        tools/bench/devpool.py)."""
+        with self.lock:
+            fresh = [j for j in jobs if j["id"] not in self.by_id]
+            self.by_id.update((j["id"], j) for j in fresh)
+            self.total += len(fresh)
+            self.pending = sorted(self.pending + fresh, key=queue_order)
+
+    def cancel(self, ids: set[str]) -> int:
+        """Drop the pending jobs among `ids` (a cancelled screen's, tools/bench/devpool.py):
+        they are quarantined as cancelled; jobs already on a box finish. How many dropped."""
+        with self.lock:
+            dropped = [j for j in self.pending if j["id"] in ids]
+            self.pending = [j for j in self.pending if j["id"] not in ids]
+            for job in dropped:
+                self.quarantined[job["id"]] = "cancelled (devpool cancel)"
+            return len(dropped)
+
+    def adopt_settled(self, jobs: list[dict]) -> None:
+        """Jobs an earlier driver of the same pool already settled (their records and streams
+        on the PC, tools/bench/devpool.py): known and settled, never handed out again."""
+        with self.lock:
+            fresh = [j for j in jobs if j["id"] not in self.by_id]
+            self.by_id.update((j["id"], j) for j in fresh)
+            self.total += len(fresh)
+            ids = {j["id"] for j in jobs}
+            self.settled |= ids
+            self.pending = [j for j in self.pending if j["id"] not in ids]
+
+    def idle(self) -> bool:
+        """Nothing pending and nothing in flight on any box."""
+        with self.lock:
+            return not self.pending and not any(self.inflight.values())
 
     def fail(self, box: str, job_id: str, reason: str) -> None:
         """A job failed on `box` (V9, V21, its timeout): back to pending, or quarantined once
@@ -323,15 +464,24 @@ class WorkQueue:
             if len(self.failures[job_id]) >= QUARANTINE_AFTER:
                 self.quarantined[job_id] = "; ".join(self.failures[job_id])
             else:
-                self.pending = sorted(self.pending + [job], key=lambda j: -j.get("expected_s", 1.0))
+                self.pending = sorted(self.pending + [job], key=queue_order)
 
     def take(self, box: str, resident: set[str]) -> list[dict] | None:
-        """The next unit for `box`, or None when nothing is pending."""
+        """The next unit for `box`, or None when nothing is pending. Jobs that name a `unit`
+        (a dev screen, tools/bench/devscreen.py) go out as that whole unit, in their
+        `unit_order`: base and candidate of one clip, interleaved on one box and core."""
         with self.lock:
             if not self.pending:
                 return None
             head = self.pending[0]
-            if head.get("expected_s", 1.0) >= UNIT_SECONDS:
+            if head.get("unit"):
+                # one request's unit only: a dev screen names its units by clip, so without the
+                # request number a unit held that clip's jobs of every queued screen and every
+                # request finished only when the whole queue did (2026-11-28)
+                unit = sorted((j for j in self.pending if j.get("unit") == head["unit"]
+                               and j.get("queue_seq", 0) == head.get("queue_seq", 0)),
+                              key=lambda j: j.get("unit_order", 0))
+            elif head.get("expected_s", 1.0) >= UNIT_SECONDS:
                 unit = [head]
             else:
                 left = sum(j.get("expected_s", 1.0) for j in self.pending)
@@ -363,15 +513,30 @@ class WorkQueue:
         with self.lock:
             back = [self.by_id[i] for i in ids if i in self.settled and i in self.by_id]
             self.settled -= {j["id"] for j in back}
-            self.pending = sorted(self.pending + back, key=lambda j: -j.get("expected_s", 1.0))
+            self.pending = sorted(self.pending + back, key=queue_order)
             return len(back)
 
-    def release(self, box: str) -> int:
-        """`box`'s unsettled jobs back to pending, in their longest-first place; how many."""
+    def release(self, box: str, refused: set[str]) -> int:
+        """`box`'s unsettled jobs back to pending, in their longest-first place; how many. A
+        job whose record was refused (`refused`: coded on the box but not settled, e.g. by V6's
+        reference divergence) RELEASE_LIMIT times is quarantined instead (it never settles).
+        A job the box never coded (its inbox when the box ended: a stop, a resize, a reclaim)
+        is not counted (2026-11-29: the pools' restarts and live resizing ended boxes holding
+        units, and whole clips of good screens were quarantined after three such ends)."""
         with self.lock:
             jobs = [j for j in self.inflight.pop(box, {}).values() if j["id"] not in self.settled]
-            self.pending = sorted(self.pending + jobs, key=lambda j: -j.get("expected_s", 1.0))
-            return len(jobs)
+            back = []
+            for job in jobs:
+                if job["id"] in refused:
+                    self.releases[job["id"]] = self.releases.get(job["id"], 0) + 1
+                if self.releases.get(job["id"], 0) >= RELEASE_LIMIT:
+                    self.quarantined[job["id"]] = (
+                        f"its timing refused on {RELEASE_LIMIT} boxes (e.g. V6 reference "
+                        f"divergence): not coded again")
+                else:
+                    back.append(job)
+            self.pending = sorted(self.pending + back, key=queue_order)
+            return len(back)
 
     def held(self, box: str) -> list[dict]:
         with self.lock:
@@ -380,6 +545,12 @@ class WorkQueue:
     def pending_count(self) -> int:
         with self.lock:
             return len(self.pending)
+
+    def unsettled_among(self, ids: set[str]) -> int:
+        """How many of `ids` are neither settled nor quarantined (a warm pool's demand: the
+        jobs of its live requests, devpool.Driver)."""
+        with self.lock:
+            return len(ids - self.settled - set(self.quarantined))
 
     def pending_seconds(self) -> float:
         with self.lock:
@@ -462,7 +633,7 @@ def box_records(box_dir: Path) -> list[dict]:
     return records
 
 
-def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
+def settled_ids(box_dir: Path, keep_streams: bool, divergence: float | None = None) -> set[str]:
     """The jobs a box's downloaded records settle: valid by the report's own rule, checked as
     the records arrive (BP-3.11: bracketed by references, outside V6-refused windows, not
     V7-slow, the box's canaries in line), with the stream itself on the PC when the run keeps
@@ -473,7 +644,8 @@ def settled_ids(box_dir: Path, keep_streams: bool) -> set[str]:
     if not records:
         return set()
     try:
-        valid, _ = report.timed_records(box_dir.name, records)
+        valid, _ = report.timed_records(box_dir.name, records,
+                                        divergence or report.REFERENCE_DIVERGENCE)
     except report.ReportRefusal:  # not judgeable yet (e.g. before its canaries are in)
         return set()
     return {r["id"] for r in valid if not keep_streams or stream_arrived(box_dir, r)}
@@ -504,13 +676,27 @@ class Fleet:
     """The shared state of one run's boxes: the queue, the costs and the stop."""
 
     def __init__(self, a, jobs: list[dict], stop: threading.Event,
-                 planned: list[dict] | None = None) -> None:
+                 planned: list[dict] | None = None, persistent: bool = False,
+                 inbox_units: int | None = None) -> None:
         self.a, self.queue, self.stop = a, WorkQueue(jobs, slots=a.boxes), stop
+        #: A warm pool (tools/bench/devpool.py): its boxes stay up when the queue is empty
+        #: (no END until the driver stops or a box nears its lifetime), and each holds at most
+        #: `inbox_units` units not yet coded, so a screen's units spread over the pool.
+        self.persistent, self.inbox_units = persistent, inbox_units
+        #: The slots that may hold a box: those below `target` (a warm pool sizes it as its
+        #: queue and the quota move, devpool.Sizer); None for every slot (a benchmark run).
+        self.target: int | None = None
+        # a warm pool serves dev screens: V6's divergence bound is the dev one (report)
+        self.divergence = None
+        if persistent:
+            import report
+            self.divergence = report.DEV_REFERENCE_DIVERGENCE
         self.planned = planned if planned is not None else jobs  # the canaries' pool
         self.base = a.run / "series" / a.series
         self.clients = SharedClients()
         self.lock = threading.Lock()
         self.spent, self.running = 0.0, 0
+        self.commitment = COMMITMENTS / f"{os.getpid()}-{id(self)}.json"
         self.failure: str | None = None
         # the rehearsal's forced reclaim: the first box is terminated once it has settled a job
         self.chaos_pending = bool(getattr(a, "chaos", False))
@@ -526,21 +712,30 @@ class Fleet:
 
     def may_launch(self) -> bool:
         """Within the fleet's budget and under the account's stop line, counting each running
-        box at its own cap (the ledger books a box when it ends)."""
-        with self.lock:
+        box at its own cap (the ledger books a box when it ends), this fleet's and every other
+        live fleet's (`COMMITMENTS`)."""
+        with self.lock, CommitmentLock(self.commitment):
             if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
                 return False
-            if account_spent() + (self.running + 1) * self.a.budget > ACCOUNT_STOP_USD:
-                print(f"the account's stop line ${ACCOUNT_STOP_USD:.0f} would be passed: no "
-                      "more boxes")
+            stop_line = account_stop_usd()
+            others = committed_elsewhere(self.commitment)
+            if account_spent() + others + (self.running + 1) * self.a.budget > stop_line:
+                print(f"the account's stop line ${stop_line:.0f} would be passed (other "
+                      f"fleets hold ${others:.2f} of it): no more boxes")
                 return False
             self.running += 1
+            record_commitment(self.commitment, self.running * self.a.budget)
             return True
 
     def ended(self, cost: float) -> None:
-        with self.lock:
+        with self.lock, CommitmentLock(self.commitment):
             self.running -= 1
             self.spent += cost
+            record_commitment(self.commitment, self.running * self.a.budget)
+
+    def wanted(self, index: int) -> bool:
+        """Whether slot `index` may hold a box now (`target`)."""
+        return self.target is None or index < self.target
 
     def record(self, row: dict) -> None:
         """The pool and outcome of each box (BP-3.11 rule 4), for the audit."""
@@ -566,6 +761,7 @@ class BoxFeed:
     def __init__(self, fleet: Fleet, s: Session, name: str, pinned: str) -> None:
         self.fleet, self.s, self.name, self.pinned = fleet, s, name, pinned
         self.clips: dict[str, int] = {}  # name -> bytes, in use order
+        self.binaries: set[str] = set()  # the jobs' own builds sent to the box (`ensure_binary`)
         self.units, self.ended = 0, False
 
     def ensure_clip(self, job: dict) -> None:
@@ -583,8 +779,24 @@ class BoxFeed:
         put_clip(self.s, self.fleet.a.run, name)
         self.clips[name] = clip_bytes(job)
 
+    def ensure_binary(self, job: dict) -> None:
+        """A job's own build (`binary_source` on the PC, a warm pool's screens), onto the box's
+        bin/ once, under the name its argv uses; box.py checks its `binary_sha256` (V2)."""
+        source = job.get("binary_source")
+        if not source:
+            return
+        name = Path(job["argv"][0]).name
+        if name in self.binaries:
+            return
+        with open(source, "rb") as f:
+            self.s.ssh(f"cat > bench/bin/{name}.part && chmod +x bench/bin/{name}.part && "
+                       f"mv bench/bin/{name}.part bench/bin/{name}", stdin=f)
+        self.binaries.add(name)
+
     def send(self, unit: list[dict]) -> None:
         self.ensure_clip(unit[0])
+        for job in unit:
+            self.ensure_binary(job)
         self.write(f"bench/inbox/unit-{self.units:05d}.json", json.dumps(unit))
         self.units += 1
 
@@ -601,19 +813,28 @@ class BoxFeed:
         boxes whose units were shorter than a reference interval)."""
         if self.ended:
             return
+        # a slot over a warm pool's target takes nothing more and ends (devpool.Sizer)
         near_end = utc_minutes_since(self.s.launched) > \
-            self.fleet.a.lifetime - LIFETIME_MARGIN_MIN
+            self.fleet.a.lifetime - LIFETIME_MARGIN_MIN or \
+            not self.fleet.wanted(slot_index(self.name))
 
         def uncoded_s() -> float:
             return sum(j.get("expected_s", 1.0) for j in self.fleet.queue.held(self.name)
                        if j["id"] not in recorded)
 
-        while not near_end and uncoded_s() < INBOX_SECONDS:
+        def room() -> bool:
+            if self.fleet.inbox_units is None:
+                return uncoded_s() < INBOX_SECONDS
+            units = {j.get("unit") for j in self.fleet.queue.held(self.name)
+                     if j["id"] not in recorded}
+            return len(units) < self.fleet.inbox_units
+
+        while not near_end and room():
             unit = self.fleet.queue.take(self.name, set(self.clips))
             if unit is None:
                 break
             self.send(unit)
-        if near_end or self.fleet.queue.pending_count() == 0:
+        if near_end or (self.fleet.queue.pending_count() == 0 and not self.fleet.persistent):
             self.write("bench/inbox/END", "")
             self.ended = True
 
@@ -621,6 +842,18 @@ class BoxFeed:
 def utc_minutes_since(moment) -> float:
     import datetime
     return (datetime.datetime.now(datetime.timezone.utc) - moment).total_seconds() / 60
+
+
+def record_count(box_dir: Path) -> int:
+    """How many records (jobs, references, canaries) a box has written so far."""
+    path = box_dir / "encodes.jsonl"
+    return path.read_text().count("\n") if path.exists() else 0
+
+
+def record_stall_minutes(held: list[dict]) -> float:
+    """How long a box holding `held` may go without a record (RECORD_STALL_MIN)."""
+    longest = max((j.get("expected_s", 1.0) for j in held), default=0.0)
+    return max(RECORD_STALL_MIN, RECORD_STALL_JOBS * longest / 60)
 
 
 def recorded_ids(box_dir: Path) -> set[str]:
@@ -637,13 +870,17 @@ def recorded_ids(box_dir: Path) -> set[str]:
     return ids
 
 
+def slot_index(name: str) -> int:
+    """The slot of a box name (`box<slot>-<started>-<attempt>`)."""
+    return int(name.removeprefix("box").split("-")[0])
+
+
 def loaded_slot(name: str, share: float) -> bool:
     """The packing test (owner, 2026-11-24): every round(1/share)-th slot's boxes carry
     background load on their idle cores; none at share 0."""
     if share <= 0:
         return False
-    slot_index = int(name.removeprefix("box").split("-")[0])
-    return slot_index % max(1, round(1 / share)) == 0
+    return slot_index(name) % max(1, round(1 / share)) == 0
 
 
 #: Canaries are short jobs (each is coded 3 times at 3 points of a box's run): the ones whose
@@ -694,7 +931,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
     local = fleet.base / name
     keep = not a.discard_streams
     first = fleet.queue.take(name, set())
-    if first is None:
+    if first is None:  # another slot took the last unit: its launch was never made
+        fleet.ended(0.0)
         return "done"
     row: dict = {"box": name, "type": a.types[0], "preferred_zone": zone}
     session: list[Session] = []
@@ -726,12 +964,12 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
         s = session[0] if session else None
         cost = (s.price or 0.0) * utc_minutes_since(s.launched) / 60 \
             if s is not None and s.launched else 0.0  # the ledger books the exact cost
-        final = settled_ids(local, keep)
+        final = settled_ids(local, keep, fleet.divergence)
         fleet.queue.settle(name, final)
         coded = {r["id"] for r in box_records(local) if "stream_sha256" in r
                  and "canary" not in r and "reference" not in r}
         row["unsettled"] = fleet.queue.unsettle(coded - final)
-        row["released"] = fleet.queue.release(name)
+        row["released"] = fleet.queue.release(name, coded - final)
         row["cost_estimate"] = round(cost, 4)
         fleet.record(row)
         fleet.ended(cost)
@@ -741,6 +979,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
               keep: bool) -> str:
     """Poll the box every POLL_S: checkpoint its new records, settle them, keep it fed."""
     last_growth, size = utc_minutes_since(s.launched), ""
+    last_record, records = last_growth, 0
     while True:
         if fleet.stop.wait(POLL_S):
             close_box(s, local, keep, fleet, name)
@@ -755,7 +994,7 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             s.follow_host_address()
             continue
         s.download_new("bench/out", local, CHECKPOINT)
-        settled = settled_ids(local, keep)
+        settled = settled_ids(local, keep, fleet.divergence)
         fleet.queue.settle(name, settled)
         for r in box_records(local):
             if "failed" in r:
@@ -773,6 +1012,13 @@ def watch_box(fleet: Fleet, s: Session, feed: BoxFeed, name: str, local: Path,
             size, last_growth = log_size.strip(), now
         elif now - last_growth > BOX_STALL_MIN:
             raise BoxLost(f"its log was silent for {BOX_STALL_MIN} min")
+        held = fleet.queue.held(name)
+        count = record_count(local)
+        if count != records or not held:
+            records, last_record = count, now
+        elif fleet.persistent and now - last_record > record_stall_minutes(held):
+            raise BoxLost(f"no record for {now - last_record:.0f} min while holding "
+                          f"{len(held)} jobs")
         feed.top_up(recorded_ids(local))
 
 
@@ -794,7 +1040,7 @@ def close_box(s: Session, local: Path, keep: bool, fleet: Fleet, name: str) -> N
                 break
             time.sleep(POLL_S / 3)
         s.download_new("bench/out", local, CHECKPOINT)
-        fleet.queue.settle(name, settled_ids(local, keep))
+        fleet.queue.settle(name, settled_ids(local, keep, fleet.divergence))
     except (subprocess.SubprocessError, RuntimeError, OSError) as error:
         print(f"{name}: closing failed ({error}); its unsettled jobs go back to the queue")
 
@@ -849,11 +1095,23 @@ def slot(fleet: Fleet, index: int) -> None:
     from botocore.exceptions import BotoCoreError, ClientError
     barren, attempt = 0, 0
     while barren < MAX_ATTEMPTS:
-        if fleet.stop.is_set() or fleet.queue.pending_count() == 0:
+        if fleet.stop.is_set():
             return
+        if fleet.queue.pending_count() == 0 or not fleet.wanted(index):
+            if not fleet.persistent:
+                return
+            # a warm pool's slot launches again when work arrives and the target holds it
+            fleet.stop.wait(POLL_S)
+            continue
         if not fleet.may_launch():
-            print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
-            return
+            if not fleet.persistent:
+                print(f"slot {index}: the fleet budget ${fleet.a.fleet_budget:.2f} is reached")
+                return
+            # a warm pool's slot waits for room (a raised stop line, a ledger correction or
+            # boxes ending): 2026-11-29, slots that ended at the line left a pool with a target
+            # of 25 and no box once the line had room again
+            fleet.stop.wait(BUDGET_WAIT_S)
+            continue
         name = f"box{index}-{fleet.started}-{attempt}"
         zone = fleet.zones[(index + attempt) % len(fleet.zones)]
         attempt += 1
@@ -862,15 +1120,22 @@ def slot(fleet: Fleet, index: int) -> None:
             outcome = serve_box(fleet, name, zone)
             print(f"{name}: {outcome}")
         except BoxRefused as why:
-            fleet.failure = f"{name}: {why}"
-            fleet.stop.set()
-            raise
+            if not fleet.persistent:
+                fleet.failure = f"{name}: {why}"
+                fleet.stop.set()
+                raise
+            # a warm pool serves many screens: the box's jobs went back to the queue when it
+            # ended (a poison job is quarantined after RELEASE_LIMIT boxes) and the pool goes
+            # on (2026-11-29: one clip short of its window, V9, ended the whole c8i pool)
+            print(f"{name}: refused ({why}); replacing")
         except (*LOST_BOX_ERRORS, ClientError, BotoCoreError) as why:
             print(f"{name}: {type(why).__name__}: {(str(why).splitlines() or ['?'])[0]}; replacing")
             if isinstance(why, NoCapacity) and not fleet.zone_fallback:
                 fleet.zone_fallback = True
                 print(f"no capacity in the allowed zones: {', '.join(AVOID_ZONES)} allowed too")
-        barren = 0 if len(fleet.queue.settled) > before else barren + 1
+        # a box ended by a warm pool's shrink (devpool.Sizer) is no failure of its slot
+        useful = len(fleet.queue.settled) > before or not fleet.wanted(index)
+        barren = 0 if useful else barren + 1
     print(f"slot {index}: {MAX_ATTEMPTS} boxes in a row settled nothing; giving up")
 
 
@@ -1347,12 +1612,15 @@ def merge_scores(dirs: list[Path], base: Path) -> None:
 PRUNE_OWNER = "tools.bench.fleet"
 
 
-def prune(run: Path, series: str) -> tuple[int, int]:
-    """Delete the series' scored Fixed QP streams, path by path, each through the retention
-    guard; returns (files, bytes) removed."""
+def prune(run: Path, series: str, modes: tuple[str, ...] = ("qp",)) -> tuple[int, int]:
+    """Delete the series' scored streams of `modes` (default Fixed QP, BP-3.5; a dev screen
+    prunes all its streams once judged), path by path, each through the retention guard;
+    returns (files, bytes) removed."""
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.retention import guard
     base = run / "series" / series
+    if not (base / "encodes.jsonl").exists():  # nothing coded (a cancelled pool request)
+        return 0, 0
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     encodes = {}
     for line in (base / "encodes.jsonl").read_text().splitlines():
@@ -1364,7 +1632,7 @@ def prune(run: Path, series: str) -> tuple[int, int]:
     for job_id, enc in encodes.items():
         scored_hash = good.get(job_id)
         path = base / enc["stream"]
-        if jobs.get(job_id, {}).get("mode") != "qp" or not scored_hash or not path.exists():
+        if jobs.get(job_id, {}).get("mode") not in modes or not scored_hash or not path.exists():
             continue
         if scored_hash != enc["stream_sha256"] or enc.get("bytes") is None:
             continue
@@ -1607,6 +1875,11 @@ def check_gate(a) -> None:
     """RCA R1: a full launch needs a passed rehearsal and an approved envelope on the same tools
     version; `--ungated REASON` overrides, printed and recorded."""
     if getattr(a, "rehearsal", False):
+        return
+    if getattr(a, "dev_screen", False):
+        # a dev screen (tools/bench/devscreen.py) is planned and gated by its own launch plan
+        # (nceval.launch); it measures one change against its base, never a published figure
+        say("dev screen: no rehearsal gate (the screen's own launch plan bounds it)")
         return
     tools = tools_version()
     why = gate_refusal(tools)
@@ -2424,10 +2697,10 @@ def preflight(a) -> None:
     envelope = estimate * (1 + ENVELOPE_MARGIN)
     print(f"cost estimate ${estimate:.2f}; envelope to approve ${envelope:.2f} "
           f"(+{ENVELOPE_MARGIN:.0%})")
-    spent = account_spent()
+    spent, stop_line = account_spent(), account_stop_usd()
     print(f"account: ${spent:.2f} booked; with the envelope ${spent + envelope:.2f} "
-          f"(stop line ${ACCOUNT_STOP_USD:.0f})")
-    if spent + envelope > ACCOUNT_STOP_USD:
+          f"(stop line ${stop_line:.0f})")
+    if spent + envelope > stop_line:
         failures.append("the envelope passes the account's stop line")
     streams = sum(expected_stream_bytes(job) for run in a.runs
                   for job in json.loads((run / "jobs.json").read_text()))
@@ -2693,6 +2966,9 @@ def add_run_args(rn) -> None:
                     help="(run, half) the chip's other runs, in priority order: a machine "
                          "whose own run is done (or served elsewhere) takes the next unfinished, "
                          "unclaimed one instead of ending")
+    rn.add_argument("--dev-screen", action="store_true",
+                    help="(run) a dev screen's fleet (tools/bench/devscreen.py): gated by the "
+                         "screen's own launch plan, not by a benchmark rehearsal")
     rn.add_argument("--lifetime", type=int, default=90)
     rn.add_argument("--root-gb", type=int, default=16)
 

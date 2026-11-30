@@ -22,19 +22,20 @@ use core::arch::x86_64::{
     _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
     _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
     _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
-    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_packus_epi32,
-    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
-    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_ps, _mm256_storeu_si256,
-    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_or_si256,
+    _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setr_epi64x,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_ps, _mm256_slli_epi64,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use crate::simd::avx2::{I16x8, I16x16};
 
 use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
-    normalise_satd_4x4, normalise_satd_8x8,
+    ac_energy_8x8, normalise_satd_8x8,
 };
 
 /// The AVX2 kernel table.
@@ -63,6 +64,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
+        ac_energy_8x8: ac_energy_8x8_tiles,
     }
 }
 
@@ -234,9 +236,83 @@ unsafe fn sad_x4_w64(
     [0, 1, 2, 3].map(|i| left[i] + right[i])
 }
 
-/// [`sad_quads_8x8`] for each block along a row.
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sad_quads_8x8_row(
+unsafe fn quad_pair(src: *const u8, ss: usize, rf: *const u8, rs: usize) -> (__m256i, __m256i) {
+    // SAFETY: the caller covers both complete rows in both planes.
+    let (a0, a1, b0, b1) = unsafe {
+        (
+            _mm256_loadu_si256(src.cast()),
+            _mm256_loadu_si256(src.add(ss).cast()),
+            _mm256_loadu_si256(rf.cast()),
+            _mm256_loadu_si256(rf.add(rs).cast()),
+        )
+    };
+    (
+        _mm256_sad_epu8(_mm256_unpacklo_epi32(a0, a1), _mm256_unpacklo_epi32(b0, b1)),
+        _mm256_sad_epu8(_mm256_unpackhi_epi32(a0, a1), _mm256_unpackhi_epi32(b0, b1)),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn quad_half(src: *const u8, ss: usize, rf: *const u8, rs: usize) -> __m256i {
+    // SAFETY: the caller covers four complete rows in both planes.
+    let ((a, b), (c, d)) = unsafe {
+        (
+            quad_pair(src, ss, rf, rs),
+            quad_pair(src.add(2 * ss), ss, rf.add(2 * rs), rs),
+        )
+    };
+    // All useful sums are at the bottom of each qword. Put two blocks'
+    // corresponding left/right sums in adjacent dwords.
+    _mm256_or_si256(
+        _mm256_add_epi16(a, c),
+        _mm256_slli_epi64::<32>(_mm256_add_epi16(b, d)),
+    )
+}
+
+/// SADs of the four 4×4 quadrants along a row of 8×8 blocks.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn sad_quads_8x8_row(
+    src: &[u8],
+    ss: usize,
+    rf: &[u8],
+    rs: usize,
+    out: &mut [[u16; 4]],
+) {
+    if out.len() > super::PAIRED_SAD_ROW_LIMIT {
+        // SAFETY: forward the row contract to the large-row kernel.
+        unsafe { sad_quads_row_large(src, ss, rf, rs, out) };
+        return;
+    }
+    let order = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7,
+        10, 11, 14, 15,
+    );
+    let (packets, tail) = out.as_chunks_mut::<4>();
+    // SAFETY: the row contract covers each 32-byte packet and the tail.
+    unsafe {
+        for (packet, quads) in packets.iter_mut().enumerate() {
+            let column = 32 * packet;
+            let a = src.as_ptr().add(column);
+            let b = rf.as_ptr().add(column);
+            let top = quad_half(a, ss, b, rs);
+            let bottom = quad_half(a.add(4 * ss), ss, b.add(4 * rs), rs);
+            let pixels = _mm256_shuffle_epi8(_mm256_packus_epi32(top, bottom), order);
+            _mm256_storeu_si256(quads.as_mut_ptr().cast(), pixels);
+        }
+        for (i, quads) in tail.iter_mut().enumerate() {
+            let column = 32 * packets.len() + 8 * i;
+            *quads = sad_quads_8x8(&src[column..], ss, &rf[column..], rs);
+        }
+    }
+}
+
+/// Large rows use the single-row byte-difference schedule.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+unsafe fn sad_quads_row_large(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -832,23 +908,35 @@ unsafe fn satd_4x4_tiles(
 ) -> u32 {
     if w == 4 && h == 4 {
         // SAFETY: the checked source and reference cover one full tile.
-        let sum =
-            unsafe { hadamard_4x4_abs_sum(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
-        return normalise_satd_4x4(sum);
+        return unsafe { satd_4x4_tile(src.as_ptr(), src_stride, rf.as_ptr(), ref_stride) };
     }
+    // SAFETY: the checked source and reference cover the tiled block.
+    unsafe { satd_4x4_multi_tiles(src, src_stride, rf, ref_stride, w, h) }
+}
+
+// Keep the tile-loop register saves off the single-tile path.
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+unsafe fn satd_4x4_multi_tiles(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    w: usize,
+    h: usize,
+) -> u32 {
     let mut total = 0;
     for ty in (0..h).step_by(4) {
         for tx in (0..w).step_by(4) {
             // SAFETY: the 4x4 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_4x4_abs_sum(
+            total += unsafe {
+                satd_4x4_tile(
                     src.as_ptr().add(ty * src_stride + tx),
                     src_stride,
                     rf.as_ptr().add(ty * ref_stride + tx),
                     ref_stride,
                 )
             };
-            total += normalise_satd_4x4(sum);
         }
     }
     total
@@ -906,14 +994,97 @@ pub(super) unsafe fn satd_8x8_tiles(
     total
 }
 
-/// Unnormalised Hadamard absolute sum of one 4x4 difference tile.
+/// AC energy of each 8x8 tile (`ac_energy_8x8`): pairs of horizontally
+/// adjacent tiles share a 256-bit register, one per 128-bit lane, as in
+/// [`satd_8x8_tiles`]; an odd last column takes one 128-bit tile. The DC of
+/// each tile is the sum of its widened rows.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn ac_energy_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    out: &mut [u32],
+) {
+    let columns = w / 8;
+    for ty in 0..h / 8 {
+        let row = &mut out[ty * columns..(ty + 1) * columns];
+        let origin = ty * 8 * stride;
+        let mut tx = 0;
+        while tx + 2 <= columns {
+            // SAFETY: the 16x8 region at (8 tx, 8 ty) is inside the block.
+            let pair = unsafe { ac_energy_8x8_pair(src.as_ptr().add(origin + tx * 8), stride) };
+            row[tx..tx + 2].copy_from_slice(&pair);
+            tx += 2;
+        }
+        if tx < columns {
+            // SAFETY: the 8x8 tile at (8 tx, 8 ty) is inside the block.
+            row[tx] = unsafe { ac_energy_8x8_tile(src.as_ptr().add(origin + tx * 8), stride) };
+        }
+    }
+}
+
+/// AC energies of two horizontally adjacent 8x8 tiles.
+///
+/// # Safety
+///
+/// Eight rows of sixteen bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn ac_energy_8x8_pair(src: *const u8, stride: usize) -> [u32; 2] {
+    let mut rows = [_mm256_setzero_si256(); 8];
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of both tiles is readable (caller contract).
+        *row = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(src.add(y * stride).cast()) });
+    }
+    // The DC from the widened rows (eight of at most 255 per word: 2040),
+    // so no loaded row outlives the transform (a `vpsadbw` per loaded row
+    // was scheduled after it, the rows spilled).
+    let column_sums = rows[1..]
+        .iter()
+        .fold(rows[0], |a, &b| _mm256_add_epi16(a, b));
+    let dc = _mm256_madd_epi16(column_sums, _mm256_set1_epi16(1));
+    let dc = [
+        sum_i32_lanes(_mm256_castsi256_si128(dc)),
+        sum_i32_lanes(_mm256_extracti128_si256::<1>(dc)),
+    ];
+    let half = super::satd_x86::satd_half(rows.map(I16x16)).0;
+    let sum = _mm256_madd_epi16(half, _mm256_set1_epi16(2));
+    [
+        ac_energy_8x8(sum_i32_lanes(_mm256_castsi256_si128(sum)), dc[0]),
+        ac_energy_8x8(sum_i32_lanes(_mm256_extracti128_si256::<1>(sum)), dc[1]),
+    ]
+}
+
+/// AC energy of one 8x8 tile.
+///
+/// # Safety
+///
+/// Eight rows of eight bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn ac_energy_8x8_tile(src: *const u8, stride: usize) -> u32 {
+    let mut rows = [_mm_setzero_si128(); 8];
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of the tile is readable (caller contract).
+        *row = _mm_cvtepu8_epi16(unsafe { _mm_loadl_epi64(src.add(y * stride).cast()) });
+    }
+    // The DC from the widened rows, as in `ac_energy_8x8_pair`.
+    let column_sums = rows[1..].iter().fold(rows[0], |a, &b| _mm_add_epi16(a, b));
+    let dc = sum_i32_lanes(_mm_madd_epi16(column_sums, _mm_set1_epi16(1)));
+    let half = super::satd_x86::satd_half(rows.map(I16x8)).0;
+    let sum = sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)));
+    ac_energy_8x8(sum, dc)
+}
+
+/// Normalised Hadamard absolute sum of one 4x4 difference tile.
 ///
 /// # Safety
 ///
 /// Four rows of four bytes must be readable at `src` and `rf`.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn hadamard_4x4_abs_sum(
+unsafe fn satd_4x4_tile(
     src: *const u8,
     src_stride: usize,
     rf: *const u8,
@@ -947,8 +1118,10 @@ unsafe fn hadamard_4x4_abs_sum(
     let diff = _mm_sub_epi16(lo, hi);
     let even = _mm_unpacklo_epi64(sum, diff);
     let odd = _mm_unpackhi_epi64(sum, diff);
+    // Each last-stage pair contributes |a+b| + |a-b| = 2*max(|a|, |b|).
+    // The 4x4 normalisation divides that even sum by two.
     let half = _mm_max_epi16(_mm_abs_epi16(even), _mm_abs_epi16(odd));
-    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)))
+    sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(1)))
 }
 
 /// Unnormalised Hadamard absolute sum of one 8x8 difference tile.

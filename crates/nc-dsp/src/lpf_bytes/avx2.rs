@@ -18,7 +18,7 @@ use core::arch::x86_64::{
 #[derive(Clone, Copy)]
 pub(crate) struct B(pub(super) __m128i);
 #[derive(Clone, Copy)]
-pub(crate) struct W(__m128i);
+pub(crate) struct W(pub(crate) __m128i);
 impl Bytes for B {
     type W = W;
     #[inline(always)]

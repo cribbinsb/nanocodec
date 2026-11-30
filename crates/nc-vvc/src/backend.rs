@@ -280,6 +280,10 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 /// every pan frame, 150 kbps: 2.8x the target). The start-up lookahead's
 /// first-key cap is HEVC's 0.5 buffers.
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
+    // 0.82 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.066,
     max_quantizer: headers::MAX_QP,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -392,6 +396,10 @@ pub struct VvcBackend {
     /// being coded uses (`select_reference`): 1 is the second reference.
     active_ref: u8,
     lambda: f32,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     dsp: Dsp,
     motion: MotionGrid,
     items: Vec<syntax::Item>,
@@ -417,6 +425,7 @@ pub struct VvcBackend {
     cached_luma_samples: Vec<u8>,
     /// Each plane's inter prediction of the CU being coded (kept allocated).
     inter_predictions: [Vec<u8>; 3],
+    unit_prediction: Vec<u8>,
     /// Luma predictions of the motion choice's candidates, which it
     /// prices through a shared reference (kept allocated): the one being
     /// ranked, and the cheapest off-grid merge candidate so far, which its
@@ -658,6 +667,8 @@ fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers:
 }
 
 impl CodecBackend for VvcBackend {
+    type LeafChoices = ();
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
@@ -697,18 +708,10 @@ impl CodecBackend for VvcBackend {
     // thirds): pan_bdd +0.07 / 0.00 / +0.08 dB, chirla -0.20 / -0.09 /
     // -0.04 dB (YUV -0.06): no drift.
     // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
-    // frame (HEVC's profile), plus full mode decision against the unified
-    // plan's second reference (`refs.second_full`, `structure.secondary_min_depth`,
-    // matching HEVC/AV1/VP9; 2026-11-24, Brief 20). Pool draw fixedqp-2026-11-24
-    // (n=24): medium 150 f J -0.4% [-0.8, -0.2], 600 f -0.4% [-0.6, -0.2] (every
-    // metric and every class improves); c8i/c8g fixed-QP CPU +1.10% / +1.32%
-    // (mean +1.21%; -0.31% J / 1% CPU vs medium front slope -0.088). CBR is untouched.
-    // docs/analysis/fixed-qp-medium-slower-2026-11-24.md.
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
-        ("rate.cadence_static_scaling", 0.0),
-        ("refs.second_full", 1.0),
-        ("structure.secondary_min_depth", 0.0),
-    ];
+    // frame (HEVC's profile). Fixed QP, matched QP (nceval.fixedqp, two pool
+    // draws of 16 clips): J -1.0% [-1.9, -0.1] and -1.0% [-1.6, -0.4]; CPU
+    // unchanged. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
@@ -1059,6 +1062,32 @@ impl CodecBackend for VvcBackend {
         ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
         ("decision.subpel_seed_shift_size", -0.005_502_83),
         ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
+        // MC-confidence QP concentration on cadence base frames (e26b2447d), on the
+        // above: medium dJ -0.34 %, dCPU +0.50 / +0.46 %, score -0.25 [-0.58, +0.04] /
+        // -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0,
+        // as do the unscreened Faster, Slow, Slower and Veryslow.
+        ("rate.base_mc_aq_qp", 4.0),
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its
+        // 0.4, rising to 1.0 on fixed-camera scenes. Timed dev screen
+        // on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4:
+        // +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most
+        // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first
+        // key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
+        ("rate.key_cap_buffer", 0.7),
+        ("rate.key_cap_buffer_still", 1.0),
+        // 8x8 inter CUs where finer motion pays (`fine_floor.rs`), HEVC's gate
+        // (docs/analysis/salvage-review-2026-11-29.md): per superblock the floor is 8x8 where
+        // the 8x8 vectors' SAD is at least 5 % under the 16x16 vectors' (motion gain 1, bias
+        // -0.05), less the camera's motion (camera -1), else 16x16; the shared engine gate, the
+        // values as HEVC's (no VVC syntax reason to differ). Adoption screen on families the
+        // design clips did not come from (draw 2026-11-29, 61 clips, both chips, k 0.184):
+        // dJ -1.59 %, dCPU +4.19 / +3.49 %, score -0.82 / -0.95, upper bound -0.33. Slow takes
+        // it unscreened (between medium and slower's ungated 8x8 floor); faster and fast pin the
+        // plain 16x16 floor (unscreened); slower and veryslow keep their ungated 8x8 floor.
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,
@@ -1113,6 +1142,9 @@ impl CodecBackend for VvcBackend {
             0
         }
     }
+
+    // A flat field-by-field initialisation of the backend's state.
+    #[allow(clippy::too_many_lines)]
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
@@ -1191,6 +1223,7 @@ impl CodecBackend for VvcBackend {
             cached_luma: None,
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
+            unit_prediction: Vec::new(),
             rd_prediction: std::cell::RefCell::default(),
             rd_best_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
@@ -1202,6 +1235,7 @@ impl CodecBackend for VvcBackend {
             references: References::new(config.temporal_layers, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
+            psy_rd: None,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
                 geometry.coded_width,
@@ -1302,7 +1336,7 @@ impl CodecBackend for VvcBackend {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
             &self.dsp,
-            source,
+            (source, None),
             reference,
             (block, mv, None),
             &self.contexts.coeff,
@@ -1313,7 +1347,7 @@ impl CodecBackend for VvcBackend {
         // reference between CU decisions (`encode_block` restores it).
         debug_assert_eq!(self.active_ref, PRIMARY_REF_IDX);
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
-        Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
+        Some(sse + self.lambda * (coefficient_bits + mode_bits))
     }
 
     // Merge candidates off the quarter-sample grid (merged from affine
@@ -1369,6 +1403,10 @@ impl CodecBackend for VvcBackend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// The pricing predicts from the primary reference only.
@@ -1664,7 +1702,7 @@ impl CodecBackend for VvcBackend {
         let max_tb_log2 = self.tools.max_tb_log2();
         let count = transform_tree::count(block, max_tb_log2);
         let quantizers = self.quantizers();
-        let mut unit_prediction = Vec::new();
+        let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         let mut mts = 0;
         let search_mts = self
@@ -1710,13 +1748,14 @@ impl CodecBackend for VvcBackend {
                         &unit_prediction
                     }
                     None => {
-                        unit_prediction = crate::intra::prediction(
+                        crate::intra::prediction_into(
                             &self.dsp,
                             reconstruction,
                             Some(&self.motion),
                             plane,
                             (&tu, block),
                             direction,
+                            &mut unit_prediction,
                         );
                         &unit_prediction
                     }
@@ -1733,6 +1772,7 @@ impl CodecBackend for VvcBackend {
             }
             self.inter_predictions[plane as usize] = buffer;
         }
+        self.unit_prediction = unit_prediction;
         let residual =
             transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2()).any();
         let qp_delta = self.end_block_qp(block, residual);

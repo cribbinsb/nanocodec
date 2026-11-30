@@ -1,5 +1,10 @@
 //! H.264 4×4 intra samples and the packed adjacent averages from libavc.
 
+#[cfg(target_arch = "x86_64")]
+mod axial_avx2;
+#[cfg(target_arch = "aarch64")]
+mod axial_neon;
+
 use crate::Isa;
 
 use super::h264_intra_8x8_mode::{
@@ -149,6 +154,43 @@ pub struct H264Intra4x4Refs {
     table: [u8; 32],
 }
 
+/// Try the three basic modes from one transformed source. The selected
+/// implementation requires both borders and leaves other blocks to the
+/// regular per-mode predictor.
+#[inline]
+pub(crate) fn axial_satd(
+    isa: Isa,
+    src: &nc_common::PlaneView<'_>,
+    refs: &H264Intra4x4Refs,
+) -> Option<[u32; 3]> {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let kernel: unsafe fn(*const u8, usize, [u8; 4], [u8; 4]) -> [u32; 3] = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Avx512 => axial_avx2::axis_satd,
+            #[cfg(target_arch = "aarch64")]
+            isa if isa.has_neon() => axial_neon::axis_satd,
+            _ => return None,
+        };
+        let edges = &refs.edges;
+        if !(edges.has_top && edges.has_left) {
+            return None;
+        }
+        let block = crate::BlockSize::new(4, 4).expect("4x4 is a kernel size");
+        crate::dispatch::check_covers(block, src, "source");
+        let top = core::array::from_fn(|i| edges.line[TOP + i]);
+        let left = core::array::from_fn(|i| edges.line[LEFT - i]);
+        // SAFETY: the kernel matches the checked ISA and the source view
+        // covers four rows of four bytes.
+        Some(unsafe { kernel(src.data().as_ptr(), src.stride(), top, left) })
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = (isa, src, refs);
+        None
+    }
+}
+
 type PrepareFn = unsafe fn(&[u8; 16]) -> [u8; 32];
 type SelectFn = unsafe fn(&[u8; 32], usize) -> [u8; 16];
 type SingleFn = unsafe fn(&[u8; 16], usize) -> [u8; 16];
@@ -166,7 +208,7 @@ impl Kernels {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 | Isa::Avx512 => x86::KERNELS,
             #[cfg(target_arch = "aarch64")]
-            Isa::Neon | Isa::Sve2 => neon::KERNELS,
+            isa if isa.has_neon() => neon::KERNELS,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             Isa::Simd128 => wasm::KERNELS,
             _ => Self {

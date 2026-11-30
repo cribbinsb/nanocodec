@@ -268,10 +268,11 @@ impl Intra4x4Rdo<'_, '_> {
             }
             return best.expect("DC is always allowed");
         }
+        let evaluate = mode_evaluator(dsp, src, neighbours, predicted, rd.satd_lambda);
         let mut ranked = [(DC, [0; 16], f32::INFINITY); MODE_COUNT as usize];
         let mut count = 0;
         for m in allowed {
-            ranked[count] = evaluate_mode(dsp, src, neighbours, (predicted, rd.satd_lambda), m);
+            ranked[count] = evaluate(m);
             count += 1;
         }
         let ranked = &mut ranked[..count];
@@ -502,6 +503,33 @@ fn evaluate_mode(
     (m, pred, dsp.satd(block4, src, &view) as f32 + lambda * bits)
 }
 
+/// Evaluate the three basic modes together where supported. Keeping the
+/// order in the callers preserves the existing tie rules.
+#[inline]
+fn mode_evaluator<'a>(
+    dsp: &'a Dsp,
+    src: &'a PlaneView<'_>,
+    neighbours: &'a Neighbours,
+    predicted: u8,
+    lambda: f32,
+) -> impl Fn(u8) -> ModeChoice + 'a {
+    let basic = dsp.h264_intra_4x4_axial_satd(src, &neighbours.refs);
+    move |mode| {
+        if mode <= DC
+            && let Some(basic) = &basic
+        {
+            let prediction = neighbours.predict(dsp, mode);
+            let satd = basic[usize::from(mode)];
+            return (
+                mode,
+                prediction,
+                satd as f32 + lambda * mode_bits(mode, predicted),
+            );
+        }
+        evaluate_mode(dsp, src, neighbours, (predicted, lambda), mode)
+    }
+}
+
 /// The cheaper of two mode choices (the first on a tie).
 fn better(a: ModeChoice, b: ModeChoice) -> ModeChoice {
     if b.2 < a.2 { b } else { a }
@@ -516,7 +544,7 @@ fn best_of_all_modes(
     predicted: u8,
     lambda: f32,
 ) -> ModeChoice {
-    let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
+    let evaluate = mode_evaluator(dsp, src, neighbours, predicted, lambda);
     (0..MODE_COUNT)
         .filter(|&m| m != DC && neighbours.allows(m))
         .fold(evaluate(DC), |best, m| better(best, evaluate(m)))
@@ -531,7 +559,7 @@ fn best_mode(
     predicted: u8,
     lambda: f32,
 ) -> ModeChoice {
-    let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
+    let evaluate = mode_evaluator(dsp, src, neighbours, predicted, lambda);
     // Shortlist: the three basic modes and the predicted one, then only
     // the diagonal modes next to the best basic direction.
     let mut best = evaluate(DC);

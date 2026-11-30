@@ -191,7 +191,12 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         let (x, y) = tx.origin;
         let (w, h) = tx.size;
         if let Some(palette) = &self.palette
-            && palette.predict(tx.plane, tx.origin, &mut region(&mut self.recon, tx)?)
+            && palette.predict(
+                self.dsp,
+                tx.plane,
+                tx.origin,
+                &mut region(&mut self.recon, tx)?,
+            )
         {
             return Ok(());
         }

@@ -37,10 +37,6 @@ av1.transform_rd_uv_max_noise_sigma = 1
 decision.codec_subpel_seed_lambdas = 0.1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
-# The tuned -24, ramped in by quantiser (2026-11-28; Faster pool quick L1 J
-# -0.42 % [-0.66, -0.13]; docs/analysis/rate-scaling-audit-2026-11-28.md s8).
-av1.chroma_delta_q = 0
-av1.chroma_delta_q_coarse = -24
 # Fast keeps its own chroma offset, not the engine chroma policy (which the
 # AV1 Default also left 2026-11-11): policy (offset -1) vs this Fast, staged TRAIN J_real k 0.6:
 # +0.3% (dCPU 0; x86 instructions +0.43% more), WORSE
@@ -186,50 +182,27 @@ quant.rd_trim_block = 1
 planner.key_rd_split = 0
 quant.trellis_key = 0
 
-# The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
-# default 0 since the 2026-11-22 bundle): not screened on this rung.
-analysis.zero_gate_cell = 64
-# Period-8 QP cadence (rate.cadence_period, the Default's since 2026-11-24):
-# nceval.train against ef812fa30 (draw 2026-11-24, k 0.1518), L3 J -0.29%
-# [-0.52, -0.11], final check -0.49% [-0.92, -0.25], both BETTER, no guard;
-# c8i / c8g cycles L3 +0.12 / +0.19%, 1/150 -1.02 / -1.23%, 1/300 +0.87 /
-# +0.60%. Base boost and start-up cadence stay pinned as before medium's
-# fixed-QP cadence (base boost 4, no start-up cadence; 2026-11-22), which was
-# screened on medium, slow and slower only.
-rate.cadence_period = 8
+# The zero-vector gates' worst 16x16 cell (f4d740dc2, faster's), replayed 2026-11-29: with leaf
+# penalty 2 and delta_q_res 2 on the key group, timed dev screen (c8i / c8g, k 0.152) -0.95 /
+# -0.91 against -0.75 / -0.81 without it. Medium (-0.02 / -0.08) and slower (+0.15 / +0.15)
+# keep the engine's average.
+analysis.zero_gate_cell = 32
+# Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
+# start-up cadence; 2026-11-22): screened on medium, slow and slower only.
+rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Fixed QP only (`fixed_qp.`): medium's fixed-QP cadence, period 8, base boost 4,
-# no start-up cadence. nceval.fixedqp ab, 600 f, draw fixedqp-2026-11-24, n=24, vs
-# the pins above at period 4: J -1.36% [-1.66, -0.73] (PSNR-YUV -1.55%,
-# VMAF -0.81%, MS-SSIM -1.72%); 150 f -0.18% [-0.28, -0.10].
-fixed_qp.rate.cadence_period = 8
-fixed_qp.rate.cadence_base_boost = 4
-fixed_qp.rate.cadence_startup_period = 0
-# Fixed QP only (`fixed_qp.`; Brief 19, docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# enable second reference (`structure.unified=1`, `secondary_min_depth=0`) and moving-key (+6)
-# at fixed QP, resolving the AV1 fast vs faster fixed-QP inversion. Pool `nceval.fixedqp ab`,
-# draw `fixedqp-2026-11-24`, n=24: 600 f J -2.9% [-3.3, -2.3] (PSNR -3.2%, VMAF -1.8%,
-# MS-SSIM -3.6%); c8i / c8g fixed-QP cycles +5.00 / +5.66% (slope -0.54%/1% vs ladder -0.140%).
-# CBR unchanged.
-fixed_qp.structure.unified = 1
-fixed_qp.structure.secondary_min_depth = 0
-fixed_qp.rate.fixed_qp_moving_key = 6
-
-# The first-key size model's overflow guard (rate.first_key_model 2, trigger 1.10, room aim
-# 0.92; fa8f526d8 / 4b1da4f5e): a first key predicted past 1.10 of its strict room is
-# clamped before coding, sparing most whole-frame first-key re-codes. nceval.train vs the
-# 2026-11-24 head, c8i front k 0.152, CPU on its own encodes: L3 dCPU -1.41 %, J -0.33 %
-# [-0.44, -0.20] n=98; final check dCPU -0.08 / -0.56 % (1/150 / 1/300), J -0.04 %
-# [-0.17, +0.03] n=55; no guard (worst clip pool_otw_lots_064 +2.2 %, periodic pulse +0.28 dB).
-rate.first_key_model = 2
-# Leaf penalty 1 in both modes: the fixed-QP profile codes leaf 2 (screened on medium's
-# fixed QP only, 2026-11-24).
-rate.cadence_leaf_penalty = 1
-
-# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
-# not screened at L3/FC on this rung.
-rate.in_frame = 0
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
-
+# The first key takes the engine's uniform setup (docs/handoff/key-frame-size.md).
+# Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g, k 0.152) and taken from the
+# Default: in-frame rate steering; the key group (key-frame intra bundle, the stillness key cap
+# at 0.7, key CDEF at 2 sets) together -0.51 / -0.45; cadence leaf penalty 2 with delta_q_res 2
+# on it -0.75 / -0.81. Cadence depth above 1 is inert here (-0.01 / +0.01): the 11-23 values.
+av1.cdef_key_sets = 2
+structure.depth_max = 1
+structure.depth_deep_max_noise = 1.5
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium and slower only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

@@ -76,6 +76,7 @@ use nc_encoder::symbol_cost::symbol_bits;
 mod delta_q;
 mod final_cost;
 mod key_chroma;
+mod leaf_choices;
 mod node_trial;
 mod p_intra;
 mod segments;
@@ -83,6 +84,8 @@ mod stress;
 use crate::segment_id::MAX_SEGMENTS;
 use delta_q::DeltaQ;
 use key_chroma::ChromaChoice;
+pub use leaf_choices::Av1LeafChoices;
+use leaf_choices::{IntraLeaf, LeafChoiceSlots};
 use p_intra::InterFrameIntra;
 use segments::SegmentCoding;
 use stress::RandomSyntax;
@@ -152,6 +155,10 @@ const QINDEX_MAX: u32 = 255;
 /// rates did worse there (H.264 10 fps +0.5%). The periodic-key pulse rises
 /// +0.29 dB (guard 0.25; a 15 fps lowlight clip +0.8 dB).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
+    // 0.93 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.028,
     cadence_scale: 1.4,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -385,6 +392,13 @@ struct CurrentBlock {
     /// Candidate-independent inter syntax cost, before any block CDF updates.
     /// Caching saves 0.22% P instructions on two legal TRAIN points, exact streams.
     inter_base_bits: f32,
+    /// Cached total bits (`inter_base_bits + mode_bits`) for zero-delta modes.
+    nearest_total: f32,
+    global_total: f32,
+    near_total: [f32; MAX_NEAR_INDEX],
+    /// Cached `new_mv(0) + drl(0)` bits for `InterMode::New(0)` (added to
+    /// `mv.bits` before adding `inter_base_bits` to preserve exact f32 order).
+    new0_mode_bits: f32,
 }
 
 /// Coding state that depends on the coded frame size: its size, mode-info and
@@ -592,6 +606,8 @@ pub struct Av1Backend {
     /// The block `try_static_skip` accepted (`av1.still_skip`): the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The leaf choices a replayed re-code hands back, and those coded.
+    leaf_choices: LeafChoiceSlots,
     /// The encoder information metadata OBU payload still to write, after
     /// the next key frame's sequence header (`CodecBackend::set_encoder_info`).
     /// A committed key frame that carried it clears it: it is written once
@@ -618,6 +634,10 @@ pub struct Av1Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     /// The final decision stage's pricing scratch (`final_cost.rs`).
     final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of the coded block.
@@ -634,7 +654,7 @@ pub struct Av1Backend {
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`).
     filter_effort: FilterEffort,
     /// Active first-key refinement frame: disables pre-transform & biased skips.
-    r1_refine: bool,
+    first_key_refine: bool,
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
@@ -945,7 +965,8 @@ nc_encoder::param_group! {
         // Default 0 since 2026-11-28: the tuned -32 (was -24; staged TRAIN
         // proxy-6, AV1 Fast, J -1.58) moved to `chroma_delta_q_coarse`,
         // which ramps it in by quantiser.
-        chroma_delta_q: 0.0, [-64.0, 63.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        chroma_delta_q: -32.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         // As AV2's and VP9's (`nc_encoder::coarse_chroma_extra`): a qindex
         // offset is a step ratio that grows towards fine quantisers (-32 is
@@ -959,7 +980,8 @@ nc_encoder::param_group! {
         // -0.1 % | -2.7 % BD (300-800 kbit/s | 4-9 Mbit/s; lowlight -5.8 %,
         // vidyo1 -3.6 % at high rate); pool quick L1 J -0.54 % [-0.83,
         // -0.24], probe mean +0.01 % [-0.16, +0.12]; 90..150 L1 -0.08 %.
-        chroma_delta_q_coarse: -32.0, [-64.0, 0.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        chroma_delta_q_coarse: 0.0, [-64.0, 0.0],
             "extra chroma qindex offset reached at av1.chroma_delta_q_coarse_end, ramped linearly from zero at av1.chroma_delta_q_coarse_start (0 off): with av1.chroma_delta_q 0, chroma is finer only at coarse quantisers",
         chroma_delta_q_coarse_start: 60.0, [0.0, 255.0],
             "frame qindex at which av1.chroma_delta_q_coarse starts to apply",
@@ -1048,7 +1070,8 @@ nc_encoder::param_group! {
         // probe -0.28 % [-0.58, -0.04] n=12 (600 f keys every 150: -0.27 %,
         // 900 f keys every 300: -0.28 %), pulse +0.04 / -0.03 dB. Entropy
         // syntax only: no CPU change.
-        delta_q_res: 2.0, [0.0, 3.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        delta_q_res: 0.0, [0.0, 3.0],
             "AV1 delta_q_res (0..3, §5.9.17): superblock delta_qindex step is 1 << delta_q_res qindex units (2 = 4 qindex ≈ 1 QP, avoiding escape bits on small deltas)",
         /// Super-resolution (`superres.rs`): fewer coded samples per frame
         /// at starved bitrates, upscaled normatively by the decoder.
@@ -1149,6 +1172,16 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
 }
 
 impl CodecBackend for Av1Backend {
+    type LeafChoices = Av1LeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<Av1LeafChoices> {
+        Some(self.leaf_choices.coded())
+    }
+
+    fn replay_leaf_choices(&mut self, choices: Av1LeafChoices) {
+        self.leaf_choices.replay(choices);
+    }
+
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
         self.cdef_outcome
             .frame()
@@ -1381,19 +1414,23 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_period", 8.0),
         ("rate.cadence_base_boost", 4.0),
         ("rate.cadence_startup_period", 0.0),
-        // Leaf penalty 2 at fixed QP (600 f J -0.33% [-0.54, -0.12]); the rate-controlled
-        // Default went back to 1 (2026-11-24, benchmark conditions: quick screen vs head, L1 +0.77% [+0.22, +1.22] static +6.1% (deep) and +0.61% [+0.20, +0.86] static +3.0% (leaf 2); coordinator's decision).
-        ("rate.cadence_leaf_penalty", 2.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J +0.07% [-0.05, +0.21],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 30.0 -> 19.9 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
+        // 8x8 inter blocks where finer motion pays (`fine_floor.rs`), HEVC's gate with its
+        // values (docs/analysis/salvage-review-2026-11-29.md, L1; no AV1 syntax reason to
+        // differ): per superblock the floor is 8x8 where the 8x8 motion-search SAD is at least
+        // 5 % under the 16x16's, less the camera's motion, else 16x16. Adoption screens on
+        // families earlier screens of the gate did not code (both chips): medium (draw
+        // 2026-11-29, 61 clips, k 0.141) dJ -0.57 %, dCPU +2.38 / +2.15 %, score -0.24 / -0.27,
+        // upper bound -0.00; slower (draw 2026-11-30, 61 clips, k 0.079) dJ -1.09 %, dCPU
+        // +5.62 / +4.52 %, score -0.64 / -0.73, upper bound -0.30. Slow takes it unscreened
+        // between the two; the faster rungs and the spatial-layer files pin the plain 16x16
+        // floor (unscreened).
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0).
         // Codec reason: H.264 P_Skip and
@@ -1429,6 +1466,42 @@ impl CodecBackend for Av1Backend {
         // per 1000 frames. Inert within one key period (150-frame levels and
         // single-key streams unchanged). The other AV1 presets pin it off.
         ("rate.period_ceiling", 1.0),
+        // Proactive in-frame rate steering under strict CBR (504d4ebfa, Brief 21), replayed
+        // 2026-11-29 on the 11-23 baseline: timed dev screen (12 clips, CBR ladder, c8i / c8g,
+        // k 0.1412) dJ +0.06 / +0.06 %, dCPU -1.80 / -1.86 %, score -0.20 / -0.21. The other
+        // single-layer rungs and the layered Fast files pin rate.in_frame 0 until screened; the
+        // layered Medium files follow Medium.
+        ("rate.in_frame", 1.0),
+        ("rate.in_frame_proactive", 1.0),
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, replayed 2026-11-29
+        // on the 11-23 baseline (timed dev screen, 12 clips, c8i / c8g) under the
+        // key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers
+        // +0.33 / +0.32). The first key's setup is the engine's uniform one
+        // (docs/handoff/key-frame-size.md).
+        ("rate.key_cap_buffer", 0.7),
+        ("rate.key_cap_buffer_still", 1.0),
+        // Replayed 2026-11-29 on the 11-23 baseline under the monotone-ladder rule (each change
+        // screened at both ends of its range and at medium, timed dev screen, c8i / c8g, score
+        // dJ + k dCPU; docs/analysis/remediation-2026-11-28.md, AV1 replay chain).
+        // Key-frame intra bundle (519034459): fast -0.67 / -0.59, medium -0.45 / -0.41, slower
+        // (with its key RD shapes) -0.43 / -0.42; faster +0.27 / +0.52 and veryfast +2.12 / +2.36
+        // pin it off. Multi-set key CDEF (c477cd5ac) on it: medium -0.30 / -0.25, slower
+        // -0.15 / -0.15; fast takes 2 sets (-0.17 / -0.16; 4 sets -0.15 / -0.07).
+        ("av1.keyframe_tx_type_search", 1.0),
+        ("av1.keyframe_chroma_modes", 2.0),
+        ("av1.restoration", 2.0),
+        ("av1.restoration_luma_taps", 5.0),
+        ("av1.cdef_key_sets", 4.0),
+        // Cadence leaf penalty 2 (6405c86c4): faster -0.83 / -0.87, medium -0.58 / -0.62, slower
+        // -0.51 / -0.51; veryfast +0.49 / +0.50 pins 1. delta_q_res 2 (53620f8dd): faster
+        // -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25, medium +0.02 / +0.02 (taken
+        // for a monotone ladder); veryfast +0.70 / +0.68 pins 0. Cadence depth above 1
+        // (60610ba58): medium -1.41 / -1.42, slow -1.67, slower -1.51; inert at fast and faster
+        // (dJ 0), veryfast pins it. Medium's three together: -1.54 / -1.57.
+        ("rate.cadence_leaf_penalty", 2.0),
+        ("av1.delta_q_res", 2.0),
+        ("structure.depth_max", 1.35),
+        ("structure.depth_deep_max_noise", 0.75),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool
         // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%
@@ -1482,27 +1555,6 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_motion_gate", 1.0),
-        // Period-8 QP cadence under rate control too (fixed QP had it already,
-        // `FIXED_QP_PARAMS`): half as many base frames, each inherited by 7
-        // frames. nceval.train against ef812fa30 (draw 2026-11-24, k 0.1412,
-        // c8i front): L3 J -0.51% [-0.79, -0.31], final check (600/900 f)
-        // -0.50% [-1.00, -0.27], both BETTER, no guard; c8i / c8g cycles L3
-        // -0.47 / -0.63%, 1/150 +0.49 / +0.35%, 1/300 -2.13 / -2.43%. Slow and
-        // slower take it unpinned: quick screens J (L1 / 1/150 / 1/300) slow
-        // -0.34 / -1.66 / -0.11%, slower -0.55 / -1.18 / -1.20%; faster,
-        // veryfast and the layered files pin period 4 (veryfast's quick was
-        // +0.19% at 1/300).
-        ("rate.cadence_period", 8.0),
-        // Proactive in-frame rate steering under the strict 1.0-buffer benchmark
-        // conditions (Brief 21, 2026-11-24; docs/analysis/rate-control-bp-conditions-2026-11-24.md):
-        // prevents whole-frame re-codes under --strict-buffer while improving quality
-        // and speed. Draw 2026-11-24 (k 0.1412, c8i/c8g CPU -0.78% / -0.88%, mean -0.83%):
-        // L3 (n=98) quality -0.34% [-0.55, +0.06] -> net J -0.46% [-0.67, -0.06] BETTER,
-        // 0 guards; final check (600 f, 1/150 & 1/300, n=55) quality -0.20% [-0.33, +0.15]
-        // -> net J -0.32%, 0 guards. AV1-only: HEVC and H.264 medium were neutral/pulse-guarded
-        // at L3/FC. Other AV1 presets pin rate.in_frame = 0 (not screened at L3/FC).
-        ("rate.in_frame", 1.0),
-        ("rate.in_frame_proactive", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // The zero-trial split selector at half its fitted shift (engine
@@ -1571,30 +1623,6 @@ impl CodecBackend for Av1Backend {
         // [-0.49, -0.11] BETTER, no guards.
         ("av1.cdef_search_row_step", 1.0),
         ("av1.keyframe_cfl", 1.0),
-        // Key-frame intra bundle (docs/analysis/av1-key-intra-2026-11-28.md):
-        // the transform-type estimate, chroma modes by coded cost, Wiener
-        // restoration on keys only with 5 luma taps (SVT's key filter). Fast
-        // key loop (one key, 10 clips) medium J -2.1 at 1.24x key CPU;
-        // nceval.quick L1 (draw 2026-11-28) medium -0.66 [-1.07, -0.29],
-        // veryfast -0.51, fast -0.97, slow -0.88, slower (+ rectangles) -0.75,
-        // pulses <= +0.00 dB; whole-encode dCPU (aws_cpu_ab, both key shares)
-        // medium +0.7 / +0.2 %, fast +1.8 / +1.2 %, slow +3.3 / +2.9 %, slower
-        // +7.1 / +4.8 %, veryfast -0.6 / +1.2 %, faster +1.2 / +2.1 %; faster
-        // is marginal at its slope k 0.43 (net +0.19 on L1) and its long windows
-        // gain (-0.64 / -0.14 %), so the ladder keeps one bundle on every rung.
-        ("av1.keyframe_tx_type_search", 1.0),
-        ("av1.keyframe_chroma_modes", 2.0),
-        ("av1.restoration", 2.0),
-        ("av1.restoration_luma_taps", 5.0),
-        // Up to four CDEF strength sets on keys (AV2's multi-set search,
-        // docs/analysis/av1-key-intra-2026-11-28.md section 6): key loop J
-        // -0.68 at 1.09x key CPU; nceval.quick (draw 2026-11-28) L1 -0.26
-        // [-0.48, +0.05], probe -0.39 [-0.63, -0.03]; long windows (12
-        // clips) medium -0.03 / -0.58, slow -0.32 / -0.15 at 1 in 150 / 300,
-        // none worse. Marginal on the speed rungs (fast L1 -0.04, probe
-        // +0.12; key CPU 1.03-1.06x, whole encode about +0.4 %) and slower
-        // (key loop -0.63 at 1.03x): on for one ladder (owner, 2026-11-28).
-        ("av1.cdef_key_sets", 4.0),
         // Periodic keys planned 3 QP units finer than the inter level, adopted
         // with the key-frame RD partition search (3ebca4466). The search itself
         // is off at medium (reverted 2026-11-22): on the published front's chart
@@ -1614,6 +1642,7 @@ impl CodecBackend for Av1Backend {
         let width = superres
             .as_ref()
             .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
+        let dsp = Dsp::new();
         Ok(Self {
             lambda_scale: 1.0,
             grids: LayerGrids::new(width, config.height),
@@ -1623,7 +1652,10 @@ impl CodecBackend for Av1Backend {
             reference_held: false,
             steps: QuantSteps::for_qindex(config.quantizer),
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
-            cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
+            cdfs: Box::new(CdfContext::new(
+                coeff_cdf_q_ctx(config.quantizer),
+                nc_dsp::Av1DenseLevels::for_dsp(&dsp),
+            )),
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
             frame_ids: configured_frame_ids(&params, config),
@@ -1661,9 +1693,10 @@ impl CodecBackend for Av1Backend {
             kind: FrameKind::Key,
             current: None,
             writer: SymbolWriter::new(),
-            dsp: Dsp::new(),
+            dsp,
             scratch: Scratch::new(),
             still_skipped: None,
+            leaf_choices: LeafChoiceSlots::default(),
             encoder_info: None,
             max_bitrate_bps: None,
             luma_copy: None,
@@ -1675,6 +1708,7 @@ impl CodecBackend for Av1Backend {
             filter_scratch: loopfilter::FilterScratch::default(),
             tx_mode: TxMode::Largest,
             random: None,
+            psy_rd: None,
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
@@ -1683,7 +1717,7 @@ impl CodecBackend for Av1Backend {
             )),
             alternate: None,
             filter_effort: FilterEffort::FULL,
-            r1_refine: false,
+            first_key_refine: false,
             gates: GateParams::from_overrides(&config.params),
             intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
@@ -2097,6 +2131,10 @@ impl CodecBackend for Av1Backend {
             .flatten()
     }
 
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
+    }
+
     /// Random decisions bypass the pricing; a held reference predicts
     /// scaled, not from the picture the stage is given.
     fn prices_final_candidates(&self) -> bool {
@@ -2189,7 +2227,19 @@ impl CodecBackend for Av1Backend {
                 if let Some(c) = self.current.as_ref().filter(|c| {
                     (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
                 }) {
-                    return c.inter_base_bits + inter_mode_bits(&self.cdfs, &c.stack, mv);
+                    return match inter_mode_for(&c.stack, mv) {
+                        InterMode::Nearest => c.nearest_total,
+                        InterMode::Global => c.global_total,
+                        InterMode::Near(index) => c.near_total[index - 1],
+                        InterMode::New(index) => {
+                            let pred = c.stack.vector(index);
+                            if !mvcoding::codable(mv, pred) {
+                                return f32::INFINITY;
+                            }
+                            debug_assert_eq!(index, 0);
+                            c.inter_base_bits + (c.new0_mode_bits + self.cdfs.mv.bits(mv, pred))
+                        }
+                    };
                 }
                 let (above, left) = self.neighbours(block);
                 let base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
@@ -2259,8 +2309,8 @@ impl CodecBackend for Av1Backend {
         self.filter_effort = effort;
     }
 
-    fn set_r1_refine(&mut self, active: bool) {
-        self.r1_refine = active;
+    fn set_first_key_refine(&mut self, active: bool) {
+        self.first_key_refine = active;
     }
 
     /// A metadata OBU of a private type after the first key frame's
@@ -2392,7 +2442,12 @@ impl CodecBackend for Av1Backend {
         self.tx_mode = self.frame_tx_mode();
         self.grids.txfm.start_frame();
         match self.kind {
-            FrameKind::Key => *self.cdfs = CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
+            FrameKind::Key => {
+                *self.cdfs = CdfContext::new(
+                    coeff_cdf_q_ctx(self.frame_q_idx),
+                    nc_dsp::Av1DenseLevels::for_dsp(&self.dsp),
+                );
+            }
             FrameKind::Inter => {
                 let saved = self.slot_cdfs[plan.references.reference.slot]
                     .as_deref()
@@ -2490,6 +2545,7 @@ impl CodecBackend for Av1Backend {
         recon: &mut Picture,
     ) {
         self.active_ref = decision.reference;
+        self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
         let (inter, intra_mode) =
@@ -2509,6 +2565,7 @@ impl CodecBackend for Av1Backend {
         };
         self.code_block(block, block_q_idx, &coded, source, recon);
         self.scratch.luma_tx_type = Av1TxType::DctDct;
+        self.leaf_choices.end_block();
     }
 
     fn encode_compound_block(
@@ -2521,6 +2578,7 @@ impl CodecBackend for Av1Backend {
         recon: &mut Picture,
     ) {
         self.active_ref = decision.reference;
+        self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
         let (PredictionMode::Inter(primary_mv), ReferenceChoice::Compound { secondary_mv }) =
@@ -2535,6 +2593,7 @@ impl CodecBackend for Av1Backend {
         };
         let coded = CodedPrediction::Compound(&compound);
         self.code_block(block, block_q_idx, &coded, source, recon);
+        self.leaf_choices.end_block();
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -2563,7 +2622,7 @@ impl CodecBackend for Av1Backend {
         // Superres upscales the CDEF output, reading the coded area past
         // the frame width as the decoder reconstructed it (§7.16).
         if let Some(superres) = &mut self.superres {
-            superres.upscale(recon, self.grids.width);
+            superres.upscale(recon, self.grids.width, &self.dsp);
         }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
@@ -2778,7 +2837,7 @@ impl Av1Backend {
         // CfL depends on reconstructed luma, so choose it after coding Y.
         let (luma, tx_split, luma_leaves) = if still_skipped {
             let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
-            (luma, TxSplit::NONE, Vec::new())
+            (luma, TxSplit::NONE, LumaLeaves::EMPTY)
         } else {
             self.code_luma(block, &prediction, is_inter, source, recon)
         };
@@ -2830,7 +2889,7 @@ impl Av1Backend {
 
         // A skipped block codes no tree: its transform is the block.
         let (tx_split, luma_leaves) = if skip {
-            (TxSplit::NONE, Vec::new())
+            (TxSplit::NONE, LumaLeaves::EMPTY)
         } else {
             (tx_split, luma_leaves)
         };
@@ -2969,15 +3028,29 @@ impl Av1Backend {
                 (None, luma)
             }
             PredictionMode::IntraDc => {
-                match self.inter_frame_intra(
-                    block,
-                    decision.intra_fallback,
-                    source,
-                    reference,
-                    recon,
-                ) {
-                    InterFrameIntra::Intra(luma) => (None, luma),
-                    InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
+                let coded = match self.leaf_choices.replayed_intra() {
+                    Some(IntraLeaf::Luma(luma)) => InterFrameIntra::Intra(luma),
+                    Some(IntraLeaf::Inter(mv)) => InterFrameIntra::Inter(
+                        mv,
+                        reference.expect("a replayed vector had a reference"),
+                    ),
+                    None => self.inter_frame_intra(
+                        block,
+                        decision.intra_fallback,
+                        source,
+                        reference,
+                        recon,
+                    ),
+                };
+                match coded {
+                    InterFrameIntra::Intra(luma) => {
+                        self.leaf_choices.coded_intra(IntraLeaf::Luma(luma));
+                        (None, luma)
+                    }
+                    InterFrameIntra::Inter(mv, reference) => {
+                        self.leaf_choices.coded_intra(IntraLeaf::Inter(mv));
+                        (Some((mv, reference)), LumaIntra::DC)
+                    }
                 }
             }
         }
@@ -3148,13 +3221,52 @@ enum TxMode {
 #[derive(Debug, Clone, Copy)]
 struct LumaLeaf {
     /// Offset in luma samples from the block's top-left corner.
-    dx: usize,
-    dy: usize,
+    dx: u8,
+    dy: u8,
     /// log2 of the transform side.
     log2: u8,
-    eob: usize,
+    eob: u16,
     /// Start of its levels in `Scratch::tree_levels`.
-    offset: usize,
+    offset: u16,
+}
+
+impl LumaLeaf {
+    const ZERO: Self = Self {
+        dx: 0,
+        dy: 0,
+        log2: 0,
+        eob: 0,
+        offset: 0,
+    };
+}
+
+/// Stack-allocated coded leaves of a split luma block (at most 16).
+#[derive(Debug, Clone, Copy)]
+struct LumaLeaves {
+    items: [LumaLeaf; 16],
+    len: usize,
+}
+
+impl LumaLeaves {
+    const EMPTY: Self = Self {
+        items: [LumaLeaf::ZERO; 16],
+        len: 0,
+    };
+
+    #[inline]
+    fn push(&mut self, leaf: LumaLeaf) {
+        self.items[self.len] = leaf;
+        self.len += 1;
+    }
+}
+
+impl core::ops::Deref for LumaLeaves {
+    type Target = [LumaLeaf];
+
+    #[inline]
+    fn deref(&self) -> &[LumaLeaf] {
+        &self.items[..self.len]
+    }
 }
 
 /// The non-zero levels of a transform block coded up to `eob` (none past
@@ -3931,12 +4043,56 @@ impl Av1Backend {
         let (above, left) = self.neighbours(block);
         let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + self.single_ref_bits(above, left, secondary_ref);
+        let new_mv_ctx = stack.new_mv_context();
+        let zero_mv_ctx = stack.zero_mv_context();
+        let ref_mv_ctx = stack.ref_mv_context();
+        let new_mv_0 = self.cdfs.new_mv[new_mv_ctx].bits(0);
+        let new_mv_1 = self.cdfs.new_mv[new_mv_ctx].bits(1);
+        let zero_mv_0 = self.cdfs.zero_mv[zero_mv_ctx].bits(0);
+        let zero_mv_1 = self.cdfs.zero_mv[zero_mv_ctx].bits(1);
+        let ref_mv_0 = self.cdfs.ref_mv[ref_mv_ctx].bits(0);
+        let ref_mv_1 = self.cdfs.ref_mv[ref_mv_ctx].bits(1);
+        let non_global = new_mv_1 + zero_mv_1;
+        let nearest_total = inter_base_bits + (non_global + ref_mv_0);
+        let global_total = inter_base_bits + (new_mv_1 + zero_mv_0);
+        let new0_mode_bits = if stack.count > 1 {
+            new_mv_0 + self.cdfs.drl[stack.drl_context(0)].bits(0)
+        } else {
+            new_mv_0
+        };
+        let near_base = non_global + ref_mv_1;
+        let near_total = if stack.count > 2 {
+            let drl1_ctx = stack.drl_context(1);
+            let near1 = near_base + self.cdfs.drl[drl1_ctx].bits(0);
+            let near2_base = near_base + self.cdfs.drl[drl1_ctx].bits(1);
+            let (near2, near3) = if stack.count > 3 {
+                let drl2_ctx = stack.drl_context(2);
+                (
+                    near2_base + self.cdfs.drl[drl2_ctx].bits(0),
+                    near2_base + self.cdfs.drl[drl2_ctx].bits(1),
+                )
+            } else {
+                (near2_base, near2_base)
+            };
+            [
+                inter_base_bits + near1,
+                inter_base_bits + near2,
+                inter_base_bits + near3,
+            ]
+        } else {
+            let t = inter_base_bits + near_base;
+            [t; MAX_NEAR_INDEX]
+        };
         self.current = Some(CurrentBlock {
             x: block.x,
             y: block.y,
             secondary_ref,
             stack,
             inter_base_bits,
+            nearest_total,
+            global_total,
+            near_total,
+            new0_mode_bits,
         });
         stack
     }
@@ -4158,7 +4314,7 @@ impl Av1Backend {
                     (plane == 0).then(|| tx.width_log2().max(tx.height_log2())),
                     || nonzero_levels(levels, residual.eob),
                 );
-                self.cdfs.coeff.write(
+                self.cdfs.coeff.write_block(
                     &mut self.writer,
                     tx,
                     plane_type,
@@ -4206,7 +4362,7 @@ impl Av1Backend {
         is_inter: bool,
         source: &Picture,
         recon: &mut Picture,
-    ) -> (PlaneResidual, TxSplit, Vec<LumaLeaf>) {
+    ) -> (PlaneResidual, TxSplit, LumaLeaves) {
         let (split, prediction_sse) = if is_inter {
             self.choose_tx_split(block, prediction, source, recon)
         } else {
@@ -4221,7 +4377,7 @@ impl Av1Backend {
                 recon,
                 prediction_sse,
             );
-            return (luma, split, Vec::new());
+            return (luma, split, LumaLeaves::EMPTY);
         }
         if prediction_sse.is_none() {
             self.predict_plane(block, PlaneIndex::Y, prediction, recon);
@@ -4508,7 +4664,7 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         split: TxSplit,
-    ) -> Vec<LumaLeaf> {
+    ) -> LumaLeaves {
         let policy = self.forward_policy(true);
         // Quarter levels the split decision already quantised, if this tree
         // is exactly its one-level split.
@@ -4528,8 +4684,13 @@ impl Av1Backend {
         let headroom = self.lambda_scale > 1.0;
         let planned_min_level = self.planned_min_level(PlaneIndex::Y);
         let mut offset = 0;
-        let mut leaves = Vec::with_capacity(4);
-        for (index, (dx, dy, log2)) in split.leaves(block.log2_size()).into_iter().enumerate() {
+        let mut leaves = LumaLeaves::EMPTY;
+        for (index, &(dx, dy, log2)) in split
+            .leaves(block.log2_size())
+            .as_slice()
+            .iter()
+            .enumerate()
+        {
             let tx = TxSize::from_log2(log2).expect("supported transform size");
             let t = tx.size();
             let coded_area = tx.coded_area();
@@ -4642,11 +4803,11 @@ impl Av1Backend {
                 }
             }
             leaves.push(LumaLeaf {
-                dx,
-                dy,
+                dx: dx as u8,
+                dy: dy as u8,
                 log2,
-                eob,
-                offset,
+                eob: eob as u16,
+                offset: offset as u16,
             });
             offset += coded_area;
         }
@@ -4736,24 +4897,26 @@ impl Av1Backend {
             let coded_area = tx.coded_area();
             let units = tx.size() >> MI_LOG2;
             let span = ContextSpan {
-                x4: (block.x + leaf.dx) >> MI_LOG2,
-                y4: ((block.y + leaf.dy) >> MI_LOG2) & (SB_MI_UNITS - 1),
+                x4: (block.x + usize::from(leaf.dx)) >> MI_LOG2,
+                y4: ((block.y + usize::from(leaf.dy)) >> MI_LOG2) & (SB_MI_UNITS - 1),
                 w4: units,
                 h4: units,
             };
             let (above, left) = self.context_slices(0, span);
             let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
-            let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
+            let offset = usize::from(leaf.offset);
+            let eob = usize::from(leaf.eob);
+            let levels = &self.scratch.tree_levels[offset..offset + coded_area];
             self.node_trials
-                .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, leaf.eob));
-            let value = self.cdfs.coeff.write(
+                .note_coded_block(Some(leaf.log2), || nonzero_levels(levels, eob));
+            let value = self.cdfs.coeff.write_block(
                 &mut self.writer,
                 tx,
                 PlaneType::Luma,
                 TypeSyntax::Inter,
                 ctx,
                 levels,
-                leaf.eob,
+                eob,
             );
             self.set_contexts(0, span, value);
         }
@@ -4987,7 +5150,8 @@ impl Av1Backend {
         if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
             return self.choose_key_intra_by_satd(block, source, recon);
         }
-        let candidates = self.key_luma_candidates(block, source, recon, set);
+        let mut edges = crate::intra::CachedIntraEdges::default();
+        let candidates = self.key_luma_candidates(block, source, recon, set, &mut edges);
         match candidates.as_slice() {
             // A single candidate needs no pricing (the staged cut may leave
             // one, as SVT-AV1 M8 codes its one SATD winner).
@@ -4995,8 +5159,15 @@ impl Av1Backend {
                 *only
             }
             _ => {
-                self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
-                    .1
+                self.rd_best_luma(
+                    block,
+                    source,
+                    recon,
+                    &candidates,
+                    &mut edges,
+                    Self::key_mode_bits,
+                )
+                .1
             }
         }
     }
@@ -5012,8 +5183,9 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         set: IntraModeSet,
+        edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
-        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
+        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes(), edges);
         let candidates: Vec<LumaIntra> = set
             .modes()
             .iter()
@@ -5026,7 +5198,12 @@ impl Av1Backend {
         }
         let ranked = candidates
             .into_iter()
-            .map(|luma| (luma, self.key_intra_satd_cost(block, source, recon, luma)))
+            .map(|luma| {
+                (
+                    luma,
+                    self.key_intra_satd_cost_cached(block, source, recon, luma, edges),
+                )
+            })
             .collect();
         cut.survivors(ranked)
             .into_iter()
@@ -5049,12 +5226,20 @@ impl Av1Backend {
             // One candidate: its estimate is never compared.
             return vec![(0.0, self.choose_key_intra_by_satd(block, source, recon))];
         }
+        let mut edges = crate::intra::CachedIntraEdges::default();
         let mut ranked: Vec<(f32, LumaIntra)> = self
-            .key_luma_candidates(block, source, recon, set)
+            .key_luma_candidates(block, source, recon, set, &mut edges)
             .into_iter()
             .map(|luma| {
                 let cost = self
-                    .rd_best_luma(block, source, recon, &[luma], Self::key_mode_bits)
+                    .rd_best_luma(
+                        block,
+                        source,
+                        recon,
+                        &[luma],
+                        &mut edges,
+                        Self::key_mode_bits,
+                    )
                     .0;
                 (cost, luma)
             })
@@ -5323,13 +5508,14 @@ impl Av1Backend {
             .collect();
         let keep = self.params.keyframe_intra_rd_candidates.round().max(1.0) as usize;
         let modelled = self.params.keyframe_model_candidates.round() as usize;
+        let mut edges = crate::intra::CachedIntraEdges::default();
         let this = &*self;
         let by_satd = shortlist_intra(std::iter::empty(), pool, modelled.max(keep), |luma| {
-            this.key_intra_satd_cost(block, source, recon, luma)
+            this.key_intra_satd_cost_cached(block, source, recon, luma, &mut edges)
         });
         let winners = if modelled > keep {
             shortlist_intra(std::iter::empty(), by_satd, keep, |luma| {
-                self.key_intra_model_cost(block, source, recon, luma)
+                self.key_intra_model_cost(block, source, recon, luma, &mut edges)
             })
         } else {
             by_satd
@@ -5337,8 +5523,15 @@ impl Av1Backend {
         match winners.as_slice() {
             [only] => *only,
             _ => {
-                self.rd_best_luma(block, source, recon, &winners, Self::key_mode_bits)
-                    .1
+                self.rd_best_luma(
+                    block,
+                    source,
+                    recon,
+                    &winners,
+                    &mut edges,
+                    Self::key_mode_bits,
+                )
+                .1
             }
         }
     }
@@ -5352,13 +5545,14 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         candidates: &[LumaIntra],
+        edges: &mut crate::intra::CachedIntraEdges,
         mode_bits: impl Fn(&Self, &Block, LumaIntra) -> f32,
     ) -> (f32, LumaIntra) {
         let lambda = self.lambda() * self.params.intra_rate_scale;
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mut best = (f32::INFINITY, LumaIntra::DC);
         for &luma in candidates {
-            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+            self.predict_square_luma_intra_cached(block, luma, recon, edges);
             let n = block.size();
             let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
             let src = source
@@ -5413,6 +5607,7 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         base: &[IntraMode],
+        edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
         let directional = self.params.keyframe_directional >= 0.5;
         let delta_search = AngleDeltaSearch::from_param(self.params.keyframe_angle_deltas);
@@ -5422,7 +5617,7 @@ impl Av1Backend {
         }
         let mut ranked: Vec<(f32, LumaIntra)> = Vec::new();
         let mut score = |this: &mut Self, luma: LumaIntra| {
-            let cost = this.key_intra_satd_cost(block, source, recon, luma);
+            let cost = this.key_intra_satd_cost_cached(block, source, recon, luma, edges);
             ranked.push((cost, luma));
             cost
         };
@@ -5504,15 +5699,16 @@ impl Av1Backend {
 
     /// Prediction SATD of `luma` on the block plus √λ · its mode bits (the
     /// prediction is written into `recon`, which coding overwrites).
-    fn key_intra_satd_cost(
+    fn key_intra_satd_cost_cached(
         &self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
+        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
         let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
-        self.intra_prediction_satd(block, source, recon, luma)
+        self.intra_prediction_satd_cached(block, source, recon, luma, edges)
             + bit_cost * self.key_mode_bits(block, luma)
     }
 
@@ -5526,8 +5722,9 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
+        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
-        self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+        self.predict_square_luma_intra_cached(block, luma, recon, edges);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
         let src = source
@@ -5568,18 +5765,55 @@ impl Av1Backend {
         })
     }
 
-    /// Prediction SATD of `luma` on the block (the prediction is written
-    /// into `recon`, which coding overwrites).
-    fn intra_prediction_satd(
+    /// Prediction SATD of `luma` on the block using cached intra edges (the
+    /// prediction is written into `recon`, which coding overwrites).
+    fn intra_prediction_satd_cached(
         &self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
         luma: LumaIntra,
+        edges: &mut crate::intra::CachedIntraEdges,
     ) -> f32 {
-        self.measure_intra_prediction(block, source, recon, luma, |dsp, size, src, pred| {
-            dsp.satd(size, src, pred) as f32
-        })
+        self.predict_square_luma_intra_cached(block, luma, recon, edges);
+        let n = block.size();
+        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside reconstruction");
+        self.dsp.satd(size, &src, &pred) as f32
+    }
+
+    /// Predict square luma intra `luma` for `block` into `recon`, reusing
+    /// `edges` across all candidate modes evaluated on the same block.
+    fn predict_square_luma_intra_cached(
+        &self,
+        block: &Block,
+        luma: LumaIntra,
+        recon: &mut Picture,
+        edges: &mut crate::intra::CachedIntraEdges,
+    ) {
+        let (x, y, n) = (block.x, block.y, block.size());
+        if luma == LumaIntra::DC {
+            let value = dc_value(recon.plane(PlaneIndex::Y), x, y, n, y > 0, x > 0);
+            recon
+                .plane_mut(PlaneIndex::Y)
+                .region_mut(x as isize, y as isize, n, n)
+                .expect("blocks lie inside the picture")
+                .fill(value);
+            return;
+        }
+        let cached = edges.get(luma, recon.plane(PlaneIndex::Y), x, y, n);
+        let mut dst = recon
+            .plane_mut(PlaneIndex::Y)
+            .region_mut(x as isize, y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        luma.predict(&self.dsp, cached, &mut dst);
     }
 
     /// `measure` of the block's source luma against `luma`'s prediction,
@@ -6022,26 +6256,53 @@ impl Av1Backend {
                 }
                 _ => false,
             };
+        let uncoded = PlaneResidual::uncoded(tx);
+        let inter = matches!(
+            prediction,
+            Prediction::Inter { .. } | Prediction::Compound(_)
+        );
         // Full SSE preserves mean residual energy; variance is unsafe here.
-        let mut pre_tx_sse = prediction_sse.or_else(|| {
-            if plane == PlaneIndex::Y {
-                self.known_luma_stats(block, prediction)
-                    .map(|stats| stats.sse)
-            } else {
-                None
-            }
-        });
-        let pre_tx_skip = plane == PlaneIndex::Y
+        let mut pre_tx_sse = prediction_sse;
+        if plane == PlaneIndex::Y
             && self.pre_tx_skip_enabled()
-            && match prediction {
-                Prediction::Inter { mv, .. } => {
-                    let sse = pre_tx_sse
-                        .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
-                    pre_tx_sse = Some(sse);
-                    self.skip_luma_before_transform(block, *mv, sse, &src, &dst.as_view())
-                }
-                _ => false,
-            };
+            && let Prediction::Inter { mv, .. } = prediction
+        {
+            let sse = pre_tx_sse
+                .or_else(|| self.known_luma_stats(block, prediction).map(|s| s.sse))
+                .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
+            pre_tx_sse = Some(sse);
+            if self.skip_luma_before_transform(block, *mv, sse, &src, &dst.as_view()) {
+                return uncoded;
+            }
+        }
+        // SVT light-PD1 shortcut for inter chroma (`mds3` module docs),
+        // decided from the samples before quantizer/trellis setup or residual.
+        if inter
+            && plane != PlaneIndex::Y
+            && mds3::skip_chroma_residual(
+                &self.dsp,
+                &src,
+                &dst.as_view(),
+                width,
+                self.chroma_skip_sad_num,
+            )
+            && (self.params.chroma_skip_zero_scale <= 0.0
+                || !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
+                || residual_quantises_to_zero(
+                    &self.dsp,
+                    width,
+                    &src,
+                    &dst.as_view(),
+                    floored_zero_limits(
+                        self.zero_limits(plane),
+                        width,
+                        self.params.chroma_skip_min_error,
+                    ),
+                    self.params.chroma_skip_zero_scale,
+                ))
+        {
+            return uncoded;
+        }
         let transform_rd_context =
             (needs_distortion && self.params.transform_rd_skip >= 0.5).then(|| {
                 let span = Self::plane_units(block, 0);
@@ -6050,25 +6311,18 @@ impl Av1Backend {
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
-        let chroma_skip_limits = (plane != PlaneIndex::Y
-            && self.params.chroma_skip_zero_scale > 0.0)
-            .then(|| self.zero_limits(plane));
-        let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);
         // The rate trim is a square-transform tool.
         let rd_trim = self
             .rd_trim_for(plane, prediction)
             .filter(|_| tx.is_square());
+        let planned_min_level = if headroom {
+            self.planned_min_level(plane)
+        } else {
+            0
+        };
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
-        let inter = matches!(
-            prediction,
-            Prediction::Inter { .. } | Prediction::Compound(_)
-        );
-        let uncoded = PlaneResidual::uncoded(tx);
-        if pre_tx_skip {
-            return uncoded;
-        }
         let cached = match (plane, prediction) {
             // The mode search's levels are its DCT's.
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
@@ -6118,31 +6372,6 @@ impl Av1Backend {
                 QuantizedBlock::Count(cached.nonzero)
             }
         } else {
-            // SVT light-PD1 shortcut for inter chroma (`mds3` module docs),
-            // decided from the samples before any residual is formed.
-            if inter
-                && plane != PlaneIndex::Y
-                && mds3::skip_chroma_residual(
-                    &self.dsp,
-                    &src,
-                    &dst.as_view(),
-                    width,
-                    self.chroma_skip_sad_num,
-                )
-                && chroma_skip_limits.is_none_or(|limits| {
-                    !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
-                        || residual_quantises_to_zero(
-                            &self.dsp,
-                            width,
-                            &src,
-                            &dst.as_view(),
-                            floored_zero_limits(limits, width, self.params.chroma_skip_min_error),
-                            self.params.chroma_skip_zero_scale,
-                        )
-                })
-            {
-                return uncoded;
-            }
             self.dsp
                 .residual(size, &src, &dst.as_view(), &mut scratch.residual, width);
             if transform_rd_context.is_some() || trellis.is_some() || rd_trim.is_some() {
@@ -6242,8 +6471,12 @@ impl Av1Backend {
         // The pre-transform gate already measured this exact prediction.
         // Forward transform and quantisation only modify coefficient scratch.
         let sse_predicted = needs_distortion.then(|| {
-            pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
+            pre_tx_sse
+                .or_else(|| self.known_luma_stats(block, prediction).map(|s| s.sse))
+                .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
         });
+        let scratch = &mut self.scratch;
+        let levels = &mut scratch.levels[plane as usize][..coded_area];
         let dequant = &mut scratch.dequant[..coded_area];
         // The DCT's inverses read only the EOB's extent (its DC alone at
         // eob 1); the other types' inverse reads the whole coded block.
@@ -6289,7 +6522,7 @@ impl Av1Backend {
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
             }
-            let pct = if !self.r1_refine
+            let pct = if !self.first_key_refine
                 && (predicted as f32)
                     < self.params.skip_bias_energy * lambda * (width * height) as f32
             {
@@ -6330,7 +6563,9 @@ impl Av1Backend {
     /// lambda and syntax CDFs supply the rate-distortion units.
     /// The light-PD1 pre-transform luma skip runs this frame.
     fn pre_tx_skip_enabled(&self) -> bool {
-        !self.r1_refine && self.params.pre_tx_skip > 0.0 && self.params.pre_tx_skip_score > 0.0
+        !self.first_key_refine
+            && self.params.pre_tx_skip > 0.0
+            && self.params.pre_tx_skip_score > 0.0
     }
 
     fn skip_luma_before_transform(
@@ -7512,8 +7747,8 @@ mod parameter_tests {
 
     #[test]
     fn noise_chroma_defaults_and_scale_are_range_checked() {
-        assert_eq!(Av1Params::default().chroma_delta_q, 0.0);
-        assert_eq!(Av1Params::default().chroma_delta_q_coarse, -32.0);
+        assert_eq!(Av1Params::default().chroma_delta_q, -32.0);
+        assert_eq!(Av1Params::default().chroma_delta_q_coarse, 0.0);
         assert_eq!(Av1Params::default().chroma_noise_scale, 2.0);
         for value in [0.0, 0.125, 2.0, 32.0] {
             let mut overrides = ParamOverrides::default();
@@ -7713,7 +7948,8 @@ mod parameter_tests {
             .iter()
             .flat_map(|leaf| {
                 let area = TxSize::from_log2(leaf.log2).unwrap().coded_area();
-                backend.scratch.tree_levels[leaf.offset..leaf.offset + area].to_vec()
+                let offset = usize::from(leaf.offset);
+                backend.scratch.tree_levels[offset..offset + area].to_vec()
             })
             .collect();
         (levels, backend.planned_min_level(PlaneIndex::Y))

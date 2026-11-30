@@ -80,6 +80,15 @@ nanocodec decode --codec av1 --input base.ivf --output base.yuv</code></pre>
 <pre class="run"><code>nanocodec encode --codec av1 --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
   --bitrate 300 --still-camera --output still.ivf</code></pre>
 
+  <h2 id="psy-rd">Psychovisual RD</h2>
+  <p><code>--psy-rd STRENGTH</code> (0 to 8; 0, the default, is off) makes mode decision keep the source's texture
+    energy (grain, foliage, fabric) rather than the smoothest match, in the style of x264's psy-rd and SVT-AV1's
+    ac-bias. Texture looks more natural, but PSNR, VMAF and MS-SSIM score it a little lower, so judge it by eye.
+    It is off in every preset; the C API's <code>nc_encoder_config.psy_rd</code> and the browser encoder's
+    <code>psyRd</code> set the same strength:</p>
+<pre class="run"><code>nanocodec encode --codec hevc --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
+  --bitrate 500 --psy-rd 1 --output psy.hevc</code></pre>
+
   <h2 id="params">Presets, parameter files and <code>--param</code></h2>
   <p>The encoder's heuristics are named parameters. They are applied in order, later settings winning: the
     <a href="presets.html">preset</a>, then <code>--params FILE</code>, then each <code>--param NAME=VALUE</code>.

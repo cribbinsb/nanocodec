@@ -13,9 +13,8 @@ planner.rd_split = 1
 planner.rd_split_context = 1
 
 # Inherits layers.propagation = 1 (the codec Default's flat-stream form,
-# docs/handoff/temporal-lambda.md). Re-screen of Gemini R7 (2ba71ce99, reverted in
-# 0a0db3584), nceval.quick draw 2026-11-28: L1 J -0.44 % [-0.82, -0.19] n=24,
-# long-window probe -0.69 % [-0.92, -0.33] n=12 (keys every 150 and 300).
+# docs/handoff/temporal-lambda.md): timed front gate 2026-11-29 on the accepted slow state
+# (8eab1b1c7 replayed), c8i / c8g: dJ -0.27 %, dCPU +1.45 / +1.13 %, score -0.20 / -0.22.
 # Slow takes the Default's key search and key trellis (2026-11-22, see the AV2
 # backend's DEFAULT_PARAMS).
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
@@ -24,7 +23,19 @@ planner.key_rd_split = 1
 planner.key_rd_margin = 1.2
 planner.key_rd_deeper = 1
 planner.key_rd_shallower = 1
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-0.84 / -0.38 %).
-rate.key_cap_buffer_first = 0.8
+
+# The Default's stillness-adaptive periodic-key cap (e0b983f17) does not pay here: the old cap.
+# Non-monotone: rate.key_cap_buffer and rate.key_cap_buffer_still are on (cap 0.4 or 0.6 with
+# the stillness lift) at every other rung, off here: timed front gate 2026-11-29, c8i / c8g,
+# cap 0.4 dJ +0.73 %, score +0.69 / +0.68, cap 0.6 on the accepted slow state (with layer
+# propagation) dJ +0.75 %, score +0.69 / +0.69, both well over the key-frame exception's +0.3
+# (medium +0.26 / +0.26, slower +0.19 / +0.19).
+rate.key_cap_buffer = 1
+rate.key_cap_buffer_still = 0
+
+# Psychovisual quantisation as on HEVC and VVC from slow down (the CSF-weighted trellis,
+# `quant.trellis_csf`, and the spatial-activity λ map, `decision.ssim_rd_strength`; one setting
+# across codecs, perceptual-feature audit 2026-11-30). nceval.quick --unify (draw 2026-11-30,
+# 62 clips, c8i and c8g timed): -0.41, upper bound +0.08.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

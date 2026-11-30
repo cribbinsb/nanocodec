@@ -1,9 +1,10 @@
-//! x86 byte lanes of the constant add (SSE2 instructions inside the AVX2
-//! entry point).
+//! AVX2 byte lanes and packed residual preparation for the constant add.
 
 use core::arch::x86_64::{
-    __m128i, _mm_adds_epu8, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_set1_epi8, _mm_storel_epi64, _mm_storeu_si128, _mm_subs_epu8,
+    __m128i, _mm_adds_epu8, _mm_broadcastb_epi8, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi8,
+    _mm_setzero_si128, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_subs_epi16,
+    _mm_subs_epu8,
 };
 
 use super::ByteLanes;
@@ -16,6 +17,22 @@ impl ByteLanes for Bytes {
     fn splat(value: u8) -> Self {
         // SAFETY: the AVX2 entry point enables these instructions.
         unsafe { Self(_mm_set1_epi8(value as i8)) }
+    }
+    #[inline(always)]
+    fn residual_magnitudes(residual: i32) -> (Self, Self) {
+        // SAFETY: these lanes are only used with AVX2 enabled. Signed
+        // saturation before negation preserves the magnitude up to 255,
+        // including for i32::MIN. The last pack clips both signs to u8.
+        unsafe {
+            let value = _mm_cvtsi32_si128(residual);
+            let signed = _mm_packs_epi32(value, value);
+            let negated = _mm_subs_epi16(_mm_setzero_si128(), signed);
+            let magnitudes = _mm_packus_epi16(signed, negated);
+            (
+                Self(_mm_broadcastb_epi8(magnitudes)),
+                Self(_mm_broadcastb_epi8(_mm_srli_si128::<8>(magnitudes))),
+            )
+        }
     }
     #[inline(always)]
     fn add_sat(self, other: Self) -> Self {

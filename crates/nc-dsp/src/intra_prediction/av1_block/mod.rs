@@ -26,6 +26,10 @@ pub mod cfl;
 mod directional;
 mod edge;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) use directional::with_both;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) use directional::with_one_edge;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use directional::{ZONE_TABLE, ZONE2_MARGIN, Zone};
 pub(crate) use directional::{ZoneBlock, ZoneKernel};
@@ -183,6 +187,31 @@ pub struct BlockEdges<T: Sample = u8> {
     above_inside: usize,
     /// Samples of the left column inside the picture, at most `height`.
     left_inside: usize,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl BlockEdges {
+    /// The caller selects a checked AVX2 or Ice Lake table.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn try_byte_axis(&self, kind: IntraKind, dst: &mut PlaneViewMut<'_>) -> bool {
+        use super::row_fill::{ByteRows, predict_byte_rows};
+        let rows = match kind {
+            IntraKind::Dc => ByteRows::Constant(self.dc()),
+            IntraKind::Directional {
+                angle: directional::VERTICAL,
+                ..
+            } => ByteRows::Above(&self.square.above),
+            IntraKind::Directional {
+                angle: directional::HORIZONTAL,
+                ..
+            } => ByteRows::Left(&self.square.left),
+            _ => return false,
+        };
+        // SAFETY: prepared dimensions are legal and the caller selected AVX2.
+        unsafe { predict_byte_rows(rows, (self.width, self.height), dst) };
+        true
+    }
 }
 
 impl<T: Sample> BlockEdges<T> {
@@ -363,6 +392,11 @@ impl<T: Sample> BlockEdges<T> {
         self.left_inside = height.min(max_y + 1 - y);
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(crate) const fn depth(&self) -> BitDepth {
+        self.depth
+    }
+
     /// The block's DC prediction value (§7.11.2.5).
     #[must_use]
     pub fn dc_value(&self) -> T {
@@ -408,6 +442,7 @@ impl<T: Sample> BlockEdges<T> {
             Self::paeth_scalar,
             Self::smooth,
             crate::intra_prediction::directional::interpolate_run,
+            |_, _, _| false,
             None,
             kind,
             dst,
@@ -426,13 +461,15 @@ impl<T: Sample> BlockEdges<T> {
 
     /// [`Self::predict_with`] with custom rectangular Paeth, Smooth, and
     /// directional run kernels, and the whole-block directional kernel
-    /// `zones` if this ISA has one.
+    /// `zones` if this ISA has one. A checked directional entry can handle
+    /// the block through `try_directional` on its supported shapes.
     pub(crate) fn predict_full(
         &self,
         square: impl FnOnce(&IntraEdges<T>, Square, &mut PlaneViewMut<'_, T>),
         rect_paeth: impl FnOnce(&Self, &mut PlaneViewMut<'_, T>),
         rect_smooth: impl FnOnce(&Self, IntraKind, &mut PlaneViewMut<'_, T>),
         rect_run: impl Fn(&[T], usize, &mut [T]),
+        try_directional: impl Fn(u16, Option<EdgeFilterCtx>, &mut PlaneViewMut<'_, T>) -> bool,
         zones: Option<ZoneKernel<'_, T>>,
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_, T>,
@@ -445,22 +482,23 @@ impl<T: Sample> BlockEdges<T> {
         if w == h {
             match kind {
                 IntraKind::Dc => return dst.fill(self.dc()),
-                IntraKind::Directional {
-                    angle,
-                    edge_filter: None,
-                } => return square(&self.square, Square::Angle(angle), dst),
-                IntraKind::Directional {
-                    angle,
-                    edge_filter: Some(ctx),
-                } => match directional::prepared_square(self, angle, ctx) {
-                    directional::PreparedSquare::Unchanged => {
+                IntraKind::Directional { angle, edge_filter } => {
+                    if try_directional(angle, edge_filter, dst) {
+                        return;
+                    }
+                    let Some(ctx) = edge_filter else {
                         return square(&self.square, Square::Angle(angle), dst);
+                    };
+                    match directional::prepared_square(self, angle, ctx) {
+                        directional::PreparedSquare::Unchanged => {
+                            return square(&self.square, Square::Angle(angle), dst);
+                        }
+                        directional::PreparedSquare::Filtered(prepared) => {
+                            return square(&prepared, Square::Angle(angle), dst);
+                        }
+                        directional::PreparedSquare::Upsampled => {}
                     }
-                    directional::PreparedSquare::Filtered(prepared) => {
-                        return square(&prepared, Square::Angle(angle), dst);
-                    }
-                    directional::PreparedSquare::Upsampled => {}
-                },
+                }
                 _ => return square(&self.square, Square::Mode(square_mode(kind)), dst),
             }
         }
@@ -471,7 +509,9 @@ impl<T: Sample> BlockEdges<T> {
                 rect_smooth(self, kind, dst);
             }
             IntraKind::Directional { angle, edge_filter } => {
-                directional::predict_with_run(self, angle, edge_filter, dst, rect_run, zones);
+                if w == h || !try_directional(angle, edge_filter, dst) {
+                    directional::predict_with_run(self, angle, edge_filter, dst, rect_run, zones);
+                }
             }
         }
     }

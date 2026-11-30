@@ -5,14 +5,22 @@
 //! quantised (no trellis), reconstructed and priced with the coefficient
 //! contexts as they stand, exactly as `encode_block` would code it, but
 //! without touching the coded state: the engine compares a square leaf with
-//! a rectangular shape on the costs the codec will actually pay.
+//! a rectangular shape on the costs the codec will actually pay. The final
+//! decision stage (`backend/final_cost.rs`) prices its candidates here too,
+//! adding the frame's texture-energy term (`nc_encoder::PsyRd`) to the
+//! distortion of each unit's reconstruction while it is on.
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
-use nc_encoder::{Block, Mv};
+use nc_encoder::{Block, Mv, PsyRd};
 
 use crate::coeff::{BitCost, emit_rect};
 use crate::coeff_contexts::CoeffContexts;
 use crate::{inter, recon, transform_tree};
+
+/// The texture-energy term's tile edge (`nc_encoder::PsyRd`): 8x8 tiles,
+/// 4x4 where a unit's edge is below 8.
+const PSY_TILE: usize = 8;
+const PSY_SMALL_TILE: usize = 4;
 
 /// Temporary samples and coefficients reused between pricing trials.
 #[derive(Debug, Default)]
@@ -22,20 +30,22 @@ pub(crate) struct Scratch {
     quant: Box<recon::QuantScratch>,
 }
 
-/// Luma reconstruction squared error and coefficient bits of CU `cu`
-/// predicted from `reference` at `mv` (quarter samples). `contexts` adapt
+/// Luma reconstruction distortion and coefficient bits of CU `cu`
+/// predicted from `reference` at `mv` (quarter samples): the squared error
+/// against `source`, plus `psy`'s texture-energy penalty when given (`None`
+/// computes nothing more). `contexts` adapt
 /// within the trial. Copy them only if a unit has coded coefficients.
 /// A cached prediction may be supplied when the engine already made it
 /// at this vector and reference.
 pub(crate) fn luma_cost(
     dsp: &Dsp,
-    source: &Picture,
+    (source, psy): (&Picture, Option<PsyRd>),
     reference: &Picture,
     (cu, mv, cached): (&Block, Mv, Option<&[u8]>),
     contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut Scratch,
-) -> (u64, f32) {
+) -> (f32, f32) {
     let Scratch {
         prediction,
         reconstructed,
@@ -59,7 +69,7 @@ pub(crate) fn luma_cost(
     });
     cost(
         dsp,
-        source,
+        (source, psy),
         cu,
         prediction,
         contexts,
@@ -68,21 +78,21 @@ pub(crate) fn luma_cost(
     )
 }
 
-/// Luma reconstruction squared error and coefficient bits of CU `cu` at
+/// Luma reconstruction distortion and coefficient bits of CU `cu` at
 /// luma `prediction` (the CU's samples, row-major), as [`luma_cost`], with
 /// `MaxTbSizeY` `1 << max_tb_log2`.
 pub(crate) fn residual_cost(
     dsp: &Dsp,
-    source: &Picture,
+    (source, psy): (&Picture, Option<PsyRd>),
     cu: &Block,
     prediction: &[u8],
     contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut Scratch,
-) -> (u64, f32) {
+) -> (f32, f32) {
     cost(
         dsp,
-        source,
+        (source, psy),
         cu,
         prediction,
         contexts,
@@ -93,16 +103,17 @@ pub(crate) fn residual_cost(
 
 fn cost(
     dsp: &Dsp,
-    source: &Picture,
+    (source, psy): (&Picture, Option<PsyRd>),
     cu: &Block,
     prediction: &[u8],
     contexts: &CoeffContexts,
     (quant, max_tb_log2): (recon::Quant, u8),
     (reconstructed, scratch): (&mut Vec<u8>, &mut recon::QuantScratch),
-) -> (u64, f32) {
+) -> (f32, f32) {
     let mut bits = BitCost::default();
     let mut trial_contexts = None;
     let mut sse = 0;
+    let mut penalty = 0.;
     let (w, h) = (cu.width(), cu.height());
     let prediction = PlaneView::new(prediction, w, w, h).expect("prediction covers the CU");
     let source = source.plane(PlaneIndex::Y);
@@ -136,6 +147,16 @@ fn cost(
             PlaneView::new(reconstructed, tw, tw, th).expect("unit buffer")
         };
         sse += u64::from(dsp.variance(size, &original, &recon).sse);
+        if let Some(psy) = psy {
+            let tile = if tw >= PSY_TILE && th >= PSY_TILE {
+                PSY_TILE
+            } else {
+                PSY_SMALL_TILE
+            };
+            penalty += psy.view_penalty(dsp, tile, &original, &recon);
+        }
     }
-    (sse, bits.0)
+    // Without the term the penalty stays 0 and the sum is the squared
+    // error exactly.
+    (sse as f32 + penalty, bits.0)
 }

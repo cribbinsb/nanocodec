@@ -22,6 +22,9 @@
 
 #![allow(clippy::inline_always)]
 
+#[cfg(target_arch = "x86_64")]
+mod identity;
+
 use core::mem::MaybeUninit;
 
 use crate::av1_forward::{
@@ -284,7 +287,8 @@ pub(crate) unsafe fn avx2(
 ///
 /// # Safety
 ///
-/// Caller must guarantee AVX-512F/BW/DQ/VL and AVX2 are available on the CPU.
+/// Caller must guarantee the Ice Lake DSP tier (AVX2, AVX-512F/BW/DQ/VL
+/// and VNNI) is available on the CPU.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2")]
 pub(crate) unsafe fn avx512(
@@ -294,6 +298,49 @@ pub(crate) unsafe fn avx512(
     stride: usize,
     out: &mut [i16],
 ) {
+    // SAFETY: this entry guarantees the ISA and checked footprints.
+    if kind == Av1TxType::Idtx && unsafe { identity::try_icl(tx, residual, stride, out) } {
+        return;
+    }
+    if tx.width() == 8 && tx.height() == 8 {
+        // SAFETY: the entry checked input/output and enables Ice Lake.
+        unsafe { crate::txfm::avx512_typed8::forward(kind, residual, stride, out) };
+        return;
+    }
+    // SAFETY: the checked entry covers the selected rectangle and the
+    // signed input range is the same byte residual contract as 8×8.
+    let handled = unsafe {
+        match (tx.width(), tx.height()) {
+            (16, 16) => crate::txfm::avx512_typed8::square16(kind, residual, stride, out),
+            (8, 16) => crate::txfm::avx512_typed8::rect::<8>(kind, residual, stride, out),
+            (16, 8) => crate::txfm::avx512_typed8::rect::<16>(kind, residual, stride, out),
+            _ => false,
+        }
+    };
+    if handled {
+        return;
+    }
+    if kind == Av1TxType::DctDct {
+        // SAFETY: the checked entry covers the block; the 8-bit residuals
+        // meet the exact ICL word stages' proved per-axis bounds.
+        unsafe {
+            match (tx.width(), tx.height()) {
+                (16, 32) => {
+                    return crate::txfm::avx512_forward::av1_rect::<16>(residual, stride, out);
+                }
+                (32, 16) => {
+                    return crate::txfm::avx512_forward::av1_rect::<32>(residual, stride, out);
+                }
+                (32, 64) => {
+                    return crate::txfm::avx512_forward::av1_rect64::<32>(residual, stride, out);
+                }
+                (64, 32) => {
+                    return crate::txfm::avx512_forward::av1_rect64::<64>(residual, stride, out);
+                }
+                _ => {}
+            }
+        }
+    }
     if tx.width() >= 16 && tx.coded_height() >= 16 {
         // SAFETY: AVX-512 is enabled and 16 divides both `width` and `coded_height`.
         unsafe { forward_sized::<crate::simd::avx512::I32x16>(tx, kind, residual, stride, out) };
@@ -322,11 +369,8 @@ pub(crate) unsafe fn avx512_granite(
     const fn shape_bit(width_log2: u8, height_log2: u8) -> u32 {
         1 << ((width_log2 - 2) * 5 + (height_log2 - 2))
     }
-    const IDTX_AVX2: u32 =
-        shape_bit(3, 5) | shape_bit(2, 4) | shape_bit(2, 3) | shape_bit(4, 2) | shape_bit(5, 3);
     const ADST_AVX2: u32 = shape_bit(3, 2) | shape_bit(2, 3);
     let shapes = match kind {
-        Av1TxType::Idtx => IDTX_AVX2,
         Av1TxType::AdstAdst | Av1TxType::FlipadstAdst => ADST_AVX2,
         _ => 0,
     };

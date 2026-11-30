@@ -36,7 +36,7 @@ use core::mem::MaybeUninit;
 use super::butterfly::{self, DctBasis, odd_matrix};
 use super::{
     DCT32, DST4, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    QUANT_MF_4X4_POS,
 };
 use crate::simd::I32Lanes;
 use crate::txfm::generic::{store_pass, store_pass_sat16};
@@ -709,7 +709,7 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 
 /// HEVC's basis ([`DCT32`], up to 32 points) for the partial butterflies
 /// shared with AV2 ([`butterfly`]).
-struct HevcBasis;
+pub(super) struct HevcBasis;
 
 impl DctBasis for HevcBasis {
     const DC: i32 = DCT32[0][0] as i32;
@@ -1345,15 +1345,25 @@ pub(crate) struct H264Fdct8Paired;
 impl<V: crate::simd::WordPairLanes> Line<V> for H264Fdct8Paired {
     #[inline(always)]
     fn apply(x: &[V], y: &mut [V]) {
-        // Written out, not a closure or `array::map`: those are outlined from the
-        // caller's `#[target_feature]` context (the verifier's outlined-SIMD check).
+        Self::apply_with_dot(x, y, paired_dot4::<V>);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl H264Fdct8Paired {
+    #[inline(always)]
+    pub(crate) fn apply_with_dot<V: crate::simd::WordPairLanes>(
+        x: &[V],
+        y: &mut [V],
+        dot: impl Fn(V::Pairs, V::Pairs, [i32; 4]) -> V,
+    ) {
         let d = h264_fdct8_even(x, y);
         let low = V::word_pairs(d[0], d[1]);
         let high = V::word_pairs(d[2], d[3]);
-        y[1] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[0]);
-        y[3] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[1]);
-        y[5] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[2]);
-        y[7] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[3]);
+        y[1] = dot(low, high, H264_FDCT8_ODD[0]);
+        y[3] = dot(low, high, H264_FDCT8_ODD[1]);
+        y[5] = dot(low, high, H264_FDCT8_ODD[2]);
+        y[7] = dot(low, high, H264_FDCT8_ODD[3]);
     }
 }
 
@@ -1585,14 +1595,7 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
     } else {
         0
     };
-    let scale = |l: V, ls: V| {
-        let d = l.mul(ls);
-        if shift >= 0 {
-            d.shl(shift.unsigned_abs())
-        } else {
-            d.round_shift(shift.unsigned_abs())
-        }
-    };
+    let scale = |l: V, ls: V| scale_h264_lanes(l, ls, shift);
     // The wide AVX2 tables benefit from eliminating per-vector division.
     if V::LANES == 8 {
         let blocks = levels[..done].chunks_exact(step);
@@ -1865,6 +1868,17 @@ pub(crate) unsafe fn add_inverse_4x4<V: I32Lanes>(
     add_block::<V>(&residual, 4, dst, stride);
 }
 
+/// A vector of H.264 levels, scaled with one factor per lane before saturation.
+#[inline(always)]
+pub(super) fn scale_h264_lanes<V: I32Lanes>(levels: V, factors: V, shift: i32) -> V {
+    let scaled = levels.mul(factors);
+    if shift >= 0 {
+        scaled.shl(shift.unsigned_abs())
+    } else {
+        scaled.round_shift(shift.unsigned_abs())
+    }
+}
+
 /// One level of [`h264_dequantize`], before its saturation.
 #[inline(always)]
 pub(crate) fn scale_level(level: i32, ls: i32, shift: i32) -> i32 {
@@ -1972,7 +1986,7 @@ pub(crate) unsafe fn h264_forward_quantize_mb<F: H264Forward8x8, Q: I32Lanes>(
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4] {
     let (qbits, offset) = q.forward_terms(1);
-    let mf = &QUANT_MF_8X8_POS[q.rem];
+    let mf = q.quant_mf_8x8();
     let mut counts = [0; 4];
     for (i, block) in out.iter_mut().enumerate() {
         if zero_mask & (1 << i) != 0 {
@@ -2008,25 +2022,64 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
     out: &mut [O],
 ) -> u32 {
     let scale = V::splat(q.scale);
+    quantize_from_factors(coeffs, q, out, core::iter::repeat((scale, scale)), |_| {
+        q.scale
+    })
+}
+
+/// Quantise one HEVC block with one multiplier per input coefficient.
+///
+/// The caller validated that the input, factors and output have the same
+/// length. The scalar tail covers a factor span shorter than one vector pair.
+///
+/// # Safety
+/// The ISA required by `V` must be available.
+#[inline(always)]
+pub(crate) unsafe fn hevc_quantize_scaled_from<V: I32Lanes>(
+    coeffs: &[i16],
+    q: &HevcQuantizer,
+    factors: &[i32],
+    out: &mut [i16],
+) -> u32 {
+    quantize_from_factors(
+        coeffs,
+        q,
+        out,
+        factors.chunks_exact(2 * V::LANES).map(i32::load_pair::<V>),
+        |i| factors[i],
+    )
+}
+
+#[inline(always)]
+fn quantize_from_factors<V: I32Lanes, O: Element>(
+    coeffs: &[i16],
+    q: &HevcQuantizer,
+    out: &mut [O],
+    factors: impl Iterator<Item = (V, V)>,
+    scalar_factor: impl Fn(usize) -> i32,
+) -> u32 {
     let offset = V::splat(q.offset);
-    let maximum = V::splat(super::HEVC_MAX_LEVEL);
-    let level = |raw: V| {
+    // HEVC and VVC forward quantizers shift at least 15 bits. The
+    // multipliers, including scaling-list entries, are at most 26214
+    // and the offset is smaller than a step. Even |i16::MIN| stays
+    // below the signed 16-bit level limit.
+    let level = |raw: V, scale: V| {
         raw.abs()
             .mul(scale)
             .add(offset)
             .shr_logical(q.qbits)
-            .min(maximum)
             .with_sign_of(raw)
     };
     let mut zeros = V::splat(0);
     let step = 2 * V::LANES;
     let done = coeffs.len() / step * step;
-    for (input, output) in coeffs[..done]
+    for ((input, output), (low_factor, high_factor)) in coeffs[..done]
         .chunks_exact(step)
         .zip(out[..done].chunks_exact_mut(step))
+        .zip(factors)
     {
         let (low, high) = i16::load_pair::<V>(input);
-        let (low, high) = (level(low), level(high));
+        let (low, high) = (level(low, low_factor), level(high, high_factor));
         O::store_pair(low, high, output);
         zeros = count_zero_lanes(count_zero_lanes(zeros, low), high);
     }
@@ -2035,11 +2088,11 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes, O: Element>(
         let raw = i32::from(coeffs[i]);
         let magnitude = I32Lanes::shr_logical(
             raw.wrapping_abs()
-                .wrapping_mul(q.scale)
+                .wrapping_mul(scalar_factor(i))
                 .wrapping_add(q.offset),
             q.qbits,
         );
-        let level = I32Lanes::with_sign_of(Ord::min(magnitude, super::HEVC_MAX_LEVEL), raw);
+        let level = I32Lanes::with_sign_of(magnitude, raw);
         out[i] = O::saturate(level);
         nonzero += u32::from(level != 0);
     }
@@ -2206,6 +2259,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_dequantize,
                 vvc_dequantize,
                 hevc_quantize_from,
+                hevc_quantize_scaled_from,
                 vvc_quantize_from,
                 hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
                 h264_forward_4x4,
@@ -2213,8 +2267,9 @@ macro_rules! codec_txfm_kernels {
                 h264_hadamard_4x4,
                 h264_forward_8x8,
                 h264_forward_quantize_mb,
+                h264_quantize_8x8,
                 h264_quantize_luma_from,
-                #[cfg(target_arch = "aarch64")]
+                #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
                 h264_quantize_luma,
                 h264_eliminate_luma_8x8: $crate::codec_txfm::h264_levels8::scalar,
                 h264_eliminate_luma_4x4: $crate::codec_txfm::h264_levels::scalar,
@@ -2222,6 +2277,7 @@ macro_rules! codec_txfm_kernels {
                 h264_dequantize,
                 h264_add_inverse_4x4,
                 h264_add_scaled_4x4,
+                h264_add_inverse_8x8: None,
                 h264_add_scaled_8x8: $crate::codec_txfm::h264_inverse8::add_scaled_8x8,
                 h264_add_scaled_mb,
                 h264_forward_quantize_chroma,
@@ -2315,6 +2371,20 @@ macro_rules! codec_txfm_kernels {
         }
 
         $(#[$attr])*
+        unsafe fn h264_quantize_8x8(
+            coeffs: &mut [i16; 64],
+            q: &$crate::codec_txfm::H264Quantizer,
+        ) -> u32 {
+            let (qbits, offset) = q.forward_terms(1);
+            // SAFETY: see the module docs.
+            unsafe {
+                g::quantize::<$v, i16>(
+                    coeffs, q.quant_mf_8x8(), offset, qbits, g::H264_MAX_LEVEL,
+                )
+            }
+        }
+
+        $(#[$attr])*
         unsafe fn h264_inverse_8x8(coeffs: &[i32; 64], out: &mut [i32; 64]) {
             // SAFETY: see the module docs.
             unsafe { g::h264_inverse_8x8::<$v8>(coeffs, out) }
@@ -2379,12 +2449,20 @@ macro_rules! codec_txfm_kernels {
         }
 
         $(#[$attr])*
+        unsafe fn hevc_quantize_scaled_from(
+            coeffs: &[i16], q: &HevcQuantizer, factors: &[i32], out: &mut [i16],
+        ) -> u32 {
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_quantize_scaled_from::<$v>(coeffs, q, factors, out) }
+        }
+
+        $(#[$attr])*
         unsafe fn vvc_quantize_from(coeffs: &[i16], q: &HevcQuantizer, out: &mut [i32]) -> u32 {
             // SAFETY: see the module docs.
             unsafe { g::hevc_quantize_from::<$v, i32>(coeffs, q, out) }
         }
 
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         $(#[$attr])*
         unsafe fn h264_quantize_luma(
             blocks: &mut [[i16; 16]],
@@ -2455,9 +2533,9 @@ macro_rules! codec_txfm_kernels {
 pub(crate) use codec_txfm_kernels;
 
 /// Defines `install_bounded_inverse`, which puts this ISA's
-/// [`hevc_inverse_bounded`] kernels (8, 16 and 32 points on `$v` lanes) in
-/// a table. The scalar table keeps the plain [`hevc_inverse`]: it is the
-/// oracle the bounded kernels are checked against.
+/// [`hevc_inverse_bounded`] kernels (8 and 32 points on `$v` lanes) in
+/// a table. Each ISA installs its own 16-point kernel. The scalar table
+/// keeps the plain [`hevc_inverse`] as the oracle.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! hevc_bounded_inverse_kernels {
     ($(#[$attr:meta])*; $v:ty) => {
@@ -2469,24 +2547,15 @@ macro_rules! hevc_bounded_inverse_kernels {
         }
 
         $(#[$attr])*
-        unsafe fn hevc_idct16_bounded(coeffs: &[i16], out: &mut [i16]) {
-            use $crate::codec_txfm::generic as g;
-            // SAFETY: see the module docs.
-            unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct16, 16>(coeffs, out) }
-        }
-
-        $(#[$attr])*
         unsafe fn hevc_idct32_bounded(coeffs: &[i16], out: &mut [i16]) {
             use $crate::codec_txfm::generic as g;
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct32, 32>(coeffs, out) }
         }
 
-        /// Install the bounded HEVC inverses (table indices 2..=4: 8, 16
-        /// and 32 points).
+        /// Install the bounded 8- and 32-point HEVC inverses.
         pub(crate) fn install_bounded_inverse(table: &mut $crate::codec_txfm::CodecTxfmFns) {
             table.hevc_inverse[2] = hevc_idct8_bounded;
-            table.hevc_inverse[3] = hevc_idct16_bounded;
             table.hevc_inverse[4] = hevc_idct32_bounded;
         }
     };

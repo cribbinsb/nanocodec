@@ -106,10 +106,10 @@ by only +0.0016%, with identical hot encoder/DSP self-counts. See
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
 |---|---|---|---|---|---|---|
-| AV1 DCT (square, sparse, 64) and all types | `txfm/avx2_inverse.rs`, `neon_inverse.rs`, `simd128_inverse.rs`, `narrow_inverse.rs` (616), `av1_inverse/` (2697) | S A2 A5 N W | guarded i16 lanes (madd / mulhrs / vqrdmulh), i32 fallback; EOB-sparse graphs | AV1 ~1 | 12-bit cosines, clamp16 each stage | **Base engine** for cosine inverses |
-| VP9 inverse 8-32 | `vp9_inverse/packed/` (1274), oracle `vp9_txfm.rs:186-275` | S A2 (A5 inh.) N W; 4x4 scalar | AV1 `dct::idct*` graphs on 8 wrapping i16 lanes | VP9 1.4 / 1.3 | 14-bit cosines, `WRAPLOW` instead of clamp, shifts 5/6 | **Merge driver into `narrow_inverse`**: stage policy (wrap vs clamp), cosine table, shifts as parameters; VP9 gains 16-lane AVX2 and sparse graphs |
-| HEVC/VVC inverse DCT/DST (+ fused add) | `codec_txfm/generic.rs:1166-1287`, `inverse_add.rs`, `simd128_inverse.rs` | S A2 (A5 inh.) N W | partial butterfly, zero-extent skipping | HEVC ~1.3, VVC ~2.4 (`hevc_idct16/32_bounded`) | shift 7, clamp16, shift 12 | **Merge with AV2 inverse** (same engine) |
-| AV2 DCT inverse | `av2_txfm/generic.rs:120-387`, `paired.rs:106-181` | S A2 W (paired) N (generic) | partial butterfly, corner bound | AV2 ~1.4 / 1.6 | different matrix, shifts (7,10)..(6,13), residual clamp | **Merge with HEVC**; not with AV1 (cosine butterflies) |
+| AV1 DCT (square, sparse, 64) and all types | `txfm/avx2_inverse.rs`, `neon_inverse.rs`, `simd128_inverse.rs`, `narrow_inverse.rs`, `av1_inverse/` | S A2 A5 N W | Guarded i16 lanes, i32 fallback and EOB-sparse graphs. The narrow driver validates input and output windows once per batch. Arm Main10 8×8 uses a four-row first pass for sparse inputs, with the shared word column graph and the existing wide fallback. | AV1 ~1 | 12-bit cosines, clamp16 each stage | Shared cosine inverse graph |
+| VP9 inverse 4–32 | `vp9_inverse/packed/`, oracle `vp9_txfm.rs` | S A2 (A5 inh.) N W | Shared AV1 DCT graph with a VP9 word policy. Paired 4×4 reconstruction and a full-16 AVX2 DCT16 pass. | VP9 1.4 / 1.3 | 14-bit cosines, `WRAPLOW`, shifts 5/6 | The common graph supplies the butterfly. Dispatch and reconstruction follow VP9’s wrap contract. |
+| HEVC/VVC inverse DCT/DST (+ fused add) | `codec_txfm/generic.rs`, `avx2.rs`, `avx2_paired.rs`, `inverse_add.rs` | S A2 A5 N W | Partial butterfly and actual nonzero extents. Signed AVX2 DCT16 uses paired rotations and transposed word scratch. | HEVC ~1.3, VVC ~2.4 (`hevc_idct16/32_bounded`) | shift 7, clamp16, shift 12 | Signed AVX2 DCT16 shares the packed line schedule with AV2 in `codec_txfm/butterfly/paired.rs`. Codec policies supply weights, bounds and stage scaling. |
+| AV2 DCT inverse | `av2_txfm/generic.rs`, `av2_txfm/paired.rs` | S A2 A5 N W | Partial butterfly and corner bound. The paired 16-point line shares its schedule with signed HEVC/VVC AVX2. | AV2 ~1.4 / 1.6 | AV2 matrix, shifts (7,10)..(6,13), residual clamp | Shared butterfly with codec-specific weights and scaling |
 | VVC MTS inverse | `vvc_mts/generic.rs`, `vvc_primary.rs` | S A2 N W | dense i16 pairs | small | VVdeC | Dense-pair family |
 | VVC 64 inverse | `vvc_tx64/mod.rs:194` | S (autovec) | plain sums over DCT64 | small | HEVC basis extended to 64 | Route through the HEVC partial butterfly at N=64 after the HEVC/AV2 merge |
 | VVC LFNST | `codec_txfm/vvc_lfnst.rs` | S | matrix | small | normative | Keep (VVC only) |
@@ -122,6 +122,7 @@ by only +0.0016%, with identical hot encoder/DSP self-counts. See
 | Shared reciprocal dead-zone quantiser (AV1, AV2, VP9) | `txfm/avx2.rs`, `avx512_quant.rs`, `neon.rs`, `simd128.rs`, `scalar.rs`; terms in `txfm/mod.rs` `QuantTerms` | S A2 A5 N W | exact reciprocal (`mul_epu32` even/odd lanes; NEON zero-group skip), vector from lane 0, DC fix-up; i16 or i32 coefficients and levels, mixed (VP9: i16 into i32) | AV1 3.1 / 2.2; AV2 1.9 / 2.1; VP9 2.1 / 2.1 | `min(((abs << input_shift) + offset) / divisor, cap)` per DC/AC terms | **Shared** |
 | VP9 quantise (+ largest_magnitude) | `vp9_quant/` (now parameters and the magnitude kernels only) | S A2 A5 N W via the shared kernel (magnitude: S A2 N W) | shared kernel | VP9 2.1 / 2.1 | `((abs<<s) + floor(step/div)) / step`, DC and AC caps | **Merged** (2026-11-16): `txfm::QuantTerms` takes per-step offset, divisor and cap; VP9 states its quantiser with numerator and divisor scaled by 128 (quotients unchanged). Its own quantize kernels (5 tiers) are gone. |
 | H.264 / HEVC / VVC quantise | `codec_txfm/generic.rs:2005` | S A2 (A5 inh.) N W | i32 lanes `(abs*mf + off) >> qbits` | H.264 1.7 / 1.2; HEVC/VVC ~0.8 | 32-bit multiply-shift, per-position mf | Keep apart from the reciprocal family (cheaper, normative scale) |
+| HEVC scaling-list quantise | `codec_txfm/generic.rs` | S A2 (A5 inh.) N W | Shared out-of-place i32 multiply and shift from coefficients into levels with a nonzero count | | HEVC per-position factors | Flat HEVC and VVC supply repeated factors to the same quantizer. |
 | H.264 inter luma 4×4 level elimination | `codec_txfm/h264_levels.rs` | S A2 (popcnt) A5 inh. N (SVE2 inh.) W | Pack the coefficient classes and count three distances between nonzero scan positions. Each SIMD tier shares the scan, distances and quadrant clearing | | H.264's inter elimination uses the JM run weights. The encoder supplies the macroblock and quadrant thresholds | Shared H.264 batch, with its original per-block scalar cost also used for chroma |
 | H.264 inter luma 8×8 level elimination | `codec_txfm/h264_levels8.rs` | S A2 A5 (popcnt on x86) N (SVE2 inh.) W | Saturate the level classes, then count three distances in a 64-bit scan mask. Ice Lake and NEON permute bytes. AVX2 and SIMD128 map the set bits | | H.264's inter elimination uses the JM 8×8 run weights and the encoder's quantized counts | Zero-count quadrants can contain unused levels |
 | HEVC/VVC `quantize_from` | `codec_txfm/generic.rs:1922`; NEON `codec_txfm/neon.rs` `quantize_from` | same; N on 16-bit lanes | same formula, one scalar scale; NEON (2026-11-20): `umlal` of the 16-bit magnitude into the 32-bit numerator, saturating narrow, and the AV1 quantiser's all-zero group skip (`largest_zero_coefficient`); x86 keeps the generic i32 lanes (queued: the same 16-bit route and skip on AVX2) | as above | identical to `quantize` with `mf=[scale]` | **Merge into `quantize`** |
@@ -144,7 +145,7 @@ crates, scalar.
 | AV1 directional | `intra_prediction/directional.rs`, `av1_intra/{avx2,neon,simd128}` | S A2 N W | `maddubs` interleaved pairs + `mulhrs`, **32 wide** (AVX2), byte `vmull` (NEON) | AV1 1.1 / 0.8 | 1/64 position, `w=(pos>>1)&31`: same 2-tap 1/32 formula | **run2 base technique** |
 | AV2 chroma `run2` | `av2_intra/mod.rs` (table slot) | via `run2` | | in AV2 1.6 / 1.3 | same 2-tap | **Merged** onto `run2` (its 32-bit-accumulator and NEON copies removed) |
 | VVC chroma angular | `vvc_intra/angular_generic.rs` | via `run2` | u8 main reference, PDPC on i16 lanes after the run | in VVC 7.1 / 5.9 | HEVC's 2-tap, then PDPC | **Merged** onto `run2` |
-| VVC luma angular | `vvc_intra/angular_generic.rs`, `intra_runs::run4` | S A2 N W | `run4`: AVX2 two `pmaddubsw` pair sums; NEON u16 magnitude sums + saturating narrow (AV2's technique); SIMD128 i16 lanes | VVC 4.9 / 4.2 (`vvc_intra::avx2::predict`) | 4-tap cubic/Gaussian, 6-bit taps | **Shared kernel `run4`** (2026-11-16) |
+| VVC luma angular | `vvc_intra/angular_generic.rs`, `intra_runs::run4` | S A2 N W | `run4`: AVX2 two `pmaddubsw` pair sums; NEON u16 magnitude sums + saturating narrow (AV2's technique); SIMD128 i16 lanes | VVC 4.9 / 4.2 (`vvc_intra::avx2::predict`) | 4-tap cubic/Gaussian, 6-bit taps | **Shared kernel `run4`**. Prepare the main row at pixel width and use a direct row copy at whole-sample angles. |
 | AV2 luma `run4` | `intra_prediction/av2.rs`, `av2_intra/` | S A2 N W | A2/W 32-bit accumulators; NEON byte split +/- sums | AV2 1.1 / 1.0 | 4-tap `FOUR_TAP`, 7-bit taps up to 152 | **Keep separate**: its taps exceed i8 and its positive sums (255 x 152) exceed i16, so `intra_runs::run4`'s byte-tap, 16-bit-sum form cannot hold them; its NEON already uses the family's u16 magnitude-sum technique |
 | HEVC planar | `hevc_intra/lanes.rs:63` | S A2 N W | u8 refs, I16 lanes | HEVC 0.6 / 0.5 | Eq. 8-48 | **Merge with VVC planar** (HEVC layout) |
 | VVC planar/DC/H/V + PDPC | `vvc_intra/generic.rs` | S A2 N W | planar: the shared HEVC planar kernel (u8 refs, i16 lanes); DC/H/V fills; PDPC one i16 pass over the samples its weights reach | in VVC | planar identical to HEVC (eq. 8-48) | **Merged** (2026-11-16) onto `hevc_intra::lanes::planar` |
@@ -157,7 +158,7 @@ crates, scalar.
 | VP9 D45..D207, TM | `vp9_intra/rows.rs`, `reference.rs` | S A2 N W (autovec) | border + rows | VP9 0.9 / 0.6 | fixed 8 angles; D45 tail and above-right padding differ from H.264 | **Merge with H.264** (padding rule parameter) |
 | H.264 plane, VP9 TM | `nc-h264/src/predict.rs:183`, `vp9_intra/rows.rs:66` | S | | small | unique | Keep |
 | [1 2 1] reference filter | `nc-hevc/src/predict.rs:241`, `nc-vvc/src/intra.rs:280` | S (codec crates) | | in HEVC `intra_refs` 1.6 / 1.8 | identical HEVC/VVC | **Move to nc-dsp, share** |
-| AV1 CfL | `nc-av1/src/cfl.rs` | S | | small | AV1 model | Keep (VVC CCLM is decoder-only) |
+| AV1 CfL | `nc-dsp/src/cfl_sse/mod.rs` | S A2 A5 N W | Shared Q15 delta and error-domain clipping for both slope signs | Measured on AV1 key search | AV1's exhaustive SSE order | VVC CCLM has no matching encoder search |
 
 ## 5. Motion compensation
 
@@ -231,6 +232,22 @@ keep VVC's uncentred intermediate. On Graviton4, whole decode was 2.53%
 faster on DMVR_A_3 and 1.00% faster on the 90-frame VVenC crowd stream,
 with identical decoded frame hashes.
 
+### High-bit-depth Ice Lake affine warp (2026-11-30)
+
+The shared AV1/AV2 Ice Lake affine kernel keeps four vertical tap pairs
+in registers and generates two horizontal rows per update. The checked
+10- and 12-bit put and prep calls take 9–16% less time on Ice Lake.
+On two 30-frame external AV1 warp-heavy fixtures, Main10 and Main12 decode
+take 1.34% and 0.84% less median user CPU. The frame hashes match the
+previous Ice Lake path and AVX2.
+
+The packed tap follow-up cuts another 13–16% per checked word call.
+It advances each phase vector in registers, uses byte shuffles for
+signed tap pairs and forms each overlapping row pair with one double
+shift. The repeated paired whole-decode medians improve 1.04% at
+Main10 and 0.20% at Main12, with confidence intervals spanning zero.
+The same-link 8-bit Pan control is within 0.07%.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
@@ -238,15 +255,22 @@ with identical decoded frame hashes.
 | AV1 edge | `deblock/av1.rs` (628 scalar), `av1_packed.rs` (486), `lpf_bytes/` | S A2 A5(ICL/GFNI) N W | u8 lanes, 8/16/32 independent lines, libvpx byte masks, widen only flat lanes | AV1 3.8 / 3.7 | filter4/6/8/14, hev/mask/flat/flat2 (AV1 §7.14.6) | **Merge with VP9** |
 | VP9 edge | `vp9_deblock.rs` (250 scalar), `vp9_loop_filter/` (620) | S A2 (8-line) A5(ICL/GFNI, 32-line) N W (16-line paired) | same `lpf_bytes` lanes and `narrow`; `masks` and `group` copied from `av1_packed` | VP9 3.5 / 3.7 | filter4/8 identical to AV1; filter16 = 15-tap p7..q7 vs AV1 13-tap filter14 | **Merge with AV1**: parameter = wide filter rule (taps, outer, centre, flat2 span) |
 | AV1/VP9 grouped byte lanes | `lpf_bytes/{*_wide,gfni,avx512}.rs`, `deblock/{runs,av1_grid,av1_line,av1_tile}.rs` | S A2 A5(ICL/GFNI) N W | paired/four 8-byte groups, shared transpose and tile IO | encoder and decoder | same | Shared AVX-512 layout for AV1/VP9; GFNI covers short tails |
+| AV1/VP9 high-depth four-tap adjustment | `deblock/{av1_high,vp9_high}.rs` | S A2 A5 N W | Mask the signed adjustment before changing pixels, then clip in pixel range | Main10 and Main12 decode | Same narrow adjustment and separate wide-tap policies | Shared arithmetic and NEON absolute differences |
 | H.264 luma + chroma pair | `deblock/h264_bytes/` (1480), `h264_mb.rs` | S A2 N W | 16 u8 lanes, one per line | H.264 2.8 / 3.7 | §8.7 bS, alpha/beta, tC0; strong filter unclipped | Keep; fold `H264Bytes` into `lpf_bytes::Bytes` |
 | HEVC luma | `deblock/hevc.rs` (373), `samples.rs` | S A2 N W (I16x8) | i16, 8 lines, 8x8 transpose | HEVC 1.6 / 1.8 | §8.7.2.5 strong (2tC clip) / weak | **Merged** (2026-11-16): strong and normal filters in `deblock/short_luma.rs`, shared with VVC; HEVC passes the ±2tC clip vector |
 | VVC luma | `vvc_deblock/inplace.rs` (601), `mod.rs` | S A2 N W (I16x8) | i16, transposes to p7..q7 | VVC 1.7 / 2.6 | long 7/5/3 (§8.8.3) + short filter with (3-i)tC clip; weak/decisions = HEVC | Keep the long filter; short filters **merged** with HEVC (`short_luma`, 2026-11-16; VVC passes ±3tC/±2tC/±tC) |
 | HEVC / VVC / H.264 chroma weak | `hevc_chroma.rs`, `vvc_deblock/chroma_edge.rs:161`, `h264_bytes/mod.rs:100` | S A2 N W | | small | all `Clip3(+-t, (4(q0-p0)+p1-q1+4)>>3)` | **Stays separate** (2026-11-16): the formula is six vector operations, and the three copies sit on three lane families (HEVC `lpf_bytes` words on p1..q1 byte tiles, VVC `I16FilterLanes` on p3..q3 with `shuffle_bytes` pair decisions, H.264 saturated bytes). A shared core needs a new trait with an impl per ISA lane type (about 40 lines) to remove about 10 |
-| AV2 | `deblock/av2*.rs` (1448) | S A2 A5(ICL/GFNI) N W (lpf_bytes) | eight segment decision lanes; A5 batches four ramp rows | AV2 2.8 / 2.5 | different algorithm (ramps up to 8 per side) | Keep; already on `lpf_bytes` |
+| AV2 | `deblock/av2*.rs` (1448) | S A2 A5(ICL/GFNI) N W (lpf_bytes) | eight segment decision lanes; x86 horizontal keeps the endpoints and output ramps in packed rows; A5 groups vertical ramps | AV2 2.8 / 2.5 | different algorithm (ramps up to 8 per side) | Keep; already on `lpf_bytes` |
 | CDEF | `cdef/` (3497) | S A2 A5 N W | byte constraints; AVX2 paired MAC/Q15 rounding, ICL register tables/GFNI/VNNI | AV1 4.9 / 6.7, AV2 5.3 / 7.2 | AV1 §7.15 = AV2 8-bit | Already shared; NEON `block4_pair` added (2026-11-16, as SIMD128's: two interior 4x4 blocks per call) |
 | SAO | `sao/` (1680) | S A2 A5 N W | byte apply; NEON byte stats | HEVC 2.6 / 2.4, VVC 1.1 / 1.2 | HEVC §8.7.3 = H.266 §8.8.4 | Already shared; spread NEON byte stats |
 | VVC ALF | `vvc_alf/` | S A2 A5(linear row) N(+dot) W | i16 paired `pmaddwd`, ICL 32 independent pixels; other statistics inherit A2 | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
 | AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
+
+The shared AV1/AV2 byte CDEF pair uses the same Ice Lake quarter filter
+for both blocks and loads each halo in eight-byte row pairs. It takes
+15–19% less time per checked pair on Ice Lake. The 60-frame Faster
+encodes use 0.37–0.49% less user CPU time on AV1 and 0.12–0.36% on AV2.
+All four streams and the matched scalar and dav2d fixtures are exact.
 
 AV1 lane layout (av1-dec-gap-why, 2026-11-19): `deblock/lanes.rs`,
 `lanes/kernel.rs` and `lpf_bytes/avx2_full.rs` filter one edge line's units
@@ -270,6 +294,13 @@ and all existing ISA tiers remain. Measurements and validation:
 [`astra-avx512-deblock`](../handoff/astra-avx512-deblock.md). The separate
 AV1/VP9 outer-filter equation unification remains the sharing agent's work.
 
+The Ice Lake AV2 vertical deblock ramp computes its step from the
+same four 16-byte rows it modifies. A VNNI byte dot replaces the
+middle-row transposes and per-line step stores. Native checked
+vertical group medians use 10–17% less time for luma and 15–22%
+less for chroma. Matched whole Zen 5 decode and Faster encode
+medians stay within 0.33% and their intervals include zero.
+
 ## 7. Metrics and reconstruction
 
 | Kernel | Tiers | Users | Duplicate of | Verdict |
@@ -281,6 +312,14 @@ AV1/VP9 outer-filter equation unification remains the sharing agent's work.
 | `constant_add` (DC only), `Dsp::add_constant` | S A2 N W | AV1 inverse; VP9 and VVC DC-only blocks (2026-11-16) | | **Shared**: VP9's and VVC's scalar `add_constant` removed |
 | `block_sums` vs `sample::moments_8x8_row` | | encoder | same (sum, sum of squares) | merge |
 | `block_copy` plain / rounded average / byte-to-word prep | S A2 A5 N W | all encoder prediction; reconstruction; AV1/VP9/AV2 encode and decode | removed private AV1/VP9/AV2 row copies | **Shared**: per-instance table, one exact-tail row schedule, width-specific entries. NEON moves 16 bytes / widens 16 samples; AVX2 moves32 / widens16; ICL moves64 / widens32; SIMD128 moves16 / widens16. Prep precision is `(sample << shift) - bias`; VP9 compound uses the rounded byte average. Native evidence and all-tier receipts: `docs/handoff/astra-shared-copies.md`. |
+
+The Ice Lake four-candidate SAD grid folds leaf and parent costs as block
+rows finish, following the NEON dot-product traversal. The shared encoder
+entry retains visibility masks and the earliest candidate on ties. Costs
+through 16×16 fit in unsigned words. The 32×32 and 64×64 costs use dwords.
+On Sapphire Rapids, checked all-row calls take 12–15% less time, and the
+180-frame AV2 Faster Crowd encode uses 0.70% fewer cycles. Lowlight varies
+by run, with a 0.29% increase in the longer repeat. All tested streams match.
 
 Scalar add-and-clip and SSE loops written in codec crates (to move onto the
 shared kernels): `nc-hevc/src/backend.rs:2481` (`reconstruct<N>`),
@@ -993,3 +1032,46 @@ Five quiet paired whole-encode rounds of shipped AV1 presets against
 −0.318/−0.302%, all 48 streams identical. These modest gains leave further
 CDEF opportunity. See the [full receipt](../handoff/astra-kernels-20261117.md#full-neon-cdef-landing-candidate-0c6b1add8)
 for the matched dav1d comparison, retained 4x4 costs and validation.
+
+### AV2 x86 four-tap directional interpolation (2026-11-29)
+
+The shared AV2 run uses paired byte dot products on both x86 dispatch
+tiers. Each pair fits a signed word, and saturation of their sum
+occurs only where rounding and clipping already produce 255. The
+zero phase uses the existing contiguous copy pattern. The scalar
+reference and the NEON and SIMD128 implementations remain available
+through the same dispatch.
+
+On Sapphire Rapids, paired release encodes on Crowd and Pan use
+0.39–0.41% fewer AVX2 cycles and 0.22–0.28% fewer Ice Lake cycles
+at AV2 Medium. All paired streams match exactly. The AV2 Faster
+control makes no calls to the updated routine on Crowd, and its
+instruction count is unchanged within 0.001%.
+
+### Ice Lake width-16 variance (2026-11-29)
+
+The shared full-pixel width-16 variance kernel keeps the two-row
+load layout. It accumulates square products into two independent
+VNNI registers and folds the signed and square sums together using
+the AVX2 packed reduction. The four-row loop uses the existing
+checked block sizes and shares the dispatch across codecs.
+
+Paired Sapphire Rapids release encodes on Crowd and Pan retain
+0.18–0.26% fewer instructions for AV1 and AV2 Faster. VP9 Faster
+Crowd uses 0.90% and 0.94% fewer cycles in two rounds. The paired
+HEVC repeats have cycle intervals spanning zero. All paired
+streams are byte-identical.
+
+### Arm wide six-tap AV1 motion compensation (2026-11-29)
+
+The shared NEON two-axis filter adds the end rows together where
+both vertical weights are one in the halved AV1 table. dav1d's
+packed finish selects the required bits of the widened sum
+before rounding and clipping to bytes. Across widths 8–64
+the selected shipping put loop takes 63–64 instructions per
+row pair, down from 68. The packed loops have no spills.
+
+Matched 60-frame Jetson encodes use 0.49% and 0.53% fewer
+cycles on Crowd Faster and Veryfast, and 0.20% fewer on
+Lowlight Faster. The Lowlight Veryfast cycle interval
+includes zero. Every compared stream is byte-identical.

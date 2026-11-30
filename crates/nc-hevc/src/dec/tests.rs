@@ -231,6 +231,11 @@ mod round_trips {
                 // default scaling lists (c2d47c6f5) the 72x40 search keeps
                 // every split, so the streams would not differ.
                 params.set("hevc.scaling_list", 0.0);
+                // The plain 8x8 floor: the default motion-gain gate (dee9bd084)
+                // keeps 16x16 on this content, leaving the search no choice.
+                params.set("planner.fine_floor_bias", 0.0);
+                params.set("planner.fine_floor_motion_gain", 0.0);
+                params.set("planner.fine_floor_camera", 0.0);
                 let config = EncoderConfig {
                     codec: Codec::Hevc,
                     width,

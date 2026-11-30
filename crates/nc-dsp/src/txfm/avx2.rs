@@ -339,7 +339,11 @@ pub(super) unsafe fn quantize(coeffs: &mut [i16], q: &QuantTerms) -> u32 {
 
 /// Quantise from separate 16-bit coefficients.
 #[target_feature(enable = "avx2")]
-unsafe fn quantize_from_words<D: Lanes8>(coeffs: &[i16], q: &QuantTerms, out: &mut [D]) -> u32 {
+pub(super) unsafe fn quantize_from_words<D: Lanes8>(
+    coeffs: &[i16],
+    q: &QuantTerms,
+    out: &mut [D],
+) -> u32 {
     let out = &mut out[..coeffs.len()];
     // SAFETY: both slices hold coeffs.len() values.
     unsafe { quantize_words(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }

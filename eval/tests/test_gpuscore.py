@@ -601,7 +601,7 @@ def test_a_stopped_command_writes_why(tmp_path, monkeypatch):
 def test_ledger_rows_say_where_they_were_scored(monkeypatch, tmp_path):
     from nceval import levers
     seen = []
-    monkeypatch.setattr(levers, "append", lambda rows: seen.extend(rows) or len(rows))
+    monkeypatch.setattr(levers, "append", lambda rows, path=None: seen.extend(rows) or len(rows))
     monkeypatch.setenv(levers.SCORED_ON_ENV, aws_measure.SCORED_GPU)
     levers.record([{"id": "x", "source": "quick.json"}], "nceval.quick")
     assert seen[0]["source"] == f"quick.json; scored on {aws_measure.SCORED_GPU}"

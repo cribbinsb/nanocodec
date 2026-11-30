@@ -13,5 +13,5 @@ planner.rd_split_margin 0 1.5
 planner.inter_min_log2 3 4 int
 decision.final_margin_lambdas 0 0.2
 decision.intra_gate_variance 0 16
-hevc.intra_nxn_min_cost 0.5 1.5
+decision.intra_split_lambdas 0.5 1.5
 planner.key_rd_deeper 1 3 int

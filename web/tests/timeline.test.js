@@ -2,7 +2,7 @@
 // for pause and stepping, and how a video's own frames map onto the 30 Hz ticks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FRAME_RATES, SOURCE_FPS, codesTick, commonStep, frameAtTick, loopTicks, nextCommonTick, tickStep, ticksOfFrame } from '../timeline.js';
+import { FRAME_RATES, SOURCE_FPS, codesTick, commonStep, frameAtTick, loopTicks, commonTickFrom, tickStep, ticksOfFrame } from '../timeline.js';
 
 test('every offered frame rate divides the source rate', () => {
   assert.deepEqual(FRAME_RATES, [30, 15, 10, 6, 5]);
@@ -17,10 +17,15 @@ test('a common instant is one every view codes', () => {
   assert.equal(commonStep([2, 3]), 6);
   assert.equal(commonStep([4, 6]), 12);
   // 30 fps against 15 fps: the next 15 fps instant.
-  assert.equal(nextCommonTick(7, [1, 2]), 8);
-  assert.equal(nextCommonTick(8, [1, 2]), 10);
+  assert.equal(commonTickFrom(7, [1, 2]), 8);
+  assert.equal(commonTickFrom(8, [1, 2]), 10);
   // 10 fps against 6 fps.
-  assert.equal(nextCommonTick(0, [3, 5]), 15);
+  assert.equal(commonTickFrom(0, [3, 5]), 15);
+  // Several instants on, and back (from an instant, or from a tick between two).
+  assert.equal(commonTickFrom(8, [1, 2], 10), 28);
+  assert.equal(commonTickFrom(8, [1, 2], -1), 6);
+  assert.equal(commonTickFrom(7, [1, 2], -1), 6);
+  assert.equal(commonTickFrom(30, [3, 5], -2), 0);
   for (const tick of [15, 30]) assert.ok([3, 5].every(step => codesTick(step, tick)));
 });
 

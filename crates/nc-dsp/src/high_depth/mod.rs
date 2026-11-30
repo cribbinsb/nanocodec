@@ -101,7 +101,7 @@ pub(crate) type Vp9Mc16Fn =
     unsafe fn((&[u16], usize), (&mut [u16], usize), usize, (&[i16; 8], &[i16; 8]), bool, BitDepth);
 /// VP9 deblocking of `lines` lines of one edge (`vp9_deblock::
 /// filter_lines_at`): samples, (edge, step, along), lines, width, limits at
-/// 8 bits, depth.
+/// 8 bits, depth. The caller validates the footprint at the selected width.
 pub(crate) type Vp9Filter16Fn = unsafe fn(
     &mut [u16],
     (usize, usize, usize),
@@ -206,7 +206,9 @@ pub(crate) struct HighFns {
     pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
     pub h264: h264::H264Fns,
-    /// VP9 prediction (written or averaged) by width class.
+    /// VP9 intra prediction from the gathered edges.
+    pub vp9_intra: crate::vp9_intra::PredictHighFn,
+    /// VP9 inter prediction (written or averaged) by width class.
     pub vp9_mc: [Vp9Mc16Fn; WIDTH_CLASSES],
     /// VP9 deblocking of the lines of one edge.
     pub vp9_filter: Vp9Filter16Fn,
@@ -395,6 +397,7 @@ impl HighFns {
             av1_deblock_runs: crate::deblock::av1_high::av1_runs(isa),
             av1_intra: crate::av1_intra::high::HighAv1IntraFns::for_isa(isa),
             av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(isa),
+            vp9_intra: crate::vp9_intra::kernel_high(isa),
             vp9_mc: crate::vp9_mc_high::kernels(isa),
             vp9_filter: crate::deblock::vp9_high::vp9_filter(isa),
             vp9_inverse: crate::vp9_inverse::high_simd::add_kernel(isa),

@@ -18,6 +18,8 @@
 //! bottom, `av2_loop_restoration_filter_unit`'s and GDF's
 //! `tile_boundary_left`/`_right`; dav2d ignores the flag).
 
+use std::ops::Range;
+
 use crate::general::frame_header::FrameHeader;
 
 /// Rows of the deblocked frame a stripe sees above and below it.
@@ -25,6 +27,19 @@ pub const STRIPE_CONTEXT_ROWS: usize = 2;
 /// Height of a stripe, and how much shorter the first is.
 const STRIPE_HEIGHT: usize = 64;
 const STRIPE_OFFSET: usize = 8;
+
+/// The readable portion of a padded window row and its prefix length.
+/// The row's first and last readable samples supply the padding.
+pub(super) fn window_columns(
+    left: usize,
+    width: usize,
+    border: usize,
+    (span_start, span_end): (usize, usize),
+) -> (Range<usize>, usize) {
+    let first = left.saturating_sub(border).max(span_start);
+    let end = (left + width + border).min(span_end);
+    (first..end, first + border - left)
+}
 
 /// One stripe: rows `top..bottom` of a frame `frame_height` rows tall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +265,27 @@ mod tests {
         let first_below = stripes[4];
         assert_eq!(first_below.above, Boundary::Edge);
         assert_eq!(first_below.context_row(-1, 2), (192, false));
+    }
+
+    #[test]
+    fn window_columns_match_individual_clamping() {
+        for border in [4, 6] {
+            for span in [(0, 75), (16, 80), (96, 100)] {
+                for left in span.0..span.1 {
+                    for width in [1, 4, 8, 32, 64] {
+                        let (columns, prefix) = window_columns(left, width, border, span);
+                        let row_width = width + 2 * border;
+                        let suffix = row_width - prefix - columns.len();
+                        let actual = std::iter::repeat_n(columns.start, prefix)
+                            .chain(columns.clone())
+                            .chain(std::iter::repeat_n(columns.end - 1, suffix));
+                        let expected = (0..row_width)
+                            .map(|i| (left + i).saturating_sub(border).clamp(span.0, span.1 - 1));
+                        assert!(actual.eq(expected));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

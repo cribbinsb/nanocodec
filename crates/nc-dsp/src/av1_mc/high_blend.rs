@@ -27,6 +27,50 @@ use super::mask::av1_difference_weight_mask_at;
 use super::{av1_compound_bias, inter_post_round, round2};
 use crate::simd::{I16FilterLanes, I16Lanes};
 
+#[cfg(target_arch = "x86_64")]
+mod mask_avx2;
+#[cfg(target_arch = "x86_64")]
+mod mask_icl;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn packed_word_pair<const LANES: usize>(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    (w, h): (usize, usize),
+    dst: &PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool {
+    matches!(depth.bits(), 10 | 12)
+        && (4..=128).contains(&w)
+        && w.is_power_of_two()
+        && (1..=128).contains(&h)
+        && (w * h).is_multiple_of(LANES)
+        && p0.stride == w
+        && p1.stride == w
+        && p0.data.len() >= w * h
+        && p1.data.len() >= w * h
+        && dst.width() >= w
+        && dst.height() >= h
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn packed_word_mask<const LANES: usize>(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    mask: Av1Mask<'_>,
+    (w, h): (usize, usize),
+    dst: &PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool {
+    !mask.sub_y
+        && w <= 64
+        && packed_word_pair::<LANES>(p0, p1, (w, h), dst, depth)
+        && mask.stride == w << usize::from(mask.sub_x)
+        && mask.data.len() >= (w * h) << usize::from(mask.sub_x)
+}
+
 const MAX_BLOCK: usize = 128;
 const DISTANCE_BITS: u32 = 4;
 const DIFFERENCE_BASE: i16 = 38;
@@ -66,6 +110,17 @@ pub(crate) type DiffMaskFn = unsafe fn(
     depth: BitDepth,
 );
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) type BlendDifferenceFn = unsafe fn(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    inverse: bool,
+    size: (usize, usize),
+    mask: &mut [u8],
+    dst: &mut PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool;
+
 pub(crate) type BlendInterIntraFn<S> = unsafe fn(
     intra: &PlaneView<'_, S>,
     mask: Av1Mask<'_>,
@@ -86,6 +141,8 @@ pub(crate) struct HighBlendFns {
     pub distance: BlendDistFn<u16>,
     pub mask: BlendMaskFn<u16>,
     pub diff_mask: DiffMaskFn,
+    #[cfg(target_arch = "x86_64")]
+    pub blend_difference: Option<BlendDifferenceFn>,
     pub interintra: BlendInterIntraFn<u16>,
     pub obmc: BlendObmcFn<u16>,
     pub distance_u8: BlendDistFn<u8>,
@@ -99,6 +156,8 @@ pub(crate) const SCALAR_BLENDS: HighBlendFns = HighBlendFns {
     distance: scalar_dist::<u16>,
     mask: scalar_mask::<u16>,
     diff_mask: scalar_diff_mask,
+    #[cfg(target_arch = "x86_64")]
+    blend_difference: None,
     interintra: scalar_interintra::<u16>,
     obmc: scalar_obmc::<u16>,
     distance_u8: scalar_dist::<u8>,
@@ -1087,6 +1146,8 @@ macro_rules! isa_blends {
                 distance: distance::<u16>,
                 mask: mask_fn::<u16>,
                 diff_mask,
+                #[cfg(target_arch = "x86_64")]
+                blend_difference: None,
                 interintra: interintra::<u16>,
                 obmc: obmc::<u16>,
                 distance_u8: distance::<u8>,
@@ -1116,8 +1177,18 @@ pub(super) mod x86 {
         crate::simd::avx2::I16x8,
         crate::simd::avx512_i16::I16x32
     );
-    pub(crate) use avx2_impl::AVX2_BLENDS;
-    pub(crate) use avx512_impl::AVX512_BLENDS;
+    pub(super) const AVX2_MASK_FALLBACK: super::BlendMaskFn<u16> = avx2_impl::AVX2_BLENDS.mask;
+    pub(crate) const AVX2_BLENDS: super::HighBlendFns = super::HighBlendFns {
+        mask: super::mask_avx2::blend,
+        ..avx2_impl::AVX2_BLENDS
+    };
+    pub(super) const AVX512_MASK_FALLBACK: super::BlendMaskFn<u16> =
+        avx512_impl::AVX512_BLENDS.mask;
+    pub(crate) const AVX512_BLENDS: super::HighBlendFns = super::HighBlendFns {
+        mask: super::mask_icl::blend,
+        blend_difference: Some(super::mask_icl::blend_difference),
+        ..avx512_impl::AVX512_BLENDS
+    };
 }
 
 #[cfg(target_arch = "aarch64")]

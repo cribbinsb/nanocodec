@@ -14,11 +14,6 @@ h264.intra4x4_all_modes = 0
 analysis.mixed_motion = 0
 quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
-# High-rate floor for the non-base shortcuts (rate-scaling audit 2026-11-28, docs/analysis/rate-scaling-audit-2026-11-28.md):
-# below relative quantizer 0.5 non-base frames take the base settings. 0.5 sits under the
-# benchmark ladder, so it acts only at high rates.
-# 4-9 Mbit/s BD -1.5 %, ladder 0.0 %.
-decision.nonbase_min_quantizer = 0.5
 h264.split_gate_satd = 96
 h264.split_refine_steps = 1
 h264.intra4x4_gate_satd = 64
@@ -36,6 +31,13 @@ analysis.window_half_width = 2
 analysis.window_half_height = 1
 decision.static_zero_vector = 1
 h264.exact_ranking = 0
+# The bilinear ranking's two best sub-pel finalists re-ranked on the exact 6-tap filter
+# (3b89ae275, 2026-11-23: final check J -0.73 % [-1.05, -0.46] at +2.0 / +3.3 % CPU), lost when
+# the 11-23 baseline reset (d59c940fb) and not replayed. Without it the bilinear filter picks
+# the wrong fraction on fine moving texture: ho_wm_texture_nohsngithiang_falls (a waterfall)
+# lost 38.7 % PSNR-YUV BD (2026-11-29 bisect, the fast front's worst clip). Wide dev stage (16
+# fresh clips, c8i): dJ -2.63 %, dCPU +4.40 %, score -1.10 [-2.40, -0.21].
+decision.exact_finalists = 2
 # The bilinear ranking's winner refinement keeps only H.264's own variance
 # gate (`h264.subpel_skip_variance`): the engine's seed gate there
 # (`decision.codec_subpel_seed_lambdas`, 0.1 from DEFAULT_PARAMS) saved
@@ -94,6 +96,8 @@ h264.static_skip_chroma_scale = 1.56
 h264.intra_rd = 0
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
 analysis.static_sad_per_pixel = 1
+# H.264 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
+rate.fixed_qp_profile = 0
 # The Default's split search without the uniform-vector exit (2026-11-15),
 # pinned so this preset's streams do not move with the Default.
 h264.split_uniform_qpel = 4
@@ -132,10 +136,6 @@ analysis.zero_gate_cell = 64
 # Pinned before H.264 Default's DC-aware vector ranking (2026-11-22): not
 # screened on this rung.
 decision.rank_dc_weight = 0
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.02 / -0.46 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -159,34 +159,19 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The bilinear ranking's winner refinement gate adapts per clip and frame role (adapt.refine):
-# a quality lever here, it refines more where refining pays (lowlight-like clips) and less on
-# static content (docs/analysis/adaptive-thresholds-2026-11-23.md). nceval.train 2026-11-23
-# (base 00f777521, CPU on its own encodes): dCPU L3 -0.35 %, final -1.44 / +0.55 % at
-# 1/150 / 1/300; at the CBR front slope k 0.3217 L3 J -0.45 % [-0.62, -0.30], final check
-# -0.51 % [-0.72, -0.31] (quality alone L3 -0.34 %).
-adapt.refine = 1
-adapt.refine_target = 0.02
+# The engine's uniform first key (docs/handoff/key-frame-size.md) does not pay at veryfast: its
+# stage-1 end-rung check (2026-11-30, 15 clips, c8i / c8g, the landed build against the one
+# before) scored +0.83 / +0.82 (dJ +0.66 %, dCPU +0.46 / +0.43 %), over the +0.3 key-size
+# allowance. This rung keeps its earlier first key: no frame cap and no refinement, the codec's
+# earlier prior.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0
+rate.first_key_refine_qp = 0
+rate.first_key_bits_per_pixel = 0.08
 
-# The exact re-ranking of the bilinear ranking's two best sub-pel finalists
-# (decision.exact_finalists 2; h264-ladder 2026-11-23, Gemini brief 13). nceval.train
-# (unit d6ccd0faf1, base da9ac3b8c, k 0.3217 the CBR front slope, CPU on its own encodes):
-# dCPU final check +2.01 / +3.25 % at 1/150 / 1/300; L3 J -0.21 % [-0.52, +0.10]
-# AMBIGUOUS (no loss), final check (full ladder) J -0.73 % [-1.05, -0.46] BETTER, no guard,
-# worst-1 % Y -3.5 %. Three finalists: final check -0.38 % at +4.3..+4.7 % CPU, not taken.
-decision.exact_finalists = 2
-
-# Fixed QP only (`fixed_qp.`; Brief 19, docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# unpin H.264's fixed-QP profile (`cadence_leaf_penalty=2`, `base_lambda_scale=0.8`,
-# `keyframe_qp_offset=8`) + moving-key (+6) and relax the low-QP inter zero-residual
-# scale (`2 -> 1`, nonbase `3 -> 2`). Pool `nceval.fixedqp ab`, draw `fixedqp-2026-11-24`,
-# n=24: 600 f J -6.8% [-7.3, -6.0] (PSNR -6.5%, VMAF -5.1%, MS-SSIM -9.3%); c8i / c8g
-# fixed-QP cycles +8.52 / +10.19% (slope -0.73%/1% vs ladder -0.528%). CBR unchanged.
-fixed_qp.rate.fixed_qp_moving_key = 6
-fixed_qp.h264.inter_zero_luma_scale = 1
-fixed_qp.nonbase.h264.inter_zero_luma_scale = 2
-# The fixed-QP profile's key offset as screened here (8): the profile's 9 (2026-11-25;
-# 10 on 2026-11-24, Brief 20) was screened on medium/slow/slower only.
-fixed_qp.h264.keyframe_qp_offset = 8
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
+# The fixed I_NxN SATD gates and no P-frame Intra_8x8 (h264.intra8x8 1 above): the speed tier
+# at the fast end. The λ-scaled gate the other rungs take (DEFAULT_PARAMS
+# decision.intra_split_lambdas) failed here with P-frame Intra_8x8 (nceval.quick --unify, draw
+# 2026-11-30, 62 clips: mean -0.21, upper bound +0.35, one videocall clip +18 %).
+decision.intra_split_lambdas = 0

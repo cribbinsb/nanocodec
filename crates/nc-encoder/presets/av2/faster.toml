@@ -21,7 +21,6 @@ quant.trellis = 0
 av2.cdef = 1
 planner.depth_removal_qp_scale = 1
 av2.inter_chroma_rounding_delta_q7 = 0
-av2.chroma_delta_q_coarse = 0
 av2.inter_rounding_q7 = 32
 nonbase.av2.lambda_per_step_squared = 0.135
 rate.cadence_scale = 0.7
@@ -31,11 +30,11 @@ structure.inherited_depth = 0
 nonbase.av2.parity_hiding = 0
 light.planner.depth_removal_th_32_16 = 25
 light.planner.depth_removal_th_16_8 = 50
-# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md section 7): light frames' depth removal and the non-base shortcuts
-# stop below relative quantizer 0.5 (qindex 128) as on the single-layer rungs: at every quantizer
-# they capped high-rate quality. 4-9 Mbit/s 720p BD -5.3 % (depth removal) and -7.0 % (non-base), 300-800 kbit/s -0.3 / -0.1 %.
+# Light frames' depth removal stops below relative quantizer 0.5 (qindex 128; replay of the
+# rate-scaling audit's gate, b8fff441f, docs/analysis/rate-scaling-audit-2026-11-28.md section 7):
+# at every quantizer it capped high-rate quality. Timed front gate 2026-11-29, c8i / c8g, on the
+# accepted state with the key cap below: dJ -0.57 %, dCPU +1.35 / +0.62 %, score -0.35 / -0.47.
 light.planner.depth_removal_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
 structure.unified = 0
 av2.lambda_per_step_squared = 0.125
 av2.parity_hiding = 1
@@ -156,5 +155,10 @@ quant.trellis_key = 0
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# The split override (2026-11-27) is off here: final 600f +0.18 % J [+0.02, +0.36] (1/150).
-planner.split_override = 0
+
+# The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap, as at fast:
+# periodic keys take 0.6 of the buffer (the Default's 0.4 was +0.72 % dJ, score +0.56 / +0.57,
+# over the key-frame exception's +0.3), lifted to the Default's key_cap_buffer_still 1 on still
+# scenes. Timed front gate 2026-11-29 on the accepted faster state, c8i / c8g: dJ +0.40 %, dCPU
+# -0.97 / -0.83 %, score +0.24 / +0.26 (the key-frame exception, at most +0.3).
+rate.key_cap_buffer = 0.6

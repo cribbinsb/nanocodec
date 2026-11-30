@@ -66,6 +66,10 @@ Used in `crates/nc-dsp`:
   (`av1/common/cfl.{c,h}`). Golden hashes in
   `crates/nc-checkasm/tests/av1_block_intra_golden.rs` come from libaom's
   `reconintra.c` builders and `cfl.c`.
+- `src/cfl_sse/mod.rs`: rounded absolute-value multiply for AV1 CfL
+  scaling, following `av1/common/x86/cfl_avx2.c` and
+  `av1/common/arm/cfl_neon.c`. The encoder's SSE search shares one
+  scaled delta for both signs of a slope.
 - `src/av1_inverse/`: the inverse ADST4/8/16 butterflies, identity scales,
   sine constants (`av1/common/av1_inv_txfm1d.c`, `av1_txfm.c`) and the 2-D
   rounding, clamping, flips and 64-point zero-out of `inv_txfm2d_add_c`
@@ -151,6 +155,42 @@ Used in `crates/nc-encoder`:
 
 The AV1 bitstream format is covered by the Alliance for Open Media Patent
 License 1.0.
+
+## uvg266 — BSD-3-Clause
+
+Copyright (c) 2021, Tampere University, ITU/ISO/IEC, project contributors.
+All rights reserved.
+Source: https://github.com/ultravideo/uvg266 (commit d82f9cb22d0360f15f7771ebdd10a3336a16b62e).
+License: https://github.com/ultravideo/uvg266/blob/d82f9cb22d0360f15f7771ebdd10a3336a16b62e/LICENSE.
+
+Used in `crates/nc-dsp/src/sao/avx2_stats.rs`: packed byte classification,
+population counts and sum-of-differences organization from
+`src/strategies/avx2/sao-avx2.c`.
+
+> Redistribution and use in source and binary forms, with or without modification,
+> are permitted provided that the following conditions are met:
+>
+> * Redistributions of source code must retain the above copyright notice, this
+>   list of conditions and the following disclaimer.
+>
+> * Redistributions in binary form must reproduce the above copyright notice, this
+>   list of conditions and the following disclaimer in the documentation and/or
+>   other materials provided with the distribution.
+>
+> * Neither the name of the Tampere University or ITU/ISO/IEC nor the names of its
+>   contributors may be used to endorse or promote products derived from
+>   this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+> ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+> WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+> ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+> (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+> LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+> ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+> SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## kvazaar — BSD-3-Clause
 
@@ -243,6 +283,12 @@ fuses the transform and predictor addition after `WelsIDctFourT4Rec_avx2`.
 It keeps independent 32-bit butterflies to handle the complete scaled
 coefficient range.
 
+The H.264 4×4 axial SATD kernels in
+`crates/nc-dsp/src/h264_intra/four/axial_{avx2,neon}.rs` use the shared source
+Hadamard and sparse predictor transforms of
+`WelsIntra4x4Combined3Satd_AArch64_neon` in
+`codec/encoder/core/arm64/intra_pred_sad_3_opt_aarch64_neon.S`.
+
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
 
@@ -272,7 +318,11 @@ bypass bins using the constant-range update described in
 The H.264 8×8 inverse output in
 `crates/nc-dsp/src/codec_txfm/h264_inverse8.rs` applies a signed rounding
 shift before widening the destination bytes, as in
-`common/armv8/ih264_iquant_itrans_recon_av8.s`.
+`common/armv8/ih264_iquant_itrans_recon_av8.s`. The encoder's fused
+inverse quantization feeds saturated word coefficients directly to
+the inverse passes, following the same file. The DC-only
+inverse scaling and constant-add are guided by
+`common/armv8/ih264_iquant_itrans_recon_dc_av8.s`.
 
 The vertical H.264 half- and quarter-pel interpolation in
 `crates/nc-dsp/src/mc/avx2_h264_vertical.rs` follows the two-row
@@ -284,6 +334,9 @@ follow the two-row byte taps in `common/x86/ih264_inter_pred_filters_ssse3.c`.
 The two-axis half-pel and adjacent quarter-pel schedule in
 `crates/nc-dsp/src/mc/avx2_h264_center.rs` follows the horizontal
 byte products and vertical word products in the same libavc file.
+The Ice Lake 16×16 implementation in `crates/nc-dsp/src/mc/avx512_h264.rs`
+uses the same rolling schedule and byte gathers from the dav1d pattern
+described below.
 The 4×4 H.264 intra predictor in `crates/nc-dsp/src/h264_intra/four.rs`
 and its target modules use the paired and truncated outer averages
 from `common/x86/ih264_luma_intra_pred_filters_ssse3.c` and
@@ -367,6 +420,14 @@ Used as an algorithm guide and reimplemented in:
 - `crates/nc-av1/src/restoration.rs`: the real-time Wiener restrictions of
   `WnFilterCtrls` (`enc_mode_config.c`: fewer taps, luma only, no
   refinement, restoration only on frames other frames reference).
+- `crates/nc-encoder/src/psy_rd.rs` (psychovisual RD, `--psy-rd`, off by default): the
+  `--ac-bias` texture-energy term, `Source/Lib/Codec/ac_bias.c`
+  (`svt_psy_distortion_c`, `get_effective_ac_bias`; file header: Copyright (c)
+  2024-2025 Psychovisual Experts Group, BSD-2-Clause and AOM Patent License 1.0;
+  read at SVT-AV1 master 2026-11-28, the same file as in SVT-AV1-HDR). The energy
+  per 8x8 / 4x4 tile is the Hadamard |AC| sum ("SATD minus SAD"), the penalty
+  the summed per-tile |source - reconstruction| gap times the strength, with its
+  key-frame and temporal-layer factors.
 
 The pinned source LICENSE.md states:
 
@@ -433,6 +494,16 @@ Ideas only, reimplemented (no code copied):
 
 ## dav1d — BSD-2-Clause
 
+AV1 super-resolution on Ice Lake
+(`crates/nc-dsp/src/av1_restoration/superres/avx512.rs`) uses the
+negative signed-byte taps and 16-output dot-product layout from
+dav1d 1.5.4 `src/x86/mc_avx512.asm` and `src/x86/mc16_avx512.asm`.
+The AVX2 row shares this table and uses the signed byte-pair layout from
+`src/x86/mc_avx2.asm` with an exact two-byte split for word input.
+The contiguous source windows and clamped lane indices are Rust
+implementations of the same filter. See [COPYING](docs/licenses/dav1d/COPYING).
+
+
 AV1 film-grain row scaling, chroma indexing and overlap arithmetic in
 `nc-dsp/src/av1_film_grain/kernels` are independently reimplemented from
 dav1d 1.5.4 `src/filmgrain_tmpl.c` (2018–2025 VideoLAN and dav1d authors).
@@ -444,6 +515,25 @@ The high-depth luma block application in
 `crates/nc-dsp/src/av1_film_grain/kernels/high_x86_blocks.rs` follows the
 template addressing and overlap schedule in dav1d 1.5.4
 `src/x86/filmgrain16_avx2.asm` and `src/x86/filmgrain16_avx512.asm`.
+
+The byte DC and axial intra stores in
+`crates/nc-dsp/src/intra_prediction/row_fill.rs` use the four-row grouping
+of dav1d 1.5.4's `src/x86/ipred_avx2.asm`.
+The narrow byte smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_avx2.rs`
+uses the grouped byte pairs and biased word average from the same source.
+The grouped word Paeth predictor in `crates/nc-dsp/src/intra_prediction/paeth_word_x86.rs`
+uses the packed distances and grouped rows from dav1d 1.5.4's
+`src/x86/ipred16_avx2.asm` and `src/x86/ipred16_avx512.asm`.
+The word smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_word_x86.rs`
+uses their grouped prepared edges and multiply-high one-axis rounding.
+The one-axis NEON word smooth predictor in `crates/nc-dsp/src/intra_prediction/smooth_word_neon.rs`
+uses the paired narrow layout and four-row multiply-high schedule from
+dav1d 1.5.4's `src/arm/64/ipred16.S`.
+The high-depth directional predictor in `crates/nc-dsp/src/av1_intra/zones_word_x86.rs`
+uses their width-specific grouped rows and rounded word interpolation.
+The NEON upper-edge predictor in `crates/nc-dsp/src/av1_intra/zones_word_neon.rs`
+uses the paired rows and edge extension from dav1d 1.5.4's
+`src/arm/64/ipred16.S`.
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
@@ -485,10 +575,18 @@ The Ice Lake variant (`sgr_avx2/icl.rs`) follows
 `src/x86/looprestoration_avx512.asm` for VBMI factor lookup, VNNI
 sum-of-squares accumulation and sixteen-lane projection.
 
+The AV1 Ice Lake inverse DCTs (`crates/nc-dsp/src/txfm/avx2_inverse.rs`,
+`avx512_inverse32.rs` and `avx512_inverse64.rs`) follow the packed row
+and column scheduling in dav1d 1.5.4's `src/x86/itx_avx512.asm`.
+They use the shared libaom transform graph with checked word bounds.
+
 The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
 `filter_patches`) follow the byte-pair multiply-adds of `ipred_filter_8bpc`
 (`FILTER_XMM`) in `src/x86/ipred_avx2.asm` and its `filter_intra_taps`
-layout.
+layout. The Ice Lake filter-intra byte path
+(`crates/nc-dsp/src/av1_intra/avx512_filter.rs`) follows the VNNI groups
+and diagonal traversal in `src/x86/ipred_avx512.asm` (dav1d 1.5.4,
+BSD-2-Clause).
 
 The AV1 AVX2 whole-block directional predictor
 (`crates/nc-dsp/src/av1_intra/zones_avx2.rs`) follows `ipred_z1_8bpc`,
@@ -502,6 +600,10 @@ the pair gathered by `tbl` from two registers and blended by
 `umull`/`umlal` with a rounding narrow.
 
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
+
+The sparse Main10 AV1 NEON inverse in
+`crates/nc-dsp/src/txfm/neon_inverse.rs` follows the four-row first
+pass and word column pass of dav1d 1.5.4 `src/arm/64/itx16.S`.
 
 The AV1 decoder's coefficient level pass
 (`crates/nc-av1/src/decoder/coefficients/levels.rs`) is a port, in Rust, of
@@ -652,6 +754,11 @@ reductions, a rolling row window and transposed coefficients for vertical
 widening multiply-adds. BSD-2-Clause; Copyright 2018 VideoLAN/dav1d authors,
 Janne Grunau and Martin Storsjo. Our kernel restores the horizontal centering
 bias before the vertical pass and retains variable-shift i32 outputs.
+The high-depth Ice Lake kernel (`av1_mc/warp_icl.rs`) follows the lane-wise
+filter gathers, packed tap shuffles and four rolling word-dot pairs of
+dav1d 1.5.4 `warp_affine_8x8_16bpc_avx512icl`
+(`src/x86/mc16_avx512.asm`, BSD-2-Clause).
+It uses the shared checked filter table and emits the codec's rounded i32 rows.
 The masked compound blend (`av1_mc/mask_kernels.rs`)
 follows dav1d's `mask_c`: predictions and weight pairs interleaved for one
 multiply-add per pair.
@@ -678,9 +785,10 @@ shared AV1 filter arithmetic. These BSD-2-Clause sources credit
 VideoLAN/dav1d authors (2018), Martin Storsjo (2015 in `util.S`, 2019 in
 `loopfilter.S`), and Janne Grunau (2015 in `util.S`).
 
-Ideas only, no code: `crates/nc-dsp/src/constant_add/` adds a DC-only
-residual to 8-bit samples as a saturating byte add and subtract, as the DC
-paths of dav1d 1.5.4's `src/x86/itx_avx2.asm` do.
+Ideas only, no code: `crates/nc-dsp/src/constant_add/` uses a broadcast
+DC-only residual as in dav1d 1.5.4's `src/x86/itx_avx2.asm`. Its saturating
+byte add and subtract implement the reconstruction in byte lanes. The
+reference widens the predictors to words before adding the residual.
 
 High-bit-depth (`u16`, 10- and 12-bit) and shared `u8`/`u16` AV1 SIMD
 (`crates/nc-dsp/`), reimplemented in Rust over our lane types from dav1d
@@ -831,6 +939,14 @@ accumulators for the unscaled coefficients and exact-size row loads.
 vertical schedule in `vpx_dsp/arm/highbd_vpx_convolve8_sve2.c` at commit
 `98a119c2c67d41f6354281f2cb719c8229c30601`. It uses fixed-size transposes
 and stores within the existing VP9 clipping and averaging contract.
+`crates/nc-dsp/src/deblock/av1_high.rs` applies the narrow filter's
+mask before adjusting samples, following libvpx v1.16.0's
+`vpx_dsp/arm/highbd_loopfilter_neon.c` (BSD-3-Clause). The common
+high-depth path clips the adjusted output directly in pixel range.
+`crates/nc-dsp/src/vp9_mc_high/neon4.rs` follows the four-wide horizontal,
+vertical and fused two-axis rolling schedules in libvpx v1.16.0's
+`vpx_dsp/arm/highbd_vpx_convolve8_neon.c` (BSD-3-Clause). It retains
+VP9's coded-depth clipping and upward-rounded compound average.
 `tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
 as a temporary external oracle; the resulting test vector is retained.
 `motion.rs` reimplements default-context motion-vector difference coding from
@@ -857,7 +973,11 @@ masks of `vp9_build_mask` / `vp9_adjust_mask` and their tables); `nc-dsp`'s
 transform + add (`vp9_inverse/`) follows the eob-class structure of
 `vpx_dsp/inv_txfm.c` and its SIMD versions (`vpx_idct*_1_add`, `_12`/`_10`/
 `_38`/`_34`/`_135` partial transforms, doubled-cosine `mulhrs` rotations);
-`txfm/sparse_lanes.rs` derives those partial graphs. The AVX2 VP9 vertical
+`txfm/sparse_lanes.rs` derives those partial graphs. The byte 4x4 fused
+inverse in `vp9_inverse/packed/small.rs` follows the packed row pairs,
+Q14 dot products, transposes, and strided reconstruction of
+`vpx_dsp/x86/inv_txfm_sse2.c` and
+`vp9/common/x86/vp9_idct_intrin_sse2.c`. The AVX2 VP9 vertical
 interpolation (`vp9_mc_simd/avx2.rs`) follows
 `vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (the rolling vertical filters
 and the two-dot `vpx_filter_block1d4_h8_avx2` horizontal filter), and
@@ -909,6 +1029,16 @@ in the Rust implementation.
 boundaries between AV2 and AV1.
 
 Additional native AV2 modules reference the same pinned release:
+- The x86 and NEON `z2_word` modules under
+  `crates/nc-dsp/src/av2_dec/ipred/directional/` use the two-tile word
+  prediction, left transpose and edge selection from
+  `avm_dsp/x86/intrapred_avx2.c`.
+- `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` and
+  `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_neon.rs` use its
+  width-specific upper-edge rows with the shared four-tap word arithmetic.
+- `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_x86.rs` and
+  `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_neon.rs` use its
+  height-specific left-edge prediction and transpose with the shared tap arithmetic.
 - `src/sequence.rs` and `src/frame_header.rs`: final sequence tool groups and
   closed-loop keyframe prefixes, audited against `av2/encoder/bitstream.c`
   and the decoder's `obu.c` / `decodeframe.c`.
@@ -1094,6 +1224,31 @@ Reimplemented in Rust from dav2d (licence text checked at the pin above,
 The AV2 secondary transform in `crates/nc-dsp/src/av2_dec/stx/` adapts
 the paired input rows from `src/x86/stx_avx2.asm` and the Ice Lake
 word dot products from `src/x86/stx_avx512.asm`.
+
+The x86 AV2 horizontal deblock kernel in
+`crates/nc-dsp/src/deblock/av2_decide/horizontally_packed.rs` follows
+the packed endpoints and byte-row ramp schedule of pinned dav2d
+`src/x86/deblock_avx2.asm` at `237229e` (BSD-2-Clause). It uses
+the shared exact AV2 decision cascade and ramp constants.
+The Ice Lake vertical ramp in
+`crates/nc-dsp/src/deblock/av2_decide/vertically_packed.rs`
+uses the same reference's contiguous byte-row layout with VNNI
+step computation and shared Q15 ramp factors.
+
+AV2 decoder deblocking also adapts dav2d's uniform threshold reuse in
+`src/db_apply_tmpl.c` and `src/x86/deblock_avx2.asm` (`setup_thr_sb64_simple`,
+BSD-2-Clause). The checked Rust line walker prepares regular and cropped
+filter descriptors once per direction when the frame's thresholds agree.
+
+The AV2 x86 Wiener classifier in `crates/nc-dsp/src/av2_dec/wiener.rs`
+adapts dav2d's reuse of overlapping 2×2 derivative contributions
+from `src/x86/wiener_avx2.asm` and `src/looprestoration_tmpl.c`
+(`calc_features`, BSD-2-Clause).
+
+The byte nonseparable AV2 Wiener kernel in
+`crates/nc-dsp/src/av2_dec/wiener/avx2_wide.rs` adapts the class-tap
+reordering and bounded byte dot products from dav2d's
+`src/x86/wiener_avx2.asm` (`wiener_multi`, BSD-2-Clause).
 
 The AV2 64×64 inverse reconstruction in `crates/nc-dsp/src/av2_txfm/`
 adapts the register expansion and predictor add of `write_64x32`
@@ -1404,6 +1559,16 @@ complementary top/bottom field-pair output interleaving (`sps_field_seq_flag`) i
 field-sequence output pairing). The VTM decoder is the reference of the
 foreign-stream corpus (`tools/dev/vvc_foreign_corpus.py`); it is run, not
 linked.
+
+## AV1 Ice Lake coefficient level maps — SVT-AV1 BSD-2-Clause
+
+`crates/nc-dsp/src/av1_level_map/icl.rs` uses byte packing inspired by
+SVT-AV1 v4.3.0 `Source/Lib/ASM_AVX512/encodetxb_avx512.c`
+(Copyright 2019 Intel Corporation). The Rust kernel caps i16 magnitudes
+at three, masks the uncoded coefficients and computes AV1's base
+contexts with register shifts before writing the padded map.
+[BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD2.md)
+and [AOM Patent License](docs/licenses/svt-av1-forward/PATENTS.md).
 
 ## AVX-512 motion-cost layouts — SVT-AV1 and libaom
 

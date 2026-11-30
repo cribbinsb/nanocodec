@@ -159,6 +159,20 @@ are needed: each worker has its own ordinary WASM memory.
   instant: a video seeks to that frame (the server must answer HTTP range
   requests, as static hosts do), the scene draws it; the webcam cannot step.
   Webcam capture resumes from the live feed. Step is in the More menu.
+- **Keyboard shortcuts** (`shortcuts.js`; `?` lists them, as does the Pause button's
+  tooltip): Space or K pause / play; → or . next frame, ← or , previous frame
+  (the first press while playing pauses); Shift+arrows or ] / [ ten frames; Home the
+  start (paused: the first instant both views show, frame 1 with a live view, whose
+  encoder shows frame 0 only with frame 1); L the next layout; A analysis. Keys typed in a form field stay there.
+  On a clip, the scene or a file read frame by frame, a step forward codes every tick
+  up to its target unpaced (the pictures playing would show); a step back restarts the
+  comparison and codes the stream again from its start up to the target, the only way
+  to the encoders' state there (a looping clip's target is taken in its first loop:
+  the same picture, fewer frames). A webcam steps forward only.
+- **Settings while paused:** any change (rate included) re-encodes from the start up
+  to the paused instant and shows it, still paused; a change while playing restarts
+  playing, as before. A source change while paused pauses on the new source's first
+  frame.
 - **Keyframe interval** (Advanced): choose 1, 2, 5, 10 or 30 seconds independently per version
   (converted to frames using that version's frame rate).
 - **Request keyframes** (More): refreshes both versions on their next input frame while
@@ -173,7 +187,9 @@ are needed: each worker has its own ordinary WASM memory.
 - **Advanced** (per live version, collapsed by default): rate control, peak rate,
   rate buffer, keyframe interval, the SVC preset's shown layer, **Still-camera noise
   handling** (on by default; its tooltip explains it: nc-encoder `still_camera_params`,
-  the CLI's `--still-camera`, off in the engine's presets), then settings over the
+  the CLI's `--still-camera`, off in the engine's presets), **Psychovisual RD** (Off by
+  default, or strength 1, 2 or 4: nc-encoder `psy_rd.rs`, the CLI's `--psy-rd`; the rate
+  line says `psy-rd off` or its strength), then settings over the
   chosen preset. Its codec toggles appear only where the codec supports them (the codec module
   says which, `codec_options`):
   - **Film grain** (AV1): the encoder's experimental film grain synthesis at its

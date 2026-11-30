@@ -26,8 +26,8 @@ use core::arch::wasm32::{
 };
 
 use super::{
-    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, normalise_satd_4x4,
-    normalise_satd_8x8,
+    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, ac_energy_8x8,
+    normalise_satd_4x4, normalise_satd_8x8,
 };
 
 /// The SIMD128 kernel table (SIMD128 is a compile-time feature).
@@ -62,6 +62,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
+        ac_energy_8x8: ac_energy_8x8_tiles,
     }
 }
 
@@ -659,6 +660,41 @@ unsafe fn hadamard_abs_sum<const N: usize>(
             u16x8_extend_low_u8x16(u64x2(b, 0)),
         );
     }
+    rows_abs_sum::<N>(d)
+}
+
+/// AC energy of each 8x8 tile (`ac_energy_8x8`): the Hadamard graph of
+/// [`hadamard_abs_sum`] on the widened samples, the DC from the sum of the
+/// rows.
+#[target_feature(enable = "simd128")]
+unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, out: &mut [u32]) {
+    let columns = w / 8;
+    for (i, energy) in out.iter_mut().enumerate() {
+        let tile = (i / columns) * 8 * stride + (i % columns) * 8;
+        let mut d = [i16x8_splat(0); 8];
+        let mut dc = u16x8_splat(0);
+        for (y, row) in d.iter_mut().enumerate() {
+            // SAFETY: row y of the tile is inside the block.
+            let samples = u16x8_extend_low_u8x16(u64x2(
+                unsafe { read::<8>(src.as_ptr().add(tile + y * stride)) },
+                0,
+            ));
+            // Eight rows of at most 255 per lane: at most 2040.
+            dc = u16x8_add(dc, samples);
+            *row = samples;
+        }
+        *energy = ac_energy_8x8(
+            rows_abs_sum::<8>(d),
+            sum_u32_lanes(u32x4_extadd_pairwise_u16x8(dc)),
+        );
+    }
+}
+
+/// Unnormalised Hadamard absolute sum of an `N` x `N` tile given as `N`
+/// rows of words (differences or samples, each within ±255).
+#[target_feature(enable = "simd128")]
+#[inline]
+fn rows_abs_sum<const N: usize>(mut d: [v128; 8]) -> u32 {
     let mut half = 1;
     while half < N {
         butterflies(&mut d, N, half);

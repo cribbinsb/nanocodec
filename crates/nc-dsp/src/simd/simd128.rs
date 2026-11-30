@@ -1042,6 +1042,19 @@ impl I16Pairs for I16x8 {
 }
 
 impl I16x8Shuffles for I16x8 {
+    #[inline(always)]
+    fn zip_pairs_lo(self, other: Self) -> Self {
+        Self(core::arch::wasm32::i32x4_shuffle::<0, 4, 1, 5>(
+            self.0, other.0,
+        ))
+    }
+
+    #[inline(always)]
+    fn zip_pairs_hi(self, other: Self) -> Self {
+        Self(core::arch::wasm32::i32x4_shuffle::<2, 6, 3, 7>(
+            self.0, other.0,
+        ))
+    }
     type Wide = I32x4;
 
     #[inline(always)]

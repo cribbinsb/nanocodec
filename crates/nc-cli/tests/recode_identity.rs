@@ -9,6 +9,9 @@
 //! fixed QP.) A coding stopped part-way (`debug.stop_identity`: halfway,
 //! as an early re-code, `rate.recode_early`, stops one) skips the rest of
 //! the frame, its filters and `end_frame`; the next coding must not see it.
+//! A re-code that replays the previous coding's decisions
+//! (`debug.replay_identity`: at the same plan, as `rate.recode_replay`
+//! does at a coarser one) must code them exactly as the coding it replays.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -61,8 +64,12 @@ enum Mode {
     Cbr,
 }
 
-/// The two ways of coding every frame twice that must change nothing.
-const IDENTITY_MODES: [&str; 2] = ["debug.recode_identity", "debug.stop_identity"];
+/// The ways of coding every frame twice that must change nothing.
+const IDENTITY_MODES: [&str; 3] = [
+    "debug.recode_identity",
+    "debug.stop_identity",
+    "debug.replay_identity",
+];
 
 /// The stream and reconstructions of `codec`'s Default coded in `mode`,
 /// every frame once or, under an `identity` mode, twice.

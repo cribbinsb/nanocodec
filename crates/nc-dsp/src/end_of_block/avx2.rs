@@ -20,7 +20,7 @@ const LANES: usize = 16;
 /// AVX2 must be enabled in the caller.
 #[inline]
 #[target_feature(enable = "avx2")]
-pub(super) fn horizontal_max(lanes: __m256i) -> u16 {
+pub(crate) fn horizontal_max(lanes: __m256i) -> u16 {
     let half = _mm_max_epu16(
         _mm256_castsi256_si128(lanes),
         _mm256_extracti128_si256::<1>(lanes),

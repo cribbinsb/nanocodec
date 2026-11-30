@@ -30,8 +30,13 @@ const FRAMES: usize = 48;
 /// source frame `i`'s copies are captured from `2 i` intervals on.
 const FRAME_US: i64 = 33_333;
 const TARGET_BPS: u64 = 60_000;
-/// Largest relative difference of the CBR streams' sizes.
-const CBR_RATE_SPREAD: f64 = 0.05;
+/// Largest relative difference of the CBR streams' sizes. The first key's
+/// overshoot is repaid over the following frames, and a held input moves when
+/// that repayment lands, so 48 frames end with part of it still in flight.
+/// With an uncapped first key (HEVC's Default since 37bfaef4d: 2768 bytes
+/// against 2253 capped) the spread is 0.052 (0.012 capped); identical
+/// per-frame coding is checked without rate control above.
+const CBR_RATE_SPREAD: f64 = 0.08;
 
 /// Source frame `index`: a fixed texture on the left, a texture moving 2
 /// samples per frame on the right.

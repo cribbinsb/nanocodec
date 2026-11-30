@@ -14,7 +14,24 @@ pub mod av1_block;
 pub mod av2;
 pub mod directional;
 pub mod filter;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod paeth_word_x86;
 mod row_fill;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod smooth_avx2;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod smooth_word_x86;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod word_rows_x86;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod smooth_word_neon;
 
 pub use filter::FilterIntraMode;
 pub use row_fill::fill_left_16x16;
@@ -307,8 +324,8 @@ impl IntraEdges {
         assert!(x + size <= view.width() && y + size <= view.height());
         let (have_above, have_left) = (y > 0, x > 0);
         let mut edges = Self {
-            above: [DC_NO_NEIGHBOURS - 1; EDGE_LEN],
-            left: [DC_NO_NEIGHBOURS + 1; EDGE_LEN],
+            above: [0; EDGE_LEN],
+            left: [0; EDGE_LEN],
             corner: DC_NO_NEIGHBOURS,
             // Directional and smooth predictors never read the DC value.
             dc: IntraDc::Gathered {
@@ -317,36 +334,75 @@ impl IntraEdges {
             },
             size,
         };
-        let reach = |extended: bool| if extended { 2 * size } else { size };
+        let edge_len = 2 * size;
+        let reach = |extended: bool| if extended { edge_len } else { size };
+        let data = view.data();
+        let stride = view.stride();
         if have_above {
-            let row = view.row(y - 1);
+            let row = (y - 1) * stride;
             let limit = (x + reach(extension.above_right) - 1).min(view.width() - 1);
             // The row up to `limit`, then its last sample repeated: a copy
             // and a fill rather than a clamp per sample (the clamped loop
             // was ~0.2% of AV1 Default's instructions, crowd 720p).
-            let (inside, beyond) = edges.above[..2 * size].split_at_mut(limit + 1 - x);
-            inside.copy_from_slice(&row[x..=limit]);
-            beyond.fill(row[limit]);
+            let (inside, beyond) = edges.above[..edge_len].split_at_mut(limit + 1 - x);
+            inside.copy_from_slice(&data[row + x..=row + limit]);
+            beyond.fill(data[row + limit]);
+        } else {
+            let fill = if have_left {
+                data[y * stride + (x - 1)]
+            } else {
+                DC_NO_NEIGHBOURS - 1
+            };
+            edges.above[..edge_len].fill(fill);
         }
         if have_left {
             let limit = (y + reach(extension.below_left) - 1).min(view.height() - 1);
-            for (i, sample) in edges.left[..2 * size].iter_mut().enumerate() {
-                *sample = view.row((y + i).min(limit))[x - 1];
+            let count = limit + 1 - y;
+            let (inside, beyond) = edges.left[..edge_len].split_at_mut(count);
+            // Single slice walk over rows y..=limit at column x - 1, then
+            // repeat the last sample.
+            let first = y * stride + (x - 1);
+            let last = limit * stride + (x - 1);
+            let col = &data[first..=last];
+            let mut at = 0;
+            for sample in inside {
+                *sample = col[at];
+                at += stride;
             }
-        }
-        if !have_above && have_left {
-            edges.above.fill(view.row(y)[x - 1]);
-        }
-        if !have_left && have_above {
-            edges.left.fill(view.row(y - 1)[x]);
+            beyond.fill(data[last]);
+        } else {
+            let fill = if have_above {
+                data[(y - 1) * stride + x]
+            } else {
+                DC_NO_NEIGHBOURS + 1
+            };
+            edges.left[..edge_len].fill(fill);
         }
         edges.corner = match (have_above, have_left) {
-            (true, true) => view.row(y - 1)[x - 1],
-            (true, false) => view.row(y - 1)[x],
-            (false, true) => view.row(y)[x - 1],
+            (true, true) => data[(y - 1) * stride + (x - 1)],
+            (true, false) => data[(y - 1) * stride + x],
+            (false, true) => data[y * stride + (x - 1)],
             (false, false) => DC_NO_NEIGHBOURS,
         };
         edges
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl IntraEdges {
+    /// The caller selects a basic prediction on a checked AVX2 or Ice Lake table.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn predict_byte_axis(&self, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+        use row_fill::ByteRows;
+        let rows = match mode {
+            IntraMode::Dc => ByteRows::Constant(self.gathered_dc()),
+            IntraMode::Vertical => ByteRows::Above(&self.above),
+            IntraMode::Horizontal => ByteRows::Left(&self.left),
+            _ => unreachable!("basic AV1 intra mode"),
+        };
+        // SAFETY: the prepared square has legal sides and the caller selected AVX2.
+        unsafe { row_fill::predict_byte_rows(rows, (self.size, self.size), dst) };
     }
 }
 

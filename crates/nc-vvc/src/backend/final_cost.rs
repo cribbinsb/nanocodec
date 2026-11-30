@@ -14,7 +14,10 @@
 //!   ranking charges;
 //! - the coded cost is `inter_cost::residual_cost` (the pricing the planner's
 //!   `inter_leaf_cost` uses: plain quantiser, coefficient bits at a copy of
-//!   the contexts) plus λ times the CU's mode bits.
+//!   the contexts) plus λ times the CU's mode bits; while the frame's
+//!   texture-energy term is on (`nc_encoder::PsyRd`, `CodecBackend::set_psy_rd`)
+//!   its `view_penalty` of each unit's sample reconstruction (the
+//!   prediction where nothing is coded) joins the luma distortion.
 //!
 //! Chroma, the trellis, MTS, ISP and the intra direction search are left
 //! out (H.264: pricing all three planes cost 2-4 % more instructions for
@@ -110,41 +113,49 @@ impl VvcBackend {
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let mut scratch = self.planning_scratch.borrow_mut();
         let max_tb = self.tools.max_tb_log2();
-        let (sse, coefficient_bits, mode_bits) = match candidate {
+        let (distortion, coefficient_bits, mode_bits) = match candidate {
             FinalCandidate::Inter(mv) => {
                 // As with HEVC final pricing, leave a matching exact
                 // prediction in the cache for the eventual CU coding.
                 let cached = (self.cached_luma == Some((*block, mv, self.active_ref)))
                     .then_some(self.cached_luma_samples.as_slice());
-                let (sse, bits) = inter_cost::luma_cost(
+                let (distortion, bits) = inter_cost::luma_cost(
                     &self.dsp,
-                    source,
+                    (source, self.psy_rd),
                     reference,
                     (block, mv, cached),
                     &self.contexts.coeff,
                     (quant, max_tb),
                     &mut scratch,
                 );
-                (sse, bits, self.mode_bits(block, &PredictionMode::Inter(mv)))
+                (
+                    distortion,
+                    bits,
+                    self.mode_bits(block, &PredictionMode::Inter(mv)),
+                )
             }
             FinalCandidate::Intra => {
                 if self.final_screen.block != Some(*block) {
                     return None;
                 }
                 let quant = self.quantizers().plane(PlaneIndex::Y, true);
-                let (sse, bits) = inter_cost::residual_cost(
+                let (distortion, bits) = inter_cost::residual_cost(
                     &self.dsp,
-                    source,
+                    (source, self.psy_rd),
                     block,
                     &self.final_screen.modes[self.final_screen.best],
                     &self.contexts.coeff,
                     (quant, max_tb),
                     &mut scratch,
                 );
-                (sse, bits, self.mode_bits(block, &PredictionMode::IntraDc))
+                (
+                    distortion,
+                    bits,
+                    self.mode_bits(block, &PredictionMode::IntraDc),
+                )
             }
         };
-        Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
+        Some(distortion + self.lambda * (coefficient_bits + mode_bits))
     }
 
     /// Squared luma error of `prediction` (row-major) against `block` of

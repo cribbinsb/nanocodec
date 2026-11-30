@@ -179,7 +179,7 @@ unsafe fn load_pair16(ptr: *const u8, stride: usize) -> __m256i {
 
 /// Alternating squared/signed sums, already paired within each 128-bit lane.
 #[inline(always)]
-unsafe fn finish(both: __m256i) -> Variance {
+pub(super) unsafe fn finish(both: __m256i) -> Variance {
     // SAFETY: AVX2 is enabled by the wrappers. All block sums fit i32/u32.
     unsafe {
         let folded = _mm_add_epi32(

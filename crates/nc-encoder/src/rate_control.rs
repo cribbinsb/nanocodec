@@ -176,6 +176,10 @@ pub struct RateModel {
     /// model assumes. Codecs whose step at the seed differs need their own
     /// (AV2: `nc-av2` `RATE_MODEL`).
     pub bootstrap_bits_per_pixel: f64,
+    /// The first key's own prior, in the same units (0 = `bootstrap_bits_per_pixel`): the
+    /// bits per pixel at the seed quantizer that makes the codec's first key spend its
+    /// planned budget, measured per codec (`rate.first_key_bits_per_pixel` overrides it).
+    pub first_key_bits_per_pixel: f64,
     /// Scale of the QP cadence's offsets for this backend
     /// (`QpCadence::scaled`): codecs whose bits and quality react more
     /// strongly to a step change between consecutive frames need a gentler
@@ -200,6 +204,7 @@ impl RateModel {
         max_quantizer: 51,
         max_step: 4,
         bootstrap_bits_per_pixel: 0.08,
+        first_key_bits_per_pixel: 0.,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
@@ -211,6 +216,7 @@ impl RateModel {
         max_quantizer: 255,
         max_step: 20,
         bootstrap_bits_per_pixel: 0.03,
+        first_key_bits_per_pixel: 0.,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
@@ -371,6 +377,9 @@ pub struct RatePlanTrace {
     pub budget_bits: f64,
     /// Bits the frame's model predicted at its quantizer.
     pub predicted_bits: f64,
+    /// The room before the frame's re-code ceiling at its plan
+    /// (`RateController::recode_quantizer`), in bits.
+    pub room_bits: f64,
     /// Inter level quantizer (before cadence offsets; the key's own on a key).
     pub level_quantizer: u32,
     /// Cadence offset applied, in QP units (negative is finer).
@@ -427,8 +436,6 @@ struct FrameCoding {
     trial: Option<(f64, f64)>,
     first_bits: Option<u64>,
     forced: bool,
-    /// Whether the key size re-code (`rate.key_recode_miss`) has run.
-    key_retargeted: bool,
 }
 /// The complexity hint inter levels are planned from: the
 /// running geometric mean of the inter hints with `rate.level_hint_weight`
@@ -850,7 +857,7 @@ pub(crate) struct RateController {
     /// (`replan_first_key`).
     first_key_replan_at: Option<u32>,
     /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
-    /// `rate.key_cap_gop` (`key_bits_cap`).
+    /// `rate.key_cap_frames_first` (`key_bits_cap`).
     key_caps: KeyCaps,
     key_cap_buffer_still: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
@@ -885,10 +892,12 @@ pub(crate) struct RateController {
     first_key_refine_cam_shoulder: f64,
     first_key_refine_cam_scale: f64,
     first_key_cold_learn_damp: f64,
-    r1_inter_min_3: bool,
-    r1_rd_split: bool,
-    r1_lambda_scale: f64,
+    first_key_refine_inter_8x8: bool,
+    first_key_refine_rd_split: bool,
+    first_key_refine_lambda_scale: f64,
     startup_temporal_ref: f64,
+    /// `rate.first_key_bits_per_pixel` (0 = the codec's calibration).
+    first_key_bits_per_pixel: f64,
     last_refine_applied: bool,
     last_refine_mean_qp: f64,
     frame_min_quantizer: u32,
@@ -898,9 +907,6 @@ pub(crate) struct RateController {
     key_still_applied: f64,
     /// When and how frames are re-coded into the buffer.
     recode: RecodeRule,
-    /// `rate.key_recode_miss`: octaves a key may miss its budget by before
-    /// it is coded again at the step the miss implies (0 = off).
-    key_recode_miss: f64,
     /// How the current frame has been coded so far (re-codes, forcing).
     coding: FrameCoding,
     last_key_index: u64,
@@ -930,6 +936,14 @@ pub(crate) struct RateController {
     loss: LossRateControl,
     /// `rate.still_level_damping`.
     still_level_damping: f64,
+    /// `rate.level_step_overshoot`.
+    level_step_overshoot: f64,
+    /// `rate.level_step_overshoot_max_still`.
+    level_step_overshoot_max_still: f64,
+    /// `rate.level_step_overshoot_max_compensable`.
+    level_step_overshoot_max_compensable: f64,
+    /// The current frame's compensable share (`MotionHint`; 0 without motion analysis).
+    frame_compensable: f64,
     /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
     level_hint: LevelHint,
     last_peak: f64,
@@ -1079,10 +1093,11 @@ impl RateController {
             first_key_refine_cam_shoulder: f64::from(params.first_key_refine_cam_shoulder),
             first_key_refine_cam_scale: f64::from(params.first_key_refine_cam_scale),
             first_key_cold_learn_damp: f64::from(params.first_key_cold_learn_damp),
-            r1_inter_min_3: params.r1_inter_min_3 >= 0.5,
-            r1_rd_split: params.r1_rd_split >= 0.5,
-            r1_lambda_scale: f64::from(params.r1_lambda_scale),
+            first_key_refine_inter_8x8: params.first_key_refine_inter_8x8 >= 0.5,
+            first_key_refine_rd_split: params.first_key_refine_rd_split >= 0.5,
+            first_key_refine_lambda_scale: f64::from(params.first_key_refine_lambda_scale),
             startup_temporal_ref: f64::from(params.startup_temporal_ref),
+            first_key_bits_per_pixel: f64::from(params.first_key_bits_per_pixel),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,
             frame_min_quantizer: 0,
@@ -1091,7 +1106,6 @@ impl RateController {
             startup_still_share: 0.,
             key_still_applied: 0.,
             recode: RecodeRule::of(params),
-            key_recode_miss: f64::from(params.key_recode_miss),
             coding: FrameCoding::default(),
             ladder,
             last_key_index: 0,
@@ -1108,6 +1122,12 @@ impl RateController {
             level_step_scale: f64::from(params.level_step_scale),
             loss: LossRateControl::of(params),
             still_level_damping: f64::from(params.still_level_damping),
+            level_step_overshoot: f64::from(params.level_step_overshoot),
+            level_step_overshoot_max_still: f64::from(params.level_step_overshoot_max_still),
+            level_step_overshoot_max_compensable: f64::from(
+                params.level_step_overshoot_max_compensable,
+            ),
+            frame_compensable: 0.,
             level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,
@@ -1339,8 +1359,8 @@ impl RateController {
         }
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
-    /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
-    /// unbounded when both are off; within loss-aware CBR's key cap
+    /// buffer; the first key's `rate.key_cap_buffer_first` and
+    /// `rate.key_cap_frames_first`); unbounded when they are off; within loss-aware CBR's key cap
     /// (`rate.loss_aware`). Keys plan within it (`key_boost`), and
     /// the key-level floor may not push a key past it (`key_step_floor`).
     fn key_bits_cap(&self) -> f64 {
@@ -1357,7 +1377,6 @@ impl RateController {
         lookahead_cap: f64,
         apply_first_frames: bool,
     ) -> f64 {
-        let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
         // that a receiver holds before it drains anything: the loan and its
@@ -1375,7 +1394,6 @@ impl RateController {
         [
             (cap_buffer, self.settings.capacity),
             (lookahead_cap, self.settings.capacity),
-            (self.key_caps.gop, phase),
             first_frames,
             initial,
         ]
@@ -2267,11 +2285,20 @@ impl RateController {
         }
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
+        let calibrated = if !key {
+            self.calibration.bootstrap_bits_per_pixel
+        } else if self.first_key_bits_per_pixel > 0. {
+            self.first_key_bits_per_pixel
+        } else if self.calibration.first_key_bits_per_pixel > 0. {
+            self.calibration.first_key_bits_per_pixel
+        } else {
+            self.calibration.bootstrap_bits_per_pixel
+        };
         let bpp = self
             .settings
             .config
             .initial_bits_per_pixel
-            .unwrap_or(self.calibration.bootstrap_bits_per_pixel);
+            .unwrap_or(calibrated);
         let temporal_scale = if !key && self.startup_temporal_ref > 0. {
             (hint.temporal / hint.spatial.max(1.) / self.startup_temporal_ref).clamp(1., 4.)
         } else {
@@ -2415,6 +2442,33 @@ impl RateController {
         ((f64::from(self.settings.step) * self.level_step_scale * damped).round() as u32).max(1)
     }
 
+    /// The upward part of the inter-level limit from `previous` towards
+    /// `goal`: `step`, or the whole way when the model prices the frame at
+    /// the limited level past `rate.level_step_overshoot` times its budget
+    /// and the frame is mostly changing and not motion the search predicts
+    /// (`rate.level_step_overshoot_max_still`, `_max_compensable`).
+    /// The limit exists against flicker from noisy complexity hints; a frame
+    /// predicted at several times its budget is a fade or an uncoded cut,
+    /// not noise, and holding its level fills the buffer for the frames
+    /// after it.
+    fn upward_level_step(&self, previous: u32, goal: u32, step: u32) -> u32 {
+        let limited = previous.saturating_add(step).min(self.settings.max);
+        if self.level_step_overshoot <= 0.
+            || goal <= limited
+            || self.frame_still_share >= self.level_step_overshoot_max_still
+            || self.frame_compensable >= self.level_step_overshoot_max_compensable
+        {
+            return step;
+        }
+        let overshoot = (self.steps[goal as usize] / self.steps[limited as usize])
+            .powf(self.settings.config.rate_exponent);
+        if overshoot > self.level_step_overshoot {
+            goal - previous
+        } else {
+            step
+        }
+    }
+
     /// `level`, raised to `floor`, within the bounds `share` sets the frame
     /// (an inter frame's finest quantizer, a key's anchor), and whether the
     /// share capped it (its budget scale or its quantizer floor). The frame's
@@ -2489,6 +2543,7 @@ impl RateController {
         }
         let h = hint.value(key);
         self.frame_still_share = hint.static_fraction;
+        self.frame_compensable = hint.motion.map_or(0., |m| m.compensable);
         let held = std::mem::take(&mut self.held_pending);
         self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
         self.held_spent = if key { 0. } else { self.held_budget() };
@@ -2519,15 +2574,22 @@ impl RateController {
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
-        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
-            goal.clamp(
-                previous.saturating_sub(self.level_step()),
-                previous.saturating_add(self.level_step()),
+        // `limited`: the step-limited level a lifted frame leaves for the next.
+        let (level, limited) = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
+            let step = self.level_step();
+            let up = self.upward_level_step(previous, goal, step);
+            let limited = (up > step).then(|| {
+                goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
+                    .clamp(self.settings.min, self.settings.max)
+            });
+            (
+                goal.clamp(previous.saturating_sub(step), previous.saturating_add(up)),
+                limited,
             )
         } else {
-            goal
-        }
-        .clamp(self.settings.min, self.settings.max);
+            (goal, None)
+        };
+        let level = level.clamp(self.settings.min, self.settings.max);
         if let Some(sigma) = hint.residual_sigma {
             self.stats.residual_sigma +=
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
@@ -2580,7 +2642,11 @@ impl RateController {
                     .startup_max_cam
                     .max(hint.motion.map_or(0., |m| m.camera_motion));
             }
-            self.last_inter_quantizer = Some(level);
+            // A lifted level (`upward_level_step`) codes this frame only: the
+            // next frame steps from the limited level, so one overshooting
+            // frame does not hold its successors coarse while the level
+            // descends at the step limit.
+            self.last_inter_quantizer = Some(limited.unwrap_or(level));
             self.last_level_mean_offset = self.level_mean_offset(layer);
             self.last_inter_hint = Some(h);
         }
@@ -2611,6 +2677,7 @@ impl RateController {
         self.stats.plan = RatePlanTrace {
             budget_bits: self.last_budget,
             predicted_bits: self.last_predicted,
+            room_bits: self.strict_room(self.last_key),
             level_quantizer: level,
             cadence_offset,
             static_fraction: hint.static_fraction,
@@ -2671,7 +2738,6 @@ impl RateController {
     /// measured between the last two codings. At most `rate.recode_max` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
         self.overflow_recode(bits, true)
-            .or_else(|| self.key_size_recode(bits))
     }
 
     /// [`Self::recode_quantizer`] of a coding stopped part-way, as if it had
@@ -2721,50 +2787,6 @@ impl RateController {
         }
         self.coding.recodes += 1;
         self.coding.trial = Some((current_step, size));
-        self.current = quantizer;
-        self.last_predicted = goal;
-        Some(quantizer)
-    }
-
-    /// With `rate.key_recode_miss`, the quantizer to code the current key
-    /// again at when its `bits` missed its budget by more than that many
-    /// octaves, finer or coarser: the step the measured size implies under
-    /// the rate model's exponent, kept within the strict buffer's room. A
-    /// key's size is the least predictable of any frame's (no frame of its
-    /// kind before it), and under a hard key budget an undershoot wastes
-    /// the bits every later frame inherits from while an overshoot breaks
-    /// the bound. Once per key, after any overflow re-code.
-    fn key_size_recode(&mut self, bits: u64) -> Option<u32> {
-        if !self.last_key
-            || self.key_recode_miss <= 0.
-            || self.coding.forced
-            || self.coding.key_retargeted
-            || self.coding.recodes >= self.recode.max
-            || bits == 0
-        {
-            return None;
-        }
-        let size = bits as f64;
-        let goal = self
-            .last_budget
-            .min(self.recode.fill * self.strict_room(true).max(1.));
-        if (size / goal).log2().abs() <= self.key_recode_miss {
-            return None;
-        }
-        let step = self.steps[self.current as usize]
-            * (size / goal).powf(1. / self.settings.config.rate_exponent);
-        let quantizer = self.quantizer_for(step);
-        if quantizer == self.current {
-            return None;
-        }
-        self.learn(bits);
-        if self.coding.recodes == 0 {
-            self.stats.recoded_frames += 1;
-            self.coding.first_bits = Some(bits);
-        }
-        self.coding.recodes += 1;
-        self.coding.key_retargeted = true;
-        self.coding.trial = Some((self.steps[self.current as usize], size));
         self.current = quantizer;
         self.last_predicted = goal;
         Some(quantizer)
@@ -3272,12 +3294,18 @@ impl RateController {
         self.current
     }
 
-    pub(crate) fn r1_tool_overrides(&self) -> Option<(bool, bool, f64)> {
+    pub(crate) fn refine_tool_overrides(&self) -> Option<(bool, bool, f64)> {
         if self.last_refine_applied
             && self.last_refine_mean_qp >= 0.5
-            && (self.r1_inter_min_3 || self.r1_rd_split || self.r1_lambda_scale > 0.)
+            && (self.first_key_refine_inter_8x8
+                || self.first_key_refine_rd_split
+                || self.first_key_refine_lambda_scale > 0.)
         {
-            Some((self.r1_inter_min_3, self.r1_rd_split, self.r1_lambda_scale))
+            Some((
+                self.first_key_refine_inter_8x8,
+                self.first_key_refine_rd_split,
+                self.first_key_refine_lambda_scale,
+            ))
         } else {
             None
         }
@@ -3300,8 +3328,6 @@ struct KeyCaps {
     buffer: f64,
     /// `rate.key_cap_buffer_first`: the first key's (0 = `buffer`).
     first: f64,
-    /// `rate.key_cap_gop`: most of its repayment phase's bits (0 = none).
-    gop: f64,
     /// `rate.key_cap_frames_first`: first key cap in mean frames (0 = none).
     first_frames: f64,
 }
@@ -3311,7 +3337,6 @@ impl KeyCaps {
         Self {
             buffer: f64::from(params.key_cap_buffer),
             first: f64::from(params.key_cap_buffer_first),
-            gop: f64::from(params.key_cap_gop),
             first_frames: f64::from(params.key_cap_frames_first),
         }
     }
@@ -3662,6 +3687,27 @@ mod tests {
         );
     }
     #[test]
+    fn first_key_prior_replaces_the_calibration_for_the_first_key_only() {
+        let first_two = |overrides: &[(&str, f32)]| {
+            let mut r = controller_with(500_000, overrides);
+            let key = r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            (key, r.bootstrap_step(false, HINT, 1e5))
+        };
+        let (calibrated_key, calibrated_inter) = first_two(&[]);
+        let calibration = RateModel::QP.bootstrap_bits_per_pixel as f32;
+        // The calibration's own value as the parameter plans the same key.
+        assert_eq!(
+            first_two(&[("rate.first_key_bits_per_pixel", calibration)]).0,
+            calibrated_key
+        );
+        // A lower prior (a codec whose keys code in fewer bits) plans a finer first key
+        // and leaves the first inter frame's bootstrap alone.
+        let (lower_key, lower_inter) =
+            first_two(&[("rate.first_key_bits_per_pixel", calibration * 0.6)]);
+        assert!(lower_key < calibrated_key);
+        assert_eq!(lower_inter, calibrated_inter);
+    }
+    #[test]
     fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
         let mut r = controller(500_000);
         let mut previous = [None, None];
@@ -3806,6 +3852,42 @@ mod tests {
             "key budget must not wait for inter-QP ramps"
         );
         assert_eq!(r.last_inter_quantizer, Some(inter));
+    }
+
+    /// An inter frame the model prices far past its budget (a fade) codes at
+    /// the level it solved for under `rate.level_step_overshoot`, but leaves
+    /// the step-limited level for the next frame; without the parameter the
+    /// step limit holds.
+    #[test]
+    fn overshooting_inter_frame_lifts_the_step_limit_for_itself_only() {
+        let frame_at_goal = |overrides: &[(&str, f32)]| {
+            let mut r = controller_with(500_000, overrides);
+            r.last_inter_quantizer = Some(20);
+            r.current = 20;
+            // A model that, on budget alone, codes the frame at QP 44.
+            r.model[INTER_MODEL] = Some(
+                r.steps[44].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
+            );
+            let limited = 20 + r.level_step();
+            let q = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            (q, limited, r.last_inter_quantizer)
+        };
+        let (held, limited, memory) = frame_at_goal(&[]);
+        assert!(
+            held <= limited + 1,
+            "step limit holds by default: {held} vs {limited}"
+        );
+        assert_eq!(memory, Some(limited));
+        let (lifted, limited, memory) = frame_at_goal(&[("rate.level_step_overshoot", 4.)]);
+        assert!(
+            lifted >= 40,
+            "an overshoot past 4x lifts the limit: {lifted}"
+        );
+        assert_eq!(
+            memory,
+            Some(limited),
+            "the next frame steps from the limited level"
+        );
     }
 
     #[test]
@@ -4224,29 +4306,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_misses_its_budget_is_recoded_once_towards_it() {
-        let options = [("rate.key_recode_miss", 0.5), ("rate.key_cap_buffer", 0.3)];
-        let mut r = controller_with(300_000, &options);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        let (q, budget) = (r.current, r.last_budget);
-        // Within half an octave: kept.
-        assert_eq!(r.recode_quantizer((1.3 * budget) as u64), None);
-        // A quarter of its budget: once more, finer, and only once.
-        let finer = r.recode_quantizer((0.25 * budget) as u64);
-        assert!(finer.is_some_and(|f| f < q));
-        assert_eq!(r.recode_quantizer((0.25 * budget) as u64), None);
-        // Four times its budget: coarser.
-        let mut r = controller_with(300_000, &options);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        let q = r.current;
-        let coarser = r.recode_quantizer((4. * r.last_budget) as u64);
-        assert!(coarser.is_some_and(|c| c > q));
-        // Off by default, and never for inter frames.
-        let mut r = controller(300_000);
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        assert_eq!(r.recode_quantizer((0.25 * r.last_budget) as u64), None);
-    }
-    #[test]
     fn the_inter_ceiling_recodes_bursts_but_not_the_key() {
         let mut r = controller_with(
             300_000,
@@ -4456,9 +4515,25 @@ mod tests {
         assert!(room > 12_000., "expected uncrushed ledger room, got {room}");
     }
 
+    /// The first-key cap and causal R2 refinement on (their defaults are off at the
+    /// 11-23 baseline).
+    const R2_ON: &[(&str, f32)] = &[
+        ("rate.key_cap_frames_first", 12.0),
+        ("rate.first_key_keep_loan", 1.0),
+        ("rate.first_key_refine_qp", 9.0),
+        ("rate.first_key_refine_frame", 2.0),
+        ("rate.first_key_refine_mv_shoulder", 1.0),
+        ("rate.first_key_refine_cam_shoulder", 1.0),
+        ("rate.first_key_refine_cam_scale", 2.0),
+        ("rate.first_key_cold_learn_damp", 0.7),
+        ("rate.first_key_refine_inter_8x8", 1.0),
+        ("rate.first_key_refine_rd_split", 1.0),
+        ("rate.first_key_refine_lambda_scale", 0.7),
+    ];
+
     #[test]
     fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
-        let mut r = controller_with(500_000, &[]);
+        let mut r = controller_with(500_000, R2_ON);
         r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(120_000);
         r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -4478,7 +4553,7 @@ mod tests {
         }
 
         // Discarded overflow recode of an R2 frame must not train the inter model.
-        let mut r2 = controller_with(500_000, &[]);
+        let mut r2 = controller_with(500_000, R2_ON);
         r2.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r2.feedback(120_000);
         r2.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);

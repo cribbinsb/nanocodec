@@ -22,14 +22,15 @@ use crate::simd::I16Lanes;
 use crate::simd::avx512_i16::I16x32;
 use crate::simd::gfni::shift_matrix;
 use core::arch::x86_64::{
-    __m128i, __m512i, _MM_CMPINT_NLE, _mm_cvtsi128_si64, _mm_maskz_loadu_epi8, _mm_slli_si128,
-    _mm_srli_si128, _mm_storel_epi64, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm512_add_epi8,
-    _mm512_add_epi32, _mm512_and_si512, _mm512_bitshuffle_epi64_mask, _mm512_castsi128_si512,
-    _mm512_cmp_epu8_mask, _mm512_cvtepi32_epi8, _mm512_dpbusd_epi32, _mm512_gf2p8affine_epi64_epi8,
-    _mm512_inserti32x4, _mm512_loadu_si512, _mm512_mask_mov_epi8, _mm512_mask_sub_epi8,
-    _mm512_max_epi32, _mm512_max_epu8, _mm512_min_epi32, _mm512_min_epu8, _mm512_permutexvar_epi8,
-    _mm512_set_epi64, _mm512_set1_epi8, _mm512_set1_epi32, _mm512_set1_epi64, _mm512_setzero_si512,
-    _mm512_shuffle_i64x2, _mm512_srai_epi32, _mm512_srli_epi32, _mm512_sub_epi8, _mm512_subs_epu8,
+    __m128i, __m512i, _MM_CMPINT_NLE, _mm_castpd_si128, _mm_castsi128_pd, _mm_cvtsi128_si64,
+    _mm_loadh_pd, _mm_loadl_epi64, _mm_maskz_loadu_epi8, _mm_slli_si128, _mm_srli_si128,
+    _mm_storel_epi64, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm512_add_epi8, _mm512_add_epi32,
+    _mm512_and_si512, _mm512_bitshuffle_epi64_mask, _mm512_castsi128_si512, _mm512_cmp_epu8_mask,
+    _mm512_cvtepi32_epi8, _mm512_dpbusd_epi32, _mm512_gf2p8affine_epi64_epi8, _mm512_inserti32x4,
+    _mm512_loadu_si512, _mm512_mask_mov_epi8, _mm512_mask_sub_epi8, _mm512_max_epi32,
+    _mm512_max_epu8, _mm512_min_epi32, _mm512_min_epu8, _mm512_permutexvar_epi8, _mm512_set1_epi8,
+    _mm512_set1_epi32, _mm512_set1_epi64, _mm512_setzero_si512, _mm512_shuffle_i64x2,
+    _mm512_srai_epi32, _mm512_srli_epi32, _mm512_sub_epi8, _mm512_subs_epu8,
 };
 
 const QUARTER: usize = 4;
@@ -50,7 +51,7 @@ const SHIFTS: [i64; 9] = {
 /// The full tier uses the same quarter schedule for luma and chroma.
 pub(crate) fn install(fns: &mut CdefFns) {
     fns.block8_interior = block8;
-    fns.block4_interior = block::<4>;
+    fns.block4_interior = block4;
     fns.block4_interior_pair = Some(block4_pair);
     fns.border = Some([border4, border8]);
 }
@@ -249,8 +250,39 @@ unsafe fn tap_table(args: &CdefArgs, centres: __m512i) -> [Taps; 3] {
     }
 }
 
+#[inline]
+fn quarter_window(src: &[u8], stride: usize, origin: usize) -> &[u8] {
+    let top = origin
+        .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
+        .expect("interior source");
+    &src[top..][..(TABLE_SIDE - 1) * stride + TABLE_SIDE]
+}
+
+/// Load the eight halo rows in pairs so the second eight-byte load goes
+/// directly into the high lane of an XMM register.
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512bitalg,gfni,avx512vnni,avx2")]
-pub(crate) unsafe fn block<const N: usize>(
+unsafe fn interior4(src: *const u8, stride: usize, centres: __m512i, args: &CdefArgs) -> __m128i {
+    // SAFETY: each row has exactly eight readable bytes within the window.
+    unsafe {
+        let rows = |row| {
+            let top = src.add(row * stride);
+            _mm_castpd_si128(_mm_loadh_pd(
+                _mm_castsi128_pd(_mm_loadl_epi64(top.cast())),
+                top.add(stride).cast(),
+            ))
+        };
+        let table = _mm512_castsi128_si512(rows(0));
+        let table = _mm512_inserti32x4::<1>(table, rows(2));
+        let table = _mm512_inserti32x4::<2>(table, rows(4));
+        let table = _mm512_inserti32x4::<3>(table, rows(6));
+        let taps = tap_table(args, centres);
+        quarter::<false>(table, _mm512_setzero_si512(), centres, &taps, args)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512bitalg,gfni,avx512vnni,avx2")]
+unsafe fn block4(
     src: &[u8],
     stride: usize,
     origin: usize,
@@ -258,39 +290,13 @@ pub(crate) unsafe fn block<const N: usize>(
     dst: &mut [u8],
     dst_stride: usize,
 ) {
-    let top = origin
-        .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
-        .expect("interior source");
-    let extent = N + 2 * CDEF_PADDING;
-    let window = &src[top..][..(extent - 1) * stride + extent];
-    let dst = &mut dst[..(N - 1) * dst_stride + N];
-    // SAFETY: CENTRES is a full unaligned 64-byte constant. Every table
-    // load below reads exactly eight bytes in each of eight rows, within
-    // the checked window; stores cover only each quarter's four output rows.
+    let window = quarter_window(src, stride, origin);
+    let dst = &mut dst[..(QUARTER - 1) * dst_stride + QUARTER];
+    // SAFETY: the full source halo and output block have been checked.
     unsafe {
         let centres = _mm512_loadu_si512(CENTRES.as_ptr().cast());
-        let taps = tap_table(args, centres);
-        for row in (0..N).step_by(QUARTER) {
-            for col in (0..N).step_by(QUARTER) {
-                let base = window.as_ptr().add(row * stride + col);
-                let table = _mm512_set_epi64(
-                    base.add(7 * stride).cast::<i64>().read_unaligned(),
-                    base.add(6 * stride).cast::<i64>().read_unaligned(),
-                    base.add(5 * stride).cast::<i64>().read_unaligned(),
-                    base.add(4 * stride).cast::<i64>().read_unaligned(),
-                    base.add(3 * stride).cast::<i64>().read_unaligned(),
-                    base.add(2 * stride).cast::<i64>().read_unaligned(),
-                    base.add(stride).cast::<i64>().read_unaligned(),
-                    base.cast::<i64>().read_unaligned(),
-                );
-                let result = quarter::<false>(table, _mm512_setzero_si512(), centres, &taps, args);
-                super::avx2_interior::store_4x4(
-                    result,
-                    dst.as_mut_ptr().add(row * dst_stride + col),
-                    dst_stride,
-                );
-            }
-        }
+        let result = interior4(window.as_ptr(), stride, centres, args);
+        super::avx2_interior::store_4x4(result, dst.as_mut_ptr(), dst_stride);
     }
 }
 
@@ -522,20 +528,19 @@ unsafe fn block4_pair(
     dst: [*mut u8; 2],
     dst_stride: usize,
 ) {
-    for i in 0..2 {
-        // SAFETY: CdefPairFn8 guarantees four writable rows of four samples
-        // at each destination, without concurrent aliases. Each source's
-        // complete halo is checked by block; the full tier is enabled here.
-        unsafe {
-            let out = core::slice::from_raw_parts_mut(dst[i], 3 * dst_stride + QUARTER);
-            block::<QUARTER>(
-                src[i],
+    // SAFETY: CdefPairFn8 guarantees four writable rows of four samples
+    // at each destination. Each source window is checked before loading.
+    unsafe {
+        let centres = _mm512_loadu_si512(CENTRES.as_ptr().cast());
+        for i in 0..2 {
+            let window = quarter_window(src[i], stride, origins[i]);
+            let result = interior4(
+                window.as_ptr(),
                 stride,
-                origins[i],
+                centres,
                 &args.with_dir(dirs[i] as u8),
-                out,
-                dst_stride,
             );
+            super::avx2_interior::store_4x4(result, dst[i], dst_stride);
         }
     }
 }

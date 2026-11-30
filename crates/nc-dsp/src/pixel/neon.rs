@@ -27,11 +27,12 @@ use core::arch::aarch64::{
 
 use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
-    normalise_satd_4x4, normalise_satd_8x8,
+    ac_energy_8x8, normalise_satd_4x4, normalise_satd_8x8,
 };
 use core::arch::aarch64::{
     vaddq_u8, vbslq_u16, vqtbx1q_u8, vreinterpretq_u8_u16, vst1q_u8, vzip1q_u16, vzip2q_u16,
 };
+use core::arch::aarch64::{vaddw_u8, vmovl_u8};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -61,6 +62,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
+        ac_energy_8x8: ac_energy_8x8_tiles,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
@@ -727,6 +729,35 @@ unsafe fn hadamard_8x8_abs_sum(
         };
         *row = vreinterpretq_s16_u16(vsubl_u8(a, b));
     }
+    hadamard_8x8_rows_abs_sum(d)
+}
+
+/// AC energy of each 8x8 tile (`ac_energy_8x8`): the Hadamard graph of
+/// [`hadamard_8x8_abs_sum`] on the widened samples, the DC from the sum of
+/// the rows.
+#[target_feature(enable = "neon")]
+unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, out: &mut [u32]) {
+    let columns = w / 8;
+    for (i, energy) in out.iter_mut().enumerate() {
+        let tile = (i / columns) * 8 * stride + (i % columns) * 8;
+        let mut d = [vreinterpretq_s16_u16(vdupq_n_u16(0)); 8];
+        let mut dc = vdupq_n_u16(0);
+        for (y, row) in d.iter_mut().enumerate() {
+            // SAFETY: row y of the tile is inside the block.
+            let samples = unsafe { vld1_u8(src.as_ptr().add(tile + y * stride)) };
+            // Eight rows of at most 255 per lane: at most 2040.
+            dc = vaddw_u8(dc, samples);
+            *row = vreinterpretq_s16_u16(vmovl_u8(samples));
+        }
+        *energy = ac_energy_8x8(hadamard_8x8_rows_abs_sum(d), vaddlvq_u16(dc));
+    }
+}
+
+/// Unnormalised Hadamard absolute sum of an 8x8 tile given as eight rows
+/// of words (differences or samples, each within ±255).
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadamard_8x8_rows_abs_sum(mut d: [int16x8_t; 8]) -> u32 {
     butterflies(&mut d, 1);
     butterflies(&mut d, 2);
     butterflies(&mut d, 4);

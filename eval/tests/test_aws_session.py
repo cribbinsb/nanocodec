@@ -514,3 +514,41 @@ def test_a_detached_job_is_polled_after_a_tenth_of_its_time_so_far():
     assert aws_session.poll_delay(0) == aws_session.FIRST_POLL_SECONDS
     assert aws_session.poll_delay(50) == 5
     assert aws_session.poll_delay(3600) == aws_session.POLL_SECONDS
+
+
+def test_launches_overlap_with_their_room_reserved_until_launched(monkeypatch, tmp_path, capsys):
+    """2026-11-29: one launch at a time held the lock to run_instances; a 16 + 16 pool restart
+    had one box up minutes later. The lock now covers the room check only; the reservation
+    counts against the room until the instance is launched."""
+    first, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [[]]}, spill=False)
+    first.claim_room()
+    assert isinstance(first._launch_lock, aws_session.LaunchReservation)
+    assert aws_session.reserved_vcpus("eu-north-1") == (1, 96)
+    second, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [[]]}, spill=False)
+    second.claim_room()  # no wait for the first launch
+    assert "96 launching from this machine" in capsys.readouterr().out
+    assert aws_session.reserved_vcpus("eu-north-1") == (2, 192)
+    aws_session.release_launch_lock(first._launch_lock)
+    aws_session.release_launch_lock(second._launch_lock)
+    assert aws_session.reserved_vcpus("eu-north-1") == (0, 0)
+
+
+def test_launches_in_flight_are_bounded_and_a_dead_processs_reservation_is_dropped(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(aws_session, "LAUNCH_LOCK_DIR", tmp_path)
+    held = [aws_session.LaunchReservation("eu-north-1", 8)
+            for _ in range(aws_session.MAX_LAUNCHES_IN_FLIGHT)]
+    dead = aws_session.reservation_dir("eu-north-1") / "999999999-1-1"
+    dead.write_text("8")
+    assert aws_session.reserved_vcpus("eu-north-1") == (len(held), 8 * len(held))
+    assert not dead.exists()
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [[]]}, spill=False)
+    monkeypatch.setattr(aws_session, "LAUNCH_LOCK_POLL_S", 0)
+    real_sleep = aws_session.time.sleep
+
+    def sleep(seconds):  # one launch in flight completes while this one waits
+        aws_session.release_launch_lock(held.pop())
+        real_sleep(0)
+    monkeypatch.setattr(aws_session.time, "sleep", sleep)
+    run.claim_room()
+    assert len(held) == aws_session.MAX_LAUNCHES_IN_FLIGHT - 1

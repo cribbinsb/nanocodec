@@ -75,6 +75,19 @@ impl EdgeMap {
         self.sets[direction as usize][row * self.columns + column]
     }
 
+    /// The edge sets along a line in the order they are filtered.
+    pub(super) fn line(&self, direction: Direction, line: usize) -> impl Iterator<Item = u8> + '_ {
+        let sets = &self.sets[direction as usize];
+        let (sets, step) = match direction {
+            Direction::Vertical => (&sets[line..], self.columns),
+            Direction::Horizontal => {
+                let start = line * self.columns;
+                (&sets[start..start + self.columns], 1)
+            }
+        };
+        sets.iter().step_by(step).copied()
+    }
+
     /// Mark a level `level` edge at the unit, or a sub-PU one.
     fn set(&mut self, direction: Direction, column: u32, row: u32, bits: u8) {
         let (column, row) = (column as usize, row as usize);

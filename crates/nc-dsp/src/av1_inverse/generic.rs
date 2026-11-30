@@ -124,7 +124,7 @@ pub(crate) fn as_clamped_mut<V, const BITS: u32, const N: usize>(
 /// stage clamps of `BITS` signed bits, pruning 32- and 64-point `DCT` passes
 /// when `active <= 8` or `active <= 16`.
 #[inline(always)]
-fn transform_1d_clamped<V: I32Lanes, const BITS: u32, const N: usize>(
+pub(crate) fn transform_1d_clamped<V: I32Lanes, const BITS: u32, const N: usize>(
     kind: Kernel1d,
     active: usize,
     x: &[V; N],

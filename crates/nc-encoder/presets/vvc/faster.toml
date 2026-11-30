@@ -95,7 +95,8 @@ vvc.inter_rounding = 95
 # Default's per-unit keep/drop check (2026-11-14, fixed-qp program) stays off
 # here: pinned, byte-identical.
 vvc.unit_zero_rd = 0
-# VVC Default's fixed-QP profile is unpinned (2026-11-24, Brief 19 Step 4; CBR stays byte-identical).
+# VVC Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
+rate.fixed_qp_profile = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
 # streams do not move with the engine default.
 planner.depth_removal_th_32_16 = 25
@@ -215,11 +216,18 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# unpinning `rate.fixed_qp_profile` (`cadence_static_scaling = 0`) and coarser moving keys
-# (`rate.fixed_qp_moving_key = 6`). nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24):
-# 150 f J -1.4% [-2.8, -0.2], 600 f J -1.6% [-2.6, -0.9]; fixed-QP CPU (aws_cpu_ab, c8i / c8g):
-# +1.16% / +0.30% (mean +0.73%; -2.19% J / 1% CPU vs front slope -0.033). CBR streams are byte-identical.
-fixed_qp.refs.second_full = 0
-fixed_qp.rate.cadence_static_scaling = 0
-fixed_qp.rate.fixed_qp_moving_key = 6
+# The VVC Default's cold-start temporal scaling (rate.startup_temporal_ref 0.18) passes the
+# timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
+# dJ -0.22 %, dCPU -0.93 / -0.74 %, score -0.31 / -0.29. Its base-frame MC AQ
+# (rate.base_mc_aq_qp 4) passes too, on the above: dJ -0.22 %, dCPU +1.02 / +1.01 %,
+# score -0.12 / -0.12.
+
+# The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0) passes here
+# under the key-frame allowance (2026-11-29 replay chain, timed dev screen, c8i / c8g):
+# score +0.21 / +0.21 (dJ +0.25 %, dCPU -0.34 / -0.34 %; 0.4 scored +0.49 / +0.48).
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

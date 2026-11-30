@@ -237,6 +237,17 @@ const CASES: &[Case] = &[
     // Content.
     effect(&["--still-camera"], Base::Bitrate),
     effect(&["--film-grain"], Base::Qp),
+    Case {
+        args: &["--psy-rd", "4"],
+        base: Base::Qp,
+        input: Input::Source,
+        expect: Expect::Unproven(
+            "texture retention reaches only the candidates a rung already prices; on this \
+             128x96 smooth clip H.264, AV1, VP9 and AV2 (QP) and VVC, AV1, VP9, AV2 (bitrate, \
+             strength 8) code identical streams. On 720p clips it changes H.264, HEVC and AV1 \
+             streams at strength 1 (docs/handoff/psy-rd.md, 2026-11-29)",
+        ),
+    },
     // Signalling.
     effect(&["--colour", "bt709"], Base::Qp),
     effect(&["--range", "full"], Base::Qp),
@@ -391,7 +402,7 @@ fn write_inputs(dir: &Path) {
     // Uneven capture times: frame 5 comes late.
     let mut times = String::from("# timestamp format v2\n");
     for i in 0..FRAMES {
-        let late = if i >= 5 { 200 } else { 0 };
+        let late = if i >= 5 { 1000 } else { 0 };
         writeln!(times, "{}", i * 33 + late).unwrap();
     }
     fs::write(dir.join("timestamps.txt"), times).unwrap();

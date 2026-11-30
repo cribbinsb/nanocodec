@@ -359,6 +359,13 @@ regen = "a CUDA build of ext/vmafx with the patches (~10 min)"
 release = true
 
 [[keep]]
+path = "ext/vmafx-current"
+class = "tool"
+reader = "nceval.metrics vmafx_tool (gpuserve.CURRENT_BUILD): the VMAFx build new points score on, moved by `nceval gpu-swap`; the build it names needs a keep entry of its own"
+regen = "`python3 -m nceval gpu-swap TOOL`; without it every point falls back to VMAFX_DEFAULT"
+marker = false  # a one-line file, not a directory
+
+[[keep]]
 path = "ext/vmafx-patches"
 class = "tool"
 reader = "nceval.metrics (patches 0001-0011 define our VMAFx)"

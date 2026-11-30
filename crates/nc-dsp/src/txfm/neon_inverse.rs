@@ -8,11 +8,12 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x8_t, uint16x8_t, vabsq_s16, vaddq_s16, vaddw_u8, vdupq_n_s16, vdupq_n_u16, vget_low_s16,
-    vld1_u8, vld1q_s16, vld1q_s32, vld1q_u16, vmaxq_s16, vmaxvq_u16, vminq_s16, vmlal_high_n_s16,
-    vmlal_n_s16, vmull_high_n_s16, vmull_n_s16, vqaddq_u16, vqmovn_high_s32, vqmovn_s32,
-    vqmovun_s16, vqrdmulhq_n_s16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vrshrn_high_n_s32,
-    vrshrn_n_s32, vrshrq_n_s16, vst1_u8, vst1q_s16, vst1q_u16, vsubq_s16,
+    int16x8_t, uint16x8_t, vabsq_s16, vaddq_s16, vaddw_u8, vcombine_s16, vdup_n_s16, vdupq_n_s16,
+    vdupq_n_u16, vget_low_s16, vld1_u8, vld1q_s16, vld1q_s32, vld1q_u16, vmaxq_s16, vmaxvq_u16,
+    vminq_s16, vmlal_high_n_s16, vmlal_n_s16, vmull_high_n_s16, vmull_n_s16, vqaddq_u16,
+    vqmovn_high_s32, vqmovn_s32, vqmovun_s16, vqrdmulhq_n_s16, vqrshrn_n_s32,
+    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s16,
+    vst1_u8, vst1q_s16, vst1q_u16, vsubq_s16,
 };
 
 use super::generic::INVERSE_COS_BIT;
@@ -21,7 +22,11 @@ use super::narrow_inverse::{
     self, COLUMN_SHIFT, GROUP, NarrowCoefficient, NarrowLanes, ROW_SHIFT_1, ROW_SHIFT_2,
 };
 use super::neon_forward::transpose;
-use crate::av1_inverse::Kernel1d;
+use crate::av1_inverse::{
+    Kernel1d,
+    generic::{clamp_bits, transform_1d_clamped},
+};
+use crate::simd::I32Lanes;
 use crate::simd::neon::I32x4;
 
 const COS_BIT: i32 = INVERSE_COS_BIT as i32;
@@ -209,6 +214,75 @@ impl NarrowLanes for Narrow {
             let clipped = vminq_s16(vmaxq_s16(sum, vdupq_n_s16(0)), vdupq_n_s16(max_val as i16));
             vst1q_u16(pixels.as_mut_ptr(), vreinterpretq_u16_s16(clipped));
         }
+    }
+}
+
+/// Sparse Main10 8×8, following dav1d's four-row first pass in
+/// `itx16.S` (BSD-2-Clause, see `THIRD_PARTY.md`). The shared exact
+/// 18-bit row graph feeds the signed-word column graph in registers.
+/// The generic graph takes over before writing if the word guard fails.
+///
+/// # Safety
+/// NEON must be available. Coefficient rows from the fifth onward are zero.
+#[inline(never)]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse_8_sparse_rows_u16(
+    [vertical, horizontal]: [Kernel1d; 2],
+    coeffs: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u16],
+    stride: usize,
+    max_val: i32,
+) {
+    const SIDE: usize = 8;
+    const FIRST_PASS_ROWS: usize = 4;
+    let coeffs = &coeffs[..SIDE * SIDE];
+    let input = core::array::from_fn(|c| clamp_bits::<I32x4, 18>(I32x4::load(&coeffs[c * SIDE..])));
+    let mut output = [<I32x4 as I32Lanes>::splat(0); SIDE];
+    transform_1d_clamped::<I32x4, 18, SIDE>(horizontal, SIDE, &input, &mut output);
+    if horizontal == Kernel1d::FlipAdst {
+        output.reverse();
+    }
+    let words = output.map(|row| {
+        let low = vqrshrn_n_s32::<{ ROW_SHIFT_1 as i32 }>(row.0);
+        Narrow(vcombine_s16(low, vdup_n_s16(0)))
+    });
+    let [a, b, c, d, ..] = Narrow::transpose(words);
+    let norm = [a, b, c, d]
+        .into_iter()
+        .fold(Narrow::norm_zero(), |sum, row| row.accumulate_l1(sum));
+    if !Narrow::within_limit(norm, narrow_inverse::l1_limit(vertical, SIDE)) {
+        // SAFETY: the same ISA and validated buffer contract apply.
+        unsafe {
+            av1_inverse_add_u16::<i32, SIDE, SIDE>(
+                (vertical, horizontal),
+                coeffs,
+                nonzero_rows,
+                dst,
+                stride,
+                max_val,
+            );
+        }
+        return;
+    }
+    let zero = Narrow::splat(0);
+    let columns = [a, b, c, d, zero, zero, zero, zero];
+    let mut output = [zero; SIDE];
+    narrow_inverse::transform(vertical, &columns, &mut output, FIRST_PASS_ROWS);
+
+    assert!(stride >= SIDE);
+    let span = stride
+        .checked_mul(SIDE - 1)
+        .and_then(|last| last.checked_add(SIDE))
+        .expect("inverse destination span");
+    let dst = &mut dst[..span];
+    for (row, residual) in output.into_iter().enumerate() {
+        // SAFETY: the checked span covers the eight pixels of every row.
+        let line =
+            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(row * stride), SIDE) };
+        residual
+            .round_shift::<COLUMN_SHIFT>()
+            .add_to_u16(line, max_val);
     }
 }
 

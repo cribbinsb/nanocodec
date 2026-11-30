@@ -233,6 +233,10 @@ pub(crate) struct InFrameRate {
     settings: Settings,
     /// The last coded frame of each kind (inter, key).
     past: [Past; KINDS],
+    /// The finished coding of the frame being coded, kept as its kind's `past` only when the
+    /// frame is committed ([`Self::commit`]): a discarded coding (a re-code, the recode
+    /// contract's trial) must not become the history its own later codings are steered by.
+    finished: Option<(usize, Past)>,
     /// The analysis complexity of each superblock of the frame being coded
     /// ([`Self::set_frame_weights`]).
     weights: Vec<f64>,
@@ -266,6 +270,7 @@ impl InFrameRate {
                 exponent: f64::from(params.in_frame_exponent),
             },
             past: [Past::default(), Past::default()],
+            finished: None,
             weights: Vec::new(),
             coding: None,
         })
@@ -492,15 +497,25 @@ impl InFrameRate {
         }
     }
 
-    /// The coding is done: keep its bits for the next frame of its kind.
+    /// The coding is done: hold its bits until the frame is committed (the last coding of a
+    /// frame is the one kept).
     pub(crate) fn finish(&mut self) {
         let Some(c) = self.coding.take() else { return };
-        if c.bits.len() == c.cumulative.len() {
-            self.past[c.kind] = Past {
+        self.finished = (c.bits.len() == c.cumulative.len()).then(|| {
+            let past = Past {
                 bits: c.bits,
                 weights: c.weights,
                 step: c.step,
             };
+            (c.kind, past)
+        });
+    }
+
+    /// The frame is committed: its kept coding's bits become the history of its kind, for the
+    /// next frame of that kind.
+    pub(crate) fn commit(&mut self) {
+        if let Some((kind, past)) = self.finished.take() {
+            self.past[kind] = past;
         }
     }
 }
@@ -685,6 +700,32 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_coding_is_not_the_history_its_frame_is_steered_by() {
+        // The recode contract (`CodecBackend::RECODE`, `debug.recode_identity`): coding a frame
+        // once more must start from the same history. A first coding that is discarded (here
+        // a huge trial) leaves the next coding of the frame as the first one started.
+        let coded = |trial: bool| {
+            let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
+            r.begin(&frame(&[1.; 8], 1000., 1e6));
+            for unit in 0..8 {
+                r.end_superblock(unit, 1000. * (unit + 1) as f64, true);
+            }
+            r.finish();
+            r.commit();
+            if trial {
+                r.begin(&frame(&[1.; 8], 1000., 4000.));
+                for unit in 0..8 {
+                    r.end_superblock(unit, 1e5 * (unit + 1) as f64, true);
+                }
+                r.finish();
+            }
+            r.begin(&frame(&[1.; 8], 1000., 4000.));
+            r.offset_qp()
+        };
+        assert_eq!(coded(true), coded(false));
+    }
+
+    #[test]
     fn proactive_steering_starts_evenly_coarser_from_the_last_frame() {
         let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
         // The last frame took 8000 bits at the same step and complexity.
@@ -693,6 +734,7 @@ mod tests {
             r.end_superblock(unit, 1000. * (unit + 1) as f64, true);
         }
         r.finish();
+        r.commit();
         r.begin(&frame(&[1.; 8], 1000., 4000.));
         let start = r.offset_qp();
         assert!(start > 0.);

@@ -116,40 +116,29 @@ pub(crate) enum IntraMetric {
     Satd,
 }
 
-/// `metric` between `source` and the intra prediction of one transform
-/// block from `recon`'s current edges (mode decision; writes nothing).
-pub(crate) fn intra_prediction_cost(
+/// `metric` between `src` and the intra prediction of a `side`x`side` block
+/// from pre-gathered `neighbours` (mode decision; avoids re-gathering edges
+/// for every candidate mode).
+pub(crate) fn intra_prediction_cost_with_edges(
     dsp: &nc_dsp::Dsp,
-    recon: &Picture,
-    source: &Picture,
-    block: &TxBlock,
+    neighbours: &nc_dsp::Vp9IntraEdges,
+    src: &PlaneView<'_>,
+    side: usize,
     (mode, metric): (IntraMode, IntraMetric),
-    top: bool,
-    left: bool,
 ) -> u64 {
-    let side = block.tx.side();
-    let edges = block.edges(top, left);
+    let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
     with_prediction_buf(side, |prediction| {
-        intra_pred::predict(
-            dsp,
-            &recon.plane(block.plane).view(),
-            (block.x, block.y),
+        dsp.vp9_intra_predict(
+            nc_dsp::Vp9IntraMode::ALL[mode as usize],
             side,
-            mode,
-            edges,
-            prediction,
+            neighbours,
+            &mut prediction[..side * side],
         );
-        let (x, y) = (block.x as isize, block.y as isize);
-        let src = source
-            .plane(block.plane)
-            .region(x, y, side, side)
-            .expect("transform block inside the source");
         let pred =
             PlaneView::new(prediction, side, side, side).expect("prediction covers the block");
-        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
         match metric {
-            IntraMetric::Sse => u64::from(dsp.variance(size, &src, &pred).sse),
-            IntraMetric::Satd => u64::from(dsp.satd(size, &src, &pred)),
+            IntraMetric::Sse => u64::from(dsp.variance(size, src, &pred).sse),
+            IntraMetric::Satd => u64::from(dsp.satd(size, src, &pred)),
         }
     })
 }
@@ -206,6 +195,24 @@ pub(crate) fn predict_inter(
     }
 }
 
+fn write_block_const<const SIDE: usize>(
+    recon: &mut Picture,
+    plane: PlaneIndex,
+    x: usize,
+    y: usize,
+    samples: &[u8],
+) {
+    let mut view = recon.plane_mut(plane).view_mut();
+    for (dy, row) in samples[..SIDE * SIDE]
+        .as_chunks::<SIDE>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        view.row_mut(y + dy)[x..x + SIDE].copy_from_slice(row);
+    }
+}
+
 fn write_block(
     recon: &mut Picture,
     plane: PlaneIndex,
@@ -214,9 +221,17 @@ fn write_block(
     side: usize,
     samples: &[u8],
 ) {
-    let mut view = recon.plane_mut(plane).view_mut();
-    for (dy, row) in samples.chunks_exact(side).enumerate() {
-        view.row_mut(y + dy)[x..x + side].copy_from_slice(row);
+    match side {
+        4 => write_block_const::<4>(recon, plane, x, y, samples),
+        8 => write_block_const::<8>(recon, plane, x, y, samples),
+        16 => write_block_const::<16>(recon, plane, x, y, samples),
+        32 => write_block_const::<32>(recon, plane, x, y, samples),
+        _ => {
+            let mut view = recon.plane_mut(plane).view_mut();
+            for (dy, row) in samples.chunks_exact(side).enumerate() {
+                view.row_mut(y + dy)[x..x + side].copy_from_slice(row);
+            }
+        }
     }
 }
 

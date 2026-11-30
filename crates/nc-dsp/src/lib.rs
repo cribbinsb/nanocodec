@@ -31,6 +31,9 @@ mod av1_forward;
 mod av1_forward_simd;
 mod av1_intra;
 mod av1_inverse;
+#[allow(unsafe_code)]
+mod av1_level_map;
+pub use av1_level_map::Av1DenseLevels;
 pub mod av1_mc;
 pub mod av1_restoration;
 pub mod av1_symbol;
@@ -71,6 +74,8 @@ mod mc;
 pub mod ms_ssim;
 #[allow(unsafe_code)]
 mod nn;
+#[allow(unsafe_code)]
+mod palette;
 mod pixel;
 #[allow(unsafe_code)]
 mod prefetch;
@@ -199,7 +204,8 @@ pub use vvc_recon::{vvc_act_inverse, vvc_joint_chroma};
 mod vvc_intra;
 pub use vvc_intra::rectangular::vvc_intra_filter_references;
 pub use vvc_intra::{
-    VvcIntraMode, vvc_cclm_downsample, vvc_cclm_downsample_collocated, vvc_cclm_predict,
+    VvcIntraMode, VvcIntraRefs, vvc_cclm_downsample, vvc_cclm_downsample_collocated,
+    vvc_cclm_predict,
 };
 
 mod vvc_alf;
@@ -217,3 +223,5 @@ mod vvc_tx64;
 pub use vvc_geo::VvcGeometric;
 
 pub use diff::Residual16;
+
+pub use palette::PaletteIndices;

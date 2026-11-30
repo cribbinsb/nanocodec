@@ -634,7 +634,9 @@ also code points past each end:
   - the slot core, the family's load (slots busy at its start) and the machine's check sets;
   - stream bytes, SHA-256, per-frame bytes and SEI bytes removed;
   - decoder;
-  - metrics, per frame and pooled.
+  - metrics, per frame and pooled, and pooled over each shorter window (`window_pooled`; the
+    report reads these, not the per-frame arrays; `tools/bench/backfill_window_means.py` added
+    them to the records scored before 2026-11-28).
 - **Versioning:** the procedure version is this document's (BP-4.0). A run's manifest carries
   its commit. A patch applied to a staged run before any of its scores was read is recorded in
   the run manifest's `patches`.

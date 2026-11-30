@@ -239,13 +239,42 @@ unsafe fn run_paired<const WIDTH: usize>(
     width: Vp9FilterWidth,
     limits: Vp9FilterLimits,
 ) {
-    use crate::deblock::av1_tile::GroupedTile;
     #[cfg(target_arch = "x86_64")]
     use crate::lpf_bytes::{avx2::B, avx2_wide::B as Wide};
     #[cfg(target_arch = "aarch64")]
     use crate::lpf_bytes::{neon::B, neon_wide::B as Wide};
     #[cfg(target_arch = "wasm32")]
     use crate::lpf_bytes::{simd128::B, simd128_wide::B as Wide};
+    // SAFETY: the checked footprint and the ISA are forwarded.
+    unsafe {
+        run_pair_body::<Wide, WIDTH>(
+            data,
+            edge,
+            (step, along),
+            lines,
+            width,
+            limits,
+            run::<B, WIDTH>,
+        );
+    }
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+unsafe fn run_pair_body<Wide: crate::lpf_bytes::GroupedBytes, const WIDTH: usize>(
+    data: &mut [u8],
+    edge: usize,
+    (step, along): (usize, usize),
+    lines: usize,
+    width: Vp9FilterWidth,
+    limits: Vp9FilterLimits,
+    tail: super::FilterFn,
+) {
+    use crate::deblock::av1_tile::GroupedTile;
     const PAIRED_LINES: usize = 2 * LANES;
     let reach = if WIDTH == 16 { LANES } else { INNER };
     let independent = (along == 1 && step >= lines) || (step == 1 && along >= 2 * reach);
@@ -282,7 +311,7 @@ unsafe fn run_paired<const WIDTH: usize>(
     if full != lines {
         // SAFETY: remaining complete groups and partial tail stay in the checked footprint.
         unsafe {
-            run::<B, WIDTH>(
+            tail(
                 data,
                 edge + full * along,
                 step,
@@ -344,7 +373,7 @@ unsafe fn run_wide<const WIDTH: usize>(
             }
         }
         if full != lines {
-            run_gfni::<WIDTH>(
+            run_gfni_tail::<WIDTH>(
                 data,
                 edge + full * along,
                 step,
@@ -357,6 +386,55 @@ unsafe fn run_wide<const WIDTH: usize>(
     }
 }
 
+/// Use the existing half-width layout for two full groups before handling a
+/// remaining short group. This avoids two independent width and mask passes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,gfni")]
+#[inline(never)]
+unsafe fn run_gfni_pair<const WIDTH: usize>(
+    data: &mut [u8],
+    edge: usize,
+    step: usize,
+    along: usize,
+    lines: usize,
+    width: Vp9FilterWidth,
+    limits: Vp9FilterLimits,
+) {
+    use crate::lpf_bytes::gfni::Pair;
+    // SAFETY: the checked footprint and the ISA are forwarded.
+    unsafe {
+        run_pair_body::<Pair, WIDTH>(
+            data,
+            edge,
+            (step, along),
+            lines,
+            width,
+            limits,
+            run_gfni::<WIDTH>,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn run_gfni_tail<const WIDTH: usize>(
+    data: &mut [u8],
+    edge: usize,
+    step: usize,
+    along: usize,
+    lines: usize,
+    width: Vp9FilterWidth,
+    limits: Vp9FilterLimits,
+) {
+    // SAFETY: the checked footprint and the ISA are forwarded.
+    unsafe {
+        if lines >= 2 * LANES {
+            run_gfni_pair::<WIDTH>(data, edge, step, along, lines, width, limits);
+        } else {
+            run_gfni::<WIDTH>(data, edge, step, along, lines, width, limits);
+        }
+    }
+}
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,gfni")]
 #[inline(never)]

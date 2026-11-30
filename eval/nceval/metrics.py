@@ -121,7 +121,8 @@ DEFAULT_METRICS_BACKEND = VMAFX_CUDA_BACKEND
 #: ADM/CAMBI launches, server inputs relayed with stall timeouts, one-way
 #: drains by server generation, XPSNR;
 #: docs/handoff/vmafx-gpu.md). A frozen build directory: a new build goes
-#: into a new one and this default moves.
+#: into a new one and is made current by `nceval gpu-swap` (gpuserve.CURRENT_BUILD);
+#: this default serves only when there is no pointer.
 VMAFX_ENV = "NC_VMAFX"
 VMAFX_DEFAULT = Path("ext/vmafx-serve6/build-cuda/tools/vmaf")
 #: "0" scores each point in its own VMAFx process instead of the server pool.
@@ -145,11 +146,20 @@ class MetricFailed(RuntimeError):
 
 
 def vmafx_tool(paths: Paths) -> Path:
-    """The VMAFx `vmaf` tool (NC_VMAFX, else VMAFX_DEFAULT under the data root)."""
-    tool = Path(os.environ.get(VMAFX_ENV, paths.data_root / VMAFX_DEFAULT))
+    """The VMAFx `vmaf` tool: NC_VMAFX, else the current build's pointer
+    (gpuserve.CURRENT_BUILD, moved by blue-green swaps; read on every call, so a
+    running job's next point follows a swap), else VMAFX_DEFAULT under the data root."""
+    pinned = os.environ.get(VMAFX_ENV)
+    tool = Path(pinned) if pinned else vmafx_default_tool(paths)
     if not (tool.is_file() and os.access(tool, os.X_OK)):
         raise FileNotFoundError(f"VMAFx tool not found at {tool} (set {VMAFX_ENV}); {_NO_GPU_HINT}")
     return tool
+
+
+def vmafx_default_tool(paths: Paths) -> Path:
+    """The build new points score on when NC_VMAFX does not pin one: the current
+    build's pointer, else VMAFX_DEFAULT."""
+    return gpuserve.current_tool(paths.data_root) or paths.data_root / VMAFX_DEFAULT
 
 
 def vmafx_command(paths: Paths) -> list[str]:
@@ -540,13 +550,13 @@ class NativeVmafMetric:
         return self._parse(json.loads(self._json.read_text()))
 
 
-def _vmaf_v1_model_argument(spec: StreamSpec) -> str:
+def vmaf_v1_model_argument(paths: Paths, fmt: YuvFormat) -> str:
     """The pinned model with CAMBI's native encode-side options, stated explicitly."""
-    model = spec.paths.anchors / VMAF_V1_MODEL
+    model = paths.anchors / VMAF_V1_MODEL
     if not model.is_file():
         raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
-    return (f"path={model}:name=vmaf_v1:cambi.enc_width={spec.fmt.width}"
-            f":cambi.enc_height={spec.fmt.height}:cambi.enc_bitdepth=8")
+    return (f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}"
+            f":cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8")
 
 
 class VmafV1Metric(NativeVmafMetric):
@@ -560,7 +570,7 @@ class VmafV1Metric(NativeVmafMetric):
         if subsample < 1:
             raise ValueError("VMAF subsample must be positive")
         self._subsample = subsample
-        super().__init__(spec, "vmaf_v1", ["--model", _vmaf_v1_model_argument(spec),
+        super().__init__(spec, "vmaf_v1", ["--model", vmaf_v1_model_argument(spec.paths, spec.fmt),
                                            "--subsample", str(subsample),
                                            "--threads", str(VMAF_THREADS)],
                          _parse_vmaf_v1_report)
@@ -593,13 +603,9 @@ class VmafxMetric(NativeVmafMetric):
                              "beside them")
         self._vmaf_v1, self._ms_ssim, self._subsample = vmaf_v1, ms_ssim, vmaf_subsample
         self._xpsnr = xpsnr
-        arguments = (["--model", _vmaf_v1_model_argument(spec),
-                      "--subsample", str(vmaf_subsample)] if vmaf_v1 else ["--no_prediction"])
-        if ms_ssim:
-            arguments += ["--feature", "float_ms_ssim"]
-        if xpsnr:  # the frame rate selects XPSNR's temporal high-pass
-            arguments += ["--feature", f"xpsnr=fps={spec.fps:g}"]
-        super().__init__(spec, "vmafx", [*arguments, "--backend", "cuda", "--precision", "max"],
+        model = vmaf_v1_model_argument(spec.paths, spec.fmt) if vmaf_v1 else None
+        super().__init__(spec, "vmafx", vmafx_arguments(model, vmaf_subsample, ms_ssim,
+                                                        spec.fps if xpsnr else None),
                          self._parse_report, vmafx_command(spec.paths))
 
     def _parse_report(self, report: dict) -> Measurement:
@@ -623,6 +629,19 @@ class VmafxMetric(NativeVmafMetric):
                             for theirs, ours in VMAFX_XPSNR_FEATURES.items()})
             summary.update(xpsnr_measurement(rows))
         return Measurement(summary, rows)
+
+
+def vmafx_arguments(model: str | None, subsample: int, ms_ssim: bool,
+                    xpsnr_fps: float | None) -> list[str]:
+    """A VMAFx run's metric arguments: VMAF v1 by the `model` argument (None: no
+    VMAF), MS-SSIM, XPSNR at `xpsnr_fps` (None: no XPSNR)."""
+    arguments = (["--model", model, "--subsample", str(subsample)] if model
+                 else ["--no_prediction"])
+    if ms_ssim:
+        arguments += ["--feature", "float_ms_ssim"]
+    if xpsnr_fps is not None:  # the frame rate selects XPSNR's temporal high-pass
+        arguments += ["--feature", f"xpsnr=fps={xpsnr_fps:g}"]
+    return [*arguments, "--backend", "cuda", "--precision", "max"]
 
 
 def _libvmaf_printed(score: float) -> float:

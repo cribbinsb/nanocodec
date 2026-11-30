@@ -303,7 +303,7 @@ impl CdfContext {
     /// The default CDFs of a frame whose `base_q_idx` selects coefficient
     /// set `q_ctx` (AV1 §7.20 `init_non_coeff_cdfs`, `init_coeff_cdfs`).
     #[must_use]
-    pub fn new(q_ctx: usize) -> Self {
+    pub fn new(q_ctx: usize, dense_levels: nc_dsp::Av1DenseLevels) -> Self {
         Self {
             partition: PARTITION_CDF.cdfs(),
             skip: SKIP_CDF.cdfs(),
@@ -331,7 +331,7 @@ impl CdfContext {
             segment_id: SPATIAL_PRED_SEG_TREE_CDF.cdfs(),
             use_wiener: Cdf::new(WIENER_RESTORE_CDF),
             mv: MvCdfs::default(),
-            coeff: CoeffCdfs::new(q_ctx),
+            coeff: CoeffCdfs::with_dense_levels(q_ctx, dense_levels),
         }
     }
 }

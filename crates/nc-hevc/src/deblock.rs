@@ -135,16 +135,24 @@ impl EdgeStrengths {
             Direction::Vertical => {
                 for row in 0..rows {
                     let cells = grid.row(row);
+                    let row_base = row * cols;
                     for col in 1..cols {
-                        any |= edges.set(row * cols + col, &cells[col - 1], &cells[col]);
+                        let (p, q) = (&cells[col - 1], &cells[col]);
+                        if p.cu != q.cu || p.tu != q.tu {
+                            any |= edges.set(row_base + col, p, q);
+                        }
                     }
                 }
             }
             Direction::Horizontal => {
                 for row in 1..rows {
                     let (above, below) = (grid.row(row - 1), grid.row(row));
+                    let row_base = row * cols;
                     for col in 0..cols {
-                        any |= edges.set(row * cols + col, &above[col], &below[col]);
+                        let (p, q) = (&above[col], &below[col]);
+                        if p.cu != q.cu || p.tu != q.tu {
+                            any |= edges.set(row_base + col, p, q);
+                        }
                     }
                 }
             }

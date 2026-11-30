@@ -105,6 +105,12 @@ trait Output {
     unsafe fn vertical(&mut self, row: usize, col: usize, sum: int16x8_t);
     /// The vertical accumulators (outputs 0..4, 4..8) of a 2-D filter.
     unsafe fn both(&mut self, row: usize, col: usize, low: int32x4_t, high: int32x4_t);
+    /// AV1 two-axis output with eight valid columns.
+    #[inline]
+    unsafe fn both_unit_ends(&mut self, row: usize, col: usize, low: int32x4_t, high: int32x4_t) {
+        // SAFETY: the same complete output footprint applies.
+        unsafe { self.both(row, col, low, high) };
+    }
     /// Two adjacent rows of width-four two-axis accumulators.
     unsafe fn both_pair(&mut self, row: usize, first: int32x4_t, second: int32x4_t);
 }
@@ -200,6 +206,28 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
         };
         // SAFETY: forwarded from the caller.
         unsafe { self.store(row, col, words) };
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon,dotprod")]
+    unsafe fn both_unit_ends(&mut self, row: usize, col: usize, low: int32x4_t, high: int32x4_t) {
+        use core::arch::aarch64::{
+            uint8x16x2_t, vld1q_u8, vqrshrun_n_s16, vqtbl2q_u8, vreinterpretq_s16_u8,
+            vreinterpretq_u8_s32,
+        };
+
+        // dav1d 1.5.4 mc_dotprod.S packs bits 8..23 before the remaining
+        // two-bit rounding. The AV1 byte sum fits signed 24 bits.
+        const PACK: [u8; 16] = [1, 2, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30];
+
+        debug_assert!(AV1 && W >= LANES);
+        let pair = uint8x16x2_t(vreinterpretq_u8_s32(low), vreinterpretq_u8_s32(high));
+        // SAFETY: the two-axis driver validated these eight output columns.
+        unsafe {
+            let packed = vqtbl2q_u8(pair, vld1q_u8(PACK.as_ptr()));
+            let bytes = vqrshrun_n_s16::<2>(vreinterpretq_s16_u8(packed));
+            vst1_u8(self.dst.as_mut_ptr().add(row * self.stride + col), bytes);
+        }
     }
 }
 
@@ -774,7 +802,7 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
             } else {
                 let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
                 let bias = vdupq_n_s32(2);
-                both_rows_with::<W, 6, _>(
+                both_rows_with::<W, 6, _, false>(
                     src.as_ptr().add(ss + 1),
                     ss,
                     h,
@@ -802,7 +830,7 @@ unsafe fn both_rows_four_i8mm<const W: usize, O: Output>(
     let bias = vdupq_n_s32(2);
     // SAFETY: the caller supplies the full source and output footprint.
     unsafe {
-        both_rows_with::<W, 4, O>(
+        both_rows_with::<W, 4, O, false>(
             src,
             ss,
             h,
@@ -1016,7 +1044,7 @@ unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps, const AV1: bool>(
                 let v_taps = coefficients::<AV1>(v_taps);
                 if Z::OUTER_ZERO {
                     if let Some(vertical) = (W >= LANES).then(|| four_taps(&v_taps)).flatten() {
-                        both_rows::<W, 4, O, AV1>(
+                        both_rows::<W, 4, O, AV1, false>(
                             src.as_ptr().add(2 * ss),
                             ss,
                             h,
@@ -1025,14 +1053,13 @@ unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps, const AV1: bool>(
                             out,
                         );
                     } else {
-                        both_rows::<W, 6, O, AV1>(
-                            src.as_ptr().add(ss),
-                            ss,
-                            h,
-                            h_taps,
-                            six_taps(&v_taps),
-                            out,
-                        );
+                        let vertical = six_taps(&v_taps);
+                        let src = src.as_ptr().add(ss);
+                        if AV1 && W >= LANES && vertical[0] == 1 && vertical[5] == 1 {
+                            both_rows::<W, 6, O, AV1, true>(src, ss, h, h_taps, vertical, out);
+                        } else {
+                            both_rows::<W, 6, O, AV1, false>(src, ss, h, h_taps, vertical, out);
+                        }
                     }
                 } else if W >= 16 {
                     both::<W, TAPS, O, AV1, 2>(src.as_ptr(), ss, h, h_taps, &v_taps, out);
@@ -1094,7 +1121,13 @@ unsafe fn both<const W: usize, const N: usize, O: Output, const AV1: bool, const
 /// Keep a shared NEON entry point for both filter families and I8MM fallback.
 #[inline(never)]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn both_rows<const W: usize, const N: usize, O: Output, const AV1: bool>(
+unsafe fn both_rows<
+    const W: usize,
+    const N: usize,
+    O: Output,
+    const AV1: bool,
+    const UNIT_ENDS: bool,
+>(
     src: *const u8,
     ss: usize,
     h: usize,
@@ -1104,7 +1137,7 @@ unsafe fn both_rows<const W: usize, const N: usize, O: Output, const AV1: bool>(
 ) {
     // SAFETY: the caller supplies the full source and destination windows.
     unsafe {
-        both_rows_with::<W, N, O>(
+        both_rows_with::<W, N, O, UNIT_ENDS>(
             src,
             ss,
             h,
@@ -1120,7 +1153,7 @@ unsafe fn both_rows<const W: usize, const N: usize, O: Output, const AV1: bool>(
     clippy::inline_always,
     reason = "keep horizontal rows in the caller's SIMD context"
 )]
-unsafe fn both_rows_with<const W: usize, const N: usize, O: Output>(
+unsafe fn both_rows_with<const W: usize, const N: usize, O: Output, const UNIT_ENDS: bool>(
     src: *const u8,
     ss: usize,
     h: usize,
@@ -1143,10 +1176,15 @@ unsafe fn both_rows_with<const W: usize, const N: usize, O: Output>(
             // SAFETY: both accumulations use N initialized vectors, within
             // the nine-vector array; the output rows are inside the footprint.
             unsafe {
-                let (lo0, hi0) = row_sum::<W, N, 0>(&rows, v_taps);
-                let (lo1, hi1) = row_sum::<W, N, 1>(&rows, v_taps);
-                out.both(r, c, lo0, hi0);
-                out.both(r + 1, c, lo1, hi1);
+                let (lo0, hi0) = row_sum::<W, N, 0, UNIT_ENDS>(&rows, v_taps);
+                let (lo1, hi1) = row_sum::<W, N, 1, UNIT_ENDS>(&rows, v_taps);
+                if UNIT_ENDS {
+                    out.both_unit_ends(r, c, lo0, hi0);
+                    out.both_unit_ends(r + 1, c, lo1, hi1);
+                } else {
+                    out.both(r, c, lo0, hi0);
+                    out.both(r + 1, c, lo1, hi1);
+                }
             }
             slide(&mut rows, 2, N - 1);
         }
@@ -1154,8 +1192,12 @@ unsafe fn both_rows_with<const W: usize, const N: usize, O: Output>(
             rows[N - 1] = row(h + N - 2);
             // SAFETY: the remaining row and its N taps fit the same footprint.
             unsafe {
-                let (lo, hi) = row_sum::<W, N, 0>(&rows, v_taps);
-                out.both(h - 1, c, lo, hi);
+                let (lo, hi) = row_sum::<W, N, 0, UNIT_ENDS>(&rows, v_taps);
+                if UNIT_ENDS {
+                    out.both_unit_ends(h - 1, c, lo, hi);
+                } else {
+                    out.both(h - 1, c, lo, hi);
+                }
             }
         }
     }
@@ -1164,13 +1206,27 @@ unsafe fn both_rows_with<const W: usize, const N: usize, O: Output>(
 /// One vertical accumulator of a paired-row window, without runtime slices.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn row_sum<const W: usize, const N: usize, const START: usize>(
+unsafe fn row_sum<const W: usize, const N: usize, const START: usize, const UNIT_ENDS: bool>(
     rows: &[int16x8_t; TAPS + 1],
     taps: &[i16; N],
 ) -> (int32x4_t, int32x4_t) {
-    let (mut low, mut high) = (vdupq_n_s32(0), vdupq_n_s32(0));
-    for (k, &tap) in taps.iter().enumerate() {
+    use core::arch::aarch64::{vaddq_s16, vmovl_high_s16, vmovl_s16};
+
+    let (mut low, mut high, active) = if UNIT_ENDS {
+        // These two coefficients are both one. Each horizontal row is
+        // a signed halfword shifted down by two, so the pair fits i16.
+        let ends = vaddq_s16(rows[START], rows[START + N - 1]);
+        (
+            vmovl_s16(vget_low_s16(ends)),
+            vmovl_high_s16(ends),
+            1..N - 1,
+        )
+    } else {
+        (vdupq_n_s32(0), vdupq_n_s32(0), 0..N)
+    };
+    for k in active {
         let t = rows[k + START];
+        let tap = taps[k];
         low = vmlal_n_s16(low, vget_low_s16(t), tap);
         if W != 4 {
             high = vmlal_n_s16(high, vget_high_s16(t), tap);

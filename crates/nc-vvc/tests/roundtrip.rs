@@ -430,6 +430,11 @@ fn rd_split_streams_reconstruct_exactly_and_differ() {
             c.params.set("planner.inter_min_log2", 3.);
             c.params.set("planner.rd_split", rd);
             c.params.set("rate.aq_strength", 3.);
+            // The plain 8x8 floor: the default motion-gain gate (3d390f6d8)
+            // keeps 16x16 on this content, leaving the search no choice.
+            c.params.set("planner.fine_floor_bias", 0.);
+            c.params.set("planner.fine_floor_motion_gain", 0.);
+            c.params.set("planner.fine_floor_camera", 0.);
             let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
             let mut decoder = Decoder::new();
             let mut stream = Vec::new();

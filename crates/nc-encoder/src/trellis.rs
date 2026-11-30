@@ -545,8 +545,8 @@ impl<S: Clone + PartialEq> Trellis<S> {
                 if let Some((state, cost, _)) = survivor.as_mut() {
                     *cost += distortion + lambda * f64::from(model.zero_step(state, pos));
                 }
+                // `levels` was zeroed on entry.
                 tail = tail.map(|t| t + distortion);
-                levels[pos] = 0;
                 continue;
             }
             // The survivor's extensions are compared first, then the

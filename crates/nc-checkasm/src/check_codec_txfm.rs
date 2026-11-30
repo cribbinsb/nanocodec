@@ -2,8 +2,8 @@
 //! against scalar, on random, extreme and sparse inputs.
 
 use nc_dsp::{
-    Av2TxSize, Dsp, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    HevcTransform, VvcQuantizer,
+    Av2TxSize, Dsp, H264Quantizer, H264Scaling, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
+    HevcScaling, HevcTransform, VvcQuantizer,
 };
 
 use nc_common::{PlaneView, PlaneViewMut};
@@ -446,6 +446,20 @@ fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     record(report, isa, same, || {
         format!("hevc_quantize qp={qp} log2={log2} intra={intra} mode={mode}")
     });
+    // Non-flat scaling lists, including unequal last vector spans.
+    let length = 1 + rng.below(n * n);
+    let weights: Vec<u8> = (0..length).map(|_| 16 + rng.below(240) as u8).collect();
+    let scaling = HevcScaling::new(&q, &weights);
+    let scaled = |dsp: &Dsp| {
+        let mut levels = vec![i16::MIN; length];
+        let nonzero = dsp.hevc_quantize_scaled(&coeffs[..length], &q, &scaling, &mut levels);
+        let mut out = vec![i16::MAX; length];
+        dsp.hevc_dequantize_scaled(&levels, &q, &scaling, &mut out);
+        (levels, nonzero, out)
+    };
+    record(report, isa, scaled(candidate) == scaled(reference), || {
+        format!("HEVC scaling list qp={qp} log2={log2} len={length} mode={mode}")
+    });
     // VVC's rectangular quantisers (QP up to 63, the sqrt(2) scale row) on a
     // ragged length, so the vector loop's tail is exercised too.
     let (vvc_qp, log2_width, log2_height) = (
@@ -558,30 +572,66 @@ fn check_h264_mb(
         format!("h264_forward_4x4_pixels mode={mode} stride={stride_mb}")
     });
 
-    let zero_mask = rng.below(16) as u8;
-    let q_mb = H264Quantizer::with_rounding_divisor(qp, 2 + rng.below(15) as u8);
-    let mut fused = [[99; 64]; 4];
-    let fused_counts =
-        candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);
-    let mut separate = [[0; 64]; 4];
-    let mut separate_counts = [0; 4];
-    for (i, block) in separate.iter_mut().enumerate() {
-        if zero_mask & (1 << i) == 0 {
-            let start = (i / 2) * 8 * stride_mb + (i % 2) * 8;
-            reference.h264_forward_8x8(&input_mb[start..], stride_mb, block);
-            separate_counts[i] = reference.h264_quantize_8x8(block, &q_mb);
-        }
-    }
-    record(
-        report,
-        isa,
-        fused == separate && fused_counts == separate_counts,
-        || {
-            format!(
-                "h264_forward_quantize_mb qp={qp} zero={zero_mask} mode={mode} stride={stride_mb}"
-            )
-        },
+    let tile = src.sub_view(8, 8, 8, 8).unwrap();
+    let predictor = core::array::from_fn(|i| pred.row(8 + i / 8)[8 + i % 8]);
+    let mut pixel_coeffs = [99; 64];
+    let mut reference_coeffs = [0; 64];
+    reference.h264_forward_8x8(
+        &input_mb[8 * stride_mb + 8..],
+        stride_mb,
+        &mut reference_coeffs,
     );
+    candidate.h264_forward_8x8_pixels(&tile, &predictor, &mut pixel_coeffs);
+    record(report, isa, pixel_coeffs == reference_coeffs, || {
+        format!("h264_forward_8x8_pixels mode={mode} stride={stride_mb}")
+    });
+
+    let zero_mask = rng.below(16) as u8;
+    let divisor = 2 + rng.below(15) as u8;
+    for scaling in [
+        H264Scaling::Flat,
+        H264Scaling::PsyIntra,
+        H264Scaling::PsyInter,
+    ] {
+        let q_mb = H264Quantizer::with_scaling(qp, divisor, scaling);
+        let mut packed = core::array::from_fn(|i| match i % 4 {
+            0 => i16::MIN,
+            1 => i16::MAX,
+            2 => input_mb[i],
+            _ => input_mb[i] * 97,
+        });
+        let mut scalar = packed;
+        let packed_count = candidate.h264_quantize_8x8(&mut packed, &q_mb);
+        let scalar_count = reference.h264_quantize_8x8(&mut scalar, &q_mb);
+        record(
+            report,
+            isa,
+            packed == scalar && packed_count == scalar_count,
+            || format!("h264_quantize_8x8 qp={qp} scaling={scaling:?} divisor={divisor}"),
+        );
+        let mut fused = [[99; 64]; 4];
+        let fused_counts =
+            candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);
+        let mut separate = [[0; 64]; 4];
+        let mut separate_counts = [0; 4];
+        for (i, block) in separate.iter_mut().enumerate() {
+            if zero_mask & (1 << i) == 0 {
+                let start = (i / 2) * 8 * stride_mb + (i % 2) * 8;
+                reference.h264_forward_8x8(&input_mb[start..], stride_mb, block);
+                separate_counts[i] = reference.h264_quantize_8x8(block, &q_mb);
+            }
+        }
+        record(
+            report,
+            isa,
+            fused == separate && fused_counts == separate_counts,
+            || {
+                format!(
+                    "h264_forward_quantize_mb qp={qp} scaling={scaling:?} zero={zero_mask} mode={mode} stride={stride_mb}"
+                )
+            },
+        );
+    }
 }
 
 fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {

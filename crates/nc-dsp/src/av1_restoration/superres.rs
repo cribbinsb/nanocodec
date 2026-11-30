@@ -12,6 +12,21 @@
 
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
+use crate::{Dsp, Isa};
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx512;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[allow(unsafe_code)]
+mod neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128;
+
 /// `SUPERRES_SCALE_BITS`: positions are in 1/16384 samples.
 const SCALE_BITS: u32 = 14;
 /// `SUPERRES_FILTER_BITS`: the filter has 64 phases.
@@ -98,6 +113,85 @@ const UPSCALE_FILTERS: [[i16; UPSCALE_TAPS]; UPSCALE_POSITIONS] = [
     [0, 0, -1, 2, 128, -1, 0, 0],
 ];
 
+/// SIMD byte-dot layouts use negative tap bytes packed in dwords.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
+    let mut table = [[0; 2]; UPSCALE_POSITIONS];
+    let mut phase = 0;
+    while phase < table.len() {
+        let taps = UPSCALE_FILTERS[phase];
+        let mut bytes = [0; UPSCALE_TAPS];
+        let mut i = 0;
+        while i < taps.len() {
+            let negative = -taps[i];
+            assert!(negative >= i8::MIN as i16 && negative <= i8::MAX as i16);
+            bytes[i] = negative as u8;
+            i += 1;
+        }
+        // SIMD128 adds corresponding products in signed words.
+        let mut lane = 0;
+        while lane < 4 {
+            assert!(taps[lane].unsigned_abs() + taps[lane + 4].unsigned_abs() <= 255);
+            lane += 1;
+        }
+        // AVX2 adds signed partials from both dot groups. Each of these
+        // unions has at most 128 positive or negative tap magnitude, so
+        // every pair and the sum of both pairs fit a signed halfword.
+        let mut group = 0;
+        while group < 4 {
+            let mut pos = 0;
+            let mut neg = 0;
+            let mut j = 0;
+            while j < 4 {
+                let tap = taps[group + j % 2 + j / 2 * 4];
+                if tap < 0 {
+                    neg -= tap;
+                } else {
+                    pos += tap;
+                }
+                j += 1;
+            }
+            assert!(pos <= 128 && neg <= 128);
+            group += 2;
+        }
+        table[phase] = [
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+        ];
+        phase += 1;
+    }
+    table
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+static BYTE_TAPS: [[i32; 2]; UPSCALE_POSITIONS] = negative_taps();
+
+fn scalar_row<T: Sample>(src: &[T], dst: &mut [T], initial: i64, step: i64, depth: BitDepth) {
+    let last = src.len() as i64 - 1;
+    for (x, out) in dst.iter_mut().enumerate() {
+        let position = initial + x as i64 * step;
+        let sample = position >> SCALE_BITS;
+        let phase = ((position & SCALE_MASK) >> EXTRA_BITS) as usize;
+        let sum: i32 = UPSCALE_FILTERS[phase]
+            .iter()
+            .enumerate()
+            .map(|(k, &tap)| {
+                let at = (sample + k as i64 - TAPS_BEFORE).clamp(0, last) as usize;
+                i32::from(tap) * src[at].to_i32()
+            })
+            .sum();
+        *out = depth.clip_to((sum + (1 << (FILTER_BITS - 1))) >> FILTER_BITS);
+    }
+}
+
 /// The resampling of one plane's rows: the step and first position
 /// (AV1 §7.16, `stepX` and `initialSubpelX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,22 +253,73 @@ impl Av1Superres {
     ///
     /// As [`Self::upscale_row`].
     pub fn upscale_row_at<T: Sample>(&self, src: &[T], dst: &mut [T], depth: BitDepth) {
+        self.upscale_row_on(src, dst, depth, Isa::Scalar);
+    }
+
+    /// Upscale one row with the selected DSP tier.
+    ///
+    /// # Panics
+    /// As [`Self::upscale_row`].
+    pub fn upscale_row_with<T: Sample>(
+        &self,
+        src: &[T],
+        dst: &mut [T],
+        depth: BitDepth,
+        dsp: &Dsp,
+    ) {
+        self.upscale_row_on(src, dst, depth, dsp.isa());
+    }
+
+    #[allow(unsafe_code, reason = "dispatches a checked superres row")]
+    pub(super) fn upscale_row_on<T: Sample>(
+        &self,
+        src: &[T],
+        dst: &mut [T],
+        depth: BitDepth,
+        isa: Isa,
+    ) {
         assert!(!src.is_empty(), "empty superres source row");
-        let last = src.len() as i64 - 1;
-        for (x, out) in dst[..self.upscaled_width].iter_mut().enumerate() {
-            let position = -(1 << SCALE_BITS) + self.initial + x as i64 * self.step;
-            let sample = position >> SCALE_BITS;
-            let phase = ((position & SCALE_MASK) >> EXTRA_BITS) as usize;
-            let sum: i32 = UPSCALE_FILTERS[phase]
-                .iter()
-                .enumerate()
-                .map(|(k, &tap)| {
-                    let at = (sample + k as i64 - TAPS_BEFORE).clamp(0, last) as usize;
-                    i32::from(tap) * src[at].to_i32()
-                })
-                .sum();
-            *out = depth.clip_to((sum + (1 << (FILTER_BITS - 1))) >> FILTER_BITS);
+        let dst = &mut dst[..self.upscaled_width];
+        #[cfg(target_arch = "x86_64")]
+        let (vector, window) = (matches!(isa, Isa::Avx2 | Isa::Avx512), avx2::SOURCE_WINDOW);
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        let (vector, window) = (isa.has_neon(), neon::SOURCE_WINDOW);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let (vector, window) = (isa == Isa::Simd128, simd128::SOURCE_WINDOW);
+        #[cfg(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        if vector
+            && src.len() >= window
+            && i32::try_from(src.len()).is_ok()
+            && (1..=1 << SCALE_BITS).contains(&self.step)
+            // Leave room for the final packet to advance past the row.
+            && dst.len() <= (i32::MAX as usize >> SCALE_BITS) - 16
+            && (T::BYTES == 2 || depth == BitDepth::EIGHT)
+        {
+            let initial = self.initial as i32 - (1 << SCALE_BITS);
+            let step = self.step as i32;
+            // SAFETY: signed dword phases advance by at most one sample
+            // at a time. The selected ISA and readable source window
+            // cover the chosen kernel.
+            unsafe {
+                #[cfg(target_arch = "x86_64")]
+                if isa == Isa::Avx512 && src.len() >= avx512::SOURCE_WINDOW {
+                    avx512::row(src, dst, initial, step, depth);
+                } else {
+                    avx2::row(src, dst, initial, step, depth);
+                }
+                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                neon::run(src, dst, initial, step, depth);
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                simd128::run(src, dst, initial, step, depth);
+            }
+            return;
         }
+        let _ = isa;
+        scalar_row(src, dst, self.initial - (1 << SCALE_BITS), self.step, depth);
     }
 
     /// Upscale every row of `src` (as for [`Self::upscale_row`]) into
@@ -198,12 +343,36 @@ impl Av1Superres {
         dst: &mut PlaneViewMut<'_, T>,
         depth: BitDepth,
     ) {
+        self.upscale_plane_on(src, dst, depth, Isa::Scalar);
+    }
+
+    /// Upscale a plane with the selected DSP tier.
+    ///
+    /// # Panics
+    /// As [`Self::upscale_plane`].
+    pub fn upscale_plane_with<T: Sample>(
+        &self,
+        src: &PlaneView<'_, T>,
+        dst: &mut PlaneViewMut<'_, T>,
+        depth: BitDepth,
+        dsp: &Dsp,
+    ) {
+        self.upscale_plane_on(src, dst, depth, dsp.isa());
+    }
+
+    fn upscale_plane_on<T: Sample>(
+        &self,
+        src: &PlaneView<'_, T>,
+        dst: &mut PlaneViewMut<'_, T>,
+        depth: BitDepth,
+        isa: Isa,
+    ) {
         assert!(
             dst.width() >= self.upscaled_width && dst.height() >= src.height(),
             "superres destination too small"
         );
         for y in 0..src.height() {
-            self.upscale_row_at(&src.row(y)[..src.width()], dst.row_mut(y), depth);
+            self.upscale_row_on(&src.row(y)[..src.width()], dst.row_mut(y), depth, isa);
         }
     }
 }

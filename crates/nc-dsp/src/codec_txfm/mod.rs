@@ -114,7 +114,7 @@ pub(crate) mod avx512;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
-mod avx512_h264;
+pub(crate) mod avx512_h264;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -603,10 +603,23 @@ impl H264Quantizer {
         &QUANT_MF_8X8_SCALED[self.scaling as usize][self.rem]
     }
 
+    /// The same multipliers in words for the packed macroblock kernels.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[inline]
+    fn quant_mf_8x8_words(&self) -> &'static [u16; 64] {
+        &QUANT_MF_8X8_WORDS.0[self.scaling as usize][self.rem]
+    }
+
     /// The 8x8 `LevelScale8x8` of [`Self::scaling`] (§8.5.9, raster order).
     #[inline]
     pub(crate) fn level_scale_8x8(&self) -> &'static [i32; 64] {
         &LEVEL_SCALE_8X8_SCALED[self.scaling as usize][self.rem]
+    }
+
+    /// The same inverse factors as signed words for widening NEON products.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn level_scale_8x8_words(&self) -> &'static [i16; 64] {
+        &LEVEL_SCALE_8X8_WORDS[self.scaling as usize][self.rem]
     }
 
     /// The largest SAD of a 4x4 residual block whose 4x4 core transform
@@ -848,6 +861,28 @@ const LEVEL_SCALE_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
     out
 };
 
+/// Word factors from the same normative table, with the range checked here.
+#[cfg(target_arch = "aarch64")]
+const LEVEL_SCALE_8X8_WORDS: [[[i16; 64]; 6]; H264_SCALINGS] = {
+    let mut out = [[[0; 64]; 6]; H264_SCALINGS];
+    let mut kind = 0;
+    while kind < H264_SCALINGS {
+        let mut rem = 0;
+        while rem < 6 {
+            let mut pos = 0;
+            while pos < 64 {
+                let scale = LEVEL_SCALE_8X8_SCALED[kind][rem][pos];
+                assert!(scale > 0 && scale <= i16::MAX as i32);
+                out[kind][rem][pos] = scale as i16;
+                pos += 1;
+            }
+            rem += 1;
+        }
+        kind += 1;
+    }
+    out
+};
+
 /// The forward 8x8 multipliers matching [`LEVEL_SCALE_8X8_SCALED`]: the
 /// flat ones times `16 / weight`, rounded (flat: unchanged).
 const QUANT_MF_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
@@ -868,6 +903,32 @@ const QUANT_MF_8X8_SCALED: [[[i32; 64]; 6]; H264_SCALINGS] = {
         kind += 1;
     }
     out
+};
+
+/// Packed forms of the exact 8x8 scaling-list factors and their upper bound.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const QUANT_MF_8X8_WORDS: ([[[u16; 64]; 6]; H264_SCALINGS], u32) = {
+    let mut words = [[[0; 64]; 6]; H264_SCALINGS];
+    let mut max = 0;
+    let mut scaling = 0;
+    while scaling < H264_SCALINGS {
+        let mut rem = 0;
+        while rem < 6 {
+            let mut i = 0;
+            while i < 64 {
+                let factor = QUANT_MF_8X8_SCALED[scaling][rem][i];
+                assert!(factor > 0 && factor <= i16::MAX as i32);
+                words[scaling][rem][i] = factor as u16;
+                if factor as u32 > max {
+                    max = factor as u32;
+                }
+                i += 1;
+            }
+            rem += 1;
+        }
+        scaling += 1;
+    }
+    (words, max)
 };
 
 /// The 32-point HEVC DCT matrix, `transMatrix` of HEVC §8.6.4.2 (the same
@@ -1019,6 +1080,9 @@ pub(crate) type H264AddScaled4Fn =
 /// with known coded and AC masks (`generic::h264_add_scaled_mb`).
 pub(crate) type H264AddScaledMbFn =
     unsafe fn(coeffs: &[[i16; 16]; 16], masks: (u16, u16), dst: &mut [u8], stride: usize);
+/// H.264 scaling and reconstruction of one 8x8 block in place.
+pub(crate) type H264AddInverse8Fn =
+    unsafe fn(levels: &[i16; 64], q: &H264Quantizer, dst: &mut [u8], stride: usize);
 /// H.264 reconstruction of an already-scaled 8x8 block in place
 /// (`h264_inverse8`, in 16-bit lanes).
 pub(crate) type H264AddScaled8Fn = unsafe fn(coeffs: &[i16; 64], dst: &mut [u8], stride: usize);
@@ -1054,6 +1118,10 @@ pub(crate) type HevcScaleFn<L> = unsafe fn(levels: &[L], q: &HevcQuantizer, out:
 pub(crate) type HevcQuantizeFromFn<L> =
     unsafe fn(coeffs: &[i16], q: &HevcQuantizer, out: &mut [L]) -> u32;
 
+/// HEVC quantisation of signed coefficients with one factor per coefficient.
+pub(crate) type HevcQuantizeScaledFromFn =
+    unsafe fn(coeffs: &[i16], q: &HevcQuantizer, factors: &[i32], out: &mut [i16]) -> u32;
+
 /// Fused HEVC inverse of 16-bit coefficients (the scaling process's range,
 /// §8.6.3), added into an 8-bit picture. The `(rows, columns)` extent
 /// covers every nonzero coefficient (see `Dsp::hevc_inverse_add`).
@@ -1077,6 +1145,7 @@ pub(crate) struct CodecTxfmFns {
     pub vvc_dequantize: HevcScaleFn<i32>,
     /// HEVC quantisation into 16-bit levels.
     pub hevc_quantize_from: HevcQuantizeFromFn<i16>,
+    pub hevc_quantize_scaled_from: HevcQuantizeScaledFromFn,
     /// The same quantisation into VVC's 32-bit levels.
     pub vvc_quantize_from: HevcQuantizeFromFn<i32>,
     pub h264_forward_4x4: H264Forward4Fn,
@@ -1084,10 +1153,11 @@ pub(crate) struct CodecTxfmFns {
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
+    pub h264_quantize_8x8: unsafe fn(&mut [i16; 64], &H264Quantizer) -> u32,
     /// Quantize a luma macroblock from its retained transform coefficients.
     pub h264_quantize_luma_from: H264QuantizeLumaFromFn,
     /// Quantize raster-order H.264 4x4 blocks and count nonzero levels.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     pub h264_quantize_luma: unsafe fn(&mut [[i16; 16]], &H264Quantizer) -> u32,
     pub h264_eliminate_luma_8x8: H264EliminateLuma8x8Fn,
     pub h264_eliminate_luma_4x4: unsafe fn(&mut [[i16; 16]; 16], (u32, u32)) -> u8,
@@ -1095,6 +1165,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_dequantize: H264ScaleFn,
     pub h264_add_inverse_4x4: H264AddInverse4Fn,
     pub h264_add_scaled_4x4: H264AddScaled4Fn,
+    pub h264_add_inverse_8x8: Option<H264AddInverse8Fn>,
     pub h264_add_scaled_8x8: H264AddScaled8Fn,
     pub h264_add_scaled_mb: H264AddScaledMbFn,
     pub h264_forward_quantize_chroma: H264ForwardQuantizeChromaFn,

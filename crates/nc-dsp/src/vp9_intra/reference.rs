@@ -1,7 +1,7 @@
 //! Scalar reference VP9 intra predictors: libvpx's per-sample definitions
 //! (`vpx_dsp/intrapred.c`), transcribed from `nc-vp9`'s original
-//! predictors. The oracle of [`super::rows`], and the predictor of deeper
-//! samples: libvpx's `highbd_*_predictor`s are the same arithmetic, with
+//! predictors. The oracle of [`super::rows`]: libvpx's
+//! `highbd_*_predictor`s use the same arithmetic, with
 //! only the no-edge DC value (`128 << (bd − 8)`) and the `TM` clip at the
 //! depth.
 

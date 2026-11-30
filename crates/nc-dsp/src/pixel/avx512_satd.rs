@@ -1,8 +1,11 @@
 //! Four independent 8x8 Hadamard tiles in AVX-512's 128-bit sublanes.
 //! Shares the AVX2 butterfly and reduces the last stage by absolute maxima.
+//! The tiles' AC energies (`ac_energies`) run the same graph on samples,
+//! with each tile's DC from a `vpsadbw` sum of its rows.
 
 use core::arch::x86_64::{
-    __m512i, _mm_loadu_si128, _mm256_loadu_si256, _mm256_set_m128i, _mm256_setr_epi64x,
+    __m512i, _mm_loadu_si128, _mm256_add_epi64, _mm256_loadu_si256, _mm256_sad_epu8,
+    _mm256_set_m128i, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256,
     _mm512_cvtepu8_epi16, _mm512_madd_epi16, _mm512_set1_epi16, _mm512_setzero_si512,
     _mm512_storeu_si512, _mm512_sub_epi16,
 };
@@ -115,14 +118,86 @@ pub(super) unsafe fn quads(src: &[u8], ss: usize, rf: &[u8], rs: usize) -> [u32;
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn transform_quads(rows: [__m512i; 8]) -> [u32; 4] {
+    // SAFETY: this function enables the same AVX-512 features.
+    unsafe { quad_abs_sums(rows) }.map(super::normalise_satd_8x8)
+}
+
+/// The unnormalised Hadamard absolute sum of each of the four sublane tiles.
+#[allow(
+    clippy::large_types_passed_by_value,
+    reason = "the linked AVX-512 callers inline the register array"
+)]
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn quad_abs_sums(rows: [__m512i; 8]) -> [u32; 4] {
     let half = super::satd_x86::satd_half(rows.map(crate::simd::avx512_i16::I16x32)).0;
     let sum = _mm512_madd_epi16(half, _mm512_set1_epi16(2));
     let mut partial = [0u32; 16];
     // SAFETY: partial holds 64 writable bytes.
     unsafe { _mm512_storeu_si512(partial.as_mut_ptr().cast(), sum) };
-    let mut costs = [0; 4];
-    for (cost, tile) in costs.iter_mut().zip(partial.as_chunks::<4>().0) {
-        *cost = super::normalise_satd_8x8(tile.iter().sum());
+    let mut sums = [0; 4];
+    for (total, tile) in sums.iter_mut().zip(partial.as_chunks::<4>().0) {
+        *total = tile.iter().sum();
     }
-    costs
+    sums
+}
+
+/// AC energy of each 8x8 tile (`ac_energy_8x8`), four tiles per register:
+/// a 16-wide block as 16x16 quads (the `quads` layout), a block whose
+/// width is a multiple of 32 as four consecutive tiles of a row; other
+/// widths take the AVX2 pairs (narrow gathers lose, as for the SATD).
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn ac_energies(src: &[u8], ss: usize, w: usize, h: usize, out: &mut [u32]) {
+    if w == 16 && h.is_multiple_of(16) {
+        for (group, energies) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // SAFETY: the 16x16 group at row 16 group is inside the block.
+            *energies = unsafe { quad_energies::<true>(src.as_ptr().add(group * 16 * ss), ss) };
+        }
+        return;
+    }
+    if !w.is_multiple_of(32) {
+        // SAFETY: the same block contract, and AVX2 is part of this tier.
+        return unsafe { super::avx2::ac_energy_8x8_tiles(src, ss, w, h, out) };
+    }
+    let columns = w / 8;
+    for (i, energies) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (ty, tx) = (i * 4 / columns, i * 4 % columns);
+        // SAFETY: the four tiles at (8 tx, 8 ty) lie in one row of the block.
+        *energies = unsafe { quad_energies::<false>(src.as_ptr().add(ty * 8 * ss + tx * 8), ss) };
+    }
+}
+
+/// AC energies of four tiles: with `QUADS` the 16x16 block at `src` in
+/// raster quadrant order, otherwise the four consecutive tiles of the 32x8
+/// region at `src`. Each register row holds one 8-byte row of every tile.
+///
+/// # Safety
+///
+/// The 16x16 (`QUADS`) or 32x8 region at `src` must be readable.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn quad_energies<const QUADS: bool>(src: *const u8, ss: usize) -> [u32; 4] {
+    let mut rows = [_mm512_setzero_si512(); 8];
+    let mut dc = _mm256_setzero_si256();
+    for (y, widened) in rows.iter_mut().enumerate() {
+        // SAFETY: the rows read lie in the region (caller contract).
+        let samples = unsafe {
+            if QUADS {
+                _mm256_set_m128i(
+                    _mm_loadu_si128(src.add((y + 8) * ss).cast()),
+                    _mm_loadu_si128(src.add(y * ss).cast()),
+                )
+            } else {
+                _mm256_loadu_si256(src.add(y * ss).cast())
+            }
+        };
+        dc = _mm256_add_epi64(dc, _mm256_sad_epu8(samples, _mm256_setzero_si256()));
+        *widened = _mm512_cvtepu8_epi16(samples);
+    }
+    let mut sums = [0u64; 4];
+    // SAFETY: sums holds 32 writable bytes.
+    unsafe { _mm256_storeu_si256(sums.as_mut_ptr().cast(), dc) };
+    // SAFETY: this function enables the same AVX-512 features.
+    let abs = unsafe { quad_abs_sums(rows) };
+    std::array::from_fn(|i| super::ac_energy_8x8(abs[i], sums[i] as u32))
 }

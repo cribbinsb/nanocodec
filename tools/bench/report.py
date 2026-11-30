@@ -29,14 +29,19 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import gc
 import json
 import math
+import mmap
+import multiprocessing
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+import orjson
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provenance  # noqa: E402
@@ -45,6 +50,7 @@ import wholebox  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import bdj  # noqa: E402
+import score  # noqa: E402  (after eval: score.py imports nceval)
 from nceval.metrics import weighted_yuv  # noqa: E402
 
 #: Section 9: curve rules (nceval.bdj, the one definition the dev screens share).
@@ -87,6 +93,10 @@ RAW = {"psnr_yuv": psnr_yuv, "vmaf_v1": lambda p: p.get("vmaf_v1"),
 #: BP-3.6: a box whose two timing references disagree on its speed by more than this at any
 #: reference point cannot be normalised, and is refused (V6).
 REFERENCE_DIVERGENCE = 0.02
+#: A dev screen's bound (owner, 2026-11-29): its candidate and base are interleaved on one core,
+#: which cancels the box's level and drift (docs/PROCEDURES.md "Three-stage checks"), so V6's
+#: divergence is recorded, not refused, up to this sanity bound for a broken box.
+DEV_REFERENCE_DIVERGENCE = 0.10
 #: V6 (section 10): canary drift limits.
 CANARY_SET, CANARY_ONE = 0.02, 0.04
 BUCKET_S = 1.0
@@ -155,12 +165,79 @@ def check_structure(points: dict[str, dict[str, dict]]) -> dict:
             "unchecked_points": unchecked}
 
 
-def read_jsonl(path: Path) -> list[dict]:
+def read_jsonl(path: Path, keep: Callable[[bytes], bool] = lambda line: True,
+               trim: Callable[[bytes], bytes] = lambda line: line) -> list[dict]:
     """A records file; a missing one is no records (V13 then names what is incomplete,
-    rather than the report failing on a path)."""
+    rather than the report failing on a path). `keep` sees each raw line first: a line it
+    rejects is never decoded or parsed (most of the input is records the report does not
+    use). `trim` cuts what is not needed from a kept line before it is parsed."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    with path.open("rb") as f:
+        return [parse(trim(line)) for line in f if line.strip() and keep(line)]
+
+
+#: A score record's per-frame arrays as score.py writes them (`json.dumps`): an object of
+#: number lists, so the first closing brace after its start closes it.
+PER_FRAME_START = b'"per_frame": {'
+
+
+def without_per_frame(line: bytes) -> bytes:
+    """A score record's line with its per-frame arrays replaced by null, when the record also
+    holds its windows' means (`window_pooled`, score.py): those arrays are nine tenths of a
+    record, and the report reads nothing else from them."""
+    start = line.find(PER_FRAME_START)
+    if start < 0 or b'"window_pooled"' not in line:
+        return line
+    end = line.index(b"}", start + len(PER_FRAME_START))
+    return line[:start] + b'"per_frame": null' + line[end + 1:]
+
+
+def parse(line: bytes) -> dict:
+    """One record. orjson parses the score records three times as fast as `json` and to the
+    same values (every float correctly rounded; checked on the BP-4 records, 2026-11-28); a
+    line it refuses (`json`'s NaN and Infinity literals, which orjson does not take) is
+    parsed by `json`."""
+    try:
+        return orjson.loads(line)
+    except orjson.JSONDecodeError:
+        return json.loads(line)
+
+
+def records_containing(path: Path, needle: bytes) -> list[dict]:
+    """The records of a records file whose line holds `needle`, in file order, found by
+    searching the whole file rather than reading it line by line (a few refusals among
+    gigabytes of scores)."""
+    if not path.exists() or not path.stat().st_size:
+        return []
+    out = []
+    with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        at = m.find(needle)
+        while at >= 0:
+            start, end = m.rfind(b"\n", 0, at) + 1, m.find(b"\n", at)
+            end = len(m) if end < 0 else end
+            out.append(parse(m[start:end]))
+            at = m.find(needle, end)
+    return out
+
+
+#: How box.py and score.py start every job record's line (`json.dumps` keeps the id first).
+ID_PREFIX = b'{"id": "'
+
+
+def line_id(line: bytes) -> str | None:
+    """A record's id read from the start of its line without parsing the rest; None when the
+    line does not start with one, or the id holds an escape (the line is then parsed)."""
+    if not line.startswith(ID_PREFIX):
+        return None
+    raw = line[len(ID_PREFIX):line.find(b'"', len(ID_PREFIX))]
+    return None if b"\\" in raw else raw.decode()
+
+
+def with_id_in(ids) -> Callable[[bytes], bool]:
+    """A `read_jsonl` filter: the lines of records whose id is in `ids`, and every line whose
+    id is not at its start."""
+    return lambda line: (i := line_id(line)) is None or i in ids
 
 
 def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict]:
@@ -182,7 +259,8 @@ def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict
         for f in files:
             if not f.exists():
                 continue
-            for r in read_jsonl(f):
+            # only check-set records are taken (a line without the key has none)
+            for r in read_jsonl(f, lambda line: b'"check' in line):
                 box = r.get("box") if isinstance(r.get("box"), str) else None
                 box = box or (f.parent.name if f.parent.name in lacking else None)
                 if box in lacking and ("check" in r or "check_done" in r) \
@@ -191,8 +269,8 @@ def chained_check_sets(run: Path, series: str, records: list[dict]) -> list[dict
     return found
 
 
-def load_series(run: Path, jobs: dict[str, dict],
-                check_speed: bool = True) -> dict[str, dict[str, dict]]:
+def load_series(run: Path, jobs: dict[str, dict], check_speed: bool = True,
+                divergence: float = REFERENCE_DIVERGENCE) -> dict[str, dict[str, dict]]:
     """{series: {job id: point}} after V23 and V6; V13 (every planned point present) is
     checked by `report` over all the runs together, since a later run may code the points an
     earlier run's refused boxes lost."""
@@ -207,13 +285,13 @@ def load_series(run: Path, jobs: dict[str, dict],
         # a point needs a valid time from these records unless a re-timing gives it (then any
         # coded stream serves)
         if check_speed:
-            encodes, refused = timed_records(series, records)
+            encodes, refused = timed_records(series, records, divergence)
             REFUSED_BOXES.update({f"{series}/{refusal_name(b)}": why
                                   for b, why in refused.items()})
         else:
             encodes = [r for r in records if is_job(r)]
         scores: dict[str, dict] = {}
-        for r in read_jsonl(series_dir / "scores.jsonl"):
+        for r in read_jsonl(series_dir / "scores.jsonl", with_id_in(jobs), without_per_frame):
             # a later record wins, but a refusal never displaces a valid score of the same id
             # (2026-11-26: a pass that raced a merge found the stream moved and recorded it
             # refused after another pass had scored it)
@@ -241,7 +319,7 @@ def load_series(run: Path, jobs: dict[str, dict],
                 continue
             if score["series"] != series or score["stream_sha256"] not in hashes:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
-            points[job_id] = {**jobs[job_id], **enc, **score}
+            points[job_id] = with_window_pooled({**jobs[job_id], **enc, **score})
             if enc.get("untimed"):
                 UNTIMED_POINTS.append({"series": series, "id": job_id,
                                        "reason": str(enc["untimed_reason"])[:200]})
@@ -280,7 +358,8 @@ def bracketed(records: list[dict]) -> list[dict]:
             (r.get("box", "") not in last or r.get("seq", 0) < last[r.get("box", "")])]
 
 
-def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
+def reference_factors(records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                      ) -> tuple[dict, dict[str, str]]:
     """BP-3.6: per box, the box's relative speed at each reference point (seq, factor): the
     geometric mean over the two references of its time there over its median time on the
     box; and V6's refusals, keyed by box (references missing: the whole box) or by
@@ -301,7 +380,7 @@ def reference_factors(records: list[dict]) -> tuple[dict, dict[str, str]]:
         ra = [ta[q] / float(np.median(list(ta.values()))) for q in seqs]
         rb = [tb[q] / float(np.median(list(tb.values()))) for q in seqs]
         for q, x, y in zip(seqs, moving_median(ra), moving_median(rb)):
-            if abs(x / y - 1) > REFERENCE_DIVERGENCE:
+            if abs(x / y - 1) > divergence:
                 refused[box, q] = (f"V6: {box} at job {q}: its references {a} and {b} diverge "
                                    f"by {abs(x / y - 1):.3f}")
         factors[box] = (seqs, [math.sqrt(x * y) for x, y in zip(ra, rb)])
@@ -406,7 +485,8 @@ def half_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     return valid, refused
 
 
-def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
+def timed_records(series: str, records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                  ) -> tuple[list[dict], dict]:
     """The job records whose times are valid, normalised (BP-3.6), and the refused boxes:
     a box whose references diverge or whose canaries drift is refused (V6), and so is every
     time after a box's last references (V24); their jobs are coded again (`fleet.py
@@ -415,13 +495,13 @@ def timed_records(series: str, records: list[dict]) -> tuple[list[dict], dict]:
     series (whole machines at half load) is judged by `half_records`."""
     if half_layout(records):
         return half_records(series, records)
-    factors, refused = reference_factors(records)
+    factors, refused = reference_factors(records, divergence)
     canaries = {i: r for i, r in enumerate(records) if "canary" in r and "cpu_s" in r}
     if factors and not canaries:
         raise ReportRefusal(f"V6: {series} has no canary records")
     if canaries:  # a timed series (an untimed packed run has neither)
         normalise(canaries, factors)
-        refused |= canary_failures(list(canaries.values()))
+        refused |= canary_failures(list(canaries.values()), divergence)
     slow = check_machine(series, records)
     valid = [r for r in bracketed(records)
              if SPEED_UNCHECKED or (not refused_window(r, refused, factors)
@@ -468,8 +548,16 @@ def check_machine(series: str, records: list[dict]) -> set[tuple[str, str]]:
     return slow
 
 
-def canary_failures(records: list[dict]) -> dict[str, str]:
-    """V6: the boxes whose canary set, at its middle or end, drifted from its own start."""
+def canary_failures(records: list[dict], divergence: float = REFERENCE_DIVERGENCE
+                    ) -> dict[str, str]:
+    """V6: the boxes whose canary set, at its middle or end, drifted from its own start. The
+    limits scale with the reference `divergence` the caller allows: the benchmark's
+    CANARY_SET and CANARY_ONE at REFERENCE_DIVERGENCE, a dev screen's five times wider at
+    DEV_REFERENCE_DIVERGENCE (owner, 2026-11-29: a dev screen refuses only a broken box;
+    2026-11-30: drifts of 2.5-4.3 % on c8g boxes left whole clips untimed and screens on
+    NO VERDICT after their one retry)."""
+    scale = divergence / REFERENCE_DIVERGENCE
+    set_limit, one_limit = CANARY_SET * scale, CANARY_ONE * scale
     runs: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list)))
     for r in records:
@@ -486,7 +574,7 @@ def canary_failures(records: list[dict]) -> dict[str, str]:
                 continue
             overall = math.exp(np.mean([math.log(v) for v in ratios.values()]))
             worst = max(ratios.items(), key=lambda kv: abs(kv[1] - 1))
-            if abs(overall - 1) > CANARY_SET or abs(worst[1] - 1) > CANARY_ONE:
+            if abs(overall - 1) > set_limit or abs(worst[1] - 1) > one_limit:
                 failures[box] = (f"V6: {box} canaries at {where}: set {overall:.3f}, "
                                  f"{worst[0]} {worst[1]:.3f}")
     return failures
@@ -496,11 +584,12 @@ def replay(frame_bytes: list[int], kbps: float, fps: float, init_s: float) -> di
     """Section 7's bucket: 1 s at the target, starting `init_s` full on the decoder's side."""
     size, drain = kbps * 1000 * BUCKET_S, kbps * 1000 / fps
     level, peak, over = (BUCKET_S - init_s) * kbps * 1000, 0.0, 0
-    for b in frame_bytes:
+    for b in frame_bytes:  # plain comparisons: the same values as max(), at a third the time
         level += 8 * b
-        peak = max(peak, level)
+        if level > peak:
+            peak = level
         over += level > size
-        level = max(0.0, level - drain)
+        level = level - drain if level > drain else 0.0
     seconds = len(frame_bytes) / fps
     return {"frames_over": over, "frames": len(frame_bytes), "peak_buffers": peak / size,
             "rate_over_target": 8 * sum(frame_bytes) / (kbps * 1000 * seconds)}
@@ -537,16 +626,27 @@ def bucket_figures(peaks: list[float], frames_over: int, frames: int) -> dict:
             "share_frames_over_1": frames_over / frames}
 
 
-def compliance_figures(points: list[dict], init_s: float) -> dict:
-    """Both buckets and the worse of the two per point (section 8), the rate over target, and
-    the first key's size in seconds of the stream's own rate."""
-    rows = []
-    for p in points:
+#: The point's key holding its `stream_buckets` (a point is replayed once, though it is in
+#: several compliance views: overall, its class, its frame-rate band, the exclusion check).
+BUCKETS = "buckets"
+
+
+def stream_buckets(p: dict, init_s: float) -> tuple[dict, dict, float]:
+    """A point's bucket at its own rate and at the target, and its first key's bits in seconds
+    of its own rate; replayed on the first call and kept on the point."""
+    if BUCKETS not in p:
         fps = fraction(p["fps"])
         own = replay_own_rate(p["frame_bytes"], fps, init_s)
         target = replay(p["frame_bytes"], p["kbps"], fps, init_s)
         achieved_bps = 8 * sum(p["frame_bytes"]) * fps / len(p["frame_bytes"])
-        rows.append((own, target, 8 * p["frame_bytes"][0] / achieved_bps))
+        p[BUCKETS] = (own, target, 8 * p["frame_bytes"][0] / achieved_bps)
+    return p[BUCKETS]
+
+
+def compliance_figures(points: list[dict], init_s: float) -> dict:
+    """Both buckets and the worse of the two per point (section 8), the rate over target, and
+    the first key's size in seconds of the stream's own rate."""
+    rows = [stream_buckets(p, init_s) for p in points]
     frames = sum(t["frames"] for _, t, _ in rows)
     ratios = [t["rate_over_target"] for _, t, _ in rows]
     keys = sorted(k for _, _, k in rows)
@@ -592,23 +692,36 @@ def fraction(fps: str) -> float:
 #: BP-4.0 windows (D7): a point coded at a long window also serves the short window, its first
 #: frames. Its curve on a clip is then keyed `clip@frames` (WINDOW_SEP); `base_clip` undoes it.
 WINDOW_SEP = "@"
-#: The pooled metrics a window recomputes from the per-frame scores: libvmaf's pooled value is
-#: the per-frame mean (score.py), so the mean of a window's first frames is its pooled value.
-POOLED_KEYS = ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1", "ms_ssim")
 
 
 def base_clip(name: str) -> str:
     return name.split(WINDOW_SEP)[0]
 
 
+def served_windows(p: dict) -> list[int]:
+    """The window lengths a point serves (the job's `windows`; its own length without them)."""
+    return p.get("windows") or [p["frames"]]
+
+
+def with_window_pooled(p: dict) -> dict:
+    """The point with the pooled metrics of each shorter window it serves (`window_pooled`,
+    {frames: pooled}) and without its per-frame scores: the means score.py stored, or, for a
+    record scored before it stored them, the same means computed here (score.window_pooled).
+    The per-frame arrays are most of a point's memory and are not needed past this."""
+    per_frame = p.pop("per_frame", None)
+    stored = score.window_pooled({**p, "per_frame": per_frame}, p) if per_frame else \
+        p.get("window_pooled", {})
+    p["window_pooled"] = {int(frames): pooled for frames, pooled in stored.items()}
+    return p
+
+
 def window_point(p: dict, frames: int) -> dict:
     """The point as its first `frames` frames: their bytes and the per-frame mean of each
-    metric. Untimed (its time belongs to the whole encode) and out of compliance, which takes
-    the whole encode."""
-    per_frame = p.get("per_frame")
-    if not per_frame or len(p["frame_bytes"]) < frames:
+    metric (`with_window_pooled`). Untimed (its time belongs to the whole encode) and out of
+    compliance, which takes the whole encode."""
+    pooled = p["window_pooled"].get(frames)
+    if pooled is None:
         raise ReportRefusal(f"{p['id']}: no per-frame scores for its {frames}-frame window")
-    pooled = {k: float(np.mean(per_frame[k][:frames])) for k in POOLED_KEYS if per_frame.get(k)}
     return {**p, "frame_bytes": p["frame_bytes"][:frames], "frames": frames, "pooled": pooled,
             "untimed": True, "prefix": True}
 
@@ -616,7 +729,7 @@ def window_point(p: dict, frames: int) -> dict:
 def with_windows(points: dict[str, dict]) -> dict[str, dict]:
     """Each point once per window it serves (the job's `windows`), keyed `clip@frames`. A run
     in which no point serves more than its own length (BP-3) is returned as it is."""
-    served = {pid: p.get("windows") or [p["frames"]] for pid, p in points.items()}
+    served = {pid: served_windows(p) for pid, p in points.items()}
     if all(len(w) == 1 for w in served.values()):
         return points
     out = {}
@@ -764,14 +877,82 @@ def clip_table(fam: dict[str, dict[str, list[dict]]],
             table.view.append(clip)
         except bdj.CurveRefusal as refusal:
             table.out_of_view[clip] = str(refusal)
-    for family in fam:
-        for clip in table.view:
-            try:
-                table.logs[family][clip], table.overlaps[family][clip] = clip_logs(
-                    fam, zero, family, clip)
-            except CurveRefusal as why:
-                table.missing[family][clip] = str(why)
+    families = list(fam)
+    rows = per_family(_family_rows, families, fam, zero, table.view)
+    # filled in the serial order (family, then clip), so every later iteration is the same
+    for family, (logs, overlaps, missing, dropped) in zip(families, rows):
+        if logs:
+            table.logs[family], table.overlaps[family] = logs, overlaps
+        if missing:
+            table.missing[family] = missing
+        DROPPED.update(dropped)
     return table
+
+
+#: `--workers`: the processes the per-family work runs in (the BD table and the compliance
+#: figures: each family's are independent; ~145,000 BDs over ~1,000 families in the history
+#: report). At most 8, the shared machine's limit for one agent's job beside others
+#: (CLAUDE.md "Load"). The bootstrap stays in the report's process: its seeded draws are
+#: one sequence.
+WORKERS = 8
+#: Families per task handed to a worker: few enough tasks to keep the hand-over cheap, enough
+#: to balance families of very different clip counts.
+FAMILIES_PER_TASK = 8
+#: What `per_family`'s function reads (its `inputs`), inherited by the forked workers.
+_WORKER_INPUT: tuple = ()
+
+
+def _set_worker_input(*inputs) -> None:
+    global _WORKER_INPUT
+    _WORKER_INPUT = inputs
+
+
+def per_family(work: Callable, families: list[str], *inputs) -> list:
+    """[work(family) for family in families], in WORKERS forked processes that share `inputs`
+    (read by `work` from _WORKER_INPUT), or in this process with one worker."""
+    try:
+        if WORKERS > 1 and len(families) > 1:
+            # gc.freeze keeps each worker's collector from touching (and so copying) every
+            # object it inherits
+            gc.freeze()
+            context = multiprocessing.get_context("fork")
+            with context.Pool(WORKERS, _set_worker_input, inputs) as pool:
+                return pool.map(work, families, chunksize=FAMILIES_PER_TASK)
+        _set_worker_input(*inputs)
+        return [work(family) for family in families]
+    finally:
+        gc.unfreeze()
+        _set_worker_input()
+
+
+def _family_rows(family: str) -> tuple[dict, dict, dict, set]:
+    """One family's clip logs, overlaps and missing clips over the view (`clip_logs`), and the
+    envelope points it dropped."""
+    global DROPPED
+    fam, zero, view = _WORKER_INPUT
+    logs, overlaps, missing = {}, {}, {}
+    outer, DROPPED = DROPPED, set()  # `envelope` counts this family's drops here
+    try:
+        for clip in view:
+            try:
+                logs[clip], overlaps[clip] = clip_logs(fam, zero, family, clip)
+            except CurveRefusal as why:
+                missing[clip] = str(why)
+        return logs, overlaps, missing, DROPPED
+    finally:
+        DROPPED = outer
+
+
+def _family_compliance(family: str) -> tuple[dict | None, dict | None]:
+    """A CBR family's compliance on its own clips (whole encodes only) and, when it lost
+    clips, its exclusion check; None for each otherwise."""
+    fam, logs, missing, init_s = _WORKER_INPUT
+    own = sorted(logs.get(family, {}))
+    if not own or fam[family][own[0]][0]["mode"] != "cbr":
+        return None, None
+    lost = missing.get(family, {})
+    return (compliance([p for c in own for p in fam[family][c] if not p.get("prefix")], init_s),
+            exclusion_check(fam, family, lost, logs, init_s) if lost else None)
 
 
 def overlap_figures(overlaps: dict[str, float], clips: list[str]) -> dict:
@@ -802,18 +983,20 @@ def exclusion_check(fam, family: str, missing: dict, logs: dict, init_s: float) 
     # only clips the family coded: a history family was never coded on the clips outside the
     # history subset that the zero line's run covers, so those "missing" clips have no points
     coded = lambda clips: [c for c in clips if fam[family].get(c)]  # noqa: E731
-    overshoot = lambda clips: float(np.mean([  # noqa: E731
-        compliance_figures(fam[family][c], init_s)["mean_rate_over_target"]
-        for c in coded(clips)])) if coded(clips) else None
+    # each clip's mean rate over target, as its compliance figures give it
+    clip_over = lambda c: float(np.mean([  # noqa: E731
+        stream_buckets(p, init_s)[1]["rate_over_target"] for p in fam[family][c]]))
+    overshoot = lambda clips: float(np.mean(  # noqa: E731
+        [clip_over(c) for c in coded(clips)])) if coded(clips) else None
     ours = [f for f in logs if f.startswith(OURS_PREFIX)]
     ours_j = lambda clips: [logs[f][c]["j"] for f in ours for c in clips  # noqa: E731
                             if c in logs[f]]
     # None where none of ours has a BD on those clips either (nothing to average)
-    on = lambda clips: float(np.mean(ours_j(clips))) if ours_j(clips) else None  # noqa: E731
+    on = lambda js: float(np.mean(js)) if js else None  # noqa: E731
     pct = lambda v: None if v is None else 100 * math.expm1(v)  # noqa: E731
     return {"missing_clips": len(gone), "rate_over_target_missing": overshoot(gone),
-            "rate_over_target_kept": overshoot(kept), "ours_bd_j_on_missing": pct(on(gone)),
-            "ours_bd_j_on_kept": pct(on(kept))}
+            "rate_over_target_kept": overshoot(kept),
+            "ours_bd_j_on_missing": pct(on(ours_j(gone))), "ours_bd_j_on_kept": pct(on(ours_j(kept)))}
 
 
 def mean_interval(logs: list[float], rng: np.random.Generator) -> dict:
@@ -930,11 +1113,13 @@ def encoder_failures(runs: list[Path], keep=lambda job_id: True) -> dict[str, di
     hashes: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for run in runs:
         for series_dir in (run / "series").iterdir():
-            for r in read_jsonl(series_dir / "scores.jsonl"):
+            for r in records_containing(series_dir / "scores.jsonl", b'"refused"'):
                 if str(r.get("refused", "")).startswith("V9") \
                         and not infrastructure_failure(str(r["refused"])):
                     refusals[r["id"]] = r["refused"]
-            for r in read_jsonl(series_dir / "encodes.jsonl"):
+            if not refusals:
+                continue
+            for r in read_jsonl(series_dir / "encodes.jsonl", with_id_in(refusals)):
                 if is_job(r) and r["id"] in refusals:
                     hashes[r["id"]].append((r["stream_sha256"], r.get("bytes", 0)))
     out = {}
@@ -1160,6 +1345,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
         common = common_clips(view, logs, sorted(fam))
         if not common:
             raise ReportRefusal(f"V14: {series}: the common set is empty (a finding: report it)")
+        figures = dict(zip(fam, per_family(_family_compliance, list(fam), fam, logs, missing,
+                                           init_s)))
         rng = np.random.default_rng(BOOTSTRAP_SEED)
         rows = {}
         for family in sorted(fam):
@@ -1167,7 +1354,6 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
             if not own:
                 rows[family] = {"clips": 0, "missing": missing[family]}
                 continue
-            mode = fam[family][own[0]][0]["mode"]
             label = own_clip_row(family)
             # BP-3.3: the headline averages every family over the SAME clips, the common set;
             # an own-clips row, which does not define that set, is shown on its own clips,
@@ -1191,11 +1377,8 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
                 "speed_mpix_per_cpu_s": speed(fam[family], head) if head else None,
                 "speed_clips": sum(any(not p.get("untimed") for p in fam[family][c]) for c in head),
                 "speed_raw_mpix_per_cpu_s": speed(fam[family], head, "cpu_s") if head else None,
-                "compliance": compliance([p for c in own for p in fam[family][c]
-                                          if not p.get("prefix")], init_s)
-                if mode == "cbr" else None,
-                "exclusion_check": exclusion_check(fam, family, missing[family], logs, init_s)
-                if missing[family] and mode == "cbr" else None}
+                "compliance": figures[family][0],
+                "exclusion_check": figures[family][1]}
         out["series"][series] = {"view_clips": len(view), "common_clips": len(common),
                                  "curve_rules": {"min_points": MIN_POINTS,
                                                  "thin_overlap_under": THIN_OVERLAP},
@@ -1206,7 +1389,7 @@ def report(*runs: Path, timing_runs: tuple[Path, ...] = (), timing_series: str |
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for family, metric, _ in DROPPED:
         counts[family][metric] += 1
-    out["envelope_dropped"] = {f: dict(m) for f, m in sorted(counts.items())}
+    out["envelope_dropped"] = {f: dict(sorted(m.items())) for f, m in sorted(counts.items())}
     return out
 
 
@@ -1225,6 +1408,7 @@ def lost_clips(s: dict) -> None:
 
 
 def main() -> int:
+    global SPEED_UNCHECKED, ENVELOPE, WORKERS
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="*")
     ap.add_argument("--parts", type=Path,
@@ -1244,10 +1428,12 @@ def main() -> int:
     ap.add_argument("--subset", type=Path,
                     help="only the clips of this clip-set file, in every run and part (e.g. "
                          "eval/clipset/fast-subset.json; procedure section 14)")
+    ap.add_argument("--workers", type=int, default=WORKERS,
+                    help=f"processes for the BD table (default {WORKERS}; 1: in this process)")
     ap.add_argument("--speed-unchecked", action="store_true",
                     help="V6 failures label speed provisional instead of refusing")
     a = ap.parse_args()
-    global SPEED_UNCHECKED, ENVELOPE
+    WORKERS = a.workers
     SPEED_UNCHECKED = a.speed_unchecked
     ENVELOPE = not a.no_envelope
     try:

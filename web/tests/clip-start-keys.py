@@ -117,10 +117,12 @@ def main():
         results['whole'] = {'loop_ticks': loop_ticks, 'replay': replay(Path(scratch) / 'whole.md')}
         # A frame rate whose frames do not divide the loop (PARTIAL_CLIP's 336 ticks at every
         # 5th): B's key is requested at the first frame it codes in the new loop.
-        # A setting change restarts the paused comparison, running.
+        # A setting change restarts the paused comparison, still paused (app.js): Resume plays it.
         page.locator('#clip').select_option(PARTIAL_CLIP)
         page.locator('.fps').nth(1).select_option(str(SOURCE_FPS // PARTIAL_STEP))
         page.wait_for_function("/not a whole number of frames/.test(document.querySelectorAll('.rate-status')[1].textContent)", timeout=120000)
+        page.wait_for_function("document.querySelector('#runtime-label').textContent === 'Paused'", timeout=120000)
+        page.locator('#pause').click()
         seconds = float(re.search(r'key at each clip start, every ([\d.]+) s', page.locator('.rate-status').nth(1).inner_text())[1])
         state = report(page, Path(scratch) / 'partial.md', math.ceil(seconds * SOURCE_FPS))
         loop_ticks = state['source']['loopLength']

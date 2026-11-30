@@ -63,6 +63,7 @@ use crate::params::{
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
 use crate::psy::ActivityMap;
+use crate::psy_rd::{PsyParams, PsyRd, SourceEnergies};
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -99,10 +100,13 @@ use crate::structure::{
 use crate::threshold_control::{FrameEvidence, Switch, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::{PartitionLog, Transplant};
+use decision_replay::{Coding, DecisionReplay, Node, Replayed, Step};
 use leaf_rd::LeafSearch;
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use rd_split::LeafTally;
 
+#[path = "decision_replay.rs"]
+mod decision_replay;
 #[path = "leaf_rd.rs"]
 mod leaf_rd;
 #[path = "rd_split.rs"]
@@ -119,12 +123,6 @@ pub use spatial_encode::{LayerFrameMetadata, SpatialReferenceStats};
 const RECON_BORDER: usize = 64;
 /// 4:2:0 chroma subsampling: visible sizes must be multiples of this.
 const CHROMA_SUBSAMPLING: usize = 2;
-/// Bounds of the learned searched-to-plan key size ratio
-/// (`Encoder::key_search_ratio`): the key searches made keys 3.6-11.4 %
-/// smaller at equal quality (docs/analysis/key-frame-rdo-2026-11-21.md
-/// sections 3-4), so a ratio outside these is a measurement of something
-/// else (a scene the step change moved) and is not learned past them.
-const KEY_SEARCH_RATIO_RANGE: (f64, f64) = (0.5, 1.25);
 /// 8x8 luma cells darker than this mean count as dark for the depth model
 /// (`structure.depth_model`).
 const DARK_CELL_MEAN: u8 = 32;
@@ -374,6 +372,12 @@ pub struct Encoder<B: CodecBackend> {
     frame_decision_params: DecisionParams,
     /// Per-frame spatial-activity λ map (`decision.ssim_rd_strength`).
     activity_map: ActivityMap,
+    /// The perceptual tune's strengths (`psy.*`, `psy_rd.rs`).
+    psy_params: PsyParams,
+    /// The texture-energy term of the frame being coded; `None` while off.
+    frame_psy_rd: Option<PsyRd>,
+    /// The source tile energies of the block the term last priced.
+    psy_source: SourceEnergies,
     /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);
     /// `None` without such settings.
     effort_overlay: Option<EffortOverlay>,
@@ -405,16 +409,24 @@ pub struct Encoder<B: CodecBackend> {
     motion_shifts: Option<AnalysisParams>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
+    /// `debug.replay_identity`: every frame is coded twice, the second
+    /// coding replaying the first (`decision_replay.rs`'s test).
+    replay_identity: bool,
+    /// `rate.recode_replay`: overflow re-codes replay the previous
+    /// coding's decisions (`decision_replay.rs`).
+    recode_replay: bool,
+    /// `rate.recode_replay_max_octaves`: the largest step jump a re-code
+    /// replays across (0: any).
+    replay_max_octaves: f64,
+    /// `rate.recode_replay_record_room`: a first coding records only when
+    /// its re-code room is below this many predicted sizes (0: always).
+    replay_record_room: f64,
+    /// The decisions of the frame's codings, for a replayed re-code.
+    replay: DecisionReplay<B::LeafChoices>,
     /// How a frame's first coding may stop: halfway under
     /// `debug.stop_identity` (the test of stopped codings), else by in-frame
     /// rate control.
     first_stop: StopRule,
-    /// `rate.key_plan_first` with `rate.key_recode_miss`: a key with RD
-    /// searches is coded first without them, to learn its size. It holds
-    /// the last searched key's size over its plan coding's at the same
-    /// step (1 before any): the plan coding's size times it estimates the
-    /// searched key's. `None` while off.
-    key_search_ratio: Option<f64>,
     /// `debug.random_decisions`: random legal decisions replace the normal
     /// ones (syntax-coverage stress test). `None` in every real encode.
     random: Option<RandomDecisions>,
@@ -543,6 +555,7 @@ impl<B: CodecBackend> Encoder<B> {
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
+        let psy_params = PsyParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
         let effort_params = EffortParams::from_overrides(&config.params);
         let filter_params = FilterParams::from_overrides(&config.params);
@@ -664,14 +677,16 @@ impl<B: CodecBackend> Encoder<B> {
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
+        let replay_identity = debug.replay_identity >= 0.5 && B::RECODE && random.is_none();
         let first_stop = if debug.stop_identity >= 0.5 && B::RECODE && random.is_none() {
             StopRule::Halfway
         } else {
             StopRule::InFrame
         };
         let rate_params = RateParams::from_overrides(&config.params);
-        let key_search_ratio =
-            (rate_params.key_plan_first >= 0.5 && rate_params.key_recode_miss > 0.).then_some(1.);
+        let recode_replay = rate_params.recode_replay >= 0.5;
+        let replay_max_octaves = f64::from(rate_params.recode_replay_max_octaves);
+        let replay_record_room = f64::from(rate_params.recode_replay_record_room);
         // Steered frames need block QP syntax; random decisions choose
         // their own offsets, and spatial layers share one buffer that this
         // per-layer steering does not see.
@@ -684,8 +699,12 @@ impl<B: CodecBackend> Encoder<B> {
         let encoder = Self {
             info,
             recode_identity,
+            replay_identity,
+            recode_replay,
+            replay_max_octaves,
+            replay_record_room,
+            replay: DecisionReplay::default(),
             first_stop,
-            key_search_ratio,
             hold: FrameHold::new(&config),
             repeating: false,
             packet_loss_rate: None,
@@ -739,6 +758,9 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params,
             frame_decision_params: decision_params,
             activity_map: ActivityMap::default(),
+            psy_params,
+            frame_psy_rd: None,
+            psy_source: SourceEnergies::default(),
             effort_overlay,
             light_overlay,
             frame_light: None,
@@ -1992,13 +2014,14 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
-        // R1-only coding tool overrides when frame 1 is refining a capped first key.
+        // Coding tools of the frame refining the first key (`rate.first_key_refine_frame`:
+        // frame 1, frame 2, or both in the split schedule; `rate.first_key_refine_*`).
         if !key
             && let Some((inter_min_3, rd_split, lam_scale)) = self
                 .layer
                 .rate_control
                 .as_ref()
-                .and_then(RateController::r1_tool_overrides)
+                .and_then(RateController::refine_tool_overrides)
         {
             if inter_min_3 {
                 planner_params.inter_min_log2 = 3.0;
@@ -2458,6 +2481,9 @@ impl<B: CodecBackend> Encoder<B> {
         let (decision_params, planner_params) =
             self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
+        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
+        self.backend.set_psy_rd(self.frame_psy_rd);
+        self.psy_source.clear();
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
         self.note_label_overrides(role, key);
@@ -2471,8 +2497,8 @@ impl<B: CodecBackend> Encoder<B> {
                     .layer
                     .rate_control
                     .as_ref()
-                    .is_some_and(|rc| rc.r1_tool_overrides().is_some());
-            self.backend.set_r1_refine(r1_active);
+                    .is_some_and(|rc| rc.refine_tool_overrides().is_some());
+            self.backend.set_first_key_refine(r1_active);
         }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
@@ -2537,49 +2563,24 @@ impl<B: CodecBackend> Encoder<B> {
             let first = self.identity_trial(plan).unwrap_or(plan);
             self.frame_quantizer = first.quantizer;
             self.begin_second_usage();
-            // `rate.key_plan_first`: the first coding of a key leaves out its
-            // RD searches, the coding rate control then settles keeps them.
-            let searched = (self.frame_decision_params, planner_params);
-            let plan_first = key && self.key_search_ratio.is_some() && self.key_searches(&searched);
-            let first_params = if plan_first {
-                self.frame_decision_params = without_key_leaf_searches(&searched.0);
-                without_key_partition_search(&planner_params)
-            } else {
-                planner_params
-            };
-            // A plan-only first coding measures the whole key: never stopped.
-            let first_stop = if plan_first && self.first_stop == StopRule::InFrame {
-                StopRule::Never
-            } else {
-                self.first_stop
-            };
-            let mut coded =
-                self.code_picture(&first, pictures, inter.as_ref(), &first_params, first_stop);
+            let mut coded = self.code_picture(
+                &first,
+                pictures,
+                inter.as_ref(),
+                &planner_params,
+                (self.first_stop, Coding::First),
+            );
             let mut codings = 1;
-            let mut plan_bits = None;
             loop {
                 let (bits, stopped) = match &coded {
                     Ok(data) => (bit_count(data), false),
                     Err(stopped) => (stopped.bits as u64, true),
                 };
-                let plan_coding = plan_first && plan_bits.is_none();
-                // Rate control judges the plan's coding by the searched coding
-                // it stands for.
-                let judged = if plan_coding {
-                    (bits as f64 * self.key_search_ratio.unwrap_or(1.)) as u64
-                } else {
-                    bits
-                };
-                let recode = self.recode_plan(plan, (judged, stopped), codings);
-                let recode = if plan_coding {
-                    // The plan's coding only measured the key: code it searched,
-                    // at the step rate control asks for, or at the same one.
-                    plan_bits = Some(bits);
-                    self.frame_decision_params = searched.0;
-                    Some(recode.unwrap_or(plan))
-                } else {
-                    recode
-                };
+                let recode = self.recode_plan(plan, (bits, stopped), codings);
+                // A re-code replays the last coding's decisions where they
+                // are recorded, unless that coding was the recode identity
+                // test's throw-away one (`decision_replay.rs`).
+                let replays = !(self.recode_identity && codings == 1);
                 // A stopped coding has no stream to keep: it is always coded
                 // again, at its own plan if rate control would keep it.
                 let recode = match recode {
@@ -2588,6 +2589,7 @@ impl<B: CodecBackend> Encoder<B> {
                     None => break,
                 };
                 codings += 1;
+                let replays = replays && self.replay_spans(self.frame_quantizer, recode.quantizer);
                 // The frame would overflow the buffer: code it again,
                 // coarser (`RateController::recode_quantizer`).
                 plan = recode;
@@ -2606,12 +2608,15 @@ impl<B: CodecBackend> Encoder<B> {
                     pictures,
                     inter.as_ref(),
                     &planner_params,
-                    StopRule::InFrame,
+                    (
+                        StopRule::InFrame,
+                        if replays {
+                            Coding::ReplayedRecode
+                        } else {
+                            Coding::FullRecode
+                        },
+                    ),
                 );
-                if let (Some(plan_bits), Ok(data)) = (plan_bits.filter(|_| codings == 2), &coded) {
-                    let same_step = plan.quantizer == first.quantizer;
-                    self.learn_key_search_ratio(plan_bits, bit_count(data), same_step);
-                }
             }
             let Ok(data) = coded else {
                 unreachable!("a stopped coding is always coded again");
@@ -2622,6 +2627,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.filter_frame(coded_source, recon);
         }
         self.backend.commit_frame();
+        if let Some(control) = self.in_frame.as_mut() {
+            control.commit();
+        }
         if let Some(labeller) = self.labels.as_mut() {
             labeller.finish_frame();
         }
@@ -2746,7 +2754,8 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        self.begin_coding(plan);
+        self.replay.begin_coding((false, false), 0);
+        self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
         for y in (0..self.layer.coded_height).step_by(sb) {
@@ -2879,26 +2888,6 @@ impl<B: CodecBackend> Encoder<B> {
         Some(FramePlan { quantizer, ..plan })
     }
 
-    /// Whether a key coded with `params` runs a key RD search (the
-    /// partition search or the leaf search), so a plan-only first coding
-    /// (`rate.key_plan_first`) saves time.
-    fn key_searches(&self, params: &(DecisionParams, PlannerParams)) -> bool {
-        !self.recode_identity
-            && (params.1.key_rd_split >= 0.5 && self.rd_split_applies()
-                || without_key_leaf_searches(&params.0) != params.0 && self.leaf_rd_applies())
-    }
-
-    /// Learn [`Self::key_search_ratio`] from a key's plan-only and searched
-    /// codings where both were at one step (`same_step`), kept within
-    /// [`KEY_SEARCH_RATIO_RANGE`].
-    fn learn_key_search_ratio(&mut self, plan_bits: u64, searched_bits: u64, same_step: bool) {
-        if plan_bits > 0 && same_step {
-            let (low, high) = KEY_SEARCH_RATIO_RANGE;
-            self.key_search_ratio =
-                Some((searched_bits as f64 / plan_bits as f64).clamp(low, high));
-        }
-    }
-
     /// The plan to code the current frame at once more, after `codings`
     /// codings, if any: the real `plan` after an `identity_trial`, or a
     /// coarser one when rate control finds that its `bits` (`projected` for
@@ -2915,7 +2904,7 @@ impl<B: CodecBackend> Encoder<B> {
         if !B::RECODE || self.random.is_some() {
             return None;
         }
-        if self.recode_identity && codings == 1 {
+        if (self.recode_identity || self.replay_identity) && codings == 1 {
             return Some(plan);
         }
         let controller = self.layer.rate_control.as_mut()?;
@@ -2953,8 +2942,13 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon: &mut *recon,
         };
-        let Ok(data) = self.code_picture(plan, pictures, inter, planner_params, StopRule::Never)
-        else {
+        let Ok(data) = self.code_picture(
+            plan,
+            pictures,
+            inter,
+            planner_params,
+            (StopRule::Never, Coding::First),
+        ) else {
             unreachable!("a coding that may not stop always finishes");
         };
         if !B::FILTER_BEFORE_END {
@@ -3047,8 +3041,10 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Start a coding of the frame at `plan`: everything a coding gathers
-    /// starts empty, so a re-coded frame keeps nothing of a discarded one.
-    fn begin_coding(&mut self, plan: &FramePlan) {
+    /// starts empty, so a re-coded frame keeps nothing of a discarded one,
+    /// except the decision evidence of a coding it `replays`
+    /// (`decision_replay.rs`), whose decisions it keeps.
+    fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
         self.backend.begin_frame(plan);
         if let Some(term) = self.layer.reuse.as_mut() {
             term.begin_coding();
@@ -3058,6 +3054,11 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .filter(|_| plan.frame_type == FrameType::Inter);
         let role = self.frame_role(plan.index, &plan.references, false);
+        // A replayed coding makes none of the decisions the evidence
+        // counts: it keeps the coding's it replays.
+        if replays {
+            return;
+        }
         let wanted = self
             .threshold_control
             .iter()
@@ -3086,7 +3087,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
-        stop: StopRule,
+        (stop, coding): (StopRule, Coding),
     ) -> Result<Vec<u8>, StoppedCoding> {
         let FramePictures {
             source: coded_source,
@@ -3094,8 +3095,17 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        self.begin_coding(plan);
+        let record = self.records_decisions(coding);
+        let replays = coding == Coding::ReplayedRecode;
         let sb_log2 = self.backend.superblock_log2();
+        let superblocks = self.layer.coded_width.div_ceil(1 << sb_log2)
+            * self.layer.coded_height.div_ceil(1 << sb_log2);
+        self.replay
+            .begin_coding((record, record && replays), superblocks);
+        // The superblocks the previous coding coded, replayed
+        // (`decision_replay.rs`); empty unless this coding replays.
+        let replayed = self.replay.take_previous();
+        self.begin_coding(plan, record && replays);
         self.begin_label_coding(plan, sb_log2);
         self.begin_in_frame(plan, sb_log2, stop == StopRule::InFrame);
         let columns = self.layer.coded_width.div_ceil(1 << sb_log2);
@@ -3197,7 +3207,13 @@ impl<B: CodecBackend> Encoder<B> {
                     survey: Cell::new(None),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
+                let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
+                let replay = replayed
+                    .superblock(unit_index)
+                    .map(|steps| (steps, &replayed));
                 let plan = match inter {
+                    // A replayed superblock codes its previous coding's tree.
+                    _ if replay.is_some() => None,
                     // Random decisions choose every split themselves.
                     _ if self.random.is_some() => None,
                     Some(frame) if splittable => {
@@ -3240,9 +3256,10 @@ impl<B: CodecBackend> Encoder<B> {
                     recon: &mut *recon,
                 };
                 let light = light_params.is_some();
-                self.code_labelled_superblock(
+                self.replay.begin_superblock(unit_index);
+                self.code_or_replay_superblock(
                     sb,
-                    plan.as_ref(),
+                    (plan.as_ref(), replay),
                     pictures,
                     inter,
                     (planner_params, light),
@@ -3276,9 +3293,10 @@ impl<B: CodecBackend> Encoder<B> {
                         secondary,
                         recon: &mut *recon,
                     };
-                    self.code_labelled_superblock(
+                    self.replay.begin_superblock(unit_index);
+                    self.code_or_replay_superblock(
                         sb,
-                        plan.as_ref(),
+                        (plan.as_ref(), replay),
                         pictures,
                         inter,
                         (planner_params, light),
@@ -3288,7 +3306,8 @@ impl<B: CodecBackend> Encoder<B> {
                 if undoable {
                     self.backend.end_node_trial();
                 }
-                if halfway == Some((y >> sb_log2) * columns + (x >> sb_log2)) {
+                self.replay.end_superblock();
+                if halfway == Some(unit_index) {
                     stopped = Some(StoppedCoding { bits: 0. });
                     break 'rows;
                 }
@@ -4072,8 +4091,7 @@ impl<B: CodecBackend> Encoder<B> {
                 // search (H.264's 8x8), on the primary reference it measured.
                 let split =
                     chosen == ReferenceChoice::Primary && self.override_opens_leaf(frame, node);
-                self.backend
-                    .sub_block_motion(node, &vectors[..count], split);
+                self.sub_block_syntax(*node, &vectors[..count], split);
             }
             // No pricing against the secondary reference (no hint), nor on
             // blocks pre-analysis marks static: there an intra leaf
@@ -4521,7 +4539,7 @@ impl<B: CodecBackend> Encoder<B> {
         let children = self.children(&node, plan, inter.is_some());
         match children {
             NodeSplit::Split(child_plans) => {
-                self.backend.write_partition(&node, true);
+                self.partition_syntax(node, true);
                 for (i, child) in node.quadrants().into_iter().enumerate() {
                     let pictures = FramePictures {
                         source,
@@ -4533,7 +4551,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
             }
             NodeSplit::Shaped(shape, part_plans) => {
-                self.backend.write_shape(&node, shape);
+                self.shape_syntax(node, shape);
                 let parts = shape.parts(&node);
                 for (i, part) in parts.into_iter().take(shape.part_count()).enumerate() {
                     let pictures = FramePictures {
@@ -4547,7 +4565,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
             }
             NodeSplit::Leaf => {
-                self.backend.write_partition(&node, false);
+                self.partition_syntax(node, false);
                 let planned = match plan {
                     Some(Partition::Leaf(stats)) => stats.as_ref(),
                     _ => None,
@@ -4638,6 +4656,9 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let Some((mode, chosen, intra_fallback, pricing)) = decided else {
                     // A static skip: coded at the frame quantizer.
+                    self.replay.push(Step::Decide {
+                        node: Node::of(node),
+                    });
                     return self.record_leaf_label(&node, None, (0, positions));
                 };
                 let picture = match chosen {
@@ -4651,21 +4672,7 @@ impl<B: CodecBackend> Encoder<B> {
                 (mode, chosen, intra_fallback, Some(picture), pricing)
             }
         };
-        // Rate control's realised offset needs only the leaves coded off the
-        // frame quantizer (the others' ratio is 1; the frame's total weight
-        // covers them): on a frame where the reuse term refines a few cells,
-        // a few leaves.
-        if qp_offset != 0 {
-            let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
-            let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
-            let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
-            if let Some(aq) = self.active_aq() {
-                self.block_offsets.push((aq.block_weight(&node), offset));
-            } else if self.in_frame.is_some() {
-                let area = (1usize << (node.log2_width + node.log2_height)) as f64;
-                self.in_frame_offsets.push((area, offset));
-            }
-        }
+        self.note_leaf_offset(&node, qp_offset);
         self.reuse_planned_luma_stats(&node, planned, mode, chosen);
         let decision = BlockDecision {
             mode,
@@ -4681,8 +4688,29 @@ impl<B: CodecBackend> Encoder<B> {
             (source, selected_ref, reference, secondary),
             recon,
         );
+        self.record_coded_leaf(node, decision, inter.is_some());
         self.record_leaf_label(&node, Some(&decision), (qp_offset, positions));
         self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+    }
+
+    /// Rate control's realised offset of leaf `node`, coded `qp_offset`
+    /// from the frame quantizer. Only the leaves coded off the frame
+    /// quantizer are needed (the others' ratio is 1; the frame's total
+    /// weight covers them): on a frame where the reuse term refines a few
+    /// cells, a few leaves.
+    fn note_leaf_offset(&mut self, node: &Block, qp_offset: i16) {
+        if qp_offset == 0 {
+            return;
+        }
+        let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
+        let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
+        let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
+        if let Some(aq) = self.active_aq() {
+            self.block_offsets.push((aq.block_weight(node), offset));
+        } else if self.in_frame.is_some() {
+            let area = (1usize << (node.log2_width + node.log2_height)) as f64;
+            self.in_frame_offsets.push((area, offset));
+        }
     }
 
     /// Hand the final inter coder the planner's measurement for the chosen vector.
@@ -4770,7 +4798,11 @@ impl<B: CodecBackend> Encoder<B> {
                 node,
                 decision,
                 pricing,
-                &self.frame_decision_params,
+                (
+                    &self.frame_decision_params,
+                    self.frame_psy_rd
+                        .map(|psy| (psy, &self.dsp, &mut self.psy_source)),
+                ),
                 (source, selected_ref, reference),
                 recon,
             )
@@ -4779,6 +4811,21 @@ impl<B: CodecBackend> Encoder<B> {
                 .encode_block(node, &decision, source, selected_ref, recon);
             decision
         }
+    }
+
+    /// The coded cost of the innermost node trial over `node`
+    /// ([`CodecBackend::node_trial_cost`]) with the frame's texture-energy
+    /// term (`psy_rd.rs`; nothing while it is off).
+    pub(crate) fn node_trial_cost_of(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        recon: &Picture,
+    ) -> f32 {
+        let cost = self.backend.node_trial_cost(source, recon);
+        self.frame_psy_rd.map_or(cost, |psy| {
+            cost + psy.penalty(&self.dsp, (source, recon), node, &mut self.psy_source)
+        })
     }
 
     fn leaf_qp_offset(&mut self, node: &Block) -> i16 {
@@ -4849,6 +4896,23 @@ impl<B: CodecBackend> Encoder<B> {
         };
         if let Some(labeller) = self.labels.as_mut() {
             labeller.begin_coding(context);
+        }
+    }
+
+    /// Code superblock `sb` as its previous coding did, where `replay`
+    /// holds that coding's steps (`decision_replay.rs`), else by
+    /// [`Self::code_labelled_superblock`].
+    fn code_or_replay_superblock(
+        &mut self,
+        sb: Block,
+        (plan, replay): (Option<&Partition>, Option<Replayed<'_, B::LeafChoices>>),
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        params: (&PlannerParams, bool),
+    ) {
+        match replay {
+            Some(replay) => self.replay_superblock(replay, pictures, inter),
+            None => self.code_labelled_superblock(sb, plan, pictures, inter, params),
         }
     }
 
@@ -6041,24 +6105,6 @@ fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
 }
 
 /// Bits of a coded unit.
-/// `params` without the key-frame leaf search (`decision.intra_rd_*`).
-fn without_key_leaf_searches(params: &DecisionParams) -> DecisionParams {
-    DecisionParams {
-        intra_rd_modes: 0.,
-        intra_rd_transforms: 0.,
-        intra_rd_chroma: 0.,
-        ..*params
-    }
-}
-
-/// `params` without the key-frame partition search (`planner.key_rd_split`).
-fn without_key_partition_search(params: &PlannerParams) -> PlannerParams {
-    PlannerParams {
-        key_rd_split: 0.,
-        ..*params
-    }
-}
-
 fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
 }

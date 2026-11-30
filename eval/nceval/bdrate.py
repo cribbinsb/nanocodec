@@ -29,7 +29,8 @@ from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
+
+from .pchip import Pchip
 
 # Below this fraction of the smaller curve's quality span the result is flagged unreliable.
 # The flag is the caller's to use: the benchmark's BD-J (nceval.bdj) has not excluded on it
@@ -75,8 +76,8 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
         return BdResult(bd_rate_percent=None, overlap_fraction=0.0, reliable=False)
     overlap = (hi - lo) / smaller_span
 
-    anchor = PchipInterpolator(a_q, a_lr)
-    test = PchipInterpolator(t_q, t_lr)
+    anchor = Pchip(a_q, a_lr)
+    test = Pchip(t_q, t_lr)
     if low_half:
         hi = _low_half_ceiling(anchor, lo, hi)
     if quality_range is not None:
@@ -95,7 +96,7 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
 _LOW_HALF_SAMPLES = 1024
 
 
-def _low_half_ceiling(anchor: PchipInterpolator, lo: float, hi: float) -> float:
+def _low_half_ceiling(anchor: Pchip, lo: float, hi: float) -> float:
     """The quality at which the anchor's log rate is halfway across the overlap.
 
     The low-rate half is defined in log rate on the anchor curve, so both

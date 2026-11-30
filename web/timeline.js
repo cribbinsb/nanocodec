@@ -36,10 +36,13 @@ const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 /** The step of the ticks every view codes: the least common multiple of their steps. */
 export function commonStep(steps) { return steps.reduce((a, b) => a * b / gcd(a, b), 1); }
 
-/** The first tick after `tick` that every view (tick steps `steps`) codes. */
-export function nextCommonTick(tick, steps) {
-  const step = commonStep(steps);
-  return (Math.floor(tick / step) + 1) * step;
+/**
+ * The tick `count` instants every view (tick steps `steps`) codes on from `tick`;
+ * a negative `count` goes back (from a tick off those instants, the nearest one is the first).
+ */
+export function commonTickFrom(tick, steps, count = 1) {
+  const step = commonStep(steps), instant = tick / step;
+  return ((count > 0 ? Math.floor(instant) : Math.ceil(instant)) + count) * step;
 }
 
 /** Source time of a tick, in milliseconds. */

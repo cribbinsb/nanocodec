@@ -37,6 +37,9 @@ const SOURCES = { live: 'live', reference: 'reference', original: 'original' };
 const STILL_CAMERA_TIP = 'For live nanocodec encodes: blocks a still camera only changes by sensor noise are skipped, and frames that are mostly skipped get a smaller budget, so still noisy scenes need fewer bits. On by default for the webcam only, off for clips, the test scene and files (as in the engine\'s presets: --still-camera); on AV1 a long still stream can run slightly over its target.';
 // The page source whose live encodes get the still-camera noise handling by default (app.js `kind`).
 const STILL_CAMERA_SOURCE = 'camera';
+const PSY_RD_TIP = 'Psychovisual RD (--psy-rd, off by default): mode decision keeps the source\'s texture energy (grain, foliage, fabric) instead of the smoothest match, as x264\'s psy-rd and SVT-AV1\'s ac-bias do. Texture looks more natural; PSNR, VMAF and MS-SSIM score it slightly lower, so judge it by eye. It costs about 1-2 % more encode time (docs/handoff/psy-rd.md).';
+// The psychovisual RD strengths offered (`psy.rd_strength`; 0 = off, the default).
+const PSY_RD_LEVELS = [[0, 'Off'], [1, 'Light (1)'], [2, 'Medium (2)'], [4, 'Strong (4)']];
 const onOff = on => (on ? 'on' : 'off');
 const bufferLabel = ms => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
 // Spatial layers (SVC) are a mode beside the speed preset: one layer, or a full-size
@@ -87,7 +90,7 @@ export class Panel {
       <div class="reproduce"><span class="reproduce-label">CLI</span><code class="cli"></code><button type="button" class="copy-command" aria-label="Copy the command line">Copy</button></div>`;
     // The Advanced section's general encoder settings; the codec's own options follow them (advanced.js).
     const general = document.createElement('div'); general.className = 'advanced-general';
-    general.innerHTML = `<label class="compact-control">Rate control<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="peak-options"><label class="compact-control">Peak rate (kbps)${rateInput('peak-rate', DEFAULT_TARGET_KBPS * PEAK_TO_TARGET)}</label><label class="compact-control">Rate buffer<select class="buffer-ms">${options(BUFFER_CHOICES_MS.map(ms => [ms, ms < 1000 ? `${ms} ms` : `${ms / 1000} second${ms > 1000 ? 's' : ''}`]), DEFAULT_BUFFER_MS)}</select></label></div><label class="compact-control">Keyframe interval<select class="gop">${options([[KEY_AT_CLIP_START, 'On clip start'], ...GOP_SECONDS.map(s => [s, `${s} second${s > 1 ? 's' : ''}`])], KEY_AT_CLIP_START)}</select></label><label class="compact-control layer-control">Shown layer<select class="operating-point"><option value="0" selected>Full size (operating point 0)</option><option value="1">Half size (operating point 1)</option><option value="2">Quarter size (operating point 2)</option></select></label><label class="toggle" title="${escapeHtml(STILL_CAMERA_TIP)}"><input class="still-camera" type="checkbox">Still-camera noise handling</label>`;
+    general.innerHTML = `<label class="compact-control">Rate control<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="peak-options"><label class="compact-control">Peak rate (kbps)${rateInput('peak-rate', DEFAULT_TARGET_KBPS * PEAK_TO_TARGET)}</label><label class="compact-control">Rate buffer<select class="buffer-ms">${options(BUFFER_CHOICES_MS.map(ms => [ms, ms < 1000 ? `${ms} ms` : `${ms / 1000} second${ms > 1000 ? 's' : ''}`]), DEFAULT_BUFFER_MS)}</select></label></div><label class="compact-control">Keyframe interval<select class="gop">${options([[KEY_AT_CLIP_START, 'On clip start'], ...GOP_SECONDS.map(s => [s, `${s} second${s > 1 ? 's' : ''}`])], KEY_AT_CLIP_START)}</select></label><label class="compact-control layer-control">Shown layer<select class="operating-point"><option value="0" selected>Full size (operating point 0)</option><option value="1">Half size (operating point 1)</option><option value="2">Quarter size (operating point 2)</option></select></label><label class="toggle" title="${escapeHtml(STILL_CAMERA_TIP)}"><input class="still-camera" type="checkbox">Still-camera noise handling</label><label class="compact-control" title="${escapeHtml(PSY_RD_TIP)}">Psychovisual RD<select class="psy-rd">${options(PSY_RD_LEVELS, 0)}</select></label>`;
     container.append(this.element);
     const $ = selector => this.element.querySelector(selector);
     // Live nanocodec or a reference encoder's stream (SOURCES), chosen with the buttons.
@@ -111,6 +114,8 @@ export class Panel {
     // The toggle follows the page source (setSourceKind) until the visitor sets it.
     this.stillCameraSet = false;
     this.stillCamera.addEventListener('change', () => { this.stillCameraSet = true; changed(); });
+    this.psyRd = $('.psy-rd');
+    this.psyRd.addEventListener('change', () => changed());
     this.resolution = $('.resolution'); this.fps = $('.fps');
     this.streamPicker = $('.stream-picker');
     this.qp = $('input[type=range]'); this.preset = $('.preset'); this.spatialLayers = $('.spatial-layers');
@@ -454,7 +459,7 @@ export class Panel {
     const overrides = [...linked.overrides, advanced.overrides].filter(Boolean).join('\n');
     return { source: SOURCES.live, codec: this.codec.value, width, height, fps, step: tickStep(fps), qp: +this.qp.value,
       preset: this.preset.value, spatialLayers: +this.spatialLayers.value, ...advanced, overrides, temporalLayers: this.advanced.temporalLayerCount(),
-      link: linked.link, ...this.keySettings(fps), ...this.rateSettings(), stillCamera: this.stillCamera.checked };
+      link: linked.link, ...this.keySettings(fps), ...this.rateSettings(), stillCamera: this.stillCamera.checked, psyRd: +this.psyRd.value };
   }
   /**
    * The key interval: seconds, or KEY_AT_CLIP_START (`keyAtClipStart`), whose interval is
@@ -602,7 +607,8 @@ export class Panel {
   /**
    * The settings a live and a pre-encoded view could otherwise differ in unseen, for
    * the rate line: when key frames come, the rate buffer (and a live view's peak) and
-   * the still-camera noise handling. Size, frame rate and codec are in the summary line.
+   * the still-camera noise handling and a live view's psychovisual RD. Size, frame rate and
+   * codec are in the summary line.
    */
   settingsNote() {
     const c = this.current;
@@ -611,7 +617,7 @@ export class Panel {
       ? ` · over half the clip file's ${c.sourceKbps.toFixed(0)} kbps: its own coding may show` : '';
     if (c.entry) return ` · ${keyCadence(c.entry)} · ${bufferLabel(c.entry.bufferMs)} buffer · still-camera n/a${source}`;
     const rate = c.rateMode === 'cbr' ? ` · peak ${c.peakKbps} kbps, ${bufferLabel(c.bufferMs)} buffer` : '';
-    return ` · ${this.liveKeys()}${rate} · still-camera ${onOff(c.stillCamera)}${LinkControls.describe(c.link)}${source}`;
+    return ` · ${this.liveKeys()}${rate} · still-camera ${onOff(c.stillCamera)} · psy-rd ${c.psyRd ? c.psyRd : 'off'}${LinkControls.describe(c.link)}${source}`;
   }
   /** When a live view's keys come, as its rate line says. */
   liveKeys() {

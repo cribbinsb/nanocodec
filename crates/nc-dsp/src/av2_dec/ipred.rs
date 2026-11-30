@@ -375,6 +375,89 @@ fn mrl_idx(angle: i32) -> usize {
     ((angle & ANGLE_MRL_IDX_MASK) >> ANGLE_MRL_IDX_SHIFT) as usize
 }
 
+/// Run the SIMD word both-edge luma predictor when the prepared block fits.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub fn try_predict_word_zone2(
+    dsp: &crate::Dsp,
+    mode: ImplMode,
+    (dst, offset, stride): (&mut [u16], usize, usize),
+    edge: SampleRef<'_, u16>,
+    (width, height): (usize, usize),
+    flags: i32,
+    (max_width, max_height): (i32, i32),
+    depth: BitDepth,
+) -> bool {
+    mode == ImplMode::Z2
+        && try_predict_word_directional(
+            dsp,
+            mode,
+            (dst, offset, stride),
+            edge,
+            (width, height),
+            flags,
+            (max_width, max_height),
+            depth,
+        )
+}
+
+/// Run a SIMD word luma direction when the prepared block fits.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub fn try_predict_word_directional(
+    dsp: &crate::Dsp,
+    mode: ImplMode,
+    (dst, offset, stride): (&mut [u16], usize, usize),
+    edge: SampleRef<'_, u16>,
+    (width, height): (usize, usize),
+    flags: i32,
+    (max_width, max_height): (i32, i32),
+    depth: BitDepth,
+) -> bool {
+    let angle = flags & ANGLE_MASK;
+    #[cfg(target_arch = "x86_64")]
+    let kernel: directional::ZoneFn<u16> = match mode {
+        ImplMode::Z1 if (1..90).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z1_word_x86
+        }
+        ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_x86,
+        ImplMode::Z3 if (181..270).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z3_word_x86
+        }
+        _ => return false,
+    };
+    #[cfg(target_arch = "aarch64")]
+    let kernel: directional::ZoneFn<u16> = match mode {
+        ImplMode::Z1 if (1..90).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z1_word_neon
+        }
+        ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_neon,
+        ImplMode::Z3 if (181..270).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z3_word_neon
+        }
+        _ => return false,
+    };
+    #[cfg(target_arch = "x86_64")]
+    let valid_isa = matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512);
+    #[cfg(target_arch = "aarch64")]
+    let valid_isa = dsp.isa().has_neon();
+    if !valid_isa
+        || flags & ANGLE_IS_LUMA == 0
+        || flags & ANGLE_MULTI_MRL_FLAG != 0
+        || mrl_idx(flags) != 0
+        || !matches!(depth.bits(), 10 | 12)
+        || !matches!(width, 4 | 8 | 16 | 32 | 64)
+        || !matches!(height, 4 | 8 | 16 | 32 | 64)
+    {
+        return false;
+    }
+    let mut dst = Block::new(dst, offset, stride);
+    let limits = directional::PictureLimits {
+        max_width,
+        max_height,
+    };
+    kernel(&mut dst, edge, width, height, flags, limits, depth);
+    true
+}
+
 /// Predicts `width` x `height` samples into `dst` (at `offset`, rows `stride`
 /// apart) with predictor `mode` from the edge buffer `edge` prepared by
 /// [`prepare_intra_edges`] (corner at `topleft`), as dav2d's

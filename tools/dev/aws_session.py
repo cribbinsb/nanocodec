@@ -103,14 +103,19 @@ SPILL_ENV = "NC_AWS_SPILL"
 #: How often a waiting session re-reads the usage, and how long it waits in all before
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30
-#: One launch at a time from this machine per region: a waiting session holds its
-#: region's lock from its check until its instance is running, so two cannot both count
-#: the same free room. Per region because the quota is (2026-11-21: a c6g.large in
-#: eu-west-1 waited behind sessions queued for eu-north-1's full quota).
+#: The room check is atomic per region and family on this machine: a session holds the
+#: region's launch lock only while it checks the room and takes a `LaunchReservation` of its
+#: vCPU, which later checks count against the room until its instance is launched (pending,
+#: so the quota and describe count it). Per region because the quota is (2026-11-21: a
+#: c6g.large in eu-west-1 waited behind sessions queued for eu-north-1's full quota).
 LAUNCH_LOCK_DIR = Path.home() / "nanocodec-data" / "run"
 #: How often a launch waiting for this machine's other launch in its home region looks
-#: again (that lock is held from pricing until the instance runs: seconds to minutes).
+#: again (the lock is held for a room check; a reservation until the instance is launched).
 LAUNCH_LOCK_POLL_S = 5
+#: Launches from this machine in flight at once per region (reservations). One at a time held
+#: the lock through key pair, security group, image lookup and run_instances, and a 16 + 16
+#: warm-pool restart had one box up minutes later (coordinator, 2026-11-29).
+MAX_LAUNCHES_IN_FLIGHT = 8
 
 
 def launch_lock_path(region: str) -> Path:
@@ -603,8 +608,10 @@ class Session:
         # replacement (or the overflow box) needs that room while it runs (2026-11-21: the
         # 96-vCPU replacement could not start beside measurement boxes at 512/512).
         reserve = BUILD_BOX_VCPUS if self.spec.region == BUILD_BOX_REGION else 0
-        free = limit - used - reserve
+        _, launching = reserved_vcpus(self.spec.region)
+        free = limit - used - reserve - launching
         note = (f"{self.spec.region}: {free} vCPU free of {limit} ({used} in use"
+                + (f", {launching} launching from this machine" if launching else "")
                 + (f", {reserve} kept for the build box" if reserve else "") + ")")
         if self.spec.purpose_vcpu_cap is not None:
             # a purpose's share of the quota (2026-11-24: the benchmark fleets held 1000 of
@@ -612,7 +619,7 @@ class Session:
             # machine's launches cannot overshoot it together
             capped = self.spec.cap_purpose or self.spec.purpose
             mine = purpose_vcpus(self.ec2, capped)
-            free = min(free, self.spec.purpose_vcpu_cap - mine)
+            free = min(free, self.spec.purpose_vcpu_cap - mine - launching)
             note += f"; {capped} holds {mine} of its {self.spec.purpose_vcpu_cap} cap"
         return free, note
 
@@ -646,7 +653,8 @@ class Session:
                     notes.append(f"{region}: no type within budget")
                     continue
                 handle = try_launch_lock(region, priced[region][0].instance_type.split(".")[0])
-                if handle is None:
+                if handle is None or reserved_vcpus(region)[0] >= MAX_LAUNCHES_IN_FLIGHT:
+                    release_launch_lock(handle)
                     notes.append(f"{region}: another launch from this machine")
                     home_busy |= region == home
                     continue
@@ -682,7 +690,10 @@ class Session:
                 for _, _, _, other, _ in options[1:]:
                     release_launch_lock(other)
                 self.use_region(region)
-                self._launch_lock = handle
+                # the room is this session's from here: the lock is free for the next check
+                self._launch_lock = LaunchReservation(region, max(
+                    instance_vcpus(self.ec2, c.instance_type) for c in fitting))
+                release_launch_lock(handle)
                 say(f"spot quota: {note}: launching there, {fitting[0].instance_type} at "
                     f"${rate * 1000:.2f}/h per 1000 vCPU"
                     + ("" if region == home else f" (chosen over: {'; '.join(notes)})"))
@@ -1331,6 +1342,45 @@ def try_launch_lock(region: str, family: str = ""):
         return handle
     handle.close()
     return None
+
+
+def reservation_dir(region: str) -> Path:
+    return LAUNCH_LOCK_DIR / "aws-launch-reservations" / region
+
+
+class LaunchReservation:
+    """A launch in flight from this process: its region's room for `vcpus`, a file under
+    `reservation_dir` (`<pid>-<thread>-<ns>`, holding the vCPU) until `close`, once the
+    instance is launched or the launch fails. Released as a launch lock is
+    (`release_launch_lock`)."""
+
+    def __init__(self, region: str, vcpus: int) -> None:
+        directory = reservation_dir(region)
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / f"{os.getpid()}-{threading.get_ident()}-{time.time_ns()}"
+        self.path.write_text(str(vcpus))
+        self.closed = False
+
+    def close(self) -> None:
+        self.path.unlink(missing_ok=True)
+        self.closed = True
+
+
+def reserved_vcpus(region: str) -> tuple[int, int]:
+    """(launches in flight from this machine in `region`, their vCPU); a reservation whose
+    process has died is removed."""
+    directory = reservation_dir(region)
+    count = vcpus = 0
+    for path in sorted(directory.iterdir()) if directory.exists() else []:
+        if not Path(f"/proc/{path.name.split('-')[0]}").exists():
+            path.unlink(missing_ok=True)
+            continue
+        try:
+            vcpus += int(path.read_text() or 0)
+        except (OSError, ValueError):
+            continue  # removed or being written this moment
+        count += 1
+    return count, vcpus
 
 
 def _try_lock(handle) -> bool:

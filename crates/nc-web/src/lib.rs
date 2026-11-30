@@ -255,7 +255,9 @@ const SPATIAL_LAYERS_PARAM: &str = "spatial.layers";
 /// `--preset` files), then the still-camera noise handling
 /// when `still_camera` is set (`nc_encoder::still_camera_params`), then the
 /// free-form `overrides` (`options::parse_overrides`), then film grain
-/// synthesis (AV1 only) at its default strength when `film_grain` is set.
+/// synthesis (AV1 only) at its default strength when `film_grain` is set,
+/// then the psychovisual RD strength `psy_rd` when set
+/// (`nc_encoder::SessionSwitches`, as the CLI's `--psy-rd`).
 fn encoder_params(
     codec: Codec,
     preset_name: &str,
@@ -263,6 +265,7 @@ fn encoder_params(
     overrides: &str,
     film_grain: bool,
     still_camera: bool,
+    psy_rd: Option<f32>,
 ) -> Result<ParamOverrides, String> {
     let overrides = options::parse_overrides(codec, overrides).map_err(|errors| {
         errors
@@ -287,6 +290,11 @@ fn encoder_params(
     if film_grain {
         nc_av1::enable_film_grain(codec, None, &mut params).map_err(|e| e.to_string())?;
     }
+    nc_encoder::SessionSwitches {
+        psy_rd,
+        ..Default::default()
+    }
+    .apply(&mut params);
     Ok(params)
 }
 
@@ -309,6 +317,10 @@ impl BrowserEncoder {
     /// handling over the preset, under `overrides`: it lowers the bitrate on
     /// still noisy scenes, is off in every preset, and on AV1 may run a long
     /// still stream slightly over target (`still_camera.rs` in nc-encoder).
+    /// `psy_rd` (optional, default off) is the psychovisual RD strength
+    /// (`psy.rd_strength`, 0-8, over `overrides`; `psy_rd.rs` in
+    /// nc-encoder): mode decision keeps the source's texture energy, at a
+    /// cost in PSNR/VMAF/MS-SSIM.
     /// # Errors
     /// Rejects invalid codecs, presets, overrides, configurations, film
     /// grain outside AV1, unknown colours, or dimensions above1080p.
@@ -326,6 +338,7 @@ impl BrowserEncoder {
         colour: Option<String>,
         still_camera: Option<bool>,
         spatial_layers: Option<u8>,
+        psy_rd: Option<f32>,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
             return Err(js_error("Use dimensions between64x64 and1920x1080"));
@@ -358,6 +371,7 @@ impl BrowserEncoder {
                 &overrides,
                 film_grain,
                 still_camera.unwrap_or(false),
+                psy_rd.filter(|&strength| strength > 0.0),
             )
             .map_err(js_error)?,
         };
@@ -1421,9 +1435,8 @@ mod preset_tests {
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
         for (name, expected) in [
-            // the finer offset ramps in by quantiser (83bb61993): 0 plus -24 coarse
-            ("av1.chroma_delta_q", 0.0),
-            ("av1.chroma_delta_q_coarse", -24.0),
+            // AV1's one chroma value since the unification (c4567df0a).
+            ("av1.chroma_delta_q", -32.0),
             ("av1.chroma_noise_scale", 2.0),
             ("av1.transform_rd_skip", 2.0),
             ("av1.pre_tx_skip", 1.0),
@@ -1436,7 +1449,7 @@ mod preset_tests {
             assert_eq!(fast.value(spec), expected);
         }
         assert!(
-            encoder_params(Codec::Av1, "medium", 1, "", false, false)
+            encoder_params(Codec::Av1, "medium", 1, "", false, false, None)
                 .unwrap()
                 .is_empty()
         );
@@ -1445,7 +1458,7 @@ mod preset_tests {
     #[test]
     fn film_grain_is_av1_only() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
-        let grain = encoder_params(Codec::Av1, "fast", 1, "", true, false).unwrap();
+        let grain = encoder_params(Codec::Av1, "fast", 1, "", true, false, None).unwrap();
         let enable = nc_av1::Av1Backend::PARAM_SPECS
             .iter()
             .flat_map(|specs| specs.iter())
@@ -1454,7 +1467,7 @@ mod preset_tests {
         assert_eq!(fast.value(enable), 0.0);
         assert_eq!(grain.value(enable), 1.0);
         for codec in [Codec::H264, Codec::Hevc, Codec::Vvc, Codec::Vp9, Codec::Av2] {
-            assert!(encoder_params(codec, "medium", 1, "", true, false).is_err());
+            assert!(encoder_params(codec, "medium", 1, "", true, false, None).is_err());
         }
     }
 
@@ -1474,6 +1487,7 @@ mod preset_tests {
             "av1.chroma_delta_q = -12",
             false,
             false,
+            None,
         )
         .unwrap();
         assert_eq!(params.value(spec("av1.chroma_delta_q")), -12.0);
@@ -1482,12 +1496,29 @@ mod preset_tests {
             1.0,
             "the rest of Fast stays"
         );
-        let error =
-            encoder_params(Codec::Av1, "medium", 1, "\nav1.nope=1", false, false).unwrap_err();
+        let error = encoder_params(Codec::Av1, "medium", 1, "\nav1.nope=1", false, false, None)
+            .unwrap_err();
         assert!(
             error.starts_with("parameter line 2: unknown parameter"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn psy_rd_lies_over_the_overrides() {
+        let on = encoder_params(
+            Codec::Hevc,
+            "medium",
+            1,
+            "psy.rd_strength = 3",
+            false,
+            false,
+            Some(1.5),
+        )
+        .unwrap();
+        assert_eq!(on.get("psy.rd_strength"), Some(1.5));
+        let off = encoder_params(Codec::Hevc, "medium", 1, "", false, false, None).unwrap();
+        assert_eq!(off.get("psy.rd_strength"), None);
     }
 
     #[test]
@@ -1499,6 +1530,7 @@ mod preset_tests {
             "decision.noise_skip = 2",
             false,
             true,
+            None,
         )
         .unwrap();
         let expected = nc_encoder::still_camera_params(Codec::Av1);
@@ -1508,7 +1540,7 @@ mod preset_tests {
         );
         assert_eq!(on.get("rate.skip_budget"), expected.get("rate.skip_budget"));
         assert_eq!(on.get("decision.noise_skip"), Some(2.0));
-        let off = encoder_params(Codec::Av1, "fast", 1, "", false, false).unwrap();
+        let off = encoder_params(Codec::Av1, "fast", 1, "", false, false, None).unwrap();
         assert_eq!(
             off,
             nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap()
@@ -1518,15 +1550,15 @@ mod preset_tests {
     #[test]
     fn layers_come_from_the_rung_s_layered_file() {
         let layers = |codec, preset, layers| {
-            encoder_params(codec, preset, layers, "", false, false)
+            encoder_params(codec, preset, layers, "", false, false, None)
                 .map(|p| p.get(SPATIAL_LAYERS_PARAM))
         };
         assert_eq!(layers(Codec::Av1, "fast", 3), Ok(Some(3.0)));
         assert_eq!(layers(Codec::Vp9, "medium", 2), Ok(Some(2.0)));
         assert!(layers(Codec::Av1, "faster", 2).is_err());
         assert!(layers(Codec::H264, "medium", 2).is_err());
-        assert!(encoder_params(Codec::H264, "veryfast", 1, "", false, false).is_ok());
-        assert!(encoder_params(Codec::Hevc, "veryfast", 1, "", false, false).is_err());
+        assert!(encoder_params(Codec::H264, "veryfast", 1, "", false, false, None).is_ok());
+        assert!(encoder_params(Codec::Hevc, "veryfast", 1, "", false, false, None).is_err());
     }
 }
 
@@ -1556,7 +1588,7 @@ mod input_tests {
         ] {
             let make = || {
                 BrowserEncoder::new(
-                    codec, width, height, qp, 30, 300, "fast", None, false, None, None, None,
+                    codec, width, height, qp, 30, 300, "fast", None, false, None, None, None, None,
                 )
                 .unwrap()
             };
@@ -1594,6 +1626,7 @@ mod input_tests {
                 "fast",
                 Some(overrides.to_owned()),
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -1658,6 +1691,7 @@ mod input_tests {
             "fast",
             Some("spatial.layers=3\nhold.enable=0".to_owned()),
             false,
+            None,
             None,
             None,
             None,
@@ -1762,6 +1796,7 @@ mod input_tests {
             None,
             None,
             Some(3),
+            None,
         )
         .unwrap();
         let mut ksvc_extractors: Vec<nc_av1::Av1StreamExtractor> = (0..3u8)
@@ -1811,6 +1846,7 @@ mod input_tests {
             None,
             None,
             Some(3),
+            None,
         )
         .unwrap();
         let mut op_decoders: Vec<BrowserDecoder> = (0..3u8)
@@ -1884,6 +1920,7 @@ mod input_tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
             let mut decoder = BrowserDecoder::new(codec).unwrap();
@@ -1920,6 +1957,7 @@ mod input_tests {
                 None,
                 None,
                 Some(3),
+                None,
             )
             .unwrap();
             let mut decoder = BrowserDecoder::new(codec).unwrap();

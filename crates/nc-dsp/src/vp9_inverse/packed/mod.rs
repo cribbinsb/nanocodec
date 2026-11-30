@@ -13,10 +13,15 @@ use crate::txfm::{dct, inverse_lanes::InverseLanes, sparse_lanes::Sparse};
 pub(super) mod adst;
 #[cfg(target_arch = "x86_64")]
 pub(super) mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx2_dense;
+#[cfg(target_arch = "x86_64")]
+pub(super) mod avx512;
 #[cfg(target_arch = "aarch64")]
 pub(super) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(super) mod simd128;
+mod small;
 
 const LANES: usize = 8;
 pub(super) const COS_BITS: u32 = 14;
@@ -64,6 +69,10 @@ pub(super) trait WideLanes: InverseLanes {
 }
 
 trait Lanes: WideLanes {
+    #[inline(always)]
+    fn full_dct16_add(input: &[i16], dst: &mut [u8], stride: usize) {
+        dct_add::<Self, 16, 16, 2>(input, dst, stride);
+    }
     fn load_i16(src: &[i16]) -> Self;
     fn store_i16(self, dst: &mut [i16]);
     /// `(x + 2^(shift - 1)) >> shift` per lane, exact over the whole i16
@@ -392,7 +401,7 @@ fn inverse_add<V: Lanes>(
         (3, _) => dct_add::<V, 8, 8, 1>(input, dst, dst_stride),
         (4, ..=4) => dct_add::<V, 16, 4, 1>(input, dst, dst_stride),
         (4, ..=8) => dct_add::<V, 16, 8, 1>(input, dst, dst_stride),
-        (4, _) => dct_add::<V, 16, 16, 2>(input, dst, dst_stride),
+        (4, _) => V::full_dct16_add(input, dst, dst_stride),
         (5, ..=8) => dct_add::<V, 32, 8, 1>(input, dst, dst_stride),
         (5, ..=16) => dct_add::<V, 32, 16, 2>(input, dst, dst_stride),
         (5, _) => dct_add::<V, 32, 32, 4>(input, dst, dst_stride),

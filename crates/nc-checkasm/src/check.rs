@@ -83,6 +83,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
             check_sse_8x8_row(&candidate, &reference, pattern, &mut rng, &mut report);
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
             check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_ac_energy(&candidate, &reference, pattern, &mut rng, &mut report);
         }
     }
     crate::check_codec::check_codec_kernels(
@@ -104,6 +105,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     crate::check_vp9_inverse::check_add(&candidate, &reference, iterations, &mut rng, &mut report);
     crate::check_av1_forward::check(&candidate, &reference, iterations, &mut rng, &mut report);
     crate::check_av1_inverse::check(&candidate, &reference, iterations, &mut rng, &mut report);
+    crate::check_av1_level_map::check(&candidate, &reference, &mut rng.clone(), &mut report);
     crate::check_av1_conformant::check(&candidate, &reference, iterations, &mut rng, &mut report);
     crate::check_filters::check_filters(&candidate, &reference, iterations, &mut rng, &mut report);
     crate::check_vp9_mc::check(&candidate, &reference, &mut rng, &mut report);
@@ -522,6 +524,50 @@ fn check_deinterleave(
 /// Geometry of a test buffer holding `count` blocks side by side, laid out
 /// so the buffer ends exactly at the last block's last sample (any
 /// over-read leaves the allocation).
+/// Block shapes for the AC energy kernel (whole 8x8 tiles): single tiles,
+/// odd tile columns (the AVX2 pair tail), the 16-wide quads and 32-wide
+/// rows of the AVX-512 tier, and more than one 64x64 region's width.
+const AC_ENERGY_SHAPES: [(usize, usize); 10] = [
+    (8, 8),
+    (8, 16),
+    (16, 8),
+    (24, 16),
+    (16, 16),
+    (16, 48),
+    (32, 8),
+    (40, 24),
+    (64, 64),
+    (96, 16),
+];
+
+/// `ac_energy_8x8_tiles` on every shape of [`AC_ENERGY_SHAPES`].
+fn check_ac_energy(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for (w, h) in AC_ENERGY_SHAPES {
+        let block = TestBlock::new(w, h, 1, rng);
+        let other = TestBlock::new(w, h, 1, rng);
+        let (data, _) = fill(pattern, &block, &other, rng);
+        let view = block.view(&data, 0);
+        let mut got = vec![0; (w / 8) * (h / 8)];
+        let mut want = got.clone();
+        candidate.ac_energy_8x8_tiles(&view, &mut got);
+        reference.ac_energy_8x8_tiles(&view, &mut want);
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} ac_energy_8x8_tiles {w}x{h} {pattern:?} stride={}: got {got:?}, want {want:?}",
+                candidate.isa(),
+                block.stride
+            ));
+        }
+    }
+}
+
 pub(crate) struct TestBlock {
     pub(crate) width: usize,
     pub(crate) height: usize,

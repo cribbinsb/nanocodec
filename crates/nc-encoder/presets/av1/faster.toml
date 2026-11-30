@@ -25,10 +25,6 @@ av1.transform_rd_skip_chroma = 1
 av1.transform_rd_uv_max_noise_sigma = 1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
-# The tuned -24, ramped in by quantiser (2026-11-28; Faster pool quick L1 J
-# -0.42 % [-0.66, -0.13]; docs/analysis/rate-scaling-audit-2026-11-28.md s8).
-av1.chroma_delta_q = 0
-av1.chroma_delta_q_coarse = -24
 chroma.policy = 0
 av1.chroma_noise_scale = 2
 decision.codec_fullpel_probe = 1
@@ -47,13 +43,7 @@ av1.cdef_local_strong_model_scale = 3
 # (n 34) -2.00% [-3.12, -1.10] BETTER (docs/analysis/unused-tools-2026-11-21.md).
 av1.loop_filter = 1
 nonbase.av1.loop_filter = 0
-# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal, the partial forward transform and
-# the non-base shortcuts stop below relative quantizer 0.5 (qindex 128), as Veryfast's partial
-# forward gate: at every quantizer they capped high-rate quality (P frames could not refine).
-# 4-9 Mbit/s 720p BD -15.5 %, 300-800 kbit/s -0.5 %.
-light.planner.depth_removal_min_quantizer = 0.5
-gate.partial_transform_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
+light.planner.depth_removal_min_quantizer = 0
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
@@ -99,7 +89,7 @@ light.av1.partial_forward = 2
 # More blocks skip luma before the transform (+2.3 / -4.3%).
 light.av1.pre_tx_skip_energy = 100
 # Sub-pel refinement skipped below 0.2333 lambda of seed residual (was Fast's 0.1;
-# 2026-11-23 retune, with the depth and quarter-stage controllers below).
+# 463ba8a1a, with the depth and quarter-stage controllers below).
 decision.codec_subpel_seed_lambdas = 0.2333
 # CDEF distortion sampled on every 8th row (+0.5 / -0.7%).
 av1.cdef_search_row_step = 8
@@ -222,22 +212,19 @@ adapt.probe = 1
 # 600); L1 quality J -0.81 %; L3 (78 clips, dCPU -0.5 % at k 0.6) J -0.59 %
 # [-0.83, -0.36] BETTER; lens Weighted / J -6.1 / -18.4 -> -6.2 / -18.3.
 adapt.motion = 1
-# Depth removal and the walk's quarter stage adapt too, the quarter stage's cheap
-# alternative the probed step (decision.subpel_quarter_predict 1), with the seed gate
-# above at 0.2333 (study ar-av1-faster-3 t5, 2026-11-23; idea
-# av1-faster-adaptive-depth-and-quarter; docs/handoff/tuning.md "AV1 joint retune").
-# nceval.train vs 7c1c5334f, re-judged at the CBR front slope (k 0.4499) with CPU on its
-# own encodes (key1 -0.98 %, 1/150 -0.87 %, 1/300 -0.37 %): L3 J -0.43 % [-0.67, -0.18],
-# final check -0.66 % [-0.89, -0.42]. Not carried to Fast (quick L1 +1.39 %).
+# Depth removal and the walk's quarter stage adapt too, the quarter stage's cheap alternative the
+# parabola step (decision.subpel_quarter_predict 2, target 0.02), with the seed gate above at
+# 0.2333 (463ba8a1a + c5442d58a, replayed 2026-11-29 on the 11-23 baseline). Timed dev screen
+# (12 clips, CBR ladder, c8i / c8g, k 0.4275): dJ -0.43 / -0.43 %, dCPU -0.07 / -0.39 %,
+# score -0.46 / -0.59.
 adapt.depth = 1
 adapt.quarter = 1
-# The switch at target 0.02 with the unmeasured parabola step (predict 2), as on Veryfast: it
-# takes the step nearly everywhere (docs/analysis/adaptive-thresholds-2026-11-23.md).
-# nceval.train 2026-11-23 vs fa55faa23 at k 0.4499, CPU on its own encodes (key1 -1.24 %,
-# 1/150 -0.60 %, 1/300 -0.58 %): L3 J -0.49 % [-0.71, -0.28], final check -0.15 % [-0.32, +0.02],
-# both BETTER.
 adapt.quarter_target = 0.02
 decision.subpel_quarter_predict = 2
+# The zero-vector gates judge each superblock's worst 16x16 cell (f4d740dc2; the value maps
+# 16..63 to the 16x16 cell). Timed dev screen on top of the above (c8i / c8g): dJ -0.06 / -0.06 %,
+# dCPU -0.78 / -1.23 %, score -0.40 / -0.59.
+analysis.zero_gate_cell = 32
 # Layer propagation (`layer_propagation.rs`, docs/handoff/block-aq.md "Layer propagation retry"):
 # on layered mini-GOPs, T0 blocks the last period reused little go towards the top layer's
 # quantizer, rounded to a 3-QP grid, stopping in the run-up to a scheduled key (`prekey`; without
@@ -275,46 +262,39 @@ planner.key_rd_split = 0
 rate.key_level_finer = 0
 quant.trellis_key = 0
 
-# Period-8 QP cadence under rate control (the Default's since 2026-11-24): nceval.train
-# against 3928c5f16 (draw 2026-11-24, k 0.4275), L3 J -0.62% [-0.76, -0.06] BETTER,
-# final check -0.18% [-0.39, +0.03] AMBIGUOUS (not worse); cycles on its own encodes
-# 1/150 -0.71%, 1/300 +0.38%, L3 -0.30%. Base boost and start-up cadence stay pinned as
-# before medium's fixed-QP cadence (2026-11-22), and fixed QP keeps period 4 here: not
-# screened at fixed QP on this rung.
-rate.cadence_period = 8
-fixed_qp.rate.cadence_period = 4
+# Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
+# start-up cadence; 2026-11-22): screened on medium, slow and slower only.
+rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
-# (-0.78 / -0.31 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
-rate.key_cap_buffer_first = 0.8
-# The zero-vector gates judge each superblock's worst 16x16 cell (2026-11-23; the
-# value maps 16..63 to the 16x16 cell), between the noise-relative cells (0, unpinned
-# in 245937f4b) and the superblock average (64, which cost the drone class +3.9 %).
-# nceval.train vs 445eae64b at the CBR front slope k 0.4499, CPU on its own encodes
-# (key1 +0.10 %, 1/150 -1.32 %, 1/300 -2.05 %): L3 J -0.08 % [-0.28, +0.12] (neutral),
-# final check -0.84 % [-0.95, -0.74], no guard.
-analysis.zero_gate_cell = 32
-# Leaf penalty 2 under rate control (the Default's): nceval.train against 268be2ddc (draw
-# 2026-11-24, k 0.4275; the first train scored on the PC's GPU), final check J -0.61%
-# [-0.77, -0.49] BETTER, L3 -0.30% [-0.51, +0.03] AMBIGUOUS, not worse (the medium
-# rule); cycles 1/150 -0.69%, 1/300 -0.77%, L3 -0.2%. Fixed QP keeps leaf 1: not
-# screened on this rung.
+# The stillness-adaptive periodic-key cap (e0b983f17): periodic keys at 0.4 buffers, up to 1.0 on
+# still scenes. Replayed 2026-11-29 on the 11-23 baseline under the key-frame exception (kept up
+# to +0.3): timed dev screen (c8i / c8g, k 0.4275) dJ +0.42 / +0.42 %, dCPU -0.78 / -0.85 %,
+# score +0.09 / +0.06. Since the 2026-11-29 monotone-ladder replay at 0.7 buffers, the value of
+# the rungs on both sides (veryfast +0.20 / +0.28, fast +0.07 / +0.13 under the exception).
+rate.key_cap_buffer = 0.7
+rate.key_cap_buffer_still = 1
+# Leaf frames of the cadence 2 QP units coarser (6405c86c4), replayed 2026-11-29: timed dev screen
+# (c8i / c8g, k 0.4275) dJ -0.62 %, dCPU -0.50 / -0.58 %, score -0.83 / -0.87.
 rate.cadence_leaf_penalty = 2
-fixed_qp.rate.cadence_leaf_penalty = 1
-
-# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# coarser moving keys (`rate.fixed_qp_moving_key = 6`) and fine-quantizer depth-removal floor
-# on light frames (`light.planner.depth_removal_min_quantizer = 0.8`). nceval.fixedqp ab
-# (draw fixedqp-2026-11-24, n=24): 150 f J -5.0% [-5.7, -3.6], 600 f J -3.7% [-4.3, -2.8];
-# fixed-QP CPU (aws_cpu_ab, c8i / c8g): +4.13% / +3.15% (mean +3.64%; -1.02% J / 1% CPU vs
-# front slope -0.074). CBR streams are byte-identical.
-fixed_qp.rate.fixed_qp_moving_key = 6
-fixed_qp.light.planner.depth_removal_min_quantizer = 0.8
-
-# Pinned before AV1 medium adopted proactive in-frame steering (Brief 21, 2026-11-24):
-# not screened at L3/FC on this rung.
-rate.in_frame = 0
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
-
+# Superblock delta_q at a 4-qindex step (53620f8dd), replayed 2026-11-29: timed dev screen
+# (c8i / c8g, k 0.4275) dJ -0.35 %, dCPU +0.04 / +0.08 %, score -0.33 / -0.31.
+av1.delta_q_res = 2
+# In-frame rate steering (504d4ebfa) is the Default's on every rung since its 2026-11-29 replay
+# (veryfast -0.22 / -0.29, medium -0.20 / -0.21, slower -1.11 / -1.10). The Default's key-frame
+# intra bundle and multi-set key CDEF failed here (bundle +0.27 / +0.52; repairs: key intra modes
+# alone +0.74 / +0.88, restoration alone -0.15 / -0.06): the 11-23 values. Cadence depth above 1
+# is inert here (-0.05 / -0.03): the 11-23 values.
+av1.keyframe_tx_type_search = 0
+av1.keyframe_chroma_modes = 0
+av1.restoration = 0
+av1.restoration_luma_taps = 7
+av1.cdef_key_sets = 0
+structure.depth_max = 1
+structure.depth_deep_max_noise = 1.5
+# The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
+# medium and slower only; this rung keeps the plain 16x16 floor.
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

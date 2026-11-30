@@ -12,12 +12,15 @@
 //! ([`super::gdf`], also from `source`).
 
 use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample};
+use nc_dsp::Dsp;
+#[cfg(target_arch = "x86_64")]
+use nc_dsp::Isa;
 use nc_dsp::av2_dec::wiener::{self, CHROMA_TAPS, ClassModel, LumaFilter, WINDOW_BORDER, Window};
 use nc_dsp::av2_dec::wiener_tables::{
     FEATURE_CLASS, FRAME_FILTER_OF_CLASS, PRETRAINED_FILTER_OF_CLASS, PRETRAINED_FILTERS,
 };
 
-use super::stripes::{Boundary, STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes};
+use super::stripes::{Boundary, STRIPE_CONTEXT_ROWS, Stripe, TileSpans, stripes, window_columns};
 use super::{FilterMaps, RestorationUnit};
 use crate::general::frame_header::FrameHeader;
 use crate::general::frame_header::restoration::{NsWiener, kind};
@@ -52,6 +55,7 @@ struct Frame<'a> {
 /// Restore `picture` from `source` (the frame after CDEF and CCSO) and
 /// `deblocked`, per the block layer's restoration units in `maps`.
 pub fn filter<T: Sample>(
+    dsp: &Dsp,
     picture: &mut Picture<T>,
     (source, deblocked): (&Picture<T>, &Picture<T>),
     maps: &FilterMaps,
@@ -82,7 +86,7 @@ pub fn filter<T: Sample>(
     let luma_deblocked = deblocked.plane(PlaneIndex::Y).view();
     if header.restoration.planes[0].kind != kind::NONE {
         let mut out = picture.plane_mut(PlaneIndex::Y).view_mut();
-        restore_luma(&mut out, (&luma_source, &luma_deblocked), maps, &frame);
+        restore_luma(dsp, &mut out, (&luma_source, &luma_deblocked), maps, &frame);
     }
     for (index, plane) in [(1, PlaneIndex::U), (2, PlaneIndex::V)] {
         if header.restoration.planes[index].kind == kind::NONE {
@@ -177,8 +181,11 @@ fn fill_window<T: Sample>(
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     stripe: Stripe,
     (left, width): (usize, usize),
-    (span_start, span_end): (usize, usize),
+    span: (usize, usize),
 ) {
+    let (columns, before) = window_columns(left, width, WINDOW_BORDER, span);
+    let row_width = width + 2 * WINDOW_BORDER;
+    let inside = columns.len();
     let rows = stripe.height() + 2 * WINDOW_BORDER;
     for (j, out) in window.chunks_exact_mut(stride).take(rows).enumerate() {
         let offset = j as isize - WINDOW_BORDER as isize;
@@ -186,22 +193,28 @@ fn fill_window<T: Sample>(
             (y, false) => source.row(y),
             (y, true) => deblocked.row(y),
         };
-        for (i, sample) in out[..width + 2 * WINDOW_BORDER].iter_mut().enumerate() {
-            let x = (left + i)
-                .saturating_sub(WINDOW_BORDER)
-                .clamp(span_start, span_end - 1);
-            *sample = row[x];
-        }
+        let samples = &row[columns.clone()];
+        let (prefix, remainder) = out[..row_width].split_at_mut(before);
+        let (middle, suffix) = remainder.split_at_mut(inside);
+        prefix.fill(samples[0]);
+        middle.copy_from_slice(samples);
+        suffix.fill(samples[inside - 1]);
     }
 }
 
 /// Luma's restoration, stripe by stripe and column by column.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the stripe setup and both row paths together"
+)]
 fn restore_luma<T: Sample>(
+    dsp: &Dsp,
     out: &mut PlaneViewMut<'_, T>,
     (source, deblocked): (&PlaneView<'_, T>, &PlaneView<'_, T>),
     maps: &FilterMaps,
     frame: &Frame<'_>,
 ) {
+    let _ = dsp;
     let depth = frame.depth.of::<T>();
     let (width, height) = (source.width(), source.height());
     let restoration = &frame.header.restoration;
@@ -235,28 +248,86 @@ fn restore_luma<T: Sample>(
             };
             let classified =
                 unit.kind == kind::PC_WIENER || (wiener.frame_filters && wiener.classes > 1);
+            #[cfg(not(target_arch = "x86_64"))]
             let skips = if classified {
                 stripe_skip_counts(maps, stripe, (left, w))
             } else {
                 Vec::new()
             };
             let blocks_across = w / BLOCK;
-            for by in 0..stripe.height() / BLOCK {
-                for bx in 0..blocks_across {
-                    let (x, y) = (bx * BLOCK, by * BLOCK);
+            let blocks_down = stripe.height() / BLOCK;
+            #[cfg(target_arch = "x86_64")]
+            let indices = if classified {
+                let skips = stripe_skip_counts(maps, stripe, (left, w));
+                frame
+                    .model
+                    .feature_indices(&view, (blocks_across, blocks_down), &skips, depth)
+            } else {
+                Vec::new()
+            };
+            #[cfg(target_arch = "x86_64")]
+            let wide_blocks = if T::BYTES == 1
+                && unit.kind != kind::PC_WIENER
+                && matches!(dsp.isa(), Isa::Avx2 | Isa::Avx512)
+            {
+                (blocks_across / 4) * 4
+            } else {
+                0
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let wide_blocks = 0;
+            for by in 0..blocks_down {
+                let y = by * BLOCK;
+                let filter_at = |bx| {
                     let class = classified.then(|| {
-                        let skip = skips[by * blocks_across + bx];
-                        let index = frame.model.feature_index(&view, (x, y), skip, depth);
+                        #[cfg(target_arch = "x86_64")]
+                        let index = indices[by * blocks_across + bx];
+                        #[cfg(not(target_arch = "x86_64"))]
+                        let index = frame.model.feature_index(
+                            &view,
+                            (bx * BLOCK, y),
+                            skips[by * blocks_across + bx],
+                            depth,
+                        );
                         usize::from(FEATURE_CLASS[index])
                     });
-                    let filter = luma_filter(unit, wiener, class, frame);
-                    let out_stride = out.stride();
-                    let start = (stripe.top + y) * out_stride + left + x;
+                    luma_filter(unit, wiener, class, frame)
+                };
+                let out_stride = out.stride();
+                let start = (stripe.top + y) * out_stride + left;
+                let data = &mut out.data_mut()[start..];
+                #[cfg(target_arch = "x86_64")]
+                for bx in (0..wide_blocks).step_by(4) {
+                    let x = bx * BLOCK;
+                    let filters = std::array::from_fn(|i| filter_at(bx + i));
+                    if !wiener::luma_quad_with_dsp(
+                        dsp,
+                        &view,
+                        filters,
+                        (x, y),
+                        &mut data[x..],
+                        out_stride,
+                    ) {
+                        for (i, filter) in filters.into_iter().enumerate() {
+                            let x = x + i * BLOCK;
+                            wiener::luma_block(
+                                &view,
+                                filter,
+                                (x, y),
+                                &mut data[x..],
+                                out_stride,
+                                depth,
+                            );
+                        }
+                    }
+                }
+                for bx in wide_blocks..blocks_across {
+                    let x = bx * BLOCK;
                     wiener::luma_block(
                         &view,
-                        filter,
+                        filter_at(bx),
                         (x, y),
-                        &mut out.data_mut()[start..],
+                        &mut data[x..],
                         out_stride,
                         depth,
                     );

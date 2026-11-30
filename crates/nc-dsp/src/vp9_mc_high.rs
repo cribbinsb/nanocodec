@@ -35,7 +35,12 @@ use crate::simd::I16Lanes;
 use crate::vp9_mc::{FILTER_BITS, VP9_TAPS, VP9_TAPS_BEFORE, rows_at};
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+mod neon4;
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 mod sve2;
+
+#[cfg(target_arch = "x86_64")]
+mod x86_h8;
 
 const IDENTITY_TAPS: [i16; VP9_TAPS] = [0, 0, 0, 128, 0, 0, 0, 0];
 /// Index of the tap that multiplies the predicted sample itself.
@@ -319,12 +324,16 @@ unsafe fn dispatch_avg<V: I16Lanes, const W: usize, const SVE2: bool>(
 mod x86 {
     use nc_common::BitDepth;
 
-    use super::{VP9_TAPS, Vp9Mc16Fn, dispatch_avg};
+    use super::{
+        IDENTITY_TAPS, MAX_BLOCK_HEIGHT, MAX_SIMD_BITS, ROUND, VP9_TAPS, Vp9Mc16Fn, dispatch_avg,
+    };
+    use crate::av1_mc::high_mc::{mono_put_halves, put8_word_dot};
     use crate::simd::avx2::{I16x4, I16x8, I16x16};
     use crate::simd::avx512_i16::I16x32;
 
     macro_rules! x86_width {
-        ($name:ident, $feat:literal, $v:ty, $w:literal) => {
+        ($(#[$attr:meta])* $name:ident, $feat:literal, $v:ty, $w:literal) => {
+            $(#[$attr])*
             #[target_feature(enable = $feat)]
             unsafe fn $name(
                 src: (&[u16], usize),
@@ -341,7 +350,130 @@ mod x86 {
     }
 
     x86_width!(mc_w4, "avx2", I16x4, 4);
-    x86_width!(mc_w8, "avx2", I16x8, 8);
+    x86_width!(
+        #[inline(never)]
+        mc_w8_generic,
+        "avx2",
+        I16x8,
+        8
+    );
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn mc_w8(
+        (src, ss): (&[u16], usize),
+        (dst, ds): (&mut [u16], usize),
+        height: usize,
+        (horizontal, vertical): (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        const WIDTH: usize = 8;
+        let horizontal_identity = *horizontal == IDENTITY_TAPS;
+        let vertical_identity = *vertical == IDENTITY_TAPS;
+        if horizontal_identity == vertical_identity
+            || !height.is_multiple_of(2)
+            || depth.bits() > MAX_SIMD_BITS
+        {
+            // SAFETY: the wrapper enables AVX2, and the generic entry validates the buffers.
+            unsafe {
+                mc_w8_generic(
+                    (src, ss),
+                    (dst, ds),
+                    height,
+                    (horizontal, vertical),
+                    average,
+                    depth,
+                );
+            }
+            return;
+        }
+        assert!(
+            height > 0
+                && height <= MAX_BLOCK_HEIGHT
+                && src.len() >= (height + VP9_TAPS - 2) * ss + WIDTH + VP9_TAPS - 1
+                && dst.len() >= (height - 1) * ds + WIDTH,
+            "VP9 u16 MC window or destination too small"
+        );
+        let taps = if vertical_identity {
+            horizontal
+        } else {
+            vertical
+        };
+        let full_horizontal = vertical_identity
+            && super::tap_pair_count(taps) == 4
+            && src.len() >= (height + super::VP9_TAPS_BEFORE - 1) * ss + 2 * WIDTH;
+        let src = (src.as_ptr(), ss);
+        let dst = (dst.as_mut_ptr(), ds);
+        // SAFETY: the ISA, complete tap footprint and even height are checked.
+        unsafe {
+            if full_horizontal {
+                if average {
+                    super::x86_h8::horizontal::<true>(src, dst, height, taps, depth);
+                } else {
+                    super::x86_h8::horizontal::<false>(src, dst, height, taps, depth);
+                }
+            } else if average {
+                mono_put_halves::<I16x16, WIDTH, true>(
+                    src,
+                    dst,
+                    height,
+                    (taps, vertical_identity),
+                    depth,
+                    ROUND,
+                );
+            } else {
+                mono_put_halves::<I16x16, WIDTH, false>(
+                    src,
+                    dst,
+                    height,
+                    (taps, vertical_identity),
+                    depth,
+                    ROUND,
+                );
+            }
+        }
+    }
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+    unsafe fn mc_w8_icl(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        height: usize,
+        (horizontal, vertical): (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        const WIDTH: usize = 8;
+        let full_horizontal =
+            *vertical == IDENTITY_TAPS && super::tap_pair_count(horizontal) == VP9_TAPS / 2;
+        if full_horizontal
+            && depth.bits() <= MAX_SIMD_BITS
+            && height > 0
+            && height <= MAX_BLOCK_HEIGHT
+            && height.is_multiple_of(2)
+        {
+            assert!(
+                src.0.len() >= (height + VP9_TAPS - 2) * src.1 + WIDTH + VP9_TAPS - 1
+                    && dst.0.len() >= (height - 1) * dst.1 + WIDTH,
+                "VP9 u16 MC window or destination too small"
+            );
+            if src.0.len() >= (height + super::VP9_TAPS_BEFORE - 1) * src.1 + 2 * WIDTH {
+                let src = (src.0.as_ptr(), src.1);
+                let dst = (dst.0.as_mut_ptr(), dst.1);
+                // SAFETY: the selected ICL dispatch and complete two-row windows were checked.
+                unsafe {
+                    if average {
+                        put8_word_dot::<true>(src, dst, height, horizontal, depth, ROUND);
+                    } else {
+                        put8_word_dot::<false>(src, dst, height, horizontal, depth, ROUND);
+                    }
+                }
+                return;
+            }
+        }
+        // SAFETY: ICL also enables AVX2 and that entry validates other paths.
+        unsafe { mc_w8(src, dst, height, (horizontal, vertical), average, depth) };
+    }
+
     x86_width!(mc_w16, "avx2", I16x16, 16);
     x86_width!(mc_w32, "avx2", I16x16, 32);
     x86_width!(mc_w64, "avx2", I16x16, 64);
@@ -349,18 +481,21 @@ mod x86 {
     x86_width!(mc_w64_512, "avx512f,avx512bw,avx512vl", I16x32, 64);
 
     pub(super) const AVX2: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32, mc_w64];
-    pub(super) const AVX512: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32_512, mc_w64_512];
+    pub(super) const AVX512: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8_icl, mc_w16, mc_w32_512, mc_w64_512];
 }
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use nc_common::BitDepth;
 
+    #[cfg(target_os = "linux")]
+    use super::{IDENTITY_TAPS, MAX_SIMD_BITS, neon4, tap_pair_count};
     use super::{VP9_TAPS, Vp9Mc16Fn, dispatch_avg};
     use crate::simd::neon::{I16x4, I16x8};
 
     macro_rules! neon_width {
-        ($name:ident, $v:ty, $w:literal) => {
+        ($(#[$attr:meta])* $name:ident, $v:ty, $w:literal) => {
+            $(#[$attr])*
             #[target_feature(enable = "neon")]
             unsafe fn $name(
                 src: (&[u16], usize),
@@ -376,13 +511,54 @@ mod neon {
         };
     }
 
-    neon_width!(mc_w4, I16x4, 4);
+    #[target_feature(enable = "neon")]
+    #[cfg(target_os = "linux")]
+    unsafe fn mc_w4_sve2(
+        src: (&[u16], usize),
+        dst: (&mut [u16], usize),
+        h: usize,
+        taps: (&[i16; VP9_TAPS], &[i16; VP9_TAPS]),
+        average: bool,
+        depth: BitDepth,
+    ) {
+        let (fx, fy) = taps;
+        let horizontal = *fy == IDENTITY_TAPS;
+        let vertical = *fx == IDENTITY_TAPS;
+        // SAFETY: the depth dispatcher checks the full source window and destination.
+        unsafe {
+            if depth.bits() <= MAX_SIMD_BITS && h.is_multiple_of(4) {
+                let input = (src.0.as_ptr(), src.1);
+                let output = (dst.0.as_mut_ptr(), dst.1);
+                if horizontal != vertical {
+                    let coefficients = if horizontal { fx } else { fy };
+                    neon4::mono(input, output, h, coefficients, horizontal, average, depth);
+                    return;
+                }
+                if !horizontal && tap_pair_count(fx) > 2 && tap_pair_count(fy) > 2 {
+                    if average {
+                        neon4::both::<true>(input, output, h, taps, depth);
+                    } else {
+                        neon4::both::<false>(input, output, h, taps, depth);
+                    }
+                    return;
+                }
+            }
+            mc_w4_generic(src, dst, h, taps, average, depth);
+        }
+    }
+
+    neon_width!(
+        #[inline(never)]
+        mc_w4_generic,
+        I16x4,
+        4
+    );
     neon_width!(mc_w8, I16x8, 8);
     neon_width!(mc_w16, I16x8, 16);
     neon_width!(mc_w32, I16x8, 32);
     neon_width!(mc_w64, I16x8, 64);
 
-    pub(super) const NEON: [Vp9Mc16Fn; 5] = [mc_w4, mc_w8, mc_w16, mc_w32, mc_w64];
+    pub(super) const NEON: [Vp9Mc16Fn; 5] = [mc_w4_generic, mc_w8, mc_w16, mc_w32, mc_w64];
 
     #[cfg(target_os = "linux")]
     #[inline(never)]
@@ -440,8 +616,13 @@ mod neon {
     sve2_width!(mc_w64_sve2, mc_w64, 64);
 
     #[cfg(target_os = "linux")]
-    pub(super) const SVE2: [Vp9Mc16Fn; 5] =
-        [mc_w4, mc_w8_sve2, mc_w16_sve2, mc_w32_sve2, mc_w64_sve2];
+    pub(super) const SVE2: [Vp9Mc16Fn; 5] = [
+        mc_w4_sve2,
+        mc_w8_sve2,
+        mc_w16_sve2,
+        mc_w32_sve2,
+        mc_w64_sve2,
+    ];
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

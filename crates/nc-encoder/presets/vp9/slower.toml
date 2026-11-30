@@ -44,6 +44,13 @@ vp9.intra_tx_depth = 3
 # -8.76% [-9.37, -7.85], no guard tripped.
 planner.rd_split = 1
 planner.inter_min_log2 = 3
+# Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
+# (the gate on at slow, off here): this rung codes 8x8 on every superblock, the stronger form of
+# the same feature, so the 8x8 share is monotone; gating an 8x8 rung lost +0.65 % J (HEVC
+# veryslow, 11-23).
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
 
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).
@@ -58,9 +65,21 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 2
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
+# The first key at rate.key_cap_buffer_first 0.8 (periodic keys take VP9's stillness-adaptive
+# 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.27 / -0.45 %).
 rate.key_cap_buffer_first = 0.8
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
+
+# Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4,
+# e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the
+# timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay
+# at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.084, J -0.13 %, CPU +0.02 / +0.02 %, score -0.13 [-0.27, +0.01] / -0.13 [-0.27, +0.02].
+rate.base_mc_aq_qp = 4
+
+# Psychovisual quantisation as on the other codecs' slow end (the CSF-weighted trellis and the
+# spatial-activity λ map; perceptual-feature audit 2026-11-30). nceval.quick --unify (draw
+# 2026-11-30, 62 clips, c8i and c8g timed): +0.01, upper bound +0.26; slow failed (+0.08, upper
+# +0.41), so on at slower only.
+quant.trellis_csf = 0.5
+decision.ssim_rd_strength = 0.5

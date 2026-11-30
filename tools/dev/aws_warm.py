@@ -43,7 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure_image  # noqa: E402
 from aws_session import (PROJECT_TAG, SPILL_REGIONS, Session, SessionSpec,  # noqa: E402
-                         instance_vcpus, say, utc_now)
+                         instance_vcpus, iso, say, utc_now)
 
 #: The home region; warm boxes spill to SPILL_REGIONS when its quota is full
 #: (aws_session.Session.claim_room). The registry holds every region's boxes.
@@ -122,9 +122,21 @@ class Box:
     def capacity(self) -> int:
         return max(1, self.record["vcpus"] // JOB_CPUS)
 
+    def launched(self) -> datetime.datetime:
+        return datetime.datetime.fromisoformat(self.record["launched"].replace("Z", "+00:00"))
+
     def minutes_left(self) -> float:
-        launched = datetime.datetime.fromisoformat(self.record["launched"].replace("Z", "+00:00"))
-        return LIFETIME_MINUTES - (utc_now() - launched).total_seconds() / 60
+        return LIFETIME_MINUTES - (utc_now() - self.launched()).total_seconds() / 60
+
+    def latest_end(self) -> datetime.datetime:
+        """The latest this box can have run to: its hard lifetime, or its idle timer after its
+        last job was released (`last_release`, when recorded), whichever is sooner."""
+        end = self.launched() + datetime.timedelta(minutes=LIFETIME_MINUTES)
+        if self.record.get("last_release"):
+            released = datetime.datetime.fromisoformat(
+                self.record["last_release"].replace("Z", "+00:00"))
+            end = min(end, released + datetime.timedelta(minutes=IDLE_MINUTES))
+        return end
 
     def takes_job(self) -> bool:
         return (self.record.get("prepared") and len(self.jobs) < self.capacity()
@@ -191,16 +203,19 @@ def alive(pid: int) -> bool:
         return True
 
 
-def stopped_at(instance: dict | None) -> datetime.datetime | None:
-    """When a box stopped (its state transition's time), else None while it runs."""
+def stopped_at(instance: dict | None, latest: datetime.datetime) -> datetime.datetime | None:
+    """When a box stopped (its state transition's time), else None while it runs. A box gone
+    from EC2, or with no transition time, ended by `latest` (Box.latest_end) at the latest:
+    2026-11-29, six boxes that had ended on 11-28 were reaped 20 h later and booked 20 h each
+    (about $22 too much) when this returned the time of the reap."""
     if instance is None:
-        return utc_now()  # gone from EC2 already: at most an hour ago
+        return min(latest, utc_now())
     if instance["State"]["Name"] in ("pending", "running"):
         return None
     found = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)",
                       instance.get("StateTransitionReason", ""))
     if not found:
-        return utc_now()
+        return min(latest, utc_now())
     return datetime.datetime.strptime(found.group(1), "%Y-%m-%d %H:%M:%S").replace(
         tzinfo=datetime.timezone.utc)
 
@@ -220,7 +235,7 @@ def reap() -> None:
     launch was abandoned (not prepared, its launcher gone). Call under the lock."""
     for box in boxes():
         session = box.session()
-        ended = stopped_at(describe(session))
+        ended = stopped_at(describe(session), box.latest_end())
         abandoned = not box.record.get("prepared") and not alive(box.record["owner"])
         if ended is None and not abandoned:
             box.record["jobs"] = {j: p for j, p in box.jobs.items() if alive(p)}
@@ -414,6 +429,7 @@ def release(box: Box, job: str) -> None:
         if current.exists():
             fresh = Box(json.loads(current.read_text()))
             fresh.jobs.pop(job, None)
+            fresh.record["last_release"] = iso(utc_now())
             save(fresh)
 
 

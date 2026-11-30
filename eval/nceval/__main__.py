@@ -15,6 +15,7 @@ The individual steps are also available for ad-hoc work:
     python3 -m nceval remeasure --clipset FILE --encoders a,b --source DB:STRUCTURE
     python3 -m nceval scoreboard   (after each milestone landing)
     python3 -m nceval gpu-status   (VMAFx scoring servers: memory, load, idle time)
+    python3 -m nceval gpu-swap TOOL (blue-green swap of the VMAFx build, identity first)
 
 See eval/README.md for the full workflow.
 """
@@ -65,6 +66,13 @@ def _cmd_reference(args) -> int:
 def _cmd_gpu_status(args) -> int:
     from . import gpuserve
     print(gpuserve.format_status(gpuserve.servers()))
+    return 0
+
+
+def _cmd_gpu_swap(args) -> int:
+    from . import gpuswap
+    pairs = [gpuswap.parse_pair(values) for values in args.pair or []]
+    print(gpuswap.swap(Path(args.tool), pairs, load_paths(), args.allow_drain))
     return 0
 
 
@@ -308,6 +316,14 @@ def _parser() -> argparse.ArgumentParser:
     gpu = sub.add_parser("gpu-status", help="VMAFx scoring servers: state, GPU memory, idle time "
                          "(nceval.gpuserve)")
     gpu.set_defaults(handler=_cmd_gpu_status)
+    swp = sub.add_parser("gpu-swap", help="make TOOL the VMAFx build new points score on, once "
+                         "proven bit-identical to the current one (nceval.gpuswap)")
+    swp.add_argument("tool", help="the new build's tools/vmaf")
+    swp.add_argument("--pair", nargs=4, action="append", metavar=("REF", "DIST", "WxH", "FPS"),
+                     help="also compare on these raw 8-bit 4:2:0 files (repeatable)")
+    swp.add_argument("--allow-drain", action="store_true",
+                     help="swap to another server generation (drains the old pool)")
+    swp.set_defaults(handler=_cmd_gpu_swap)
     san = sub.add_parser("sanity", help="automatic sanity report (ordering, outliers, tools, "
                                          "decay, harness)")
     san.add_argument("--config", default=str(SANITY_CONFIG))

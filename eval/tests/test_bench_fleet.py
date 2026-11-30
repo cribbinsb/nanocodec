@@ -33,7 +33,7 @@ def test_a_lost_box_gives_back_only_its_unsettled_jobs():
     q = fleet.WorkQueue(jobs({"a": 10}))
     unit = q.take("box0", set())
     q.settle("box0", {unit[0]["id"], unit[1]["id"]})
-    assert q.release("box0") == 4
+    assert q.release("box0", set()) == 4
     assert q.pending_count() == 8  # four back beside the four never taken
     assert not q.finished()
 
@@ -113,7 +113,9 @@ def test_coded_jobs_waiting_for_references_do_not_stop_the_feed():
     import datetime
     import types
     q = fleet.WorkQueue(jobs({"a": 40}, seconds=15.0))
-    fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q)
+    fake = types.SimpleNamespace(a=types.SimpleNamespace(lifetime=60), queue=q,
+                                 persistent=False, inbox_units=None,
+                                 wanted=lambda index: True)
     s = types.SimpleNamespace(launched=datetime.datetime.now(datetime.timezone.utc))
     feed = fleet.BoxFeed(fake, s, "box0-0", "a")
     sent = []
@@ -464,8 +466,8 @@ def fake_fleet(n_jobs: int = 10):
     q = fleet.WorkQueue(jobs({"a": n_jobs}))
     return types.SimpleNamespace(
         stop=threading.Event(), queue=q, may_launch=lambda: True, zones=["z1", "z2"],
-        started="150000", zone_fallback=False, failure=None,
-        a=types.SimpleNamespace(fleet_budget=10.0))
+        started="150000", zone_fallback=False, failure=None, persistent=False,
+        wanted=lambda index: True, a=types.SimpleNamespace(fleet_budget=10.0))
 
 
 def test_the_slot_replaces_a_box_lost_to_any_ssh_or_api_error(monkeypatch):
@@ -621,15 +623,42 @@ def test_a_history_run_times_its_references_on_the_benchmark_build(tmp_path):
     assert any(j["argv"][0] == "{BIN}/nanocodec-ref" for j in fixed)
 
 
-def test_no_box_launches_past_the_accounts_stop_line(monkeypatch):
+def stop_line_fleet(commitments: Path, name: str):
+    import types
+    return types.SimpleNamespace(lock=threading.Lock(), spent=0.0, running=0,
+                                 commitment=commitments / f"{name}.json",
+                                 a=types.SimpleNamespace(budget=1.0, fleet_budget=100.0))
+
+
+def test_no_box_launches_past_the_accounts_stop_line(monkeypatch, tmp_path):
     """Owner, 2026-11-24 ($800 cap, stop at $790): a box whose worst case would take the
     account past the line is not launched, whatever the fleet's own budget allows."""
-    import types
-    fake = types.SimpleNamespace(lock=threading.Lock(), spent=0.0, running=0,
-                                 a=types.SimpleNamespace(budget=1.0, fleet_budget=100.0))
+    fake = stop_line_fleet(tmp_path, "one")
     monkeypatch.setattr(fleet, "account_spent", lambda: fleet.ACCOUNT_STOP_USD - 1.5)
     assert fleet.Fleet.may_launch(fake) and fake.running == 1
     assert not fleet.Fleet.may_launch(fake) and fake.running == 1
+
+
+def test_the_chips_fleets_share_the_room_under_the_stop_line(monkeypatch, tmp_path):
+    """2026-11-30: each chip's pool counted only its own boxes, so the two together could
+    commit twice the room left. A fleet counts the other live fleets' running boxes too, and
+    a box that ends gives its room back."""
+    monkeypatch.setattr(fleet, "account_spent", lambda: fleet.ACCOUNT_STOP_USD - 2.5)
+    c8i, c8g = stop_line_fleet(tmp_path, "c8i"), stop_line_fleet(tmp_path, "c8g")
+    assert fleet.Fleet.may_launch(c8i) and fleet.Fleet.may_launch(c8g)
+    assert not fleet.Fleet.may_launch(c8i) and not fleet.Fleet.may_launch(c8g)
+    fleet.Fleet.ended(c8g, 0.4)
+    assert fleet.Fleet.may_launch(c8i) and c8i.running == 2
+    assert not fleet.Fleet.may_launch(c8g)
+    # a fleet whose process has ended holds nothing
+    (tmp_path / "gone.json").write_text(json.dumps({"pid": 2 ** 22 + 1, "usd": 50.0}))
+    assert fleet.committed_elsewhere(c8i.commitment) == 0.0
+    assert not (tmp_path / "gone.json").exists()
+
+
+def test_the_stop_line_is_read_live_from_the_file():
+    """A running driver sees a raised stop line: the file's line parses to the constant."""
+    assert fleet.account_stop_usd() == fleet.ACCOUNT_STOP_USD
 
 
 def test_the_preflight_counts_each_streams_bytes():
@@ -665,3 +694,51 @@ def test_the_scoring_queue_reports_every_scored_stream_to_its_heartbeat(tmp_path
         q.finish("b1", unit)
     assert beat.snapshot()["done"] == len(encodes)
     beat.finish()  # every planned stream has its result: done, not IncompleteRun
+
+
+def test_a_pool_box_without_records_is_given_up_after_its_limit():
+    """2026-11-29: pool boxes kept their heartbeat but wrote no record, holding jobs hostage.
+    The limit is RECORD_STALL_MIN, or a multiple of the longest held job's expected time."""
+    assert fleet.record_stall_minutes([{"expected_s": 30.0}, {}]) == fleet.RECORD_STALL_MIN
+    long_job = {"expected_s": 600.0}
+    assert fleet.record_stall_minutes([long_job]) == fleet.RECORD_STALL_JOBS * 10
+
+
+def test_record_count_counts_every_record(tmp_path):
+    assert fleet.record_count(tmp_path) == 0
+    (tmp_path / "encodes.jsonl").write_text('{"id": "a"}\n{"reference": 1}\n')
+    assert fleet.record_count(tmp_path) == 2
+
+
+def test_a_pool_slot_refused_at_the_stop_line_waits_instead_of_ending(monkeypatch):
+    """2026-11-29: pool slots that ended at the stop line left a pool with no box after a
+    ledger correction gave room again. A persistent fleet's slot waits and looks again."""
+    import types
+
+    class Stop:
+        def __init__(self):
+            self.waits = 0
+
+        def is_set(self):
+            return self.waits >= 2
+
+        def wait(self, seconds):
+            self.waits += 1
+            return self.is_set()
+
+    queue = types.SimpleNamespace(pending_count=lambda: 1, settled=[])
+    pool = types.SimpleNamespace(stop=Stop(), queue=queue, persistent=True,
+                                 wanted=lambda index: True, may_launch=lambda: False,
+                                 a=types.SimpleNamespace(fleet_budget=float("inf")))
+    fleet.slot(pool, 0)
+    assert pool.stop.waits == 2
+    once = types.SimpleNamespace(**{**vars(pool), "persistent": False, "stop": Stop()})
+    fleet.slot(once, 0)
+    assert once.stop.waits == 0
+
+
+def test_a_run_with_nothing_coded_prunes_nothing(tmp_path):
+    """2026-11-30: a fast front whose c8g request was cancelled died in prune, unreported."""
+    (tmp_path / "series" / "c8g").mkdir(parents=True)
+    (tmp_path / "jobs.json").write_text("[]")
+    assert fleet.prune(tmp_path, "c8g", modes=("cbr",)) == (0, 0)

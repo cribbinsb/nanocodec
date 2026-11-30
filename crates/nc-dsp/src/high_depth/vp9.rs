@@ -1,13 +1,9 @@
 //! The VP9 kernels at any bit depth: the routing behind [`DepthKernels`]'
 //! `vp9_*` methods (`docs/handoff/high-bit-depth.md`).
 //!
-//! For `u8` each method is the 8-bit [`crate::Dsp`] method, with its SIMD
-//! tiers; for `u16` it is the family's scalar reference instantiated at
-//! `u16` with the depth (`vp9_intra::predict_at`, the MC's whole-row
-//! `vp9_mc::rows_at` and the deblocking's `vp9_deblock::filter_lines_at`
-//! from `HighFns`, vectorised on AVX2 and NEON,
-//! `vp9_mc::{vp9_convolve_into_at, vp9_convolve_scaled_at}`,
-//! `vp9_txfm::vp9_inverse_add_high`, `vp9_deblock::vp9_filter_edge_at`).
+//! For `u8` each method uses the byte [`crate::Dsp`] entry. For `u16`,
+//! the checked table selects intra prediction, interpolation, inverse
+//! transforms and deblocking. Scaled interpolation keeps the scalar path.
 //! libvpx's high-bit-depth VP9 (`vpx_highbd_*`) is the 8-bit arithmetic
 //! with clips, thresholds and the no-edge intra values at the depth, and
 //! 32-bit transform stages instead of 16-bit ones.
@@ -170,6 +166,7 @@ impl Vp9Pixel for u8 {
 impl Vp9Pixel for u16 {
     type Vp9Coefficient = i32;
 
+    #[inline]
     fn vp9_intra_predict(
         kernels: DepthKernels<'_>,
         mode: Vp9IntraMode,
@@ -178,7 +175,9 @@ impl Vp9Pixel for u16 {
         out: &mut [u16],
     ) {
         assert!(matches!(side, 4 | 8 | 16 | 32), "VP9 transform side {side}");
-        crate::vp9_intra::predict_at(mode, side, edges, out, kernels.depth);
+        // SAFETY: the selected table matches the checked CPU. Both forms
+        // slice the complete validated square before writing samples.
+        unsafe { (kernels.dsp.high.vp9_intra)(mode, side, edges, out, kernels.depth) };
     }
 
     fn vp9_convolve(

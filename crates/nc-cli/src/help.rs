@@ -275,6 +275,13 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                  noisy scenes; off in every preset.",
             ),
             opt(
+                "--psy-rd",
+                "STRENGTH",
+                "Psychovisual RD (0-8, 0 = off, the default): mode decision keeps the source's \
+                 texture energy (SVT-AV1 ac-bias / x264 psy-rd style); keeps grain and texture, \
+                 lowers PSNR/VMAF/MS-SSIM; judged by eye (docs/handoff/psy-rd.md).",
+            ),
+            opt(
                 "--film-grain",
                 "[STRENGTH]",
                 "AV1 only: film grain synthesis, STRENGTH relative to the measured source noise.",

@@ -22,6 +22,13 @@ decision.intra_gate_variance = 59
 decision.subpel_walk = 1
 decision.winner_walk_steps = 0
 planner.inter_min_log2 = 3
+# Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
+# (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
+# the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
+# gating an 8x8 rung only takes 8x8 away (11-23, gff-fine-floor-carry: HEVC veryslow +0.65 % J).
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
 planner.rd_split_merge_context = -4
 planner.split_selector = 1
 planner.split_selector_scale = 0.4525
@@ -45,10 +52,6 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 3
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-0.67 / -0.34 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -72,13 +75,19 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# The second reference by the cheap ranking at fixed QP, as before: VVC's fixed-QP profile
-# took the full decision (`refs.second_full = 1`, 2026-11-24, Brief 20) screened on medium
-# and slow only; this rung is not yet screened with it.
-fixed_qp.refs.second_full = 0
-# Psychovisual quantisation (docs/handoff/psy-20261128.md): the CSF-weighted trellis
-# (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
-# (`decision.ssim_rd_strength`, `psy.rs`), as on slow. Quick (draw 2026-11-28, build
-# 5d62070d, J net of rented-core CPU, c8i and c8g), dCPU +6.5 %: L1 -0.70 % [-1.02, -0.13], probe 1/150 -0.72 %, 1/300 -0.18 %.
+# The VVC Default's cold-start temporal scaling (rate.startup_temporal_ref 0.18) passes the
+# timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
+# dJ -0.38 %, dCPU -0.81 / -0.77 %, score -0.46 / -0.45. Its base-frame MC AQ is not yet screened on this rung.
+rate.base_mc_aq_qp = 0
+
+# The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0; the first key
+# keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed
+# dev screen, c8i / c8g):
+# score +0.26 / +0.25 (dJ +0.33 %, dCPU -0.72 / -0.81 %; 0.4 scored +0.56 / +0.55).
+
+# Psychovisual quantisation (c2d47c6f5, bc65f21c4): the CSF-weighted trellis (`quant.trellis_csf`)
+# and the spatial-activity λ map (`decision.ssim_rd_strength`). Timed dev screen on this rung's
+# accepted state (2026-11-29 replay chain, c8i / c8g): dJ -1.29 %, dCPU +4.67 / +4.33 %, score -0.82 [-1.78, -0.07] / -0.86 [-1.83, -0.08].
+# It fails at medium (+1.09 / +1.01) and faster (+0.43 / +0.43): on from slow down.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5

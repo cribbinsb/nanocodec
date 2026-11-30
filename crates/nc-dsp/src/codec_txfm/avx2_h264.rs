@@ -3,19 +3,19 @@
 //! `WelsDctT4_avx2` and `WelsDctFourT4_avx2` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
 use super::generic::{H264Fdct8Paired, Line};
-use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_8X8_POS};
+use super::{CodecTxfmFns, H264Quantizer};
 use crate::simd::I32Lanes;
 use crate::simd::avx2::{I32x8, transpose_i32x8};
 use core::arch::x86_64::{
     __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si32, _mm_loadu_si128, _mm_shuffle_epi8,
     _mm_storeu_si128, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16,
     _mm256_blend_epi32, _mm256_broadcastq_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128,
-    _mm256_cmpeq_epi16, _mm256_cmpgt_epi16, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhi_epu16, _mm256_mullo_epi16,
-    _mm256_permute4x64_epi64, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi16,
-    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sign_epi16,
-    _mm256_slli_epi16, _mm256_srl_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
-    _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_xor_si256,
+    _mm256_cmpeq_epi16, _mm256_cmpgt_epi16, _mm256_cvtepu8_epi16, _mm256_cvtepu8_epi32,
+    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhi_epu16,
+    _mm256_mullo_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_setr_epi16, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
+    _mm256_sign_epi16, _mm256_slli_epi16, _mm256_srl_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_sub_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 use nc_common::PlaneView;
 
@@ -225,23 +225,8 @@ pub(crate) unsafe fn h264_forward_quantize_chroma_pixels(
 pub(super) fn install(table: &mut CodecTxfmFns) {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_8x8 = quantize8_words;
 }
-
-const QUANT_WORDS_8X8: [[i16; 64]; 6] = {
-    let mut out = [[0; 64]; 6];
-    let mut q = 0;
-    while q < 6 {
-        let mut i = 0;
-        while i < 64 {
-            let factor = QUANT_MF_8X8_POS[q][i];
-            assert!(factor <= i16::MAX as i32);
-            out[q][i] = factor as i16;
-            i += 1;
-        }
-        q += 1;
-    }
-    out
-};
 
 /// `OpenH264`'s `WelsQuantFour4x4_avx2` keeps 16 coefficients in words.
 /// Preserve this encoder's post-multiply offset by carrying from the low
@@ -260,7 +245,7 @@ unsafe fn quantize8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
         .as_chunks_mut::<16>()
         .0
         .iter_mut()
-        .zip(QUANT_WORDS_8X8[q.rem].as_chunks::<16>().0)
+        .zip(q.quant_mf_8x8_words().as_chunks::<16>().0)
     {
         // SAFETY: both chunks are one full vector.
         let (raw, scale) = unsafe {
@@ -299,7 +284,43 @@ unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64])
         let input = unsafe { core::slice::from_raw_parts(residual.as_ptr().add(r * stride), 8) };
         *row = I32x8::load_i16(input);
     }
-    let columns = transpose_i32x8(&rows);
+    h264_forward_8x8_rows(&rows, out);
+}
+
+/// # Safety
+/// AVX2 is enabled and the source view covers eight rows of eight samples.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn h264_forward_8x8_pixels(
+    src: &PlaneView<'_>,
+    pred: &[u8; 64],
+    out: &mut [i16; 64],
+) {
+    let source = src.data().as_ptr();
+    let stride = src.stride();
+    let mut rows = [I32x8::splat(0); 8];
+    for (r, row) in rows.iter_mut().enumerate() {
+        // SAFETY: each source and predictor row contains eight bytes.
+        let (source_row, prediction_row) = unsafe {
+            (
+                _mm_loadl_epi64(source.add(r * stride).cast()),
+                _mm_loadl_epi64(pred.as_ptr().add(r * 8).cast()),
+            )
+        };
+        *row = I32x8(_mm256_sub_epi32(
+            _mm256_cvtepu8_epi32(source_row),
+            _mm256_cvtepu8_epi32(prediction_row),
+        ));
+    }
+    h264_forward_8x8_rows(&rows, out);
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "keep the input rows in transform registers"
+)]
+#[inline(always)]
+fn h264_forward_8x8_rows(rows: &[I32x8; 8], out: &mut [i16; 64]) {
+    let columns = transpose_i32x8(rows);
     let mut coefficients = [I32x8::splat(0); 8];
     H264Fdct8Paired::apply(&columns, &mut coefficients);
     let rows = transpose_i32x8(&coefficients);

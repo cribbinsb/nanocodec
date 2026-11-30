@@ -540,10 +540,7 @@ pub(super) fn inverse_transform_add_simd(
                 mixed8_x86::try_add,
             );
             #[cfg(target_arch = "aarch64")]
-            let (supports_mixed, add_mixed) = (
-                matches!(dsp.isa(), Isa::Neon | Isa::Sve2),
-                mixed8_neon::try_add,
-            );
+            let (supports_mixed, add_mixed) = (dsp.isa().has_neon(), mixed8_neon::try_add);
 
             if size == RectTxSize::Tx8x8
                 && supports_mixed

@@ -9,9 +9,16 @@ use crate::simd::avx2::{I16x8, I16x16};
 ///
 /// The CPU must support AVX2 (`Isa::Avx2.is_supported()`).
 pub(crate) unsafe fn sao_fns() -> SaoFns {
+    let stats = if std::arch::is_x86_feature_detected!("popcnt") {
+        super::avx2_stats::stats
+    } else {
+        stats
+    };
     SaoFns { stats, apply, band }
 }
 
+// Keep the generic fallback out of the packed kernel's LTO stack frame.
+#[inline(never)]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn stats(
     src: &[u8],

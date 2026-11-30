@@ -168,14 +168,15 @@ def test_a_following_local_scorer_waits_for_a_busy_gpu_instead_of_ending(tmp_pat
     (tmp_path / "jobs.json").write_text("[]")
     passes = []
 
-    def run_pass(run, base, todo, work, workers):
+    def run_pass(run, base, todo, work, workers, tool):
         passes.append(work.name)
         if len(passes) == 1:
             raise localscore.GpuBusy("the GPU scoring service is busy: queue full")
         return work / "scores.jsonl"
     todo = [[{"id": "a|clip"}]]
     monkeypatch.setattr(localscore, "proven", lambda identity: True)
-    monkeypatch.setattr(localscore, "scorer_identity", lambda: "build")
+    monkeypatch.setattr(localscore, "scorer_tool", lambda: tmp_path / "vmaf")
+    monkeypatch.setattr(localscore, "scorer_identity", lambda tool: "build")
     monkeypatch.setattr(localscore, "unscored", lambda *args: todo.pop(0) if todo else [])
     monkeypatch.setattr(localscore, "run_pass", run_pass)
     monkeypatch.setattr(localscore, "merge_pass", lambda base, scores: 1)

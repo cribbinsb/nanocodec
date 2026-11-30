@@ -84,7 +84,7 @@ macro_rules! width_kernels {
             out_stride: usize,
             h: usize,
         ) -> u32 {
-            // SAFETY: SIMD128 is enabled for the whole build.
+            // SAFETY: SIMD128 is enabled and dispatch validated the buffers.
             unsafe {
                 generic::residual::<$lanes, $width, SUM_ABS>(
                     src,
@@ -260,5 +260,11 @@ unsafe fn sse_8x8_row(
 
 unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) -> u64 {
     // SAFETY: the dispatch verifies the ISA and that both planes match.
-    unsafe { generic::plane_sse::<I16x8>(a, b) }
+    unsafe {
+        if a.width() < 8 {
+            generic::plane_sse::<I16x4>(a, b)
+        } else {
+            generic::plane_sse::<I16x8>(a, b)
+        }
+    }
 }

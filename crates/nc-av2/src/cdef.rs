@@ -600,6 +600,10 @@ fn filtered_units(
     indices: &StrengthIndices,
     with_directions: bool,
 ) -> Vec<Unit> {
+    #[cfg(target_arch = "x86_64")]
+    if with_directions && dsp.isa() == nc_dsp::Isa::Avx512 {
+        return filtered_units_icl(dsp, luma, state, indices);
+    }
     let mut units = Vec::new();
     for y in (0..luma.height()).step_by(UNIT) {
         for x in (0..luma.width()).step_by(UNIT) {
@@ -623,6 +627,33 @@ fn filtered_units(
             });
         }
     }
+    units
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn filtered_units_icl(
+    dsp: &Dsp,
+    luma: &PlaneView<'_>,
+    state: &BlockState,
+    indices: &StrengthIndices,
+) -> Vec<Unit> {
+    let coded = (0..luma.height()).step_by(UNIT).flat_map(|y| {
+        (0..luma.width()).step_by(UNIT).filter_map(move |x| {
+            let set = indices.get(x, y)?;
+            (!state.skips_transform(x, y)).then_some(((x, y), set))
+        })
+    });
+    let mut units = Vec::new();
+    dsp.cdef_visit_directions(luma, coded, |(x, y), set, (dir, var)| {
+        units.push(Unit {
+            x,
+            y,
+            dir,
+            var,
+            set,
+        });
+    });
     units
 }
 

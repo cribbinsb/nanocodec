@@ -68,10 +68,12 @@ quant.trellis = 0
 # engine values.
 quant.trellis_key = 0
 vp9.shave_gap = 8
-# Rate-scaling audit 2026-11-28 (docs/analysis/rate-scaling-audit-2026-11-28.md): depth removal and the non-base shortcuts stop
-# below relative quantizer 0.5 (qindex 128): 4-9 Mbit/s 720p BD -4.4 %, 300-800 kbit/s -0.6 %.
+# Rate-scaling gates (c59f979bc): depth removal (here) and the non-base shortcuts (VP9's
+# default since 2026-11-29, backend DEFAULT_PARAMS) stop below relative quantizer 0.5 (qindex 128). Replayed 2026-11-29 on the 11-23 baseline plus
+# startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md
+# "VP9 replay chain"): k 0.279, J -0.46 %, CPU +0.77 % (c8i) / +0.62 % (c8g), score -0.24
+# [-0.61, +0.04] / -0.28 [-0.66, +0.01], IMPROVES THE FRONT.
 planner.depth_removal_min_quantizer = 0.5
-decision.nonbase_min_quantizer = 0.5
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
@@ -97,9 +99,6 @@ vp9.inter_max_tx_log2 = 4
 # Inter blocks code their largest transform only (+4.8 / -6.2%; with the
 # 16x16 cap together -12.9%).
 vp9.inter_tx_depth = 1
-# Non-base frames of the QP cadence (3 of 4) skip the loop filter
-# (+3.4 / -4.4%; long GOP in the handoff).
-nonbase.vp9.filter_level_scale = 0.4404
 #
 # Round 2: libvpx's real-time encoder (vp9_pickmode.c, BSD; reimplemented).
 # Transform blocks under its variance thresholds skip the transform, coding
@@ -160,9 +159,6 @@ vp9.intra_rd_candidates = 1
 # inter-intra transform depth (+3.1%), structure (+2.6%).
 decision.intra_gate_variance = 6.857
 vp9.intra_mode_estimate = 1
-vp9.chroma_delta_q = -7
-vp9.chroma_delta_q_coarse = 0
-vp9.chroma_delta_gap_slope = 3
 rate.prekey_quiet = 1
 rate.period_ceiling = 1
 rate.key_still_boost = 6
@@ -210,25 +206,3 @@ rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 
-# The bilinear ranking's winner refinement gate adapts per clip and frame role (adapt.refine,
-# as on H.264 Veryfast; docs/analysis/adaptive-thresholds-2026-11-23.md). nceval.train
-# 2026-11-23 vs fa55faa23 at k 0.3258, CPU on its own encodes (key1 -1.34 %, 1/150 -1.13 %,
-# 1/300 +0.06 %): L3 J -0.35 % [-0.42, -0.29], final check -0.20 % [-0.31, -0.08], both BETTER.
-adapt.refine = 1
-adapt.refine_target = 0.02
-
-# Fixed QP only (`fixed_qp.`, 2026-11-24, Brief 19 Step 4; docs/analysis/fixed-qp-fast-rungs-2026-11-24.md):
-# period-8 fixed-QP cadence (base boost 4, no start-up cadence), coarser moving keys
-# (`rate.fixed_qp_moving_key = 6`), and fine-quantizer depth-removal floor (`0.86`).
-# nceval.fixedqp ab (draw fixedqp-2026-11-24, n=24): 150 f J -3.6% [-4.4, -2.3],
-# 600 f J -5.2% [-5.8, -3.5]; fixed-QP CPU (aws_cpu_ab, c8i / c8g): +7.95% / +6.18%
-# (mean +7.07%; -0.74% J / 1% CPU vs front slope -0.177). CBR streams are byte-identical.
-fixed_qp.rate.cadence_period = 8
-fixed_qp.rate.cadence_base_boost = 4
-fixed_qp.rate.cadence_startup_period = 0
-fixed_qp.rate.fixed_qp_moving_key = 6
-fixed_qp.planner.depth_removal_min_quantizer = 0.86
-# The Default's `persist.reuse_keys` 0 (2026-11-27) is not screened on this rung: the engine value.
-persist.reuse_keys = 2
-# The split override (2026-11-27) is off here: final 600f +0.17 % J [+0.06, +0.27] (1/150).
-planner.split_override = 0

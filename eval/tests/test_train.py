@@ -174,7 +174,8 @@ def test_a_passing_unit_is_marked_recorded_and_printed(world, capsys):
     assert "a.x = 2" in (frozen / "presets/h264/fast.toml").read_text()
     idea = next(i for i in levers_ideas.load_ideas() if i["idea"] == "idea-a")
     assert idea["rows"] and "PASS" in idea["reason"]
-    assert {r["level"] for r in levers.load()} == {"L3"}
+    # the fake run carries no CPU, so its row is kept apart from the ledger (levers.record)
+    assert {r["level"] for r in levers.read_rows(levers.unpriced_path())} == {"L3"}
 
 
 def test_an_identical_l3_defers_to_a_better_final_check(world):

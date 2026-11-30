@@ -372,7 +372,7 @@ mod tests {
         const DESCRIPTOR_ID: u8 = 3;
         for codec in ["h264", "hevc", "vvc", "av1", "vp9"] {
             let mut encoder = BrowserEncoder::new(
-                codec, 64, 64, 30, 30, 30, "medium", None, false, None, None, None,
+                codec, 64, 64, 30, 30, 30, "medium", None, false, None, None, None, None,
             )
             .unwrap();
             let mut sender = RtpSender::new(codec, 1200, DESCRIPTOR_ID).unwrap();
@@ -428,6 +428,7 @@ mod tests {
             "medium",
             Some("layers.count=2\nlayers.adaptive=0".into()),
             false,
+            None,
             None,
             None,
             None,

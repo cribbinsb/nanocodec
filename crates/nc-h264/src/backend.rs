@@ -17,10 +17,10 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, EncoderConfig, FramePlan,
-    FrameType, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk, ReferenceChoice,
-    RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector, reference_slots,
-    uses_long_term_slot,
+    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, DecisionParams, EncoderConfig,
+    FramePlan, FrameType, IntraGate, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk,
+    ReferenceChoice, RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector,
+    reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -60,12 +60,16 @@ use stress::RandomSyntax;
 /// Macroblock size.
 const MB_LOG2: u8 = 4;
 const MB_SIZE: usize = 1 << MB_LOG2;
+/// Luma samples of a macroblock, the area the `I_NxN` gates are per sample of.
+const MB_SAMPLES: f32 = (MB_SIZE * MB_SIZE) as f32;
 /// The directional intra estimate's sub-block in P macroblocks (`Intra_8x8`).
 const INTRA_ESTIMATE_LOG2: u8 = 3;
-/// The QP whose √λ the fixed `I_NxN` gates are scaled from
-/// (`h264.intra_nxn_gate_lambda`): the middle of the ladder's P-frame QPs,
-/// where the fixed gates were tuned.
-const INTRA_NXN_GATE_QP: u8 = 36;
+/// The `Intra_4x4` gate over the `Intra_8x8` one in the λ form
+/// (`decision.intra_split_lambdas`): `Intra_4x4` codes four times the mode
+/// decisions of `Intra_8x8` and is tried after it, so it must find more
+/// error to pay. 2.5 is the ratio of the fixed gates the presets were tuned
+/// with (24.31 and 9.6 SATD/sample, `H264Params` and `DEFAULT_PARAMS`).
+const INTRA_4X4_LAMBDA_RATIO: f32 = 2.5;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
@@ -142,7 +146,8 @@ nc_encoder::param_group! {
         /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
         /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
         /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
-        subpel_skip_lambda: 0.4, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        subpel_skip_lambda: 0.0, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
@@ -242,16 +247,6 @@ nc_encoder::param_group! {
             "Intra_8x8 macroblocks (8x8 transform; rounded): 0 never, 1 in key frames, 2 in every frame; higher is slower, better intra",
         intra8x8_gate_satd: 24.314_306, [0.0, 64.0],
             "with intra8x8, Intra_8x8 tried only above this Intra_16x16 SATD/sample: higher is faster",
-        /// The fixed `I_NxN` gates (`intra4x4_gate_satd`,
-        /// `intra8x8_gate_satd`) admit the same macroblocks at every QP and
-        /// contrast: on dark or low-contrast video no `Intra_16x16`
-        /// prediction reaches them, so P-frame intra stays 16x16 where x264
-        /// codes a third of it `Intra_8x8` (docs/handoff/rd-depth.md).
-        /// Positive values replace each gate with this multiple of its
-        /// value over √λ at QP 36 (the QP the fixed gates were tuned
-        /// around), so both keep their ratio and follow the quantiser.
-        intra_nxn_gate_lambda: 0.0, [0.0, 4.0],
-            "if > 0, the Intra_4x4 and Intra_8x8 gates scale with sqrt(lambda) (this multiple of their QP 36 values; replaces the fixed gates): lower tries I_NxN more",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// `Intra_8x8` blocks by squared error plus λ times their CABAC bits
@@ -311,7 +306,8 @@ nc_encoder::param_group! {
         /// -1.24 % [-1.66, -0.61]; faster quality L1 -2.63 %, check -3.40 %
         /// [-4.92, -2.39]. A perceptual trade: PSNR-YUV loses, VMAF v1 and
         /// MS-SSIM gain (medium L1 quality +1.6 / -2.5 / -3.2 %).
-        scaling_list: 1.0, [0.0, 1.0],
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        scaling_list: 0.0, [0.0, 1.0],
             "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
         /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
         /// (squared error of all three planes after quantisation plus λ
@@ -365,6 +361,10 @@ const NAL_REF_IDC_SHIFT: u8 = 5;
 /// bodycam -1.1%, lowlight -0.8%, worst-1% Y -2.1%; crowd and static
 /// byte-identical, no guard tripped).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
+    // 0.90 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.072,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -501,6 +501,9 @@ pub struct H264Backend {
     exact_luma: Cell<Option<ExactLuma>>,
     /// Tunable heuristics.
     tuning: H264Params,
+    /// The shared `I_NxN` gate's multiple (`decision.intra_split_lambdas`;
+    /// 0: the fixed `h264.intra*_gate_satd`).
+    intra_split_lambdas: f32,
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
@@ -513,6 +516,13 @@ pub struct H264Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
+    /// The source tile energies of the macroblock the final stage last
+    /// priced, kept across its candidates (`nc_encoder::SourceEnergies`).
+    psy_source: std::cell::RefCell<nc_encoder::SourceEnergies>,
     /// `quant.trellis`: trellis quantisation of coded residuals.
     trellis: Option<H264Trellis>,
     /// `quant.rd_trim`: rate-aware trimming of inter macroblocks' coded
@@ -743,9 +753,8 @@ impl H264Backend {
         let dc_only = self.slice == SliceKind::P && self.tuning.inter_intra_dc_only >= 0.5;
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred, dc_only);
         // Lambda is in the squared-error domain, SATD is not.
-        // I_NxN is only searched where Intra_16x16 predicts poorly (a gate
-        // per block size): a
-        // smooth macroblock gains nothing from per-block directions. Quick
+        // I_NxN is only searched where Intra_16x16 predicts poorly (the
+        // shared intra gate, one per block size): a smooth macroblock gains nothing from per-block directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
         // I_NxN may read the macroblock above-right (§8.3.1.2, §8.3.2.2),
@@ -756,10 +765,11 @@ impl H264Backend {
             .refresh
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(&block));
-        let gate_scale = self.intra_nxn_gate_scale();
-        let above = |gate: f32| modes.luma_satd as f32 >= gate * gate_scale * 256.0;
-        let try_4x4 = above(self.tuning.intra4x4_gate_satd);
-        let try_8x8 = self.intra_8x8_covers(self.slice) && above(self.tuning.intra8x8_gate_satd);
+        let (gate_8x8, gate_4x4) = self.intra_nxn_gates();
+        let admits =
+            |gate: IntraGate| gate.admits(modes.luma_satd as f32, MB_SAMPLES, self.satd_lambda);
+        let try_4x4 = admits(gate_4x4);
+        let try_8x8 = admits(gate_8x8);
         if refresh_edge || !(try_4x4 || try_8x8) {
             return (MbChoice::Intra16x16(modes), modes.luma_satd as f32);
         }
@@ -924,16 +934,21 @@ impl H264Backend {
             + self.satd_lambda * self.mode_bits(block, &PredictionMode::Inter(mv))
     }
 
-    /// The factor on the fixed `I_NxN` SATD gates: 1, or with
-    /// `h264.intra_nxn_gate_lambda` that multiple of √λ relative to √λ at
-    /// [`INTRA_NXN_GATE_QP`].
-    fn intra_nxn_gate_scale(&self) -> f32 {
-        let multiple = self.tuning.intra_nxn_gate_lambda;
-        if multiple > 0.0 {
-            multiple * self.satd_lambda / self.weights_at(INTRA_NXN_GATE_QP).1
-        } else {
-            1.0
-        }
+    /// The `Intra_8x8` and `Intra_4x4` gates of the current slice on the
+    /// best `Intra_16x16` SATD ([`IntraGate`], in the SATD domain):
+    /// `decision.intra_split_lambdas` λ per sample where set (`Intra_4x4`
+    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it), else the fixed
+    /// `h264.intra*_gate_satd`; `Intra_8x8` closed in slices
+    /// `h264.intra8x8` leaves it out of.
+    fn intra_nxn_gates(&self) -> (IntraGate, IntraGate) {
+        let lambdas = self.intra_split_lambdas;
+        let gate_8x8 = IntraGate::new(lambdas, self.tuning.intra8x8_gate_satd)
+            .open_if(self.intra_8x8_covers(self.slice));
+        let gate_4x4 = IntraGate::new(
+            lambdas * INTRA_4X4_LAMBDA_RATIO,
+            self.tuning.intra4x4_gate_satd,
+        );
+        (gate_8x8, gate_4x4)
     }
 
     /// Whether `Intra_8x8` is tried in a `slice` (`h264.intra8x8`: 1 in key
@@ -1479,7 +1494,7 @@ impl H264Backend {
                 trial,
                 x,
                 y,
-                inter_residual_kind(zero),
+                (inter_residual_kind(zero), false),
                 &self.quantizers,
                 zero,
                 &mut residual,
@@ -1561,7 +1576,7 @@ impl H264Backend {
                 pred,
                 x,
                 y,
-                ResidualKind::Intra16x16,
+                (ResidualKind::Intra16x16, false),
                 &self.quantizers,
                 ResidualSkip::NONE,
                 residual,
@@ -1570,15 +1585,28 @@ impl H264Backend {
                 if zero.all() {
                     residual.reset(ResidualKind::Inter);
                 } else {
+                    let kind = self
+                        .random
+                        .as_ref()
+                        .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind);
+                    // Preserve the raw transform for scaled blocks that need refinement.
+                    let retain_coefficients = kind == ResidualKind::Inter8x8
+                        && self.params.scaling_lists
+                        && self.lambda_scale <= 1.0
+                        && self.random.is_none()
+                        && match &self.trellis {
+                            Some(trellis) => trellis.covers(kind, self.slice, &self.tuning),
+                            None => self
+                                .rd_trim
+                                .is_some_and(|trim| trim.covers(self.slice == SliceKind::I)),
+                        };
                     transform_macroblock(
                         &self.dsp,
                         source,
                         pred,
                         x,
                         y,
-                        self.random
-                            .as_ref()
-                            .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind),
+                        (kind, retain_coefficients),
                         &self.quantizers,
                         zero,
                         residual,
@@ -1976,7 +2004,7 @@ impl H264Backend {
             pred,
             x,
             y,
-            ResidualKind::Inter,
+            (ResidualKind::Inter, false),
             &self.quantizers,
             ResidualSkip {
                 chroma: [true; 2],
@@ -2413,6 +2441,7 @@ impl H264Backend {
 #[derive(Debug, Clone)]
 struct LightTuning {
     tuning: H264Params,
+    intra_split_lambdas: f32,
     quantizer_cache: Vec<Option<MbQuantizers>>,
     /// Whether the backend's own `tuning` holds these settings.
     in_use: bool,
@@ -2453,7 +2482,6 @@ macroblock_settings!(
     split_refine_mv16,
     intra4x4_gate_satd,
     intra8x8_gate_satd,
-    intra_nxn_gate_lambda,
     inter_intra_dc_only,
     subpel_skip_variance,
     subpel_skip_lambda,
@@ -2518,6 +2546,8 @@ impl H264Params {
 }
 
 impl CodecBackend for H264Backend {
+    type LeafChoices = ();
+
     // The second reference is a long-term frame (`references.rs`), named by
     // its long-term index whatever its age; a held one is marked again within
     // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the
@@ -2560,25 +2590,16 @@ impl CodecBackend for H264Backend {
     /// `H264Params` defaults (measured together; validated for H.264 only).
     // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
     // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
-    // 0.8 λ, and the key 9 QP finer than the P frames, 7 QP coarser under
-    // camera motion (so a moving camera's key stays 2 finer, as at 8 / 6).
-    // 8 / 6 until 2026-11-24, then 10 / 8 (Brief 20), screened at four
-    // quantizers walked to the ladder's rates; the benchmark's six base
-    // quantizers showed 10 / 8 past the optimum (held-out "ours" Fixed QP,
-    // medium +0.8 % BD-J [+0.4, +1.2], n=97, the evidence, not the tuning
-    // set). Re-screened on those quantizers (nceval.fixedqp ab, BD-J, draw
-    // fixedqp-2026-11-25, n=24) against 10 / 8: 9 / 7 at 150 f medium -0.35 %
-    // [-0.73, -0.07], slow -0.44 % [-0.81, -0.14], slower -0.39 % [-0.79,
-    // -0.09]; at 300 f medium -0.23 % [-0.58, +0.05]. 8 / 6: -0.47 % [-1.31,
-    // +0.14] at 150 f but -0.15 % [-0.93, +0.45] at 300 f; 7 / 5 and 6 / 4
-    // worse. Key frames only: no P-frame work changes. CBR is untouched.
-    // docs/analysis/benchmark-anomalies-2026-11-25.md.
+    // 0.8 λ, and the key 8 QP finer than the P frames (6). Fixed QP, matched
+    // QP (nceval.fixedqp, 14-16 pool clips): draw fixedqp-2026-11-14 J -1.9%
+    // [-2.9, -0.8], draw fixedqp-2026-11-14-second -2.9% [-4.6, -1.6]; each
+    // alone -0.4..-1.7%. docs/analysis/fixed-qp-gap-2026-11-14.md
+    // "fixed-QP profile". The Fast presets pin it off.
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
         ("rate.cadence_leaf_penalty", 2.0),
         ("rate.cadence_scale", 1.0),
         ("decision.base_lambda_scale", 0.8),
-        ("h264.keyframe_qp_offset", 9.0),
-        ("rate.fixed_qp_moving_key", 7.0),
+        ("h264.keyframe_qp_offset", 8.0),
     ];
 
     /// The high-quality picture is the long-term one beside the layer
@@ -2588,21 +2609,21 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at their own quantizer, without the reuse term's finer
-        // still cells (`reuse.rs`; owner, 2026-11-27: smaller periodic keys at
-        // neutral J). Final check (medium, 600 f keys every 150 and 900 f keys
-        // every 300, draw 2026-11-27, --strict-buffer): J -0.05% [-0.13, +0.02],
-        // no guard; FourPeople 854x480 400 kbps, keys every 150: 25.3 -> 18.2 KB.
-        // The other presets pin 2 until screened.
-        ("persist.reuse_keys", 0.0),
-        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
-        // (`rate.key_cap_buffer_first`). Cap 1.0 on the first key too passed the train (L3 -0.14 %,
-        // final check -0.77 %) but failed `static_recovery`'s layered H.264 Default check (the
-        // undisturbed stream's larger first key: 3.3 dB over the 2.5 dB bound); with the first key
-        // at 0.8 it passes 13/13. nceval.train at both key shares (base 29f3c5a22, front k): L3
-        // byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and
-        // 1/300 (-1.19 / -0.25 %). Fast and faster set the first key at 1.0 (passed with it).
-        ("rate.key_cap_buffer_first", 0.8),
+        // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
+        // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
+        // the owner's key-frame allowance (a change that only makes keys smaller may score up to
+        // +0.3; docs/analysis/remediation-2026-11-28.md "High priority: key-frame size repairs").
+        // Timed screens on eed4ca3f7, score c8i / c8g: veryfast +0.21 / +0.12, fast +0.09 /
+        // +0.11, medium +0.08 / +0.08, slower +0.27 / +0.27. 0.7 holds at fast and medium
+        // (+0.15 / +0.12, +0.17 / +0.19) but not at the ends (veryfast +0.24 / +0.39, slower
+        // +0.36 / +0.36); 0.4 failed at every rung (medium +0.55 / +0.57).
+        ("rate.key_cap_buffer", 0.85),
+        ("rate.key_cap_buffer_still", 1.0),
+        // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
+        // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
+        // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first
+        // key's setup (cap, refinement) is the engine's uniform one (docs/handoff/key-frame-size.md).
+        ("h264.scaling_list", 1.0),
         // The residual DC error in the inter vector ranking. Codec reason:
         // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary
         // coefficient (only Intra 16x16 and chroma have a separate DC
@@ -2651,15 +2672,6 @@ impl CodecBackend for H264Backend {
         // The legacy sub-sample move biases (the engine defaults moved to
         // AV1's quality point).
         ("decision.subpel_fractional_bias", 1.1),
-        // Psychovisual term (`nc_encoder::psy`): J_real full TRAIN (18 clips,
-        // CBR ladder) quality -1.1% (full -0.8%, low -1.4%; NEG -1.7%,
-        // MS-SSIM -1.0%, PSNR-YUV +0.1%; pan -1.7/-3.3%), no guards, for
-        // +2.7% P-frame instructions: J -0.56% at H.264's Default k 0.2.
-        // Long single-key runs (crowd_mot20_02 1500 f at 600 kbps,
-        // static_chirla 1800 f at 300 kbps): per-third PSNR-Y within
-        // ±0.1 dB, no drift. HEVC 0.25 lost (proxy-4 +1.3%), so it is
-        // H.264's only.
-        ("decision.psy_strength", 0.25),
         // The Default's quality set (2026-11-10, docs/handoff/h264.md
         // "Default quality set"): CPU spent where J_real at k 0.1 pays,
         // toward Default = 1.4x H.264 Fast. Single levers, J_real proxy-6
@@ -2721,14 +2733,6 @@ impl CodecBackend for H264Backend {
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
-        // MC-confidence QP concentration on cadence base frames off (the engine's
-        // `rate.base_mc_aq_qp` 4, e26b2447d, was adopted on a 150-frame L3 without CPU):
-        // for H.264 it costs 2-4.6 % CPU and loses quality. Off, quick draw 2026-11-28:
-        // medium L1 J -0.57 % [-1.03, -0.11], long probe -0.47 % [-1.42, -0.12]; fast
-        // L1 -0.16 % [-0.72, +0.35], probe -0.14 %; CPU c8i medium -1.85 / -4.15 %,
-        // fast -4.39 / -4.03 %, c8g medium -2.08 / -4.24 %, fast -4.58 / -4.58 %
-        // (keys every 150 / 300).
-        ("rate.base_mc_aq_qp", 0.0),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample
         // quadrant vectors that agree with the 16x16 one still hide the
@@ -2747,7 +2751,7 @@ impl CodecBackend for H264Backend {
         // -1.3%, bodycam and pan +0.4%), no guard. Fixed QP 26-38: Riverbed
         // -7.8% PSNR-YUV BD; key frames -5..-12%. CPU: P frames host +2.7%
         // (mean of two QP sets), Jetson crowd +2.2% instructions; key frames
-        // +28%. H.264 Fast and H.264 Faster pin it off.
+        // +28%. Veryfast pins 1 (no P-frame Intra_8x8, 2026-11-30 below).
         ("h264.intra8x8", 2.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
         // h264-default-eq2-2026-11-11, equal x86 CPU): Intra_8x8 only above
@@ -2757,6 +2761,14 @@ impl CodecBackend for H264Backend {
         // [-1.03, -0.37], no guard; CPU x86 -0.3%, Jetson cycles -1.7%.
         // H.264 Fast, Faster and Veryfast pin the old values.
         ("h264.intra8x8_gate_satd", 9.6),
+        // The shared λ-scaled I_NxN gate (`nc_encoder::IntraGate`) in place of the fixed SATD
+        // gates above, from faster to slower (veryfast keeps the fixed form and no P-frame
+        // Intra_8x8): 0.651 is 9.6 SATD/sample over the SATD-domain λ at QP 36, the fixed gate
+        // where it was tuned. nceval.quick --unify (draw 2026-11-30, 62 clips, c8i and c8g
+        // timed): faster with P-frame Intra_8x8 -1.13 (upper -0.80), medium -0.46 (-0.20), slow
+        // +0.10 (+0.26), slower -0.43 (-0.24); veryfast failed (+0.35 upper, one videocall
+        // clip +18 %). Perceptual-feature audit 2026-11-30, section 3.4.
+        ("decision.intra_split_lambdas", 0.651),
         // A quality arm, jointly tuned (Default/Fast CPU separation was 1.37x
         // against the 1.5x bar; study h264-default-arms-2026-11-13, (J, CPU)
         // front at k 0.1): intra modes chosen by coded cost in every frame
@@ -2881,6 +2893,7 @@ impl CodecBackend for H264Backend {
         let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
             tuning,
+            intra_split_lambdas: DecisionParams::from_overrides(&config.params).intra_split_lambdas,
             light: None,
             refresh: None,
             mc: McKernels::new(&dsp),
@@ -2940,6 +2953,8 @@ impl CodecBackend for H264Backend {
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
             random: None,
+            psy_rd: None,
+            psy_source: std::cell::RefCell::default(),
             trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
         })
@@ -2952,6 +2967,7 @@ impl CodecBackend for H264Backend {
             self.quantizer_cache.fill(None);
         }
         self.tuning = tuning;
+        self.intra_split_lambdas = DecisionParams::from_overrides(params).intra_split_lambdas;
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -2963,6 +2979,7 @@ impl CodecBackend for H264Backend {
             tuning: self
                 .tuning
                 .with_macroblock_settings(&H264Params::from_overrides(overrides)),
+            intra_split_lambdas: DecisionParams::from_overrides(overrides).intra_split_lambdas,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             in_use: false,
         });
@@ -2973,6 +2990,10 @@ impl CodecBackend for H264Backend {
             return;
         };
         std::mem::swap(&mut self.tuning, &mut other.tuning);
+        std::mem::swap(
+            &mut self.intra_split_lambdas,
+            &mut other.intra_split_lambdas,
+        );
         other.in_use = light;
         if !self.tuning.same_quantizers(&other.tuning) {
             std::mem::swap(&mut self.quantizer_cache, &mut other.quantizer_cache);
@@ -3268,6 +3289,11 @@ impl CodecBackend for H264Backend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
+        self.psy_source.get_mut().clear();
     }
 
     /// The pricing counts CABAC bits; random decisions bypass it.

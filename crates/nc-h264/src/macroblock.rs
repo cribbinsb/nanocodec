@@ -373,9 +373,10 @@ pub struct Residual {
     pub cbp_chroma: u8,
     /// Pre-quantization luma for trellis and rate trimming. In the 4x4
     /// modes these are the forward coefficients in the same raster block
-    /// order as `luma`. In Inter8x8 this holds the pixel residual, since
-    /// that forward kernel already fuses quantization.
+    /// order as `luma`. In Inter8x8 it holds either the raster residual
+    /// or four retained 8x8 transforms in raster quadrant order.
     luma_input: [[i16; 16]; 16],
+    retained_8x8: bool,
 }
 
 impl Residual {
@@ -392,6 +393,7 @@ impl Residual {
         self.chroma_dc = [[0; 4]; 2];
         self.cbp_luma = 0;
         self.cbp_chroma = CBP_CHROMA_NONE;
+        self.retained_8x8 = false;
     }
 
     /// An empty inter residual (`cbp_luma == 0`, `cbp_chroma == NONE`).
@@ -405,6 +407,7 @@ impl Residual {
         cbp_luma: 0,
         cbp_chroma: CBP_CHROMA_NONE,
         luma_input: [[0; 16]; 16],
+        retained_8x8: false,
     };
 
     /// A residual of `kind` with nothing coded.
@@ -419,6 +422,7 @@ impl Residual {
             cbp_luma: 0,
             cbp_chroma: CBP_CHROMA_NONE,
             luma_input: [[0; 16]; 16],
+            retained_8x8: false,
         }
     }
 
@@ -567,7 +571,7 @@ pub fn transform_macroblock(
     pred: &Prediction,
     x: usize,
     y: usize,
-    kind: ResidualKind,
+    (kind, retain_coefficients): (ResidualKind, bool),
     quantizers: &MbQuantizers,
     zero: ResidualSkip,
     out: &mut Residual,
@@ -594,7 +598,7 @@ pub fn transform_macroblock(
         source,
         &pred.luma,
         (x, y),
-        kind,
+        (kind, retain_coefficients),
         quantizers,
         zero.luma_quadrants,
         out,
@@ -621,7 +625,7 @@ pub fn transform_luma(
     source: &Picture,
     luma: &[u8; MB * MB],
     (x, y): (usize, usize),
-    kind: ResidualKind,
+    (kind, retain_coefficients): (ResidualKind, bool),
     quantizers: &MbQuantizers,
     zero_quadrants: u8,
     out: &mut Residual,
@@ -633,10 +637,22 @@ pub fn transform_luma(
         let size = BlockSize::new(MB, MB).expect("macroblock is a kernel size");
         let samples = out.luma_input.as_flattened_mut();
         dsp.residual(size, &src, &pred, samples, MB);
-        // Keep the omitted quadrants while dispatching the remaining
-        // transforms and quantisation together, once per macroblock.
-        let mut nonzero =
-            dsp.h264_forward_quantize_mb(samples, MB, zero_quadrants, luma_q, &mut out.luma_8x8);
+        let mut nonzero = if retain_coefficients {
+            let coefficients = samples
+                .as_chunks_mut::<64>()
+                .0
+                .try_into()
+                .expect("four 8x8 quadrants");
+            out.retained_8x8 = true;
+            dsp.h264_forward_quantize_mb_retaining(
+                coefficients,
+                zero_quadrants,
+                luma_q,
+                &mut out.luma_8x8,
+            )
+        } else {
+            dsp.h264_forward_quantize_mb(samples, MB, zero_quadrants, luma_q, &mut out.luma_8x8)
+        };
         if min_level > NO_DEAD_ZONE {
             for (block, count) in out.luma_8x8.iter_mut().zip(&mut nonzero) {
                 if *count > 0 {
@@ -692,6 +708,24 @@ pub fn transform_luma(
             unreachable!("I_NxN luma is coded block by block")
         }
     };
+}
+
+/// Both refinement paths need the exact coefficients before quantisation.
+#[inline]
+fn luma_8x8_coefficients<'a>(
+    dsp: &Dsp,
+    input: &'a [[i16; 16]; 16],
+    retained: bool,
+    quadrant: usize,
+    scratch: &'a mut [i16; 64],
+) -> &'a [i16; 64] {
+    let input = input.as_flattened();
+    if retained {
+        return &input.as_chunks::<64>().0[quadrant];
+    }
+    let (x, y) = (MB / 2 * (quadrant % 2), MB / 2 * (quadrant / 2));
+    dsp.h264_forward_8x8(&input[y * MB + x..], MB, scratch);
+    scratch
 }
 
 /// What trellis quantisation (`quant.trellis`) of a macroblock's residual
@@ -776,22 +810,18 @@ pub fn trellis_luma(
     } = trellis.settings;
     if out.kind == ResidualKind::Inter8x8 {
         let scale = scale_8x8(luma_q);
+        let mut scratch = [0; 64];
         for b8 in 0..4 {
             if (out.cbp_luma >> b8) & 1 == 0 {
                 continue;
             }
-            let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
-            let mut coeffs = [0; 64];
-            dsp.h264_forward_8x8(
-                &out.luma_input.as_flattened()[qy * MB + qx..],
-                MB,
-                &mut coeffs,
-            );
+            let coeffs =
+                luma_8x8_coefficients(dsp, &out.luma_input, out.retained_8x8, b8, &mut scratch);
             let mut model = RateModel::new(bins, TrellisBlock::Luma8x8);
             let levels = &mut out.luma_8x8[b8];
             if !search.quantize(
                 &mut model,
-                &coeffs,
+                coeffs,
                 &ZIGZAG_8X8,
                 (scale, lambda, max_states, trellis.settings.csf_tilt),
                 levels,
@@ -874,17 +904,13 @@ pub fn rate_trim_luma(
     if out.kind == ResidualKind::Inter8x8 {
         let scale = scale_8x8(luma_q);
         let unit = 1.0 / f64::from(1_u32 << scale.qbits);
+        let mut scratch = [0; 64];
         for b8 in 0..4 {
             if (out.cbp_luma >> b8) & 1 == 0 {
                 continue;
             }
-            let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
-            let mut coeffs = [0; 64];
-            dsp.h264_forward_8x8(
-                &out.luma_input.as_flattened()[qy * MB + qx..],
-                MB,
-                &mut coeffs,
-            );
+            let coeffs =
+                luma_8x8_coefficients(dsp, &out.luma_input, out.retained_8x8, b8, &mut scratch);
             if trim_block(
                 trim,
                 &mut out.luma_8x8[b8],

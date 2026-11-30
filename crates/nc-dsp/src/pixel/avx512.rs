@@ -1,7 +1,7 @@
 //! AVX-512F/BW/VL motion costs. A 64-byte row supplies eight independent
-//! 8x8 SAD columns; four candidates reuse each source load. Hierarchy
-//! aggregation stays in `grid_costs`, and masked strict-less updates of the
-//! u16 SADs retain the original candidate on ties.
+//! 8x8 SAD columns. Four candidates share each source load and fold
+//! completed tile rows into the motion-search hierarchy. Strict-less
+//! updates retain the original candidate on ties.
 //!
 //! Layout ideas: SVT-AV1 v4.3.0 `compute_sad_intrin_avx512.c` (Intel,
 //! BSD-2-Clause/AOM patent licence) and libaom v3.15.3 `sad_hwy.h`
@@ -10,17 +10,23 @@
 
 use super::{GRID_SMALL_BLOCKS, GridBest, GridCosts, PixelFns};
 use core::arch::x86_64::{
-    _mm_storeu_si128, _mm256_cmplt_epu16_mask, _mm256_loadu_si256, _mm256_mask_storeu_epi16,
-    _mm256_min_epu16, _mm512_add_epi64, _mm512_broadcast_i32x4, _mm512_cvtepi64_epi16,
-    _mm512_inserti32x4, _mm512_loadu_si512, _mm512_mask_mov_epi32, _mm512_mask_storeu_epi32,
-    _mm512_reduce_add_epi64, _mm512_sad_epu8, _mm512_set1_epi32, _mm512_setzero_si512,
-    _mm512_storeu_si512, _mm512_zextsi128_si512,
+    __m128i, __m256i, __m512i, _mm_add_epi16, _mm_add_epi32, _mm_cmplt_epu32_mask,
+    _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hadd_epi32, _mm_loadu_si128, _mm_mask_mov_epi32,
+    _mm_mask_storeu_epi32, _mm_min_epu32, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi32,
+    _mm_storeu_si128, _mm_unpacklo_epi64, _mm256_and_si256, _mm256_castsi256_si128,
+    _mm256_cmplt_epu16_mask, _mm256_cvtepu16_epi32, _mm256_extracti128_si256, _mm256_loadu_si256,
+    _mm256_mask_storeu_epi16, _mm256_min_epu16, _mm256_set_m128i, _mm256_slli_epi16,
+    _mm512_add_epi64, _mm512_broadcast_i32x4, _mm512_cvtepi64_epi16, _mm512_inserti32x4,
+    _mm512_loadu_si512, _mm512_mask_mov_epi32, _mm512_mask_storeu_epi32, _mm512_reduce_add_epi64,
+    _mm512_sad_epu8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512,
+    _mm512_zextsi128_si512,
 };
 
 /// Override only implemented kernels, retaining AVX2 for narrower shapes.
 pub(crate) fn install(table: &mut PixelFns) {
     table.satd_8x8 = super::avx512_satd::tiles;
     table.satd_8x8_quads = Some(super::avx512_satd::quads);
+    table.ac_energy_8x8 = super::avx512_satd::ac_energies;
     table.sad[4] = sad64;
     // Hardware timing: 8-wide x4 loses on SPR (0.63x); retain AVX2.
     table.sad_x4[0] = sad_narrow_x4::<4>;
@@ -67,38 +73,28 @@ unsafe fn sad64_x4(src: &[u8], ss: usize, refs: [&[u8]; 4], rs: usize, h: usize)
     out
 }
 
-/// Produce one or four grids in source-row order. Each SAD lane is at most
+/// One block row of eight SADs per candidate. Each lane is at most
 /// 8*8*255, so narrowing the completed 64-bit sums to u16 is exact.
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn grids<const STEP: usize, const C: usize>(
+unsafe fn block_row<const STEP: usize, const C: usize>(
     src: &[u8],
     ss: usize,
     refs: [&[u8]; C],
     rs: usize,
-) -> [[u16; 64]; C] {
-    let mut result = [[0; 64]; C];
-    for by in 0..8 {
-        let mut sums = [_mm512_setzero_si512(); C];
-        for y in (by * 8..by * 8 + 8).step_by(STEP) {
-            // SAFETY: both blocks cover the complete 64x64 grid.
-            let a = unsafe { _mm512_loadu_si512(src.as_ptr().add(y * ss).cast()) };
-            for (sum, rf) in sums.iter_mut().zip(refs) {
-                // SAFETY: each reference covers row y's 64 bytes.
-                let b = unsafe { _mm512_loadu_si512(rf.as_ptr().add(y * rs).cast()) };
-                *sum = _mm512_add_epi64(*sum, _mm512_sad_epu8(a, b));
-            }
-        }
-        for (dst, sum) in result.iter_mut().zip(sums) {
-            // SAFETY: eight u16 outputs at the start of this block row.
-            unsafe {
-                _mm_storeu_si128(
-                    dst.as_mut_ptr().add(by * 8).cast(),
-                    _mm512_cvtepi64_epi16(sum),
-                );
-            };
+    by: usize,
+) -> [__m128i; C] {
+    let mut sums = [_mm512_setzero_si512(); C];
+    for y in (by * 8..by * 8 + 8).step_by(STEP) {
+        // SAFETY: all blocks cover the complete 64x64 grid.
+        let a = unsafe { _mm512_loadu_si512(src.as_ptr().add(y * ss).cast()) };
+        for (sum, rf) in sums.iter_mut().zip(refs) {
+            // SAFETY: each reference covers row y's 64 bytes.
+            let b = unsafe { _mm512_loadu_si512(rf.as_ptr().add(y * rs).cast()) };
+            *sum = _mm512_add_epi64(*sum, _mm512_sad_epu8(a, b));
         }
     }
-    result
+    sums.map(|sum| _mm512_cvtepi64_epi16(sum))
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -111,8 +107,14 @@ unsafe fn grid<const STEP: usize>(
     best: &mut GridBest,
     tag: u32,
 ) {
-    // SAFETY: the dispatcher validates both grids and this ISA.
-    let [grid] = unsafe { grids::<STEP, 1>(src, ss, [rf], rs) };
+    let mut grid = [0; 64];
+    for (by, eight) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        // SAFETY: both windows cover the grid and the output holds eight SADs.
+        unsafe {
+            let [row] = block_row::<STEP, 1>(src, ss, [rf], rs, by);
+            _mm_storeu_si128(eight.as_mut_ptr().cast(), row);
+        }
+    }
     keep_min(
         best,
         &super::grid_costs::<super::avx2::Pairs>(&grid, visible, STEP as u16),
@@ -130,44 +132,128 @@ unsafe fn grid_x4<const STEP: usize>(
     best: &mut GridBest,
     tags: [u32; 4],
 ) {
-    // SAFETY: the dispatcher validates all grids and this ISA.
-    let grids = unsafe { grids::<STEP, 4>(src, ss, refs, rs) };
-    let mut storage = core::mem::MaybeUninit::uninit();
-    let costs =
-        super::grid_costs_x4::<super::avx2::Pairs>(&mut storage, &grids, visible, STEP as u16);
-    keep_min_x4(best, costs, tags);
-}
-
-/// Fold four candidates into one masked write per tile group. Equal costs
-/// keep the first minimum, including the persistent result from before this call.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-fn keep_min_x4(best: &mut GridBest, costs: &[GridCosts; 4], tags: [u32; 4]) {
     let tag_vectors = [
         _mm512_set1_epi32(tags[0] as i32),
         _mm512_set1_epi32(tags[1] as i32),
         _mm512_set1_epi32(tags[2] as i32),
         _mm512_set1_epi32(tags[3] as i32),
     ];
-    for i in (0..GRID_SMALL_BLOCKS).step_by(16) {
-        // SAFETY: i..i + 16 stays within the small blocks and their tags.
-        unsafe {
-            let dst = best.small.as_mut_ptr().add(i);
-            let old = _mm256_loadu_si256(dst.cast());
-            let mut values = old;
-            let mut winners = _mm512_setzero_si512();
-            for (cost, tag) in costs.iter().zip(tag_vectors) {
-                let candidate = _mm256_loadu_si256(cost.small.as_ptr().add(i).cast());
-                let lower = _mm256_cmplt_epu16_mask(candidate, values);
-                values = _mm256_min_epu16(values, candidate);
-                winners = _mm512_mask_mov_epi32(winners, lower, tag);
-            }
-            let lower = _mm256_cmplt_epu16_mask(values, old);
-            _mm256_mask_storeu_epi16(dst.cast(), lower, values);
-            _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(i).cast(), lower, winners);
+
+    // Fold rows and parent groups as they finish, as in the NEON traversal.
+    let mut top = [_mm_setzero_si128(); 4];
+    let mut previous_pair = top;
+    let mut parents = [[_mm_setzero_si128(); 4]; 2];
+    let mut large = parents;
+    for by in 0..8 {
+        // SAFETY: block rows 0..8 are inside all the validated windows.
+        let row = unsafe { block_row::<STEP, 4>(src, ss, refs, rs, by) };
+        if by % 2 == 0 {
+            top = row;
+            continue;
+        }
+
+        let start = 8 * (by - 1);
+        // SAFETY: two rows of eight masks starting at `start` are in bounds.
+        let mask = unsafe { _mm256_loadu_si256(visible.as_ptr().add(start).cast()) };
+        let values = core::array::from_fn(|i| {
+            let raw = _mm256_set_m128i(row[i], top[i]);
+            let raw = if STEP == 2 {
+                _mm256_slli_epi16::<1>(raw)
+            } else {
+                raw
+            };
+            _mm256_and_si256(raw, mask)
+        });
+        // SAFETY: both rows of leaf SADs and tags are within the grid.
+        unsafe { keep_min_small_x4(best, start, values, tag_vectors) };
+        let pair = values.map(|rows| {
+            _mm_add_epi16(
+                _mm256_castsi256_si128(rows),
+                _mm256_extracti128_si256::<1>(rows),
+            )
+        });
+        if by % 4 == 1 {
+            previous_pair = pair;
+            continue;
+        }
+
+        let band = by / 4;
+        for (i, parent) in parents[band].iter_mut().enumerate() {
+            // The pairwise sum of four 8x8 SADs fits a word. Widen before
+            // adding the four 16x16 SADs that make up each 32x32 block.
+            *parent = _mm_hadd_epi16(previous_pair[i], pair[i]);
+            let wide = _mm256_cvtepu16_epi32(*parent);
+            let two_rows = _mm_add_epi32(
+                _mm256_castsi256_si128(wide),
+                _mm256_extracti128_si256::<1>(wide),
+            );
+            large[band][i] = _mm_hadd_epi32(two_rows, two_rows);
         }
     }
-    for (cost, tag) in costs.iter().zip(tags) {
-        super::scalar::keep_min_large(best, cost, tag);
+
+    let values = core::array::from_fn(|i| _mm256_set_m128i(parents[1][i], parents[0][i]));
+    // SAFETY: the remaining 16 small entries are the 16x16 blocks.
+    unsafe { keep_min_small_x4(best, 64, values, tag_vectors) };
+    keep_min_large_x4(best, large, tags);
+}
+
+/// Fold the four 32x32 parents together, then the single 64x64 parent.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn keep_min_large_x4(best: &mut GridBest, bands: [[__m128i; 4]; 2], tags: [u32; 4]) {
+    // SAFETY: the 32x32 costs and tags each cover four lanes.
+    unsafe {
+        let cost_ptr = best.large.as_mut_ptr();
+        let tag_ptr = best.tag.as_mut_ptr().add(GRID_SMALL_BLOCKS);
+        let old = _mm_loadu_si128(cost_ptr.cast());
+        let mut values = old;
+        let mut winners = _mm_setzero_si128();
+        let mut total = best.large[4];
+        let mut total_tag = best.tag[GRID_SMALL_BLOCKS + 4];
+        for (i, tag) in tags.into_iter().enumerate() {
+            let next = _mm_unpacklo_epi64(bands[0][i], bands[1][i]);
+            let lower = _mm_cmplt_epu32_mask(next, values);
+            values = _mm_min_epu32(values, next);
+            winners = _mm_mask_mov_epi32(winners, lower, _mm_set1_epi32(tag as i32));
+            let pair = _mm_add_epi32(next, _mm_shuffle_epi32::<0x4e>(next));
+            let sum =
+                _mm_cvtsi128_si32(_mm_add_epi32(pair, _mm_shuffle_epi32::<0xb1>(pair))) as u32;
+            if sum < total {
+                total = sum;
+                total_tag = tag;
+            }
+        }
+        let lower = _mm_cmplt_epu32_mask(values, old);
+        _mm_mask_storeu_epi32(cost_ptr.cast(), lower, values);
+        _mm_mask_storeu_epi32(tag_ptr.cast(), lower, winners);
+        best.large[4] = total;
+        best.tag[GRID_SMALL_BLOCKS + 4] = total_tag;
+    }
+}
+
+/// Fold four candidates into one masked write. Ties keep the earlier minimum.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn keep_min_small_x4(
+    best: &mut GridBest,
+    start: usize,
+    costs: [__m256i; 4],
+    tags: [__m512i; 4],
+) {
+    // SAFETY: the caller provides a full group of sixteen SADs and tags.
+    unsafe {
+        let dst = best.small.as_mut_ptr().add(start);
+        let old = _mm256_loadu_si256(dst.cast());
+        let mut values = old;
+        let mut winners = _mm512_setzero_si512();
+        for (next, tag) in costs.into_iter().zip(tags) {
+            let lower = _mm256_cmplt_epu16_mask(next, values);
+            values = _mm256_min_epu16(values, next);
+            winners = _mm512_mask_mov_epi32(winners, lower, tag);
+        }
+        let lower = _mm256_cmplt_epu16_mask(values, old);
+        _mm256_mask_storeu_epi16(dst.cast(), lower, values);
+        _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(start).cast(), lower, winners);
     }
 }
 

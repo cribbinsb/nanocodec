@@ -19,7 +19,7 @@
 #[path = "warp_avx2/fused.rs"]
 mod fused;
 pub(super) use fused::warp8x8;
-pub(crate) use fused::{Target, try_warp8x8};
+pub(crate) use fused::{Target, try_av1, try_warp8x8};
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm256_add_epi32,
@@ -138,7 +138,7 @@ fn horizontal_row(source: &[u8; WINDOW_STRIDE], rows: &[usize; WARP_BLOCK]) -> _
 /// interleaved: dword `c` holds (`upper[c]`, `lower[c]`).
 #[target_feature(enable = "avx2")]
 #[inline]
-fn interleave_rows(upper: __m128i, lower: __m128i) -> __m256i {
+pub(super) fn interleave_rows(upper: __m128i, lower: __m128i) -> __m256i {
     let both_upper = _mm256_broadcastsi128_si256(upper);
     let both_lower = _mm256_broadcastsi128_si256(lower);
     let low = _mm256_unpacklo_epi16(both_upper, both_lower);

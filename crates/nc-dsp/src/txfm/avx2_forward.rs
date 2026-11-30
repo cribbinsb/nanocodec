@@ -24,12 +24,11 @@
 use core::arch::x86_64::{
     __m256i, _mm_cvtsi32_si128, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
     _mm256_adds_epu16, _mm256_castsi256_si128, _mm256_cvtepi16_epi32, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhrs_epi16, _mm256_mullo_epi32,
-    _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_set1_epi16, _mm256_set1_epi32,
-    _mm256_setzero_si256, _mm256_slli_epi16, _mm256_sra_epi32, _mm256_storeu_si256,
-    _mm256_sub_epi16, _mm256_subs_epu16, _mm256_testz_si256, _mm256_unpackhi_epi16,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mulhrs_epi16, _mm256_packs_epi32,
+    _mm256_permute2x128_si256, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
+    _mm256_slli_epi16, _mm256_sra_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_subs_epu16,
+    _mm256_testz_si256, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 use core::mem::MaybeUninit;
 
@@ -283,7 +282,7 @@ const HIGH_HALVES: i32 = 0x31;
 /// 128-bit half, and the halves are finally exchanged across rows 0-7 and
 /// 8-15.
 #[inline(always)]
-pub(super) fn transpose16(rows: [__m256i; LANES]) -> [__m256i; LANES] {
+pub(crate) fn transpose16(rows: [__m256i; LANES]) -> [__m256i; LANES] {
     // SAFETY: called only from the AVX2 kernel below.
     unsafe {
         // `words[2p + h]`: rows 2p, 2p + 1 interleaved, columns 4h..4h + 4
@@ -343,11 +342,15 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
     out: &mut [MaybeUninit<i32>],
 ) {
     assert!(matches!(N, 16 | 32));
-    // The first pass shifts by log2(N) - 1, plus 1 for the output scale and
-    // the input scale.
-    let output_shift = _mm_cvtsi32_si128(N.ilog2() as i32 + ROW_INPUT_SHIFT);
-    let output_round = _mm256_set1_epi32(1 << (N.ilog2() as i32 + ROW_INPUT_SHIFT - 1));
-    let scale = _mm256_set1_epi32(OUTPUT_SCALE);
+    let out = out[..N * N].as_mut_ptr();
+    // Split 181 / 2^shift into an integer part and a Q15 fraction.
+    // Adding an integer commutes with the fractional rounding. The
+    // staged graph bounds the normalized AC rows by 32634 and the
+    // exact DC row by 32640, so the final word add is exact.
+    let shift = N.ilog2() + ROW_INPUT_SHIFT as u32;
+    let whole = OUTPUT_SCALE >> shift;
+    let fraction = OUTPUT_SCALE & ((1 << shift) - 1);
+    let weight = _mm256_set1_epi16((fraction << (Q15_BITS - shift)) as i16);
     let mut input = [Column::splat(0); N];
     let mut output = input;
     for r0 in (0..N).step_by(LANES) {
@@ -378,33 +381,33 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
             ),
             _ => unreachable!(),
         };
+        for value in &mut output[1..] {
+            let integer = if whole == 2 {
+                _mm256_slli_epi16::<1>(value.0)
+            } else {
+                value.0
+            };
+            value.0 = _mm256_add_epi16(integer, _mm256_mulhrs_epi16(value.0, weight));
+        }
+        // Exact DC before the transpose: the scaled sum << (5 - log2(N)).
+        output[0] = Column(if N == 16 {
+            _mm256_slli_epi16::<1>(dc.0)
+        } else {
+            dc.0
+        });
         for k in (0..N).step_by(LANES) {
             let tile = transpose16(core::array::from_fn(|i| output[k + i].0));
             for (i, row) in tile.into_iter().enumerate() {
-                let halves = [
-                    _mm256_castsi256_si128(row),
-                    _mm256_extracti128_si256::<1>(row),
-                ];
-                let dest = &mut out[(r0 + i) * N + k..][..LANES];
-                for (half, dest) in halves
-                    .into_iter()
-                    .zip(dest.as_chunks_mut::<{ LANES / 2 }>().0)
-                {
-                    let product = _mm256_mullo_epi32(_mm256_cvtepi16_epi32(half), scale);
-                    let value =
-                        _mm256_sra_epi32(_mm256_add_epi32(product, output_round), output_shift);
-                    // SAFETY: `dest` holds eight `i32` slots (32 bytes).
-                    unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), value) };
+                let low = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(row));
+                let high = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(row));
+                // SAFETY: the validated block contains all sixteen slots
+                // of this tile row, starting at column k in row r0 + i.
+                unsafe {
+                    let dest = out.add((r0 + i) * N + k);
+                    _mm256_storeu_si256(dest.cast(), low);
+                    _mm256_storeu_si256(dest.add(LANES / 2).cast(), high);
                 }
             }
-        }
-        // The exact DC: 64 · sum >> (log2(N) - 1) of the unscaled inputs,
-        // i.e. the scaled sum << (5 - log2(N)).
-        let mut dc_lanes = [0_i16; LANES];
-        // SAFETY: `dc_lanes` holds sixteen `i16`s (32 bytes).
-        unsafe { _mm256_storeu_si256(dc_lanes.as_mut_ptr().cast(), dc.0) };
-        for (i, value) in dc_lanes.into_iter().enumerate() {
-            out[(r0 + i) * N].write(i32::from(value) << (5 - N.ilog2()));
         }
     }
 }

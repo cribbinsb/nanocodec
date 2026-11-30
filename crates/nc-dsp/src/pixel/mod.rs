@@ -28,6 +28,12 @@
 //!   edges are at least 8, otherwise on 4x4 tiles. Tile sums are normalised
 //!   as in the HEVC reference software: `(sum + 1) >> 1` for 4x4 and
 //!   `(sum + 2) >> 2` for 8x8, so costs are comparable across tile sizes.
+//! - **AC energy (8x8 tiles):** each 8x8 tile's own texture energy, the
+//!   normalised Hadamard absolute sum of its samples less its normalised DC
+//!   coefficient (the tile's sum): "SATD minus SAD" against a zero block in
+//!   one pass, for the psychovisual RD term (`nc_encoder` `psy_rd.rs`). The
+//!   SATD family: the same Hadamard graph and tiling per ISA, fed samples
+//!   instead of differences, with the DC from a sum of the rows.
 //!
 //! # Kernel contract
 //!
@@ -46,6 +52,11 @@
 //! is identical. `nc-checkasm` verifies this.
 
 pub(crate) mod scalar;
+
+// Paired rows cover the measured cache-resident shapes. The
+// byte-difference schedule is faster on wider packed Zen 5 rows.
+#[cfg(target_arch = "x86_64")]
+const PAIRED_SAD_ROW_LIMIT: usize = 2560 / 8;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -160,6 +171,11 @@ pub(crate) type SatdFn = unsafe fn(
     w: usize,
     h: usize,
 ) -> u32;
+
+/// AC energy of each 8x8 tile of a `w` x `h` block (both multiples of 8)
+/// into `out` (`(w / 8) * (h / 8)` entries, raster order).
+pub(crate) type AcEnergyFn =
+    unsafe fn(src: &[u8], src_stride: usize, w: usize, h: usize, out: &mut [u32]);
 
 /// Independent 8x8 SATDs of a 16x16 block, in raster quadrant order.
 pub(crate) type SatdQuadsFn =
@@ -328,29 +344,6 @@ pub(crate) fn grid_costs<P: PairwiseU16>(
     GridCosts { small, large }
 }
 
-/// Scale, mask, and aggregate the four candidate grids directly into
-/// caller-owned storage. Every byte of each cost is filled before use.
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::inline_always, unsafe_code)]
-#[inline(always)]
-pub(crate) fn grid_costs_x4<'a, P: PairwiseU16>(
-    storage: &'a mut core::mem::MaybeUninit<[GridCosts; 4]>,
-    grids: &[[u16; 64]; 4],
-    visible: &[u16; 64],
-    scale: u16,
-) -> &'a [GridCosts; 4] {
-    let out = storage.as_mut_ptr().cast::<GridCosts>();
-    for (candidate, grid) in grids.iter().enumerate() {
-        // SAFETY: each candidate writes its own entry of this four-entry array.
-        unsafe {
-            out.add(candidate)
-                .write(grid_costs::<P>(grid, visible, scale));
-        }
-    }
-    // SAFETY: the loop wrote all four entries.
-    unsafe { storage.assume_init_ref() }
-}
-
 /// Four grid positions, folded in input order to preserve ties.
 pub(crate) type SadGridBestX4Fn = unsafe fn(
     src: &[u8],
@@ -416,6 +409,7 @@ pub(crate) struct PixelFns {
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
     pub satd_8x8_quads: Option<SatdQuadsFn>,
+    pub ac_energy_8x8: AcEnergyFn,
 }
 
 /// Normalisation of a 4x4 Hadamard absolute sum (HEVC reference software).
@@ -428,4 +422,13 @@ pub(crate) const fn normalise_satd_4x4(sum: u32) -> u32 {
 #[inline]
 pub(crate) const fn normalise_satd_8x8(sum: u32) -> u32 {
     (sum + 2) >> 2
+}
+
+/// The AC energy of an 8x8 tile from its unnormalised Hadamard absolute sum
+/// and its DC coefficient (`dc`, the sum of its samples): both normalised as
+/// the 8x8 SATD is, so it equals the tile's SATD against zero less its SAD
+/// against zero on the same scale.
+#[inline]
+pub(crate) const fn ac_energy_8x8(abs_sum: u32, dc: u32) -> u32 {
+    normalise_satd_8x8(abs_sum).saturating_sub(normalise_satd_8x8(dc))
 }

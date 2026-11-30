@@ -1,8 +1,9 @@
 //! The session switches that stand for heuristic parameters: intra refresh,
-//! long-term references and the fixed-QP profile. Every front end (the CLI's
-//! `--intra-refresh`, `--ltr-interval` and `--qp` without `--bitrate`; the C
-//! API's `nc_encoder_config` fields) maps them through this one place, so the
-//! same settings build the same encoder configuration on every path.
+//! long-term references, the fixed-QP profile and psychovisual RD. Every
+//! front end (the CLI's `--intra-refresh`, `--ltr-interval`, `--qp` without
+//! `--bitrate` and `--psy-rd`; the C API's `nc_encoder_config` fields; the
+//! web encoder's settings) maps them through this one place, so the same
+//! settings build the same encoder configuration on every path.
 
 use crate::params::ParamOverrides;
 
@@ -12,10 +13,12 @@ const REFRESH_PERIOD_PARAM: &str = "refresh.period";
 const LTR_INTERVAL_PARAM: &str = "ltr.interval";
 /// The switch of the codec's fixed-QP profile (`CodecBackend::FIXED_QP_PARAMS`).
 const FIXED_QP_PROFILE_PARAM: &str = "rate.fixed_qp_profile";
+/// The psychovisual RD strength (`psy_rd.rs`).
+const PSY_RD_PARAM: &str = "psy.rd_strength";
 
 /// A front end's session switches, applied over its preset and explicit
 /// parameter overrides by [`SessionSwitches::apply`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SessionSwitches {
     /// Frames per intra-refresh sweep, when the caller set one (it wins over
     /// any `refresh.period` override).
@@ -24,6 +27,9 @@ pub struct SessionSwitches {
     pub ltr_interval: Option<u32>,
     /// The stream is coded at a fixed quantizer (no rate control at start).
     pub fixed_qp: bool,
+    /// The psychovisual RD strength (`psy.rd_strength`, 0 = off), when the
+    /// caller set one (it wins over any override).
+    pub psy_rd: Option<f32>,
 }
 
 impl SessionSwitches {
@@ -36,6 +42,9 @@ impl SessionSwitches {
         }
         if let Some(interval) = self.ltr_interval {
             params.set(LTR_INTERVAL_PARAM, interval as f32);
+        }
+        if let Some(strength) = self.psy_rd {
+            params.set(PSY_RD_PARAM, strength);
         }
         if self.fixed_qp && !params.contains(FIXED_QP_PROFILE_PARAM) {
             params.set(FIXED_QP_PROFILE_PARAM, 1.0);
@@ -75,9 +84,11 @@ mod tests {
             intra_refresh_period: Some(30),
             ltr_interval: Some(15),
             fixed_qp: false,
+            psy_rd: Some(1.5),
         }
         .apply(&mut params);
         assert_eq!(params.get(REFRESH_PERIOD_PARAM), Some(30.0));
         assert_eq!(params.get(LTR_INTERVAL_PARAM), Some(15.0));
+        assert_eq!(params.get(PSY_RD_PARAM), Some(1.5));
     }
 }

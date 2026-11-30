@@ -31,7 +31,7 @@ use super::av1::{Av1EdgeFilter, Av1FilterLength, filter_edge_at};
 use super::runs::{EdgeRun, Plane, ValidatedRuns, av1_scalar_at};
 use super::samples::transpose;
 use crate::Isa;
-use crate::simd::{I16FilterLanes, I16Lanes, I16x8Shuffles};
+use crate::simd::{I16FilterLanes, I16x8Shuffles};
 
 /// Sparse `u16` AV1 loop-filter run dispatcher for one ISA.
 pub(crate) type Av1Runs16Fn =
@@ -52,8 +52,8 @@ pub(crate) fn av1_runs(isa: Isa) -> Av1Runs16Fn {
 }
 
 #[inline(always)]
-pub(super) fn abs_diff<V: I16Lanes>(a: V, b: V) -> V {
-    a.sub(b).abs()
+pub(super) fn abs_diff<V: I16FilterLanes>(a: V, b: V) -> V {
+    a.sample_abs_diff(b)
 }
 
 #[inline(always)]
@@ -98,31 +98,38 @@ fn masks<V: I16FilterLanes, const TAPS: usize, const SHIFT: u32>(
 /// Narrow 4-tap filter (`[np1, np0, nq0, nq1]`) in signed range `[-offset, offset - 1]`.
 #[inline(always)]
 pub(super) fn narrow_lanes<V: I16FilterLanes, const SHIFT: u32>(
-    (p1, p0, q0, q1): (V, V, V, V),
+    taps: (V, V, V, V),
     mask: V,
     hev: V,
 ) -> [V; 4] {
-    let off = 128_i16 << SHIFT;
-    let (lo, hi) = (V::splat(-off), V::splat(off - 1));
-    let offset = V::splat(off);
-    let (ps1, ps0, qs0, qs1) = (
-        p1.sub(offset),
-        p0.sub(offset),
-        q0.sub(offset),
-        q1.sub(offset),
-    );
-    let outer = hev.and(ps1.sub(qs1).max(lo).min(hi));
-    let diff0 = qs0.sub(ps0);
-    let base = outer.add(diff0.add(diff0).add(diff0)).max(lo).min(hi);
-    let f1 = base.add(V::splat(4)).max(lo).min(hi).sra(3);
-    let f2 = base.add(V::splat(3)).max(lo).min(hi).sra(3);
-    let nq0 = mask.blend(qs0.sub(f1).max(lo).min(hi).add(offset), q0);
-    let np0 = mask.blend(ps0.add(f2).max(lo).min(hi).add(offset), p0);
-    let tap = f1.add(V::splat(1)).sra(1);
-    let mask_outer = hev.blend(V::splat(0), mask);
-    let nq1 = mask_outer.blend(qs1.sub(tap).max(lo).min(hi).add(offset), q1);
-    let np1 = mask_outer.blend(ps1.add(tap).max(lo).min(hi).add(offset), p1);
-    [np1, np0, nq0, nq1]
+    narrow_lanes_at(taps, mask, hev, 128_i16 << SHIFT)
+}
+
+/// Apply the shared high-depth four-tap adjustment with the coded midpoint.
+/// Mask the signed adjustment as in libvpx's high-depth filter4. Pixel
+/// differences cancel the midpoint, and the output clamp stays in pixel range.
+#[inline(always)]
+pub(super) fn narrow_lanes_at<V: I16FilterLanes>(
+    (p1, p0, q0, q1): (V, V, V, V),
+    mask: V,
+    hev: V,
+    midpoint: i16,
+) -> [V; 4] {
+    let (lo, hi) = (V::splat(-midpoint), V::splat(midpoint - 1));
+    let outer = hev.and(p1.sub(q1).max(lo).min(hi));
+    let diff0 = q0.sub(p0);
+    let base = mask.and(outer.add(diff0.add(diff0).add(diff0)).max(lo).min(hi));
+    let f1 = base.add(V::splat(4)).min(hi).sra(3);
+    let f2 = base.add(V::splat(3)).min(hi).sra(3);
+    let zero = V::splat(0);
+    let tap = hev.blend(zero, f1.add(V::splat(1)).sra(1));
+    let max = V::splat(2 * midpoint - 1);
+    [
+        p1.add(tap).max(zero).min(max),
+        p0.add(f2).max(zero).min(max),
+        q0.sub(f1).max(zero).min(max),
+        q1.sub(tap).max(zero).min(max),
+    ]
 }
 
 /// Sliding-box wide filter (`6`, `8`, `14`, or `16` taps) using modular 16-bit

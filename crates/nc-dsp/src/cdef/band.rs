@@ -352,17 +352,31 @@ impl Dsp {
         let mut luma = luma_plane.view_mut();
         let mut chroma = [u_plane.view_mut(), v_plane.view_mut()];
         let (width, height) = (luma_lines.width(), luma_lines.height());
+        let max_y = height.min(luma_lines.filled_rows());
+        let luma_filter = crate::dispatch::CdefPlane::new(self, LUMA_SIZE, luma_lines, &luma);
+        let luma_out = luma.data_mut();
+        let luma_samples = luma_lines.samples();
+        let find_dir = self.cdef_kernels().find_dir;
+        let chroma_420_filters = layout.is_420().then(|| {
+            [
+                crate::dispatch::CdefPlane::new(self, CHROMA_SIZE, u_lines, &chroma[0]),
+                crate::dispatch::CdefPlane::new(self, CHROMA_SIZE, v_lines, &chroma[1]),
+            ]
+        });
         for unit in units {
             assert!(
                 rows.contains(&unit.y)
                     && unit.x + LUMA_SIZE <= width
-                    && unit.y + LUMA_SIZE <= height,
+                    && unit.y + LUMA_SIZE <= max_y,
                 "CDEF unit outside the band being filtered"
             );
             let index = usize::from(unit.set);
             let set = sets.sets()[index];
             let (dir, var) = if set.needs_direction() {
-                self.cdef_find_dir_in(luma_lines, (unit.x, unit.y))
+                let start = luma_lines.index(unit.x, unit.y);
+                // SAFETY: the table matches this CPU; unit bounds and
+                // filled_rows were checked above.
+                unsafe { find_dir(&luma_samples[start..], width) }
             } else {
                 (0, 0)
             };
@@ -375,21 +389,16 @@ impl Dsp {
                 if primary | set.luma_secondary != 0 {
                     let dir = if set.luma_primary == 0 { 0 } else { dir };
                     let args = sets.luma[index][usize::from(primary)].with_dir(dir);
-                    self.cdef_filter_block_at(
-                        LUMA_SIZE,
-                        luma_lines,
-                        (unit.x, unit.y),
-                        &args,
-                        &mut luma,
-                    );
+                    luma_filter.filter((unit.x, unit.y), &args, luma_out);
                 }
             }
             if set.filters_chroma() {
                 let dir = if set.chroma_primary == 0 { 0 } else { dir };
-                if layout.is_420() {
-                    self.cdef_filter_chroma(
+                if let Some(ref filters) = chroma_420_filters {
+                    self.cdef_filter_chroma_with(
                         &sets.chroma[index].with_dir(dir),
                         [u_lines, v_lines],
+                        filters,
                         (unit.x / 2, unit.y / 2),
                         &mut chroma,
                     );
@@ -413,20 +422,6 @@ impl Dsp {
         }
     }
 
-    /// The direction and contrast of the 8x8 luma unit at (`x`, `y`) from
-    /// its unfiltered rows in `lines`.
-    fn cdef_find_dir_in(&self, lines: &CdefSource, (x, y): (usize, usize)) -> (u8, i32) {
-        assert!(
-            x + LUMA_SIZE <= lines.width() && y + LUMA_SIZE <= lines.filled_rows(),
-            "CDEF unit outside the picture"
-        );
-        let start = lines.index(x, y);
-        // SAFETY: the table matches this CPU (built after `is_supported`);
-        // the kernel indexes its slice, which starts at the unit and holds
-        // its eight rows (checked above).
-        unsafe { (self.cdef_kernels().find_dir)(&lines.samples()[start..], lines.width()) }
-    }
-
     /// Filter the chroma of the luma unit at (`x`, `y`) in a format other
     /// than 4:2:0: `layout`'s blocks of U and V.
     #[inline(never)]
@@ -446,6 +441,47 @@ impl Dsp {
                 for (source, plane) in lines.into_iter().zip(planes.iter_mut()) {
                     self.cdef_filter_block_at(layout.side, source, origin, args, plane);
                 }
+            }
+        }
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn cdef_filter_chroma_with(
+        &self,
+        args: &CdefArgs,
+        lines: [&CdefSource; 2],
+        filters: &[crate::dispatch::CdefPlane<'_>; 2],
+        (x, y): (usize, usize),
+        planes: &mut [PlaneViewMut<'_>; 2],
+    ) {
+        let pair = self.cdef_kernels().block4_interior_pair;
+        let source = lines[0];
+        match pair {
+            Some(pair) if is_interior(source, (x, y), CHROMA_SIZE) => {
+                let [u, v] = planes;
+                let stride = u.stride();
+                let block = y * stride + x..(y + CHROMA_SIZE - 1) * stride + x + CHROMA_SIZE;
+                let dst = [
+                    u.data_mut()[block.clone()].as_mut_ptr(),
+                    v.data_mut()[block].as_mut_ptr(),
+                ];
+                // SAFETY: as in `cdef_filter_chroma`.
+                unsafe {
+                    pair(
+                        [lines[0].samples(), lines[1].samples()],
+                        source.width(),
+                        [source.index(x, y), lines[1].index(x, y)],
+                        args,
+                        [args.dir; 2],
+                        dst,
+                        stride,
+                    );
+                }
+            }
+            _ => {
+                filters[0].filter((x, y), args, planes[0].data_mut());
+                filters[1].filter((x, y), args, planes[1].data_mut());
             }
         }
     }

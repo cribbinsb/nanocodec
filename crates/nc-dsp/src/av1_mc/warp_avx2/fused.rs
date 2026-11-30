@@ -97,17 +97,23 @@ pub(crate) unsafe fn warp8x8(
     assert!(src.len() >= span, "warp window too short");
     // SAFETY: AVX2 enabled and the padded table satisfies the byte bounds.
     unsafe {
-        if !try_warp8x8(
-            (src, stride),
-            phases,
-            round1,
-            Target::Raw(out),
-            &FILTERS.0,
-            PHASE_ROUND,
-        ) {
+        if !try_av1((src, stride), phases, round1, Target::Raw(out)) {
             super::clamped((src, stride), phases, round1, out);
         }
     }
+}
+
+/// The shared byte schedule with the AV1 phase table.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn try_av1(
+    source: (&[u8], usize),
+    phases: &WarpPhases,
+    round1: u32,
+    destination: Target<'_>,
+) -> bool {
+    // SAFETY: AVX2 is enabled and the padded AV1 table satisfies the
+    // documented filter-sum and range invariants.
+    unsafe { try_warp8x8(source, phases, round1, destination, &FILTERS.0, PHASE_ROUND) }
 }
 
 /// The 8×8 result of the shared register schedule.

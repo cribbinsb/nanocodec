@@ -16,9 +16,9 @@
 //!   `SSE + λ · bits` (CABAC estimates, [`crate::rate`]) is kept. Smaller
 //!   blocks predict from nearer reconstructed samples.
 //! - **`PART_NxN`** (`hevc.intra_nxn`): an 8x8 CU whose 2Nx2N cost suggests
-//!   detail (`hevc.intra_nxn_min_cost`) is also coded as four 4x4
-//!   prediction units with their own modes (4x4 DST, §8.6.4.2), compared
-//!   by the same cost.
+//!   detail (the shared intra gate, `decision.intra_split_lambdas`) is also
+//!   coded as four 4x4 prediction units with their own modes (4x4 DST,
+//!   §8.6.4.2), compared by the same cost.
 //!
 //! With every tool off this codes exactly what the single-mode, unsplit
 //! intra CU always did.
@@ -568,7 +568,8 @@ impl HevcBackend {
         // +10.9% instructions with trials, +2.0% without).
         let trials =
             !dirty_edge && (self.inter_intra == InterIntraSearch::Full || !self.slice.is_inter());
-        let try_quarters = trials && self.tools.intra_nxn && block.log2_size() == LOG2_MIN_CB as u8;
+        let try_quarters =
+            trials && self.tools.intra_nxn.is_open() && block.log2_size() == LOG2_MIN_CB as u8;
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
@@ -622,11 +623,15 @@ impl HevcBackend {
             0.0
         };
         whole.cost = tree_cost + self.rd_lambda() * (part_bits + self.intra_mode_bits(code));
-        // NxN gate: a 2Nx2N cost below `intra_nxn_min_cost` λ per sample
-        // means the block is already cheap to code; four 4x4 units would
-        // add mode bits for little gain.
+        // NxN gate (the shared intra gate): a 2Nx2N cost within
+        // `decision.intra_split_lambdas` λ per sample means the block is
+        // already cheap to code; four 4x4 units would add mode bits for
+        // little gain.
         if !try_quarters
-            || whole.cost < self.tools.intra_nxn_min_cost * self.rd_lambda() * MIN_CU_SAMPLES
+            || !self
+                .tools
+                .intra_nxn
+                .admits(whole.cost, MIN_CU_SAMPLES, self.rd_lambda())
         {
             return whole;
         }

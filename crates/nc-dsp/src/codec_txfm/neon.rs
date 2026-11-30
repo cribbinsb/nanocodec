@@ -26,7 +26,7 @@ use core::arch::aarch64::{
 use super::generic::{Element, H264AddAc4, HEVC_DEQUANT_LEVEL_LIMIT};
 use super::{
     H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcForwardStaging,
-    HevcQuantizer, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    HevcQuantizer, QUANT_MF_4X4_POS, QUANT_MF_8X8_WORDS,
 };
 use crate::simd::neon::I32x4;
 use crate::txfm::neon::Lanes;
@@ -63,12 +63,14 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_quantize_8x8 = h264_quantize_8x8_words;
     table.h264_quantize_luma_from = h264_quantize_luma_from;
     table.h264_quantize_luma = h264_quantize_luma;
     table.h264_forward_quantize_chroma = h264_forward_quantize_chroma;
     table.h264_add_inverse_4x4 = h264_add_inverse_4x4;
     table.h264_add_scaled_4x4 = h264_add_scaled_4x4;
     table.h264_add_scaled_mb = h264_add_scaled_mb;
+    table.h264_add_inverse_8x8 = Some(h264_add_inverse_8x8);
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.nonzero_mask = nonzero_mask;
     table.h264_eliminate_luma_4x4 = super::h264_levels::neon;
@@ -234,6 +236,50 @@ unsafe fn h264_inverse_add_pair([left, right]: [&[i16; 16]; 2], dst: &mut [u8], 
     }
 }
 
+#[target_feature(enable = "neon")]
+unsafe fn h264_add_inverse_8x8(
+    levels: &[i16; 64],
+    q: &H264Quantizer,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use crate::simd::neon::I16x8Kernel;
+    use core::arch::aarch64::{
+        vmaxvq_u16, vmull_high_s16, vmull_s16, vorrq_u16, vqmovn_high_s32, vsetq_lane_u16,
+    };
+
+    let factors = q.level_scale_8x8_words();
+    let shift = q.per as i32 - 6;
+    let scale_dc = || super::h264_scale_level(i32::from(levels[0]), i32::from(factors[0]), shift);
+    // SAFETY: all eight rows are present, NEON is available, and the
+    // dispatcher checked that dst covers the strided 8x8 region.
+    unsafe {
+        let has_ac = (levels[1] | levels[8] | levels[9]) != 0 || {
+            let levels_ptr = levels.as_ptr().cast::<u16>();
+            let first = vsetq_lane_u16::<0>(0, vld1q_u16(levels_ptr));
+            let first_pair = vorrq_u16(first, vld1q_u16(levels_ptr.add(8)));
+            let second_pair =
+                vorrq_u16(vld1q_u16(levels_ptr.add(16)), vld1q_u16(levels_ptr.add(24)));
+            let third_pair =
+                vorrq_u16(vld1q_u16(levels_ptr.add(32)), vld1q_u16(levels_ptr.add(40)));
+            let last_pair = vorrq_u16(vld1q_u16(levels_ptr.add(48)), vld1q_u16(levels_ptr.add(56)));
+            vmaxvq_u16(vorrq_u16(
+                vorrq_u16(first_pair, second_pair),
+                vorrq_u16(third_pair, last_pair),
+            )) != 0
+        };
+        let shifts = vdupq_n_s32(shift);
+        let scale_row = |start| {
+            let row = vld1q_s16(levels.as_ptr().add(start));
+            let scale = vld1q_s16(factors.as_ptr().add(start));
+            let lo = vrshlq_s32(vmull_s16(vget_low_s16(row), vget_low_s16(scale)), shifts);
+            let hi = vrshlq_s32(vmull_high_s16(row, scale), shifts);
+            I16x8Kernel::<false>(vqmovn_high_s32(vqmovn_s32(lo), hi))
+        };
+        super::h264_inverse8::add_inverse_8x8_rows(has_ac, scale_dc, scale_row, dst, stride);
+    }
+}
+
 /// The H.264 8x8 decoder inverse in eight 16-bit lanes (`h264_inverse8`).
 ///
 /// # Safety
@@ -293,6 +339,33 @@ unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i16; 64])
         // SAFETY: the last row bound covers each eight-sample load.
         unsafe { vld1q_s16(residual.as_ptr().add(r * stride)) }
     });
+    h264_forward_8x8_rows(rows, out);
+}
+
+/// # Safety
+///
+/// NEON is enabled and the source view covers eight rows of eight samples.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn h264_forward_8x8_pixels(
+    src: &nc_common::PlaneView<'_>,
+    pred: &[u8; 64],
+    out: &mut [i16; 64],
+) {
+    let source = src.data().as_ptr();
+    let stride = src.stride();
+    let rows = core::array::from_fn(|r| {
+        // SAFETY: each source and predictor row contains eight bytes.
+        unsafe {
+            let source = vld1_u8(source.add(r * stride));
+            let prediction = vld1_u8(pred.as_ptr().add(r * 8));
+            vreinterpretq_s16_u16(vsubl_u8(source, prediction))
+        }
+    });
+    h264_forward_8x8_rows(rows, out);
+}
+
+#[inline(always)]
+fn h264_forward_8x8_rows(rows: [int16x8_t; 8], out: &mut [i16; 64]) {
     // SAFETY: NEON is enabled here.
     unsafe {
         // Lane r of columns[c] is residual (r, c); lane j of coefficients[r]
@@ -658,7 +731,12 @@ const fn pack_mf_u16<const N: usize>(src: &[[i32; N]; 6]) -> ([[u16; N]; 6], u32
 }
 
 const MF_4X4: ([[u16; 16]; 6], u32) = pack_mf_u16(&QUANT_MF_4X4_POS);
-const MF_8X8: ([[u16; 64]; 6], u32) = pack_mf_u16(&QUANT_MF_8X8_POS);
+
+#[target_feature(enable = "neon")]
+unsafe fn h264_quantize_8x8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
+    let (qbits, offset) = q.forward_terms(1);
+    h264_quantize_u16::<64, { QUANT_MF_8X8_WORDS.1 }>(block, q.quant_mf_8x8_words(), offset, qbits)
+}
 
 /// Quantise `coeffs` (length a multiple of `mf16.len()`, which is 16 or 64)
 /// in place on eight 16-bit lanes using `umlal` and an all-zero group skip.
@@ -775,7 +853,7 @@ unsafe fn h264_forward_quantize_mb(
     out: &mut [[i16; 64]; 4],
 ) -> [u32; 4] {
     let (qbits, offset) = q.forward_terms(1);
-    let mf16 = &MF_8X8.0[q.rem];
+    let mf16 = q.quant_mf_8x8_words();
     let mut counts = [0; 4];
     for (i, block) in out.iter_mut().enumerate() {
         if zero_mask & (1 << i) != 0 {
@@ -785,7 +863,7 @@ unsafe fn h264_forward_quantize_mb(
         let start = (i / 2) * 8 * stride + (i % 2) * 8;
         // SAFETY: NEON is enabled; caller covers all four quadrants.
         unsafe { h264_forward_8x8(&residual[start..], stride, block) };
-        counts[i] = h264_quantize_u16::<64, { MF_8X8.1 }>(block, mf16, offset, qbits);
+        counts[i] = h264_quantize_u16::<64, { QUANT_MF_8X8_WORDS.1 }>(block, mf16, offset, qbits);
     }
     counts
 }

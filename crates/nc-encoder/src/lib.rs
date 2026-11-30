@@ -70,6 +70,7 @@ mod inheritance;
 mod input;
 mod intra_candidates;
 mod intra_estimate;
+mod intra_gate;
 mod intra_stage;
 mod key_clock;
 mod key_interval;
@@ -96,6 +97,7 @@ mod planned_dead_zone;
 mod pre_tx_skip;
 mod presets;
 mod psy;
+mod psy_rd;
 mod qp_cadence;
 mod quality_cap;
 mod quarter_predict;
@@ -187,6 +189,7 @@ pub use intra_candidates::{
     AngleDeltaSearch, FlatGate, IntraModeSet, LevelRateModel, LevelStats,
     directions_by_orientation, prediction_settles, rank_intra, shortlist_intra, with_neighbours,
 };
+pub use intra_gate::IntraGate;
 pub use intra_stage::{IntraCut, IntraStage};
 pub use key_oracle::{AnalysisCell, CellAnalysis};
 pub use key_qp::{
@@ -212,6 +215,7 @@ pub use planned_dead_zone::{apply_planned_dead_zone, planned_min_level};
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score, pre_tx_skips};
 pub use presets::{PresetError, Speed, preset_params, speeds};
 pub use psy::{ac_energy, psy_penalty};
+pub use psy_rd::{PsyParams, PsyRd, SourceEnergies, ac_magnitude};
 pub use random_decisions::DebugRng;
 pub use rate_trim::{
     RateTrim, dequantized_removal_sse, level_removal_sse, trim_levels, trim_trailing_ones,

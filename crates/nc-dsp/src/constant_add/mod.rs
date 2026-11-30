@@ -3,9 +3,10 @@
 //! is the same at every position (AV1 `DCT_DCT` with end of block 1; VP9's
 //! `_1_add` class and the H.264/HEVC DC shortcuts have the same shape).
 //!
-//! The SIMD kernels work on bytes, as dav1d's DC-only inverse transforms do
-//! (`inv_txfm_add_dct_dct_*` DC paths, BSD-2-Clause; see `THIRD_PARTY.md`):
-//! the residual splits into a saturating unsigned add of `max(r, 0)` and a
+//! The SIMD kernels broadcast one residual for the block, following dav1d's
+//! DC-only inverse transforms (`inv_txfm_add_dct_dct_*`, BSD-2-Clause;
+//! see `THIRD_PARTY.md`). Our byte lanes split the residual into a
+//! saturating unsigned add of `max(r, 0)` and a
 //! saturating unsigned subtract of `max(-r, 0)`. At most one of the two is
 //! nonzero, so the result is `clamp(p + r, 0, 255)` for every `r`; residuals
 //! beyond `±255` saturate to the same clip, so they are first clamped to a
@@ -62,6 +63,15 @@ pub(crate) fn scalar(residual: i32, width: usize, height: usize, dst: &mut [u8],
 /// Sixteen (or the low eight or four) byte lanes of one ISA.
 pub(crate) trait ByteLanes: Copy {
     fn splat(value: u8) -> Self;
+    /// The nonnegative add and subtract magnitudes for a signed residual.
+    #[inline(always)]
+    fn residual_magnitudes(residual: i32) -> (Self, Self) {
+        let residual = residual.clamp(-255, 255);
+        (
+            Self::splat(residual.max(0) as u8),
+            Self::splat((-residual).max(0) as u8),
+        )
+    }
     fn add_sat(self, other: Self) -> Self;
     fn sub_sat(self, other: Self) -> Self;
     /// # Safety
@@ -94,9 +104,7 @@ pub(crate) unsafe fn add<B: ByteLanes>(
 ) {
     assert!(vector_width(width));
     assert!(height == 0 || (stride >= width && dst.len() >= (height - 1) * stride + width));
-    let residual = residual.clamp(-255, 255);
-    let up = B::splat(residual.max(0) as u8);
-    let down = B::splat((-residual).max(0) as u8);
+    let (up, down) = B::residual_magnitudes(residual);
     // One loop per width, so each row is straight-line code with the
     // vector size fixed (a runtime width cost a loop and a size branch per
     // row: ~450 instructions for a 16x16 DC block).

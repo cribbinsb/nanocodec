@@ -33,7 +33,7 @@ class Collect:
         self.frames, self.finished = [], False
 
     def consume(self, frame):
-        self.frames.append(frame)
+        self.frames.append(bytes(frame))  # frames are lent (pump_frames): keep a copy
 
     def finish(self):
         self.finished = True
@@ -49,6 +49,36 @@ def test_pump_hands_whole_frames_to_every_sink():
     assert framepipe.pump_frames(io.BytesIO(frames(1, 2, 3)), FMT, [a, b]) == 3
     assert a.frames == b.frames == [frames(1), frames(2), frames(3)]
     assert a.finished and b.finished
+
+
+class KeepsView(Collect):
+    def consume(self, frame):
+        self.frames.append(frame)
+
+
+class KeepsArray(Collect):
+    def consume(self, frame):
+        self.frames.append(np.frombuffer(frame, dtype=np.uint8))
+
+
+def test_a_sink_keeping_a_lent_frame_fails_loudly():
+    view = KeepsView()
+    framepipe.pump_frames(io.BytesIO(frames(1, 2)), FMT, [view])
+    with pytest.raises(ValueError):  # released: it can never show the next frame's bytes
+        bytes(view.frames[0])
+    array = KeepsArray()
+    with pytest.raises(framepipe.FrameStreamError, match="kept a lent frame"):
+        framepipe.pump_frames(io.BytesIO(frames(1, 2)), FMT, [array])
+    assert [bytes(f) for f in array.frames] == [frames(1), frames(2)]  # never overwritten
+
+
+def test_held_frames_repeat_their_own_picture_though_buffers_are_reused():
+    shown = [framepipe.frame_digest(frames(v)) for v in (1, 1, 2, 3, 3, 3)]
+    out = Collect()
+    held = framepipe.HeldFrameSink([out], shown)
+    assert framepipe.pump_frames(io.BytesIO(frames(1, 2, 3)), FMT, [held]) == 3
+    assert out.frames == [frames(v) for v in (1, 1, 2, 3, 3, 3)]
+    assert held.digests == [framepipe.frame_digest(frames(v)) for v in (1, 2, 3)]
 
 
 def test_pump_rejects_partial_frame():

@@ -20,6 +20,8 @@
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx512;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -133,6 +135,27 @@ pub(crate) fn magnitude_kernel(isa: Isa) -> MagnitudeFn {
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => simd128::largest_magnitude,
         _ => largest_magnitude,
+    }
+}
+
+/// Test whether every coefficient magnitude is at most the given limit.
+pub(crate) type MagnitudeLimitFn = unsafe fn(&[i16], u16) -> bool;
+
+fn within_limit(coefficients: &[i16], limit: u16) -> bool {
+    coefficients.iter().all(|c| c.unsigned_abs() <= limit)
+}
+
+pub(crate) fn magnitude_limit_kernel(isa: Isa) -> MagnitudeLimitFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::within_limit,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => avx512::within_limit,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => neon::within_limit,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::within_limit,
+        _ => within_limit,
     }
 }
 

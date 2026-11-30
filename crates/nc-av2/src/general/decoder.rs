@@ -979,7 +979,13 @@ impl<T: Av2Sample> Core<T> {
         let depth = sequence.depth().of::<T>();
         let source = picture.clone();
         let frame = (header, sequence, depth);
-        filters::restoration::filter(picture, (&source, deblocked), maps, frame);
+        filters::restoration::filter(
+            self.workspace.dsp(),
+            picture,
+            (&source, deblocked),
+            maps,
+            frame,
+        );
         if header.gdf.mode != 0 {
             let distances = self.reference_distances(header);
             let params = filters::gdf::params(header, &distances);

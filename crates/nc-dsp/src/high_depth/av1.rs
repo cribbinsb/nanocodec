@@ -161,6 +161,17 @@ pub trait Av1Pixel: Sample {
         dst: &mut PlaneViewMut<'_, Self>,
     );
     #[doc(hidden)]
+    fn av1_try_blend_difference(
+        _kernels: DepthKernels<'_>,
+        _predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        _inverse: bool,
+        _size: (usize, usize),
+        _mask: &mut [u8],
+        _dst: &mut PlaneViewMut<'_, Self>,
+    ) -> bool {
+        false
+    }
+    #[doc(hidden)]
     fn av1_blend_distance(
         kernels: DepthKernels<'_>,
         predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
@@ -854,6 +865,19 @@ impl Av1Pixel for u16 {
         use crate::intra_prediction::IntraMode;
         use crate::intra_prediction::av1_block::Square;
         let intra = &kernels.dsp.high.av1_intra;
+        #[cfg(target_arch = "x86_64")]
+        if let IntraKind::Directional { angle, edge_filter } = kind
+            && let Some(predict) = intra.directional_word
+            && ((1..90).contains(&angle)
+                || ((91..180).contains(&angle) && edges.shape().0 <= 16 && edges.shape().1 <= 16)
+                || (181..270).contains(&angle))
+            && edges.depth().bits() <= 12
+        {
+            // SAFETY: the table matches this CPU and the checked angle,
+            // geometry and sample depth are supported by the word kernel.
+            unsafe { predict(edges, angle, edge_filter, dst) };
+            return;
+        }
         edges.predict_full(
             |square, prediction, dst| match prediction {
                 Square::Angle(angle) => {
@@ -878,6 +902,20 @@ impl Av1Pixel for u16 {
             |e, k, dst| unsafe { (intra.smooth_u16)(e, k, dst) },
             // SAFETY: `high` matches this CPU.
             |win, weight, out| unsafe { (intra.run_u16)(win, weight, out) },
+            |angle, edge_filter, dst| {
+                #[cfg(target_arch = "aarch64")]
+                if (1..90).contains(&angle)
+                    && edges.depth().bits() <= 12
+                    && kernels.dsp.isa() != crate::Isa::Scalar
+                {
+                    // All AArch64 SIMD tables include NEON.
+                    crate::av1_intra::zones_word_neon::above(edges, angle, edge_filter, dst);
+                    return true;
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                let _ = (angle, edge_filter, dst);
+                false
+            },
             None,
             kind,
             dst,
@@ -1151,6 +1189,27 @@ impl Av1Pixel for u16 {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn av1_try_blend_difference(
+        kernels: DepthKernels<'_>,
+        (p0, p1): (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        inverse: bool,
+        size: (usize, usize),
+        mask: &mut [u8],
+        dst: &mut PlaneViewMut<'_, u16>,
+    ) -> bool {
+        kernels
+            .dsp
+            .high
+            .av1_mc
+            .blend
+            .blend_difference
+            .is_some_and(|fuse| {
+                // SAFETY: dispatch matches this CPU and the leaf checks all spans.
+                unsafe { fuse(p0, p1, inverse, size, mask, dst, kernels.depth) }
+            })
+    }
+
     fn av1_blend_distance(
         kernels: DepthKernels<'_>,
         (p0, p1): (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
@@ -1195,6 +1254,18 @@ impl Av1Pixel for u16 {
         sub: (bool, bool),
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::av1_mc::warp::direct_word::put(
+            (kernels.dsp, kernels.depth),
+            reference,
+            (model, shear),
+            position,
+            size,
+            sub,
+            dst,
+        ) {
+            return;
+        }
         let r0 = inter_round0(kernels.depth);
         let warp_fn = kernels.dsp.high.av1_mc.warp8x8;
         let kernel = |w: (&[u16], usize), phases: &WarpPhases, r1: u32, out: &mut WarpOut| {
@@ -1222,6 +1293,18 @@ impl Av1Pixel for u16 {
         sub: (bool, bool),
         dst: (&mut [i16], usize),
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::av1_mc::warp::direct_word::prep(
+            (kernels.dsp, kernels.depth),
+            reference,
+            (model, shear),
+            position,
+            size,
+            sub,
+            (&mut *dst.0, dst.1),
+        ) {
+            return;
+        }
         let r0 = inter_round0(kernels.depth);
         let warp_fn = kernels.dsp.high.av1_mc.warp8x8;
         let kernel = |w: (&[u16], usize), phases: &WarpPhases, r1: u32, out: &mut WarpOut| {
@@ -1477,6 +1560,27 @@ impl DepthKernels<'_> {
         dst: &mut PlaneViewMut<'_, T>,
     ) {
         T::av1_blend_distance(self, predictions, weights, size, dst);
+    }
+
+    /// Blend luma predictions by their difference and retain the mask for chroma.
+    pub fn av1_blend_difference<T: Av1Pixel>(
+        self,
+        predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        inverse: bool,
+        size: (usize, usize),
+        mask: &mut [u8],
+        dst: &mut PlaneViewMut<'_, T>,
+    ) {
+        if !T::av1_try_blend_difference(self, predictions, inverse, size, mask, dst) {
+            self.av1_difference_weight_mask(predictions, inverse, size, mask);
+            let mask = Av1Mask {
+                data: mask,
+                stride: size.0,
+                sub_x: false,
+                sub_y: false,
+            };
+            self.av1_blend_mask(predictions, mask, size, dst);
+        }
     }
 
     /// [`av1_difference_weight_mask`](crate::av1_mc::mask::av1_difference_weight_mask) at this depth.

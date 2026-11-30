@@ -26,6 +26,9 @@ mod neon;
 #[allow(unsafe_code)]
 mod simd128;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) use avx2::horizontal_max;
+
 use crate::Isa;
 
 /// The end-of-block table of `scan` (raster positions in scan order): entry

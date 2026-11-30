@@ -1030,6 +1030,11 @@ fn rd_split_streams_roundtrip_and_differ() {
                 cfg.intra_period = 8;
                 cfg.params.set("planner.rd_split", rd_split);
                 cfg.params.set("planner.inter_min_log2", 3.0);
+                // The plain 8x8 floor: the default motion-gain gate (39d5e11f4)
+                // keeps 16x16 on this content, leaving the search no choice.
+                cfg.params.set("planner.fine_floor_bias", 0.0);
+                cfg.params.set("planner.fine_floor_motion_gain", 0.0);
+                cfg.params.set("planner.fine_floor_camera", 0.0);
                 for &(name, value) in extra {
                     cfg.params.set(name, value);
                 }

@@ -14,6 +14,21 @@
 
 use nc_common::{BitDepth, Sample};
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod mixed_word_edges;
+#[cfg(target_arch = "aarch64")]
+mod z1_word_neon;
+#[cfg(target_arch = "x86_64")]
+mod z1_word_x86;
+#[cfg(target_arch = "aarch64")]
+mod z2_word_neon;
+#[cfg(target_arch = "x86_64")]
+mod z2_word_x86;
+#[cfg(target_arch = "aarch64")]
+mod z3_word_neon;
+#[cfg(target_arch = "x86_64")]
+mod z3_word_x86;
+
 use super::ibp::IBP_WEIGHTS;
 use super::{
     ANGLE_HAS_LEFT_FLAG, ANGLE_HAS_TOP_FLAG, ANGLE_IBP_FLAG, ANGLE_IS_LUMA, ANGLE_MASK,
@@ -50,7 +65,7 @@ pub(super) struct PictureLimits {
 }
 
 /// One zone's predictor, for the multi-line and bi-prediction passes.
-type ZoneFn<T> =
+pub(super) type ZoneFn<T> =
     fn(&mut Block<'_, T>, SampleRef<'_, T>, usize, usize, i32, PictureLimits, BitDepth);
 
 /// Edge filter strengths by block size: for each largest `width + height`,
@@ -248,9 +263,71 @@ pub(super) fn z1<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z1_prepared::<_, false>(dst, edge, width, height, flags, limits, depth, |_, _, _| {});
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z1_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z1_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, derivative| {
+            z1_word_x86::predict(dst, above, derivative, (width, height), depth);
+        },
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) fn z1_word_neon(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z1_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, derivative| {
+            z1_word_neon::predict(dst, above, derivative, (width, height), depth);
+        },
+    );
+}
+
+fn z1_prepared<T: Sample, const WORD: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    rows: impl FnOnce(&mut Block<'_, T>, &[T], i32),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle < VERTICAL);
+    debug_assert!(!WORD || (mrl == 0 && flags & ANGLE_IS_LUMA != 0 && flags & ANGLE_IBP_FLAG == 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z1, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -259,11 +336,6 @@ pub(super) fn z1<T: Sample>(
     let dx = DERIVATIVE[angle as usize];
     let max_base_x = (width + height + 2 * mrl) as i32 - 1;
 
-    // filt: one sample of left padding, the corner, the line margin, the
-    // top and top-right runs, two of right padding; `top` is the first top
-    // sample.
-    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
-    let top = 2 + mrl;
     let use_filter = flags & (ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_TOP_FLAG)
         == ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_TOP_FLAG
         && mrl == 0;
@@ -276,12 +348,27 @@ pub(super) fn z1<T: Sample>(
     } else {
         0
     };
+    if WORD && strength == 0 {
+        rows(dst, edge.slice(0, 1 + width + height), dx);
+        return;
+    }
+
+    // filt: one sample of left padding, the corner, the line margin, the
+    // top and top-right runs, two of right padding; `top` is the first top
+    // sample.
+    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
+    let top = 2 + mrl;
     let sz = 1 + mrl + width + height + 2 * mrl;
     let lim_to = sz as i32 + limits.max_width - width as i32;
     load_edge(&mut filt[1..=sz], edge.slice(0, sz), strength, 1, lim_to);
     filt[0] = filt[1];
     filt[sz + 1] = filt[sz];
     filt[sz + 2] = filt[sz];
+
+    if WORD {
+        rows(dst, &filt[top - 1..=top + max_base_x as usize], dx);
+        return;
+    }
 
     let last = filt[top + max_base_x as usize];
     for y in 0..height {
@@ -333,9 +420,84 @@ pub(super) fn z2<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z2_prepared::<_, false>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |_, _, _, _| {},
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z2_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z2_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, left, geometry| {
+            z2_word_x86::predict(dst, above, left, geometry, (width, height), depth);
+        },
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) fn z2_word_neon(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z2_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, left, geometry| {
+            z2_word_neon::predict(dst, above, left, geometry, (width, height), depth);
+        },
+    );
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep shared edge preparation and both projected runs in the measured predictor"
+)]
+fn z2_prepared<T: Sample, const TILES: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    tiles: impl FnOnce(&mut Block<'_, T>, &[T], &[T], (T, i32, i32)),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle > VERTICAL && angle < HORIZONTAL);
+    debug_assert!(!TILES || (mrl == 0 && flags & ANGLE_IS_LUMA != 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z2, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -346,10 +508,6 @@ pub(super) fn z2<T: Sample>(
     let dx = DERIVATIVE[(HORIZONTAL - angle) as usize];
     let wh = width + height;
 
-    // filt: padding, the corner, the line margin, the top run, padding;
-    // `filt[top + 1]` is the corner of line mrl_idx.
-    let mut filt = [T::default(); 1 + 1 + 3 + 64 + 1];
-    let top = mrl;
     let strength_t = if filter && flags & ANGLE_HAS_TOP_FLAG != 0 {
         filter_strength(
             wh,
@@ -359,6 +517,31 @@ pub(super) fn z2<T: Sample>(
     } else {
         0
     };
+    let strength_l = if filter && flags & ANGLE_HAS_LEFT_FLAG != 0 {
+        filter_strength(
+            wh,
+            HORIZONTAL - angle,
+            flags & ANGLE_SMOOTH_LEFT_EDGE_FLAG != 0,
+        )
+    } else {
+        0
+    };
+
+    if TILES && strength_t == 0 && strength_l == 0 {
+        // With neither edge filtered, load_edge would copy these exact
+        // samples. Only the vector padding and left reversal remain.
+        tiles(
+            dst,
+            edge.slice(1, width),
+            edge.slice(-(height as isize), height),
+            (edge.slice(0, 1)[0], dx, dy),
+        );
+        return;
+    }
+    // filt: padding, the corner, the line margin, the top run, padding;
+    // `filt[top + 1]` is the corner of line mrl_idx.
+    let mut filt = [T::default(); 1 + 1 + 3 + 64 + 1];
+    let top = mrl;
     let sz_t = 1 + width + mrl;
     let lim_to = sz_t as i32 + limits.max_width - width as i32;
     load_edge(
@@ -375,15 +558,6 @@ pub(super) fn z2<T: Sample>(
     // corner, padding; `filt2[left - (k + 2)]` is left sample k.
     let mut filt2 = [T::default(); 1 + 1 + 3 + 64 + 1];
     let left = height + 2;
-    let strength_l = if filter && flags & ANGLE_HAS_LEFT_FLAG != 0 {
-        filter_strength(
-            wh,
-            HORIZONTAL - angle,
-            flags & ANGLE_SMOOTH_LEFT_EDGE_FLAG != 0,
-        )
-    } else {
-        0
-    };
     let sz_l = 1 + height + mrl;
     let lim_from = height as i32 - limits.max_height;
     let src = edge.slice(-((height + mrl) as isize), sz_l);
@@ -397,39 +571,65 @@ pub(super) fn z2<T: Sample>(
     filt2[sz_l + 1] = filt2[sz_l];
     filt2[0] = filt2[1];
 
+    if TILES {
+        tiles(
+            dst,
+            &filt[2..2 + width],
+            &filt2[1..=height],
+            (filt[1], dx, dy),
+        );
+        return;
+    }
+
     let margin = 1 + mrl as i32;
     for y in 0..height {
         let row = dst.row(y, width);
-        let mut xpos = -(y as i32 + margin) * dx;
-        for (x, out) in row.iter_mut().enumerate() {
-            *out = if xpos < -STEP * margin {
-                let ypos = ((y as i32) << POSITION_BITS) - (x as i32 + margin) * dy;
-                let base_y = ypos >> POSITION_BITS;
-                debug_assert!(base_y >= -margin);
-                let at = (left as i32 - base_y) as usize;
-                interpolate(
-                    luma,
-                    [filt2[at - 1], filt2[at - 2], filt2[at - 3], filt2[at - 4]],
-                    shift_of(ypos),
-                    depth,
-                )
-            } else {
-                // The first tap is the sample before line mrl_idx's corner
-                // (`filt[0]`) at the steepest reach.
-                let first = (top as i32 + (xpos >> POSITION_BITS) + 1) as usize;
-                interpolate(
-                    luma,
-                    [
-                        filt[first],
-                        filt[first + 1],
-                        filt[first + 2],
-                        filt[first + 3],
-                    ],
-                    shift_of(xpos),
-                    depth,
-                )
-            };
-            xpos += STEP;
+        let xpos = -(y as i32 + margin) * dx;
+        let left_count = (((-STEP * margin - xpos).max(0) + STEP - 1) >> POSITION_BITS) as usize;
+        let left_count = left_count.min(width);
+        let (left_row, top_row) = row.split_at_mut(left_count);
+
+        for (x, out) in left_row.iter_mut().enumerate() {
+            let ypos = ((y as i32) << POSITION_BITS) - (x as i32 + margin) * dy;
+            let base_y = ypos >> POSITION_BITS;
+            debug_assert!(base_y >= -margin);
+            let at = (left as i32 - base_y) as usize;
+            *out = interpolate(
+                luma,
+                [filt2[at - 1], filt2[at - 2], filt2[at - 3], filt2[at - 4]],
+                shift_of(ypos),
+                depth,
+            );
+        }
+        if top_row.is_empty() {
+            continue;
+        }
+        // The corner splits the row just once. Every remaining sample
+        // advances by one position and has this same fractional phase.
+        let xpos = xpos + left_count as i32 * STEP;
+        let first = (top as i32 + (xpos >> POSITION_BITS) + 1) as usize;
+        let window = &filt[first..first + top_row.len() + 3];
+        let shift = shift_of(xpos);
+        if luma {
+            let [a, b, c, d] = FOUR_TAP[shift];
+            for (out, taps) in top_row.iter_mut().zip(window.windows(4)) {
+                let sum = a * taps[0].to_i32()
+                    + b * taps[1].to_i32()
+                    + c * taps[2].to_i32()
+                    + d * taps[3].to_i32();
+                *out = clip_pixel((sum + (1 << (FOUR_TAP_BITS - 1))) >> FOUR_TAP_BITS, depth);
+            }
+        } else {
+            let full = 1 << TWO_TAP_BITS;
+            let b = shift as i32;
+            let a = full - b;
+            for (out, taps) in top_row
+                .iter_mut()
+                .zip(window[1..window.len() - 1].windows(2))
+            {
+                let sum = a * taps[0].to_i32() + b * taps[1].to_i32();
+                *out = clip_pixel((sum + (full >> 1)) >> TWO_TAP_BITS, depth);
+            }
         }
     }
 }
@@ -444,9 +644,71 @@ pub(super) fn z3<T: Sample>(
     limits: PictureLimits,
     depth: BitDepth,
 ) {
+    z3_prepared::<_, false>(dst, edge, width, height, flags, limits, depth, |_, _, _| {});
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn z3_word_x86(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z3_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, left, derivative| {
+            z3_word_x86::predict(dst, left, derivative, (width, height), depth);
+        },
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) fn z3_word_neon(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z3_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, left, derivative| {
+            z3_word_neon::predict(dst, left, derivative, (width, height), depth);
+        },
+    );
+}
+
+fn z3_prepared<T: Sample, const WORD: bool>(
+    dst: &mut Block<'_, T>,
+    edge: SampleRef<'_, T>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+    columns: impl FnOnce(&mut Block<'_, T>, &[T], i32),
+) {
     let angle = flags & ANGLE_MASK;
     let mrl = mrl_idx(flags);
     debug_assert!(angle > HORIZONTAL);
+    debug_assert!(!WORD || (mrl == 0 && flags & ANGLE_IS_LUMA != 0 && flags & ANGLE_IBP_FLAG == 0));
     if flags & ANGLE_MULTI_MRL_FLAG != 0 {
         multi_line(z3, dst, edge, width, height, angle, mrl, limits, depth);
         return;
@@ -455,11 +717,6 @@ pub(super) fn z3<T: Sample>(
     let dy = DERIVATIVE[(VERTICAL_DOWN - angle) as usize];
     let max_base_y = (width + height + 2 * mrl) as i32 - 1;
 
-    // filt: two samples of padding, the bottom-left and left runs bottom to
-    // top, the line margin and the corner, one of padding; `filt[left - k]`
-    // is left sample k.
-    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
-    let left = 1 + width + height + 2 * mrl;
     let use_filter = flags & (ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_LEFT_FLAG)
         == ANGLE_USE_EDGE_FILTER_FLAG | ANGLE_HAS_LEFT_FLAG
         && mrl == 0;
@@ -475,7 +732,21 @@ pub(super) fn z3<T: Sample>(
     let sz = 1 + mrl + width + height + 2 * mrl;
     let lim_from = height as i32 - limits.max_height;
     let src = edge.slice(1 - sz as isize, sz);
+    if WORD && strength == 0 {
+        columns(dst, src, dy);
+        return;
+    }
+    // filt: two samples of padding, the bottom-left and left runs bottom to
+    // top, the line margin and the corner, one of padding; `filt[left - k]`
+    // is left sample k.
+    let mut filt = [T::default(); 2 + EDGE_RUN + 2];
+    let left = 1 + width + height + 2 * mrl;
+
     load_edge(&mut filt[2..2 + sz], src, strength, lim_from, sz as i32 - 1);
+    if WORD {
+        columns(dst, &filt[2..2 + sz], dy);
+        return;
+    }
     filt[0] = filt[2];
     filt[1] = filt[2];
     filt[sz + 2] = filt[sz + 1];

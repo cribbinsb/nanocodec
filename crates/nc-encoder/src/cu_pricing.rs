@@ -36,11 +36,13 @@
 //! its own state ([`CodecBackend::undo_cu_trial`]).
 
 use nc_common::Picture;
+use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
 use crate::decision::{PricingHint, leaf_area};
 use crate::params::DecisionParams;
 use crate::partition::Block;
+use crate::psy_rd::{PsyRd, SourceEnergies};
 
 /// Whether the codec's intra screen of `block` (uncoded luma error from
 /// the reconstruction + λ · mode bits) comes within
@@ -113,10 +115,17 @@ pub(crate) fn code_leaf<B: CodecBackend>(
     block: &Block,
     decision: BlockDecision,
     hint: PricingHint,
-    params: &DecisionParams,
+    (params, mut psy): (&DecisionParams, Option<(PsyRd, &Dsp, &mut SourceEnergies)>),
     (source, reference, primary): (&Picture, Option<&Picture>, &Picture),
     recon: &mut Picture,
 ) -> BlockDecision {
+    // The coded cost with the texture-energy term (`psy_rd.rs`) while on.
+    let mut trial_cost = |backend: &mut B, recon: &Picture| {
+        let cost = backend.cu_trial_cost(block, source, recon);
+        psy.as_mut().map_or(cost, |(psy, dsp, cache)| {
+            cost + psy.penalty(dsp, (source, recon), block, cache)
+        })
+    };
     let alternative = alternative(backend, block, &decision, hint, params, (source, recon))
         .filter(|_| backend.begin_cu_trial(block, recon));
     let Some(alternative) = alternative else {
@@ -128,10 +137,10 @@ pub(crate) fn code_leaf<B: CodecBackend>(
         PredictionMode::IntraDc => reference,
     };
     backend.encode_block(block, &alternative, source, alternative_reference, recon);
-    let alternative_cost = backend.cu_trial_cost(block, source, recon);
+    let alternative_cost = trial_cost(backend, recon);
     backend.undo_cu_trial(recon);
     backend.encode_block(block, &decision, source, reference, recon);
-    let coded = if backend.cu_trial_cost(block, source, recon) <= alternative_cost {
+    let coded = if trial_cost(backend, recon) <= alternative_cost {
         decision
     } else {
         backend.undo_cu_trial(recon);

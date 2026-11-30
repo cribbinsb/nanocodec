@@ -364,6 +364,10 @@ pub struct Av2Backend {
     dsp: nc_dsp::Dsp,
     /// Test-only random syntax source, lent to each frame's coder.
     random: Option<nc_encoder::DebugRng>,
+    /// The frame's texture-energy term (`psy.rd_strength`), which the final
+    /// stage's pricing adds to its luma distortion (`final_cost.rs`,
+    /// `nc_encoder::PsyRd`); `None` while off.
+    psy_rd: Option<nc_encoder::PsyRd>,
     /// Each reference slot's picture's final CDFs, adaptation restarted,
     /// as a decoder keeps them (`av2.cross_frame_cdf`).
     slot_contexts: [Option<Rc<TileCdfs>>; REFERENCE_SLOTS as usize],
@@ -599,6 +603,10 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// TRAIN, 150 f, vs off: 0.5 -0.2% (pan -0.6%, worst-1% Y -0.6%, no clip
 /// worse); 0.3 -0.1% with 5/18 clips worse at low rate (texture +0.5%).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.016 x the first key's median spend of its plan,
+    // 0.79 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.015,
     bootstrap_bits_per_pixel: 0.016,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -894,6 +902,16 @@ impl Av2Backend {
 }
 
 impl CodecBackend for Av2Backend {
+    type LeafChoices = crate::block_coder::Av2LeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
+        self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
+    }
+
+    fn replay_leaf_choices(&mut self, choices: Self::LeafChoices) {
+        self.coder().replay_leaf_choices(choices);
+    }
+
     // A long-held second reference widens the order hints to 10 bits
     // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
@@ -978,12 +996,13 @@ impl CodecBackend for Av2Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
-        // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium,
-        // fast and faster. nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-
-        // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
-        // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
-        ("rate.key_cap_buffer_first", 0.8),
+        // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
+        // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
+        // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,
+        // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's
+        // setup is the engine's uniform one (docs/handoff/key-frame-size.md).
+        ("rate.key_cap_buffer", 0.4),
+        ("rate.key_cap_buffer_still", 1.0),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
@@ -1170,6 +1189,8 @@ impl CodecBackend for Av2Backend {
     // rate: 37%); with them 33%. CBR ladder 150..1200 kbps, 4 pan clips,
     // 150 f: luma +0.10..+0.30 dB at equal rate on every point.
 
+    // A flat field-by-field initialisation of the backend's state.
+    #[allow(clippy::too_many_lines)]
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
             return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
@@ -1252,6 +1273,7 @@ impl CodecBackend for Av2Backend {
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
             random: None,
+            psy_rd: None,
             slot_contexts: Default::default(),
             inherits_context: false,
             frame_context: None,
@@ -1467,7 +1489,8 @@ impl CodecBackend for Av2Backend {
     }
 
     /// Luma at the block's one transform, as the key-frame planner prices
-    /// leaves (`BlockCoder::final_luma_cost`), plus λ times the mode bits.
+    /// leaves (`BlockCoder::final_luma_cost`, with the frame's texture-energy
+    /// term while on), plus λ times the mode bits.
     fn final_coded_cost(
         &mut self,
         source: &Picture,
@@ -1484,10 +1507,15 @@ impl CodecBackend for Av2Backend {
             }
             nc_encoder::FinalCandidate::Intra => (None, PredictionMode::IntraDc),
         };
+        let psy = self.psy_rd;
         let (distortion, bits) =
             self.coder()
-                .final_luma_cost(source, (block.x, block.y), block.size(), inter)?;
-        Some(distortion as f32 + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
+                .final_luma_cost(source, (block.x, block.y), block.size(), inter, psy)?;
+        Some(distortion + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
     }
 
     /// Random decisions and lossless coding bypass the pricing.

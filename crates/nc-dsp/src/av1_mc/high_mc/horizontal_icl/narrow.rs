@@ -4,12 +4,12 @@
 use super::{A, AV1_FILTER_BEFORE, AV1_FILTER_TAPS, B, BitDepth, FILTER_BITS, av1_compound_bias};
 use super::{dot_word, inter_round0, tap_pairs};
 use core::arch::x86_64::{
-    _mm_loadu_si128, _mm_storeu_si128, _mm256_castsi256_si128, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_min_epu16, _mm256_packus_epi32, _mm256_set1_epi16,
-    _mm256_storeu_si256, _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_castsi512_si256,
-    _mm512_cvtsepi32_epi16, _mm512_extracti64x4_epi64, _mm512_inserti32x4, _mm512_inserti64x4,
-    _mm512_loadu_si512, _mm512_permutexvar_epi8, _mm512_set1_epi32, _mm512_shuffle_epi8,
-    _mm512_srai_epi32,
+    _mm_loadu_si128, _mm_storeu_si128, _mm256_avg_epu16, _mm256_castsi128_si256,
+    _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
+    _mm256_min_epu16, _mm256_packus_epi32, _mm256_set1_epi16, _mm256_storeu_si256,
+    _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_castsi512_si256, _mm512_cvtsepi32_epi16,
+    _mm512_extracti64x4_epi64, _mm512_inserti32x4, _mm512_inserti64x4, _mm512_loadu_si512,
+    _mm512_permutexvar_epi8, _mm512_set1_epi32, _mm512_shuffle_epi8, _mm512_srai_epi32,
 };
 
 /// Each pair of output halves fits the 256-bit pack's lane stripes.
@@ -56,7 +56,7 @@ pub(super) unsafe fn try_filter<const W: usize, const PUT: bool>(
                 prep4::<5>(src, dst.0, height, taps, bias);
             }
         } else if W == 8 && PUT && height.is_multiple_of(2) {
-            put8(
+            put8::<false>(
                 src,
                 dst,
                 height,
@@ -105,9 +105,12 @@ unsafe fn prep4<const SHIFT: u32>(
     }
 }
 
+/// # Safety
+/// The caller selected Ice Lake, validated both rows and their complete
+/// tap footprint, and ensured even height and the final unused padding word.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
 #[inline(never)]
-unsafe fn put8(
+pub(crate) unsafe fn put8<const AVG: bool>(
     (src, ss): (*const u16, usize),
     (dst, ds): (*mut u16, usize),
     height: usize,
@@ -141,6 +144,19 @@ unsafe fn put8(
             let a = _mm512_castsi512_si256(sum);
             let b = _mm512_extracti64x4_epi64::<1>(sum);
             let out = _mm256_min_epu16(_mm256_packus_epi32(a, b), clip);
+            let out = if AVG {
+                let dst_row = dst.add(y * ds);
+                let prior = if ds == 8 {
+                    _mm256_loadu_si256(dst_row.cast())
+                } else {
+                    let top = _mm_loadu_si128(dst_row.cast());
+                    let bottom = _mm_loadu_si128(dst_row.add(ds).cast());
+                    _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(top), bottom)
+                };
+                _mm256_avg_epu16(out, prior)
+            } else {
+                out
+            };
             if ds == 8 {
                 _mm256_storeu_si256(dst.add(y * ds).cast(), out);
             } else {

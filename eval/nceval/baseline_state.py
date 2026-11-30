@@ -10,6 +10,7 @@ a completed run under today's conditions (`notice`), and land.sh prints the same
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -28,8 +29,28 @@ def record(commit: str, status: str, detail: str = "") -> None:
     path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"commit": commit, "status": status, "detail": detail,
-                                "conditions": conditions_tag(),
+                                "conditions": conditions_tag(), "pid": os.getpid(),
                                 "time": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        return True
+    return pid > 0
+
+
+def status_of(state: dict) -> str:
+    """The record's status; RUNNING only while its process lives (2026-11-30: a rebaseline
+    killed on 2026-11-25 read "is running" in every landing for five days). A record without
+    a pid (before the pid was kept) has no process to show it runs."""
+    if state["status"] == RUNNING:
+        return ("is still running" if alive(state.get("pid", 0))
+                else "never finished (its process has ended)")
+    return state["status"]
 
 
 def notice() -> str | None:
@@ -41,8 +62,8 @@ def notice() -> str | None:
     elif state["conditions"] != conditions_tag():
         why = f"the last rebaseline ({state['time']}) ran under other benchmark conditions"
     elif state["status"] != OK:
-        why = (f"the last rebaseline ({state['commit'][:10]}, {state['time']}) is "
-               f"{state['status']}{': ' + state['detail'] if state['detail'] else ''}")
+        why = (f"the last rebaseline ({state['commit'][:10]}, {state['time']}) "
+               f"{status_of(state)}{': ' + state['detail'] if state['detail'] else ''}")
     else:
         return None
     return (f"!!! dev baselines may be cold: {why}; anchors re-encode here until "

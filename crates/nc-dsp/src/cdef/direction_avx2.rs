@@ -32,6 +32,8 @@ use core::arch::x86_64::{
     _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
 };
 
+pub(crate) mod avx512;
+
 /// Block side.
 const N: usize = 8;
 /// Sample offset that centres 8-bit samples on zero.
@@ -248,14 +250,14 @@ unsafe fn find_dir_rows(first: [__m256i; N / 2]) -> (u8, i32) {
     );
     // SAFETY: `COST_ORDER` holds the eight lanes loaded.
     let order = unsafe { _mm256_loadu_si256(COST_ORDER.as_ptr().cast()) };
-    best_direction(_mm256_permutevar8x32_epi32(sums, order))
+    best_direction::<false>(_mm256_permutevar8x32_epi32(sums, order))
 }
 
 /// The first direction of highest cost in `costs` (directions 0..=7) and
 /// its margin over the orthogonal direction, scaled to the contrast.
 #[target_feature(enable = "avx2")]
 #[inline]
-fn best_direction(costs: __m256i) -> (u8, i32) {
+fn best_direction<const IN_REGISTER: bool>(costs: __m256i) -> (u8, i32) {
     let low = _mm256_castsi256_si128(costs);
     let high = _mm256_extracti128_si256::<1>(costs);
     let mut best = _mm_max_epi32(low, high);
@@ -266,9 +268,16 @@ fn best_direction(costs: __m256i) -> (u8, i32) {
     // the lowest direction as in the reference.
     let margins = _mm_packs_epi32(_mm_sub_epi32(low, best), _mm_sub_epi32(high, best));
     let dir = (_mm_cvtsi128_si32(_mm_srli_epi32::<16>(_mm_minpos_epu16(margins))) as usize) & 7;
-    let mut cost = [0i32; N];
-    // SAFETY: `cost` holds the eight 32-bit lanes stored.
-    unsafe { _mm256_storeu_si256(cost.as_mut_ptr().cast(), costs) };
+    let orthogonal = if IN_REGISTER {
+        let index = _mm256_set1_epi32((dir ^ 4) as i32);
+        let orthogonal = _mm256_permutevar8x32_epi32(costs, index);
+        _mm_cvtsi128_si32(_mm256_castsi256_si128(orthogonal))
+    } else {
+        let mut cost = [0i32; N];
+        // SAFETY: `cost` holds the eight 32-bit lanes stored.
+        unsafe { _mm256_storeu_si256(cost.as_mut_ptr().cast(), costs) };
+        cost[dir ^ 4]
+    };
     let best_cost = _mm_cvtsi128_si32(best);
-    (dir as u8, (best_cost - cost[dir ^ 4]) >> VAR_SHIFT)
+    (dir as u8, (best_cost - orthogonal) >> VAR_SHIFT)
 }
