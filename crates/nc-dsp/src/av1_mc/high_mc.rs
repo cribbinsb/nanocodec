@@ -2143,7 +2143,7 @@ mod x86 {
         ],
         scaled_put: scaled_put_avx512,
         scaled_prep: scaled_prep_avx512,
-        warp8x8: warp8x8_avx2,
+        warp8x8: crate::av1_mc::warp_icl::word,
         blend: AVX512_BLENDS,
     };
 }

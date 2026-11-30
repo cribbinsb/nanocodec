@@ -744,6 +744,10 @@ reductions, a rolling row window and transposed coefficients for vertical
 widening multiply-adds. BSD-2-Clause; Copyright 2018 VideoLAN/dav1d authors,
 Janne Grunau and Martin Storsjo. Our kernel restores the horizontal centering
 bias before the vertical pass and retains variable-shift i32 outputs.
+The high-depth Ice Lake kernel (`av1_mc/warp_icl.rs`) follows the lane-wise
+filter gathers and two-row vertical word dots of dav1d 1.5.4
+`warp_affine_8x8_16bpc_avx512icl` (`src/x86/mc16_avx512.asm`, BSD-2-Clause).
+It uses the shared checked filter table and emits the codec's rounded i32 rows.
 The masked compound blend (`av1_mc/mask_kernels.rs`)
 follows dav1d's `mask_c`: predictions and weight pairs interleaved for one
 multiply-add per pair.

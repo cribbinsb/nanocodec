@@ -57,7 +57,7 @@ const LS_MAT_DOWN_BITS: u32 = 2;
 /// `Warped_Filters` (AV1 §7.11.3.5): 8 taps at 1/64-sample phases over
 /// `[-1, 2)` samples.
 #[rustfmt::skip]
-const WARPED_FILTERS: [[i8; 8]; 193] = [
+pub(super) const WARPED_FILTERS: [[i8; 8]; 193] = [
     [0, 0, 127, 1, 0, 0, 0, 0],
     [0, -1, 127, 2, 0, 0, 0, 0],
     [1, -3, 127, 4, -1, 0, 0, 0],

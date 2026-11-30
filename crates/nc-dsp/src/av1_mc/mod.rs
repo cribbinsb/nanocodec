@@ -44,6 +44,8 @@ pub(crate) mod scaled;
 pub mod warp;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod warp_avx2;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod warp_icl;
 pub(crate) mod warp_kernels;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod warp_neon;
