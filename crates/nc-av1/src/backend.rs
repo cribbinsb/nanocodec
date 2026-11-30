@@ -385,6 +385,13 @@ struct CurrentBlock {
     /// Candidate-independent inter syntax cost, before any block CDF updates.
     /// Caching saves 0.22% P instructions on two legal TRAIN points, exact streams.
     inter_base_bits: f32,
+    /// Cached total bits (`inter_base_bits + mode_bits`) for zero-delta modes.
+    nearest_total: f32,
+    global_total: f32,
+    near_total: [f32; MAX_NEAR_INDEX],
+    /// Cached `new_mv(0) + drl(0)` bits for `InterMode::New(0)` (added to
+    /// `mv.bits` before adding `inter_base_bits` to preserve exact f32 order).
+    new0_mode_bits: f32,
 }
 
 /// Coding state that depends on the coded frame size: its size, mode-info and
@@ -2215,7 +2222,19 @@ impl CodecBackend for Av1Backend {
                 if let Some(c) = self.current.as_ref().filter(|c| {
                     (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
                 }) {
-                    return c.inter_base_bits + inter_mode_bits(&self.cdfs, &c.stack, mv);
+                    return match inter_mode_for(&c.stack, mv) {
+                        InterMode::Nearest => c.nearest_total,
+                        InterMode::Global => c.global_total,
+                        InterMode::Near(index) => c.near_total[index - 1],
+                        InterMode::New(index) => {
+                            let pred = c.stack.vector(index);
+                            if !mvcoding::codable(mv, pred) {
+                                return f32::INFINITY;
+                            }
+                            debug_assert_eq!(index, 0);
+                            c.inter_base_bits + (c.new0_mode_bits + self.cdfs.mv.bits(mv, pred))
+                        }
+                    };
                 }
                 let (above, left) = self.neighbours(block);
                 let base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
@@ -4001,12 +4020,56 @@ impl Av1Backend {
         let (above, left) = self.neighbours(block);
         let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + self.single_ref_bits(above, left, secondary_ref);
+        let new_mv_ctx = stack.new_mv_context();
+        let zero_mv_ctx = stack.zero_mv_context();
+        let ref_mv_ctx = stack.ref_mv_context();
+        let new_mv_0 = self.cdfs.new_mv[new_mv_ctx].bits(0);
+        let new_mv_1 = self.cdfs.new_mv[new_mv_ctx].bits(1);
+        let zero_mv_0 = self.cdfs.zero_mv[zero_mv_ctx].bits(0);
+        let zero_mv_1 = self.cdfs.zero_mv[zero_mv_ctx].bits(1);
+        let ref_mv_0 = self.cdfs.ref_mv[ref_mv_ctx].bits(0);
+        let ref_mv_1 = self.cdfs.ref_mv[ref_mv_ctx].bits(1);
+        let non_global = new_mv_1 + zero_mv_1;
+        let nearest_total = inter_base_bits + (non_global + ref_mv_0);
+        let global_total = inter_base_bits + (new_mv_1 + zero_mv_0);
+        let new0_mode_bits = if stack.count > 1 {
+            new_mv_0 + self.cdfs.drl[stack.drl_context(0)].bits(0)
+        } else {
+            new_mv_0
+        };
+        let near_base = non_global + ref_mv_1;
+        let near_total = if stack.count > 2 {
+            let drl1_ctx = stack.drl_context(1);
+            let near1 = near_base + self.cdfs.drl[drl1_ctx].bits(0);
+            let near2_base = near_base + self.cdfs.drl[drl1_ctx].bits(1);
+            let (near2, near3) = if stack.count > 3 {
+                let drl2_ctx = stack.drl_context(2);
+                (
+                    near2_base + self.cdfs.drl[drl2_ctx].bits(0),
+                    near2_base + self.cdfs.drl[drl2_ctx].bits(1),
+                )
+            } else {
+                (near2_base, near2_base)
+            };
+            [
+                inter_base_bits + near1,
+                inter_base_bits + near2,
+                inter_base_bits + near3,
+            ]
+        } else {
+            let t = inter_base_bits + near_base;
+            [t; MAX_NEAR_INDEX]
+        };
         self.current = Some(CurrentBlock {
             x: block.x,
             y: block.y,
             secondary_ref,
             stack,
             inter_base_bits,
+            nearest_total,
+            global_total,
+            near_total,
+            new0_mode_bits,
         });
         stack
     }
