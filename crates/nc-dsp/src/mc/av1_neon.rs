@@ -796,7 +796,7 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
         } else {
             let vertical = halved(F::taps(h, fy));
             if let Some(vertical) = four_taps(&vertical) {
-                both_rows_four_i8mm::<W, O>(
+                both_rows_i8mm::<W, 4, O, false>(
                     src.as_ptr().add(2 * ss + 1),
                     ss,
                     h,
@@ -805,37 +805,43 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
                     out,
                 );
             } else {
-                let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
-                let bias = vdupq_n_s32(2);
-                both_rows_with::<W, 6, _, false>(
-                    src.as_ptr().add(ss + 1),
-                    ss,
-                    h,
-                    |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
-                    six_taps(&vertical),
-                    out,
-                );
+                let vertical = six_taps(&vertical);
+                let src = src.as_ptr().add(ss + 1);
+                if vertical[0] == 1 && vertical[5] == 1 {
+                    both_rows_i8mm::<W, 6, O, true>(src, ss, h, &h_taps, vertical, out);
+                } else {
+                    let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
+                    let bias = vdupq_n_s32(2);
+                    both_rows_with::<W, 6, _, false>(
+                        src,
+                        ss,
+                        h,
+                        |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
+                        vertical,
+                        out,
+                    );
+                }
             }
         }
     }
 }
 
-/// Keep the four-tap specialization independent of the usual six-tap loop.
+/// Keep specialized vertical passes independent of the ordinary six-tap loop.
 #[inline(never)]
 #[target_feature(enable = "neon,dotprod,i8mm")]
-unsafe fn both_rows_four_i8mm<const W: usize, O: Output>(
+unsafe fn both_rows_i8mm<const W: usize, const N: usize, O: Output, const UNIT_ENDS: bool>(
     src: *const u8,
     ss: usize,
     h: usize,
     h_taps: &[i16; TAPS],
-    v_taps: &[i16; 4],
+    v_taps: &[i16; N],
     out: &mut O,
 ) {
     let horizontal = horizontal_i8mm::SixTap::new(h_taps);
     let bias = vdupq_n_s32(2);
     // SAFETY: the caller supplies the full source and output footprint.
     unsafe {
-        both_rows_with::<W, 4, O, false>(
+        both_rows_with::<W, N, O, UNIT_ENDS>(
             src,
             ss,
             h,
