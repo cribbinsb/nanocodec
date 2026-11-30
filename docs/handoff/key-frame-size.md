@@ -435,8 +435,25 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
       decides again) turns static_chirla to -1.06 % and mot17_02 to -0.14 %. Caucafall stays
       +0.30 %, the 8-clip set goes from -0.38 to -0.11 %, and part of the saving is lost (VVC
       re-coded-frame time 1.11 -> 0.96 s instead of 0.82 s; VP9 1.79 -> 1.43 s instead of 1.19 s).
-    - **Not done:** the AV1 and AV2 hooks (AV1 keeps the luma transform search, CfL and
-      `inter_frame_intra`'s choice inside `code_block`; AV1 replay without them saves nothing).
+    - **The AV1 and AV2 hooks** (measured on the 8 clips x 2 rates, PSNR BD against full
+      re-codes, record room 32; callgrind on the static_chirla refinement frame):
+      - AV1 keeps an inter-frame intra leaf's coding (`inter_frame_intra`). Keeping its
+        transform tree too cut a replayed coding from 353 M to 282 M instructions (a full one
+        is 486 M), but cost quality: +0.22 % (worst +1.09 %) against -0.04 % for engine replay
+        alone. Intra only: -0.17 % (worst +0.42 %). The tree decided for a finer quantizer
+        splits more than the coarse one pays for. CfL is searched on key frames only.
+      - AV2 keeps the switchable filter, the luma transform layout and an intra block's modes.
+        Replayed coding -30 % instructions (static_chirla 704 kbit/s, frame 2). Quality +0.05 %
+        (worst +0.42 %) against +0.23 % (worst +1.79 %) without the hook.
+      - VP9's kept transform size has the same cost as AV1's: re-searching it gives -0.13 %
+        against +0.11 %, but the refinement frame's saving (the CPU its screen passed on) comes
+        mostly from it. It stays as screened.
+    - **The uniform candidate:** `rate.recode_replay 1`, `rate.recode_replay_record_room 32`,
+      `rate.recode_replay_max_octaves 0.5` as engine defaults, VP9's and HEVC's own pins
+      removed. With and without the octave limit, PSNR BD on the 8 clips: H.264 -0.10 / -0.01,
+      HEVC +0.06 / -0.04, VVC -0.11 / -0.38, AV1 -0.14 / -0.17, VP9 +0.11 / +0.11, AV2 +0.07 /
+      +0.05 %. The limit halves the re-code saving but removes the VVC static-burst loss that
+      failed this morning's screen (static_chirla +1.85 -> -1.06 %).
 
 **End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
 one before, draw 2026-11-30, 15 clips, both chips; mean score):

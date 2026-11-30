@@ -902,7 +902,15 @@ impl Av2Backend {
 }
 
 impl CodecBackend for Av2Backend {
-    type LeafChoices = ();
+    type LeafChoices = crate::block_coder::Av2LeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
+        self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
+    }
+
+    fn replay_leaf_choices(&mut self, choices: Self::LeafChoices) {
+        self.coder().replay_leaf_choices(choices);
+    }
 
     // A long-held second reference widens the order hints to 10 bits
     // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.

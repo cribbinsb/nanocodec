@@ -76,6 +76,7 @@ use nc_encoder::symbol_cost::symbol_bits;
 mod delta_q;
 mod final_cost;
 mod key_chroma;
+mod leaf_choices;
 mod node_trial;
 mod p_intra;
 mod segments;
@@ -83,6 +84,8 @@ mod stress;
 use crate::segment_id::MAX_SEGMENTS;
 use delta_q::DeltaQ;
 use key_chroma::ChromaChoice;
+pub use leaf_choices::Av1LeafChoices;
+use leaf_choices::{IntraLeaf, LeafChoiceSlots};
 use p_intra::InterFrameIntra;
 use segments::SegmentCoding;
 use stress::RandomSyntax;
@@ -603,6 +606,8 @@ pub struct Av1Backend {
     /// The block `try_static_skip` accepted (`av1.still_skip`): the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The leaf choices a replayed re-code hands back, and those coded.
+    leaf_choices: LeafChoiceSlots,
     /// The encoder information metadata OBU payload still to write, after
     /// the next key frame's sequence header (`CodecBackend::set_encoder_info`).
     /// A committed key frame that carried it clears it: it is written once
@@ -1167,7 +1172,15 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
 }
 
 impl CodecBackend for Av1Backend {
-    type LeafChoices = ();
+    type LeafChoices = Av1LeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<Av1LeafChoices> {
+        Some(self.leaf_choices.coded())
+    }
+
+    fn replay_leaf_choices(&mut self, choices: Av1LeafChoices) {
+        self.leaf_choices.replay(choices);
+    }
 
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
         self.cdef_outcome
@@ -1683,6 +1696,7 @@ impl CodecBackend for Av1Backend {
             dsp,
             scratch: Scratch::new(),
             still_skipped: None,
+            leaf_choices: LeafChoiceSlots::default(),
             encoder_info: None,
             max_bitrate_bps: None,
             luma_copy: None,
@@ -2531,6 +2545,7 @@ impl CodecBackend for Av1Backend {
         recon: &mut Picture,
     ) {
         self.active_ref = decision.reference;
+        self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
         let (inter, intra_mode) =
@@ -2550,6 +2565,7 @@ impl CodecBackend for Av1Backend {
         };
         self.code_block(block, block_q_idx, &coded, source, recon);
         self.scratch.luma_tx_type = Av1TxType::DctDct;
+        self.leaf_choices.end_block();
     }
 
     fn encode_compound_block(
@@ -2562,6 +2578,7 @@ impl CodecBackend for Av1Backend {
         recon: &mut Picture,
     ) {
         self.active_ref = decision.reference;
+        self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
         self.use_block_qindex(block_q_idx);
         let (PredictionMode::Inter(primary_mv), ReferenceChoice::Compound { secondary_mv }) =
@@ -2576,6 +2593,7 @@ impl CodecBackend for Av1Backend {
         };
         let coded = CodedPrediction::Compound(&compound);
         self.code_block(block, block_q_idx, &coded, source, recon);
+        self.leaf_choices.end_block();
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -3010,15 +3028,29 @@ impl Av1Backend {
                 (None, luma)
             }
             PredictionMode::IntraDc => {
-                match self.inter_frame_intra(
-                    block,
-                    decision.intra_fallback,
-                    source,
-                    reference,
-                    recon,
-                ) {
-                    InterFrameIntra::Intra(luma) => (None, luma),
-                    InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
+                let coded = match self.leaf_choices.replayed_intra() {
+                    Some(IntraLeaf::Luma(luma)) => InterFrameIntra::Intra(luma),
+                    Some(IntraLeaf::Inter(mv)) => InterFrameIntra::Inter(
+                        mv,
+                        reference.expect("a replayed vector had a reference"),
+                    ),
+                    None => self.inter_frame_intra(
+                        block,
+                        decision.intra_fallback,
+                        source,
+                        reference,
+                        recon,
+                    ),
+                };
+                match coded {
+                    InterFrameIntra::Intra(luma) => {
+                        self.leaf_choices.coded_intra(IntraLeaf::Luma(luma));
+                        (None, luma)
+                    }
+                    InterFrameIntra::Inter(mv, reference) => {
+                        self.leaf_choices.coded_intra(IntraLeaf::Inter(mv));
+                        (Some((mv, reference)), LumaIntra::DC)
+                    }
                 }
             }
         }
