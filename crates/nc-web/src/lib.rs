@@ -1435,7 +1435,8 @@ mod preset_tests {
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
         for (name, expected) in [
-            ("av1.chroma_delta_q", -24.0),
+            // AV1's one chroma value since the unification (c4567df0a).
+            ("av1.chroma_delta_q", -32.0),
             ("av1.chroma_noise_scale", 2.0),
             ("av1.transform_rd_skip", 2.0),
             ("av1.pre_tx_skip", 1.0),
