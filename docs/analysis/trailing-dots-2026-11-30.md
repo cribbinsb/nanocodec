@@ -1,9 +1,13 @@
 # "Trailing dots" on the demo's opening comparison (2026-11-30)
 
 The owner reported visible trailing dots on the demo page's defaults; x264, at a lower
-PSNR, shows fewer. This note records what plays, what was found and what was ruled out.
-**The cause is not settled.** The brief's leading hypothesis was lone ±1 coefficients that
-decimation removes. The evidence below rules it out, so no encoder change landed.
+PSNR, shows fewer. The owner then located them: around the woman's head, a dot at 2.77 s
+and lines at 4.3 s. **Section "The owner's two artifacts" (second pass) has their
+cause:** a moving edge's pixel is copied by motion compensation without residual onto the
+flat wall next to a macroblock edge. P_Skip then carries it forward. A one-pixel error
+quantises to zero, and the deblocking filter's own step tests leave it alone. Lone ±1
+coefficients (decimation) are not involved. The first pass below, made before the
+location was known, is kept as it was.
 
 ## What plays on load
 
@@ -110,3 +114,149 @@ The difference is local and is seen by eye, not in the frame-wide numbers.
 - If it is kind 2, the lead is excess high-frequency detail in dense inter blocks at QP
   33-35 on dark texture. Next would be the 6-tap MC of a noisy reference, and inter 8x8
   levels beyond the dead zone. The levers tried here do not reach it.
+
+## The owner's two artifacts (second pass)
+
+The owner located them on the demo default: around the woman's head, a dot at 2.77 s
+(frame 83) and lines at 4.3 s (frame 129). Both are on the flat wall just left of her hair,
+and both were found in local zoomed crops (never published). x264 shows neither.
+
+| | dot | lines |
+|---|---|---|
+| pixel | (543, 142), 17 too dark | (527, 159), 13-14 too dark, with short specks beside it |
+| position | x mod 16 = 15, y mod 16 = 14 | x mod 16 = 15, y mod 16 = 15 |
+| meaning | p0 of the macroblock edge at x = 544; p1 of the one at y = 144 | p0 of the macroblock edges at x = 528 and y = 160 |
+| created | frame 74, MB (33, 8) P_L0_16x16, mv (-8, 0)/4, **cbp 0** | frame 123, MB (32, 9) P_L0_16x16, mv (-4, 0)/4, **cbp 0** |
+| carried | frames 75-93: MB (33, 8) **P_Skip mv (0, 0)**, value unchanged | frames 124 on: MB (32, 9) **P_Skip mv (0, 0)**, value unchanged |
+| nearest edges | x = 544 vs MB (34, 8), mv (-3, -1), no residual: **bS 0**. y = 144 vs MB (33, 9), mv (-4, 0): bS 1, but the speck is at p1 | x = 528 vs MB (33, 9), coded 8x8 levels in its lower-left quadrant on 124 and 126: bS 2. y = 160 vs MB (32, 10), P_Skip: **bS 0** |
+
+These rows come from a temporary local per-macroblock dump (`NC_MB_DUMP`, not committed).
+Its stream was byte-identical to the default's.
+
+**The mechanism.**
+1. A moving hair edge is motion-compensated with no residual, one or two pixels off. That
+   leaves one dark edge pixel on what is wall in the next frame.
+2. The wall is static, so the macroblock is coded P_Skip at (0, 0). Skip copies the speck
+   unchanged for 19 frames (the dot) or for good (the lines).
+3. Three things stop anything from correcting it:
+   - Nothing can code it: a one-pixel error of 13-17 spreads over 16 transform coefficients,
+     which all quantise to zero at QP 33-36. The P_Skip zero-residual test and RD are right
+     to call the residual zero.
+   - The deblocking filter does not touch it. The edge has bS 0 (no coefficients, vectors
+     under one sample apart), or the speck itself is the step that fails the filter's test.
+     At p0 the test is |p1 - p0| < beta; at the dot's frame-83 QP, beta is 11 and the step
+     is 13-17.
+   - The macroblock stays P_Skip, so nothing replaces it.
+
+**Not the 8x8-transform internal-edge case.** Both pixels lie on 16-pixel macroblock
+edges, not on 4-pixel edges inside an 8x8 transform. They are created by macroblocks with
+no residual at all (cbp 0) and carried by P_Skip, which has no transform. Intra 8x8 is not
+involved here. Its apparent cure in the first pass is a different stream that happens not
+to land a pixel there.
+
+### What removes them (demo encode)
+
+| change | bytes | PSNR-Y | dot (543,142) at 78/83/88 | line (527,159) at 126/129/132 | frozen dots/frame (whole / head) |
+|---|---|---|---|---|---|
+| default | 482 860 | 37.38 | -15 / -17 / -17 | -15 / -14 / -13 | 16.0 / 0.49 |
+| x264 medium | 453 993 | 35.41 | +5 / +2 / 0 | -3 / -2 / -1 | 66.1 / 0.02 |
+| `h264.eliminate_luma_8x8=4` | 483 103 | 37.28 | +1 / +1 / +1 | -16 / -15 / -14 | 18.1 / 0.58 |
+| `h264.inter_rounding_divisor=6` | identical stream: 5.60 already rounds to 6 | | | | |
+| `h264.intra8x8=1` | 482 985 | 37.35 | +6 / +3 / +3 | -2 / +2 / +2 | 12.8 / 0.23 |
+| `h264.static_skip=0` | 483 067 | 37.37 | -10 / 0 / 0 | -1 / -1 / +2 | 16.5 / 0.28 |
+| deblock alpha/beta -2/-2 | 483 372 | 37.23 | | | 26.9 / 0.54 |
+| deblock +1/+1 | 483 203 | 37.42 | | | 12.9 / 0.28 |
+| **deblock +2/+2** | 483 054 | 37.40 | clean | clean | **12.1 / 0.12** |
+| deblock +3/+3 | 483 572 | 37.35 | | | 8.3 / 0.12 |
+| deblock beta +2 only | 483 482 | 37.42 | | | 9.8 / 0.17 |
+| deblock alpha +2 only | 482 677 | 37.37 | | | 17.1 / 0.36 |
+
+The frozen-dot count is computed as follows. Take luma pixels where the source is locally
+flat (5x5 range < 12) and the reconstruction both differs from its 3x3 median by 8 or more
+and from the source by 10 or more. Count those whose value has stood for at least 3 frames.
+"Head" is the window x 480-640, y 100-240.
+
+- **x264's whole-frame count is higher.** Its frozen pixels sit in the poster text and the
+  bottom-right brochure stand, where "flat" is marginal, not on the wall. The head window
+  is the owner's case.
+- **By eye at both spots,** only +2/+2 (and x264) are clean in every frame shown. Beta +2
+  alone leaves a faint dot at 126 and at 129.
+- **Demo encode, default against +2/+2:** VMAF v1 90.02 against 90.14, MS-SSIM 0.99123
+  against 0.99111. x264 scores 85.31 and 0.98781.
+
+**Why stronger deblocking is the cure.** The speck cannot be coded (it quantises to zero)
+and the skip is correct by RD. What removes it is a filter that accepts slightly larger
+steps at block edges. That is beta, which gates whether the edge is filtered, and alpha.
+x264 has the same 0/0 offsets, but it runs about 4 QP higher on this clip, where the
+filter's tables are stronger. The strength rises monotonically with the offset and the
+count falls with it.
+
+### The other codecs (medium, same encode)
+
+| codec | loop filters (medium) | frozen dots/frame (whole / head) | with stronger filtering |
+|---|---|---|---|
+| H.264 | deblock 0/0 | 16.0 / 0.49 | +2/+2: 12.1 / 0.12 |
+| HEVC | deblock beta/tc 0/0, SAO | 1.9 / 0.03 | beta/tc +2/+2: 0.9 / 0.00 |
+| VVC | deblock 0/0, SAO, ALF | 0.8 / 0.01 | |
+| AV1 | deblock pick-from-Q (scale 1, sharpness 0), CDEF | 1.2 / 0.03 | |
+| VP9 | filter level from Q (scale 1, sharpness 0) | 6.7 / 0.10 | level scale 1.25: 4.7 / 0.01 |
+| AV2 | AVM qindex-derived deblock (delta 0), CDEF | 5.0 / 0.25 | delta +1: 2.1 / 0.04 |
+
+- **Same direction everywhere:** stronger filtering lowers the count in every codec.
+- **Very different size:** HEVC, VVC and AV1 are already near zero, through larger
+  transforms and their second filters (SAO, CDEF, ALF). H.264 is 8-20x higher, and VP9 and
+  AV2 sit in between.
+- **No shared rule:** each codec's strength is its own syntax (H.264 alpha/beta offsets,
+  HEVC/VVC beta/tc offsets, a VP9 level scale, an AV2 qindex delta). There is no one engine
+  quantity they all share. The fix is therefore H.264's own deblocking offsets, with VP9
+  and AV2 as follow-up candidates on their own syntax.
+
+### Measured on five clips (CBR ladder, J_real, free on the build box)
+
+The screen is `nceval.screen --local --no-staged --frames 150 --gate off`, on the
+benchmark's CBR ladder, at H.264 medium, against the same build at its defaults. The clips
+are the TRAIN set static_meva_hospital, crowd_mot17_09, bodycam_bc1, pan_jaad_0117 and
+lowlight_pp22_004. It uses fixed clips, so it ranks the arms and is not adoption evidence.
+bodycam_bc1 gave no BD (n/a in every arm).
+
+| arm | J_real | crowd | lowlight | pan | static | verdict |
+|---|---|---|---|---|---|---|
+| deblock +2/+2 | +1.4 % | -0.3 % | **+3.2 %** (lowlight guard tripped) | (not scored) | (not scored) | WORSE |
+| deblock +1/+1 | +0.2 % | -0.3 % | +1.2 % | -0.1 % | +0.1 % | WORSE |
+| deblock beta +2 | +0.0 % | -0.6 % | +1.2 % | -0.0 % | -0.1 % | WORSE (neutral) |
+
+In the +2/+2 arm, pan and static were left out of its stage, apparently because of a
+failed first attempt's cache. Its two scored clips already decide it. These results agree
+with the 2026-11-19 ledger rows: H.264 +1/+1 and +2/+2 gave no gain on VC-1K, and the
+HEVC +2/+2 port was worse.
+
+**CPU** (PC, CPU 14 under `tools/dev/host-timed.sh`, demo encode, 10 interleaved runs per
+side): +2/+2 against the default is a 0.9994 median ratio, 823-837 ms against 825-834 ms.
+That is nothing measurable, as expected: the offsets change only the filter's decisions.
+
+## Conclusion (second pass)
+
+- **Cause:** a motion-compensated edge pixel copied onto flat wall, then carried by
+  P_Skip. It is too small to code at the medium QP of a 400 kbps 480p stream, and the
+  deblocking filter's step tests (bS 0, or beta smaller than the speck) leave it alone. It
+  is not lone coefficients, the 8x8 transform's internal edges, Intra 8x8 or chroma.
+- **What removes it on the demo:** stronger H.264 deblocking. +2/+2 is clean at both of
+  the owner's spots, at equal bytes, PSNR and VMAF. Beta +2 alone is almost clean.
+- **What it costs elsewhere:**
+  - +2/+2 is +1.4 % J (lowlight +3.2 %) on the five clips.
+  - Beta +2 is J-neutral (+0.0 %; lowlight +1.2 %, crowd -0.6 %), leaving the frozen-dot
+    count at 9.8 per frame against 16.0 and the head window at 0.17 against 0.49.
+- **The gate:** neither passes the inclusion gate, which needs a strict front gain, so
+  neither is landed.
+  - Beta +2 is the only candidate that fixes most of what the owner sees without losing J.
+    It is a perceptual change the metrics call neutral, so it is the owner's decision.
+  - A real adoption would need the sized screen (budget) and both-chip CPU (nil here).
+- **Other codecs:** HEVC, VVC and AV1 do not show the effect (counts 1-2 per frame). VP9
+  and AV2 show it mildly, and stronger filtering helps them in the same direction. Their
+  strength controls are codec syntax with no common engine quantity, so no shared rule is
+  proposed. VP9 (level scale) and AV2 (deblock delta) are follow-up candidates on their own.
+- **A structural fix, not tried:** price the peak per-pixel error in the skip and
+  zero-residual decision (a P_Skip copying a pixel off by more than about a quantiser step
+  on a flat block is refused, and the block is re-predicted). That would fix the cause in
+  the shared skip test (`zero_residual.rs`) rather than filtering the symptom. It is a code
+  change for a later brief, measured the same way.
