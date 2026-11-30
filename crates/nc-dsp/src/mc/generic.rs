@@ -19,6 +19,8 @@
 
 #![allow(clippy::inline_always)]
 
+use nc_common::BitDepth;
+
 #[cfg(target_arch = "aarch64")]
 use super::{Av1Family, TAP_CENTRE, TAPS};
 use super::{
@@ -26,7 +28,6 @@ use super::{
     h264_slot,
 };
 use crate::simd::I16Lanes;
-use nc_common::BitDepth;
 
 /// Validate a rectangular footprint once before pointer-based lane accesses.
 /// Pixel and compound outputs use the same element-count contract.
@@ -1327,8 +1328,108 @@ pub(crate) unsafe fn h264_chroma_of_class<V: I16Lanes>(
     frac_y: usize,
     class: usize,
 ) {
-    debug_assert_eq!(class, h264_slot(frac_x, frac_y, H264_CHROMA_CLASS_CAP));
     check_h264_window(src, src_stride, dst, dst_stride, (w, h, 1));
+    // SAFETY: both windows were checked and V's ISA is enabled.
+    unsafe {
+        h264_chroma_samples::<u8, V>(
+            src, src_stride, dst, dst_stride, w, h, frac_x, frac_y, class,
+        );
+    }
+}
+
+/// High 10 bilinear prediction, with scalar arithmetic for larger samples.
+///
+/// # Safety
+///
+/// V's ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn h264_word_chroma<V: I16Lanes, const W: usize>(
+    src: &[u16],
+    src_stride: usize,
+    dst: &mut [u16],
+    dst_stride: usize,
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    depth: BitDepth,
+) {
+    check_h264_window(src, src_stride, dst, dst_stride, (W, h, 1));
+    let class = h264_slot(frac_x, frac_y, H264_CHROMA_CLASS_CAP);
+    if class != H264_CHROMA_COPY
+        && (depth.bits() > 10
+            || src
+                .chunks(src_stride)
+                .take(h + 1)
+                .any(|row| row[..=W].iter().copied().fold(0, |mask, word| mask | word) > 1023))
+    {
+        super::scalar::h264_chroma_at::<u16, W>(
+            src,
+            src_stride,
+            dst,
+            dst_stride,
+            h,
+            (frac_x, frac_y),
+            depth,
+        );
+        return;
+    }
+    // SAFETY: both windows are valid and every fraction uses at most
+    // 64*1023 + 32 = 65,504, which fits an unsigned word.
+    unsafe {
+        h264_chroma_samples::<u16, V>(
+            src, src_stride, dst, dst_stride, W, h, frac_x, frac_y, class,
+        );
+    }
+}
+
+trait H264BilinearSample: Copy {
+    unsafe fn weighted_pair<V: I16Lanes>(a: *const Self, b: *const Self, weight: u8) -> V;
+    unsafe fn store_shifted<V: I16Lanes>(dst: *mut Self, value: V, shift: u32);
+}
+
+impl H264BilinearSample for u8 {
+    #[inline(always)]
+    unsafe fn weighted_pair<V: I16Lanes>(a: *const Self, b: *const Self, weight: u8) -> V {
+        // SAFETY: the driver checked V::LANES readable samples at both taps.
+        unsafe { V::mul_add_u8_pair_at(a, b, 8 - weight, weight) }
+    }
+    #[inline(always)]
+    unsafe fn store_shifted<V: I16Lanes>(dst: *mut Self, value: V, shift: u32) {
+        // SAFETY: the driver checked V::LANES writable samples.
+        unsafe { value.sra(shift).store_u8_sat_at(dst) };
+    }
+}
+
+impl H264BilinearSample for u16 {
+    #[inline(always)]
+    unsafe fn weighted_pair<V: I16Lanes>(a: *const Self, b: *const Self, weight: u8) -> V {
+        let weight = i16::from(weight);
+        // SAFETY: the driver checked V::LANES readable samples at both taps.
+        unsafe {
+            V::load_u16_at(a)
+                .mul(V::splat(8 - weight))
+                .add(V::load_u16_at(b).mul(V::splat(weight)))
+        }
+    }
+    #[inline(always)]
+    unsafe fn store_shifted<V: I16Lanes>(dst: *mut Self, value: V, shift: u32) {
+        // SAFETY: the driver checked V::LANES writable samples.
+        unsafe { value.srl(shift).store_u16_at(dst) };
+    }
+}
+
+#[inline(always)]
+unsafe fn h264_chroma_samples<T: H264BilinearSample, V: I16Lanes>(
+    src: &[T],
+    src_stride: usize,
+    dst: &mut [T],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+    class: usize,
+) {
+    debug_assert_eq!(class, h264_slot(frac_x, frac_y, H264_CHROMA_CLASS_CAP));
     let (src_ptr, dst_ptr) = (src.as_ptr(), dst.as_mut_ptr());
     let (dx, dy) = (frac_x as u8, frac_y as u8);
     // SAFETY: rows `0..h + 1` at columns `0..w + 1` of the window and the
@@ -1355,26 +1456,20 @@ pub(crate) unsafe fn h264_chroma_of_class<V: I16Lanes>(
                     let row = src_ptr.add(r * src_stride);
                     for c0 in (0..w).step_by(V::LANES) {
                         let a = row.add(c0);
-                        V::mul_add_u8_pair_at(a, a.add(step), 8 - weight, weight)
-                            .add(V::splat(4))
-                            .sra(3)
-                            .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                        let sum = T::weighted_pair::<V>(a, a.add(step), weight).add(V::splat(4));
+                        T::store_shifted(dst_ptr.add(r * dst_stride + c0), sum, 3);
                     }
                 }
             }
             _ => {
                 let (wy0, wy1) = (V::splat(8 - i16::from(dy)), V::splat(i16::from(dy)));
                 for c0 in (0..w).step_by(V::LANES) {
-                    let mut top =
-                        V::mul_add_u8_pair_at(src_ptr.add(c0), src_ptr.add(c0 + 1), 8 - dx, dx);
+                    let mut top = T::weighted_pair::<V>(src_ptr.add(c0), src_ptr.add(c0 + 1), dx);
                     for r in 0..h {
                         let row = src_ptr.add((r + 1) * src_stride + c0);
-                        let bottom = V::mul_add_u8_pair_at(row, row.add(1), 8 - dx, dx);
-                        top.mul(wy0)
-                            .add(bottom.mul(wy1))
-                            .add(V::splat(32))
-                            .sra(6)
-                            .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                        let bottom = T::weighted_pair::<V>(row, row.add(1), dx);
+                        let sum = top.mul(wy0).add(bottom.mul(wy1)).add(V::splat(32));
+                        T::store_shifted(dst_ptr.add(r * dst_stride + c0), sum, 6);
                         top = bottom;
                     }
                 }
