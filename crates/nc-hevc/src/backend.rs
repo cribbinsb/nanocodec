@@ -1233,6 +1233,8 @@ nc_encoder::param_group! {
 }
 
 impl CodecBackend for HevcBackend {
+    type LeafChoices = ();
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;

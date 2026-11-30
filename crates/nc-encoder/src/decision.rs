@@ -3352,6 +3352,8 @@ mod tests {
         saved: Option<(Mv, Vec<u8>, Variance)>,
     }
     impl CodecBackend for RankingCacheBackend {
+        type LeafChoices = ();
+
         const CACHE_EXACT_LUMA: bool = true;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self { saved: None })

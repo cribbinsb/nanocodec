@@ -1167,6 +1167,8 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
 }
 
 impl CodecBackend for Av1Backend {
+    type LeafChoices = ();
+
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
         self.cdef_outcome
             .frame()

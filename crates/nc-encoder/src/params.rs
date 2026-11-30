@@ -1669,6 +1669,9 @@ param_group! {
             "early re-code: predicted share of the frame coded before a projection may stop it: higher waits for surer projections",
         recode_early_margin: 1.5, [1.0, 4.0],
             "early re-code: multiple of the room a projection must pass to stop the coding: higher stops only clear overflows",
+        /// Off by default (`decision_replay.rs`).
+        recode_replay: 0.0, [0.0, 1.0],
+            "rate control: an overflow re-code keeps the partitions, modes, vectors and references of the frame's previous coding and redoes only the quantizer-dependent coding (1 = on): a re-code for a fraction of a full coding's time",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
@@ -2215,6 +2218,8 @@ param_group! {
             "1 codes every frame of a backend that supports re-coding twice, first at the other end of the quantizer range, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
         stop_identity: 0.0, [0.0, 1.0],
             "1 stops the first coding of every frame of a backend that supports re-coding halfway (as an early re-code would) and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
+        replay_identity: 0.0, [0.0, 1.0],
+            "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (`rate.recode_replay`'s test: the stream must be byte-identical to 0)",
     }
 }
 

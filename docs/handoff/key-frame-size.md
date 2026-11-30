@@ -124,6 +124,10 @@ grew between 0.9.0 and 11-29 in every codec.**
     - VP9 -0.25 with an upper bound of +0.34: DOES NOT IMPROVE, on CPU. Its static clips' refinement frames
       overflow the strict buffer and are coded 2-3 times; it is pinned on its old values until
       that is fixed.
+17. **11-30 the replayed re-code** (`rate.recode_replay`, landed off; "The refinement-frame
+    re-code" below). It removes VP9's static-clip CPU penalty in local timing (uniform +5.4 % ->
+    +0.1 % against the old first key on the three flagged clips). The VP9 re-screen with it is
+    proposed, not run.
 
 ## Mechanism reference (2026-11-30)
 
@@ -373,9 +377,40 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
   static refinements that matter. It removed HEVC's re-codes (2 to 0, streams identical) but
   none of VP9's 5 or AV1's 3. It is not landed (`ks/refine-room-survival.patch` in the
   keysize-1130 worktree).
-- Open: a re-code that re-quantizes with the first coding's decisions (only the quantizer
-  changes). No backend has that path today; it is a per-codec engineering task. Until then
-  VP9 keeps its old first key.
+- **The replayed re-code (2026-11-30, `rate.recode_replay`, default 0, streams unchanged):**
+  an overflow re-code keeps the previous coding's partitions, modes, vectors and references and
+  redoes only the quantizer-dependent coding (`crates/nc-encoder/src/decision_replay.rs`). Each
+  backend may also keep its own leaf searches through `CodecBackend::LeafChoices`; VP9 keeps its
+  transform size, interpolation filter, high-precision vector and intra modes. The other
+  backends keep none yet. A replay at the same plan is byte-identical in all six codecs
+  (`debug.replay_identity`, `tests/recode_identity.rs`).
+  - **Engine replay alone saves little.** It saves about 20 % of a re-code (VP9 `static_chirla`
+    1056 kbit/s refinement frame, callgrind: 0.74 G instructions for a full re-code, 0.59 G
+    replayed). 81 % of the instructions are in `encode_block`, mostly VP9's own transform-depth,
+    filter and intra searches and the trellis; the RD partition search and motion are the rest.
+  - **With VP9's hook:** that frame's three codings take 194 ms full and 114 ms replayed (normal
+    frame 5 ms). Each re-code drops from about 64 ms to about 24 ms.
+  - **VP9 uniform setup, whole encode** (timed, core 14, 150 f, the three static clips of the
+    failed screen at 500 and 1200 kbit/s): old first key 9.30 s, uniform 9.81 s (+5.4 %),
+    uniform with replay 9.31 s (+0.1 %). The refinement frame's own first coding (70-125 ms,
+    fine quantizer with its RD tools) is what remains.
+  - **Every codec at medium** (8 clips x 2 rates, 150 f, the build box, PSNR; time on a shared
+    box, so the totals are noise): time in re-coded frames, full -> replay: VP9 1.43 -> 1.09 s,
+    VP9 uniform 1.71 -> 1.25 s, HEVC 0.82 -> 0.62 s, H.264 0.48 -> 0.42 s, VVC 1.24 -> 1.09 s,
+    AV1 0.84 -> 0.85 s, AV2 1.10 -> 1.08 s. AV1 and AV2 need their own hooks. Re-coded frames
+    are 2-5 % of the encode time, so the whole-encode effect at medium is about 1 %.
+  - **Quality:** mean PSNR change about 0 in every codec (VP9 -0.03 dB, AV2 -0.02 dB, others 0
+    or better). The worst single points are -0.43 dB (VP9) and -0.27 dB (AV2). No hybrid
+    (full re-code on a large quantizer jump) is needed on this evidence.
+  - **Size accuracy:** a replayed re-code needs as many passes as a full one (extra codings
+    full -> replay: VP9 28 -> 28, HEVC 24 -> 24, H.264 15 -> 15, AV1 17 -> 19, AV2 31 -> 32,
+    VVC 28 -> 23). VP9 uniform needs more (41 -> 53). The re-code quantizer model
+    (`RateController::recode_quantizer`) assumes fresh decisions. Replayed fine-quantizer
+    decisions (smaller blocks, more vectors) cost more bits at the coarser quantizer, so the
+    first replayed pass more often still overflows. A replay-aware exponent is the next lever
+    if passes matter.
+  - **Next:** re-screen VP9's uniform first key with `rate.recode_replay 1` (the adoption
+    screen at medium, both chips, about 22 min and $0.54, as the 11-30 screen).
 
 **End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
 one before, draw 2026-11-30, 15 clips, both chips; mean score):

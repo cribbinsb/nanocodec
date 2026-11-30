@@ -209,6 +209,8 @@ mod tests {
     }
 
     impl CodecBackend for Priced {
+        type LeafChoices = ();
+
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             unreachable!("built directly")
         }

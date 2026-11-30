@@ -1381,6 +1381,8 @@ mod tests {
         rect_coded_cost: Option<f32>,
     }
     impl CodecBackend for ShapeBackend {
+        type LeafChoices = ();
+
         const RECTANGULAR_LEAVES: bool = true;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self {

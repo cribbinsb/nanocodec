@@ -1444,6 +1444,27 @@ pub trait CodecBackend {
     /// again from [`CodecBackend::begin_frame`].
     fn end_frame(&mut self) -> Vec<u8>;
 
+    /// What the backend chose for itself in coding a leaf (transform size,
+    /// interpolation filter, intra modes, ...): recorded after each leaf
+    /// and handed back when a re-code replays the leaf
+    /// (`decision_replay.rs`, `rate.recode_replay`). `()` for a backend
+    /// that searches nothing it could keep.
+    type LeafChoices: Copy + std::fmt::Debug + PartialEq;
+
+    /// The choices of the leaf [`CodecBackend::encode_block`] (or
+    /// [`CodecBackend::encode_compound_block`]) coded last; `None` (the
+    /// default) when the backend keeps none.
+    fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
+        None
+    }
+
+    /// Code the next leaf with these choices, recorded from its previous
+    /// coding, instead of searching them: only what depends on the
+    /// quantizer is coded again. The default ignores them.
+    fn replay_leaf_choices(&mut self, choices: Self::LeafChoices) {
+        let _ = choices;
+    }
+
     /// Whether this backend honours the recode contract: `begin_frame`
     /// derives the frame's state from its plan and committed state only
     /// (so calling it again restarts the same frame), `end_frame` commits

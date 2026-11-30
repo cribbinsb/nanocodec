@@ -607,6 +607,62 @@ impl RankedLuma {
     }
 }
 
+/// What VP9 chose for itself in coding a leaf, kept for a re-code that
+/// replays the engine's decisions (`CodecBackend::LeafChoices`): every
+/// search `encode_block` runs that the quantizer does not settle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vp9LeafChoices {
+    /// The transform size coded (the inter and intra transform-depth
+    /// searches).
+    tx: TxSize,
+    prediction: LeafPrediction,
+}
+
+impl Vp9LeafChoices {
+    /// The choices of a leaf coded at `tx`, inter at `(vector, filter)` or
+    /// intra with `intra_modes`.
+    fn coded(
+        tx: TxSize,
+        inter: Option<(Mv, nc_dsp::Vp9Filter)>,
+        intra_modes: Option<(IntraMode, IntraMode)>,
+    ) -> Self {
+        let prediction = match (inter, intra_modes) {
+            (Some((mv, filter)), _) => LeafPrediction::Inter { mv, filter },
+            (None, modes) => LeafPrediction::Intra {
+                modes: modes.unwrap_or((IntraMode::Dc, IntraMode::Dc)),
+            },
+        };
+        Self { tx, prediction }
+    }
+}
+
+/// The prediction half of [`Vp9LeafChoices`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LeafPrediction {
+    /// The coded vector (after the high-precision refinement) and the
+    /// interpolation filter (`choose_filter`).
+    Inter { mv: Mv, filter: nc_dsp::Vp9Filter },
+    /// The luma and chroma modes (`intra_modes`).
+    Intra { modes: (IntraMode, IntraMode) },
+}
+
+/// A replayed leaf's inter `(vector, filter)` or intra modes.
+type ForcedPrediction = (
+    Option<(Mv, nc_dsp::Vp9Filter)>,
+    Option<(IntraMode, IntraMode)>,
+);
+
+impl LeafPrediction {
+    /// The inter and intra choices a replayed leaf is coded with, if any.
+    fn forced(replayed: Option<Vp9LeafChoices>) -> ForcedPrediction {
+        match replayed.map(|c| c.prediction) {
+            Some(Self::Inter { mv, filter }) => (Some((mv, filter)), None),
+            Some(Self::Intra { modes }) => (None, Some(modes)),
+            None => (None, None),
+        }
+    }
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
@@ -660,6 +716,10 @@ pub struct Vp9Backend {
     /// reference (`(row, col, log2_size, secondary_ref)`).
     refs: Option<BlockRefs>,
     ranked_luma: Option<RankedLuma>,
+    /// The next leaf's choices, from a replayed coding.
+    replay_choices: Option<Vp9LeafChoices>,
+    /// The choices of the leaf coded last.
+    coded_choices: Option<Vp9LeafChoices>,
     ranked_luma_samples: Vec<u8>,
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
@@ -784,6 +844,16 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 }
 
 impl CodecBackend for Vp9Backend {
+    type LeafChoices = Vp9LeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<Vp9LeafChoices> {
+        self.coded_choices
+    }
+
+    fn replay_leaf_choices(&mut self, choices: Vp9LeafChoices) {
+        self.replay_choices = Some(choices);
+    }
+
     /// `begin_frame` continues from committed state only (probability
     /// context, segment map and features, previous grid, last key);
     /// `commit_frame` adapts and advances it.
@@ -1075,6 +1145,10 @@ impl CodecBackend for Vp9Backend {
         ("rate.cadence_startup_period", 0.0),
     ];
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the constructor lists every field of the backend"
+    )]
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
             return Err(ConfigError::Unsupported("VP9 backend requires VP9 codec"));
@@ -1147,6 +1221,8 @@ impl CodecBackend for Vp9Backend {
             writer: TileRecorder::default(),
             refs: None,
             ranked_luma: None,
+            replay_choices: None,
+            coded_choices: None,
             ranked_luma_samples: Vec::new(),
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
@@ -1877,16 +1953,25 @@ impl CodecBackend for Vp9Backend {
         let (row, col) = (position.row, position.col);
         let block_segment = self.block_segment(decision.qp_offset);
         let tx = self.largest_tx(block, decision);
+        let replayed = self.replay_choices.take();
+        let (forced_inter, forced_modes) = LeafPrediction::forced(replayed);
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
                 let engine_ref = reference.expect("inter blocks need a reference");
-                Some(self.predict_inter_block(block, &position, mv, source, engine_ref, recon))
+                Some(self.predict_inter_block(
+                    block,
+                    &position,
+                    (mv, forced_inter),
+                    source,
+                    engine_ref,
+                    recon,
+                ))
             }
         };
         let intra_modes = inter
             .is_none()
-            .then(|| self.intra_modes(block, tx, source, recon));
+            .then(|| forced_modes.unwrap_or_else(|| self.intra_modes(block, tx, source, recon)));
         let repeat = self.repeat_block.take() == Some((block.x, block.y));
         let drop_residual = repeat
             || self
@@ -1895,7 +1980,9 @@ impl CodecBackend for Vp9Backend {
                 .is_some_and(RandomSyntax::drop_residual);
         // An inter block's prediction is already saved in
         // `scratch.prediction` (predicted there, then copied into `recon`).
-        let (tx, known_bits) = if inter.is_some() && !drop_residual {
+        let (tx, known_bits) = if let (Some(replayed), false) = (replayed, drop_residual) {
+            self.code_replayed_residuals(block, replayed.tx, intra_modes, source, recon)
+        } else if inter.is_some() && !drop_residual {
             self.code_inter_residuals(block, tx, source, recon)
         } else if let (Some(modes), false) = (intra_modes, drop_residual) {
             (
@@ -1946,6 +2033,8 @@ impl CodecBackend for Vp9Backend {
             segment_predicted,
             filter: inter.map_or(nc_dsp::Vp9Filter::Regular, |(_, _, _, filter)| filter),
         };
+        let coded_inter = inter.map(|(_, mv, _, filter)| (mv, filter));
+        self.coded_choices = Some(Vp9LeafChoices::coded(tx, coded_inter, intra_modes));
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
         if skip {
             self.grids
@@ -3280,6 +3369,34 @@ impl Vp9Backend {
     /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
     /// (SSE + lambda * token bits); leaves the block coded with it and
     /// returns its token bits when the search priced them.
+    /// The residual of a replayed leaf at its recorded transform size,
+    /// without the transform-depth searches (`decision_replay.rs`); an
+    /// inter leaf's luma drop is quantizer-dependent, so tested again.
+    fn code_replayed_residuals(
+        &mut self,
+        block: &Block,
+        tx: TxSize,
+        intra_modes: Option<(IntraMode, IntraMode)>,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> (TxSize, Option<f32>) {
+        let dropped =
+            if intra_modes.is_none() && self.negligible_luma_prediction_error(block, source) {
+                ResidualDrop::Luma
+            } else {
+                ResidualDrop::None
+            };
+        self.code_residuals(
+            block,
+            (tx, TrialPlanes::All),
+            intra_modes,
+            dropped,
+            source,
+            recon,
+        );
+        (tx, None)
+    }
+
     fn code_inter_residuals(
         &mut self,
         block: &Block,
@@ -3582,7 +3699,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         position: &BlockPosition,
-        mv: EngineMv,
+        (mv, replayed): (EngineMv, Option<(Mv, nc_dsp::Vp9Filter)>),
         source: &Picture,
         engine_ref: &Picture,
         recon: &mut Picture,
@@ -3590,8 +3707,12 @@ impl Vp9Backend {
         let refs = self.refs_for(block);
         let (held_pic, ref_size) = self.active_reference();
         let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
-        let base_mv = self.coded_vector(&refs, mv);
-        let mv = self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv);
+        let mv = if let Some((mv, _)) = replayed {
+            mv
+        } else {
+            let base_mv = self.coded_vector(&refs, mv);
+            self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv)
+        };
         let allow_hp = self.header.allow_hp;
         let new_codable = new_mv_codable(&refs, mv, allow_hp);
         let mode = match &mut self.random {
@@ -3608,7 +3729,11 @@ impl Vp9Backend {
         } else {
             (mode, mv)
         };
-        let (filter, luma_ready) = self.choose_filter(source, (ref_pic, ref_size), position, mv);
+        let (filter, luma_ready) = if let Some((_, filter)) = replayed {
+            (filter, false)
+        } else {
+            self.choose_filter(source, (ref_pic, ref_size), position, mv)
+        };
         let side = block.size();
         let scratch = &mut self.scratch;
         let key = RankedLuma::for_block(position, self.active_ref, mv, filter);

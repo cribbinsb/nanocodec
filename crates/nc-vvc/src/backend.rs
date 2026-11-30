@@ -667,6 +667,8 @@ fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers:
 }
 
 impl CodecBackend for VvcBackend {
+    type LeafChoices = ();
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;

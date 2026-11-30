@@ -117,6 +117,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{BlockSize, Dsp};
 
+use super::decision_replay::{LogKept, LogMark};
 use super::leaf_rd::LeafSearch;
 use super::{Encoder, FrameInputs, FramePictures, search_vector};
 use crate::backend::CodecBackend;
@@ -642,16 +643,31 @@ pub(super) struct EngineMark {
     label_leaves: usize,
     reuse: Option<usize>,
     evidence: FrameEvidence,
+    /// The decision log's steps (`decision_replay.rs`), while it records.
+    log: LogMark,
 }
 
 /// The engine's own state after a node's best candidate so far, put back
 /// with the codec's kept coding.
-#[derive(Default)]
-struct EngineKept {
+struct EngineKept<C> {
     block_offsets: Vec<(f64, f64)>,
     label_leaves: Vec<labels::LeafLabel>,
     reuse: Vec<CodedBlock>,
     evidence: FrameEvidence,
+    log: LogKept<C>,
+}
+
+/// Not derived: the backend's leaf choices need no default.
+impl<C> Default for EngineKept<C> {
+    fn default() -> Self {
+        Self {
+            block_offsets: Vec::new(),
+            label_leaves: Vec::new(),
+            reuse: Vec::new(),
+            evidence: FrameEvidence::default(),
+            log: LogKept::default(),
+        }
+    }
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -771,7 +787,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.search_node(node, Planned::Plan(plan), pictures!(), None, (rd, false));
                 return;
             };
-            self.backend.write_partition(&node, true);
+            self.partition_syntax(node, true);
             for (child, plan) in node.quadrants().into_iter().zip(plans.iter()) {
                 self.search_then_code_leaves(child, plan, pictures!(), rd);
             }
@@ -1322,7 +1338,7 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(Partition::Leaf(stats)) => stats.as_ref(),
             _ => None,
         };
-        self.backend.write_partition(&node, false);
+        self.partition_syntax(node, false);
         self.code_leaf(node, stats, pictures, frame);
         self.tally_leaf();
     }
@@ -1345,7 +1361,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        self.backend.write_partition(&node, true);
+        self.partition_syntax(node, true);
         let mut spent = 0.0;
         let mut trees = rd
             .tree
@@ -1414,7 +1430,7 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(Partition::Shaped(s, stats)) if *s == shape => stats.as_ref(),
             _ => &unplanned,
         };
-        self.backend.write_shape(&node, shape);
+        self.shape_syntax(node, shape);
         let mut spent = 0.0;
         let parts = shape.parts(&node);
         let part_count = shape.part_count();
@@ -1528,10 +1544,11 @@ impl<B: CodecBackend> Encoder<B> {
             label_leaves: self.labels.as_ref().map_or(0, |l| l.current.leaves.len()),
             reuse: self.layer.reuse.as_ref().map(ReuseTerm::coded_count),
             evidence: self.decision_scratch.evidence,
+            log: self.replay.mark(),
         }
     }
 
-    fn keep_engine(&self, mark: &EngineMark, kept: &mut EngineKept) {
+    fn keep_engine(&self, mark: &EngineMark, kept: &mut EngineKept<B::LeafChoices>) {
         kept.block_offsets.clear();
         kept.block_offsets
             .extend_from_slice(&self.block_offsets[mark.block_offsets..]);
@@ -1545,9 +1562,10 @@ impl<B: CodecBackend> Encoder<B> {
             kept.reuse.extend_from_slice(term.coded_after(count));
         }
         kept.evidence = self.decision_scratch.evidence;
+        self.replay.keep(mark.log, &mut kept.log);
     }
 
-    fn restore_engine(&mut self, mark: &EngineMark, kept: &EngineKept) {
+    fn restore_engine(&mut self, mark: &EngineMark, kept: &EngineKept<B::LeafChoices>) {
         self.block_offsets.truncate(mark.block_offsets);
         self.block_offsets.extend_from_slice(&kept.block_offsets);
         if let Some(labeller) = self.labels.as_mut() {
@@ -1561,6 +1579,7 @@ impl<B: CodecBackend> Encoder<B> {
             term.replace_coded_after(count, &kept.reuse);
         }
         self.decision_scratch.evidence = kept.evidence;
+        self.replay.restore(mark.log, &kept.log);
     }
 
     pub(super) fn undo_engine(&mut self, mark: &EngineMark) {
@@ -1572,6 +1591,7 @@ impl<B: CodecBackend> Encoder<B> {
             term.replace_coded_after(count, &[]);
         }
         self.decision_scratch.evidence = mark.evidence;
+        self.replay.undo(mark.log);
     }
 }
 

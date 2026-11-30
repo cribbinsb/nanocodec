@@ -2546,6 +2546,8 @@ impl H264Params {
 }
 
 impl CodecBackend for H264Backend {
+    type LeafChoices = ();
+
     // The second reference is a long-term frame (`references.rs`), named by
     // its long-term index whatever its age; a held one is marked again within
     // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the

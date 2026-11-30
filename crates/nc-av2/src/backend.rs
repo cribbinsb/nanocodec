@@ -902,6 +902,8 @@ impl Av2Backend {
 }
 
 impl CodecBackend for Av2Backend {
+    type LeafChoices = ();
+
     // A long-held second reference widens the order hints to 10 bits
     // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
