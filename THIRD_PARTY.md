@@ -401,6 +401,8 @@ BSD-3-Clause-Clear text below, the BSD-2-Clause text and the patent licence in
 Used as an algorithm guide and reimplemented in:
 
 - `crates/nc-analysis`: real-time pre-analysis and hierarchical motion search.
+- `crates/nc-dsp/src/pixel/neon.rs`: the SVE2 8x8 SATD row schedule from
+  `Source/Lib/ASM_SVE2/hadamard_path_sve2.h` (BSD-2-Clause).
 - `crates/nc-dsp`: EOB-derived sparse inverse dispatch (algorithm guide:
   `ASM_AVX2/av1_inv_txfm_avx2.c` low8/16/32 tables); butterfly arithmetic is
   generated from the libaom normative reference credited above.

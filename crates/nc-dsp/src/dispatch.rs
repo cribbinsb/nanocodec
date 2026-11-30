@@ -258,6 +258,7 @@ impl Dsp {
         if isa == Isa::Sve2 {
             let mut dsp = Self::with_isa(Isa::Neon)?;
             dsp.isa = isa;
+            pixel::neon::install_sve2(&mut dsp.pixel);
             diff::neon::install_sve2(&mut dsp.diff);
             txfm::neon::install_sve2(&mut dsp.txfm);
             dsp.high.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa);
