@@ -46,7 +46,7 @@ const COS_ROUND: i32 = 1 << (INVERSE_COS_BIT - 1);
 
 /// Eight 16-bit lanes of one inverse pass, valid only inside the L1 limit.
 #[derive(Clone, Copy)]
-pub(super) struct Narrow<const VNNI: bool = false>(__m128i);
+pub(super) struct Narrow<const VNNI: bool = false>(pub(super) __m128i);
 
 /// `round_shift(x, COS_BIT)` of two `i32x4` halves, narrowed (the guard
 /// keeps the results in 16 bits, so the saturating pack is exact).
