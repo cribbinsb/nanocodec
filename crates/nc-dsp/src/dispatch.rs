@@ -3560,29 +3560,89 @@ impl Dsp {
         (x, y): (usize, usize),
         edges: &H264MbEdges,
     ) {
-        let position = |vertical: bool, offset: usize| {
-            if vertical {
-                (x + offset, y)
-            } else {
-                (x, y + offset)
-            }
-        };
-        let same_geometry =
-            (u.width(), u.height(), u.stride()) == (v.width(), v.height(), v.stride());
+        let (width, height, stride) = (u.width(), u.height(), u.stride());
+        let same_geometry = (width, height, stride) == (v.width(), v.height(), v.stride());
         if same_geometry {
-            // Planes are independent, so filtering each edge in both
-            // before the next keeps every plane's own edge order.
-            h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
-                let pos = position(vertical, offset);
-                let edge = h264_chroma_edge(u, pos, vertical, e);
-                // SAFETY: the table matches this CPU; `h264_chroma_edge`
-                // checked the edge against `u`, whose geometry `v` shares.
-                unsafe { (self.deblock.chroma_pair)(u.data_mut(), v.data_mut(), &edge) }
-            });
+            #[cfg(target_arch = "x86_64")]
+            {
+                // Standard 4:2:0 edges lie at offsets zero and four. One
+                // footprint test covers both interior edges and the marked
+                // outer edges on both planes.
+                const STANDARD_CHROMA_EDGES: u8 = 0x55;
+                let full_block = edges.mask & !STANDARD_CHROMA_EDGES == 0
+                    && x.checked_add(8).is_some_and(|end| end <= width)
+                    && y.checked_add(8).is_some_and(|end| end <= height)
+                    && (edges.mask & 0x01 == 0 || x >= 4)
+                    && (edges.mask & 0x10 == 0 || y >= 2);
+                if full_block {
+                    let base = y * stride + x;
+                    let pair = self.deblock.chroma_pair;
+                    let [vertical, horizontal] = &edges.edges;
+                    let u = u.data_mut();
+                    let v = v.data_mut();
+                    // SAFETY: the macroblock check covers every marked edge
+                    // of both planes and the selected table matches this CPU.
+                    unsafe {
+                        if edges.mask & 0x01 != 0 {
+                            filter_h264_chroma_pair(pair, u, v, (base, 1, stride), &vertical[0]);
+                        }
+                        if edges.mask & 0x04 != 0 {
+                            filter_h264_chroma_pair(
+                                pair,
+                                u,
+                                v,
+                                (base + 4, 1, stride),
+                                &vertical[2],
+                            );
+                        }
+                        if edges.mask & 0x10 != 0 {
+                            filter_h264_chroma_pair(pair, u, v, (base, stride, 1), &horizontal[0]);
+                        }
+                        if edges.mask & 0x40 != 0 {
+                            filter_h264_chroma_pair(
+                                pair,
+                                u,
+                                v,
+                                (base + 4 * stride, stride, 1),
+                                &horizontal[2],
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+            self.h264_deblock_mb_chroma_checked_pair(u, v, (x, y), edges);
             return;
         }
         self.h264_deblock_mb_chroma_plane(u, (x, y), edges);
         self.h264_deblock_mb_chroma_plane(v, (x, y), edges);
+    }
+
+    #[cfg_attr(target_arch = "x86_64", cold, inline(never))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(clippy::inline_always, reason = "retain the existing checked dispatch"),
+        inline(always)
+    )]
+    fn h264_deblock_mb_chroma_checked_pair(
+        &self,
+        u: &mut PlaneViewMut<'_>,
+        v: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        edges: &H264MbEdges,
+    ) {
+        // Filtering both planes at each edge preserves both planes' order.
+        h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
+            let pos = if vertical {
+                (x + offset, y)
+            } else {
+                (x, y + offset)
+            };
+            let edge = h264_chroma_edge(u, pos, vertical, e);
+            // SAFETY: the table matches this CPU; the caller checked that
+            // both planes share dimensions and stride.
+            unsafe { (self.deblock.chroma_pair)(u.data_mut(), v.data_mut(), &edge) }
+        });
     }
 
     /// Filter every edge of one H.264 4:2:0 chroma macroblock (8x8 at
@@ -6165,15 +6225,7 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
     tc0: [u8; 4],
     (alpha, beta): (u8, u8),
 ) -> Edge {
-    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
-    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
-    let packed = u32::from_ne_bytes(bs);
-    // An input byte >= 8 already has a high bit. Otherwise adding three
-    // to each byte never carries and sets a high bit exactly at 5..=7.
-    assert!(
-        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
-        "bS above 4"
-    );
+    validate_h264_strengths(bs);
     // Selects and non-short-circuit tests: callers alternate vertical and
     // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
@@ -6203,6 +6255,49 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
         beta: i16::from(beta),
         tc0: tc0.map(i16::from),
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+/// Filter one chroma edge after validating the complete macroblock footprint.
+///
+/// # Safety
+/// The caller must supply the validated footprint and a supported table.
+#[allow(
+    clippy::inline_always,
+    reason = "avoid reconstructing the plane slices per edge"
+)]
+#[inline(always)]
+unsafe fn filter_h264_chroma_pair(
+    pair: crate::deblock::ChromaPairFn,
+    u: &mut [u8],
+    v: &mut [u8],
+    (base, across, along): (usize, usize, usize),
+    e: &H264EdgeParams,
+) {
+    validate_h264_strengths(e.bs);
+    let edge = Edge {
+        base,
+        across,
+        along,
+        bs: e.bs,
+        alpha: i16::from(e.alpha),
+        beta: i16::from(e.beta),
+        tc0: e.tc0.map(i16::from),
+    };
+    // SAFETY: the caller guarantees both footprints and the table.
+    unsafe { pair(u, v, &edge) }
+}
+
+fn validate_h264_strengths(bs: [u8; 4]) {
+    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
+    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
+    let packed = u32::from_ne_bytes(bs);
+    // An input byte >= 8 already has a high bit. Otherwise adding three
+    // to each byte never carries and sets a high bit exactly at 5..=7.
+    assert!(
+        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
+        "bS above 4"
+    );
 }
 
 /// `if cond { a } else { b }` by mask, with no branch: the deblocking
