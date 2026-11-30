@@ -176,7 +176,6 @@ rate.first_key_refine_cam_scale = 4
 rate.first_key_refine_inter_8x8 = 0
 rate.first_key_refine_rd_split = 0
 rate.first_key_refine_lambda_scale = 0
-h264.scaling_list = 0
 
 # Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
 # rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there

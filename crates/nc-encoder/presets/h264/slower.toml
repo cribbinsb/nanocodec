@@ -82,6 +82,3 @@ decision.subpel_seed_shift_zero_mv = 0
 # Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the full
 # R2 first-key set -1.66 / -1.66 (its cap parts pay here: dropping them +0.61 / +0.61) and
 # cold-start temporal scaling -0.40 / -0.41 come from the Default.
-# Non-monotone: h264.scaling_list off at slower while on from faster to slow: +0.58 / +0.57 here
-# (on R2 + startup) against -1.28 / -1.37 at slow, so 1.86 / 1.94 apart on both chips.
-h264.scaling_list = 0

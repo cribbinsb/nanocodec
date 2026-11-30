@@ -2693,15 +2693,6 @@ impl CodecBackend for H264Backend {
         // The legacy sub-sample move biases (the engine defaults moved to
         // AV1's quality point).
         ("decision.subpel_fractional_bias", 1.1),
-        // Psychovisual term (`nc_encoder::psy`): J_real full TRAIN (18 clips,
-        // CBR ladder) quality -1.1% (full -0.8%, low -1.4%; NEG -1.7%,
-        // MS-SSIM -1.0%, PSNR-YUV +0.1%; pan -1.7/-3.3%), no guards, for
-        // +2.7% P-frame instructions: J -0.56% at H.264's Default k 0.2.
-        // Long single-key runs (crowd_mot20_02 1500 f at 600 kbps,
-        // static_chirla 1800 f at 300 kbps): per-third PSNR-Y within
-        // ±0.1 dB, no drift. HEVC 0.25 lost (proxy-4 +1.3%), so it is
-        // H.264's only.
-        ("decision.psy_strength", 0.25),
         // The Default's quality set (2026-11-10, docs/handoff/h264.md
         // "Default quality set"): CPU spent where J_real at k 0.1 pays,
         // toward Default = 1.4x H.264 Fast. Single levers, J_real proxy-6
