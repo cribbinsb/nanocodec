@@ -2589,6 +2589,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.filter_frame(coded_source, recon);
         }
         self.backend.commit_frame();
+        if let Some(control) = self.in_frame.as_mut() {
+            control.commit();
+        }
         if let Some(labeller) = self.labels.as_mut() {
             labeller.finish_frame();
         }
