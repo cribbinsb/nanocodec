@@ -45,7 +45,7 @@ use crate::simd::saturate_i16;
 use crate::txfm::{self, Av1Quantizer, DctSize, TxfmFns};
 
 /// Geometry and kernels shared by the blocks of one CDEF plane.
-struct CdefPlane<'a> {
+pub(crate) struct CdefPlane<'a> {
     source: &'a CdefSource,
     size: usize,
     width: usize,
@@ -59,7 +59,12 @@ struct CdefPlane<'a> {
 
 impl<'a> CdefPlane<'a> {
     #[inline]
-    fn new(dsp: &Dsp, size: usize, source: &'a CdefSource, dst: &PlaneViewMut<'_>) -> Self {
+    pub(crate) fn new(
+        dsp: &Dsp,
+        size: usize,
+        source: &'a CdefSource,
+        dst: &PlaneViewMut<'_>,
+    ) -> Self {
         let (interior, edge, index) = match size {
             8 => (dsp.cdef.block8_interior, dsp.cdef.block8, 1),
             4 => (dsp.cdef.block4_interior, dsp.cdef.block4, 0),
@@ -88,7 +93,7 @@ impl<'a> CdefPlane<'a> {
     }
 
     #[inline]
-    fn filter(&self, (x, y): (usize, usize), args: &CdefArgs, dst: &mut [u8]) {
+    pub(crate) fn filter(&self, (x, y): (usize, usize), args: &CdefArgs, dst: &mut [u8]) {
         let reach = crate::CDEF_PADDING;
         assert!(
             x <= self.width - self.size && y <= self.height - self.size,
