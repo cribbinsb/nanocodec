@@ -417,10 +417,12 @@ def main() -> None:
             parts.append(inverse32_half_schedule(translated))
             parts.append("")
     inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
-    for size, limits in [(32, (8, 16)), (64, (8, 16, 32))]:
+    for size, limits in [(8, (4,)), (32, (8, 16)), (64, (8, 16, 32))]:
         for limit in limits:
             name = f"idct{size}_low{limit}"
             translated = translate(function_body(inverse, f"av1_idct{size}"), name, size, limit)
+            if size == 8:
+                translated = translated.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
             parts.append(translated)
             parts.append("")
             if size == 32 and limit == 8:

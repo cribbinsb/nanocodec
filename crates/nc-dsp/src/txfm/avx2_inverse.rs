@@ -637,7 +637,7 @@ pub(super) unsafe fn inverse_8(coeffs: &[i16], dst: &mut [u8], stride: usize) {
 /// Keep the complete 8×8 tile in registers and take the old guarded
 /// driver only when either pass needs a wider coefficient graph.
 #[inline(always)]
-fn try_inverse_8_icl(
+fn try_inverse_8_icl<const LOW4: bool>(
     (vertical, horizontal): (Kernel1d, Kernel1d),
     coeffs: &[i16],
     dst: &mut [u8],
@@ -646,11 +646,17 @@ fn try_inverse_8_icl(
     type Words = Narrow<true>;
     let coefficients = &coeffs[..GROUP * GROUP];
     let rows: [Words; GROUP] = core::array::from_fn(|column| {
+        if LOW4 && column >= 4 {
+            return Words::splat(0);
+        }
         // SAFETY: the complete column-major square is checked above.
         unsafe {
-            Narrow(_mm_loadu_si128(
-                coefficients.as_ptr().add(column * GROUP).cast(),
-            ))
+            let ptr = coefficients.as_ptr().add(column * GROUP).cast();
+            Narrow(if LOW4 {
+                _mm_loadl_epi64(ptr)
+            } else {
+                _mm_loadu_si128(ptr)
+            })
         }
     });
     let within_limit = |values: &[Words; GROUP], kind| {
@@ -663,14 +669,22 @@ fn try_inverse_8_icl(
         return false;
     }
     let mut first = rows;
-    narrow_inverse::transform(horizontal, &rows, &mut first, GROUP);
+    if LOW4 {
+        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT);
+    } else {
+        narrow_inverse::transform(horizontal, &rows, &mut first, GROUP);
+    }
     let columns =
         Words::transpose(first.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_1 }>));
     if !within_limit(&columns, vertical) {
         return false;
     }
     let mut second = columns;
-    narrow_inverse::transform(vertical, &columns, &mut second, GROUP);
+    if LOW4 {
+        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT);
+    } else {
+        narrow_inverse::transform(vertical, &columns, &mut second, GROUP);
+    }
     let span = (GROUP - 1)
         .checked_mul(stride)
         .and_then(|last| last.checked_add(GROUP))
@@ -697,18 +711,26 @@ pub(crate) unsafe fn av1_inverse_8_icl(
     dst: &mut [u8],
     stride: usize,
 ) {
-    if !try_inverse_8_icl((vertical, horizontal), coeffs, dst, stride) {
+    let kernels = (vertical, horizontal);
+    if !try_inverse_8_icl::<false>(kernels, coeffs, dst, stride) {
         // SAFETY: the Ice Lake tier includes AVX2, with the same validated
         // coefficient layout, extent and destination.
         unsafe {
-            av1_inverse_add::<i16, GROUP, GROUP>(
-                (vertical, horizontal),
-                coeffs,
-                nonzero_rows,
-                dst,
-                stride,
-            );
+            av1_inverse_add::<i16, GROUP, GROUP>(kernels, coeffs, nonzero_rows, dst, stride);
         }
+    }
+}
+
+/// Byte 8×8 `DCT_DCT` whose nonzero coefficients lie in the first four
+/// rows and columns. The 8×8 buffered input and the pixel view are checked
+/// by dispatch.
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(crate) unsafe fn av1_inverse_8_low4_icl(coeffs: &[i16], dst: &mut [u8], stride: usize) {
+    let dct = (Kernel1d::Dct, Kernel1d::Dct);
+    if !try_inverse_8_icl::<true>(dct, coeffs, dst, stride) {
+        // SAFETY: the checked coefficient extent and view satisfy both
+        // drivers. Preserve the rounded wide fallback for large inputs.
+        unsafe { av1_inverse_add::<i16, GROUP, GROUP>(dct, coeffs, 4, dst, stride) };
     }
 }
 

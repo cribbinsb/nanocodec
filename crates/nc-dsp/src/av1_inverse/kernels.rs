@@ -52,6 +52,8 @@ macro_rules! inverse_fns {
         pub(crate) fn inverse_fns() -> super::Av1InverseFns {
             super::Av1InverseFns {
                 dc,
+                #[cfg(target_arch = "x86_64")]
+                dct8_low4: None,
                 direct_i16: [[None; 16]; 19],
                 add: [
                     add::<$small, i32, 4, 4>,

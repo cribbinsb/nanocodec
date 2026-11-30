@@ -4343,7 +4343,20 @@ impl Dsp {
         // A square DCT_DCT passes the side of its nonzero low square (the
         // table's contract), other transforms their nonzero rows.
         let nonzero_rows = if kind == Av1TxType::DctDct && width == height {
-            crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+            if cfg!(target_arch = "x86_64") && width == 8 {
+                #[cfg(target_arch = "x86_64")]
+                if eob <= 10
+                    && let Some(sparse) = self.av1_inverse.dct8_low4
+                {
+                    // SAFETY: the first ten diagonal positions have
+                    // row + col < 4. The table and views were checked above.
+                    unsafe { sparse(coeffs, dst.data_mut(), stride) };
+                    return;
+                }
+                8
+            } else {
+                crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+            }
         } else if height == 4 || eob >= tx.coded_area() {
             tx.coded_height()
         } else {

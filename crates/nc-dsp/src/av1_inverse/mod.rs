@@ -352,10 +352,16 @@ pub(crate) type InverseAddFn<C> = unsafe fn(
 /// where read), and the last scan index `eob - 1`.
 pub(crate) type DirectI16Fn = unsafe extern "C" fn(*mut u8, isize, *mut i16, i32);
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) type SparseByteDct8 = unsafe fn(&[i16], &mut [u8], usize);
+
 /// One ISA's 2-D inverses, indexed like [`Av1TxSize::ALL`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Av1InverseFns {
     pub add: [InverseAddFn<i32>; 19],
+    /// 8-bit square DCT with no nonzero coefficient outside the low 4×4.
+    #[cfg(target_arch = "x86_64")]
+    pub dct8_low4: Option<SparseByteDct8>,
     /// The same on 16-bit coefficients (the 8-bit decoder's storage). A
     /// square `DCT_DCT` entry takes the side of its nonzero low square as
     /// `nonzero_rows`.

@@ -3132,6 +3132,58 @@ pub(crate) fn idct64<V: super::inverse_lanes::InverseLanes>(
     output[63] = V::clamp16(step[0].sub(step[63]));
 }
 
+/// libaom `av1_idct8` with only the first 4 inputs nonzero (GENERATED; see module docs).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn idct8_low4<V: super::inverse_lanes::InverseLanes>(
+    input: &[V; 8],
+    output: &mut [V; 8],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    let mut step = [V::splat(0); 8];
+    // stage 0;
+    // stage 1;
+    output[0] = input[0];
+    output[2] = input[2];
+    output[4] = input[1];
+    output[6] = input[3];
+    // stage 2
+    step[0] = output[0];
+    step[2] = output[2];
+    step[4] = V::mul_round(cospi[56], output[4], cos_bit);
+    step[5] = V::mul_round(-cospi[40], output[6], cos_bit);
+    step[6] = V::mul_round(cospi[24], output[6], cos_bit);
+    step[7] = V::mul_round(cospi[8], output[4], cos_bit);
+    // stage 3
+    output[0] = V::mul_round(cospi[32], step[0], cos_bit);
+    output[1] = V::mul_round(cospi[32], step[0], cos_bit);
+    output[2] = V::mul_round(cospi[48], step[2], cos_bit);
+    output[3] = V::mul_round(cospi[16], step[2], cos_bit);
+    output[4] = V::clamp16(step[4].add(step[5]));
+    output[5] = V::clamp16(step[4].sub(step[5]));
+    output[6] = V::clamp16(step[7].sub(step[6]));
+    output[7] = V::clamp16(step[6].add(step[7]));
+    // stage 4
+    step[0] = V::clamp16(output[0].add(output[3]));
+    step[1] = V::clamp16(output[1].add(output[2]));
+    step[2] = V::clamp16(output[1].sub(output[2]));
+    step[3] = V::clamp16(output[0].sub(output[3]));
+    step[4] = output[4];
+    step[5] = V::half_btf(-cospi[32], output[5], cospi[32], output[6], cos_bit);
+    step[6] = V::half_btf(cospi[32], output[5], cospi[32], output[6], cos_bit);
+    step[7] = output[7];
+    // stage 5
+    output[0] = V::clamp16(step[0].add(step[7]));
+    output[1] = V::clamp16(step[1].add(step[6]));
+    output[2] = V::clamp16(step[2].add(step[5]));
+    output[3] = V::clamp16(step[3].add(step[4]));
+    output[4] = V::clamp16(step[3].sub(step[4]));
+    output[5] = V::clamp16(step[2].sub(step[5]));
+    output[6] = V::clamp16(step[1].sub(step[6]));
+    output[7] = V::clamp16(step[0].sub(step[7]));
+}
+
 /// libaom `av1_idct32` with only the first 8 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
 pub(crate) fn idct32_low8<V: super::inverse_lanes::InverseLanes>(

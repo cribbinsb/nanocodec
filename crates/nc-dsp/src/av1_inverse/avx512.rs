@@ -13,6 +13,7 @@ const TX_32X32: usize = 3;
 
 pub(crate) fn install(table: &mut Av1InverseFns) {
     table.add_i16[TX_8X8] = avx2_inverse::av1_inverse_8_icl;
+    table.dct8_low4 = Some(avx2_inverse::av1_inverse_8_low4_icl);
     table.add[TX_16X16] = add_16x16::<i32>;
     table.add_i16[TX_16X16] = add_16x16::<i16>;
     table.add_i16[TX_32X32] = add_32x32;
