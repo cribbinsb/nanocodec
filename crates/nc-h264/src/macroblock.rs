@@ -289,12 +289,15 @@ pub fn residual_skip_views(
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
         .expect("block inside the picture");
-    let src_chroma = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
+    // Each plane's region by hand: through `[U, V].map` the closure stayed out
+    // of line (~58 instructions a plane, callgrind 2026-11-30).
+    let chroma_region = |plane| {
         source
             .plane(plane)
             .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
             .expect("block inside the picture")
-    });
+    };
+    let src_chroma = [chroma_region(PlaneIndex::U), chroma_region(PlaneIndex::V)];
     let sad = dsp.macroblock_sad(
         (&src_luma, pred_luma),
         [

@@ -1148,6 +1148,11 @@ impl Dsp {
     ///
     /// If a luma view is smaller than 16x16 or a chroma view than 8x8.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "two calls per H.264 macroblock; out of line its view checks and argument passing cost more than the kernel's setup (callgrind 2026-11-30)"
+    )]
+    #[inline(always)]
     pub fn macroblock_sad(
         &self,
         luma: (&PlaneView<'_>, &PlaneView<'_>),
@@ -6133,19 +6138,22 @@ pub(crate) fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what:
 }
 
 /// A source/reference view pair as a kernel's slices and strides.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "per-macroblock checks; out of line they measured ~87 instructions a call (callgrind 2026-11-30)"
+)]
+#[inline(always)]
 fn macroblock_pairs<'a>(
     luma: (&PlaneView<'a>, &PlaneView<'a>),
-    chroma: [(&PlaneView<'a>, &PlaneView<'a>); 2],
+    [u, v]: [(&PlaneView<'a>, &PlaneView<'a>); 2],
 ) -> (pixel::BlockPair<'a>, [pixel::BlockPair<'a>; 2]) {
     let size = BlockSize::new(16, 16).expect("16x16 is a block size");
     check_covers(size, luma.0, "source");
     check_covers(size, luma.1, "reference");
-    for (src, rf) in chroma {
-        check_covers_row(1, src, "source");
-        check_covers_row(1, rf, "reference");
+    for view in [u.0, u.1, v.0, v.1] {
+        check_covers_row(1, view, "chroma");
     }
-    (pair(luma), chroma.map(pair))
+    (pair(luma), [pair(u), pair(v)])
 }
 
 fn pair<'a>((src, rf): (&PlaneView<'a>, &PlaneView<'a>)) -> crate::pixel::BlockPair<'a> {
