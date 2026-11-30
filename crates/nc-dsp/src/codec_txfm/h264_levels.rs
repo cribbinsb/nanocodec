@@ -221,9 +221,9 @@ pub(super) use x86::{avx2, scan_mask as avx2_scan_mask};
 #[cfg(target_arch = "aarch64")]
 mod arm {
     use core::arch::aarch64::{
-        int8x16_t, uint8x16_t, vabsq_s8, vaddv_u8, vandq_u8, vget_high_u8, vget_low_u8, vld1q_s16,
-        vld1q_u8, vmaxvq_u8, vmulq_u8, vqmovn_high_s16, vqmovn_s16, vqtbl1q_u8,
-        vreinterpretq_u8_s8, vtstq_u8,
+        int8x16_t, uint8x16_t, vabsq_s8, vaddv_u8, vaddvq_u16, vandq_u8, vget_high_u8, vget_low_u8,
+        vld1q_s16, vld1q_u8, vmaxvq_u8, vmulq_u8, vqmovn_high_s16, vqmovn_s16, vqtbl1q_u8,
+        vreinterpretq_u8_s8, vreinterpretq_u16_u8, vtstq_u8,
     };
 
     use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
@@ -249,11 +249,31 @@ mod arm {
 
     #[target_feature(enable = "neon")]
     pub(in crate::codec_txfm) unsafe fn scan_mask(levels: &[i16; 16]) -> u16 {
+        // Pair the same bit from the low and high mask bytes in each word.
+        const INTERLEAVED_SCAN: [u8; 16] = {
+            let mut order = [0; 16];
+            let mut bit = 0;
+            while bit < 8 {
+                order[2 * bit] = SCAN[bit];
+                order[2 * bit + 1] = SCAN[bit + 8];
+                bit += 1;
+            }
+            order
+        };
+        const INTERLEAVED_WEIGHTS: [u8; 16] =
+            [1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32, 32, 64, 64, 128, 128];
         let values = vreinterpretq_u8_s8(pack_levels(levels));
         // SAFETY: both tables have sixteen bytes.
-        let (scan, weights) = unsafe { (vld1q_u8(SCAN.as_ptr()), vld1q_u8(WEIGHTS.as_ptr())) };
+        let (scan, weights) = unsafe {
+            (
+                vld1q_u8(INTERLEAVED_SCAN.as_ptr()),
+                vld1q_u8(INTERLEAVED_WEIGHTS.as_ptr()),
+            )
+        };
         let ordered = vqtbl1q_u8(values, scan);
-        assemble_mask(vandq_u8(vtstq_u8(ordered, ordered), weights))
+        let bits = vandq_u8(vtstq_u8(ordered, ordered), weights);
+        // Each word contributes distinct bits, so their sum is the mask.
+        u16::from_le(vaddvq_u16(vreinterpretq_u16_u8(bits)))
     }
 
     #[target_feature(enable = "neon")]
@@ -294,8 +314,8 @@ pub(super) use arm::{neon, scan_mask as neon_scan_mask};
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm {
     use core::arch::wasm32::{
-        i8x16_abs, i8x16_bitmask, i8x16_narrow_i16x8, i8x16_ne, i8x16_splat, i8x16_swizzle,
-        i16x8_shl, v128, v128_and, v128_any_true, v128_load,
+        i8x16_abs, i8x16_bitmask, i8x16_narrow_i16x8, i8x16_shuffle, i8x16_splat, i8x16_swizzle,
+        i16x8_ne, i16x8_shl, i16x8_splat, v128, v128_and, v128_any_true, v128_load,
     };
 
     use super::{LARGE_LEVEL_COST, SCAN, eliminate, run_matches};
@@ -314,10 +334,35 @@ mod wasm {
 
     #[target_feature(enable = "simd128")]
     pub(in crate::codec_txfm) unsafe fn scan_mask(levels: &[i16; 16]) -> u16 {
-        // SAFETY: the shuffle table contains sixteen bytes.
-        let scan = unsafe { v128_load(SCAN.as_ptr().cast()) };
-        let ordered = i8x16_swizzle(pack_levels(levels), scan);
-        i8x16_bitmask(i8x16_ne(ordered, i8x16_splat(0)))
+        // SAFETY: each load consumes eight entries of the fixed-size block.
+        let [low, high] = unsafe {
+            [
+                v128_load(levels.as_ptr().cast()),
+                v128_load(levels.as_ptr().add(8).cast()),
+            ]
+        };
+        let zeros = i16x8_splat(0);
+        let [low, high] = [i16x8_ne(low, zeros), i16x8_ne(high, zeros)];
+        // One byte of each word flag is enough. Select that byte directly
+        // from the two vectors so the shuffle also narrows the flags.
+        i8x16_bitmask(i8x16_shuffle::<
+            { 2 * SCAN[0] as usize },
+            { 2 * SCAN[1] as usize },
+            { 2 * SCAN[2] as usize },
+            { 2 * SCAN[3] as usize },
+            { 2 * SCAN[4] as usize },
+            { 2 * SCAN[5] as usize },
+            { 2 * SCAN[6] as usize },
+            { 2 * SCAN[7] as usize },
+            { 2 * SCAN[8] as usize },
+            { 2 * SCAN[9] as usize },
+            { 2 * SCAN[10] as usize },
+            { 2 * SCAN[11] as usize },
+            { 2 * SCAN[12] as usize },
+            { 2 * SCAN[13] as usize },
+            { 2 * SCAN[14] as usize },
+            { 2 * SCAN[15] as usize },
+        >(low, high))
     }
 
     #[target_feature(enable = "simd128")]
