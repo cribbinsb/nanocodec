@@ -196,30 +196,6 @@ rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 
-# The Default's R2 first-key refinement (4c5f3b587) does not pay at this rung (timed front
-# gate 2026-11-29, c8i / c8g: the set with startup_temporal_ref -0.37 % dJ, +2.41 / +2.57 % CPU,
-# score +0.08 / +0.11; with first_key_refine_qp 0 +0.56 % dJ, score +0.66 / +0.62): the
-# engine's old values. Cold-start temporal scaling alone (the Default's
-# rate.startup_temporal_ref 0.18) is inherited: dJ -0.21 %, dCPU -0.33 / -0.54 %, score
-# -0.27 / -0.31.
-# Non-monotone: rate.first_key_refine_qp, rate.first_key_refine_frame,
-# rate.first_key_refine_mv_shoulder, rate.first_key_refine_cam_shoulder,
-# rate.first_key_refine_cam_scale, rate.first_key_refine_inter_8x8, rate.first_key_refine_rd_split, rate.first_key_refine_lambda_scale
-# are on at faster and from medium on, off here: the refinement alone on the accepted fast
-# state scored +0.57 / +0.57 (c8i / c8g; dJ -0.01 %, dCPU +3.12 / +3.09 %) against -0.37 / -0.32
-# at faster and -0.74 / -0.76 (with the cap, loan and damping) at medium.
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_refine_qp = 0
-rate.first_key_refine_frame = 1
-rate.first_key_refine_mv_shoulder = 1.5
-rate.first_key_refine_cam_shoulder = 1.5
-rate.first_key_refine_cam_scale = 4
-rate.first_key_cold_learn_damp = 0
-rate.first_key_refine_inter_8x8 = 0
-rate.first_key_refine_rd_split = 0
-rate.first_key_refine_lambda_scale = 0
-
 # The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap: periodic keys
 # take 0.6 of the buffer (the Default's 0.4 was +0.57 % dJ, score +0.40 / +0.43, over the
 # key-frame exception's +0.3), lifted to the Default's key_cap_buffer_still 1 on still scenes.

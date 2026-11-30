@@ -114,6 +114,16 @@ grew between 0.9.0 and 11-29 in every codec.**
     - **No defect** in the refinement frame (+3.0..+3.5 dB, 8 QP below the key, in all three
       codecs), in the R1 overrides (engine-level), in scaling lists, or in VP9 (spend 1.03).
     - **Landed:** the knob `rate.first_key_bits_per_pixel` (default 0, streams unchanged).
+16. **11-30 the uniform first key** (`key-size-regression-2026-11-30.md` §7): one setup in
+    the engine defaults for every codec and rung, the estimate calibrated per codec in each
+    backend's `RateModel.first_key_bits_per_pixel`, and every first-key pin removed. The setup
+    is the R2 cap 12 with keep-loan and cold damping, frame 2 refinement at `refine_qp` 9 with
+    its tools, and `key_cap_buffer_first` 0.8.
+    - Adoption screens at medium (62 clips, both chips, `--key-size`): H.264 -0.16, HEVC -0.11,
+      VVC -0.37, AV1 -0.73, AV2 +0.04, all IMPROVES.
+    - VP9 -0.25 with an upper bound of +0.34: DOES NOT IMPROVE, on CPU. Its static clips' refinement frames
+      overflow the strict buffer and are coded 2-3 times; it is pinned on its old values until
+      that is fixed.
 
 ## Mechanism reference (2026-11-30)
 
@@ -401,16 +411,12 @@ of 3, bundle against main's medium):
 
 ## Open (2026-11-30)
 
-- **Proposal: one R2 setup everywhere (owner: uniformity).** The owner decides the screen.
-  - The same bundle on every codec and rung: `key_cap_frames_first 12`, keep-loan 1, cold damp
-    0.7, `refine_qp 9`, `refine_frame 2`, shoulders 1, `cam_scale 2`, r1 1 / 1 / 0.7.
-  - Each codec's first-key prior calibrated so that its key spends its plan. HEVC and VVC need
-    about 0.065; the screen can set `rate.first_key_bits_per_pixel` without a build.
-  - Free-run cost: about -0.7..+1.0 % PSNR (median), for a first-key share of 0.39-0.45 in
-    every codec.
-  - To screen it as one bundle: the 64-clip adoption screen with `--key-size`, both chips, CPU
-    priced.
-  - Periodic keys: `rate.key_cap_buffer` 0.4 again is the 0.9.0 state (+0.33..+1.09 on the
-    replay screens).
+- **The uniform first key is landed** (item 16) for H.264, HEVC, VVC, AV1 and AV2.
+  - End-rung stage-1 checks are running; a rung worse than +0.3 gets pinned off.
+  - VP9 waits on the refinement-frame re-code fix (bound the frame shift by the buffer room),
+    which also saves CPU in the others.
+- **Periodic keys:** refinement after every key does not pay (rejected). The size is the
+  allocation knob `rate.key_cap_buffer`, one uniform value. The owner decides it from the cost
+  curve above (0.4: H.264 +0.74 %, HEVC +0.16 %, AV1 +0.36 % median PSNR BD on windows).
 - AV2 slow periodic keys uncapped.
 - Fireworks clip (`wm_night_shanghai_bund`): key 9.8 kB at 41 dB vs x264 2.7 kB at 30 dB.

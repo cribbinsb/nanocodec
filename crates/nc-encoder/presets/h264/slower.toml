@@ -52,10 +52,6 @@ key.h264.intra8x8_rd_candidates = 5
 key.h264.intra8x8_gate_satd = 11.985
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 0.981
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.46 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -78,7 +74,3 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-
-# Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the full
-# R2 first-key set -1.66 / -1.66 (its cap parts pay here: dropping them +0.61 / +0.61) and
-# cold-start temporal scaling -0.40 / -0.41 come from the Default.

@@ -110,20 +110,11 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# The first key at rate.key_cap_buffer_first 0.8 (periodic keys: the stillness cap at the end):
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.21 / -0.28 %).
-rate.key_cap_buffer_first = 0.8
 # MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here:
 # timed front gate (2026-11-29) score +0.24 [-0.17, +0.73] / +0.21 [-0.20, +0.71] on R2 and the start-up scaling.
 # Non-monotone: rate.base_mc_aq_qp off here while slower takes it: slower scored -0.45 / -0.44
 # on the same state, so the two rungs differ by 0.69 / 0.65 on both chips (owner's > ~0.3 bar).
 rate.base_mc_aq_qp = 0
-# The R2 first key keeps its cap part here (e16600efe; the Default codes the refinement
-# alone): taking it off scored +0.56 [-0.52, +1.55] / +0.53 [-0.56, +1.51] (timed front gate, 2026-11-29).
-rate.key_cap_frames_first = 12
-rate.first_key_keep_loan = 1
-rate.first_key_cold_learn_damp = 0.7
 # Psychovisual quantisation (c2d47c6f5; docs/handoff/psy-20261128.md): the CSF-weighted
 # trellis (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
 # (`decision.ssim_rd_strength`, `psy.rs`), on top of the scaling lists every HEVC rung

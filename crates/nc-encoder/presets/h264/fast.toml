@@ -90,10 +90,6 @@ key.h264.intra8x8_rd_candidates = 0
 key.h264.intra8x8_gate_satd = 9.6
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 1
-# The first key at rate.key_cap_buffer 1.0 too, over H.264's first-key 0.8 (backend
-# DEFAULT_PARAMS): nceval.train at both key shares (base df1506a5, k front slope) passed
-# with it (docs/handoff/rate-control.md "Key distance").
-rate.key_cap_buffer_first = 1.0
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -117,9 +113,3 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
-# Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
-# rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there
-# scored +0.20 / +0.24 and +0.09 / +0.05; here dropping them -0.82 / -0.93).
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_cold_learn_damp = 0

@@ -67,15 +67,6 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# The first key at rate.key_cap_buffer_first 0.8 (periodic keys: the stillness cap at the end):
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.19 / -0.53 %).
-rate.key_cap_buffer_first = 0.8
-# The R2 first key keeps its cap part here (e16600efe; the Default codes the refinement
-# alone): taking it off scored +0.39 [-0.81, +1.55] / +0.36 [-0.84, +1.52] (timed front gate, 2026-11-29).
-rate.key_cap_frames_first = 12
-rate.first_key_keep_loan = 1
-rate.first_key_cold_learn_damp = 0.7
 # Psychovisual quantisation (c2d47c6f5; docs/handoff/psy-20261128.md): the CSF-weighted
 # trellis (`quant.trellis_csf`, nc-encoder `csf.rs`) and the spatial-activity λ map
 # (`decision.ssim_rd_strength`, `psy.rs`), on top of the scaling lists every HEVC rung

@@ -118,8 +118,6 @@ rate.in_frame = 0
 # The Default's 2026-11-29 replays not taken here (not screened, or rejected;
 # docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
 rate.startup_temporal_ref = 0
-rate.first_key_refine_qp = 0
-rate.key_cap_buffer_first = 0
 rate.key_cap_buffer_still = 0
 # The Default's 2026-11-29 monotone-ladder replays (key-frame intra bundle, key CDEF, leaf
 # penalty, delta_q_res, cadence depth) not screened on this layered rung: the 11-23 values.

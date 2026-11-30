@@ -176,6 +176,10 @@ pub struct RateModel {
     /// model assumes. Codecs whose step at the seed differs need their own
     /// (AV2: `nc-av2` `RATE_MODEL`).
     pub bootstrap_bits_per_pixel: f64,
+    /// The first key's own prior, in the same units (0 = `bootstrap_bits_per_pixel`): the
+    /// bits per pixel at the seed quantizer that makes the codec's first key spend its
+    /// planned budget, measured per codec (`rate.first_key_bits_per_pixel` overrides it).
+    pub first_key_bits_per_pixel: f64,
     /// Scale of the QP cadence's offsets for this backend
     /// (`QpCadence::scaled`): codecs whose bits and quality react more
     /// strongly to a step change between consecutive frames need a gentler
@@ -200,6 +204,7 @@ impl RateModel {
         max_quantizer: 51,
         max_step: 4,
         bootstrap_bits_per_pixel: 0.08,
+        first_key_bits_per_pixel: 0.,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
@@ -211,6 +216,7 @@ impl RateModel {
         max_quantizer: 255,
         max_step: 20,
         bootstrap_bits_per_pixel: 0.03,
+        first_key_bits_per_pixel: 0.,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
@@ -2276,8 +2282,12 @@ impl RateController {
         }
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
-        let calibrated = if key && self.first_key_bits_per_pixel > 0. {
+        let calibrated = if !key {
+            self.calibration.bootstrap_bits_per_pixel
+        } else if self.first_key_bits_per_pixel > 0. {
             self.first_key_bits_per_pixel
+        } else if self.calibration.first_key_bits_per_pixel > 0. {
+            self.calibration.first_key_bits_per_pixel
         } else {
             self.calibration.bootstrap_bits_per_pixel
         };

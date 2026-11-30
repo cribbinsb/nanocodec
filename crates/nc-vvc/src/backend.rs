@@ -280,6 +280,10 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 /// every pan frame, 150 kbps: 2.8x the target). The start-up lookahead's
 /// first-key cap is HEVC's 0.5 buffers.
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
+    // 0.82 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.066,
     max_quantizer: headers::MAX_QP,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -1062,12 +1066,12 @@ impl CodecBackend for VvcBackend {
         // as do the unscreened Faster, Slow, Slower and Veryslow.
         ("rate.base_mc_aq_qp", 4.0),
         // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its
-        // 0.4, rising to 1.0 on fixed-camera scenes; the first key keeps 1.0. Timed dev screen
+        // 0.4, rising to 1.0 on fixed-camera scenes. Timed dev screen
         // on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4:
         // +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most
-        // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap.
+        // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first
+        // key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
         ("rate.key_cap_buffer", 0.7),
-        ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
         // 8x8 inter CUs where finer motion pays (`fine_floor.rs`), HEVC's gate
         // (docs/analysis/salvage-review-2026-11-29.md): per superblock the floor is 8x8 where

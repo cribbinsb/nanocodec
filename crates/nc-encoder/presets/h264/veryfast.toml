@@ -136,10 +136,6 @@ analysis.zero_gate_cell = 64
 # Pinned before H.264 Default's DC-aware vector ranking (2026-11-22): not
 # screened on this rung.
 decision.rank_dc_weight = 0
-# Periodic keys at rate.key_cap_buffer 1.0 (the engine default), the first key at 0.8:
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-1.02 / -0.46 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -162,24 +158,3 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-
-# Front replay 2026-11-29 (timed gate, c8i / c8g, 11-23 baseline): cold-start temporal
-# scaling passes (-0.72 / -0.68); the R2 first-key refinement does not pay here (refine-only
-# +0.01 / +0.01; the full set -0.21 / -0.21 with an interval of +-1.7, its cap parts alone
-# +0.28 / +0.30), nor the scaling lists (-0.17 / +0.12) or the faster split gate (+0.03 /
-# +0.09): the 11-23 values for those.
-rate.first_key_refine_qp = 0
-rate.first_key_refine_frame = 1
-rate.first_key_refine_mv_shoulder = 1.5
-rate.first_key_refine_cam_shoulder = 1.5
-rate.first_key_refine_cam_scale = 4
-rate.first_key_refine_inter_8x8 = 0
-rate.first_key_refine_rd_split = 0
-rate.first_key_refine_lambda_scale = 0
-
-# Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and
-# rate.first_key_cold_learn_damp off here, on at medium (owner, 2026-11-29: dropping them there
-# scored +0.20 / +0.24 and +0.09 / +0.05; here the cap parts alone +0.28 / +0.30 on R2, with the refinement off).
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_cold_learn_damp = 0

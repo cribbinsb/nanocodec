@@ -118,6 +118,10 @@ const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// (900 f, one key): chirla, crowd and pan within -0.01..+0.21 dB Y per
 /// third.
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
+    // 0.78 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.062,
     cadence_scale: 1.2,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -1363,28 +1367,6 @@ impl CodecBackend for HevcBackend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Causal R2 first-key refinement (e16600efe) and upward-only cold-start
-        // temporal scaling (5f6676444), replayed through the timed front gate
-        // (2026-11-29; dev screen, 12 clips, CBR ladder, 150 f and 600 f, paired
-        // timed encodes; score dJ + k dCPU, c8i / c8g). R2: medium -0.14 / -0.16,
-        // faster -0.44 / -0.28, slow -0.41 / -0.41, slower -0.47 / -0.46,
-        // veryslow -1.50 / -1.51; fast -0.07 / -0.09. Without its first-key cap
-        // part (rate.key_cap_frames_first, first_key_keep_loan,
-        // first_key_cold_learn_damp at 0, as here): fast -0.75 / -0.81, medium
-        // -0.67 [-1.78, +0.31] / -0.68 [-1.78, +0.30] on the whole set; faster
-        // +0.74 / +0.78, slow +0.03 / +0.03, slower +0.39 / +0.36, veryslow
-        // +0.56 / +0.53, so those four pin the cap part on. Start-up scaling, on R2 where it is on: faster -0.37 / -0.43,
-        // fast -0.52 / -0.59, medium -0.43 / -0.42, slow -0.40 / -0.39,
-        // slower -0.50 / -0.52, veryslow -0.39 / -0.41 (taken out again on 16 fresh clips:
-        // `rate.startup_temporal_ref` in nc-encoder params.rs).
-        ("rate.first_key_refine_qp", 9.0),
-        ("rate.first_key_refine_frame", 2.0),
-        ("rate.first_key_refine_mv_shoulder", 1.0),
-        ("rate.first_key_refine_cam_shoulder", 1.0),
-        ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.first_key_refine_inter_8x8", 1.0),
-        ("rate.first_key_refine_rd_split", 1.0),
-        ("rate.first_key_refine_lambda_scale", 0.7),
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on
         // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
@@ -1409,13 +1391,9 @@ impl CodecBackend for HevcBackend {
         // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
         // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
         // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
-        // 0.85.
+        // 0.85. The first key's setup is the engine's uniform one
+        // (docs/handoff/key-frame-size.md).
         ("rate.key_cap_buffer", 0.7),
-        // Non-monotone: rate.key_cap_buffer_first 1.0 here against the other
-        // rungs' 0.8: at medium the cap with the first key at 0.8 scored +0.72
-        // [-0.02, +1.73] / +0.74 [-0.02, +1.76], against +0.28 / +0.29 at 1.0
-        // (0.44 / 0.45 apart on both chips; dev screen 2026-11-29).
-        ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)

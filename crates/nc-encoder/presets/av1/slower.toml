@@ -58,15 +58,6 @@ planner.key_rd_margin = 1.2
 planner.key_rd_deeper = 1
 planner.key_rd_shallower = 1
 rate.key_level_finer = 3
-# quant.trellis_lambda_scale: the AV1 default 0.8 (6da497969, replayed 2026-11-29 on the 11-23
-# baseline; timed dev screen, c8i / c8g: dJ -1.21 / -1.21 %, dCPU +3.50 / +3.22 %,
-# score -0.94 / -0.96).
-# The full R2 first-key refinement (e16600efe: the Default's refinement plus its first-key cap
-# part), replayed 2026-11-29 on the 11-23 baseline on cadence depth above 1: timed dev screen
-# (c8i / c8g) dJ -0.83 %, dCPU +2.53 / +2.12 %, score -0.64 / -0.67.
-rate.key_cap_frames_first = 12
-rate.first_key_keep_loan = 1
-rate.first_key_cold_learn_damp = 0.7
 # Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g) and taken from the Default:
 # cold-start temporal scaling with in-frame rate steering (slower -1.71 / -1.69); the stillness
 # key cap at 0.7, first and still at 1 (slow -0.09 / -0.09, slower +0.14 / +0.15, under the

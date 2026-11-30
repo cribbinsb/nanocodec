@@ -52,10 +52,6 @@ planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
 rate.key_level_finer = 3
-# The first key at rate.key_cap_buffer_first 0.8 (measured with periodic keys at the flat 1.0):
-# nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
-# streams), final check BETTER at 1/150 and 1/300 (-0.67 / -0.34 %).
-rate.key_cap_buffer_first = 0.8
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -83,16 +79,6 @@ decision.subpel_seed_shift_zero_mv = 0
 # timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
 # dJ -0.38 %, dCPU -0.81 / -0.77 %, score -0.46 / -0.45. Its base-frame MC AQ is not yet screened on this rung.
 rate.base_mc_aq_qp = 0
-# Causal R2 first-key refinement (e16600efe) without its first-key cap, as on fast: on
-# startup_temporal_ref, dJ -1.06 %, dCPU +1.21 / +1.15 %, score -0.94 / -0.94 (c8i / c8g).
-rate.first_key_refine_qp = 9
-rate.first_key_refine_frame = 2
-rate.first_key_refine_mv_shoulder = 1
-rate.first_key_refine_cam_shoulder = 1
-rate.first_key_refine_cam_scale = 2
-rate.first_key_refine_inter_8x8 = 1
-rate.first_key_refine_rd_split = 1
-rate.first_key_refine_lambda_scale = 0.7
 
 # The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0; the first key
 # keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed

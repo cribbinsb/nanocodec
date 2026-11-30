@@ -390,3 +390,83 @@ The owner's goal is one setup: the same cap, refinement and values everywhere.
 
 **Landed.** Only the parameter `rate.first_key_bits_per_pixel` (default 0, so streams are
 unchanged), with a unit test.
+
+## 7. The uniform first-key setup and its screens (2026-11-30, later)
+
+The owner's direction: ONE setup on every codec and rung, the estimate defects fixed so that
+it works the same everywhere, and the work split into allocation (A: how big the start is) and
+efficiency (B: the I frame against its refinement). The mechanism reference, provenance and
+proposal are in `docs/handoff/key-frame-size.md`. The free evidence is summarised here.
+
+**The estimate, for every codec** (30 history clips x 4 rates, medium, cap 12):
+- Spend of the plan: H.264 0.90, HEVC 0.75, VVC 0.81, AV1 0.93, VP9 1.04, AV2 0.79.
+- A per-codec scalar prior, the calibration x the spend, brings every codec to 0.86-1.01.
+  The values: H.264 0.072, HEVC 0.062, VVC 0.066, AV1 0.028, VP9 0.031, AV2 0.015.
+- The content model (`rate.first_key_model` 1), recalibrated by the same spend:
+  - it predicts twice as tightly (interquartile spread 0.22-0.35 octaves against 0.41-0.59)
+    and spends 1.00-1.02;
+  - but it is no better in quality (median BD against main: H.264 -0.11 against the prior's
+    -0.47, HEVC +0.33 / +0.26, VVC +0.47 / +0.33, AV1 +0.19 / -0.17, AV2 -0.25 / -0.20, VP9
+    +0.90 / +0.80);
+  - the scalar prior is the one mechanism.
+
+**B, efficiency** (local 3-frame RD, 8 clips x 2 rates, cap swept 6-18, start bits at equal
+frame-2 PSNR):
+- In H.264, frame 2 refinement saves 5 % (static) and 3 % (moving) of the start bits against a
+  larger I.
+- Refining frame 1 instead costs +10..+18 %; the split schedule +0..+6 %.
+- `refine_qp` 12 saves 1.4 % on static clips and costs 1.5 % on moving ones. Scaled by measured
+  persistence it is no consistent win (−3..+1.6 %).
+- The refinement frame's tools are about 0.
+- In HEVC the refinement only matches a larger I. It is not the scaling lists; the likely cause
+  is HEVC's stronger intra.
+
+**Periodic keys:**
+- Refinement after every key gains +2.7..+4.5 dB at frame K+2 on still clips in the 3-frame test.
+- On 600-frame windows that does not carry over:
+  - still clips: +0.0;
+  - moving clips: H.264 +0.90, HEVC 0.00, AV1 +0.36 %.
+- So it was not kept.
+- The periodic cap at 0.4: H.264 +0.74 % (median; mean +2.21), HEVC +0.16 %, AV1 +0.36 % on the
+  windows.
+
+**CPU** (this PC's reserved timing core, 150-frame encodes, the bundle against main's medium):
+- −5..+6 % by codec; VP9 +6 %, where the refinement is newly on.
+
+**Cleanup landed (stream-identical, preset_identity 387/387 each):**
+- `r1_*` renamed to `first_key_refine_*` (they act on frame 2);
+- `rate.key_cap_gop` removed;
+- `rate.key_recode_miss` and `rate.key_plan_first` removed.
+
+**Adoption screens at medium** (2026-11-30). `nceval.quick --key-size`, the bundle plus the
+codec's prior against main 879d3400d, draw 2026-11-30, 62 clips, both chips. Score = dJ + k dCPU,
+mean [upper bound]; c8i / c8g dJ and dCPU:
+
+| codec | verdict | mean [upper] | dJ | dCPU c8i / c8g |
+|---|---|---|---|---|
+| H.264 | IMPROVES | -0.16 [+0.02] | -0.11 % | -0.20 / -0.29 % |
+| HEVC | IMPROVES | -0.11 [+0.14] | -0.07 % | -0.51 / -0.41 % |
+| VVC | IMPROVES | -0.37 [+0.04] | -0.50 % | +0.55 / +0.58 % |
+| AV1 | IMPROVES | -0.73 [-0.39] | -0.66 % | -0.66 / -0.56 % |
+| AV2 | IMPROVES | +0.04 [+0.14] | +0.01 % | +0.16 / +0.21 % |
+| VP9 | DOES NOT IMPROVE | -0.25 [+0.34] | -0.85 % | +3.57 / +3.16 % |
+
+**VP9's miss is CPU, from a refinement-frame defect.**
+- The quality gains (dJ -0.85 %), but static clips pay +15..+20 % CPU (static_chirla +19 %,
+  fit_static_chirla +16 %, crowd_mot17_02 +20 %).
+- Local trace (static_chirla, 1056 kbit/s): the refinement frame is larger than the key (73.6
+  against 57.9 kB), overflows the strict buffer and is coded three times (226 ms against 12 ms
+  for a normal frame).
+- The same overflow re-code of the refinement frame happens on main today: 4 of 16 HEVC points
+  and 10 of 16 AV1 points at medium (8 clips x 2 rates, 4 frames).
+- The refinement's frame shift (`apply_first_key_mc_frame_shift`) is not bounded by the
+  buffer room, so the overflow re-code pays for it afterwards.
+- Fix candidate: plan the shift within `recode.fill x strict_room`. It saves the re-codes in
+  every codec. Then screen VP9 again.
+
+**Landed:** the uniform setup in the engine defaults, every first-key pin removed, for H.264,
+HEVC, VVC, AV1 and AV2 on every rung. VP9 keeps its current values, pinned in its
+DEFAULT_PARAMS with the reason.
+
+**Next:** stage-1-only checks at each codec's two end rungs (`devscreen --stage1-only`, the
+coordinator's option a). A rung worse than +0.3 is pinned off.

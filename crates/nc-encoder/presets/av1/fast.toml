@@ -193,11 +193,7 @@ analysis.zero_gate_cell = 32
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# The Default's first-key refinement without its first-key cap part (e16600efe less
-# key_cap_frames_first, first_key_keep_loan and first_key_cold_learn_damp; the full set scored
-# +0.33 / +0.36) and cold-start temporal scaling (5f6676444), replayed 2026-11-29 on the 11-23
-# baseline (timed dev screen, c8i / c8g, k 0.152): refinement score -0.15 / -0.19, then
-# start-up scaling on it -0.59 / -0.60. Both are the Default's values, taken here.
+# The first key takes the engine's uniform setup (docs/handoff/key-frame-size.md).
 # Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g, k 0.152) and taken from the
 # Default: in-frame rate steering; the key group (key-frame intra bundle, the stillness key cap
 # at 0.7, key CDEF at 2 sets) together -0.51 / -0.45; cadence leaf penalty 2 with delta_q_res 2

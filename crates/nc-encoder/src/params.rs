@@ -1418,8 +1418,8 @@ param_group! {
         /// causal R2 refinement; keeping `key_cap_buffer_first = 1.0` leaves
         /// single-key 150-frame streams unchanged while periodic keys use the
         /// tighter `key_cap_buffer` -> `key_cap_buffer_still` schedule.
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        key_cap_buffer_first: 0.0, [0.0, 4.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        key_cap_buffer_first: 0.8, [0.0, 4.0],
             "rate control: most bits the stream's first key may take, as a multiple of the buffer (0 = `rate.key_cap_buffer`): lower starts coarser and quicker, apart from the periodic keys' cap",
         // Stillness-adaptive periodic-key cap (600f 1/150+1/300, n=24, --strict-buffer, 2026-11-27):
         // 0.40 -> 1.00 via fixed_camera(still_share) vs flat 1.0: AV1 J -0.29% [-0.76, +0.13],
@@ -1431,8 +1431,8 @@ param_group! {
         // Causal R2 first-key refinement (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -1.15% [-1.40, -0.33], VVC -0.83% [-1.15, -0.27], AV1 -0.50% [-0.84, -0.10]
         // (0 guards); HEVC -0.97% [-1.37, -0.28] (1-clip 10s pulse f=450 1-QP boundary flip).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        key_cap_frames_first: 0.0, [0.0, 60.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        key_cap_frames_first: 12.0, [0.0, 60.0],
             "rate control: most bits the stream's first key may take, in mean frames (0 = off)",
         // The layer ladder anchors the inter level at T0, so a layered
         // stream's key was planned against its finest frame. 1 plans it
@@ -1497,41 +1497,41 @@ param_group! {
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks below which a key repays over `rate.key_repay_seconds`",
         key_repay_still_full: 0.9, [0.0, 1.0],
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks from which a key repays over the still horizon",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_keep_loan: 0.0, [0.0, 1.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_keep_loan: 1.0, [0.0, 1.0],
             "rate control: share of the uncapped first key's loan kept scheduled when a first-key cap (`rate.key_cap_frames_first` or `rate.key_cap_buffer_first`) binds, so the bits the cap saves flow to the early inter frames (the refinement frame) instead of being repaid",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_qp: 0.0, [0.0, 18.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_qp: 9.0, [0.0, 18.0],
             "rate control: QP units finer than the first key that the refinement frame (`rate.first_key_refine_frame`) codes its well-predicted blocks at, per block by motion-compensation goodness (0 = off): higher re-sends more of the first key's lost detail",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_frame: 1.0, [1.0, 4.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_frame: 2.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness at which refinement weight reaches 1",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_mv_shoulder: 1.5, [0.0, 16.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_mv_shoulder: 1.0, [0.0, 16.0],
             "rate control, with `rate.first_key_refine_qp`: per-block `|mv|` (px) below which no displacement decay is applied",
         first_key_refine_mv_scale: 3.0, [0.0, 32.0],
             "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px) for `|mv|` above shoulder (0 = off)",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_cam_shoulder: 1.5, [0.0, 16.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_cam_shoulder: 1.0, [0.0, 16.0],
             "rate control, with `rate.first_key_refine_qp`: `camera_motion` (px/frame) below which no global decay is applied",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_cam_scale: 4.0, [0.0, 32.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_cam_scale: 2.0, [0.0, 32.0],
             "rate control, with `rate.first_key_refine_qp`: exponential decay scale (px/frame) for `camera_motion` above shoulder (0 = off)",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_cold_learn_damp: 0.0, [0.0, 1.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_cold_learn_damp: 0.7, [0.0, 1.0],
             "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model `learn()` weight on frames 2..4 when bits overshoot prediction after a capped first key",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_inter_8x8: 0.0, [0.0, 1.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_inter_8x8: 1.0, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: when 1, the refinement frame allows 8x8 inter partitions (`planner.inter_min_log2=3`)",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_rd_split: 0.0, [0.0, 1.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_rd_split: 1.0, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: when 1, the refinement frame runs the RD partition search (`planner.rd_split=1`)",
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        first_key_refine_lambda_scale: 0.0, [0.0, 1.0],
+        // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
+        first_key_refine_lambda_scale: 0.7, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: the refinement frame's decision and planner `lambda_scale` are multiplied by this (0 = off)",
         // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],

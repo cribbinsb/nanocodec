@@ -603,6 +603,10 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// TRAIN, 150 f, vs off: 0.5 -0.2% (pan -0.6%, worst-1% Y -0.6%, no clip
 /// worse); 0.3 -0.1% with 5/18 clips worse at low rate (texture +0.5%).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.016 x the first key's median spend of its plan,
+    // 0.79 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.015,
     bootstrap_bits_per_pixel: 0.016,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -982,36 +986,13 @@ impl CodecBackend for Av2Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
-        // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium,
-        // fast and faster. nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-
-        // identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300:
-        // medium -1.34 / -0.31 %, fast -0.98 / -0.40 %, faster -1.05 / -0.34 %.
-        ("rate.key_cap_buffer_first", 0.8),
         // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
         // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
         // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,
-        // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened.
+        // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's
+        // setup is the engine's uniform one (docs/handoff/key-frame-size.md).
         ("rate.key_cap_buffer", 0.4),
         ("rate.key_cap_buffer_still", 1.0),
-        // Causal R2 first-key refinement and upward-only cold-start temporal scaling
-        // (4c5f3b587, replayed 2026-11-29 through the timed front gate on the 11-23 baseline,
-        // docs/analysis/remediation-2026-11-28.md "AV2 chain"): medium score -0.74 / -0.76
-        // (c8i / c8g; dJ -0.97 %, dCPU +1.84 / +1.66 %), slow -0.84 / -0.84, slower
-        // -1.06 / -1.07. Fast and faster pin the engine's old values (they do not pay there).
-        // The start-up scaling was taken out again on 16 fresh clips (`rate.startup_temporal_ref`
-        // in nc-encoder params.rs).
-        ("rate.key_cap_frames_first", 12.0),
-        ("rate.first_key_keep_loan", 1.0),
-        ("rate.first_key_refine_qp", 9.0),
-        ("rate.first_key_refine_frame", 2.0),
-        ("rate.first_key_refine_mv_shoulder", 1.0),
-        ("rate.first_key_refine_cam_shoulder", 1.0),
-        ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.first_key_cold_learn_damp", 0.7),
-        ("rate.first_key_refine_inter_8x8", 1.0),
-        ("rate.first_key_refine_rd_split", 1.0),
-        ("rate.first_key_refine_lambda_scale", 0.7),
         // Where the winner walk runs (Slow), it also walks a winner at the
         // skip vector (the first reference vector,
         // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip

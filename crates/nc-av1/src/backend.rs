@@ -152,6 +152,10 @@ const QINDEX_MAX: u32 = 255;
 /// rates did worse there (H.264 10 fps +0.5%). The periodic-key pulse rises
 /// +0.29 dB (guard 0.25; a 15 fps lowlight clip +0.8 dB).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
+    // 0.93 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.028,
     cadence_scale: 1.4,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -1454,27 +1458,12 @@ impl CodecBackend for Av1Backend {
         // layered Medium files follow Medium.
         ("rate.in_frame", 1.0),
         ("rate.in_frame_proactive", 1.0),
-        // Replayed 2026-11-29 on the 11-23 baseline through the timed dev screen (12 clips, CBR
-        // ladder, c8i / c8g, k 0.1412), each on in-frame steering, then together: dJ -1.45 %,
-        // dCPU +0.79 / +0.86 %, score -1.34 [-2.58, -0.22] / -1.33 [-2.55, -0.24]. The other
-        // single-layer rungs and the layered Fast files pin the 11-23 values (faster has its own
-        // start-up and key cap), the layered Medium files follow.
-        // First-key refinement without the first-key cap part (e16600efe less
-        // key_cap_frames_first, first_key_keep_loan and first_key_cold_learn_damp; the full set
-        // scored +0.13 / +0.08): alone score -1.13 / -1.18.
-        ("rate.first_key_refine_qp", 9.0),
-        ("rate.first_key_refine_frame", 2.0),
-        ("rate.first_key_refine_mv_shoulder", 1.0),
-        ("rate.first_key_refine_cam_shoulder", 1.0),
-        ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.first_key_refine_inter_8x8", 1.0),
-        ("rate.first_key_refine_rd_split", 1.0),
-        ("rate.first_key_refine_lambda_scale", 0.7),
-        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, under the
+        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, replayed 2026-11-29
+        // on the 11-23 baseline (timed dev screen, 12 clips, c8i / c8g) under the
         // key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers
-        // +0.33 / +0.32).
+        // +0.33 / +0.32). The first key's setup is the engine's uniform one
+        // (docs/handoff/key-frame-size.md).
         ("rate.key_cap_buffer", 0.7),
-        ("rate.key_cap_buffer_first", 1.0),
         ("rate.key_cap_buffer_still", 1.0),
         // Replayed 2026-11-29 on the 11-23 baseline under the monotone-ladder rule (each change
         // screened at both ends of its range and at medium, timed dev screen, c8i / c8g, score

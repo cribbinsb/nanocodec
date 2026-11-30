@@ -239,7 +239,6 @@ rate.cadence_startup_period = 8
 # Adoption screen with the key-frame allowance (draw 2026-11-29, 63 clips, both chips, k 0.573):
 # dJ +0.15 %, dCPU -0.08 / +0.07 %, score +0.10 / +0.19, upper bound +0.27 below +0.30.
 rate.key_cap_buffer = 0.7
-rate.key_cap_buffer_first = 0.8
 rate.key_cap_buffer_still = 0.8
 # The walk's quarter stage after an unmoved half stage is replaced by the step a parabola
 # through the half stage's costs predicts (adapt.quarter at target 0.02, 71e88d783), replayed
@@ -250,7 +249,6 @@ adapt.quarter_target = 0.02
 decision.subpel_quarter_predict = 2
 # The Default's 2026-11-29 replays not taken here (not screened, or rejected;
 # docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
-rate.first_key_refine_qp = 0
 av1.keyframe_tx_type_search = 0
 av1.keyframe_chroma_modes = 0
 av1.restoration = 0

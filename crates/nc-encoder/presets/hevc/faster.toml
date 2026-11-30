@@ -183,20 +183,12 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# The first key at rate.key_cap_buffer_first 0.8 (periodic keys: the Default's stillness cap, 0.7 rising to 1.0); 2026-11 train with periodic keys at 1.0: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
-# (-1.02 / -0.42 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
-rate.key_cap_buffer_first = 0.8
 # MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here:
 # timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured).
 rate.base_mc_aq_qp = 0
 # Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
 # here: timed front gate (2026-11-29) score -0.06 [-0.25, +0.07] / +0.01 [-0.15, +0.17], short of the gate.
 rate.key_aq_qp = 0
-# The R2 first key keeps its cap part here (e16600efe; the Default codes the refinement
-# alone): taking it off scored +0.74 [-0.41, +2.09] / +0.78 [-0.41, +2.16] (timed front gate, 2026-11-29).
-rate.key_cap_frames_first = 12
-rate.first_key_keep_loan = 1
-rate.first_key_cold_learn_damp = 0.7
 # The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
 # medium and slower only; this rung keeps the plain 16x16 floor.
 planner.inter_min_log2 = 4

@@ -854,6 +854,23 @@ impl CodecBackend for Vp9Backend {
         // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
         // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
         ("rate.key_cap_buffer_first", 0.8),
+        // Non-uniform (2026-11-30): VP9 keeps the first key uncapped and unrefined, the values
+        // before the engine's uniform setup (docs/handoff/key-frame-size.md). Its adoption screen
+        // at medium (bundle + prior 0.031, 62 clips, both chips) scored mean -0.25, dJ -0.85 %,
+        // but dCPU +3.6 / +3.2 % and an upper bound of +0.34 over the +0.3 key-size allowance:
+        // static clips pay +15..+20 % CPU, their refinement frame overflowing the strict buffer
+        // and being coded two or three times. Fix that, then screen again.
+        ("rate.key_cap_frames_first", 0.0),
+        ("rate.first_key_keep_loan", 0.0),
+        ("rate.first_key_cold_learn_damp", 0.0),
+        ("rate.first_key_refine_qp", 0.0),
+        ("rate.first_key_refine_frame", 1.0),
+        ("rate.first_key_refine_mv_shoulder", 1.5),
+        ("rate.first_key_refine_cam_shoulder", 1.5),
+        ("rate.first_key_refine_cam_scale", 4.0),
+        ("rate.first_key_refine_inter_8x8", 0.0),
+        ("rate.first_key_refine_rd_split", 0.0),
+        ("rate.first_key_refine_lambda_scale", 0.0),
         // Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on
         // moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23
         // baseline through the timed front gate under the key-frame exception (a change that only

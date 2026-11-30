@@ -268,9 +268,6 @@ quant.trellis_key = 0
 rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# Periodic keys at rate.key_cap_buffer 1.0, the first key at 0.8: nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams: only the first key, unchanged), final check BETTER at 1/150 and 1/300
-# (-0.78 / -0.31 %). Cap 1.0 on the first key too was ejected on L3 (2026-11-22).
-rate.key_cap_buffer_first = 0.8
 # The stillness-adaptive periodic-key cap (e0b983f17): periodic keys at 0.4 buffers, up to 1.0 on
 # still scenes. Replayed 2026-11-29 on the 11-23 baseline under the key-frame exception (kept up
 # to +0.3): timed dev screen (c8i / c8g, k 0.4275) dJ +0.42 / +0.42 %, dCPU -0.78 / -0.85 %,
@@ -281,9 +278,6 @@ rate.key_cap_buffer_still = 1
 # Leaf frames of the cadence 2 QP units coarser (6405c86c4), replayed 2026-11-29: timed dev screen
 # (c8i / c8g, k 0.4275) dJ -0.62 %, dCPU -0.50 / -0.58 %, score -0.83 / -0.87.
 rate.cadence_leaf_penalty = 2
-# The Default's 2026-11-29 replays not taken here (not screened, or rejected;
-# docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
-rate.first_key_refine_qp = 0
 # Superblock delta_q at a 4-qindex step (53620f8dd), replayed 2026-11-29: timed dev screen
 # (c8i / c8g, k 0.4275) dJ -0.35 %, dCPU +0.04 / +0.08 %, score -0.33 / -0.31.
 av1.delta_q_res = 2

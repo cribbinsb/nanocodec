@@ -361,6 +361,10 @@ const NAL_REF_IDC_SHIFT: u8 = 5;
 /// bodycam -1.1%, lowlight -0.8%, worst-1% Y -2.1%; crowd and static
 /// byte-identical, no guard tripped).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
+    // 0.90 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
+    first_key_bits_per_pixel: 0.072,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -2603,14 +2607,6 @@ impl CodecBackend for H264Backend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Periodic keys at the engine's `rate.key_cap_buffer` 1.0, the first key at 0.8
-        // (`rate.key_cap_buffer_first`). Cap 1.0 on the first key too passed the train (L3 -0.14 %,
-        // final check -0.77 %) but failed `static_recovery`'s layered H.264 Default check (the
-        // undisturbed stream's larger first key: 3.3 dB over the 2.5 dB bound); with the first key
-        // at 0.8 it passes 13/13. nceval.train at both key shares (base 29f3c5a22, front k): L3
-        // byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and
-        // 1/300 (-1.19 / -0.25 %). Fast and faster set the first key at 1.0 (passed with it).
-        ("rate.key_cap_buffer_first", 0.8),
         // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
         // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
         // the owner's key-frame allowance (a change that only makes keys smaller may score up to
@@ -2621,29 +2617,10 @@ impl CodecBackend for H264Backend {
         // +0.36 / +0.36); 0.4 failed at every rung (medium +0.55 / +0.57).
         ("rate.key_cap_buffer", 0.85),
         ("rate.key_cap_buffer_still", 1.0),
-        // Causal R2 first-key refinement, upward-only cold-start temporal scaling and the
-        // flat-default scaling lists (4c5f3b587 and the 11-23..28 H.264 landings, replayed
-        // 2026-11-29 through the timed front gate on the 11-23 baseline d59c940fb,
-        // docs/analysis/remediation-2026-11-28.md "H.264 replay chain"), score c8i / c8g at
-        // medium: R2 -1.30 / -1.30, startup -0.49 / -0.57 (taken out again on 16 fresh clips:
-        // `rate.startup_temporal_ref` in nc-encoder params.rs), scaling lists -1.51 / -1.83.
-        // Non-monotone (owner, 2026-11-29): the R2 first-key cap parts
-        // (rate.key_cap_frames_first, first_key_keep_loan, first_key_cold_learn_damp) stay on
-        // here, where dropping them scored +0.20 / +0.24 and +0.09 / +0.05; faster, fast and
-        // slow pin them off (dropping them -0.62..-0.82 there), slower keeps them (+0.61 / +0.61
-        // without). Veryfast pins the refinement and the scaling lists off; slower pins the
-        // scaling lists off.
-        ("rate.key_cap_frames_first", 12.0),
-        ("rate.first_key_keep_loan", 1.0),
-        ("rate.first_key_refine_qp", 9.0),
-        ("rate.first_key_refine_frame", 2.0),
-        ("rate.first_key_refine_mv_shoulder", 1.0),
-        ("rate.first_key_refine_cam_shoulder", 1.0),
-        ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.first_key_cold_learn_damp", 0.7),
-        ("rate.first_key_refine_inter_8x8", 1.0),
-        ("rate.first_key_refine_rd_split", 1.0),
-        ("rate.first_key_refine_lambda_scale", 0.7),
+        // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
+        // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
+        // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first
+        // key's setup (cap, refinement) is the engine's uniform one (docs/handoff/key-frame-size.md).
         ("h264.scaling_list", 1.0),
         // The residual DC error in the inter vector ranking. Codec reason:
         // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary
