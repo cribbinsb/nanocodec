@@ -9,6 +9,9 @@ use nc_common::{PlaneViewMut, Sample};
 
 use crate::Isa;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 /// Source indices for an eight-colour palette prediction.
 #[derive(Clone, Copy, Debug)]
 pub enum PaletteIndices<'a> {
@@ -67,6 +70,25 @@ fn expand_rows<T: Sample, const PACKED: bool>(
             );
         }
         return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2 && T::BYTES == 1 && (!PACKED || height.is_multiple_of(4)) {
+        let dst_stride = dst.stride();
+        // SAFETY: AVX2 is available and the views validate every active row.
+        // Sample is sealed, and this route is selected only for u8.
+        if unsafe {
+            avx2::expand_bytes::<PACKED>(
+                dst.data_mut().as_mut_ptr().cast(),
+                width,
+                height,
+                dst_stride,
+                colors.as_ptr().cast(),
+                data.as_ptr(),
+                stride,
+            )
+        } {
+            return;
+        }
     }
     #[cfg(target_arch = "aarch64")]
     {
