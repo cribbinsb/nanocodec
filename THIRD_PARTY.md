@@ -1035,8 +1035,9 @@ Additional native AV2 modules reference the same pinned release:
   `avm_dsp/x86/intrapred_avx2.c`.
 - `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` uses its
   width-specific upper-edge rows with the shared four-tap word arithmetic.
-- `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_x86.rs` uses its
-  height-specific left-edge prediction and transpose with the same arithmetic.
+- `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_x86.rs` and
+  `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_neon.rs` use its
+  height-specific left-edge prediction and transpose with the shared tap arithmetic.
 - `src/sequence.rs` and `src/frame_header.rs`: final sequence tool groups and
   closed-loop keyframe prefixes, audited against `av2/encoder/bitstream.c`
   and the decoder's `obu.c` / `decodeframe.c`.

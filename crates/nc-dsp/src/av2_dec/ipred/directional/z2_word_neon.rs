@@ -59,11 +59,27 @@ pub(super) fn predict(
 #[inline(always)]
 unsafe fn run<const N: usize>(line: &[u16; EDGE], position: i32, peak: uint16x8_t) -> I16x8 {
     let base = (position >> POSITION_BITS).max(-(TILE as i32));
-    let taps = &TAPS[shift_of(position)];
     // SAFETY: the least index is zero after clamping. The largest forward load
     // fits the shared tail. Lanes before the corner will be replaced at selection.
     unsafe {
         let source = line.as_ptr().offset(LEAD + base as isize - 1);
+        run_from_source::<N>(source, shift_of(position), peak)
+    }
+}
+
+/// Interpolate four or eight consecutive output samples at one phase.
+///
+/// # Safety
+/// NEON is available. The source covers eleven words, and phase indexes TAPS.
+#[inline(always)]
+pub(super) unsafe fn run_from_source<const N: usize>(
+    source: *const u16,
+    phase: usize,
+    peak: uint16x8_t,
+) -> I16x8 {
+    let taps = &TAPS[phase];
+    // SAFETY: the caller validates both overlapping source loads.
+    unsafe {
         let first = I16x8::load_u16_at(source);
         let last = I16x8::load_u16_at(source.add(3));
         let [lo, hi] = I16x8::horiz_taps_acc(first, last, false, taps);
@@ -78,7 +94,7 @@ unsafe fn run<const N: usize>(line: &[u16; EDGE], position: i32, peak: uint16x8_
 }
 
 #[inline(always)]
-unsafe fn store_row<const W: usize>(dst: *mut u16, words: uint16x8_t) {
+pub(super) unsafe fn store_row<const W: usize>(dst: *mut u16, words: uint16x8_t) {
     // SAFETY: the caller provides W writable words.
     unsafe {
         if W == 4 {
