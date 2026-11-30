@@ -411,6 +411,20 @@ impl Dsp {
         Some(dsp)
     }
 
+    /// Fill a checked destination from an eight-colour palette.
+    ///
+    /// Each byte index or packed nibble must be in 0..8.
+    /// # Panics
+    /// If the index rows do not cover `dst` or a packed row has odd width.
+    pub fn palette_predict<T: Sample>(
+        &self,
+        dst: &mut PlaneViewMut<'_, T>,
+        colors: &[T; 8],
+        indices: crate::PaletteIndices<'_>,
+    ) {
+        crate::palette::expand(self.isa, dst, colors, indices);
+    }
+
     /// AV2 intra prediction of a `side`×`side` raster `dst` from `edges`,
     /// as [`Av2IntraEdges::predict`] but with this ISA's run and smooth
     /// kernels.

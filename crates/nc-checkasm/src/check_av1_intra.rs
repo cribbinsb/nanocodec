@@ -8,13 +8,13 @@
 //! (the ISA's smooth and Paeth kernels); and that edges formed only where a
 //! prediction reads them (`BlockEdges::read_for`) predict as the full edges.
 
-use nc_common::{BitDepth, Plane};
-use nc_dsp::Dsp;
+use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
 use nc_dsp::intra_prediction::av1_block::{
     BlockEdges, EdgeAvail, EdgeFilterCtx, EdgeNeeds, IntraKind,
 };
 use nc_dsp::intra_prediction::filter::{FILTER_INTRA_MAX_SIZE, FilterIntraMode};
 use nc_dsp::intra_prediction::{EdgeExtension, IntraEdges, IntraMode};
+use nc_dsp::{Dsp, PaletteIndices};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -55,6 +55,20 @@ pub(crate) fn check_av1_intra(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    check_palette(
+        candidate,
+        reference,
+        rng,
+        report,
+        [0, 255, 17, 33, 51, 77, 112, 19_u8],
+    );
+    check_palette(
+        candidate,
+        reference,
+        rng,
+        report,
+        [0, 4095, 3017, 1033, 1051, 777, 511, 2019_u16],
+    );
     for _ in 0..iterations {
         // Extreme pictures half the time: the filter's full range and clipping.
         let extreme = rng.below(2) == 0;
@@ -104,6 +118,47 @@ pub(crate) fn check_av1_intra(
                 record(report, candidate.isa(), same, || {
                     format!("av1_filter_intra {mode:?} {w}x{h} extreme={extreme}")
                 });
+            }
+        }
+    }
+}
+
+fn check_palette<T: Sample>(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+    colors: [T; 8],
+) {
+    for w in [4, 8, 14, 16, 32, 34, 64] {
+        for h in [4, 13] {
+            let (index_stride, dst_stride) = (w + 3, w + 5);
+            let map: Vec<u8> = (0..(h - 1) * index_stride + w)
+                .map(|_| rng.below(8) as u8)
+                .collect();
+            let packed: Vec<u8> = (0..h)
+                .flat_map(|y| map[y * index_stride..][..w].as_chunks::<2>().0)
+                .map(|pair| pair[0] | (pair[1] << 4))
+                .collect();
+            for indices in [
+                PaletteIndices::Bytes(&map, index_stride),
+                PaletteIndices::Packed(&packed),
+            ] {
+                let run = |dsp: &Dsp| {
+                    // Compare the padding too. The view begins at an unaligned
+                    // sample and ends exactly at its last visible row.
+                    let mut dst = vec![colors[2]; 3 + (h - 1) * dst_stride + w + 5];
+                    let end = dst.len() - 5;
+                    let mut view = PlaneViewMut::new(&mut dst[3..end], dst_stride, w, h).unwrap();
+                    dsp.palette_predict(&mut view, &colors, indices);
+                    dst
+                };
+                record(
+                    report,
+                    candidate.isa(),
+                    run(candidate) == run(reference),
+                    || format!("palette lookup {w}x{h} {}-byte samples", T::BYTES),
+                );
             }
         }
     }

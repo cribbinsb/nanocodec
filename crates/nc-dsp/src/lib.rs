@@ -74,6 +74,8 @@ mod mc;
 pub mod ms_ssim;
 #[allow(unsafe_code)]
 mod nn;
+#[allow(unsafe_code)]
+mod palette;
 mod pixel;
 #[allow(unsafe_code)]
 mod prefetch;
@@ -221,3 +223,5 @@ mod vvc_tx64;
 pub use vvc_geo::VvcGeometric;
 
 pub use diff::Residual16;
+
+pub use palette::PaletteIndices;

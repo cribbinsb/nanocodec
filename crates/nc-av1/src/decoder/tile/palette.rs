@@ -15,6 +15,7 @@ use super::super::cdf::Cdfs;
 use super::BlockPos;
 use crate::decoder_range::{Cdf, SymbolReader};
 use nc_common::{PlaneIndex, PlaneViewMut, Sample};
+use nc_dsp::{Dsp, PaletteIndices};
 
 /// `PALETTE_MAX_SIZE`, `PALETTE_MIN_SIZE`: colours per palette.
 pub(super) const PALETTE_MAX_SIZE: usize = 8;
@@ -284,6 +285,7 @@ impl PaletteState {
     /// has one; returns whether it did.
     pub(super) fn predict<T: Sample>(
         &self,
+        dsp: &Dsp,
         plane: PlaneIndex,
         (x, y): (usize, usize),
         dst: &mut PlaneViewMut<'_, T>,
@@ -294,14 +296,13 @@ impl PaletteState {
         let kind = usize::from(plane != PlaneIndex::Y);
         let (ox, oy) = self.origin[kind];
         let stride = self.stride[kind];
-        let (w, h) = (dst.width(), dst.height());
-        for r in 0..h {
-            let start = (y - oy + r) * stride + (x - ox);
-            let indices = &self.maps[kind][start..start + w];
-            for (sample, &index) in dst.row_mut(r).iter_mut().zip(indices) {
-                *sample = T::from_i32(i32::from(palette.colors[usize::from(index)]));
-            }
-        }
+        let start = (y - oy) * stride + (x - ox);
+        let colors = palette.colors.map(|color| T::from_i32(i32::from(color)));
+        dsp.palette_predict(
+            dst,
+            &colors,
+            PaletteIndices::Bytes(&self.maps[kind][start..], stride),
+        );
         true
     }
 }

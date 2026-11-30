@@ -321,14 +321,17 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let offset = self.planes.offset(0, self.row, self.column);
         let stride = self.planes.stride[0];
         let colors = palette.colors.map(|color| T::from_i32(i32::from(color)));
-        nc_dsp::av2_dec::ipred::pal_pred(
-            &mut self.planes.data[0],
-            offset,
+        let mut dst = nc_common::PlaneViewMut::new(
+            &mut self.planes.data[0][offset..],
             stride,
-            &colors,
-            &self.palette_indices,
             (bw4 as usize) << 2,
             (bh4 as usize) << 2,
+        )
+        .expect("coded palette block fits the padded plane");
+        self.dsp.palette_predict(
+            &mut dst,
+            &colors,
+            nc_dsp::PaletteIndices::Packed(&self.palette_indices),
         );
     }
 }
