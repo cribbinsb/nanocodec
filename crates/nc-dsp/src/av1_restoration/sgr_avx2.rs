@@ -50,7 +50,8 @@ const Z_ROUND_PLUS_ONE: i32 = 3 << (MTABLE_BITS - 1);
 
 // --------------------------------------------------- horizontal sums ----
 
-/// One step's box sums: 16 sums in 16 bits, their squares in 32.
+/// One step's box statistics: 16 sums in 16 bits and 16 square sums
+/// in 32. Ice Lake keeps the squares biased until computing the variance.
 #[derive(Clone, Copy)]
 struct Sums {
     sum: __m256i,
@@ -159,23 +160,11 @@ unsafe fn pair_squares(a: __m256i, b: __m256i) -> [__m256i; 2] {
     }
 }
 
-/// Accumulate both halves of a word-pair sum of squares. Ice Lake's
-/// VNNI fuses each pair of products and the running square sum.
+/// Accumulate both halves of a word-pair sum of squares.
 #[inline(always)]
-unsafe fn add_squares<const ICL: bool>(acc: [__m256i; 2], a: __m256i, b: __m256i) -> [__m256i; 2] {
-    // SAFETY: called in the selected complete-stripe target feature.
-    unsafe {
-        if ICL {
-            let lo = _mm256_unpacklo_epi16(a, b);
-            let hi = _mm256_unpackhi_epi16(a, b);
-            [
-                core::arch::x86_64::_mm256_dpwssd_epi32(acc[0], lo, lo),
-                core::arch::x86_64::_mm256_dpwssd_epi32(acc[1], hi, hi),
-            ]
-        } else {
-            add_pairs(acc, pair_squares(a, b))
-        }
-    }
+unsafe fn add_squares(acc: [__m256i; 2], a: __m256i, b: __m256i) -> [__m256i; 2] {
+    // SAFETY: AVX2 is enabled in the calling kernel.
+    unsafe { add_pairs(acc, pair_squares(a, b)) }
 }
 
 /// The centre tap's square (at most `255²`, exact in 16 bits), widened.
@@ -215,20 +204,20 @@ unsafe fn middle_tap(t0: __m256i, t4: __m256i) -> __m256i {
 
 /// Radius-1 sums of one step (taps 1 to 3).
 #[inline(always)]
-unsafe fn sums3<const ICL: bool>(taps: Taps, bytes: __m256i) -> Sums {
+unsafe fn sums3(taps: Taps, bytes: __m256i) -> Sums {
     // SAFETY: AVX2 is enabled in the calling kernel.
     unsafe {
         let (t1, t2, t3) = (taps.tap(bytes, 1), taps.tap(bytes, 2), taps.tap(bytes, 3));
         Sums {
             sum: _mm256_add_epi16(_mm256_add_epi16(t1, t2), t3),
-            squares: add_squares::<ICL>(centre_square(t2), t1, t3),
+            squares: add_squares(centre_square(t2), t1, t3),
         }
     }
 }
 
 /// Radius-1 and radius-2 sums of one step from one set of taps.
 #[inline(always)]
-unsafe fn sums35<const ICL: bool>(taps: Taps, bytes: __m256i) -> (Sums, Sums) {
+unsafe fn sums35(taps: Taps, bytes: __m256i) -> (Sums, Sums) {
     // SAFETY: AVX2 is enabled in the calling kernel.
     unsafe {
         let (t0, t4) = (taps.tap(bytes, 0), taps.tap(bytes, 4));
@@ -236,11 +225,11 @@ unsafe fn sums35<const ICL: bool>(taps: Taps, bytes: __m256i) -> (Sums, Sums) {
         let t2 = middle_tap(t0, t4);
         let three = Sums {
             sum: _mm256_add_epi16(_mm256_add_epi16(t1, t2), t3),
-            squares: add_squares::<ICL>(centre_square(t2), t1, t3),
+            squares: add_squares(centre_square(t2), t1, t3),
         };
         let five = Sums {
             sum: _mm256_add_epi16(three.sum, _mm256_add_epi16(t0, t4)),
-            squares: add_squares::<ICL>(three.squares, t0, t4),
+            squares: add_squares(three.squares, t0, t4),
         };
         (three, five)
     }
@@ -248,7 +237,7 @@ unsafe fn sums35<const ICL: bool>(taps: Taps, bytes: __m256i) -> (Sums, Sums) {
 
 /// Radius-2 sums of one step.
 #[inline(always)]
-unsafe fn sums5<const ICL: bool>(taps: Taps, bytes: __m256i) -> Sums {
+unsafe fn sums5(taps: Taps, bytes: __m256i) -> Sums {
     // SAFETY: AVX2 is enabled in the calling kernel.
     unsafe {
         let (t0, t4) = (taps.tap(bytes, 0), taps.tap(bytes, 4));
@@ -257,7 +246,7 @@ unsafe fn sums5<const ICL: bool>(taps: Taps, bytes: __m256i) -> Sums {
         let outer = _mm256_add_epi16(_mm256_add_epi16(t0, t4), _mm256_add_epi16(t1, t3));
         Sums {
             sum: _mm256_add_epi16(outer, t2),
-            squares: add_squares::<ICL>(add_squares::<ICL>(centre_square(t2), t1, t3), t0, t4),
+            squares: add_squares(add_squares(centre_square(t2), t1, t3), t0, t4),
         }
     }
 }
@@ -696,19 +685,37 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
     #[inline(always)]
     unsafe fn sums3(src: *const u8) -> Sums {
         // SAFETY: AVX2 is enabled; the caller's row holds 24 bytes.
-        unsafe { sums3::<ICL>(Taps::new(), Taps::bytes(src)) }
+        unsafe {
+            if ICL {
+                icl::sums3(src)
+            } else {
+                sums3(Taps::new(), Taps::bytes(src))
+            }
+        }
     }
 
     #[inline(always)]
     unsafe fn sums5(src: *const u8) -> Sums {
         // SAFETY: as `sums3`.
-        unsafe { sums5::<ICL>(Taps::new(), Taps::bytes(src)) }
+        unsafe {
+            if ICL {
+                icl::sums5(src)
+            } else {
+                sums5(Taps::new(), Taps::bytes(src))
+            }
+        }
     }
 
     #[inline(always)]
     unsafe fn sums35(src: *const u8) -> (Sums, Sums) {
         // SAFETY: as `sums3`.
-        unsafe { sums35::<ICL>(Taps::new(), Taps::bytes(src)) }
+        unsafe {
+            if ICL {
+                icl::sums35(src)
+            } else {
+                sums35(Taps::new(), Taps::bytes(src))
+            }
+        }
     }
 
     #[inline(always)]

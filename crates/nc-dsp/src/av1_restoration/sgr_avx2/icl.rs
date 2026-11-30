@@ -8,13 +8,15 @@ use super::{
 use crate::av1_restoration::self_guided::x_by_xplus1;
 use core::arch::x86_64::{
     __m512i, _mm_loadu_si128, _mm_mask_storeu_epi8, _mm_storeu_si128, _mm512_add_epi32,
-    _mm512_and_si512, _mm512_broadcast_i64x4, _mm512_castsi256_si512, _mm512_cvtepu8_epi32,
-    _mm512_cvtepu16_epi32, _mm512_cvtusepi32_epi8, _mm512_inserti64x4, _mm512_loadu_si512,
-    _mm512_madd_epi16, _mm512_mask_blend_epi16, _mm512_mask_blend_epi32, _mm512_max_epi32,
-    _mm512_min_epu32, _mm512_mullo_epi32, _mm512_or_si512, _mm512_permutex2var_epi8,
-    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i32x4,
-    _mm512_slli_epi32, _mm512_srai_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
-    _mm512_test_epi16_mask, _mm512_test_epi32_mask,
+    _mm512_and_si512, _mm512_broadcast_i64x4, _mm512_castsi256_si512, _mm512_castsi512_si256,
+    _mm512_cvtepi32_epi16, _mm512_cvtepu8_epi32, _mm512_cvtepu16_epi32, _mm512_cvtusepi32_epi8,
+    _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
+    _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mask_blend_epi16, _mm512_mask_blend_epi32,
+    _mm512_maskz_loadu_epi8, _mm512_max_epi32, _mm512_min_epu32, _mm512_mullo_epi32,
+    _mm512_or_si512, _mm512_permutex2var_epi8, _mm512_permutexvar_epi8, _mm512_set1_epi8,
+    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_slli_epi32,
+    _mm512_srai_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
+    _mm512_test_epi16_mask, _mm512_test_epi32_mask, _mm512_xor_si512,
 };
 
 const FACTORS: [u8; 256] = {
@@ -45,19 +47,101 @@ pub(in crate::av1_restoration) fn lookup_complement(z: __m512i) -> __m512i {
     }
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+const SOURCE_BYTES: usize = STEP + 8;
+const SOURCE_MASK: u64 = (1 << SOURCE_BYTES) - 1;
+
+/// Each dword holds one column's taps and zero for any spare byte.
+const fn tap_indices<const N: usize>(offsets: [u8; N]) -> [u8; 64] {
+    let mut indices = [SOURCE_BYTES as u8; 64];
+    let mut lane = 0;
+    while lane < STEP {
+        let mut tap = 0;
+        while tap < N {
+            indices[4 * lane + tap] = lane as u8 + offsets[tap];
+            tap += 1;
+        }
+        lane += 1;
+    }
+    indices
+}
+
+const INNER: [u8; 64] = tap_indices([1, 2, 3]);
+const OUTER: [u8; 64] = tap_indices([0, 4]);
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+unsafe fn box_sums<const FIVE: bool>(src: *const u8) -> (Sums, Sums) {
+    // SAFETY: the row provides SOURCE_BYTES readable pixels and each
+    // permutation table provides a complete vector.
+    unsafe {
+        let pixels = _mm512_maskz_loadu_epi8(SOURCE_MASK, src.cast());
+        let gather = |indices: &[u8; 64]| {
+            _mm512_permutexvar_epi8(_mm512_loadu_si512(indices.as_ptr().cast()), pixels)
+        };
+        let middle = gather(&INNER);
+        let zero = _mm512_setzero_si512();
+        let ones = _mm512_set1_epi8(1);
+        let bias = _mm512_set1_epi8(i8::MIN);
+        // XOR maps byte x to signed x - 128. Keep the biased squares
+        // through both rolling sums and correct the variance once.
+        let sum3 = _mm512_dpbusd_epi32(zero, middle, ones);
+        let dot3 = _mm512_dpbusd_epi32(zero, middle, _mm512_xor_si512(middle, bias));
+        let make = |sum, squares| Sums {
+            sum: _mm512_cvtepi32_epi16(sum),
+            squares: [
+                _mm512_castsi512_si256(squares),
+                _mm512_extracti64x4_epi64::<1>(squares),
+            ],
+        };
+        let three = make(sum3, dot3);
+        let five = if FIVE {
+            let ends = gather(&OUTER);
+            make(
+                _mm512_dpbusd_epi32(sum3, ends, ones),
+                _mm512_dpbusd_epi32(dot3, ends, _mm512_xor_si512(ends, bias)),
+            )
+        } else {
+            three
+        };
+        (three, five)
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+pub(super) unsafe fn sums3(src: *const u8) -> Sums {
+    // SAFETY: the shared stripe provides the source step.
+    unsafe { box_sums::<false>(src).0 }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+pub(super) unsafe fn sums5(src: *const u8) -> Sums {
+    // SAFETY: the shared stripe provides the source step.
+    unsafe { box_sums::<true>(src).1 }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+pub(super) unsafe fn sums35(src: *const u8) -> (Sums, Sums) {
+    // SAFETY: the shared stripe provides the source step.
+    unsafe { box_sums::<true>(src) }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
 #[inline]
 pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) {
     let sum = _mm512_cvtepu16_epi32(sums.sum);
     let square = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(sums.squares[0]), sums.squares[1]);
-    // AVX2 makes the squares in separate low/high quarters per 128-bit
-    // lane. Join the quarters in pixel order for the one-vector store.
-    let square = _mm512_shuffle_i32x4::<0xd8>(square, square);
+    // Ice Lake stores squares in contiguous column order.
     let scale = _mm512_broadcast_i64x4(stats.scale);
     let reciprocal = _mm512_broadcast_i64x4(stats.reciprocal);
-    let p = _mm512_sub_epi32(
+    // n * sum(x * (x - 128)) + sum(x) * (128 * n - sum(x)).
+    // The unsigned sum and centered difference both fit signed words.
+    let p = _mm512_dpwssd_epi32(
         _mm512_mullo_epi32(square, _mm512_set1_epi32(stats.count)),
-        _mm512_madd_epi16(sum, sum),
+        sum,
+        _mm512_sub_epi32(_mm512_set1_epi32(128 * stats.count), sum),
     );
     let z = _mm512_srli_epi32::<MTABLE_BITS>(_mm512_add_epi32(
         _mm512_mullo_epi32(p, scale),
