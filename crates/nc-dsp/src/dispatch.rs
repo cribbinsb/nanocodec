@@ -5438,9 +5438,9 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
     }
 
-    /// Quantize a 16x16 raster residual and replace it with the unquantized
-    /// coefficients in raster 8x8 quadrant order. Masked quadrants are zero
-    /// in both outputs. All transforms read the residual before it is reused.
+    /// Quantize a 16x16 raster of 8-bit pixel differences and replace it
+    /// with unquantized coefficients in raster 8x8 quadrant order. Masked
+    /// quadrants are zero in both outputs.
     pub fn h264_forward_quantize_mb_retaining(
         &self,
         input: &mut [[i16; 64]; 4],
@@ -5449,6 +5449,13 @@ impl Dsp {
         out: &mut [[i16; 64]; 4],
     ) -> [u32; 4] {
         const STRIDE: usize = 16;
+        #[cfg(target_arch = "x86_64")]
+        if self.isa == Isa::Avx512 && zero_mask == 0 {
+            // SAFETY: the selected ISA is available and both arrays cover the block.
+            return unsafe {
+                codec_txfm::avx512_h264::forward_quantize_mb_retaining(input, q, out)
+            };
+        }
         let residual = input.as_flattened();
         for (i, block) in out.iter_mut().enumerate() {
             if zero_mask & (1 << i) != 0 {

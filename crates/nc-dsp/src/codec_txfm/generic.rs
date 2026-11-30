@@ -1345,15 +1345,25 @@ pub(crate) struct H264Fdct8Paired;
 impl<V: crate::simd::WordPairLanes> Line<V> for H264Fdct8Paired {
     #[inline(always)]
     fn apply(x: &[V], y: &mut [V]) {
-        // Written out, not a closure or `array::map`: those are outlined from the
-        // caller's `#[target_feature]` context (the verifier's outlined-SIMD check).
+        Self::apply_with_dot(x, y, paired_dot4::<V>);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl H264Fdct8Paired {
+    #[inline(always)]
+    pub(crate) fn apply_with_dot<V: crate::simd::WordPairLanes>(
+        x: &[V],
+        y: &mut [V],
+        dot: impl Fn(V::Pairs, V::Pairs, [i32; 4]) -> V,
+    ) {
         let d = h264_fdct8_even(x, y);
         let low = V::word_pairs(d[0], d[1]);
         let high = V::word_pairs(d[2], d[3]);
-        y[1] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[0]);
-        y[3] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[1]);
-        y[5] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[2]);
-        y[7] = paired_dot4::<V>(low, high, H264_FDCT8_ODD[3]);
+        y[1] = dot(low, high, H264_FDCT8_ODD[0]);
+        y[3] = dot(low, high, H264_FDCT8_ODD[1]);
+        y[5] = dot(low, high, H264_FDCT8_ODD[2]);
+        y[7] = dot(low, high, H264_FDCT8_ODD[3]);
     }
 }
 

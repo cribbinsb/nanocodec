@@ -6,7 +6,8 @@ use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_4X4_POS};
 use crate::simd::{
     I32Lanes,
     avx2::{I32x4, I32x8},
-    avx512::I32x16,
+    avx512::{I32x16, WordPairs16},
+    packed_pair,
 };
 use nc_common::PlaneView;
 
@@ -380,28 +381,48 @@ macro_rules! from_coefficients {
 }
 from_coefficients!(inverse, H264Idct4, 6, h264_inverse_4x4);
 
-/// Run two horizontally adjacent transforms in independent eight-lane
-/// halves, and quantise the resulting rows while they are in registers.
-#[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn forward_quantize_pair(
-    residual: *const i16,
-    stride: usize,
-    mf: &[[i32; 8]; 8],
-    qbits: u32,
-    offset: i32,
-    out: &mut [[i16; 64]; 2],
-) -> [u32; 2] {
+/// Run two horizontally adjacent transforms in independent eight-lane halves.
+#[allow(
+    clippy::inline_always,
+    reason = "keep the two transform passes in vector registers"
+)]
+#[inline(always)]
+unsafe fn forward_pair<const VNNI: bool>(residual: *const i16, stride: usize) -> [I32x16; 8] {
     let rows = core::array::from_fn(|r| {
         // SAFETY: the caller validated the eight rows of sixteen samples.
         unsafe { I32x16::load_i16_row(residual.add(r * stride)) }
     });
     let columns = I32x16::transpose8_pair(&rows);
     let mut scratch = [I32x16::splat(0); 8];
-    H264Fdct8Paired::apply(&columns, &mut scratch);
+    let dot = |low: WordPairs16, high: WordPairs16, [w0, w1, w2, w3]: [i32; 4]| {
+        let initial = low.dot(packed_pair(w0 as i16, w1 as i16));
+        let weights = packed_pair(w2 as i16, w3 as i16);
+        if VNNI {
+            // SAFETY: the retained entry enables VNNI and the 8-bit dot fits i32.
+            unsafe { high.add_dot_sat_vnni(initial, weights) }
+        } else {
+            initial.add(high.dot(weights))
+        }
+    };
+    H264Fdct8Paired::apply_with_dot(&columns, &mut scratch, dot);
     let rows = I32x16::transpose8_pair(&scratch);
-    H264Fdct8Paired::apply(&rows, &mut scratch);
+    H264Fdct8Paired::apply_with_dot(&rows, &mut scratch, dot);
+    scratch
+}
 
+#[allow(
+    clippy::inline_always,
+    reason = "keep the transform output and the retention choice in registers"
+)]
+#[inline(always)]
+fn quantize_pair(
+    scratch: [I32x16; 8],
+    mf: &[[i32; 8]; 8],
+    qbits: u32,
+    offset: i32,
+    mut coefficients: Option<&mut [[i16; 64]; 2]>,
+    out: &mut [[i16; 64]; 2],
+) -> [u32; 2] {
     let offset = I32x16::splat(offset);
     let (mut left_flags, mut right_flags) = (0u64, 0u64);
     let [left, right] = out;
@@ -422,6 +443,12 @@ unsafe fn forward_quantize_pair(
         // multipliers are smaller than 2^15 and qbits >= 16, so the
         // resulting levels also fit signed words without clipping.
         let raw = raw.round_shift(6);
+        if let Some([left, right]) = &mut coefficients {
+            raw.store_two_rows(
+                &mut left.as_chunks_mut::<8>().0[i],
+                &mut right.as_chunks_mut::<8>().0[i],
+            );
+        }
         let level = raw
             .abs()
             .mul(I32x16::repeat_eight(multiplier))
@@ -433,6 +460,64 @@ unsafe fn forward_quantize_pair(
         right_flags |= u64::from(flags >> 8) << (8 * i);
     }
     [left_flags.count_ones(), right_flags.count_ones()]
+}
+
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn forward_quantize_pair(
+    residual: *const i16,
+    stride: usize,
+    mf: &[[i32; 8]; 8],
+    qbits: u32,
+    offset: i32,
+    out: &mut [[i16; 64]; 2],
+) -> [u32; 2] {
+    // SAFETY: the caller covers eight rows of sixteen residual samples.
+    let scratch = unsafe { forward_pair::<false>(residual, stride) };
+    quantize_pair(scratch, mf, qbits, offset, None, out)
+}
+
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn forward_quantize_retained_pair(
+    input: &mut [[i16; 64]; 2],
+    mf: &[[i32; 8]; 8],
+    qbits: u32,
+    offset: i32,
+    out: &mut [[i16; 64]; 2],
+) -> [u32; 2] {
+    // SAFETY: this input holds eight rows of sixteen residual samples.
+    // Both transforms finish reading before quantize_pair reuses the input.
+    let scratch = unsafe { forward_pair::<true>(input.as_ptr().cast(), 16) };
+    quantize_pair(scratch, mf, qbits, offset, Some(input), out)
+}
+
+/// Four active 8x8 transforms, preserving the raw coefficients for trellis.
+///
+/// # Safety
+/// Ice Lake features are available. The raster input holds byte residuals.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(crate) unsafe fn forward_quantize_mb_retaining(
+    input: &mut [[i16; 64]; 4],
+    q: &H264Quantizer,
+    out: &mut [[i16; 64]; 4],
+) -> [u32; 4] {
+    let (qbits, offset) = q.forward_terms(1);
+    let mf = q.quant_mf_8x8().as_chunks::<8>().0.try_into().unwrap();
+    let ([input_top, input_bottom], _) = input.as_chunks_mut::<2>() else {
+        unreachable!("a macroblock holds four transforms")
+    };
+    let ([out_top, out_bottom], _) = out.as_chunks_mut::<2>() else {
+        unreachable!("a macroblock holds four transforms")
+    };
+    // SAFETY: the arrays cover both pairs and this tier supports the ISA.
+    let ([tl, tr], [bl, br]) = unsafe {
+        (
+            forward_quantize_retained_pair(input_top, mf, qbits, offset, out_top),
+            forward_quantize_retained_pair(input_bottom, mf, qbits, offset, out_bottom),
+        )
+    };
+    [tl, tr, bl, br]
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
