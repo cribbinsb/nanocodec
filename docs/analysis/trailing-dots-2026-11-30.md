@@ -330,3 +330,76 @@ The mechanism is shared, but on this evidence it is an H.264 fix.
 2. Re-time on both chips and screen the penalty-4 rung (budget).
 3. Deblock beta +2 stays the fallback option for the owner: J-neutral, no CPU cost, and
    it fixes most of the demo.
+
+## Fourth pass: the measure as an nc-dsp kernel (branch `trailing-dots-3`, 459cb55da)
+
+**The kernel.** `Dsp::flat_peak` (`crates/nc-dsp/src/flat_peak/mod.rs`) is one generic
+body over the shared 16-bit lanes, with these tiers:
+- the scalar reference;
+- AVX2 and AVX-512 (16 lanes);
+- NEON and simd128 (8 lanes).
+
+**Checks.** `nc-checkasm` (`check_flat_peak.rs`) compares every tier with the scalar
+reference: widths 4-64, heights in multiples of 4, random strides, flat sources with
+sparse specks, extremes, and four flatness thresholds. All pass:
+
+| tier | where | cases |
+|---|---|---|
+| AVX2 | PC | 4.81 M |
+| AVX-512 | build box | 4.81 M |
+| NEON | Jetson | 4.89 M |
+| simd128 | wasm32 build only | not run |
+
+There is no wasm runner on the box.
+
+**Measure change: column segments.** The measure now works on segments of one column by
+four rows, not on 4x4 squares. Even vectorised, the 4x4 version's per-square reductions
+(store to the stack, scalar groups of four) cost about 1.7k instructions per 16x16, a
+fifth of them stack traffic. Column segments keep every step lane against lane, with one
+horizontal maximum per block.
+
+**Assembly** (AVX2 strip loop): a straight run of `vpmovzxbw`, `vpsubw`, min/max,
+`vpsllw`, `vpabsw` and `vpcmpgtw`/`vpand` for the flatness deduction. The row slices are
+cut once per segment row, so the loads carry no per-load bounds checks.
+
+**Static pre-check.** It is gated by the block's SSE (one `Dsp::variance`), and the
+clean-copy memory no longer allocates.
+
+**Instructions** (H.264 medium demo encode, 60 frames, penalty 1, limit 4, callgrind on
+the PC):
+
+| version | total instructions | over off |
+|---|---|---|
+| off | 1.634 G | |
+| scalar 4x4 (third pass) | 1.967 G | +20 % |
+| 4x4 kernel | 1.828 G | +12 % |
+| column kernel | 1.731 G | **+5.9 %** |
+| column kernel, MSE gate at limit² | 1.719 G | +5.2 % |
+
+- **Where the remaining cost goes.** About 91k measures over 60 frames, roughly one per
+  macroblock: 56k final-stage finalists and 35k static pre-checks. Each costs about 600
+  instructions, about 55 M in all (3.2 %). Another ~1.2 % is the callers and the clean-copy
+  memory, and ~1.5 % comes from the decisions themselves (more intra screens and pricing).
+- **The tighter gate** (MSE at most limit²) saved 0.7 % but left specks at the owner's
+  spots, so it was reverted.
+- **Jetson** (Cortex-A78AE, NEON, one pinned core, 6 interleaved runs, tighter-gate
+  build): wall time 1.042x (395 against 411 ms median).
+
+**Effect of the column measure** (penalty 1, limit 4):
+- Demo: 482 711 bytes, PSNR-Y 37.37.
+- Frozen dots per frame, head window: 0.15 (0.49 off).
+- At the owner's spots, frames 126 and 129 are clean; a faint dot remains at 83. The 4x4
+  measure was clean at all four.
+- J on the five clips has not been re-measured for this version (the 4x4 version gave
+  -0.2 %).
+
+**Against the 1 % target.** Not met. The measure still runs about once per macroblock.
+Below 1 % needs one of two changes:
+1. **Fuse it into the pass that already reads the prediction error.** That is the
+   measurer's whole-sample and exact `prediction_variance` for finalists, and a
+   `variance + peak` kernel for the static pre-check. The incremental cost would be about
+   35 vector operations per 16x4 strip, with no extra loads or calls.
+2. **Run it only on rungs where the front slope allows it** (H.264 slow/slower, k toward
+   slower 0.129).
+
+Either way, the inclusion gate needs J re-measured on both chips.
