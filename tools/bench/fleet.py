@@ -117,9 +117,10 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: current budget" for the overnight front replay, so $910; owner, 2026-11-29 ~06:50: "you can
 #: have 20 more dollars", so $930; owner, 2026-11-29 afternoon: "have another $20, just fix this
 #: mess", so $950; owner via the coordinator, 2026-11-29 ~15:00: "about $15 more" for the
-#: worst-clip fixes and the fast front, so $965, pre-tax ledger basis):
+#: worst-clip fixes and the fast front, so $965; owner via the coordinator, 2026-11-30: about
+#: $12 for the uniform first-key R2 screens, so $977; pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 965.0
+ACCOUNT_STOP_USD = 977.0
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 
