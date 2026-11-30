@@ -288,6 +288,14 @@ nc_encoder::param_group! {
             "slice_alpha_c0_offset_div2 (§7.4.3): higher treats more edges as blocking and allows larger corrections (more filtering)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
             "slice_beta_offset_div2 (§7.4.3): higher filters edges with more texture across them (more filtering)",
+        /// Where `deblock_beta_offset` applies: only on slices coded at
+        /// this QP or coarser (0: every slice). A positive beta offset
+        /// clears specks a skip carries on flat background, which show at
+        /// coarse QP; at finer QP it filters real texture (31 clips, CBR
+        /// ladder: beta +2 gained at the lowest rung, lost above it;
+        /// docs/analysis/trailing-dots-2026-11-30.md).
+        deblock_beta_offset_qp_from: 0.0, [0.0, 51.0],
+            "with deblock_beta_offset, the slice QP from which it applies (0: every slice): higher limits the offset to coarser, low-rate slices",
         /// A speed lever (H.264 Veryfast): CAVLC slice data
         /// (`entropy_coding_mode_flag` 0, `cavlc.rs`) instead of CABAC. Mode
         /// decision and the rate-distortion tools keep pricing with the
@@ -2533,12 +2541,17 @@ impl H264Params {
     }
 
     /// The slice deblocking control of a `frame_type` frame.
-    fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
+    fn deblock_control(&self, frame_type: FrameType, qp: u8) -> DeblockControl {
+        let beta_applies = f32::from(qp) >= self.deblock_beta_offset_qp_from.round();
         match frame_type {
             FrameType::Inter if self.deblock_inter < 0.5 => DeblockControl::OFF,
             _ => DeblockControl {
                 alpha_offset_div2: self.deblock_alpha_offset.round() as i8,
-                beta_offset_div2: self.deblock_beta_offset.round() as i8,
+                beta_offset_div2: if beta_applies {
+                    self.deblock_beta_offset.round() as i8
+                } else {
+                    0
+                },
                 ..DeblockControl::DEFAULT
             },
         }
@@ -3363,7 +3376,7 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
-        self.deblock = self.tuning.deblock_control(plan.frame_type);
+        self.deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
             self.deblock = random.deblock_control();
@@ -3608,6 +3621,38 @@ mod weight_tests {
         assert_eq!(mixed.static_skip_luma_scale, 3.0);
         // A per-frame setting keeps the frame's value.
         assert_eq!(mixed.keyframe_qp_offset, regular.keyframe_qp_offset);
+    }
+
+    #[test]
+    fn the_beta_offset_applies_from_its_qp() {
+        let mut params = ParamOverrides::default();
+        params.set("h264.deblock_beta_offset", 2.0);
+        params.set("h264.deblock_beta_offset_qp_from", 36.0);
+        let tuning = H264Params::from_overrides(&params);
+        assert_eq!(
+            tuning
+                .deblock_control(FrameType::Inter, 35)
+                .beta_offset_div2,
+            0
+        );
+        assert_eq!(
+            tuning
+                .deblock_control(FrameType::Inter, 36)
+                .beta_offset_div2,
+            2
+        );
+        assert_eq!(
+            tuning.deblock_control(FrameType::Key, 40).beta_offset_div2,
+            2
+        );
+        params.set("h264.deblock_beta_offset_qp_from", 0.0);
+        let everywhere = H264Params::from_overrides(&params);
+        assert_eq!(
+            everywhere
+                .deblock_control(FrameType::Inter, 20)
+                .beta_offset_div2,
+            2
+        );
     }
 
     #[test]
