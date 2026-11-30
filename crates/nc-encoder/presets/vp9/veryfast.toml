@@ -76,9 +76,6 @@ vp9.pre_transform_zero_scale = 3
 # Inter blocks code their largest transform only (+4.8 / -6.2%; with the
 # 16x16 cap together -12.9%).
 vp9.inter_tx_depth = 0
-# Non-base frames of the QP cadence (3 of 4) skip the loop filter
-# (+3.4 / -4.4%; long GOP in the handoff).
-nonbase.vp9.filter_level_scale = 0
 #
 # The Fastest levers (quality / Jetson time, alone vs vp9-fast where
 # measured):

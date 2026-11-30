@@ -99,9 +99,6 @@ vp9.inter_max_tx_log2 = 4
 # Inter blocks code their largest transform only (+4.8 / -6.2%; with the
 # 16x16 cap together -12.9%).
 vp9.inter_tx_depth = 1
-# Non-base frames of the QP cadence (3 of 4) skip the loop filter
-# (+3.4 / -4.4%; long GOP in the handoff).
-nonbase.vp9.filter_level_scale = 0.4404
 #
 # Round 2: libvpx's real-time encoder (vp9_pickmode.c, BSD; reimplemented).
 # Transform blocks under its variance thresholds skip the transform, coding

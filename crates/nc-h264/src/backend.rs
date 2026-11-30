@@ -2749,7 +2749,7 @@ impl CodecBackend for H264Backend {
         // -1.3%, bodycam and pan +0.4%), no guard. Fixed QP 26-38: Riverbed
         // -7.8% PSNR-YUV BD; key frames -5..-12%. CPU: P frames host +2.7%
         // (mean of two QP sets), Jetson crowd +2.2% instructions; key frames
-        // +28%. H.264 Fast and H.264 Faster pin it off.
+        // +28%. Veryfast pins 1 (no P-frame Intra_8x8, 2026-11-30 below).
         ("h264.intra8x8", 2.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
         // h264-default-eq2-2026-11-11, equal x86 CPU): Intra_8x8 only above
@@ -2759,6 +2759,14 @@ impl CodecBackend for H264Backend {
         // [-1.03, -0.37], no guard; CPU x86 -0.3%, Jetson cycles -1.7%.
         // H.264 Fast, Faster and Veryfast pin the old values.
         ("h264.intra8x8_gate_satd", 9.6),
+        // The shared λ-scaled I_NxN gate (`nc_encoder::IntraGate`) in place of the fixed SATD
+        // gates above, from faster to slower (veryfast keeps the fixed form and no P-frame
+        // Intra_8x8): 0.651 is 9.6 SATD/sample over the SATD-domain λ at QP 36, the fixed gate
+        // where it was tuned. nceval.quick --unify (draw 2026-11-30, 62 clips, c8i and c8g
+        // timed): faster with P-frame Intra_8x8 -1.13 (upper -0.80), medium -0.46 (-0.20), slow
+        // +0.10 (+0.26), slower -0.43 (-0.24); veryfast failed (+0.35 upper, one videocall
+        // clip +18 %). Perceptual-feature audit 2026-11-30, section 3.4.
+        ("decision.intra_split_lambdas", 0.651),
         // A quality arm, jointly tuned (Default/Fast CPU separation was 1.37x
         // against the 1.5x bar; study h264-default-arms-2026-11-13, (J, CPU)
         // front at k 0.1): intra modes chosen by coded cost in every frame
