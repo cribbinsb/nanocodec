@@ -2604,7 +2604,7 @@ impl CodecBackend for Av1Backend {
         // Superres upscales the CDEF output, reading the coded area past
         // the frame width as the decoder reconstructed it (§7.16).
         if let Some(superres) = &mut self.superres {
-            superres.upscale(recon, self.grids.width);
+            superres.upscale(recon, self.grids.width, &self.dsp);
         }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.

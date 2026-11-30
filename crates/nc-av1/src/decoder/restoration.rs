@@ -18,7 +18,7 @@ use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Superres,
     av1_lr_unit_count,
 };
-use nc_dsp::{DepthKernels, Pixel};
+use nc_dsp::{DepthKernels, Dsp, Pixel};
 
 use super::frame_header::{FrameSize, LrType, Restoration};
 
@@ -72,6 +72,7 @@ impl<T: Pixel> StripeBoundaries<T> {
         picture: &Picture<T>,
         size: &FrameSize,
         depth: BitDepth,
+        dsp: &Dsp,
     ) -> Result<Self, DecodeError> {
         let format = picture.chroma_format();
         let scalers = superres(size, format);
@@ -85,11 +86,12 @@ impl<T: Pixel> StripeBoundaries<T> {
             };
             let deblocked = plane_view(picture, plane, (width, rows))?;
             let scaler = scalers.as_ref().map(|s| &s[index]);
-            planes.push(Av1StripeBoundaries::save_at(
+            planes.push(Av1StripeBoundaries::save_with(
                 &deblocked,
                 vertically_subsampled(plane, format),
                 scaler,
                 depth,
+                dsp,
             ));
         }
         let planes = planes.try_into().expect("three planes");
@@ -104,6 +106,7 @@ pub(crate) fn superres_upscale<T: Pixel>(
     size: &FrameSize,
     upscaled: &mut Picture<T>,
     depth: BitDepth,
+    dsp: &Dsp,
 ) -> Result<(), DecodeError> {
     let format = coded.chroma_format();
     let scalers =
@@ -115,7 +118,7 @@ pub(crate) fn superres_upscale<T: Pixel>(
             .plane_mut(plane)
             .region_mut(0, 0, scaler.upscaled_width(), rows)
             .ok_or(DecodeError::Malformed("AV1 upscaled plane too small"))?;
-        scaler.upscale_plane_at(&source, &mut dst, depth);
+        scaler.upscale_plane_with(&source, &mut dst, depth, dsp);
     }
     Ok(())
 }
@@ -253,7 +256,8 @@ mod tests {
         };
         let original = textured(96, 80);
         let mut frame = original.clone();
-        let boundaries = StripeBoundaries::save(&frame, &frame_size, BitDepth::EIGHT).unwrap();
+        let boundaries =
+            StripeBoundaries::save(&frame, &frame_size, BitDepth::EIGHT, &Dsp::new()).unwrap();
         let mut units = RestorationUnits::new(&lr, &frame_size, ChromaFormat::Yuv420);
         let (columns, rows) = units.grid(PlaneIndex::Y);
         for row in 0..rows {
@@ -291,7 +295,14 @@ mod tests {
         }
         coded.extend_borders();
         let mut upscaled = Picture::new(96, 32, 64).unwrap();
-        superres_upscale(&coded, &frame_size, &mut upscaled, BitDepth::EIGHT).unwrap();
+        superres_upscale(
+            &coded,
+            &frame_size,
+            &mut upscaled,
+            BitDepth::EIGHT,
+            &Dsp::new(),
+        )
+        .unwrap();
         for plane in PlaneIndex::ALL {
             assert!(
                 upscaled

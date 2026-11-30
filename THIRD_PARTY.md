@@ -494,6 +494,14 @@ Ideas only, reimplemented (no code copied):
 
 ## dav1d — BSD-2-Clause
 
+AV1 super-resolution on Ice Lake
+(`crates/nc-dsp/src/av1_restoration/superres/avx512.rs`) uses the
+negative signed-byte taps and 16-output dot-product layout from
+dav1d 1.5.4 `src/x86/mc_avx512.asm` and `src/x86/mc16_avx512.asm`.
+The contiguous source windows and clamped lane indices are Rust
+implementations of the same filter. See [COPYING](docs/licenses/dav1d/COPYING).
+
+
 AV1 film-grain row scaling, chroma indexing and overlap arithmetic in
 `nc-dsp/src/av1_film_grain/kernels` are independently reimplemented from
 dav1d 1.5.4 `src/filmgrain_tmpl.c` (2018–2025 VideoLAN and dav1d authors).

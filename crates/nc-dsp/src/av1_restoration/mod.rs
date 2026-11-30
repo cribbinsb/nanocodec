@@ -49,7 +49,7 @@ mod wiener_stripe;
 
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
-use crate::Dsp;
+use crate::{Dsp, Isa};
 use kernels::{DeepKernels, RowKernels};
 
 pub use superres::Av1Superres;
@@ -160,6 +160,28 @@ impl<T: Sample> Av1StripeBoundaries<T> {
         superres: Option<&Av1Superres>,
         depth: BitDepth,
     ) -> Self {
+        Self::save_on(deblocked, sub_y, superres, depth, Isa::Scalar)
+    }
+
+    /// Save the stripe boundaries using the selected DSP upscaler.
+    #[must_use]
+    pub fn save_with(
+        deblocked: &PlaneView<'_, T>,
+        sub_y: bool,
+        superres: Option<&Av1Superres>,
+        depth: BitDepth,
+        dsp: &Dsp,
+    ) -> Self {
+        Self::save_on(deblocked, sub_y, superres, depth, dsp.isa())
+    }
+
+    fn save_on(
+        deblocked: &PlaneView<'_, T>,
+        sub_y: bool,
+        superres: Option<&Av1Superres>,
+        depth: BitDepth,
+        isa: Isa,
+    ) -> Self {
         let height = deblocked.height();
         let width = superres.map_or(deblocked.width(), Av1Superres::upscaled_width);
         let mut rows = Vec::new();
@@ -172,7 +194,7 @@ impl<T: Sample> Av1StripeBoundaries<T> {
             for y in edge - CONTEXT_ROWS..edge + CONTEXT_ROWS {
                 let source = &deblocked.row(y.min(height - 1))[..deblocked.width()];
                 match superres {
-                    Some(s) => s.upscale_row_at(source, &mut row, depth),
+                    Some(s) => s.upscale_row_on(source, &mut row, depth, isa),
                     None => row.copy_from_slice(source),
                 }
                 rows.extend_from_slice(&row);

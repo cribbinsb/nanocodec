@@ -812,7 +812,9 @@ impl<T: Pixel> Core<T> {
         let boundaries = state
             .restoration
             .as_ref()
-            .map(|_| restoration::StripeBoundaries::save(&state.recon, &header.size, depth))
+            .map(|_| {
+                restoration::StripeBoundaries::save(&state.recon, &header.size, depth, &self.dsp)
+            })
             .transpose()?;
         state.cdef();
         let tile::FrameDecoder {
@@ -892,7 +894,7 @@ impl<T: Pixel> Core<T> {
         let mut upscaled = self
             .pictures
             .take_with_format(width, height, format, RECON_BORDER)?;
-        restoration::superres_upscale(&coded, size, &mut upscaled, depth)?;
+        restoration::superres_upscale(&coded, size, &mut upscaled, depth, &self.dsp)?;
         self.pictures.give(coded);
         Ok(upscaled)
     }

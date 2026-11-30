@@ -17,8 +17,9 @@
 
 use std::rc::Rc;
 
+use nc_common::BitDepth;
 use nc_common::{Picture, PlaneIndex};
-use nc_dsp::av1_restoration::Av1Superres;
+use nc_dsp::{Dsp, av1_restoration::Av1Superres};
 
 use crate::backend::coded_picture_size;
 use crate::reference_store::HeldReference;
@@ -77,7 +78,7 @@ impl Superres {
     /// wide (§7.16): each row reads the `MiCols * 4` samples the decoder
     /// reconstructs, so this runs before the area past `coded_width` is
     /// replaced by edge replication.
-    pub(crate) fn upscale(&mut self, recon: &Picture, coded_width: usize) {
+    pub(crate) fn upscale(&mut self, recon: &Picture, coded_width: usize, dsp: &Dsp) {
         let (readable, _) = coded_picture_size(coded_width, self.height);
         let mut upscaled = Picture::new(self.upscaled_width, self.height, UPSCALED_BORDER)
             .expect("the stream size is a valid picture");
@@ -93,7 +94,7 @@ impl Superres {
                 .region(0, 0, readable >> shift, rows)
                 .expect("the coded area covers MiCols * 4 samples");
             let mut dst = upscaled.plane_mut(plane).view_mut();
-            Av1Superres::new(down, up).upscale_plane(&source, &mut dst);
+            Av1Superres::new(down, up).upscale_plane_with(&source, &mut dst, BitDepth::EIGHT, dsp);
         }
         self.pending = Some(HeldReference::new(
             Rc::new(upscaled),

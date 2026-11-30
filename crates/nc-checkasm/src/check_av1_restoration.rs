@@ -5,11 +5,11 @@
 //! horizontal sums' worst cases), every self-guided set and random weights.
 
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 use nc_dsp::av1_restoration::{
-    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
-    av1_lr_unit_count,
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Superres,
+    Av1Wiener, av1_lr_unit_count,
 };
 
 /// Plane sizes: narrower than a vector, between, around unit and stripe
@@ -66,6 +66,7 @@ fn random_filter(rng: &mut Rng) -> Av1LrFilter {
 }
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    check_superres(candidate, reference, rng, report);
     check_wiener_axes(candidate, reference, rng, report);
     // Reused across cases, as decoders reuse them: stale contents from a
     // larger plane must not leak into a result.
@@ -152,6 +153,52 @@ fn check_wiener_axes(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
                     if restore(candidate) != restore(reference) {
                         report.failures.push(format!(
                             "AV1 Wiener axis mismatch: {width}x{height}, pattern {pattern}, {filters:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Widths on both sides of a vector and source window, inclusive clipped
+/// edges, odd reconstruction widths, and samples at both word extremes.
+fn check_superres(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for width in [1, 17, 31, 32, 33, 47, 65, 127, 351, 640] {
+        for denom in [8, 9, 10, 16] {
+            let down = ((width * 8 + denom / 2) / denom).max(1);
+            let scaler = Av1Superres::new(down, width);
+            for len in [down, down.next_multiple_of(4), down.min(32)] {
+                let words: Vec<u16> = (0..len)
+                    .map(|i| match i % 7 {
+                        0 => 0,
+                        1 => u16::MAX,
+                        _ => rng.next_u64() as u16,
+                    })
+                    .collect();
+                let bytes: Vec<u8> = words.iter().map(|&sample| sample as u8).collect();
+                let mut want = vec![0xc7; width + 18];
+                let mut got = want.clone();
+                scaler.upscale_row_with(&bytes, &mut want[3..], BitDepth::EIGHT, reference);
+                scaler.upscale_row_with(&bytes, &mut got[3..], BitDepth::EIGHT, candidate);
+                report.cases += 1;
+                if want != got {
+                    report.failures.push(format!(
+                        "{} av1_superres byte width={width} den={denom} src={len}",
+                        candidate.isa()
+                    ));
+                }
+                for bits in [10, 12, 16] {
+                    let depth = BitDepth::new(bits).unwrap();
+                    let mut want = vec![0xd7d7; width + 18];
+                    let mut got = want.clone();
+                    scaler.upscale_row_with(&words, &mut want[3..], depth, reference);
+                    scaler.upscale_row_with(&words, &mut got[3..], depth, candidate);
+                    report.cases += 1;
+                    if want != got {
+                        report.failures.push(format!(
+                            "{} av1_superres {bits}bit width={width} den={denom} src={len}",
+                            candidate.isa()
                         ));
                     }
                 }

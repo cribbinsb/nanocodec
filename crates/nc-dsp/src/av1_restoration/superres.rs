@@ -12,6 +12,12 @@
 
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
+use crate::{Dsp, Isa};
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx512;
+
 /// `SUPERRES_SCALE_BITS`: positions are in 1/16384 samples.
 const SCALE_BITS: u32 = 14;
 /// `SUPERRES_FILTER_BITS`: the filter has 64 phases.
@@ -159,9 +165,59 @@ impl Av1Superres {
     ///
     /// As [`Self::upscale_row`].
     pub fn upscale_row_at<T: Sample>(&self, src: &[T], dst: &mut [T], depth: BitDepth) {
+        self.upscale_row_on(src, dst, depth, Isa::Scalar);
+    }
+
+    /// Upscale one row with the selected DSP tier.
+    ///
+    /// # Panics
+    /// As [`Self::upscale_row`].
+    pub fn upscale_row_with<T: Sample>(
+        &self,
+        src: &[T],
+        dst: &mut [T],
+        depth: BitDepth,
+        dsp: &Dsp,
+    ) {
+        self.upscale_row_on(src, dst, depth, dsp.isa());
+    }
+
+    #[allow(unsafe_code, reason = "dispatches the checked Ice Lake superres row")]
+    pub(super) fn upscale_row_on<T: Sample>(
+        &self,
+        src: &[T],
+        dst: &mut [T],
+        depth: BitDepth,
+        isa: Isa,
+    ) {
         assert!(!src.is_empty(), "empty superres source row");
+        let dst = &mut dst[..self.upscaled_width];
+        #[cfg(target_arch = "x86_64")]
+        if isa == Isa::Avx512
+            && src.len() >= avx512::SOURCE_WINDOW
+            && i32::try_from(src.len()).is_ok()
+            && (1..=1 << SCALE_BITS).contains(&self.step)
+            // Leave room for the final packet to advance past the row.
+            && dst.len() <= (i32::MAX as usize >> SCALE_BITS) - 16
+            && (T::BYTES == 2 || depth == BitDepth::EIGHT)
+        {
+            // SAFETY: every phase fits in a signed dword and successive
+            // sample positions advance by at most one. The selected ISA
+            // guarantees VBMI and VNNI. The source covers a window.
+            unsafe {
+                avx512::row(
+                    src,
+                    dst,
+                    self.initial as i32 - (1 << SCALE_BITS),
+                    self.step as i32,
+                    depth,
+                );
+            }
+            return;
+        }
+        let _ = isa;
         let last = src.len() as i64 - 1;
-        for (x, out) in dst[..self.upscaled_width].iter_mut().enumerate() {
+        for (x, out) in dst.iter_mut().enumerate() {
             let position = -(1 << SCALE_BITS) + self.initial + x as i64 * self.step;
             let sample = position >> SCALE_BITS;
             let phase = ((position & SCALE_MASK) >> EXTRA_BITS) as usize;
@@ -198,12 +254,36 @@ impl Av1Superres {
         dst: &mut PlaneViewMut<'_, T>,
         depth: BitDepth,
     ) {
+        self.upscale_plane_on(src, dst, depth, Isa::Scalar);
+    }
+
+    /// Upscale a plane with the selected DSP tier.
+    ///
+    /// # Panics
+    /// As [`Self::upscale_plane`].
+    pub fn upscale_plane_with<T: Sample>(
+        &self,
+        src: &PlaneView<'_, T>,
+        dst: &mut PlaneViewMut<'_, T>,
+        depth: BitDepth,
+        dsp: &Dsp,
+    ) {
+        self.upscale_plane_on(src, dst, depth, dsp.isa());
+    }
+
+    fn upscale_plane_on<T: Sample>(
+        &self,
+        src: &PlaneView<'_, T>,
+        dst: &mut PlaneViewMut<'_, T>,
+        depth: BitDepth,
+        isa: Isa,
+    ) {
         assert!(
             dst.width() >= self.upscaled_width && dst.height() >= src.height(),
             "superres destination too small"
         );
         for y in 0..src.height() {
-            self.upscale_row_at(&src.row(y)[..src.width()], dst.row_mut(y), depth);
+            self.upscale_row_on(&src.row(y)[..src.width()], dst.row_mut(y), depth, isa);
         }
     }
 }
