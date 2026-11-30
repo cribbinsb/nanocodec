@@ -640,6 +640,15 @@ param_group! {
         /// gate follows the quantiser, not the content's brightness.
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
+        /// The shared gate on finer intra sizes (`intra_gate.rs`): H.264
+        /// `I_NxN` against the best `Intra_16x16` SATD and the SATD-domain λ
+        /// (`Intra_4x4` at `INTRA_4X4_LAMBDA_RATIO` times it), HEVC
+        /// `PART_NxN` against the 2Nx2N CU's rate-distortion cost and λ. 0
+        /// keeps a codec's fixed gate (H.264 `h264.intra*_gate_satd`; none
+        /// in HEVC, which then tries `PART_NxN` on every 8x8 CU that costs
+        /// anything).
+        intra_split_lambdas: 0.0, [0.0, 64.0],
+            "if > 0, a finer intra size (H.264 `I_NxN`, HEVC `PART_NxN`) is tried only where the coarser intra choice costs more than this many lambda per sample, in the codec's cost domain (replaces H.264's fixed SATD gates): higher is faster, tries finer intra on less detail",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
         // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
         // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.

@@ -33,7 +33,7 @@ quant.trellis_chroma = 0.25
 # costed, and the NxN and intra transform-split gates open.
 hevc.coarse_inter_intra = 0
 hevc.intra_rd_candidates = 8
-hevc.intra_nxn_min_cost = 0
+decision.intra_split_lambdas = 0
 hevc.intra_tu_split_min_cost = 0
 hevc.intra_tu_split_spread = 1
 # The final decision stage between the walked winner and merge candidate 0

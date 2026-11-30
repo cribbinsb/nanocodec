@@ -17,10 +17,10 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, EncoderConfig, FramePlan,
-    FrameType, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk, ReferenceChoice,
-    RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector, reference_slots,
-    uses_long_term_slot,
+    Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, DecisionParams, EncoderConfig,
+    FramePlan, FrameType, IntraGate, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk,
+    ReferenceChoice, RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector,
+    reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -60,12 +60,16 @@ use stress::RandomSyntax;
 /// Macroblock size.
 const MB_LOG2: u8 = 4;
 const MB_SIZE: usize = 1 << MB_LOG2;
+/// Luma samples of a macroblock, the area the `I_NxN` gates are per sample of.
+const MB_SAMPLES: f32 = (MB_SIZE * MB_SIZE) as f32;
 /// The directional intra estimate's sub-block in P macroblocks (`Intra_8x8`).
 const INTRA_ESTIMATE_LOG2: u8 = 3;
-/// The QP whose √λ the fixed `I_NxN` gates are scaled from
-/// (`h264.intra_nxn_gate_lambda`): the middle of the ladder's P-frame QPs,
-/// where the fixed gates were tuned.
-const INTRA_NXN_GATE_QP: u8 = 36;
+/// The `Intra_4x4` gate over the `Intra_8x8` one in the λ form
+/// (`decision.intra_split_lambdas`): `Intra_4x4` codes four times the mode
+/// decisions of `Intra_8x8` and is tried after it, so it must find more
+/// error to pay. 2.5 is the ratio of the fixed gates the presets were tuned
+/// with (24.31 and 9.6 SATD/sample, `H264Params` and `DEFAULT_PARAMS`).
+const INTRA_4X4_LAMBDA_RATIO: f32 = 2.5;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
@@ -243,16 +247,6 @@ nc_encoder::param_group! {
             "Intra_8x8 macroblocks (8x8 transform; rounded): 0 never, 1 in key frames, 2 in every frame; higher is slower, better intra",
         intra8x8_gate_satd: 24.314_306, [0.0, 64.0],
             "with intra8x8, Intra_8x8 tried only above this Intra_16x16 SATD/sample: higher is faster",
-        /// The fixed `I_NxN` gates (`intra4x4_gate_satd`,
-        /// `intra8x8_gate_satd`) admit the same macroblocks at every QP and
-        /// contrast: on dark or low-contrast video no `Intra_16x16`
-        /// prediction reaches them, so P-frame intra stays 16x16 where x264
-        /// codes a third of it `Intra_8x8` (docs/handoff/rd-depth.md).
-        /// Positive values replace each gate with this multiple of its
-        /// value over √λ at QP 36 (the QP the fixed gates were tuned
-        /// around), so both keep their ratio and follow the quantiser.
-        intra_nxn_gate_lambda: 0.0, [0.0, 4.0],
-            "if > 0, the Intra_4x4 and Intra_8x8 gates scale with sqrt(lambda) (this multiple of their QP 36 values; replaces the fixed gates): lower tries I_NxN more",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// `Intra_8x8` blocks by squared error plus λ times their CABAC bits
@@ -503,6 +497,9 @@ pub struct H264Backend {
     exact_luma: Cell<Option<ExactLuma>>,
     /// Tunable heuristics.
     tuning: H264Params,
+    /// The shared `I_NxN` gate's multiple (`decision.intra_split_lambdas`;
+    /// 0: the fixed `h264.intra*_gate_satd`).
+    intra_split_lambdas: f32,
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
@@ -752,9 +749,8 @@ impl H264Backend {
         let dc_only = self.slice == SliceKind::P && self.tuning.inter_intra_dc_only >= 0.5;
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred, dc_only);
         // Lambda is in the squared-error domain, SATD is not.
-        // I_NxN is only searched where Intra_16x16 predicts poorly (a gate
-        // per block size): a
-        // smooth macroblock gains nothing from per-block directions. Quick
+        // I_NxN is only searched where Intra_16x16 predicts poorly (the
+        // shared intra gate, one per block size): a smooth macroblock gains nothing from per-block directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
         // I_NxN may read the macroblock above-right (§8.3.1.2, §8.3.2.2),
@@ -765,10 +761,11 @@ impl H264Backend {
             .refresh
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(&block));
-        let gate_scale = self.intra_nxn_gate_scale();
-        let above = |gate: f32| modes.luma_satd as f32 >= gate * gate_scale * 256.0;
-        let try_4x4 = above(self.tuning.intra4x4_gate_satd);
-        let try_8x8 = self.intra_8x8_covers(self.slice) && above(self.tuning.intra8x8_gate_satd);
+        let (gate_8x8, gate_4x4) = self.intra_nxn_gates();
+        let admits =
+            |gate: IntraGate| gate.admits(modes.luma_satd as f32, MB_SAMPLES, self.satd_lambda);
+        let try_4x4 = admits(gate_4x4);
+        let try_8x8 = admits(gate_8x8);
         if refresh_edge || !(try_4x4 || try_8x8) {
             return (MbChoice::Intra16x16(modes), modes.luma_satd as f32);
         }
@@ -933,16 +930,21 @@ impl H264Backend {
             + self.satd_lambda * self.mode_bits(block, &PredictionMode::Inter(mv))
     }
 
-    /// The factor on the fixed `I_NxN` SATD gates: 1, or with
-    /// `h264.intra_nxn_gate_lambda` that multiple of √λ relative to √λ at
-    /// [`INTRA_NXN_GATE_QP`].
-    fn intra_nxn_gate_scale(&self) -> f32 {
-        let multiple = self.tuning.intra_nxn_gate_lambda;
-        if multiple > 0.0 {
-            multiple * self.satd_lambda / self.weights_at(INTRA_NXN_GATE_QP).1
-        } else {
-            1.0
-        }
+    /// The `Intra_8x8` and `Intra_4x4` gates of the current slice on the
+    /// best `Intra_16x16` SATD ([`IntraGate`], in the SATD domain):
+    /// `decision.intra_split_lambdas` λ per sample where set (`Intra_4x4`
+    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it), else the fixed
+    /// `h264.intra*_gate_satd`; `Intra_8x8` closed in slices
+    /// `h264.intra8x8` leaves it out of.
+    fn intra_nxn_gates(&self) -> (IntraGate, IntraGate) {
+        let lambdas = self.intra_split_lambdas;
+        let gate_8x8 = IntraGate::new(lambdas, self.tuning.intra8x8_gate_satd)
+            .open_if(self.intra_8x8_covers(self.slice));
+        let gate_4x4 = IntraGate::new(
+            lambdas * INTRA_4X4_LAMBDA_RATIO,
+            self.tuning.intra4x4_gate_satd,
+        );
+        (gate_8x8, gate_4x4)
     }
 
     /// Whether `Intra_8x8` is tried in a `slice` (`h264.intra8x8`: 1 in key
@@ -2435,6 +2437,7 @@ impl H264Backend {
 #[derive(Debug, Clone)]
 struct LightTuning {
     tuning: H264Params,
+    intra_split_lambdas: f32,
     quantizer_cache: Vec<Option<MbQuantizers>>,
     /// Whether the backend's own `tuning` holds these settings.
     in_use: bool,
@@ -2475,7 +2478,6 @@ macroblock_settings!(
     split_refine_mv16,
     intra4x4_gate_satd,
     intra8x8_gate_satd,
-    intra_nxn_gate_lambda,
     inter_intra_dc_only,
     subpel_skip_variance,
     subpel_skip_lambda,
@@ -2913,6 +2915,7 @@ impl CodecBackend for H264Backend {
         let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
             tuning,
+            intra_split_lambdas: DecisionParams::from_overrides(&config.params).intra_split_lambdas,
             light: None,
             refresh: None,
             mc: McKernels::new(&dsp),
@@ -2986,6 +2989,7 @@ impl CodecBackend for H264Backend {
             self.quantizer_cache.fill(None);
         }
         self.tuning = tuning;
+        self.intra_split_lambdas = DecisionParams::from_overrides(params).intra_split_lambdas;
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -2997,6 +3001,7 @@ impl CodecBackend for H264Backend {
             tuning: self
                 .tuning
                 .with_macroblock_settings(&H264Params::from_overrides(overrides)),
+            intra_split_lambdas: DecisionParams::from_overrides(overrides).intra_split_lambdas,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             in_use: false,
         });
@@ -3007,6 +3012,10 @@ impl CodecBackend for H264Backend {
             return;
         };
         std::mem::swap(&mut self.tuning, &mut other.tuning);
+        std::mem::swap(
+            &mut self.intra_split_lambdas,
+            &mut other.intra_split_lambdas,
+        );
         other.in_use = light;
         if !self.tuning.same_quantizers(&other.tuning) {
             std::mem::swap(&mut self.quantizer_cache, &mut other.quantizer_cache);

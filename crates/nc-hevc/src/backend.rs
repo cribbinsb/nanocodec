@@ -33,7 +33,6 @@ use nc_dsp::{
     BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling, HevcTransform,
     Residual16,
 };
-use nc_encoder::ChromaRamp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
@@ -42,6 +41,7 @@ use nc_encoder::{
     ZeroLimits, copy_zero_vector_prediction, holds_second_reference, long_term_slot, luma_level,
     reference_slots, uses_long_term_slot, zero_vector_residual_is_zero,
 };
+use nc_encoder::{ChromaRamp, IntraGate};
 
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
@@ -800,14 +800,16 @@ impl BlockSettings {
     /// tools): a light CU may drop those searches, never add them.
     fn light(overrides: &nc_encoder::ParamOverrides, regular: &CodingTools) -> Self {
         let params = HevcParams::from_overrides(overrides);
-        let light = CodingTools::new(&params);
+        let light = CodingTools::new(
+            &params,
+            &nc_encoder::DecisionParams::from_overrides(overrides),
+        );
         Self {
             tools: CodingTools {
                 inter_tu_split: light.inter_tu_split && regular.inter_tu_split,
                 inter_tu_split_spread: light.inter_tu_split_spread,
                 inter_tu_split_min_cost: light.inter_tu_split_min_cost,
-                intra_nxn: light.intra_nxn && regular.intra_nxn,
-                intra_nxn_min_cost: light.intra_nxn_min_cost,
+                intra_nxn: light.intra_nxn.open_if(regular.intra_nxn.is_open()),
                 ..*regular
             },
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(overrides)),
@@ -921,9 +923,9 @@ impl InterIntraSearch {
 struct CodingTools {
     /// `hevc.intra_leaf_cost`: key-frame CU sizes are planned.
     intra_leaf_cost: bool,
-    /// `hevc.intra_nxn` and its cost gate (λ per sample).
-    intra_nxn: bool,
-    intra_nxn_min_cost: f32,
+    /// `PART_NxN`'s gate on the 2Nx2N CU's cost (`decision.intra_split_lambdas`
+    /// λ per sample), closed with `hevc.intra_nxn` 0.
+    intra_nxn: IntraGate,
     /// `hevc.intra_tu_split_spread` and `_min_cost` (the depth is in the
     /// SPS).
     intra_tu_split_spread: f32,
@@ -935,11 +937,14 @@ struct CodingTools {
 }
 
 impl CodingTools {
-    fn new(params: &HevcParams) -> Self {
+    /// The tools of `params`, with the shared `PART_NxN` gate of
+    /// `decision`: HEVC has no fixed form, so a multiple of 0 tries
+    /// `PART_NxN` on every 8x8 CU.
+    fn new(params: &HevcParams, decision: &nc_encoder::DecisionParams) -> Self {
         Self {
             intra_leaf_cost: params.intra_leaf_cost >= 0.5,
-            intra_nxn: params.intra_nxn >= 0.5,
-            intra_nxn_min_cost: params.intra_nxn_min_cost,
+            intra_nxn: IntraGate::new(decision.intra_split_lambdas, 0.0)
+                .open_if(params.intra_nxn >= 0.5),
             intra_tu_split_spread: params.intra_tu_split_spread,
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
@@ -1198,11 +1203,6 @@ nc_encoder::param_group! {
             "1 plans key-frame CU sizes by transform cost (the engine's planner.intra_plan 2) instead of the fixed --block size: finer CUs on detail, at extra planning work",
         intra_nxn: 1.0, [0.0, 1.0],
             "1 lets 8x8 intra CUs code four 4x4 prediction units (PART_NxN) when that is cheaper: finer intra prediction of detail, at extra search work",
-        // 2 vs 0 (with planned keys and intra depth 2): key-frame BD-YUV
-        // -7.61% vs -7.67% (6 clips, frame 0, QP 22-37) for -11% key
-        // instructions (crowd09 QP 42: 1184M -> 1049M).
-        intra_nxn_min_cost: 2.0, [0.0, 64.0],
-            "NxN is tried only on 8x8 CUs whose 2Nx2N cost exceeds this many λ per sample: higher is faster, tries NxN on less detail",
         intra_tu_depth: 2.0, [0.0, 2.0],
             "max_transform_hierarchy_depth_intra: intra transform blocks may split this many levels below the CU when cheaper (finer prediction of detail, more search work)",
         // 1 (no gate): 1.5 gives key BD -7.27% vs -7.67% for -7% key
@@ -1269,7 +1269,6 @@ impl CodecBackend for HevcBackend {
         "hevc.intra_rd_candidates",
         "hevc.intra_leaf_cost",
         "hevc.intra_nxn",
-        "hevc.intra_nxn_min_cost",
         "hevc.intra_tu_depth",
         "hevc.intra_tu_split_spread",
         "hevc.intra_tu_split_min_cost",
@@ -1285,7 +1284,6 @@ impl CodecBackend for HevcBackend {
         "hevc.inter_tu_split_spread",
         "hevc.inter_tu_split_min_cost",
         "hevc.intra_nxn",
-        "hevc.intra_nxn_min_cost",
         "hevc.fast_forward16",
         "hevc.fast_forward32",
         "hevc.fast_forward32_columns",
@@ -1490,6 +1488,13 @@ impl CodecBackend for HevcBackend {
         // The other HEVC presets pin it off.
         ("structure.inherited_depth", 1.0),
         ("decision.intra_gate_variance", 0.0),
+        // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per
+        // sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was
+        // `hevc.intra_nxn_min_cost`). 2 vs 0 (with planned keys and intra
+        // depth 2): key-frame BD-YUV -7.61% vs -7.67% (6 clips, frame 0,
+        // QP 22-37) for -11% key instructions (crowd09 QP 42: 1184M ->
+        // 1049M). HEVC Slower pins 1, Veryslow 0.
+        ("decision.intra_split_lambdas", 2.0),
         // Sub-sample refinement without its early exits (seed residual,
         // negligible skip residual, cheap-vector residual): each skips
         // refining blocks whose residual looked small, where HEVC's exact
@@ -1799,7 +1804,10 @@ impl CodecBackend for HevcBackend {
             psy_rd: None,
             final_scratch: final_cost::FinalScratch::default(),
             bin_costs: BinCosts::new(),
-            tools: CodingTools::new(&params),
+            tools: CodingTools::new(
+                &params,
+                &nc_encoder::DecisionParams::from_overrides(&config.params),
+            ),
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,

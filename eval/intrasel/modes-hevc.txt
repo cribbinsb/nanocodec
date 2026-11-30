@@ -2,4 +2,4 @@
 rd2: hevc.intra_rd_candidates=2
 rd3: hevc.intra_rd_candidates=3
 tu0: hevc.intra_tu_split_min_cost=0
-nxn0: hevc.intra_nxn_min_cost=0
+nxn0: decision.intra_split_lambdas=0
