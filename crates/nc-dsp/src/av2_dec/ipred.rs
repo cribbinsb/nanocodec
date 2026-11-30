@@ -426,6 +426,9 @@ pub fn try_predict_word_directional(
     };
     #[cfg(target_arch = "aarch64")]
     let kernel: directional::ZoneFn<u16> = match mode {
+        ImplMode::Z1 if (1..90).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
+            directional::z1_word_neon
+        }
         ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_neon,
         ImplMode::Z3 if (181..270).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
             directional::z3_word_neon

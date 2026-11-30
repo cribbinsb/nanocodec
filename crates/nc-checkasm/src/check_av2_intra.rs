@@ -101,7 +101,6 @@ fn check_word_directional(
         (64, 64),
     ];
     const DIRECTIONS: &[(ImplMode, [i32; 7])] = &[
-        #[cfg(target_arch = "x86_64")]
         (ImplMode::Z1, [3, 31, 39, 45, 61, 73, 87]),
         (ImplMode::Z2, [93, 104, 119, 135, 151, 166, 177]),
         (ImplMode::Z3, [183, 194, 203, 212, 225, 247, 267]),

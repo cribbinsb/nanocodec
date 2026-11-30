@@ -1033,7 +1033,8 @@ Additional native AV2 modules reference the same pinned release:
   `crates/nc-dsp/src/av2_dec/ipred/directional/` use the two-tile word
   prediction, left transpose and edge selection from
   `avm_dsp/x86/intrapred_avx2.c`.
-- `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` uses its
+- `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` and
+  `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_neon.rs` use its
   width-specific upper-edge rows with the shared four-tap word arithmetic.
 - `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_x86.rs` and
   `crates/nc-dsp/src/av2_dec/ipred/directional/z3_word_neon.rs` use its
