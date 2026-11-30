@@ -1,25 +1,27 @@
-//! Low-square byte inverse DCT. dav1d's Ice Lake `itx_avx512.asm`
-//! (BSD-2-Clause) uses a sparse widened column pass. Here the existing
-//! shared libaom graph and L1 guard keep the fallback exact on all inputs.
+//! Guarded byte inverse DCT32. The wide passes follow dav1d's Ice Lake
+//! `itx_avx512.asm` (BSD-2-Clause). The shared libaom graph and L1 guard
+//! keep both the sparse and dense paths exact.
 
 #![allow(clippy::inline_always)]
 
 use super::COSPI_12;
 use super::avx2_inverse::{Narrow, Narrow16, inverse_32_sparse};
-use super::dct::{idct32_low8, idct32_low8_half_scheduled, idct32_low16_half_scheduled};
+use super::dct::{
+    idct32_half_scheduled, idct32_low8, idct32_low8_half_scheduled, idct32_low16_half_scheduled,
+};
 use super::generic::{INVERSE_COLUMN_SHIFT, INVERSE_COS_BIT};
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
-use super::narrow_inverse::NarrowLanes;
+use super::narrow_inverse::{NarrowLanes, ROW_SHIFT_2};
 use crate::simd::I16FilterLanes;
 use crate::simd::avx512_i16::I16x32;
 use core::arch::x86_64::{
     _mm256_adds_epu16, _mm256_loadu_si256, _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16,
     _mm512_adds_epu16, _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_cmpgt_epu16_mask,
     _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_dpwssd_epi32, _mm512_inserti32x4,
-    _mm512_inserti64x4, _mm512_max_epi16, _mm512_mulhrs_epi16, _mm512_packs_epi32,
-    _mm512_permutex2var_epi64, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setr_epi64,
-    _mm512_setzero_si512, _mm512_srai_epi32, _mm512_sub_epi16, _mm512_unpackhi_epi16,
-    _mm512_unpacklo_epi16,
+    _mm512_inserti64x4, _mm512_loadu_si512, _mm512_max_epi16, _mm512_mulhrs_epi16,
+    _mm512_packs_epi32, _mm512_permutex2var_epi64, _mm512_set1_epi16, _mm512_set1_epi32,
+    _mm512_setr_epi64, _mm512_setzero_si512, _mm512_shuffle_i32x4, _mm512_srai_epi32,
+    _mm512_sub_epi16, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
 };
 
 const SIDE: usize = 32;
@@ -88,8 +90,7 @@ impl InverseLanes for I16x32 {
     }
 }
 
-/// Checked low-eight and low-sixteen coefficient squares. Larger EOBs keep
-/// the guarded AVX2 driver.
+/// Checked low-eight, low-sixteen and full coefficient squares.
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(crate) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: dispatch validated both buffer extents. A failed guard writes
@@ -98,12 +99,57 @@ pub(crate) unsafe fn sparse32(coeffs: &[i16], dst: &mut [u8], stride: usize, lim
         let applied = match limit {
             LIVE => low8(coeffs, dst, stride),
             16 => low16(coeffs, dst, stride),
+            SIDE => full32(coeffs, dst, stride),
             _ => false,
         };
         if !applied {
             inverse_32_sparse(coeffs, dst, stride, limit);
         }
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+fn join_tiles<const REPEAT_LANE: i32>(a: I16x32, b: I16x32, c: I16x32, d: I16x32) -> I16x32 {
+    I16x32(_mm512_shuffle_i32x4::<0x88>(
+        _mm512_shuffle_i32x4::<REPEAT_LANE>(a.0, b.0),
+        _mm512_shuffle_i32x4::<REPEAT_LANE>(c.0, d.0),
+    ))
+}
+
+/// Both passes cover 32 lanes. Transpose each group of four 8×8 tiles
+/// within its lanes, then join the corresponding lanes of the four groups.
+#[inline(never)]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn full32(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
+    let coeffs = &coeffs[..SIDE * SIDE];
+    let input = core::array::from_fn(|i| {
+        // SAFETY: i is a column in the checked coefficient square.
+        I16x32(unsafe { _mm512_loadu_si512(coeffs.as_ptr().add(i * SIDE).cast()) })
+    });
+    if !column_norm_fits(input) {
+        return false;
+    }
+    let mut rows = input;
+    idct32_half_scheduled(&input, &mut rows, &COSPI_12, BITS);
+    let transpose = |base: usize| {
+        let shift = _mm512_set1_epi16(1 << (15 - ROW_SHIFT_2));
+        I16x32::transpose_groups8(core::array::from_fn(|i| {
+            I16x32(_mm512_mulhrs_epi16(rows[base + i].0, shift))
+        }))
+    };
+    let [a, b, c, d] = core::array::from_fn(|group| transpose(group * LIVE));
+    let columns: [I16x32; SIDE] = core::array::from_fn(|i| {
+        let lane = i % LIVE;
+        let args = (a[lane], b[lane], c[lane], d[lane]);
+        match i / LIVE {
+            0 => join_tiles::<0x00>(args.0, args.1, args.2, args.3),
+            1 => join_tiles::<0x55>(args.0, args.1, args.2, args.3),
+            2 => join_tiles::<0xaa>(args.0, args.1, args.2, args.3),
+            _ => join_tiles::<0xff>(args.0, args.1, args.2, args.3),
+        }
+    });
+    finish_columns(columns, dst, stride)
 }
 
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -196,7 +242,9 @@ fn finish_columns<const ACTIVE: usize>(
         return false;
     }
     let mut output = [<I16x32 as InverseLanes>::splat(0); SIDE];
-    if ACTIVE == LIVE {
+    if ACTIVE == SIDE {
+        idct32_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+    } else if ACTIVE == LIVE {
         idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS);
     } else {
         idct32_low16_half_scheduled(&input, &mut output, &COSPI_12, BITS);

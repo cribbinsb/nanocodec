@@ -60,7 +60,7 @@ unsafe fn add_32x32(
     // exact low-square extent for DCT_DCT.
     unsafe {
         if (vertical, horizontal) == (Kernel1d::Dct, Kernel1d::Dct)
-            && matches!(nonzero_rows, 8 | 16)
+            && matches!(nonzero_rows, 8 | 16 | 32)
         {
             crate::txfm::avx512_inverse32::sparse32(coeffs, dst, stride, nonzero_rows);
         } else {
