@@ -278,3 +278,14 @@ gate.partial_transform_min_quantizer = 0.5
 # --unify (draw 2026-11-30, 62 clips): score -0.24, upper bound +0.05 (dJ +0.37 %, dCPU
 # -1.1 % on both chips).
 persist.reuse = 0
+
+# The engine's uniform first key (docs/handoff/key-frame-size.md) does not pay at veryfast: its
+# stage-1 end-rung check (2026-11-30, 15 clips, c8i / c8g, the landed build against the one
+# before) scored +2.71 / +2.61 (dJ -0.70 %, dCPU +5.95 / +5.79 %), over the +0.3 key-size
+# allowance. This rung keeps its earlier first key: no frame cap and no refinement, the codec's
+# earlier prior.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0
+rate.first_key_refine_qp = 0
+rate.first_key_bits_per_pixel = 0.03

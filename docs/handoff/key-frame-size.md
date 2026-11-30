@@ -377,6 +377,19 @@ key/P are shown, not a ratio to the references. Main before the landing → the 
   changes). No backend has that path today; it is a per-codec engineering task. Until then
   VP9 keeps its old first key.
 
+**End-rung stage-1 checks** (`devscreen --stage1-only --key-size`, the landed build against the
+one before, draw 2026-11-30, 15 clips, both chips; mean score):
+- H.264: veryfast **+0.83** (dJ +0.66 %, dCPU +0.46 %), so pinned off; slower -0.35.
+- HEVC: faster -0.26, veryslow -1.01.
+- VVC: faster -0.46, veryslow +0.30 (at the allowance; dJ +0.31 %).
+- AV1: veryfast **+2.76** (dJ -0.70 %, dCPU +5.9 %), so pinned off; slower +0.27.
+- AV2: faster -0.28, slower +0.00.
+- H.264 and AV1 veryfast keep their earlier first key (no frame cap, no refinement, the earlier
+  prior) in their preset files. Their neighbours from faster on take the uniform setup, which
+  is monotone.
+- The AV1 veryfast cost is the refinement's CPU (the old remediation row said +7.3 %); H.264
+  veryfast's is quality.
+
 ### The allocation curve at the uniform setup (2026-11-30, free)
 
 - **Build and conditions:** the landed build fd8df4abe (VP9 with the bundle and its prior by
