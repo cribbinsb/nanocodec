@@ -2,8 +2,8 @@
 //! kernel (`src/x86/looprestoration_avx512.asm`, BSD-2-Clause).
 
 use super::{
-    B_ROUND, BLEND_SHIFT, Kept, MTABLE_BITS, ONE_ROW_SHIFT, STEP, Single, Statistics, Sums,
-    TWO_ROW_SHIFT, X_BITS,
+    B_ROUND, BLEND_SHIFT, Kept, MTABLE_BITS, ONE_ROW_SHIFT, PACKED_X_BITS, STEP, Single,
+    Statistics, Sums, TWO_ROW_SHIFT, X_BITS,
 };
 use crate::av1_restoration::self_guided::{RECIP_BITS, SGR_PARAMS, x_by_xplus1};
 use core::arch::x86_64::{
@@ -31,7 +31,7 @@ const FACTORS: [u8; 256] = {
 
 // The largest stencil has total weight 32. Its 32 * 255 factors
 // fit 13 bits, leaving a signed 19-bit field for the projected delta.
-const PACKED_X_BITS: u32 = 13;
+
 const MAX_STENCIL_WEIGHT: u64 = 32;
 
 const fn projection_fits() -> bool {
@@ -59,7 +59,10 @@ const fn projection_fits() -> bool {
                     // Cauchy–Schwarz gives (sum - n*q)^2 <= (n-1)*p.
                     // Also p*s < (z + 1/2)*2^MTABLE_BITS. At z=255,
                     // the factor is zero irrespective of the variance.
-                    let x = FACTORS[z] as u64;
+                    // The AVX2 reciprocal error can move the rounded
+                    // factor by at most one. Its explicit cap is 255.
+                    let factor = FACTORS[z];
+                    let x = factor.saturating_add(1) as u64;
                     let scaled_p = (2 * z as u64 + 1) << (MTABLE_BITS - 1);
                     if x * x * (count - 1) * scaled_p
                         >= limit * limit * count * count * scale as u64
@@ -203,7 +206,7 @@ pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) 
         let x = lookup_complement(z);
         let b = _mm512_add_epi32(
             _mm512_mullo_epi32(_mm512_madd_epi16(sum, reciprocal), x),
-            _mm512_set1_epi32(B_ROUND << (PACKED_X_BITS - X_BITS as u32)),
+            _mm512_set1_epi32(B_ROUND << (PACKED_X_BITS - X_BITS)),
         );
         let packed = _mm512_or_si512(
             _mm512_and_si512(b, _mm512_set1_epi32(-1 << PACKED_X_BITS)),
@@ -295,7 +298,10 @@ unsafe fn radius2<const BETWEEN: bool>(
 fn project_packed(values: __m512i, pixels: __m512i) -> __m512i {
     let x = _mm512_and_si512(values, _mm512_set1_epi32((1 << PACKED_X_BITS) - 1));
     let product = _mm512_madd_epi16(x, pixels);
-    _mm512_sub_epi32(values, _mm512_slli_epi32::<PACKED_X_BITS>(product))
+    _mm512_sub_epi32(
+        values,
+        _mm512_slli_epi32::<{ PACKED_X_BITS as u32 }>(product),
+    )
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -335,13 +341,13 @@ pub(super) unsafe fn mix_row<const BETWEEN: bool>(
             let factors3 = radius1(packed3, three, col);
             let d5 = project_packed(factors5, pixels);
             let d5 = if BETWEEN {
-                _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(d5)
+                _mm512_srai_epi32::<{ (PACKED_X_BITS + TWO_ROW_SHIFT) as u32 }>(d5)
             } else {
-                _mm512_srai_epi32::<{ PACKED_X_BITS + ONE_ROW_SHIFT as u32 }>(d5)
+                _mm512_srai_epi32::<{ (PACKED_X_BITS + ONE_ROW_SHIFT) as u32 }>(d5)
             };
-            let d3 = _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(project_packed(
-                factors3, pixels,
-            ));
+            let d3 = _mm512_srai_epi32::<{ (PACKED_X_BITS + TWO_ROW_SHIFT) as u32 }>(
+                project_packed(factors3, pixels),
+            );
             let d3 = _mm512_slli_epi32::<16>(d3);
             let pair = _mm512_mask_blend_epi16(0xaaaa_aaaa, d5, d3);
             let delta = _mm512_srai_epi32::<{ (BLEND_SHIFT + 2) as u32 }>(_mm512_add_epi32(
@@ -375,9 +381,9 @@ pub(super) unsafe fn single_row(
             };
             let delta = project_packed(factors, pixels);
             let delta = if kind == Single::FiveOn {
-                _mm512_srai_epi32::<{ PACKED_X_BITS + ONE_ROW_SHIFT as u32 }>(delta)
+                _mm512_srai_epi32::<{ (PACKED_X_BITS + ONE_ROW_SHIFT) as u32 }>(delta)
             } else {
-                _mm512_srai_epi32::<{ PACKED_X_BITS + TWO_ROW_SHIFT as u32 }>(delta)
+                _mm512_srai_epi32::<{ (PACKED_X_BITS + TWO_ROW_SHIFT) as u32 }>(delta)
             };
             let proj = _mm512_srai_epi32::<{ BLEND_SHIFT as u32 }>(_mm512_add_epi32(
                 round,

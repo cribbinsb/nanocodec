@@ -23,7 +23,7 @@
 //!   above them. A neighbourhood weighted by 16 then still fits each field
 //!   (`16 · 255 < 2^12`), so the weighted sums of both are one add; radius 1
 //!   normally splits its 32 weights into two halves (222 + 343 of a box
-//!   row each side). Ice Lake packs all 32 weights and keeps the projection
+//!   row each side). The x86 kernels pack all 32 weights and keeps the projection
 //!   difference in a signed modular field.
 //! - **No filtered rows.** With `A = 256 − x` the filtered sample is
 //!   `16 · src + ((Σ B − Σ x · src + round) >> 9)`, so the projection works
@@ -64,7 +64,7 @@ pub(super) struct SumRow {
 }
 
 /// The `x` and `B` sums kept between output rows: the radius-2 565 rows
-/// (`x`, `B`, or both packed in the first row on Ice Lake), or the
+/// (`x`, `B`, or both packed in the first row on x86), or the
 /// radius-1 222 row and one 343 row (packed).
 pub(super) type Kept = (*mut i32, *mut i32);
 
