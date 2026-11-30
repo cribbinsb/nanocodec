@@ -583,6 +583,8 @@ ARM_FILE = "arm.json"
 
 #: The suffix of an adoption screen's stage-2 runs (stage 1's name plus this).
 STAGE2_SUFFIX = "-s2"
+#: `--stage1-only`'s verdict for a check whose stage-1 mean is within the allowance.
+STAGE1_PASS = "STAGE 1 PASS"
 
 
 def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | None,
@@ -1067,6 +1069,12 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         decision = adoption.decide(judged["chips"], k, final=False, allowance=allowance,
                                    classes=classes)
         print(f"{arm.preset} {' '.join(arm.params)}: stage 1, {decision.reason}", flush=True)
+    if decision is not None and decision.continues and getattr(a, "stage1_only", False):
+        judged["verdict"] = STAGE1_PASS
+        judged.update({"decision": decision.as_dict(), "retried": retried, "stages": stages,
+                       "draw": {"seed": stage["seed"], "families": stage["families"],
+                                "clips": sorted(planned)}})
+        return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
     if decision is not None and decision.continues:
         later = stage2_runs(a, arm, commit, runs, stage, builds)
         stages["2"] = {s: str(r) for s, r in later.items()}
@@ -1262,6 +1270,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--key-size", action="store_true",
                    help="a change that makes key frames smaller: accepted up to a score of "
                         f"+{adoption.KEY_SIZE_ALLOWANCE} (owner, 2026-11-29)")
+    p.add_argument("--stage1-only", action="store_true",
+                   help="an adoption screen's stage 1 alone (an end-rung check of a change already "
+                        "adopted at medium): its clips' mean against the allowance, STAGE 1 PASS or "
+                        "DOES NOT IMPROVE; never an adoption")
     p.add_argument("--unify", action="store_true",
                    help="a unification move (a setting made uniform across codecs or monotone "
                         "along a ladder, a special case removed): accepted up to a score of "
