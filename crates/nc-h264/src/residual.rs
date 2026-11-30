@@ -291,10 +291,14 @@ impl<F: Fn(usize) -> usize, G: Fn(usize) -> usize> BinRun for SignificanceAndLev
         } = self;
         let last = (u64::BITS - 1 - significant.leading_zeros()) as usize;
         for i in 0..last {
-            let coded = (significant >> i) & 1 != 0;
-            cabac.encode_decision(contexts.significant + significant_inc(i), coded);
-            if coded {
+            let context = contexts.significant + significant_inc(i);
+            // Give each branch a constant bin so the inlined sink can
+            // specialize both the probability transition and the range update.
+            if (significant >> i) & 1 != 0 {
+                cabac.encode_decision(context, true);
                 cabac.encode_decision(contexts.last + last_inc(i), false);
+            } else {
+                cabac.encode_decision(context, false);
             }
         }
         // The flags of the final scan position are never coded (it is
