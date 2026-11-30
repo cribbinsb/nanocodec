@@ -188,6 +188,7 @@ pub struct Dsp {
     av1_directional: crate::av1_intra::DirectionalFn,
     av1_smooth_paeth: crate::av1_intra::SmoothPaethFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
+    vp9_magnitude_limit: crate::vp9_quant::MagnitudeLimitFn,
     vp9_intra: crate::vp9_intra::PredictFn,
     h264_intra_4x4: crate::h264_intra::four::Kernels,
     h264_intra_8x8: crate::h264_intra::PredictFn,
@@ -345,6 +346,7 @@ impl Dsp {
             av1_directional: crate::av1_intra::directional(isa),
             av1_smooth_paeth: crate::av1_intra::smooth_paeth(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
+            vp9_magnitude_limit: crate::vp9_quant::magnitude_limit_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
             h264_intra_4x4: crate::h264_intra::four::Kernels::for_isa(isa),
             h264_intra_8x8: crate::h264_intra::kernel(isa),
@@ -381,6 +383,7 @@ impl Dsp {
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
         dsp.vp9_inverse = crate::vp9_inverse::kernel(Isa::Avx512);
         dsp.vp9_mc = crate::vp9_mc_simd::kernel(Isa::Avx512);
+        dsp.vp9_magnitude_limit = crate::vp9_quant::magnitude_limit_kernel(Isa::Avx512);
         dsp.vp9_inverse_add = crate::vp9_inverse::add_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
         sao::avx512::install(&mut dsp.sao);
@@ -7019,6 +7022,15 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels read only
         // within the slice.
         unsafe { (self.vp9_largest_magnitude)(coefficients) }
+    }
+
+    /// Whether all VP9 transform coefficients have magnitude at most `limit`.
+    #[must_use]
+    pub fn vp9_coefficients_within_limit(&self, coefficients: &[i16], limit: u32) -> bool {
+        let limit = limit.min(u32::from(u16::MAX)) as u16;
+        // SAFETY: the table matches the checked CPU ISA; the kernel reads
+        // only within the slice.
+        unsafe { (self.vp9_magnitude_limit)(coefficients, limit) }
     }
 
     /// VP9 intra prediction of a `side`x`side` transform block (4, 8, 16 or

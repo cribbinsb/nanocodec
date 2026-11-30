@@ -330,8 +330,7 @@ impl PlaneQuantization {
         // is cheaper than the vector quantizer for the many all-zero blocks
         // (without it: +2.3% encode CPU, crowd 720p q230), although x86
         // callgrind counts it, with the zero fill, as a loss.
-        let largest = dsp.vp9_largest_magnitude(&coefficients[..area]);
-        if largest <= self.zero_limit() {
+        if dsp.vp9_coefficients_within_limit(&coefficients[..area], self.zero_limit()) {
             return false;
         }
         dsp.vp9_quantize(
