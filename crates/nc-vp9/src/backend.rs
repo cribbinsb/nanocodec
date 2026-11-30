@@ -4198,14 +4198,22 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
 /// (VP9 §6.4.19): without 1/8 precision (`allow_hp` and a small nearest
 /// vector) an odd difference cannot be coded, nor one past `MV_CLASS_10`
 /// (±2048 samples), which a vector and a nearest vector of opposite sign
-/// reach on wide pictures (1080p and up). Mode choices offer NEWMV only
-/// where this holds ([`cheapest_inter_mode`], the stress chooser), so the
-/// writer never meets a difference it cannot code.
+/// reach on wide pictures (1080p and up). The vector itself must also lie
+/// strictly inside `MV_LOW` / `MV_UPP` (`motion::MV_LIMIT`): a far nearest
+/// vector plus an in-range difference can leave it, and libvpx then rejects
+/// the frame as corrupt (a 2562-wide frame with the final decision stage on).
+/// Mode choices offer NEWMV only where this holds ([`cheapest_inter_mode`],
+/// the stress chooser), so the writer never meets a vector it cannot code.
 fn new_mv_codable(refs: &MvRefs, mv: Mv, allow_hp: bool) -> bool {
     let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
     let in_range = |v: i32| (-motion::MAX_DIFFERENCE..=motion::MAX_DIFFERENCE).contains(&v);
-    (usehp || (dr & 1 == 0 && dc & 1 == 0)) && in_range(dr) && in_range(dc)
+    let valid = |v: i32| v > -motion::MV_LIMIT && v < motion::MV_LIMIT;
+    (usehp || (dr & 1 == 0 && dc & 1 == 0))
+        && in_range(dr)
+        && in_range(dc)
+        && valid(mv.row)
+        && valid(mv.col)
 }
 
 fn cheapest_inter_mode(
@@ -4520,6 +4528,24 @@ mod tests {
         assert!(!new_mv_codable(&refs, refs.near, false));
         assert!(new_mv_codable(&refs, refs.near, true));
         assert!(new_mv_codable(&refs, Mv { row: 2, col: 8 }, false));
+    }
+
+    #[test]
+    fn a_vector_outside_the_decoders_bound_is_not_new_mv() {
+        // psy-rd branch, 2026-11-28: a far nearest vector plus a small
+        // difference reached MV_UPP and libvpx marked the frame corrupt.
+        let refs = MvRefs {
+            nearest: Mv {
+                row: -16_380,
+                col: 16_380,
+            },
+            near: Mv::ZERO,
+            mode_context: 0,
+        };
+        let codable = |row, col| new_mv_codable(&refs, Mv { row, col }, false);
+        assert!(codable(-16_382, 16_382));
+        assert!(!codable(-16_380, 16_384));
+        assert!(!codable(-16_384, 16_380));
     }
 
     #[test]

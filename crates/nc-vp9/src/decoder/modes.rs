@@ -20,8 +20,6 @@ use crate::transform::TxSize;
 use crate::tree;
 use crate::types::{IntraMode, Mv};
 
-/// `MV_LOW` / `MV_UPP`: decoded vectors lie strictly inside.
-const MV_LIMIT: i32 = 1 << 14;
 /// `counter_to_context` of the summed neighbour mode counters
 /// (`INVALID_CASE` entries cannot occur).
 const COUNTER_TO_CONTEXT: [usize; 19] = [2, 3, 4, 1, 3, 0, 0, 0, 0, 5, 5, 0, 5, 0, 0, 0, 0, 0, 6];
@@ -529,7 +527,7 @@ impl<T: nc_dsp::Pixel> FrameDecoder<'_, T> {
                         row: best[r].row + dr,
                         col: best[r].col + dc,
                     };
-                    let valid = |v: i32| v > -MV_LIMIT && v < MV_LIMIT;
+                    let valid = |v: i32| v > -motion::MV_LIMIT && v < motion::MV_LIMIT;
                     if !valid(mvs[r].row) || !valid(mvs[r].col) {
                         return Err(DecodeError::Malformed("VP9 motion vector range"));
                     }
