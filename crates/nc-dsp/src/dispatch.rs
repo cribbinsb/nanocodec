@@ -3959,6 +3959,11 @@ impl Dsp {
     /// # Panics
     ///
     /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    #[allow(
+        clippy::inline_always,
+        reason = "per row of the shared zero-residual test; out of line its checks and dispatch were ~60 x86 instructions a call (callgrind 2026-11-30)"
+    )]
+    #[inline(always)]
     pub fn variance_8x8_row(
         &self,
         src: &PlaneView<'_>,
