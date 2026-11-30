@@ -501,6 +501,10 @@ try:
             picker.select_option('vvc')
         page.locator('.preset').nth(1).select_option('fast')
         page.locator('[data-source="scene"]').click()
+        # Changed while paused, the comparison restarts paused on the scene's first
+        # instant both views show (app.js "Stepping and seeking"); Resume plays it.
+        page.wait_for_function("window.workerConfigs.slice(-2).every(c => c.codec === 'vvc') && document.querySelector('#runtime-label').textContent === 'Paused'", timeout=60000)
+        page.locator('#pause').click()
         page.evaluate('window.workerFrames.length = 0')
         page.wait_for_function("window.workerConfigs.slice(-2).every(c => c.codec === 'vvc') && window.workerFrames.length >= 12", timeout=60000)
         assert page.evaluate(f"window.workerFrames.every(f => f.format === '{frame_format}' && f.width === 384 && f.height === 216)")

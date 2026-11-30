@@ -21,6 +21,21 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Keyboard shortcuts; paused stays paused (2026-11-30, demo-keys2)
+
+Owner request: frame stepping from the keyboard, and a setting changed while paused must not
+start playback. `web/shortcuts.js` maps keys to actions (unit test `shortcuts.test.js`);
+app.js does them (`stepBy`, `seek`, `home`, `togglePlayback`). Design (app.js file comment,
+web/README.md): one mechanism, `seekTo`, codes every tick up to a target unpaced and pauses
+there; a step back, Home or any restart while held (paused, stepping) restarts the
+comparison with that target (`heldTick`, `seekTarget`). Backward stepping re-encodes from the
+start, not from the last key: re-decoding stored packets would show the old stream but the
+live encoders would still sit at the later frame, so stepping on or playing would need a
+second, replayed encoder state; a full re-encode is exact (sources are exact, so the same
+pictures and numbers, checked by `web/tests/keyboard-steps.py` on coded size and PSNR per
+view) and costs one pass up to the target, bounded by one loop for a looping clip. Webcam
+(and a file sampled while it plays): forward only.
+
 ## RTP link and loss resilience (2026-11-27, demo-rtp)
 
 Owner request: show the RTP feature and our loss resilience in the demo. Each live view
