@@ -27,6 +27,9 @@ use super::mask::av1_difference_weight_mask_at;
 use super::{av1_compound_bias, inter_post_round, round2};
 use crate::simd::{I16FilterLanes, I16Lanes};
 
+#[cfg(target_arch = "x86_64")]
+mod mask_icl;
+
 const MAX_BLOCK: usize = 128;
 const DISTANCE_BITS: u32 = 4;
 const DIFFERENCE_BASE: i16 = 38;
@@ -1117,7 +1120,12 @@ pub(super) mod x86 {
         crate::simd::avx512_i16::I16x32
     );
     pub(crate) use avx2_impl::AVX2_BLENDS;
-    pub(crate) use avx512_impl::AVX512_BLENDS;
+    pub(super) const AVX512_MASK_FALLBACK: super::BlendMaskFn<u16> =
+        avx512_impl::AVX512_BLENDS.mask;
+    pub(crate) const AVX512_BLENDS: super::HighBlendFns = super::HighBlendFns {
+        mask: super::mask_icl::blend,
+        ..avx512_impl::AVX512_BLENDS
+    };
 }
 
 #[cfg(target_arch = "aarch64")]
