@@ -2809,7 +2809,7 @@ impl Av1Backend {
         // CfL depends on reconstructed luma, so choose it after coding Y.
         let (luma, tx_split, luma_leaves) = if still_skipped {
             let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
-            (luma, TxSplit::NONE, Vec::new())
+            (luma, TxSplit::NONE, LumaLeaves::EMPTY)
         } else {
             self.code_luma(block, &prediction, is_inter, source, recon)
         };
@@ -2861,7 +2861,7 @@ impl Av1Backend {
 
         // A skipped block codes no tree: its transform is the block.
         let (tx_split, luma_leaves) = if skip {
-            (TxSplit::NONE, Vec::new())
+            (TxSplit::NONE, LumaLeaves::EMPTY)
         } else {
             (tx_split, luma_leaves)
         };
@@ -3186,6 +3186,45 @@ struct LumaLeaf {
     eob: usize,
     /// Start of its levels in `Scratch::tree_levels`.
     offset: usize,
+}
+
+impl LumaLeaf {
+    const ZERO: Self = Self {
+        dx: 0,
+        dy: 0,
+        log2: 0,
+        eob: 0,
+        offset: 0,
+    };
+}
+
+/// Stack-allocated coded leaves of a split luma block (at most 16).
+#[derive(Debug, Clone, Copy)]
+struct LumaLeaves {
+    items: [LumaLeaf; 16],
+    len: usize,
+}
+
+impl LumaLeaves {
+    const EMPTY: Self = Self {
+        items: [LumaLeaf::ZERO; 16],
+        len: 0,
+    };
+
+    #[inline]
+    fn push(&mut self, leaf: LumaLeaf) {
+        self.items[self.len] = leaf;
+        self.len += 1;
+    }
+}
+
+impl core::ops::Deref for LumaLeaves {
+    type Target = [LumaLeaf];
+
+    #[inline]
+    fn deref(&self) -> &[LumaLeaf] {
+        &self.items[..self.len]
+    }
 }
 
 /// The non-zero levels of a transform block coded up to `eob` (none past
@@ -4237,7 +4276,7 @@ impl Av1Backend {
         is_inter: bool,
         source: &Picture,
         recon: &mut Picture,
-    ) -> (PlaneResidual, TxSplit, Vec<LumaLeaf>) {
+    ) -> (PlaneResidual, TxSplit, LumaLeaves) {
         let (split, prediction_sse) = if is_inter {
             self.choose_tx_split(block, prediction, source, recon)
         } else {
@@ -4252,7 +4291,7 @@ impl Av1Backend {
                 recon,
                 prediction_sse,
             );
-            return (luma, split, Vec::new());
+            return (luma, split, LumaLeaves::EMPTY);
         }
         if prediction_sse.is_none() {
             self.predict_plane(block, PlaneIndex::Y, prediction, recon);
@@ -4539,7 +4578,7 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
         split: TxSplit,
-    ) -> Vec<LumaLeaf> {
+    ) -> LumaLeaves {
         let policy = self.forward_policy(true);
         // Quarter levels the split decision already quantised, if this tree
         // is exactly its one-level split.
@@ -4559,8 +4598,13 @@ impl Av1Backend {
         let headroom = self.lambda_scale > 1.0;
         let planned_min_level = self.planned_min_level(PlaneIndex::Y);
         let mut offset = 0;
-        let mut leaves = Vec::with_capacity(4);
-        for (index, (dx, dy, log2)) in split.leaves(block.log2_size()).into_iter().enumerate() {
+        let mut leaves = LumaLeaves::EMPTY;
+        for (index, &(dx, dy, log2)) in split
+            .leaves(block.log2_size())
+            .as_slice()
+            .iter()
+            .enumerate()
+        {
             let tx = TxSize::from_log2(log2).expect("supported transform size");
             let t = tx.size();
             let coded_area = tx.coded_area();
@@ -6124,26 +6168,53 @@ impl Av1Backend {
                 }
                 _ => false,
             };
+        let uncoded = PlaneResidual::uncoded(tx);
+        let inter = matches!(
+            prediction,
+            Prediction::Inter { .. } | Prediction::Compound(_)
+        );
         // Full SSE preserves mean residual energy; variance is unsafe here.
-        let mut pre_tx_sse = prediction_sse.or_else(|| {
-            if plane == PlaneIndex::Y {
-                self.known_luma_stats(block, prediction)
-                    .map(|stats| stats.sse)
-            } else {
-                None
-            }
-        });
-        let pre_tx_skip = plane == PlaneIndex::Y
+        let mut pre_tx_sse = prediction_sse;
+        if plane == PlaneIndex::Y
             && self.pre_tx_skip_enabled()
-            && match prediction {
-                Prediction::Inter { mv, .. } => {
-                    let sse = pre_tx_sse
-                        .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
-                    pre_tx_sse = Some(sse);
-                    self.skip_luma_before_transform(block, *mv, sse, &src, &dst.as_view())
-                }
-                _ => false,
-            };
+            && let Prediction::Inter { mv, .. } = prediction
+        {
+            let sse = pre_tx_sse
+                .or_else(|| self.known_luma_stats(block, prediction).map(|s| s.sse))
+                .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
+            pre_tx_sse = Some(sse);
+            if self.skip_luma_before_transform(block, *mv, sse, &src, &dst.as_view()) {
+                return uncoded;
+            }
+        }
+        // SVT light-PD1 shortcut for inter chroma (`mds3` module docs),
+        // decided from the samples before quantizer/trellis setup or residual.
+        if inter
+            && plane != PlaneIndex::Y
+            && mds3::skip_chroma_residual(
+                &self.dsp,
+                &src,
+                &dst.as_view(),
+                width,
+                self.chroma_skip_sad_num,
+            )
+            && (self.params.chroma_skip_zero_scale <= 0.0
+                || !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
+                || residual_quantises_to_zero(
+                    &self.dsp,
+                    width,
+                    &src,
+                    &dst.as_view(),
+                    floored_zero_limits(
+                        self.zero_limits(plane),
+                        width,
+                        self.params.chroma_skip_min_error,
+                    ),
+                    self.params.chroma_skip_zero_scale,
+                ))
+        {
+            return uncoded;
+        }
         let transform_rd_context =
             (needs_distortion && self.params.transform_rd_skip >= 0.5).then(|| {
                 let span = Self::plane_units(block, 0);
@@ -6152,25 +6223,18 @@ impl Av1Backend {
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
-        let chroma_skip_limits = (plane != PlaneIndex::Y
-            && self.params.chroma_skip_zero_scale > 0.0)
-            .then(|| self.zero_limits(plane));
-        let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);
         // The rate trim is a square-transform tool.
         let rd_trim = self
             .rd_trim_for(plane, prediction)
             .filter(|_| tx.is_square());
+        let planned_min_level = if headroom {
+            self.planned_min_level(plane)
+        } else {
+            0
+        };
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
-        let inter = matches!(
-            prediction,
-            Prediction::Inter { .. } | Prediction::Compound(_)
-        );
-        let uncoded = PlaneResidual::uncoded(tx);
-        if pre_tx_skip {
-            return uncoded;
-        }
         let cached = match (plane, prediction) {
             // The mode search's levels are its DCT's.
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
@@ -6220,31 +6284,6 @@ impl Av1Backend {
                 QuantizedBlock::Count(cached.nonzero)
             }
         } else {
-            // SVT light-PD1 shortcut for inter chroma (`mds3` module docs),
-            // decided from the samples before any residual is formed.
-            if inter
-                && plane != PlaneIndex::Y
-                && mds3::skip_chroma_residual(
-                    &self.dsp,
-                    &src,
-                    &dst.as_view(),
-                    width,
-                    self.chroma_skip_sad_num,
-                )
-                && chroma_skip_limits.is_none_or(|limits| {
-                    !width.is_multiple_of(ZERO_TEST_MIN_SIDE)
-                        || residual_quantises_to_zero(
-                            &self.dsp,
-                            width,
-                            &src,
-                            &dst.as_view(),
-                            floored_zero_limits(limits, width, self.params.chroma_skip_min_error),
-                            self.params.chroma_skip_zero_scale,
-                        )
-                })
-            {
-                return uncoded;
-            }
             self.dsp
                 .residual(size, &src, &dst.as_view(), &mut scratch.residual, width);
             if transform_rd_context.is_some() || trellis.is_some() || rd_trim.is_some() {
@@ -6344,8 +6383,12 @@ impl Av1Backend {
         // The pre-transform gate already measured this exact prediction.
         // Forward transform and quantisation only modify coefficient scratch.
         let sse_predicted = needs_distortion.then(|| {
-            pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
+            pre_tx_sse
+                .or_else(|| self.known_luma_stats(block, prediction).map(|s| s.sse))
+                .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
         });
+        let scratch = &mut self.scratch;
+        let levels = &mut scratch.levels[plane as usize][..coded_area];
         let dequant = &mut scratch.dequant[..coded_area];
         // The DCT's inverses read only the EOB's extent (its DC alone at
         // eob 1); the other types' inverse reads the whole coded block.

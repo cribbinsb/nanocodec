@@ -185,18 +185,69 @@ impl TxSplit {
         split: false,
         quadrants: [false; 4],
     };
+}
 
-    /// The leaf transforms of a block of side `block_log2`, in coding order
+/// Stack-allocated leaf list of a [`TxSplit`] (at most 16 leaves).
+#[derive(Debug, Clone, Copy)]
+pub struct TxLeaves {
+    items: [(usize, usize, u8); 16],
+    len: usize,
+}
+
+impl TxLeaves {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            items: [(0, 0, 0); 16],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, item: (usize, usize, u8)) {
+        self.items[self.len] = item;
+        self.len += 1;
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn as_slice(&self) -> &[(usize, usize, u8)] {
+        &self.items[..self.len]
+    }
+}
+
+impl core::ops::Deref for TxLeaves {
+    type Target = [(usize, usize, u8)];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a TxLeaves {
+    type Item = &'a (usize, usize, u8);
+    type IntoIter = core::slice::Iter<'a, (usize, usize, u8)>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl TxSplit {
+    /// Leaves of a square `block_log2` block's transform tree in coding order
     /// (recursive raster, AV1 §5.11.35 `transform_tree`): (x offset, y
     /// offset, log2 side) in luma samples.
     #[must_use]
-    pub fn leaves(self, block_log2: u8) -> Vec<(usize, usize, u8)> {
+    pub fn leaves(self, block_log2: u8) -> TxLeaves {
+        let mut out = TxLeaves::new();
         if !self.split {
-            return vec![(0, 0, block_log2)];
+            out.push((0, 0, block_log2));
+            return out;
         }
         let half = block_log2 - 1;
         let step = 1_usize << half;
-        let mut out = Vec::with_capacity(16);
         for (i, &quadrant) in self.quadrants.iter().enumerate() {
             let (qx, qy) = ((i % 2) * step, (i / 2) * step);
             if quadrant && half > TX_4X4_LOG2 {
@@ -242,8 +293,8 @@ mod tests {
         };
         let leaves = tree.leaves(5);
         assert_eq!(
-            leaves,
-            vec![
+            leaves.as_slice(),
+            &[
                 (0, 0, 4),
                 (16, 0, 3),
                 (24, 0, 3),
@@ -253,7 +304,7 @@ mod tests {
                 (16, 16, 4)
             ]
         );
-        assert_eq!(TxSplit::NONE.leaves(6), vec![(0, 0, 6)]);
+        assert_eq!(TxSplit::NONE.leaves(6).as_slice(), &[(0, 0, 6)]);
     }
 
     #[test]
