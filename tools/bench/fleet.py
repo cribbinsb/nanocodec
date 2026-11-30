@@ -1616,6 +1616,8 @@ def prune(run: Path, series: str, modes: tuple[str, ...] = ("qp",)) -> tuple[int
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.retention import guard
     base = run / "series" / series
+    if not (base / "encodes.jsonl").exists():  # nothing coded (a cancelled pool request)
+        return 0, 0
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     encodes = {}
     for line in (base / "encodes.jsonl").read_text().splitlines():

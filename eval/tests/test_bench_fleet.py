@@ -735,3 +735,10 @@ def test_a_pool_slot_refused_at_the_stop_line_waits_instead_of_ending(monkeypatc
     once = types.SimpleNamespace(**{**vars(pool), "persistent": False, "stop": Stop()})
     fleet.slot(once, 0)
     assert once.stop.waits == 0
+
+
+def test_a_run_with_nothing_coded_prunes_nothing(tmp_path):
+    """2026-11-30: a fast front whose c8g request was cancelled died in prune, unreported."""
+    (tmp_path / "series" / "c8g").mkdir(parents=True)
+    (tmp_path / "jobs.json").write_text("[]")
+    assert fleet.prune(tmp_path, "c8g", modes=("cbr",)) == (0, 0)
