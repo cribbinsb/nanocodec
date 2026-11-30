@@ -602,20 +602,22 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
                     if plane == PlaneIndex::Y {
                         scratch.mask.clear();
                         scratch.mask.resize(luma.0 * luma.1, 0);
-                        kernels.av1_difference_weight_mask(
+                        kernels.av1_blend_difference(
                             (p0, p1),
                             inverse,
-                            luma,
+                            size,
                             &mut scratch.mask,
+                            &mut dst,
                         );
+                    } else {
+                        let mask = Av1Mask {
+                            data: &scratch.mask,
+                            stride: luma.0,
+                            sub_x,
+                            sub_y,
+                        };
+                        kernels.av1_blend_mask((p0, p1), mask, size, &mut dst);
                     }
-                    let mask = Av1Mask {
-                        data: &scratch.mask,
-                        stride: luma.0,
-                        sub_x,
-                        sub_y,
-                    };
-                    kernels.av1_blend_mask((p0, p1), mask, size, &mut dst);
                 }
             }
         }

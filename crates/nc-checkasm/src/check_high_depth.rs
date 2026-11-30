@@ -188,6 +188,8 @@ fn check_av1_mc(
         let mut avg = [vec![0u16; w * h], vec![0u16; w * h]];
         let mut dist = [vec![0u16; w * h], vec![0u16; w * h]];
         let mut dmask = [vec![0u8; w * h], vec![0u8; w * h]];
+        let mut fused = [vec![0u16; w * h], vec![0u16; w * h]];
+        let mut fused_masks = [vec![0u8; w * h], vec![0u8; w * h]];
         let weights = av1_distance_weights(1 + rng.below(20) as i32, 1 + rng.below(20) as i32);
         let inv = rng.below(2) == 1;
         for (k, kernels) in [cand, refer].into_iter().enumerate() {
@@ -196,11 +198,18 @@ fn check_av1_mc(
             let mut vd = PlaneViewMut::new(&mut dist[k], w, w, h).expect("vd");
             kernels.av1_blend_distance((cp0, cp1), weights, (w, h), &mut vd);
             kernels.av1_difference_weight_mask((cp0, cp1), inv, (w, h), &mut dmask[k]);
+            let mut vf = PlaneViewMut::new(&mut fused[k], w, w, h).expect("vf");
+            kernels.av1_blend_difference((cp0, cp1), inv, (w, h), &mut fused_masks[k], &mut vf);
         }
-        report.cases += 3;
+        report.cases += 5;
         if avg[0] != avg[1] || dist[0] != dist[1] || dmask[0] != dmask[1] {
             report.failures.push(format!(
                 "u16 AV1 compound avg/dist/diffmask {depth:?} {w}x{h}: differs"
+            ));
+        }
+        if fused_masks != dmask || fused[0] != fused[1] {
+            report.failures.push(format!(
+                "u16 AV1 fused difference {depth:?} {w}x{h}: differs"
             ));
         }
         // Mask blend (all 4 sub_x/sub_y combinations) + interintra + OBMC.

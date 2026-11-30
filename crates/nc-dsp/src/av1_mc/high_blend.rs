@@ -69,6 +69,17 @@ pub(crate) type DiffMaskFn = unsafe fn(
     depth: BitDepth,
 );
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) type BlendDifferenceFn = unsafe fn(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    inverse: bool,
+    size: (usize, usize),
+    mask: &mut [u8],
+    dst: &mut PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) -> bool;
+
 pub(crate) type BlendInterIntraFn<S> = unsafe fn(
     intra: &PlaneView<'_, S>,
     mask: Av1Mask<'_>,
@@ -89,6 +100,8 @@ pub(crate) struct HighBlendFns {
     pub distance: BlendDistFn<u16>,
     pub mask: BlendMaskFn<u16>,
     pub diff_mask: DiffMaskFn,
+    #[cfg(target_arch = "x86_64")]
+    pub blend_difference: Option<BlendDifferenceFn>,
     pub interintra: BlendInterIntraFn<u16>,
     pub obmc: BlendObmcFn<u16>,
     pub distance_u8: BlendDistFn<u8>,
@@ -102,6 +115,8 @@ pub(crate) const SCALAR_BLENDS: HighBlendFns = HighBlendFns {
     distance: scalar_dist::<u16>,
     mask: scalar_mask::<u16>,
     diff_mask: scalar_diff_mask,
+    #[cfg(target_arch = "x86_64")]
+    blend_difference: None,
     interintra: scalar_interintra::<u16>,
     obmc: scalar_obmc::<u16>,
     distance_u8: scalar_dist::<u8>,
@@ -1090,6 +1105,8 @@ macro_rules! isa_blends {
                 distance: distance::<u16>,
                 mask: mask_fn::<u16>,
                 diff_mask,
+                #[cfg(target_arch = "x86_64")]
+                blend_difference: None,
                 interintra: interintra::<u16>,
                 obmc: obmc::<u16>,
                 distance_u8: distance::<u8>,
@@ -1124,6 +1141,7 @@ pub(super) mod x86 {
         avx512_impl::AVX512_BLENDS.mask;
     pub(crate) const AVX512_BLENDS: super::HighBlendFns = super::HighBlendFns {
         mask: super::mask_icl::blend,
+        blend_difference: Some(super::mask_icl::blend_difference),
         ..avx512_impl::AVX512_BLENDS
     };
 }

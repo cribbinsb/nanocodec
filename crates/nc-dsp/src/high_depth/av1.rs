@@ -161,6 +161,17 @@ pub trait Av1Pixel: Sample {
         dst: &mut PlaneViewMut<'_, Self>,
     );
     #[doc(hidden)]
+    fn av1_try_blend_difference(
+        _kernels: DepthKernels<'_>,
+        _predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        _inverse: bool,
+        _size: (usize, usize),
+        _mask: &mut [u8],
+        _dst: &mut PlaneViewMut<'_, Self>,
+    ) -> bool {
+        false
+    }
+    #[doc(hidden)]
     fn av1_blend_distance(
         kernels: DepthKernels<'_>,
         predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
@@ -1178,6 +1189,27 @@ impl Av1Pixel for u16 {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn av1_try_blend_difference(
+        kernels: DepthKernels<'_>,
+        (p0, p1): (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        inverse: bool,
+        size: (usize, usize),
+        mask: &mut [u8],
+        dst: &mut PlaneViewMut<'_, u16>,
+    ) -> bool {
+        kernels
+            .dsp
+            .high
+            .av1_mc
+            .blend
+            .blend_difference
+            .is_some_and(|fuse| {
+                // SAFETY: dispatch matches this CPU and the leaf checks all spans.
+                unsafe { fuse(p0, p1, inverse, size, mask, dst, kernels.depth) }
+            })
+    }
+
     fn av1_blend_distance(
         kernels: DepthKernels<'_>,
         (p0, p1): (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
@@ -1528,6 +1560,27 @@ impl DepthKernels<'_> {
         dst: &mut PlaneViewMut<'_, T>,
     ) {
         T::av1_blend_distance(self, predictions, weights, size, dst);
+    }
+
+    /// Blend luma predictions by their difference and retain the mask for chroma.
+    pub fn av1_blend_difference<T: Av1Pixel>(
+        self,
+        predictions: (Av1CompoundPred<'_>, Av1CompoundPred<'_>),
+        inverse: bool,
+        size: (usize, usize),
+        mask: &mut [u8],
+        dst: &mut PlaneViewMut<'_, T>,
+    ) {
+        if !T::av1_try_blend_difference(self, predictions, inverse, size, mask, dst) {
+            self.av1_difference_weight_mask(predictions, inverse, size, mask);
+            let mask = Av1Mask {
+                data: mask,
+                stride: size.0,
+                sub_x: false,
+                sub_y: false,
+            };
+            self.av1_blend_mask(predictions, mask, size, dst);
+        }
     }
 
     /// [`av1_difference_weight_mask`](crate::av1_mc::mask::av1_difference_weight_mask) at this depth.
