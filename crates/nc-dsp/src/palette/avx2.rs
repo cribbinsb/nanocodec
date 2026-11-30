@@ -43,11 +43,12 @@ unsafe fn packed_rows<const W: usize>(
                     let packed = _mm_loadu_si128(src.cast());
                     let left = _mm_shuffle_epi8(table, packed);
                     let right = _mm_shuffle_epi8(table, _mm_srli_epi16::<4>(packed));
-                    let top: [u64; 2] = core::mem::transmute(_mm_unpacklo_epi8(left, right));
-                    let bottom: [u64; 2] = core::mem::transmute(_mm_unpackhi_epi8(left, right));
-                    for (row, pixels) in top.into_iter().chain(bottom).enumerate() {
-                        dst.add(row * stride).cast::<u64>().write_unaligned(pixels);
-                    }
+                    let [a, b]: [u64; 2] = core::mem::transmute(_mm_unpacklo_epi8(left, right));
+                    let [c, d]: [u64; 2] = core::mem::transmute(_mm_unpackhi_epi8(left, right));
+                    dst.cast::<u64>().write_unaligned(a);
+                    dst.add(stride).cast::<u64>().write_unaligned(b);
+                    dst.add(2 * stride).cast::<u64>().write_unaligned(c);
+                    dst.add(3 * stride).cast::<u64>().write_unaligned(d);
                 }
                 _ => {
                     let packed = _mm256_loadu_si256(src.cast());
