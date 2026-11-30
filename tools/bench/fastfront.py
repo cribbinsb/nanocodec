@@ -862,6 +862,9 @@ def describe(result: dict) -> str:
                      + ", ".join(label(r) for r in result["unpaired"]))
     for series, by_ref in result["chips"].items():
         refs = list(by_ref)
+        if all(by_ref[r]["mean_score_all"] is None for r in refs):
+            lines.append(f"\n{series}: no presets measured (its request was not coded)")
+            continue
         lines.append(f"\n{series}: score = dJ + k dCPU (%, negative = better) [95 % interval "
                      "over clips]; calls per codec only, when the front's interval excludes 0")
         lines.append(f"  {'preset':24s}" + "".join(f" | vs {label(r):22s} dJ    dCPU  score "
