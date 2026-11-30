@@ -88,7 +88,10 @@ analysis.zero_sads_from_pre = 1
 # static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88%
 # [-4.53, -3.28], no guard, every class better; CPU x86 +0.2%, Jetson -0.3%.
 decision.skip_no_refine_lambdas = 0.105
-analysis.one_position_sad_per_pixel = 0.667
+# The one-position SAD exit at faster's 1.3333334 (was 0.667, below faster's: a checkerboard
+# along the ladder). nceval.quick --unify, draw 2026-11-30, 62 clips, c8i / c8g: mean +0.07
+# (upper +0.18 under the +0.3 allowance), dJ +0.13 %, dCPU -0.20 / -0.15 %, no worst-clip flag.
+analysis.one_position_sad_per_pixel = 1.3333334
 h264.static_skip_chroma_scale = 1.56
 # Intra modes by coded cost (Default since 2026-11-13, study
 # h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
