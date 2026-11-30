@@ -125,6 +125,17 @@ What broke and was fixed:
   of its lane loads did not help. The SIMD128 table now filters the two planes one after the
   other with the single-plane kernel; WebKit then matched on the failing set twice. The
   exact instruction JSC gets wrong is not known; worth a WebKit bug report with the module.
+- WebKit: VP9 decoded wrong in 83 to 130 of the 305 libvpx vectors from the 11-29 nightly
+  on (the count varies run to run with OMG's tier-up timing; 0 on 11-28; every other engine,
+  the scalar build and `JSC_useOMGJIT=0` exact). The same bisection named
+  `nc_dsp::vp9_intra::simd128::predict`, which 3bbe46cf7 had specialised on a compile-time
+  side (4/8/16/32) into one 40 KB body; split per side, it named the 32x32 body.
+  SIMD128's 8-bit entry now takes the side at run time over the 96-sample border (its form
+  before 3bbe46cf7); WebKit then matched 305/305 three times, once with
+  `JSC_thresholdForOMGOptimize{AfterWarmUp,Soon}=50`. The native ISAs keep the per-side
+  constants. Bisect script: a range bisection of `JSC_wasmFunctionIndexRangeToCompile` over
+  `browser_engines.py conformance --only` with six failing streams (~12 runs of 4 s), the
+  index matched by body size to a `CARGO_PROFILE_WEB_STRIP=false` build.
 - NOT FIXED, WebKit (a known gap of the check since 2026-11-28): about 205 of 222 VVC
   streams decode wrong: most 10-bit ones (13 to 16 of them pass, varying by run) and five
   8-bit ones (8b420_A_2, 8b420_B_2, LOSSLESS_A_3, QUANT_C_2, QUANT_D_4; the same five on

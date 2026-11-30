@@ -26,7 +26,7 @@ use nc_common::{BitDepth, Sample};
 use super::{Vp9IntraEdges, Vp9IntraMode, avg2, avg3, dc_value};
 
 /// Longest border: D153's `2s` interleaved left averages plus `s − 2`.
-const BORDER_STRIPS: usize = 3;
+pub(super) const BORDER_STRIPS: usize = 3;
 
 /// Predict into `out` (row stride `side`), dispatching `side` to a compile-time
 /// constant so row copies, fills, and border buffers specialize cleanly.
@@ -48,7 +48,7 @@ pub(super) fn predict<T: Sample>(
 }
 
 #[inline(always)]
-fn predict_rows<T: Sample, const BORDER: usize>(
+pub(super) fn predict_rows<T: Sample, const BORDER: usize>(
     mode: Vp9IntraMode,
     side: usize,
     n: &Vp9IntraEdges<T>,
