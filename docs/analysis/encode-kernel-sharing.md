@@ -70,7 +70,7 @@ checkasm and 297/297 identity receipts: `docs/handoff/astra-kernels-20261117.md`
 | VVC rectangular DCT-II | `codec_txfm/vvc_forward*.rs` (431) | S A2 N W | HEVC line graphs | in VVC codec_txfm 7.0 / 6.4 | identical to HEVC (nested basis) | Already shared with HEVC |
 | VVC 64 forward | `vvc_tx64/` (351) | S, SIMD only for the 2x2 halve | 2x2 mean, HEVC 32-point, cosine repair | small | approximation glue | Keep (glue) |
 | VVC MTS DST7/DCT8 | `vvc_mts/` (657) | S A2 N W | dense matrix, i16 pairs (`pmaddwd`, `smull+addp`, `dot_i16x8`) | small | VVdeC tables | **Family pattern for dense transforms**; AV2 typed to adopt it |
-| AV2 DCT 4-64 | `av2_txfm/generic.rs`, `paired.rs`, `avx512.rs` | S A2 A5 (forward 16-64) N W | Partial butterfly with i16 column pairs. AVX2 and Ice Lake pack large odd row levels after a signed-word range check and keep the wide fallback. Paired and NEON vector loads reuse the checked input square. Forward scratch covers only the coded column outputs. | AV2 5.8 / 7.3 | integer matrix (35 where HEVC has 36, `av2_txfm/mod.rs:16`), columns first, shifts (1,10)..(3,14) | **Merge with HEVC**: basis table, pass order, shifts, clamps as parameters |
+| AV2 DCT 4-64 | `av2_txfm/generic.rs`, `paired.rs`, `avx512.rs` | S A2 A5 (forward 16-64) N W | Partial butterfly with i16 column pairs. AVX2 and Ice Lake pack large odd row levels after a signed-word range check and keep the wide fallback. Paired and NEON vector loads reuse the checked input square. Forward scratch covers only the coded column outputs. The NEON 32-point and retained 64-point column passes reuse each input group across two odd output dots. | AV2 5.8 / 7.3 | integer matrix (35 where HEVC has 36, `av2_txfm/mod.rs:16`), columns first, shifts (1,10)..(3,14) | **Merge with HEVC**: basis table, pass order, shifts, clamps as parameters |
 | AV2 typed (ADST/FDST/identity) | `av2_txfm/typed.rs`, `typed_lanes.rs` (545) | S A2 N W | dense matrix, i32 broadcast multiplies | small | AVM tables | Keep tables; adopt VVC MTS i16-pair technique |
 | VP9 hybrid (DCT/ADST 8,16) | `vp9_txfm.rs` (566), `vp9_txfm/adst.rs` (551) | **S only** | AV1 graphs with 14-bit `VP9_COSPI_64` | VP9 `transform::forward` (codec crate) 0.6 / 1.1 | same graph as AV1, 14-bit cosines (encoder side: rounding is free) | **Run the DCT half on AV1's SIMD lanes**; SIMD for ADST later |
 | VP9 4x4 DCT/ADST | `nc-vp9/src/hybrid.rs` (235) | S | i32 | small | libvpx | Keep (small) |
@@ -247,6 +247,17 @@ signed tap pairs and forms each overlapping row pair with one double
 shift. The repeated paired whole-decode medians improve 1.04% at
 Main10 and 0.20% at Main12, with confidence intervals spanning zero.
 The same-link 8-bit Pan control is within 0.07%.
+
+### High-bit-depth Arm affine warp (2026-11-30)
+
+The AV1 NEON word warp uses the same rolling vertical row pass as
+the byte AV1/AV2 filters. The first pass uses separate byte and word
+arithmetic, with the word filter's affine phase range checked once
+per tile. The shipping Jetson build uses 1.45% and 1.28% fewer
+cycles on the 30-frame Crowd Main10 and Main12 decode fixtures.
+Both independently decoded streams match. The checked word
+function takes 1.09–1.16× the raw dav1d NEON call on the matched
+interior cases.
 
 ## 6. Loop filters
 
