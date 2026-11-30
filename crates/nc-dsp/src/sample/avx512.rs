@@ -1,15 +1,17 @@
 //! AVX-512 sample rows. Full chunks avoid mask construction; only the last
-//! partial chunk uses masks. Moments reduce four blocks together in registers.
+//! partial chunk uses masks. Moments reduce eight blocks per byte vector.
 //! The pair-sum layout follows our AVX2 kernels; SVT-AV1's Intel 2021 BSD-2/AOM
 //! `variance_avx512.c` also keeps full-width loads separate from edge handling.
 use super::{Moments, SampleFns};
 use core::arch::x86_64::{
     _mm_storeu_si128, _mm256_add_epi64, _mm256_cvtepi64_epi32, _mm256_loadu_si256,
     _mm256_mask_storeu_epi8, _mm256_sad_epu8, _mm256_setzero_si256, _mm256_storeu_si256,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_and_si512, _mm512_castsi512_si128,
-    _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_loadu_si512, _mm512_madd_epi16,
-    _mm512_maddubs_epi16, _mm512_maskz_compress_epi32, _mm512_maskz_loadu_epi8, _mm512_set1_epi8,
-    _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_epi32, _mm512_srli_epi16,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_and_si512, _mm512_castsi512_si128,
+    _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_dpbusd_epi32, _mm512_loadu_si512,
+    _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_maskz_compress_epi32, _mm512_maskz_loadu_epi8,
+    _mm512_or_si512, _mm512_sad_epu8, _mm512_set1_epi8, _mm512_set1_epi16, _mm512_setzero_si512,
+    _mm512_shuffle_epi32, _mm512_slli_epi64, _mm512_srli_epi16, _mm512_storeu_si512,
+    _mm512_xor_si512,
 };
 
 pub(crate) fn install(table: &mut SampleFns) {
@@ -21,6 +23,7 @@ pub(crate) fn install(table: &mut SampleFns) {
 }
 const OUTPUTS: usize = 32;
 const MOMENTS_GROUP: usize = 4;
+const BYTE_MOMENTS_GROUP: usize = 8;
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn resize<const BOX: bool, const PICK: bool>(
@@ -107,8 +110,39 @@ unsafe fn chunk<const BOX: bool, const PICK: bool, const TAIL: bool>(
     }
 }
 
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+/// Use one byte vector for a row of eight blocks. The unsigned/signed byte
+/// dot squares `b` against `b - 128`; the sum from SAD supplies the exact
+/// `128 * sum(b)` correction at the end of the batch.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn moments<const ROWS: usize>(src: &[u8], stride: usize, out: &mut [Moments]) {
+    let (groups, tail) = out.as_chunks_mut::<BYTE_MOMENTS_GROUP>();
+    let zero = _mm512_setzero_si512();
+    let bias = _mm512_set1_epi8(i8::MIN);
+    for (batch, blocks) in groups.iter_mut().enumerate() {
+        let (mut sums, mut squares) = (zero, zero);
+        for y in 0..ROWS {
+            // SAFETY: the validated block batch covers 64 bytes per row.
+            let bytes =
+                unsafe { _mm512_loadu_si512(src.as_ptr().add(y * stride + batch * 64).cast()) };
+            sums = _mm512_add_epi64(sums, _mm512_sad_epu8(bytes, zero));
+            squares = _mm512_dpbusd_epi32(squares, bytes, _mm512_xor_si512(bytes, bias));
+        }
+        let paired = _mm512_add_epi32(squares, _mm512_shuffle_epi32::<0xb1>(squares));
+        let corrected = _mm512_add_epi32(paired, _mm512_slli_epi64::<7>(sums));
+        let moments = _mm512_or_si512(sums, _mm512_slli_epi64::<32>(corrected));
+        // SAFETY: eight consecutive repr(C) Moments each hold sum and SSE
+        // as two u32 fields in the same order as the initialized vector.
+        unsafe { _mm512_storeu_si512(blocks.as_mut_ptr().cast(), moments) };
+    }
+    if !tail.is_empty() {
+        let first = groups.len() * BYTE_MOMENTS_GROUP * 8;
+        // SAFETY: the same validated contract covers the remaining blocks.
+        unsafe { moments_words::<ROWS>(&src[first..], stride, tail) };
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn moments_words<const ROWS: usize>(src: &[u8], stride: usize, out: &mut [Moments]) {
     let (groups, tail) = out.as_chunks_mut::<MOMENTS_GROUP>();
     for (batch, blocks) in groups.iter_mut().enumerate() {
         let mut sums = _mm256_setzero_si256();
