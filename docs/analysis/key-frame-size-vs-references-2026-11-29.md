@@ -302,3 +302,143 @@ run, and by the fast-front subset once its points carry reference streams.
 - The check needs no encodes. The whole extraction here took about 30 s on the PC. It could run at
   each history day and at release, and print beside the BP-4 compliance figures (`report.py`
   `compliance_figures` already replays the same series).
+
+## After 2026-11-29 changes (repeat, 2026-11-30)
+
+**Question (owner).** How big are the keys now, after the 11-29 key-cap changes (H.264 periodic
+cap 0.85 on every rung, b05800b92; VP9 veryfast 0.9, 3c0c6608a; AV1 veryfast 0.7 / still 0.8 /
+first 0.8, d3db6d60b + fedbc7c67) and the rest of the 11-29 replay (the 8x8 gates and others)?
+
+**Method.** The same as sections 1-4: the same reference streams, the same 118 points per preset
+(clip, rate, length; 144 periodic keys from 48 streams of 600 frames), key interval 150, and the
+same measures. Ours: the 2026-11-29 history point, build fedbc7c67
+(`bp4-fasthist-2026-11-29-c8i`, `-c8g`). Baseline: 0.9.0, history day 2026-11-28
+(042fd9eb1). Every point matches between the two days. No encodes. New beside sections 1-4:
+**quality at the key**, our key frame's per-frame PSNR-YUV (6:1:1) minus the reference group's
+median at the same frame, point and rate. The reference groups and the x264/openh264
+scene-cut rule are unchanged; a periodic sample that the rule drops is dropped for size and
+quality alike.
+
+**c8g.** Our c8g streams give the same value as c8i in every cell, so one table serves both.
+
+### Answer
+
+- **Keys grew from 0.9.0 to fedbc7c67, in every codec. The 11-29 cap changes did not
+  offset the growth.**
+  - **First key** ÷ reference median (median over points), 0.9.0 → 11-29:
+    - H.264 2.7-3.0x → 2.9-4.4x;
+    - HEVC 2.9-3.2x → 2.7-4.1x;
+    - AV1 3.4-4.0x → 3.4-6.2x;
+    - VP9 0.88-1.21x → 1.27-1.66x;
+    - VVC* 2.8-3.1x → 4.0-4.5x;
+    - AV2* 2.9-3.6x → 2.9-5.9x.
+  - **Periodic key** ÷ reference median, 0.9.0 → 11-29:
+    - H.264 1.00-1.08x → 1.48-1.60x;
+    - HEVC 0.83-0.89x → 1.16-1.25x;
+    - VVC* 0.85-0.92x → 1.11-1.21x;
+    - VP9 2.1-2.3x → 2.4-2.8x;
+    - AV1 3.0-3.8x → 3.6-5.7x;
+    - AV2* 3.2-3.8x → 3.5-5.3x.
+- **Still more than 2x the references (median):**
+  - the first key in every codec except VP9 (1.3-1.7x), on every rung;
+  - the periodic key in AV1, AV2 and VP9, on every rung.
+  - H.264, HEVC and VVC periodic keys are 1.1-1.6x. Their p90 (2.1-3.1x) is now beyond
+    x264's and x265's, but still within openh264's and kvazaar's.
+- **Why the first key grew, where it did.** The 11-29 replay landed R2 first-key refinement
+  without its cap part (`rate.key_cap_frames_first = 0`, the 12-mean-frame first-key cap off)
+  on these rungs:
+  - H.264 veryfast, faster, fast and slow;
+  - HEVC fast and medium;
+  - AV1 veryfast to medium;
+  - AV2 faster and fast;
+  - VP9 and VVC, which carry no cap.
+
+  For example: 3bb19893f, a1c712323, 37bfaef4d, and eed4ca3f7 for H.264 medium, where the
+  cap is back on. Exactly the rungs that keep the 12-frame cap are unchanged or smaller:
+  - H.264 medium and slower;
+  - HEVC faster, slow, slower and veryslow;
+  - AV1 slow and slower;
+  - AV2 medium, slow and slower.
+
+  The rest grew by 30-60 %. This attribution comes from the preset pins and the measured
+  pattern; no A/B encode was run.
+- **Why periodic keys grew** is not established here. The caps are fractions of the buffer
+  (0.7-0.85), and those keys sit below them. The periodic key's quality rose with its size,
+  in PSNR-YUV against the reference median, 0.9.0 → 11-29:
+  - H.264 +0.6..+1.2 → +2.2..+2.9 dB;
+  - HEVC −1.2..−0.3 → −0.5..+1.1 dB;
+  - AV1 +4.3..+5.9 → +4.7..+7.0 dB.
+
+  So the new bits went into key quality. The cap did not cut them.
+- **Quality at the first key** is +3.3..+7.6 dB PSNR-YUV above the reference median, against
+  +3.3..+5.6 at 0.9.0. Where the first key grew, the gain rose by about 1.5-2 dB. The
+  large-key references are on the same footing: openh264 is +4.7 dB above x264, and kvazaar
+  +4.5 dB above x265. libaom is −1.5 dB below SVT-AV1.
+- **Buffer.**
+  - Our first key now fills 0.69-0.95 of the 1 s buffer in its first second (median). That
+    was 0.47-0.90 at 0.9.0. The reference median is 0.14-0.19, and libvpx 0.38.
+  - The worst case is still bounded by the strict buffer. Section 1's ≤ 1.01 was not
+    re-derived here.
+
+### Table: 0.9.0 (11-28) → fedbc7c67 (11-29 history point), matched points
+
+Medians over 118 points (first key) and 144 periodic keys; p90 beside. Bold: a median above
+2x the reference median on 11-29. "Fill" is the highest buffer level in the second after the
+first key (1 s buffer, starting empty). ΔPSNR-YUV is our key frame minus the reference group
+median at the same frame.
+
+| codec | preset | first÷ref med | first÷ref p90 | fill after first key | ΔPSNR-YUV first key (dB) | per÷ref med | per÷ref p90 | ΔPSNR-YUV periodic (dB) |
+|---|---|---|---|---|---|---|---|---|
+| H.264 | veryfast | 2.96 → **4.40** | 3.66 → 6.15 | 0.47 → 0.69 | +4.61 → +6.65 | 1.02 → 1.52 | 1.66 → 2.07 | +0.65 → +2.21 |
+| H.264 | faster | 2.91 → **4.14** | 3.69 → 5.72 | 0.72 → 0.91 | +5.00 → +6.77 | 1.00 → 1.48 | 1.62 → 2.16 | +0.64 → +2.40 |
+| H.264 | fast | 2.91 → **4.14** | 3.69 → 5.72 | 0.73 → 0.90 | +5.00 → +6.77 | 1.02 → 1.49 | 1.60 → 2.18 | +0.85 → +2.47 |
+| H.264 | medium | 2.91 → **2.91** | 3.69 → 3.69 | 0.69 → 0.71 | +5.00 → +5.00 | 1.08 → 1.60 | 1.68 → 2.29 | +1.18 → +2.91 |
+| H.264 | slow | 2.72 → **3.83** | 3.36 → 5.34 | 0.69 → 0.87 | +5.00 → +6.63 | 1.01 → 1.58 | 1.63 → 2.27 | +0.95 → +2.93 |
+| H.264 | slower | 2.72 → **2.90** | 3.36 → 3.74 | 0.67 → 0.75 | +5.00 → +5.15 | 1.00 → 1.57 | 1.63 → 2.21 | +0.96 → +2.71 |
+| HEVC | faster | 3.03 → **3.03** | 4.01 → 4.01 | 0.67 → 0.69 | +3.30 → +3.30 | 0.83 → 1.17 | 2.17 → 2.69 | -1.20 → -0.47 |
+| HEVC | fast | 2.87 → **4.02** | 4.05 → 6.27 | 0.65 → 0.85 | +3.78 → +5.44 | 0.86 → 1.16 | 2.01 → 2.39 | -0.83 → +0.19 |
+| HEVC | medium | 3.17 → **4.11** | 4.53 → 6.00 | 0.76 → 0.89 | +4.38 → +5.81 | 0.87 → 1.17 | 1.92 → 2.42 | -0.52 → +0.64 |
+| HEVC | slow | 3.00 → **2.70** | 4.05 → 3.58 | 0.72 → 0.75 | +4.35 → +4.01 | 0.87 → 1.23 | 2.17 → 2.74 | -0.45 → +0.92 |
+| HEVC | slower | 2.97 → **2.65** | 4.00 → 3.51 | 0.75 → 0.77 | +4.43 → +4.02 | 0.89 → 1.24 | 2.16 → 3.01 | -0.35 → +1.01 |
+| HEVC | veryslow | 2.97 → **2.70** | 4.02 → 3.54 | 0.71 → 0.73 | +4.47 → +4.11 | 0.88 → 1.25 | 2.27 → 3.06 | -0.28 → +1.07 |
+| AV1 | veryfast | 3.97 → **6.23** | 6.42 → 10.83 | 0.82 → 0.79 | +5.50 → +7.33 | 2.96 → **3.61** | 4.50 → 6.64 | +4.31 → +4.72 |
+| AV1 | faster | 3.99 → **5.70** | 6.57 → 10.03 | 0.83 → 0.75 | +5.55 → +7.36 | 3.77 → **5.71** | 5.55 → 7.97 | +5.37 → +6.56 |
+| AV1 | fast | 3.98 → **5.63** | 6.56 → 9.64 | 0.87 → 0.93 | +5.56 → +7.42 | 3.80 → **5.39** | 5.55 → 7.94 | +5.24 → +6.54 |
+| AV1 | medium | 3.52 → **5.03** | 5.76 → 9.06 | 0.85 → 0.95 | +5.36 → +7.32 | 3.68 → **4.50** | 5.78 → 7.98 | +5.61 → +6.21 |
+| AV1 | slow | 3.42 → **3.42** | 5.47 → 5.47 | 0.83 → 0.87 | +5.38 → +5.45 | 3.75 → **4.78** | 5.80 → 8.64 | +5.76 → +6.57 |
+| AV1 | slower | 3.37 → **3.38** | 5.34 → 5.34 | 0.82 → 0.86 | +5.42 → +5.48 | 3.77 → **4.90** | 5.62 → 8.70 | +5.87 → +6.97 |
+| VP9 | veryfast | 1.21 → 1.66 | 2.60 → 3.43 | 0.69 → 0.88 | +1.08 → +2.94 | 2.21 → **2.51** | 3.21 → 3.95 | +4.31 → +4.99 |
+| VP9 | faster | 0.99 → 1.44 | 1.95 → 2.65 | 0.66 → 0.82 | +1.17 → +3.01 | 2.16 → **2.54** | 3.16 → 4.32 | +4.97 → +5.53 |
+| VP9 | fast | 0.95 → 1.38 | 1.86 → 2.53 | 0.90 → 0.80 | +1.14 → +2.98 | 2.10 → **2.40** | 3.22 → 4.08 | +4.70 → +5.37 |
+| VP9 | medium | 0.92 → 1.34 | 1.80 → 2.54 | 0.89 → 0.78 | +1.22 → +3.19 | 2.25 → **2.73** | 3.26 → 4.36 | +5.47 → +6.27 |
+| VP9 | slow | 0.90 → 1.31 | 1.73 → 2.50 | 0.89 → 0.80 | +1.27 → +3.23 | 2.26 → **2.71** | 3.25 → 4.54 | +5.37 → +6.37 |
+| VP9 | slower | 0.88 → 1.27 | 1.68 → 2.44 | 0.88 → 0.77 | +1.31 → +3.25 | 2.27 → **2.76** | 3.23 → 4.59 | +5.52 → +6.59 |
+| VVC* | faster | 3.07 → **4.38** | 4.21 → 6.66 | 0.75 → 0.70 | +4.05 → +5.68 | 0.85 → 1.12 | 2.17 → 2.62 | -1.07 → +0.14 |
+| VVC* | fast | 3.10 → **4.47** | 4.22 → 6.73 | 0.78 → 0.74 | +4.26 → +5.92 | 0.89 → 1.19 | 2.36 → 3.00 | -0.64 → +0.47 |
+| VVC* | medium | 3.01 → **4.29** | 4.16 → 6.58 | 0.75 → 0.70 | +4.40 → +6.07 | 0.90 → 1.19 | 2.25 → 3.01 | -0.39 → +0.83 |
+| VVC* | slow | 2.98 → **4.10** | 4.13 → 6.46 | 0.73 → 0.91 | +4.36 → +6.01 | 0.85 → 1.11 | 2.01 → 2.40 | -0.58 → +0.46 |
+| VVC* | slower | 2.78 → **3.96** | 3.81 → 6.18 | 0.74 → 0.89 | +4.44 → +6.08 | 0.92 → 1.20 | 2.27 → 2.76 | -0.04 → +1.06 |
+| VVC* | veryslow | 2.78 → **3.98** | 3.79 → 6.17 | 0.73 → 0.89 | +4.43 → +6.07 | 0.92 → 1.21 | 2.26 → 2.54 | +0.01 → +1.08 |
+| AV2* | faster | 3.56 → **5.91** | 5.75 → 10.11 | 0.79 → 0.95 | +4.93 → +7.47 | 3.22 → **3.49** | 5.38 → 6.50 | +4.39 → +5.00 |
+| AV2* | fast | 3.51 → **5.69** | 5.88 → 10.03 | 0.77 → 0.80 | +5.04 → +7.61 | 3.76 → **5.26** | 5.40 → 6.96 | +5.36 → +6.85 |
+| AV2* | medium | 2.98 → **2.98** | 4.48 → 4.48 | 0.80 → 0.81 | +4.64 → +4.64 | 3.67 → **3.67** | 5.98 → 5.56 | +5.26 → +5.37 |
+| AV2* | slow | 2.89 → **2.89** | 4.36 → 4.36 | 0.80 → 0.81 | +4.66 → +4.66 | 3.72 → **4.84** | 5.70 → 9.78 | +5.47 → +6.96 |
+| AV2* | slower | 2.87 → **2.87** | 4.28 → 4.28 | 0.80 → 0.79 | +4.68 → +4.68 | 3.68 → **3.73** | 6.02 → 6.02 | +5.50 → +5.59 |
+
+\* VVC against the HEVC references, AV2 against the AV1 references (proxies, as above).
+
+**By rung (11-29, presets pooled, first key ÷ ref median).** The pattern still falls with rate,
+as at 0.9.0, now one level higher. Each cell is 11-29 (0.9.0 in brackets).
+
+| codec | rung 300 | 500 | 800 | 1200 |
+|---|---|---|---|---|
+| H.264 | 3.62 (2.72) | 3.92 (3.03) | 3.76 (2.99) | 3.46 (2.62) |
+| HEVC | 3.68 (3.55) | 3.26 (3.19) | 2.88 (2.74) | 2.59 (2.39) |
+| AV1 | 5.81 (4.31) | 5.28 (3.97) | 4.37 (3.43) | 3.45 (2.76) |
+| VP9 | 1.43 (0.95) | 1.44 (0.98) | 1.39 (0.97) | 1.38 (0.99) |
+| VVC* | 5.14 (3.40) | 4.62 (3.16) | 3.73 (2.79) | 3.44 (2.40) |
+| AV2* | 3.90 (3.56) | 3.89 (3.35) | 3.47 (2.99) | 2.89 (2.56) |
+
+**Scripts.** `~/nanocodec-data/scratch/key-size-2026-11-30/` (`extract.py` → `frames.json`, with
+key-frame PSNR; `analyze.py` → `tables.md`). This is scratch and not kept. Run time was about
+30 s on the PC.
