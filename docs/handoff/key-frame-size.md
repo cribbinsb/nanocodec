@@ -336,6 +336,41 @@ of 3, bundle against main's medium):
 - Every per-rung R2 and first-key pin leaves the presets and the codecs' DEFAULT_PARAMS. A pin
   stays only with a measured reason.
 
+### After the landing (fd8df4abe, 2026-11-30)
+
+**First key at medium**, from the adoption screens' own streams (draw 2026-11-30, 62 clips x 4
+rates, c8i). These are pool clips with no reference streams, so the share of the 1 s buffer and
+key/P are shown, not a ratio to the references. Main before the landing → the uniform setup
+(the screened arm, byte-identical to the landed build at medium):
+
+| codec | buffer share | key / mean P frame |
+|---|---|---|
+| H.264 | 0.35 → 0.39 | 10.3 → 11.5 |
+| HEVC | 0.43 → 0.39 | 12.3 → 10.9 |
+| VVC | 0.46 → 0.38 | 12.9 → 10.8 |
+| AV1 | 0.53 → 0.39 | 14.7 → 11.0 |
+| VP9 (not landed) | 0.58 → 0.40 | 16.3 → 11.6 |
+| AV2 | 0.31 → 0.33 | 8.6 → 9.2 |
+
+- **Every codec's first key is now about 0.39 of the buffer.** That is 0.9.0's size, about 3x
+  the reference median where history points exist (§ "Where we stand").
+- H.264 and AV2 medium already had the cap. Their keys grow a little because the corrected
+  estimate now spends the budget the cap allows.
+- The reference-ratio check on the new build needs the next history day.
+
+**The refinement-frame re-code (VP9's blocker), tried and not landed:**
+- The overflow re-code codes a refinement frame two or three times when it is larger than the
+  buffer room: VP9 5 of 16 points, HEVC 2, VVC 2, AV1 3, AV2 1 (4-frame runs).
+- On static clips that costs the pool about +0.2 s per 1 s encode.
+- Bounding the frame shift needs the refinement's size in advance:
+  - The frame's inter model under-predicts it 10-100x (frame 1 is a near-skip frame), so a bound
+    built on it never bites.
+  - A model from the key (key bits x refined share x ((key step / step)^exponent - 1)) bites,
+    but it is not accurate enough. It removed 1-3 re-codes per codec, but also coarsened 1-4 of
+    16 refinements that fit (the reference -0.1..-0.3 dB at those points) and missed others.
+- Open: a better refinement-size estimate (for example the AQ offsets' per-cell energy on the
+  key), or a cheaper re-code of the refinement frame. Until then VP9 keeps its old first key.
+
 ### Periodic keys: the current state (2026-11-30)
 
 - **No refinement after a periodic key.** `first_key_mc_block_refine` fires only at
