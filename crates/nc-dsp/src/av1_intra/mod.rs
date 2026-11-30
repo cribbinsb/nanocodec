@@ -53,7 +53,7 @@ pub(crate) mod neon;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
-pub(crate) mod neon_i8mm_filter;
+pub(crate) mod neon_filter;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]

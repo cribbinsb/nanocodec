@@ -94,7 +94,7 @@ Used in `crates/nc-dsp`:
 - `src/diff/neon_dotprod.rs`: exact two-row packing for eight-wide ordinary
   variance and vector combination before horizontal reduction, following
   `aom_dsp/arm/variance_neon_dotprod.c` (libaom v3.15.3).
-- `src/av1_intra/neon_i8mm_filter.rs`: I8MM coefficient groups and direct
+- `src/av1_intra/neon_filter.rs`: I8MM coefficient groups and direct
   filter-intra row pairs from `av1/common/arm/reconintra_neon_i8mm.c`
   (libaom v3.15.3).
 - `src/av1_mc/`: AV1 inter prediction: the `BILINEAR` and 4-tap filter
