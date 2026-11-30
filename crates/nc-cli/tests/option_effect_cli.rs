@@ -427,7 +427,10 @@ fn write_inputs(dir: &Path) {
 /// Quantisers in `codec`'s own scale: (mid, high, low, beyond its range).
 fn quantizers(codec: &str) -> (u32, u32, u32, u32) {
     match codec {
-        "av1" | "vp9" | "av2" => (150, 230, 60, 256),
+        "av1" | "av2" => (150, 230, 60, 256),
+        // Since VP9 took the uniform first key (63684dafb), a ceiling of 60 leaves its
+        // 150 kbps base on this clip unchanged; 30 binds.
+        "vp9" => (150, 230, 30, 256),
         "vvc" => (32, 50, 20, 64),
         _ => (32, 45, 20, 52),
     }
