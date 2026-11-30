@@ -68,7 +68,7 @@ pub(crate) fn prep_fns<F: Av1Family>() -> [PrepFn; 5] {
     ]
 }
 
-/// Six-tap families keep the same passes and use I8MM for the horizontal rows.
+/// Six-tap families use I8MM on horizontal rows and byte-only vertical passes.
 pub(super) fn i8mm_fns<F: Av1Family>() -> ([ConvolveFn; 5], [PrepFn; 5]) {
     debug_assert!(F::OUTER_ZERO);
     (
@@ -431,7 +431,7 @@ unsafe fn put_i8mm<F: Av1Family, const W: usize>(
 ) {
     // SAFETY: the table requires I8MM and the caller supplies complete footprints.
     unsafe {
-        if fx == 0 {
+        if (fx, fy) == (0, 0) {
             put::<F, W>(src, ss, dst, ds, h, fx, fy);
         } else {
             let mut out = Put::<W> { dst, stride: ds };
@@ -452,7 +452,7 @@ unsafe fn prep_i8mm<F: Av1Family, const W: usize>(
 ) {
     // SAFETY: the table requires I8MM and the caller supplies complete footprints.
     unsafe {
-        if fx == 0 {
+        if (fx, fy) == (0, 0) {
             prep::<F, W>(src, ss, dst, ds, h, fx, fy);
         } else {
             let mut out = Prep::<W> { dst, stride: ds };
@@ -778,6 +778,11 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
     // SAFETY: the source has seven extra rows. Both passes leave a trailing
     // row, so unused lanes in each 16-byte load stay inside the source slice.
     unsafe {
+        if fx == 0 {
+            let vertical = halved(F::taps(h, fy));
+            vertical_dot::filter::<W, O, true>(src.as_ptr(), ss, h, &vertical, out);
+            return;
+        }
         let h_taps = halved(F::taps(W, fx));
         if fy == 0 {
             let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
@@ -1036,7 +1041,7 @@ unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps, const AV1: bool>(
             }
             (0, _) => {
                 let taps = coefficients::<AV1>(taps().1);
-                vertical_dot::filter::<W, O>(src.as_ptr(), ss, h, &taps, out);
+                vertical_dot::filter::<W, O, false>(src.as_ptr(), ss, h, &taps, out);
             }
             _ => {
                 let (h_taps, v_taps) = taps();
