@@ -37,12 +37,8 @@ pub(super) unsafe fn predict<V: I16Lanes, const CAPACITY: usize>(
     // References are 8-bit samples (`check_square`): narrowing is exact.
     let mut above = [0u8; CAPACITY];
     let mut side = [0u8; CAPACITY];
-    for (narrow, &wide) in above.iter_mut().zip(&top[..n]) {
-        *narrow = wide as u8;
-    }
-    for (narrow, &wide) in side.iter_mut().zip(&left[..n]) {
-        *narrow = wide as u8;
-    }
+    super::narrow::to_u8(&top[..n], &mut above);
+    super::narrow::to_u8(&left[..n], &mut side);
     let out = &mut out[..n * n];
     match mode {
         VvcIntraMode::Angular { .. } => unreachable!("angular directions use angular_generic"),

@@ -25,6 +25,7 @@ mod generic;
 pub(crate) mod high_simd;
 mod isp;
 mod mip;
+mod narrow;
 pub(crate) use mip::{bdpcm_predict, mip_predict};
 pub(crate) mod rectangular;
 

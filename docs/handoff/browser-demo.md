@@ -96,7 +96,8 @@ now runs them in Playwright's headless Chromium, Firefox and WebKit (Safari's en
   streams, last in the queue, "timed out"), one engine launch `ENGINE_TIMEOUT_S` (past it the
   launch fails with a page error instead of holding the nightly), one smoke `SMOKE_TIMEOUT_S`. Known engine bugs are
   listed in `KNOWN_ENGINE_GAPS` by (engine, build, codec): those streams are still decoded
-  and counted, but not required (since 2026-11-28: WebKit's SIMD128 VVC, below).
+  and counted, but not required (none since 2026-11-30; WebKit's SIMD128 VVC was one from
+  2026-11-28, below).
 
 Host setup: Playwright 1.60 has only Ubuntu 24.04 builds for our 26.04 hosts
 (`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`, set by the script); WebKit also lacks five 24.04
@@ -136,13 +137,41 @@ What broke and was fixed:
   constants. Bisect script: a range bisection of `JSC_wasmFunctionIndexRangeToCompile` over
   `browser_engines.py conformance --only` with six failing streams (~12 runs of 4 s), the
   index matched by body size to a `CARGO_PROFILE_WEB_STRIP=false` build.
-- NOT FIXED, WebKit (a known gap of the check since 2026-11-28): about 205 of 222 VVC
-  streams decode wrong: most 10-bit ones (13 to 16 of them pass, varying by run) and five
-  8-bit ones (8b420_A_2, 8b420_B_2, LOSSLESS_A_3, QUANT_C_2, QUANT_D_4; the same five on
-  11-27 and 11-28, all exact with `JSC_useOMGJIT=0` on 11-28). The same method named `nc_dsp::vvc_intra::high_simd::simd128::predict_rect` (index 29 of the
-  stripped module; matched by size to a named build). `JSC_useOMGJIT=0` and the scalar build
-  decode them exactly. Next: an alternative path for that kernel in the SIMD128 table (as
-  for chroma_pair), checked with `browser_engines.py conformance --engine webkit --codec vvc`.
+- WebKit: about 195 to 205 of the 222 VVC streams decoded wrong (most 10-bit ones and five
+  8-bit ones; a known gap of the check from 2026-11-28 to 11-30; `JSC_useOMGJIT=0` and the
+  scalar build exact). Fixed 2026-11-30: WebKit matched 222/222 in five runs (three of a
+  first form of the fix, two of the landed one; one each with
+  `JSC_thresholdForOMGOptimize{AfterWarmUp,Soon}=50`) and the exemption is gone. Cause, now
+  reduced to four instructions: JavaScriptCore's OMG tier miscompiles an `i8x16.shuffle`
+  whose second operand is itself a one-source shuffle (its own second operand a zero
+  constant, or the same vector as its first) when the outer mask takes lanes from it; those
+  lanes come out zero after tier-up (Chromium and `JSC_useOMGJIT=0` exact):
+
+  ```wat
+  (i8x16.shuffle 0 4 8 12 16 17 18 19 0 1 2 3 0 1 2 3 (v128.load (local.get $s))
+    (i8x16.shuffle 0 4 8 12 0 0 0 0 0 0 0 0 0 0 0 0
+      (v128.load offset=16 (local.get $s)) (v128.const i32x4 0 0 0 0)))
+  ```
+
+  A two-source inner shuffle, or one in the outer's first operand, is compiled correctly.
+  LLVM makes this shape from plain `i32` to `u8`/`u16` cast loops; in VVC they were the
+  intra predictors' reference narrowing (`vvc_intra::generic::predict`, `high_simd`'s
+  `rect_angular`, `rect_smooth`, `square_non_angular`). Those now go through
+  `vvc_intra::narrow`, which on SIMD128 uses saturating narrows (`u16x8_narrow_i32x4`,
+  `u8x16_narrow_i16x8`; exact, the values are in range) and on every other ISA keeps the
+  cast loop. How it was found: the function-range bisection (below) named
+  `predict_rect`, `predict_isp`, `predict_mrl` (10-bit) and the 8-bit `simd128::predict`;
+  taking the per-width bodies out of line did not help (the out-of-line bodies still
+  failed), so the claim that a large merged body was the problem was wrong here. One
+  failing function was then exported from the module (a script appending an export
+  entry), called in a loop from a page and its output hashed against Chromium's: the
+  frame's narrowed reference arrays differed, and that loop's WAT, run alone, reproduced.
+  Other functions in the module with the same adjacent-shuffle shape (`wasm2wat` and a
+  scan for a shuffle reading lanes 16-31 straight after a shuffle: VP9 `predict_high`,
+  VVC ALF `samples`, the AV1 deblock runs, the VVC 64-point transforms) decode correctly
+  in WebKit, presumably because their inner shuffles take two sources; nothing checks for
+  the shape. Worth a WebKit bug report with the four-instruction module. The VP9 and H.264
+  fixes above may be the same bug (not checked).
 - No WebAssembly SIMD (Safari < 16.4, Firefox < 89, Chrome < 91): the module failed to
   load. A third build, `web/pkg/scalar` (nc-dsp's scalar kernels; three nc-dsp modules
   had their cfg widened from wasm32+simd128 to wasm32 so it compiles), is picked by
