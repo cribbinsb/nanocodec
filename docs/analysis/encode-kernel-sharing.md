@@ -294,6 +294,13 @@ and all existing ISA tiers remain. Measurements and validation:
 [`astra-avx512-deblock`](../handoff/astra-avx512-deblock.md). The separate
 AV1/VP9 outer-filter equation unification remains the sharing agent's work.
 
+The Ice Lake AV2 vertical deblock ramp computes its step from the
+same four 16-byte rows it modifies. A VNNI byte dot replaces the
+middle-row transposes and per-line step stores. Native checked
+vertical group medians use 10–17% less time for luma and 15–22%
+less for chroma. Matched whole Zen 5 decode and Faster encode
+medians stay within 0.33% and their intervals include zero.
+
 ## 7. Metrics and reconstruction
 
 | Kernel | Tiers | Users | Duplicate of | Verdict |

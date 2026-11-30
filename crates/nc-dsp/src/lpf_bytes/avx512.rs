@@ -7,7 +7,7 @@
 //! dav1d 1.5.4 `loopfilter_avx512.asm` (8-bit) and `loopfilter16_avx512.asm`
 //! (high depth) informed the grouped transposes and widened filtering; idiomatic
 //! Rust intrinsics retain our shared scalar equations. GFNI replaces byte
-//! shifts without widening; older AVX-512 CPUs keep AVX2. VBMI is not required.
+//! shifts without widening. The AV2 packed ramp uses VNNI byte dots.
 //! Copyright 2018, 2022 VideoLAN/dav1d authors and Two Orioles, LLC, BSD-2-Clause;
 //! see `THIRD_PARTY.md` and `docs/licenses/dav1d/COPYING`.
 #![allow(clippy::inline_always)]
@@ -16,27 +16,76 @@ use core::arch::x86_64::{
     __m512i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
     _mm_storel_epi64, _mm_storeu_si128, _mm512_abs_epi16, _mm512_add_epi16, _mm512_adds_epi8,
     _mm512_adds_epu8, _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_i32x4,
-    _mm512_broadcastq_epi64, _mm512_bsrli_epi128, _mm512_castsi128_si512, _mm512_castsi512_si128,
-    _mm512_cmpeq_epi8_mask, _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask,
-    _mm512_extracti32x4_epi32, _mm512_gf2p8affine_epi64_epi8, _mm512_inserti32x4, _mm512_max_epi16,
-    _mm512_max_epu8, _mm512_min_epi16, _mm512_movepi8_mask, _mm512_movm_epi8, _mm512_movm_epi16,
+    _mm512_bsrli_epi128, _mm512_castsi128_si512, _mm512_castsi512_si128, _mm512_cmpeq_epi8_mask,
+    _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask, _mm512_extracti32x4_epi32,
+    _mm512_gf2p8affine_epi64_epi8, _mm512_inserti32x4, _mm512_max_epi16, _mm512_max_epu8,
+    _mm512_min_epi16, _mm512_movepi8_mask, _mm512_movm_epi8, _mm512_movm_epi16,
     _mm512_mulhrs_epi16, _mm512_mullo_epi16, _mm512_or_si512, _mm512_packus_epi16,
-    _mm512_set_epi64, _mm512_set1_epi8, _mm512_set1_epi16, _mm512_set1_epi64, _mm512_setzero_si512,
+    _mm512_set1_epi8, _mm512_set1_epi16, _mm512_set1_epi64, _mm512_setzero_si512,
     _mm512_shuffle_epi8, _mm512_sra_epi16, _mm512_sub_epi16, _mm512_subs_epi8, _mm512_subs_epu8,
     _mm512_ternarylogic_epi32, _mm512_test_epi64_mask, _mm512_unpacklo_epi8, _mm512_xor_si512,
 };
-// Low/high byte indices of each row's signed i16 step, repeated per qword.
-const ROW_STEP_BYTES: [i64; 4] = [
-    0x0100_0100_0100_0100,
-    0x0302_0302_0302_0302,
-    0x0504_0504_0504_0504,
-    0x0706_0706_0706_0706,
-];
-
+use core::arch::x86_64::{_mm512_dpbusd_epi32, _mm512_set1_epi32, _mm512_unpacklo_epi64};
 #[derive(Clone, Copy)]
 pub(crate) struct B(__m512i);
 #[derive(Clone, Copy)]
 pub(crate) struct W(__m512i);
+
+impl B {
+    /// Apply a segment's ramp using one byte dot per row for the edge step.
+    /// Each of the four rows must cover 16 samples and VNNI must be
+    /// enabled. The step clamp is nonnegative.
+    #[inline(always)]
+    pub(crate) unsafe fn ramp_av2_segment(
+        (first, along): (*mut u8, usize),
+        clamp: i16,
+        (factors_negative, factors_positive): (&[i16; LANES], &[i16; LANES]),
+    ) {
+        // 4 * (3 * (q0 - p0) - (q1 - p1)). Each signed dot is in [-4080, 4080].
+        const WEIGHTS: i32 = i32::from_le_bytes([4, (-12i8) as u8, 12, (-4i8) as u8]);
+        // SAFETY: the caller validates the four rows and enables the ISA.
+        unsafe {
+            let rows = _mm512_castsi128_si512(_mm_loadu_si128(first.cast()));
+            let rows = _mm512_inserti32x4::<1>(rows, _mm_loadu_si128(first.add(along).cast()));
+            let rows = _mm512_inserti32x4::<2>(rows, _mm_loadu_si128(first.add(2 * along).cast()));
+            let rows = _mm512_inserti32x4::<3>(rows, _mm_loadu_si128(first.add(3 * along).cast()));
+            let p = Self(rows);
+            let q = Self(_mm512_bsrli_epi128::<8>(rows));
+            // Each lane holds p7..p0 and q0..q7. Repeat p1, p0, q0, q1 for the dot.
+            let pixels = _mm512_shuffle_epi8(rows, _mm512_set1_epi32(0x0908_0706));
+            let dots =
+                _mm512_dpbusd_epi32(_mm512_setzero_si512(), pixels, _mm512_set1_epi32(WEIGHTS));
+            let words = W(_mm512_shuffle_epi8(
+                dots,
+                _mm512_set1_epi64(0x0100_0100_0100_0100),
+            ));
+            let steps = words.min(W::splat(clamp)).max(W::splat(-clamp));
+            let p = Self::narrow(
+                p.widen()
+                    .add(steps.mul_q15_round(W::load(factors_negative))),
+            );
+            let q = Self::narrow(
+                q.widen()
+                    .sub(steps.mul_q15_round(W::load(factors_positive))),
+            );
+            let packed = _mm512_unpacklo_epi64(p.0, q.0);
+            _mm_storeu_si128(first.cast(), _mm512_castsi512_si128(packed));
+            _mm_storeu_si128(
+                first.add(along).cast(),
+                _mm512_extracti32x4_epi32::<1>(packed),
+            );
+            _mm_storeu_si128(
+                first.add(2 * along).cast(),
+                _mm512_extracti32x4_epi32::<2>(packed),
+            );
+            _mm_storeu_si128(
+                first.add(3 * along).cast(),
+                _mm512_extracti32x4_epi32::<3>(packed),
+            );
+        }
+    }
+}
+
 impl Bytes for B {
     type W = W;
     #[inline(always)]
@@ -351,40 +400,6 @@ impl QuadBytes for B {
             Self(_mm512_broadcast_i32x4(
                 super::avx2::B::load_halves(low, high).0,
             ))
-        }
-    }
-    #[inline(always)]
-    unsafe fn ramp_lines4(
-        negative: *mut u8,
-        positive: *mut u8,
-        along: usize,
-        steps: [i16; 4],
-        factors_negative: &[i16; LANES],
-        factors_positive: &[i16; LANES],
-    ) {
-        // Each 128-bit group repeats the step of its own row. A byte
-        // shuffle broadcasts four signed i16 values without scalar products.
-        // SAFETY: `steps` holds eight readable bytes, and both four-row windows
-        // are validated by the caller, which also enables AVX-512F/BW/VL.
-        unsafe {
-            let row_steps = _mm512_broadcastq_epi64(_mm_loadl_epi64(steps.as_ptr().cast()));
-            let order = _mm512_set_epi64(
-                ROW_STEP_BYTES[3],
-                ROW_STEP_BYTES[3],
-                ROW_STEP_BYTES[2],
-                ROW_STEP_BYTES[2],
-                ROW_STEP_BYTES[1],
-                ROW_STEP_BYTES[1],
-                ROW_STEP_BYTES[0],
-                ROW_STEP_BYTES[0],
-            );
-            let steps = W(_mm512_shuffle_epi8(row_steps, order));
-            let p = Self::load_groups(negative, along).widen();
-            let q = Self::load_groups(positive, along).widen();
-            Self::narrow(p.add(steps.mul_q15_round(W::load(factors_negative))))
-                .store_groups(negative, along);
-            Self::narrow(q.sub(steps.mul_q15_round(W::load(factors_positive))))
-                .store_groups(positive, along);
         }
     }
 }

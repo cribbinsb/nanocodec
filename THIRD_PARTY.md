@@ -1217,6 +1217,10 @@ The x86 AV2 horizontal deblock kernel in
 the packed endpoints and byte-row ramp schedule of pinned dav2d
 `src/x86/deblock_avx2.asm` at `237229e` (BSD-2-Clause). It uses
 the shared exact AV2 decision cascade and ramp constants.
+The Ice Lake vertical ramp in
+`crates/nc-dsp/src/deblock/av2_decide/vertically_packed.rs`
+uses the same reference's contiguous byte-row layout with VNNI
+step computation and shared Q15 ramp factors.
 
 AV2 decoder deblocking also adapts dav2d's uniform threshold reuse in
 `src/db_apply_tmpl.c` and `src/x86/deblock_avx2.asm` (`setup_thr_sb64_simple`,

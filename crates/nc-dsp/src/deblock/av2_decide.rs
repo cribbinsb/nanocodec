@@ -42,6 +42,8 @@
 use super::av2::{AV2_CHUNK_MAX_Q, Av2ChunkFn};
 #[cfg(target_arch = "x86_64")]
 mod horizontally_packed;
+#[cfg(target_arch = "x86_64")]
+mod vertically_packed;
 use super::av2::{
     AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, AV2_MAX_RAMP, Av2Segments,
     EDGE_STEP_SCALE, END_SHIFT, MAX_WIDTH, Q15_RAMP_FACTORS, Q15_RAMP_FACTORS_REVERSED,
@@ -52,6 +54,8 @@ use super::av2::{
 use crate::lpf_bytes::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words, transpose};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use horizontally_packed::horizontal_avx2;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use vertically_packed::vertical_avx512;
 
 const _: () = assert!(LANES == AV2_DECIDE_SEGMENTS && AV2_MAX_RAMP == LANES);
 
@@ -97,7 +101,8 @@ trait Chunk<B: QuadBytes> {
     /// The octet of positions `first` (see [`INNER`]) of lines `END_LINES`
     /// of every segment.
     fn ends(&self, first: [isize; 2]) -> Self::Ends;
-    /// Clamped steps of every line, reusing the inner octet where useful.
+    /// Prepare the clamped steps. Layouts that compute them from the ramp
+    /// loads can carry the clamp into `ramp`.
     fn steps(&self, inner: &Self::Ends, clamp: W<B>) -> Self::Steps;
     /// Apply the ramps of every segment: per lane the widths (zero: no
     /// ramp on that side), per line the clamped steps.
@@ -709,6 +714,11 @@ pub(crate) unsafe fn vertical_with<B: QuadBytes, R: QuadBytes>(
     plane: &mut [u8],
     segments: &Av2Segments,
 ) {
+    filter::<B, _>(&mut checked_columns::<R>(plane, segments), segments);
+}
+
+#[inline(always)]
+fn checked_columns<R>(plane: &mut [u8], segments: &Av2Segments) -> Columns<R> {
     let last_line = (AV2_DECIDE_SEGMENTS * AV2_EDGE_LINES - 1) * segments.along;
     assert!(
         segments.across == 1
@@ -718,13 +728,9 @@ pub(crate) unsafe fn vertical_with<B: QuadBytes, R: QuadBytes>(
     );
     // SAFETY: q0 is inside the plane (asserted).
     let q0 = unsafe { plane.as_mut_ptr().add(segments.q0) };
-    // The assertion establishes the invariant of `Columns`.
-    filter::<B, _>(
-        &mut Columns::<R> {
-            ramps: core::marker::PhantomData,
-            q0,
-            along: segments.along,
-        },
-        segments,
-    );
+    Columns {
+        ramps: core::marker::PhantomData,
+        q0,
+        along: segments.along,
+    }
 }
