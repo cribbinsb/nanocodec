@@ -260,3 +260,73 @@ That is nothing measurable, as expected: the offsets change only the filter's de
   on a flat block is refused, and the block is re-predicted). That would fix the cause in
   the shared skip test (`zero_residual.rs`) rather than filtering the symptom. It is a code
   change for a later brief, measured the same way.
+
+## Third pass: why H.264 has the specks, and a structural fix (branch `trailing-dots-3`)
+
+**What the other codecs have.** They do not avoid the specks by a different skip rule.
+Their second in-loop filter removes the specks afterwards. Frozen dots per frame (whole
+frame / head window), demo encode at medium:
+
+| | on | filter off |
+|---|---|---|
+| HEVC, SAO | 1.9 / 0.03 | 7.8 / 0.04 |
+| AV2, CDEF | 5.0 / 0.25 | 19.0 / 0.23 |
+
+SAO's edge-offset classes correct exactly such local peaks and valleys. H.264 has no
+second filter, and VP9 (6.7) has deblocking only. So the H.264 fix has to be on the
+encoder side: stop choosing the speck.
+
+**The mechanism (`crates/nc-encoder/src/peak_error.rs`, commit 815e3ddbf on branch
+`trailing-dots-3`, not landed).**
+
+- **One shared measure, `flat_peak`.** It takes every 4x4 whose source range is below
+  `decision.peak_flat_range` (12), and the largest |e − mean e| of its prediction error,
+  less that source range. What the source's own noise can explain is not a speck.
+- **Policy, `PeakPenalty`:** `decision.peak_penalty` (strength, 0 = off) and
+  `decision.peak_limit` (sample levels). The cost is strength · (peak − limit)² · 16.
+- **Final decision stage:** each inter finalist (winner, skip vector) pays its speck cost
+  on its screen cost and on its coded cost, because a residual that quantises to zero
+  cannot remove the speck. A winner with a speck also opens the intra screen, since intra
+  is the prediction a flat block can take without one.
+  - The measure runs only where the candidate's squared error can hold a speck and the
+    block is well predicted: (limit + 1)² ≤ SSE ≤ area · flat_range² / 4.
+- **The engine's static-skip pre-check:** a static skip carrying a speck is not offered,
+  so the block goes through the full decision. Cells that a clean static skip copied in
+  the previous frame are not measured again (`SpeckMemory`).
+- **Tests:** unit tests for the measure (including the strip path against the 4x4
+  reference), the penalty, the memory, and a final-stage case where a speck lets intra
+  win a coded tie.
+
+**Measured (penalty limit 4).**
+
+| | demo bytes | PSNR-Y | frozen dots (whole / head) | owner's dot and lines | J_real, 5 clips (4 scored) | H.264 instructions (callgrind, 60 frames) |
+|---|---|---|---|---|---|---|
+| off | 482 860 | 37.38 | 16.0 / 0.49 | present | | 1.634 G |
+| penalty 1 | 483 470 | 37.38 | 16.5 / 0.21 | **clean** at 75, 83, 126, 129 | **-0.2 %** (crowd -0.6, pan -0.4, static +0.1, lowlight +0.3) | 1.967 G (**+20 %**) |
+| penalty 4 | (similar) | 37.38 | 14.4 / 0.15 | one faint dot at 126 | **-0.4 %** (crowd -0.5, pan -1.0, static -0.1, lowlight +0.2) | |
+
+- **Quality:** J improves, so this is not a perceptual trade-off: fewer stale specks is
+  also better PSNR, VMAF and MS-SSIM.
+- **CPU:** the cost is the measure. It runs about once per macroblock (finalists 56k and
+  static pre-checks 35k calls over 60 frames, at ~3.2k instructions each). The compiler
+  does not vectorise the fixed-array version.
+- **The gate:** at H.264 medium's front slope k = 0.218, the gate needs
+  dJ + k · dCPU < 0. So the CPU cost must fall below about 1 % (penalty 1) or 1.8 %
+  (penalty 4).
+
+**Other codecs.**
+- At their medium presets, HEVC, AV1, VP9 and AV2 code identical streams with the penalty
+  on. Their final stage is off, and the static pre-check never fires for them.
+- With `decision.final_stage = 1`, the penalty does not help VP9 (6.8) or AV2 (3.9), but
+  AV2's final stage alone cuts its frozen dots from 5.0 to 1.9: a separate lead for AV2.
+- VVC (final stage on) stays at 0.8.
+
+The mechanism is shared, but on this evidence it is an H.264 fix.
+
+**Next steps.**
+1. Move the measure into nc-dsp as a kernel (scalar reference, AVX2/AVX-512, NEON,
+   simd128, checkasm). It is one pass of byte min/max, i16 differences and four-lane sums
+   per row; about 1 instruction a sample would bring the overhead near 1 %.
+2. Re-time on both chips and screen the penalty-4 rung (budget).
+3. Deblock beta +2 stays the fallback option for the owner: J-neutral, no CPU cost, and
+   it fixes most of the demo.
