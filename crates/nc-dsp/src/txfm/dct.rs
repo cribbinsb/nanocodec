@@ -3184,6 +3184,124 @@ pub(crate) fn idct8_low4<V: super::inverse_lanes::InverseLanes>(
     output[7] = V::clamp16(step[0].sub(step[7]));
 }
 
+/// libaom `av1_idct16` with only the first 8 inputs nonzero (GENERATED; see module docs).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn idct16_low8<V: super::inverse_lanes::InverseLanes>(
+    input: &[V; 16],
+    output: &mut [V; 16],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    let mut step = [V::splat(0); 16];
+    // stage 0;
+    // stage 1;
+    output[0] = input[0];
+    output[2] = input[4];
+    output[4] = input[2];
+    output[6] = input[6];
+    output[8] = input[1];
+    output[10] = input[5];
+    output[12] = input[3];
+    output[14] = input[7];
+    // stage 2
+    step[0] = output[0];
+    step[2] = output[2];
+    step[4] = output[4];
+    step[6] = output[6];
+    step[8] = V::mul_round(cospi[60], output[8], cos_bit);
+    step[9] = V::mul_round(-cospi[36], output[14], cos_bit);
+    step[10] = V::mul_round(cospi[44], output[10], cos_bit);
+    step[11] = V::mul_round(-cospi[52], output[12], cos_bit);
+    step[12] = V::mul_round(cospi[12], output[12], cos_bit);
+    step[13] = V::mul_round(cospi[20], output[10], cos_bit);
+    step[14] = V::mul_round(cospi[28], output[14], cos_bit);
+    step[15] = V::mul_round(cospi[4], output[8], cos_bit);
+    // stage 3
+    output[0] = step[0];
+    output[2] = step[2];
+    output[4] = V::mul_round(cospi[56], step[4], cos_bit);
+    output[5] = V::mul_round(-cospi[40], step[6], cos_bit);
+    output[6] = V::mul_round(cospi[24], step[6], cos_bit);
+    output[7] = V::mul_round(cospi[8], step[4], cos_bit);
+    output[8] = V::clamp16(step[8].add(step[9]));
+    output[9] = V::clamp16(step[8].sub(step[9]));
+    output[10] = V::clamp16(step[11].sub(step[10]));
+    output[11] = V::clamp16(step[10].add(step[11]));
+    output[12] = V::clamp16(step[12].add(step[13]));
+    output[13] = V::clamp16(step[12].sub(step[13]));
+    output[14] = V::clamp16(step[15].sub(step[14]));
+    output[15] = V::clamp16(step[14].add(step[15]));
+    // stage 4
+    step[0] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[1] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[2] = V::mul_round(cospi[48], output[2], cos_bit);
+    step[3] = V::mul_round(cospi[16], output[2], cos_bit);
+    step[4] = V::clamp16(output[4].add(output[5]));
+    step[5] = V::clamp16(output[4].sub(output[5]));
+    step[6] = V::clamp16(output[7].sub(output[6]));
+    step[7] = V::clamp16(output[6].add(output[7]));
+    step[8] = output[8];
+    step[9] = V::half_btf(-cospi[16], output[9], cospi[48], output[14], cos_bit);
+    step[10] = V::half_btf(-cospi[48], output[10], -cospi[16], output[13], cos_bit);
+    step[11] = output[11];
+    step[12] = output[12];
+    step[13] = V::half_btf(-cospi[16], output[10], cospi[48], output[13], cos_bit);
+    step[14] = V::half_btf(cospi[48], output[9], cospi[16], output[14], cos_bit);
+    step[15] = output[15];
+    // stage 5
+    output[0] = V::clamp16(step[0].add(step[3]));
+    output[1] = V::clamp16(step[1].add(step[2]));
+    output[2] = V::clamp16(step[1].sub(step[2]));
+    output[3] = V::clamp16(step[0].sub(step[3]));
+    output[4] = step[4];
+    output[5] = V::half_btf(-cospi[32], step[5], cospi[32], step[6], cos_bit);
+    output[6] = V::half_btf(cospi[32], step[5], cospi[32], step[6], cos_bit);
+    output[7] = step[7];
+    output[8] = V::clamp16(step[8].add(step[11]));
+    output[9] = V::clamp16(step[9].add(step[10]));
+    output[10] = V::clamp16(step[9].sub(step[10]));
+    output[11] = V::clamp16(step[8].sub(step[11]));
+    output[12] = V::clamp16(step[15].sub(step[12]));
+    output[13] = V::clamp16(step[14].sub(step[13]));
+    output[14] = V::clamp16(step[13].add(step[14]));
+    output[15] = V::clamp16(step[12].add(step[15]));
+    // stage 6
+    step[0] = V::clamp16(output[0].add(output[7]));
+    step[1] = V::clamp16(output[1].add(output[6]));
+    step[2] = V::clamp16(output[2].add(output[5]));
+    step[3] = V::clamp16(output[3].add(output[4]));
+    step[4] = V::clamp16(output[3].sub(output[4]));
+    step[5] = V::clamp16(output[2].sub(output[5]));
+    step[6] = V::clamp16(output[1].sub(output[6]));
+    step[7] = V::clamp16(output[0].sub(output[7]));
+    step[8] = output[8];
+    step[9] = output[9];
+    step[10] = V::half_btf(-cospi[32], output[10], cospi[32], output[13], cos_bit);
+    step[11] = V::half_btf(-cospi[32], output[11], cospi[32], output[12], cos_bit);
+    step[12] = V::half_btf(cospi[32], output[11], cospi[32], output[12], cos_bit);
+    step[13] = V::half_btf(cospi[32], output[10], cospi[32], output[13], cos_bit);
+    step[14] = output[14];
+    step[15] = output[15];
+    // stage 7
+    output[0] = V::clamp16(step[0].add(step[15]));
+    output[1] = V::clamp16(step[1].add(step[14]));
+    output[2] = V::clamp16(step[2].add(step[13]));
+    output[3] = V::clamp16(step[3].add(step[12]));
+    output[4] = V::clamp16(step[4].add(step[11]));
+    output[5] = V::clamp16(step[5].add(step[10]));
+    output[6] = V::clamp16(step[6].add(step[9]));
+    output[7] = V::clamp16(step[7].add(step[8]));
+    output[8] = V::clamp16(step[7].sub(step[8]));
+    output[9] = V::clamp16(step[6].sub(step[9]));
+    output[10] = V::clamp16(step[5].sub(step[10]));
+    output[11] = V::clamp16(step[4].sub(step[11]));
+    output[12] = V::clamp16(step[3].sub(step[12]));
+    output[13] = V::clamp16(step[2].sub(step[13]));
+    output[14] = V::clamp16(step[1].sub(step[14]));
+    output[15] = V::clamp16(step[0].sub(step[15]));
+}
+
 /// libaom `av1_idct32` with only the first 8 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
 pub(crate) fn idct32_low8<V: super::inverse_lanes::InverseLanes>(

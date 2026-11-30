@@ -6,7 +6,7 @@
 //! 85 / 1715 ns on the sixteen 32-bit lanes installed here before; at
 //! 32x32 this tier's thirty-two word lanes stay ahead (284 against 368 ns).
 //!
-//! The 32×32 low-eight square inverse uses a full-width word column pass.
+//! The 16×16 and 32×32 low-eight square inverses use full-width word column passes.
 //! Other square DCT inverses keep the AVX2 tier's guarded 16-bit graphs
 //! (`avx2_inverse`): on Zen 5 (c8a, `nc-checkasm --bench`, 2026-11-17) the
 //! sixteen 32-bit lanes installed here before were up to 1.65x slower than
@@ -23,5 +23,6 @@ pub(crate) fn install(table: &mut TxfmFns) {
     table.forward_dct_low[1] = Some(super::avx512_forward::low32::<false>);
     table.forward_dct_raster_low[1] = Some(super::avx512_forward::low32::<true>);
     table.forward_dct_raster_bounded[1] = super::avx512_forward::bounded32;
+    table.inverse_dct_add_sparse[0] = super::avx2_inverse::inverse_16_sparse_icl;
     table.inverse_dct_add_sparse[1] = super::avx512_inverse32::sparse32;
 }

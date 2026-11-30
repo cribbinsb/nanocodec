@@ -25,11 +25,11 @@ use core::arch::x86_64::{
     _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_adds_epu16,
     _mm256_castsi256_si128, _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256,
     _mm256_madd_epi16, _mm256_max_epi16, _mm256_min_epi16, _mm256_mulhrs_epi16, _mm256_packs_epi32,
-    _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_srai_epi32, _mm256_storeu_si256,
-    _mm256_sub_epi16, _mm256_subs_epu16, _mm256_testz_si256, _mm256_unpackhi_epi16,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64,
+    _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set_m128i,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_srai_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_subs_epu16, _mm256_testz_si256,
+    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 use super::generic::INVERSE_COS_BIT;
@@ -757,6 +757,81 @@ pub(super) unsafe fn inverse_16_sparse(
     limit: usize,
 ) {
     narrow_inverse::inverse_dct_square::<Narrow16, i16, 16>(coeffs, dst, stride, limit);
+}
+
+/// The low-eight coefficient square fits one eight-row pass and one
+/// sixteen-column word pass. Each exact rounded pass has its own L1 guard.
+/// dav1d's Ice Lake `itx_avx512.asm` (BSD-2-Clause) similarly skips the
+/// structural zero half and keeps the intermediate tiles in registers.
+#[inline(never)]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(crate) unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
+    coeffs: &[C],
+    dst: &mut [u8],
+    stride: usize,
+) -> bool {
+    use super::{COSPI_12, dct::idct16_low8};
+    const SIDE: usize = 2 * GROUP;
+    type Rows = Narrow<true>;
+    type Columns = Narrow16<true>;
+
+    #[inline(always)]
+    fn within_limit<V: NarrowLanes>(lanes: &[V]) -> bool {
+        let norm = lanes
+            .iter()
+            .fold(V::norm_zero(), |acc, &value| value.accumulate_l1(acc));
+        V::within_limit(norm, narrow_inverse::DCT_L1_LIMIT)
+    }
+
+    let coefficients = &coeffs[..SIDE * SIDE];
+    let mut initial = [Rows::splat(0); SIDE];
+    for (col, value) in initial[..GROUP].iter_mut().enumerate() {
+        *value = C::narrow::<Rows>(&coefficients[col * SIDE..]);
+    }
+    if !within_limit(&initial[..GROUP]) {
+        return false;
+    }
+    let mut rows = initial;
+    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT);
+    let shifted = rows.map(Rows::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
+    let left = Rows::transpose(core::array::from_fn(|i| shifted[i]));
+    let right = Rows::transpose(core::array::from_fn(|i| shifted[i + GROUP]));
+    let mut columns = [Columns::splat(0); SIDE];
+    for i in 0..GROUP {
+        columns[i] = Narrow16(_mm256_set_m128i(right[i].0, left[i].0));
+    }
+    if !within_limit(&columns[..GROUP]) {
+        return false;
+    }
+    let mut output = columns;
+    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT);
+    let dst = &mut dst[..(SIDE - 1) * stride + SIDE];
+    for (row, value) in output.into_iter().enumerate() {
+        // SAFETY: the checked destination span covers sixteen writable
+        // pixels on each row, and the rounded residual is bounded by i16.
+        let pixels =
+            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(row * stride), SIDE) };
+        value
+            .round_shift::<{ narrow_inverse::COLUMN_SHIFT }>()
+            .add_to_pixels(pixels);
+    }
+    true
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+pub(super) unsafe fn inverse_16_sparse_icl(
+    coeffs: &[i16],
+    dst: &mut [u8],
+    stride: usize,
+    limit: usize,
+) {
+    // SAFETY: both functions accept the same checked coefficient and pixel
+    // buffers. Both guards complete before any output changes.
+    unsafe {
+        if limit != GROUP || !try_dct16_low8_icl(coeffs, dst, stride) {
+            inverse_16_sparse(coeffs, dst, stride, limit);
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]

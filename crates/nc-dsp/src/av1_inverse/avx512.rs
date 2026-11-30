@@ -62,6 +62,12 @@ unsafe fn add_16x16<C: NarrowCoefficient>(
     // SAFETY: Dsp validates the buffers and ISA (which includes AVX2);
     // sixteen lanes divide both sides.
     unsafe {
+        if (vertical, horizontal) == (Kernel1d::Dct, Kernel1d::Dct)
+            && nonzero_rows == 8
+            && avx2_inverse::try_dct16_low8_icl(coeffs, dst, stride)
+        {
+            return;
+        }
         if is_adst(vertical) && is_adst(horizontal) {
             let flips = (
                 vertical == Kernel1d::FlipAdst,
