@@ -655,3 +655,66 @@ Never measured with priced CPU before today:
 - H.264's intra gates.
 
 Unmeasured anywhere: VVC scaling lists (not implemented).
+
+## 8. Adoption screens and what landed (2026-11-30, afternoon)
+
+**How they were run.** The owner agreed the plan, the budget and the pass bar:
+- **Rule:** `nceval.quick --unify` (d932acdc3): upper bound and both chips' means at most
+  +0.3 (PROCEDURES "Three-stage checks").
+- **Clips and chips:** the day's draw, 15 + 47 = 62 clips, c8i and c8g timed, stage 1 first.
+- **Spend:** about $14.5 by the tools' estimates. The account went from $964.44 to $979.38, a
+  figure that includes the key-frame agent's screens in the same hours. The stop line is
+  $1010 (011d636c2).
+
+**Tool fix found on the way (586834a57).** V6's canary limits stayed at the benchmark's
+2 % / 4 %, though a dev screen's bound has been 10 % since 2026-11-29. As a result:
+- c8g boxes drifting 2.5-4.3 % left whole clips untimed;
+- each screen re-coded those clips once, then gave NO VERDICT.
+
+The limits now scale with the screen's bound. The two H.264 arms that had ended NO VERDICT
+were then judged for real:
+- veryfast psy off: resumed on the fixed code, -0.56 (upper bound -0.08);
+- veryfast scaling lists: -1.69 (upper -1.14) over 61 clips. The 62nd clip has no BD because
+  its MS-SSIM curve lies wholly above the base's (scaling lists made it much better); it was
+  left out and is named here.
+
+Scores below: mean, upper bound in brackets; "s1" is a stage-1 stop.
+
+| bundle | arm | result | landed |
+|---|---|---|---|
+| 1 psy off (H.264) | veryfast / medium / slower | -0.56 (-0.08) / -0.54 (-0.43) / -0.12 (-0.01) | 270fa3110: `decision.psy_strength` 0 in every codec |
+| 1 MC AQ off | HEVC medium (+ key AQ) / slower / VVC faster / VP9 slow, slower | +0.35 (+0.62) / +0.31 (+0.49) / +0.35 s1 / +0.31 s1 | no: MC AQ pays where it is on; the pattern stays, now on 64-clip evidence |
+| 1 key AQ off | HEVC veryslow | +0.00 (+0.01) | no: with MC AQ kept, one rung alone would checkerboard |
+| 1 reuse off | AV1 veryfast | -0.24 (+0.05) | 3500a15a9: off at veryfast in H.264, VP9 and AV1 |
+| 7 H.264 intra | veryfast / faster / medium / slow / slower | +0.35 upper (fails) / -1.13 (-0.80) / -0.46 (-0.20) / +0.10 (+0.26) / -0.43 (-0.24) | 2756442cf: `decision.intra_split_lambdas` 0.651 from faster to slower; P-frame Intra_8x8 at faster; veryfast keeps the fixed gates |
+| 4 H.264 scaling lists | veryfast / slower | -1.69 (-1.14, 61 clips) / -0.10 (+0.15) | 270fa3110: on at every rung |
+| 3 CSF + SSIM-RD | AV1 slow / slower | -0.49 (-0.03) / -0.57 (-0.21) | c4567df0a |
+| 3 | AV2 slow / slower | -0.41 (+0.08) / +0.17 (+0.29) | c4567df0a |
+| 3 | H.264 slow / slower | +0.16 (+0.34) fails / -0.13 (+0.05) | c4567df0a: slower only |
+| 3 | VP9 slow / slower | +0.08 (+0.41) fails / +0.01 (+0.26) | 2756442cf: slower only |
+| 2 propagation on | H.264 slow / slower; HEVC slower; VP9 slow / slower; VVC slower | +0.38 s1; +0.48 (+0.94); -0.34 (+0.56); -0.31 (+0.41) / -0.14 (+0.58); -0.18 (+0.42) | no |
+| 2 propagation off | AV1 faster; AV2 medium; VVC medium | -0.20 (+1.12, one clip +51 %); +0.69 s1; +0.08 (+1.01) | no: the pattern stays |
+| 5 chroma pins | AV1 veryfast / faster / fast at -32 | -0.19 (+0.20) / -0.20 (+0.12) / -0.10 (+0.21) | c4567df0a |
+| 5 | AV2 faster / fast at coarse -12 | -1.00 (-0.76) / -0.09 (+0.03) | c4567df0a |
+| 5 | VP9 veryfast / faster / fast at -14 | +0.24 (+0.45) fails / -0.25 (-0.03) / -0.67 (-0.39) | c4567df0a: veryfast keeps -11 |
+| 6 VP9 loop filter, 0.6274 on every frame | veryfast / faster / fast | -0.78 (+0.24) / -0.39 (-0.22) / +0.09 (+0.37) fails | no: fast's failure would leave a checkerboard |
+| 6 VP9 non-base filter like base (1.0) | veryfast / faster | -1.01 (+0.18) / -0.51 (-0.22) | 2756442cf: the per-frame-role switch goes |
+
+**Where the free sweep (section 3) misled.**
+- MC AQ: the sweep put removal within ±0.3; on 64 clips it costs +0.3 to +0.35 in HEVC, VVC
+  and VP9.
+- Layer propagation: every flip, in either direction, fails the upper bound. Its spread is
+  wide, with single clips at +9 % to +51 %.
+- Six clips rank, they do not decide (the 2026-11-29 reliability result, again).
+
+**Still not uniform, now with 64-clip reasons:**
+- MC AQ (HEVC, VVC, VP9 slow and below);
+- layer propagation's per-codec pattern;
+- CSF + SSIM-RD at H.264 and VP9 slow (on only at their slowest rung);
+- VP9 veryfast chroma -11;
+- H.264 veryfast's fixed intra gates;
+- VP9's base filter scale: 1.0 at the fast rungs, 0.6274 from medium.
+
+**Next.** The shared intra gate (7c9e53202) is in place. The remaining per-codec intra
+switches (HEVC NxN and TU depth, VP9/VVC intra-in-inter, AV2 P-frame modes) move onto it as
+per-rung multiples, each screened at its end rungs and medium.
