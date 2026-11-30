@@ -20,6 +20,9 @@ mod avx2;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod avx512;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[allow(unsafe_code)]
+mod neon;
 
 /// `SUPERRES_SCALE_BITS`: positions are in 1/16384 samples.
 const SCALE_BITS: u32 = 14;
@@ -107,8 +110,11 @@ const UPSCALE_FILTERS: [[i16; UPSCALE_TAPS]; UPSCALE_POSITIONS] = [
     [0, 0, -1, 2, 128, -1, 0, 0],
 ];
 
-/// Both x86 byte-dot layouts use negative tap bytes packed in dwords.
-#[cfg(target_arch = "x86_64")]
+/// SIMD byte-dot layouts use negative tap bytes packed in dwords.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
     let mut table = [[0; 2]; UPSCALE_POSITIONS];
     let mut phase = 0;
@@ -151,7 +157,10 @@ const fn negative_taps() -> [[i32; 2]; UPSCALE_POSITIONS] {
     table
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 static BYTE_TAPS: [[i32; 2]; UPSCALE_POSITIONS] = negative_taps();
 
 /// The resampling of one plane's rows: the step and first position
@@ -232,7 +241,7 @@ impl Av1Superres {
         self.upscale_row_on(src, dst, depth, dsp.isa());
     }
 
-    #[allow(unsafe_code, reason = "dispatches the checked x86 superres row")]
+    #[allow(unsafe_code, reason = "dispatches a checked superres row")]
     pub(super) fn upscale_row_on<T: Sample>(
         &self,
         src: &[T],
@@ -243,8 +252,15 @@ impl Av1Superres {
         assert!(!src.is_empty(), "empty superres source row");
         let dst = &mut dst[..self.upscaled_width];
         #[cfg(target_arch = "x86_64")]
-        if matches!(isa, Isa::Avx2 | Isa::Avx512)
-            && src.len() >= avx2::SOURCE_WINDOW
+        let (vector, window) = (matches!(isa, Isa::Avx2 | Isa::Avx512), avx2::SOURCE_WINDOW);
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        let (vector, window) = (matches!(isa, Isa::Neon | Isa::Sve2), neon::SOURCE_WINDOW);
+        #[cfg(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little")
+        ))]
+        if vector
+            && src.len() >= window
             && i32::try_from(src.len()).is_ok()
             && (1..=1 << SCALE_BITS).contains(&self.step)
             // Leave room for the final packet to advance past the row.
@@ -255,13 +271,16 @@ impl Av1Superres {
             let step = self.step as i32;
             // SAFETY: signed dword phases advance by at most one sample
             // at a time. The selected ISA and readable source window
-            // cover the chosen x86 kernel.
+            // cover the chosen kernel.
             unsafe {
+                #[cfg(target_arch = "x86_64")]
                 if isa == Isa::Avx512 && src.len() >= avx512::SOURCE_WINDOW {
                     avx512::row(src, dst, initial, step, depth);
                 } else {
                     avx2::row(src, dst, initial, step, depth);
                 }
+                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                neon::run(src, dst, initial, step, depth);
             }
             return;
         }
