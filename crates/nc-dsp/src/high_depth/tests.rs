@@ -424,7 +424,9 @@ fn h264_deblocking_lines_match_the_edge_kernels() {
     use crate::{H264EdgeParams, H264MbEdges};
     let dsp = Dsp::new();
     let side = 24;
-    for (depth, max) in [(BitDepth::EIGHT, 255), (BitDepth::TEN, 1023)] {
+    for bits in [8, 10, 12, 13] {
+        let depth = BitDepth::new(bits).unwrap();
+        let max = depth.max() as u32;
         let kernels = dsp.at(depth);
         for seed in 0..8u8 {
             let params = H264EdgeParams {
@@ -440,7 +442,12 @@ fn h264_deblocking_lines_match_the_edge_kernels() {
                     mask: if vertical { 0b0001 } else { 0b1_0000 },
                     edges: [[params; 4]; 2],
                 };
-                let base = pattern(side * side, usize::from(seed), max);
+                let base = if seed == 7 {
+                    // Exercise the strong sum close to the signed word limit.
+                    (0..side * side).map(|i| max - (i % 4) as u32).collect()
+                } else {
+                    pattern(side * side, usize::from(seed), max)
+                };
                 let (mut whole, mut lines) = (wide(&base), wide(&base));
                 kernels.h264_deblock_mb_luma(&mut view(&mut whole, side), (4, 4), &edges);
                 kernels.h264_deblock_mb_chroma_plane(&mut view(&mut whole, side), (8, 8), &edges);

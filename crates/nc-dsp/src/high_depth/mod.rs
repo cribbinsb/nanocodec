@@ -402,7 +402,7 @@ impl HighFns {
             vp9_filter: crate::deblock::vp9_high::vp9_filter(isa),
             vp9_inverse: crate::vp9_inverse::high_simd::add_kernel(isa),
             cdef: crate::cdef::HighCdefFns::SCALAR,
-            h264: h264::H264Fns::SCALAR,
+            h264: h264::H264Fns::for_isa(isa),
         };
         match isa {
             #[cfg(target_arch = "x86_64")]

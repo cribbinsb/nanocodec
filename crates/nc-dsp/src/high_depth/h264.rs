@@ -13,6 +13,7 @@
 use nc_common::{BitDepth, PlaneViewMut, Sample};
 
 use super::{Convolve16Fn, DepthKernels, WIDTH_CLASSES};
+use crate::Isa;
 use crate::deblock::scalar::{Line, chroma_line_at, luma_line_at};
 use crate::deblock::{Edge, H264EdgeParams, H264MbEdges, h264_mb};
 use crate::dispatch::{deblock_edge, h264_chroma_edge};
@@ -91,6 +92,22 @@ impl H264Fns {
         deblock_luma: crate::deblock::scalar::luma_edge_at::<u16>,
         deblock_chroma: crate::deblock::scalar::chroma_edge_at::<u16>,
     };
+
+    pub(crate) fn for_isa(isa: Isa) -> Self {
+        let deblock_luma: H264Edge16Fn = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Avx512 => crate::deblock::h264_bytes::words::luma_avx2,
+            #[cfg(target_arch = "aarch64")]
+            isa if isa.has_neon() => crate::deblock::h264_bytes::words::luma_neon,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => crate::deblock::h264_bytes::words::luma_simd128,
+            _ => Self::SCALAR.deblock_luma,
+        };
+        Self {
+            deblock_luma,
+            ..Self::SCALAR
+        }
+    }
 
     /// The prediction kernel of an H.264 filter (`None` for the others).
     pub(crate) fn predict_of(&self, filter: Filter, width_class: usize) -> Option<Convolve16Fn> {

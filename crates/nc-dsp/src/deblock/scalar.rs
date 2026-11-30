@@ -44,7 +44,16 @@ fn luma_edge(plane: &mut [u8], e: &Edge) {
 /// at the depth (α, β, `tC0` scaled by `2^(BitDepth − 8)`, H.264 eqs.
 /// 8-463, 8-464, 8-466), the samples clipped to it.
 pub(crate) fn luma_edge_at<T: Sample>(plane: &mut [T], e: &Edge, depth: BitDepth) {
-    for line in 0..LUMA_LINES {
+    luma_lines_at(plane, e, depth, 0..LUMA_LINES);
+}
+
+pub(crate) fn luma_lines_at<T: Sample>(
+    plane: &mut [T],
+    e: &Edge,
+    depth: BitDepth,
+    lines: core::ops::Range<usize>,
+) {
+    for line in lines {
         let segment = Line {
             q0: e.base + line * e.along,
             across: e.across,
