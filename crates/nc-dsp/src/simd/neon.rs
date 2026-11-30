@@ -1148,6 +1148,42 @@ impl I16x8 {
         }
     }
 
+    /// Keep the same four input vectors live across two independent output dots.
+    #[inline(always)]
+    pub(crate) fn matrix_dot_pair<const H: usize>(
+        input: &[Self; H],
+        a: &[i16; H],
+        b: &[i16; H],
+    ) -> [[I32x4; 2]; 2] {
+        if H < 4 || !H.is_multiple_of(4) {
+            return [Self::matrix_dot(input, a), Self::matrix_dot(input, b)];
+        }
+        // SAFETY: this runs in a NEON kernel. All three arrays contain H
+        // values, so every four-input group has four readable tap weights.
+        unsafe {
+            let mut acc = [[vdupq_n_s32(0); 2]; 2];
+            for (x, (a, b)) in input
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0))
+            {
+                let weights = [vld1_s16(a.as_ptr()), vld1_s16(b.as_ptr())];
+                for ([lo, hi], c) in acc.iter_mut().zip(weights) {
+                    *lo = vmlal_lane_s16::<0>(*lo, vget_low_s16(x[0].0), c);
+                    *hi = vmlal_high_lane_s16::<0>(*hi, x[0].0, c);
+                    *lo = vmlal_lane_s16::<1>(*lo, vget_low_s16(x[1].0), c);
+                    *hi = vmlal_high_lane_s16::<1>(*hi, x[1].0, c);
+                    *lo = vmlal_lane_s16::<2>(*lo, vget_low_s16(x[2].0), c);
+                    *hi = vmlal_high_lane_s16::<2>(*hi, x[2].0, c);
+                    *lo = vmlal_lane_s16::<3>(*lo, vget_low_s16(x[3].0), c);
+                    *hi = vmlal_high_lane_s16::<3>(*hi, x[3].0, c);
+                }
+            }
+            acc.map(|output| output.map(I32x4))
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn mul_wide(self, weight: i16) -> [I32x4; 2] {
         // SAFETY: NEON kernels only.

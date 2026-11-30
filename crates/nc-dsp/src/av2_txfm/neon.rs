@@ -49,6 +49,7 @@ const fn narrow<const H: usize>(matrix: [[i32; H]; H]) -> [[i16; H]; H] {
 impl ForwardLanes<Av2Basis> for I16x8 {
     type Output = [I32x4; 2];
     type Weight = i16;
+    const PAIRED_DOTS: bool = true;
     const ODD2: [[i16; 1]; 1] = narrow(Av2Basis::ODD2);
     const ODD4: [[i16; 2]; 2] = narrow(Av2Basis::ODD4);
     const ODD8: [[i16; 4]; 4] = narrow(Av2Basis::ODD8);
@@ -69,6 +70,15 @@ impl ForwardLanes<Av2Basis> for I16x8 {
     #[inline]
     fn dot<const H: usize>(input: &[Self; H], weights: &[i16; H]) -> Self::Output {
         Self::matrix_dot(input, weights)
+    }
+
+    #[inline]
+    fn dot_pair<const H: usize>(
+        input: &[Self; H],
+        a: &[i16; H],
+        b: &[i16; H],
+    ) -> [Self::Output; 2] {
+        Self::matrix_dot_pair(input, a, b)
     }
 
     #[inline]

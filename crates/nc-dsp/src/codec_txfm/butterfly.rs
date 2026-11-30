@@ -193,6 +193,7 @@ pub(crate) fn inverse_dct<B: DctBasis, V: I32Lanes, const N: usize>(
 pub(crate) trait ForwardLanes<B: DctBasis>: Copy {
     type Output: Copy;
     type Weight: Copy;
+    const PAIRED_DOTS: bool = false;
     const ODD2: [[Self::Weight; 1]; 1];
     const ODD4: [[Self::Weight; 2]; 2];
     const ODD8: [[Self::Weight; 4]; 4];
@@ -202,6 +203,14 @@ pub(crate) trait ForwardLanes<B: DctBasis>: Copy {
     fn zero() -> Self;
     fn fold(self, other: Self) -> (Self, Self);
     fn dot<const H: usize>(input: &[Self; H], weights: &[Self::Weight; H]) -> Self::Output;
+    #[inline(always)]
+    fn dot_pair<const H: usize>(
+        input: &[Self; H],
+        a: &[Self::Weight; H],
+        b: &[Self::Weight; H],
+    ) -> [Self::Output; 2] {
+        [Self::dot(input, a), Self::dot(input, b)]
+    }
     fn dc(self) -> Self::Output;
 }
 
@@ -252,6 +261,21 @@ fn forward_level<B: DctBasis, V: ForwardLanes<B>, const H: usize>(
     for (i, difference) in differences.iter_mut().enumerate() {
         let (a, b) = (sums[i], sums[2 * H - 1 - i]);
         (sums[i], *difference) = a.fold(b);
+    }
+    if V::PAIRED_DOTS && H >= 16 {
+        // One matrix row per odd multiple of step, capped at the coded width.
+        let live = (outputs.div_ceil(step) / 2).min(H);
+        let (pairs, tail) = odd_matrix[..live].as_chunks::<2>();
+        for (r, [a, b]) in pairs.iter().enumerate() {
+            let k = (4 * r + 1) * step;
+            let [first, second] = V::dot_pair(&differences, a, b);
+            y[k] = first;
+            y[k + 2 * step] = second;
+        }
+        if let [row] = tail {
+            y[(2 * live - 1) * step] = V::dot(&differences, row);
+        }
+        return;
     }
     for (r, row) in odd_matrix.iter().enumerate() {
         let k = (2 * r + 1) * step;
