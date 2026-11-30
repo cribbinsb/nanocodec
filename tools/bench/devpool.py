@@ -267,6 +267,12 @@ def ensure(series: str, boxes: int | None, idle_minutes: float) -> None:
 
 # --- the driver ----------------------------------------------------------------------------
 
+def missing_build(request: dict) -> str | None:
+    """The first of `request`'s job builds (`binary_source`) no longer on the PC, if any."""
+    sources = {j["binary_source"] for j in request["jobs"] if j.get("binary_source")}
+    return next((s for s in sorted(sources) if not Path(s).is_file()), None)
+
+
 def unrouted(home: Path) -> dict[str, dict]:
     """{name: request} of the requests whose runs have no POOL_DONE yet."""
     out = {}
@@ -608,16 +614,21 @@ class Driver:
                     mark.unlink()
                     continue
             if request is not None:
-                ids = {j["id"] for j in request["jobs"]}
-                dropped = self.pool.queue.cancel(ids)
-                target = series_dir(Path(request["run"]), self.series)
-                target.mkdir(parents=True, exist_ok=True)
-                (target / DONE_MARK).write_text(json.dumps({
-                    "settled": 0, "cancelled": True,
-                    "quarantined": {i: "cancelled (devpool cancel)" for i in ids}}) + "\n")
-                del self.open[mark.name]
+                dropped = self.close_unrun(mark.name, request, "cancelled (devpool cancel)")
                 print(f"request {mark.name}: cancelled ({dropped} jobs dropped)", flush=True)
             mark.unlink()
+
+    def close_unrun(self, name: str, request: dict, why: str) -> int:
+        """Route `request` as cancelled with its unstarted jobs dropped (`why` for each), so its
+        screen ends with NO VERDICT at once; returns the jobs dropped."""
+        ids = {j["id"] for j in request["jobs"]}
+        dropped = self.pool.queue.cancel(ids)
+        target = series_dir(Path(request["run"]), self.series)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / DONE_MARK).write_text(json.dumps({
+            "settled": 0, "cancelled": True, "quarantined": {i: why for i in ids}}) + "\n")
+        self.open.pop(name, None)
+        return dropped
 
     def demand_jobs(self, live: dict[str, dict]) -> int:
         """The jobs of the live requests (`unrouted`: their screens still run, not yet routed
@@ -632,6 +643,14 @@ class Driver:
         live = unrouted(self.home)
         for name, request in live.items():
             if name not in self.open:
+                gone = missing_build(request)
+                if gone is not None:
+                    # every box sent one of its jobs would fail on it and be replaced, until the
+                    # slots give up (2026-11-30: an 11-29 request whose build the cache had
+                    # evicted, its screen's pid reused, left the c8g pool with no box)
+                    self.close_unrun(name, request, f"build gone: {gone}")
+                    print(f"request {name}: refused, its build is gone ({gone})", flush=True)
+                    continue
                 self.open[name] = request
                 self.seq += 1
                 jobs = [{**job, "queue_seq": self.seq} for job in request["jobs"]]
