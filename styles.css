@@ -30,6 +30,9 @@
 .layout-control{flex-direction:row;align-items:center;gap:8px;font-size:11px;flex:0 0 auto}
 .layout-control select{border:1px solid #e4e7df;padding:6px;border-radius:5px}
 .view-hint{font-size:11px;color:var(--muted)}
+.view-hint kbd,.keys-help kbd{font:inherit;font-size:10px;padding:0 4px;border:1px solid #ccd2c8;border-radius:3px;background:#f7f9f4}
+.keys-help{display:flex;flex-wrap:wrap;gap:6px 16px;margin:-6px 0 14px;font-size:11px;color:var(--muted)}
+.keys-help[hidden]{display:none}
 .analysis:not(.active){display:none}
 .zoom-chip{position:absolute;top:8px;right:8px;z-index:3;background:#263b30;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:7px 10px;border-radius:14px;box-shadow:0 2px 8px #0006}
 .zoom-chip[hidden]{display:none}
