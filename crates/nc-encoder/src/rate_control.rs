@@ -850,7 +850,7 @@ pub(crate) struct RateController {
     /// (`replan_first_key`).
     first_key_replan_at: Option<u32>,
     /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
-    /// `rate.key_cap_gop` (`key_bits_cap`).
+    /// `rate.key_cap_frames_first` (`key_bits_cap`).
     key_caps: KeyCaps,
     key_cap_buffer_still: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
@@ -885,9 +885,9 @@ pub(crate) struct RateController {
     first_key_refine_cam_shoulder: f64,
     first_key_refine_cam_scale: f64,
     first_key_cold_learn_damp: f64,
-    r1_inter_min_3: bool,
-    r1_rd_split: bool,
-    r1_lambda_scale: f64,
+    first_key_refine_inter_8x8: bool,
+    first_key_refine_rd_split: bool,
+    first_key_refine_lambda_scale: f64,
     startup_temporal_ref: f64,
     /// `rate.first_key_bits_per_pixel` (0 = the codec's calibration).
     first_key_bits_per_pixel: f64,
@@ -1089,9 +1089,9 @@ impl RateController {
             first_key_refine_cam_shoulder: f64::from(params.first_key_refine_cam_shoulder),
             first_key_refine_cam_scale: f64::from(params.first_key_refine_cam_scale),
             first_key_cold_learn_damp: f64::from(params.first_key_cold_learn_damp),
-            r1_inter_min_3: params.r1_inter_min_3 >= 0.5,
-            r1_rd_split: params.r1_rd_split >= 0.5,
-            r1_lambda_scale: f64::from(params.r1_lambda_scale),
+            first_key_refine_inter_8x8: params.first_key_refine_inter_8x8 >= 0.5,
+            first_key_refine_rd_split: params.first_key_refine_rd_split >= 0.5,
+            first_key_refine_lambda_scale: f64::from(params.first_key_refine_lambda_scale),
             startup_temporal_ref: f64::from(params.startup_temporal_ref),
             first_key_bits_per_pixel: f64::from(params.first_key_bits_per_pixel),
             last_refine_applied: false,
@@ -1356,8 +1356,8 @@ impl RateController {
         }
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
-    /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
-    /// unbounded when both are off; within loss-aware CBR's key cap
+    /// buffer; the first key's `rate.key_cap_buffer_first` and
+    /// `rate.key_cap_frames_first`); unbounded when they are off; within loss-aware CBR's key cap
     /// (`rate.loss_aware`). Keys plan within it (`key_boost`), and
     /// the key-level floor may not push a key past it (`key_step_floor`).
     fn key_bits_cap(&self) -> f64 {
@@ -1374,7 +1374,6 @@ impl RateController {
         lookahead_cap: f64,
         apply_first_frames: bool,
     ) -> f64 {
-        let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
         // that a receiver holds before it drains anything: the loan and its
@@ -1392,7 +1391,6 @@ impl RateController {
         [
             (cap_buffer, self.settings.capacity),
             (lookahead_cap, self.settings.capacity),
-            (self.key_caps.gop, phase),
             first_frames,
             initial,
         ]
@@ -3333,12 +3331,18 @@ impl RateController {
         self.current
     }
 
-    pub(crate) fn r1_tool_overrides(&self) -> Option<(bool, bool, f64)> {
+    pub(crate) fn refine_tool_overrides(&self) -> Option<(bool, bool, f64)> {
         if self.last_refine_applied
             && self.last_refine_mean_qp >= 0.5
-            && (self.r1_inter_min_3 || self.r1_rd_split || self.r1_lambda_scale > 0.)
+            && (self.first_key_refine_inter_8x8
+                || self.first_key_refine_rd_split
+                || self.first_key_refine_lambda_scale > 0.)
         {
-            Some((self.r1_inter_min_3, self.r1_rd_split, self.r1_lambda_scale))
+            Some((
+                self.first_key_refine_inter_8x8,
+                self.first_key_refine_rd_split,
+                self.first_key_refine_lambda_scale,
+            ))
         } else {
             None
         }
@@ -3361,8 +3365,6 @@ struct KeyCaps {
     buffer: f64,
     /// `rate.key_cap_buffer_first`: the first key's (0 = `buffer`).
     first: f64,
-    /// `rate.key_cap_gop`: most of its repayment phase's bits (0 = none).
-    gop: f64,
     /// `rate.key_cap_frames_first`: first key cap in mean frames (0 = none).
     first_frames: f64,
 }
@@ -3372,7 +3374,6 @@ impl KeyCaps {
         Self {
             buffer: f64::from(params.key_cap_buffer),
             first: f64::from(params.key_cap_buffer_first),
-            gop: f64::from(params.key_cap_gop),
             first_frames: f64::from(params.key_cap_frames_first),
         }
     }
@@ -4585,9 +4586,9 @@ mod tests {
         ("rate.first_key_refine_cam_shoulder", 1.0),
         ("rate.first_key_refine_cam_scale", 2.0),
         ("rate.first_key_cold_learn_damp", 0.7),
-        ("rate.r1_inter_min_3", 1.0),
-        ("rate.r1_rd_split", 1.0),
-        ("rate.r1_lambda_scale", 0.7),
+        ("rate.first_key_refine_inter_8x8", 1.0),
+        ("rate.first_key_refine_rd_split", 1.0),
+        ("rate.first_key_refine_lambda_scale", 0.7),
     ];
 
     #[test]

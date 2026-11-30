@@ -638,7 +638,7 @@ pub struct Av1Backend {
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`).
     filter_effort: FilterEffort,
     /// Active first-key refinement frame: disables pre-transform & biased skips.
-    r1_refine: bool,
+    first_key_refine: bool,
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
@@ -1460,9 +1460,9 @@ impl CodecBackend for Av1Backend {
         ("rate.first_key_refine_mv_shoulder", 1.0),
         ("rate.first_key_refine_cam_shoulder", 1.0),
         ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.r1_inter_min_3", 1.0),
-        ("rate.r1_rd_split", 1.0),
-        ("rate.r1_lambda_scale", 0.7),
+        ("rate.first_key_refine_inter_8x8", 1.0),
+        ("rate.first_key_refine_rd_split", 1.0),
+        ("rate.first_key_refine_lambda_scale", 0.7),
         // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, under the
         // key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers
         // +0.33 / +0.32).
@@ -1705,7 +1705,7 @@ impl CodecBackend for Av1Backend {
             )),
             alternate: None,
             filter_effort: FilterEffort::FULL,
-            r1_refine: false,
+            first_key_refine: false,
             gates: GateParams::from_overrides(&config.params),
             intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
@@ -2285,8 +2285,8 @@ impl CodecBackend for Av1Backend {
         self.filter_effort = effort;
     }
 
-    fn set_r1_refine(&mut self, active: bool) {
-        self.r1_refine = active;
+    fn set_first_key_refine(&mut self, active: bool) {
+        self.first_key_refine = active;
     }
 
     /// A metadata OBU of a private type after the first key frame's
@@ -6436,7 +6436,7 @@ impl Av1Backend {
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
             }
-            let pct = if !self.r1_refine
+            let pct = if !self.first_key_refine
                 && (predicted as f32)
                     < self.params.skip_bias_energy * lambda * (width * height) as f32
             {
@@ -6477,7 +6477,9 @@ impl Av1Backend {
     /// lambda and syntax CDFs supply the rate-distortion units.
     /// The light-PD1 pre-transform luma skip runs this frame.
     fn pre_tx_skip_enabled(&self) -> bool {
-        !self.r1_refine && self.params.pre_tx_skip > 0.0 && self.params.pre_tx_skip_score > 0.0
+        !self.first_key_refine
+            && self.params.pre_tx_skip > 0.0
+            && self.params.pre_tx_skip_score > 0.0
     }
 
     fn skip_luma_before_transform(

@@ -204,7 +204,7 @@ rate.cadence_startup_period = 8
 # -0.27 / -0.31.
 # Non-monotone: rate.first_key_refine_qp, rate.first_key_refine_frame,
 # rate.first_key_refine_mv_shoulder, rate.first_key_refine_cam_shoulder,
-# rate.first_key_refine_cam_scale, rate.r1_inter_min_3, rate.r1_rd_split, rate.r1_lambda_scale
+# rate.first_key_refine_cam_scale, rate.first_key_refine_inter_8x8, rate.first_key_refine_rd_split, rate.first_key_refine_lambda_scale
 # are on at faster and from medium on, off here: the refinement alone on the accepted fast
 # state scored +0.57 / +0.57 (c8i / c8g; dJ -0.01 %, dCPU +3.12 / +3.09 %) against -0.37 / -0.32
 # at faster and -0.74 / -0.76 (with the cap, loan and damping) at medium.
@@ -216,9 +216,9 @@ rate.first_key_refine_mv_shoulder = 1.5
 rate.first_key_refine_cam_shoulder = 1.5
 rate.first_key_refine_cam_scale = 4
 rate.first_key_cold_learn_damp = 0
-rate.r1_inter_min_3 = 0
-rate.r1_rd_split = 0
-rate.r1_lambda_scale = 0
+rate.first_key_refine_inter_8x8 = 0
+rate.first_key_refine_rd_split = 0
+rate.first_key_refine_lambda_scale = 0
 
 # The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap: periodic keys
 # take 0.6 of the buffer (the Default's 0.4 was +0.57 % dJ, score +0.40 / +0.43, over the

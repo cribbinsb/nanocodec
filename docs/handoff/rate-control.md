@@ -158,7 +158,7 @@ Quality (CBR, `crates/nc-encoder/src/rate_control.rs`):
 | Key budget: `keyframe_boost` (first key x `rate.first_key_boost_scale` 2.5) over a repay phase of F = min(period, `rate.key_repay_seconds` 5 s) frames, key = b·U·F/(F-1+b) | `key_boost` 1134, `budget_at` 1169, `repay_frames` 1022 | only below 5 s: **every period of 150 frames or more at 30 fps gets the same key budget** | yes | `rate.key_boost_ln_interval` (new) |
 | Repay horizon (`rate.key_repay_still_seconds`, the first-key re-plan) | `repay_seconds_for_key` 1035 | capped at the period | no further: a repayment schedule, not a value | - |
 | `rate.key_cap_buffer` 0.8 buffers, first-key lookahead cap | `key_bits_cap` 1116, `first_key_lookahead` 187 | no | no: the receiver's buffer (delay), which does not depend on N | - |
-| `rate.key_cap_gop` (off) | `key_bits_cap` | yes (phase bits) | - | - |
+| `rate.key_cap_gop` (removed 2026-11-30: off everywhere, measured worse 11-09 and 11-16) | - | - | - | - |
 | Allowance: peak channel, physical buffer, re-code ceiling 1.15, repayable loan | `key_allowance` 1686, `recode_ceiling` 1369, `repayable_key_bits` 1699 | repayable loan through F | no: physical bounds | - |
 | `rate.key_reserve` (room kept before a scheduled key) | `key_reserve_room` 1297 | frames to the key (for draining) | no | - |
 | `rate.key_still_boost` (off), `rate.key_hold_still` (off, user latency option) | `key_still_offset` 1616, `holds_still_key` 1668 | no | the still boost is a QP offset beside `key_level_finer`, so the finer term covers it additively | - |

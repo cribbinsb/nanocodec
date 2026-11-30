@@ -1425,12 +1425,6 @@ param_group! {
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         key_cap_frames_first: 0.0, [0.0, 60.0],
             "rate control: most bits the stream's first key may take, in mean frames (0 = off)",
-        // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
-        // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
-        // +2.5/+1.5% (60 -> 4); lowlight_city_night +6..+11%. Since
-        // rate.recode_overflow the static short-GOP keys are already smaller.
-        key_cap_gop: 0.0, [0.0, 1.0],
-            "rate control: most bits a key may take, as a share of its repayment phase's bits (the key period, at most the repay horizon; 0 = none): lower keeps short GOPs of static content on target, where the key level floor would otherwise spend the whole GOP on the key",
         // The layer ladder anchors the inter level at T0, so a layered
         // stream's key was planned against its finest frame. 1 plans it
         // against the mini-GOP's mean step instead (`level_mean_offset`).
@@ -1496,13 +1490,13 @@ param_group! {
             "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks from which a key repays over the still horizon",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         first_key_keep_loan: 0.0, [0.0, 1.0],
-            "rate control, with `rate.key_cap_frames_first`: share of uncapped first-key loan to keep scheduled so saved frame-0 bits flow to early inter frames",
+            "rate control: share of the uncapped first key's loan kept scheduled when a first-key cap (`rate.key_cap_frames_first` or `rate.key_cap_buffer_first`) binds, so the bits the cap saves flow to the early inter frames (the refinement frame) instead of being repaid",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         first_key_refine_qp: 0.0, [0.0, 18.0],
-            "rate control: causal frame-1 per-block MC refinement QP budget relative to capped frame 0 (0 = off)",
+            "rate control: QP units finer than the first key that the refinement frame (`rate.first_key_refine_frame`) codes its well-predicted blocks at, per block by motion-compensation goodness (0 = off): higher re-sends more of the first key's lost detail",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         first_key_refine_frame: 1.0, [1.0, 4.0],
-            "rate control, with `rate.first_key_refine_qp`: refinement schedule (1 = R1 only, 2 = R2 only after normal P1, 3 = split: certain blocks in R1, remaining consistent blocks in R2)",
+            "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
@@ -1522,14 +1516,14 @@ param_group! {
         first_key_cold_learn_damp: 0.0, [0.0, 1.0],
             "rate control, with `rate.key_cap_frames_first`: damp cold-start inter model `learn()` weight on frames 2..4 when bits overshoot prediction after a capped first key",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        r1_inter_min_3: 0.0, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: when 1, allow 8x8 inter partitions (`planner.inter_min_log2=3`) on frame 1 when refining",
+        first_key_refine_inter_8x8: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: when 1, the refinement frame allows 8x8 inter partitions (`planner.inter_min_log2=3`)",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        r1_rd_split: 0.0, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: when 1, enable RD partition search (`planner.rd_split=1`) on frame 1 when refining",
+        first_key_refine_rd_split: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: when 1, the refinement frame runs the RD partition search (`planner.rd_split=1`)",
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        r1_lambda_scale: 0.0, [0.0, 1.0],
-            "rate control, with `rate.first_key_refine_qp`: multiply frame 1 decision/planner `lambda_scale` by this when refining (0 = off)",
+        first_key_refine_lambda_scale: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: the refinement frame's decision and planner `lambda_scale` are multiplied by this (0 = off)",
         // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
         // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).

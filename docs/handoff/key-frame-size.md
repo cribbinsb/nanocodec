@@ -115,6 +115,218 @@ grew between 0.9.0 and 11-29 in every codec.**
       codecs), in the R1 overrides (engine-level), in scaling lists, or in VP9 (spend 1.03).
     - **Landed:** the knob `rate.first_key_bits_per_pixel` (default 0, streams unchanged).
 
+## Mechanism reference (2026-11-30)
+
+Every parameter that sizes or shapes a key frame, grouped by the two questions the owner set
+apart (2026-11-30):
+- **A. Allocation:** how many bits the start (the key plus its refinement) takes against the
+  rest of the GOP. This is a policy, a start budget as a buffer share.
+- **B. Efficiency:** given that budget, how to split it between the I frame and the refinement
+  frame for the best reference at the end of the refinement. This is a few-frame RD problem.
+
+Code is `crates/nc-encoder/src/rate_control.rs` unless named (line numbers as of 2026-11-30).
+"Eff." is the effective value over the 35 single-layer rungs: engine default, then the codec's
+DEFAULT_PARAMS, then the preset file (`ks/effective.py` in the keysize-1130 worktree).
+
+### Provenance
+
+- **R2 is Gemini's** (6cf8b9e82, 11-26): "causal R2 first-key refinement with per-block MC,
+  R2-only tools, and cold-start RC protection" (rate_control +183, aq.rs +111, encoder.rs +46).
+- **fa5018120** (review fixes, 12:30, after e16600efe enabled it at 12:06):
+  - no refinement under `--qp-replay`;
+  - the refinement never goes finer than the frame's floors (`frame_min_quantizer`: quality
+    floor, strict-room refinement floor, spatial minimum);
+  - a discarded refinement re-code does not train the inter model;
+  - stale AQ offsets are zeroed.
+- **On main now:** all of 6cf8b9e82 and fa5018120, unchanged except refactors.
+  - 7c63a60b1 (loss-aware CBR) moved the loan rescheduling into `reschedule_key_loan`, with the
+    same arithmetic.
+  - `aq.rs::apply_first_key_mc_refine` is untouched since, apart from lints.
+- **What the replay changed:** the 11-28 baseline reset (d59c940fb) and the 11-29 replay
+  changed only values (pins), not code.
+- **The predecessor:** the 11-24 key-group test bed (0d305cc7a, 892bf6695, fc0b684b3,
+  `rate.key_group*`). Every arm was killed under benchmark conditions, and it was removed in
+  8d0046bdc.
+- **Not on main:** the 11-27 `persist.reuse_key_spread` WIP (d8b611e4f / 7107457a6) and
+  `feature/fable-midkey`. Neither was evaluated here.
+
+### B. Efficiency: the I frame and its refinement
+
+**The first-key estimate** (`bootstrap_step` :2266; `RateModel::bootstrap_bits_per_pixel`).
+- **What it does:** frame 0 has no rate model, so its quantizer comes from a bits-per-pixel
+  prior at the seed QP, scaled by spatial activity.
+- **Frames:** 0 only (the inter bootstrap of frame 1 is separate).
+- **Values:** H.264, HEVC and VVC share 0.08; AV1 and VP9 0.03; AV2 0.016.
+  `rate.first_key_bits_per_pixel` (ddfb21d69, default 0) overrides it for the first key.
+- **Evidence** (2026-11-30, 30 clips x 4 rates, the spend of the plan under cap 12):
+  - spend per codec: H.264 0.90, HEVC 0.75-0.81, VVC 0.81-0.86, AV1 0.93, VP9 1.04, AV2 0.79;
+  - a per-codec prior (H.264 0.072, HEVC 0.062, VVC 0.066, AV1 0.028, VP9 0.031, AV2 0.015)
+    brings the spend to 0.86-1.01;
+  - it changes PSNR BD against main at medium by H.264 -0.47 %, HEVC +0.26 (from +0.88), VVC
+    +0.33 (from +0.93), AV1 -0.17, AV2 -0.20, VP9 +0.80 (VP9 is noise: its prior is unchanged).
+- **The content model** (`rate.first_key_model` 1, `first_key_model.rs`): a per-codec deadzone
+  survival curve from frame-0 luma histograms.
+  - It predicts about twice as tightly: the spread of the spend is 0.24-0.32 octaves
+    interquartile, against 0.41-0.59 for the scalar prior.
+  - But it lands low (spend 0.82-0.93) and scored worse than the prior at its current
+    calibration.
+  - Recalibrated (bias plus ln of its measured spend, a temporary build, `ks/res5.jsonl`), it
+    spends 1.00-1.02 in every codec with half the scalar's spread.
+  - Its quality is no better (median BD against main, model / prior): H.264 -0.11 / -0.47,
+    HEVC +0.33 / +0.26, VVC +0.47 / +0.33, AV1 +0.19 / -0.17, AV2 -0.25 / -0.20, VP9 +0.90 /
+    +0.80. It also has one outlier clip in every codec (ugc vlog 108, over +3 %).
+- **Recommendation:** ONE mechanism, a per-codec scalar prior in each backend's `RateModel`
+  (`first_key_bits_per_pixel`, measured as calibration x spend at cap 12), with a comment on
+  how it was measured.
+  - It is simpler and no worse than the content model, and computes no histograms.
+  - Better prediction did not buy quality here.
+  - The content model stays a switch, a delete candidate if the screen confirms the prior.
+
+**The refinement frame** (`first_key_mc_block_refine` :3280; `aq.rs::apply_first_key_mc_refine`
+:320; `apply_first_key_mc_frame_shift` :3319).
+- **What it does:** on the refining frame, each 8x8 cell is coded finer by `refine_qp` x its
+  weight. The weight is motion-compensation goodness (`first_key_refine_from` 0.5 to `_full`
+  0.85) x an mv decay (`_mv_shoulder` / `_mv_scale`) x a camera decay (`_cam_shoulder` /
+  `_cam_scale`).
+- **Target:** the key's step minus `refine_qp`, never finer than the frame's floors.
+- **The frame quantizer** moves by the mean offset, so the refinement's *total* adapts to the
+  measured persistence: a still, well-predicted picture refines almost everywhere, a moving
+  camera hardly at all.
+- **Answer to the owner's question:** the total does adapt, through the mean of the per-block
+  weights, but only to frame-1/2 MC goodness and motion. Longer persistence is not measured.
+- **Schedule** (`rate.first_key_refine_frame`): 1 refines frame 1, 2 refines frame 2 after an
+  ordinary frame 1, 3 splits the refinement between frames 1 and 2.
+- **Effective values:** frame 2 with `refine_qp` 9 on 22 rungs. Refinement is off on 13: H.264
+  veryfast, AV1 veryfast and faster, AV2 fast, every VP9 rung, VVC veryfast..medium.
+- **Evidence** (2026-11-30, local 3-frame RD: start bits over frames 0-2 against the PSNR of
+  frame 2, 8 clips x 2 rates, cap swept 6..18, BD at equal reference quality):
+  - In H.264, frame 2 refinement beats a larger I: +5 % (static) and +3 % (moving) more start
+    bits without it.
+  - Frame 1 is +18 / +10 % worse than frame 2.
+  - The split schedule is +2 / +0 % worse.
+  - `refine_qp` 12 is -1.4 % on static and +1.5 % on moving; `refine_qp` 6 is +1.3 / +0.0 %.
+  - In HEVC the refinement only matches a larger I. Scaling lists off take -3 % (static) off
+    the refinement's cost.
+- **Recommendation:** ON uniformly with frame 2 and `refine_qp` 9.
+  - Open lead: make `refine_qp` follow measured persistence (finer on still pictures), worth
+    about 1-2 % of the start bits.
+  - Open defect: HEVC's refinement efficiency against its I frame.
+
+**The refinement frame's tools** (`rate.first_key_refine_inter_8x8`, `_rd_split`,
+`_lambda_scale`; renamed from `rate.r1_*` on 2026-11-30; `refine_tool_overrides` :3334,
+applied in `encoder.rs` :2006).
+- **What they do:** planner `inter_min_log2` 3, `rd_split` 1, and lambda x 0.7 on the refining
+  frame. AV1 also drops its skip bias there (`set_first_key_refine`).
+- **They apply on frame 2:** verified by trace. Frame 2's bytes differ with them on and off in
+  H.264 and HEVC. The old names and docs said "frame 1".
+- **Effect:** about 0 in the 3-frame RD (H.264 0.0 %, HEVC +1 % without them).
+- **Recommendation:** keep, as part of the bundle (cheap: one frame).
+
+### A. Allocation: how big the start is
+
+**First-key cap in mean frames** (`rate.key_cap_frames_first`, `key_bits_cap_with` :1371).
+- **What it does:** the first key's bits are bounded by N x the mean frame budget.
+- **Effective values:** 12 on 11 rungs, 0 on 24.
+- **Evidence:** 12 gives a buffer share of about 0.40 (the 0.9.0 size). The window-cost curve
+  is in `key-size-regression-2026-11-30.md` §3/§6.
+- **Recommendation:** the one allocation knob, uniform. Its value is the owner's trade-off from
+  the curve.
+
+**First-key cap in buffers** (`rate.key_cap_buffer_first`).
+- **What it does:** caps the first key as a share of the buffer.
+- **Effective values:** 0.8 on 24 rungs, 1.0 on 11.
+- **Interaction:** binds only where 12 mean frames exceed it (fps under 15).
+- **Evidence:** the same cost as the frame cap at equal size (§3).
+- **Recommendation:** fold into one uniform value (0.8) as a safety bound; do not tune it per
+  rung.
+
+**Keep-loan** (`rate.first_key_keep_loan`, :2618 and :3152).
+- **What it does:** when a first-key cap binds, the bits the cap saves stay scheduled as the
+  key's loan, so the refinement frame can spend them instead of the frames repaying a debt.
+- **Interaction:** acts with either first-key cap (its old doc said `key_cap_frames_first` only).
+- **Recommendation:** part of the bundle.
+
+**Cold-learn damping** (`rate.first_key_cold_learn_damp`, :3092).
+- **What it does:** damps the inter model's learning on frames 2..4 after a capped first key,
+  when bits overshoot.
+- **Interaction:** active only with `key_cap_frames_first`.
+- **Effect:** at most 0.2 % (§3).
+- **Recommendation:** part of the bundle.
+
+**First-key boost** (`rate.first_key_boost_scale`).
+- **What it does:** the first key's budget multiple: 2.5 (AV2 3).
+- **Interaction:** sets the uncapped size the caps cut.
+- **Recommendation:** keep. One uniform value for AV2 needs a check of AV2's reason.
+
+**Start-up lookahead cap** (`rate.first_key_lookahead`, backend 0.3 (H.264) / 0.5 (HEVC, VVC);
+`rate.startup_lookahead`; `_full_motion` and `_fixed_camera` 0; `cap_buffers` :261).
+- **What it does:** with frame 1 seen before frame 0 is coded, a moving camera caps the first
+  key.
+- **Status:** on in the product, off in the benchmark (`first_key_lookahead_off`). It is worth
+  +1.3..+3.0 % when off.
+- **Recommendation:** keep as the product switch. `_full_motion` and `_fixed_camera` were held
+  (+0.06) and are a delete candidate.
+
+**Periodic-key cap** (`rate.key_cap_buffer`, `rate.key_cap_buffer_still`, `key_cap_buffer` :1346).
+- **What it does:** caps a periodic key as a share of the buffer, lifted toward `_still` on a
+  fixed camera.
+- **Effective values:** 0.7 on 15 rungs, 0.85 on 14, 0.6 / 0.4 on 2 each, 0.9 and 1.0 on 1
+  each. `_still` is 1 on 33 rungs.
+- **Evidence:** it binds as set (§4). 0.4 was 0.9.0's value and cost +0.33..+1.09 on the replay
+  screens.
+- **Recommendation:** one uniform value; the owner decides it against the allowance.
+
+**Still-key boost and the key-level terms** (`rate.key_still_boost` 6/4/0;
+`rate.key_quality_match` 1; `rate.key_level_finer` 0/2/3; `rate.key_level_mean`;
+`persist.reuse_keys` 2; `rate.key_aq_qp` 0 on 31 rungs / 4 on 4; `key_step` :1756).
+- **What they do:** periodic keys are planned against the inter level, finer on still scenes
+  and per still block.
+- **Effect:** they size periodic keys, not the first.
+- **Recommendation:** out of this bundle. `key_level_finer` and `key_still_boost` vary by rung
+  and need their own uniformity pass.
+
+### The target configuration (proposal, 2026-11-30)
+
+One uniform key setup for every codec and rung. This is what the screens test.
+
+**B, efficiency (strict win expected: the same start, a better reference):**
+- **Per-codec first-key prior,** so every codec's first key spends its plan: H.264 0.072, HEVC
+  0.062, VVC 0.066, AV1 0.028, VP9 0.031, AV2 0.015 (bits per pixel at the seed quantizer).
+- **R2 refinement on every rung,** all values in the engine default:
+  - frame 2, `first_key_refine_qp` 9;
+  - from / full 0.5 / 0.85; mv shoulder / scale 1 / 3; camera shoulder / scale 1 / 2;
+  - tools: 8x8 1, RD split 1, lambda 0.7.
+
+**A, allocation (one knob):**
+- **First key:** `rate.key_cap_frames_first` 12 (a share of about 0.40), keep-loan 1, cold damp
+  0.7, `rate.key_cap_buffer_first` 0.8. The cap's value is the owner's trade-off from the curve
+  in `key-size-regression-2026-11-30.md`.
+- **Periodic keys:** one `rate.key_cap_buffer`, with `_still` 1. Which value (0.4 as in 0.9.0,
+  or 0.7) is the owner's decision.
+
+**Code:**
+- The values go in the engine defaults (`params.rs`); the codec priors go in each backend's
+  `RateModel`.
+- Every per-rung R2 and first-key pin leaves the presets and the codecs' DEFAULT_PARAMS. A pin
+  stays only with a measured reason.
+
+### Dead ends
+
+**Removed 2026-11-30:**
+- `rate.key_cap_gop`: off everywhere. Measured +1.8 / +2.5 % (11-09) and as a layered-pulse
+  cap at +12..+17 % J (11-16).
+
+**Delete candidates** (off everywhere with negative or no evidence):
+- `rate.key_recode_miss` with `rate.key_plan_first`: +0.36..+1.82 % J (11-21). It is tangled
+  with the key search in `encoder.rs`, so it needs its own commit.
+- `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence.
+- `rate.key_repay_still_*`: no evidence.
+- `rate.first_key_full_motion` and `_fixed_camera`: held at +0.06.
+
+**Kept as switches** by owner decision:
+- `rate.key_hold_still`, a buffer and latency option;
+- `rate.first_key_model` (pending the recalibration result).
+
 ## Measurement lessons that bear on key-size decisions
 
 - The old 12-clip screen cannot separate typical effects from noise (per-clip SD ≈ 2.5× the

@@ -671,9 +671,9 @@ pub trait CodecBackend {
     }
 
     /// Whether the frame being coded is an active first-key refinement frame
-    /// (`rate.r1_*`): backends may disable aggressive pre-transform/biased skips
+    /// (`rate.first_key_refine_frame`): backends may disable aggressive pre-transform/biased skips
     /// on this single reference-building frame.
-    fn set_r1_refine(&mut self, active: bool) {
+    fn set_first_key_refine(&mut self, active: bool) {
         let _ = active;
     }
 

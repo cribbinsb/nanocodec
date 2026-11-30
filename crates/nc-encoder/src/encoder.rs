@@ -2003,13 +2003,14 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
-        // R1-only coding tool overrides when frame 1 is refining a capped first key.
+        // Coding tools of the frame refining the first key (`rate.first_key_refine_frame`:
+        // frame 1, frame 2, or both in the split schedule; `rate.first_key_refine_*`).
         if !key
             && let Some((inter_min_3, rd_split, lam_scale)) = self
                 .layer
                 .rate_control
                 .as_ref()
-                .and_then(RateController::r1_tool_overrides)
+                .and_then(RateController::refine_tool_overrides)
         {
             if inter_min_3 {
                 planner_params.inter_min_log2 = 3.0;
@@ -2485,8 +2486,8 @@ impl<B: CodecBackend> Encoder<B> {
                     .layer
                     .rate_control
                     .as_ref()
-                    .is_some_and(|rc| rc.r1_tool_overrides().is_some());
-            self.backend.set_r1_refine(r1_active);
+                    .is_some_and(|rc| rc.refine_tool_overrides().is_some());
+            self.backend.set_first_key_refine(r1_active);
         }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)

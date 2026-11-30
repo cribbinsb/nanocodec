@@ -61,9 +61,9 @@ rate.first_key_refine_frame = 2
 rate.first_key_refine_mv_shoulder = 1
 rate.first_key_refine_cam_shoulder = 1
 rate.first_key_refine_cam_scale = 2
-rate.r1_inter_min_3 = 1
-rate.r1_rd_split = 1
-rate.r1_lambda_scale = 0.7
+rate.first_key_refine_inter_8x8 = 1
+rate.first_key_refine_rd_split = 1
+rate.first_key_refine_lambda_scale = 0.7
 
 # The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0; the first key
 # keeps 0.8, above) passes here under the key-frame allowance (2026-11-29 replay chain, timed

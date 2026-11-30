@@ -1384,9 +1384,9 @@ impl CodecBackend for HevcBackend {
         ("rate.first_key_refine_mv_shoulder", 1.0),
         ("rate.first_key_refine_cam_shoulder", 1.0),
         ("rate.first_key_refine_cam_scale", 2.0),
-        ("rate.r1_inter_min_3", 1.0),
-        ("rate.r1_rd_split", 1.0),
-        ("rate.r1_lambda_scale", 0.7),
+        ("rate.first_key_refine_inter_8x8", 1.0),
+        ("rate.first_key_refine_rd_split", 1.0),
+        ("rate.first_key_refine_lambda_scale", 0.7),
         // MC-confidence QP concentration on cadence base frames (e26b2447d), on
         // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
         // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.

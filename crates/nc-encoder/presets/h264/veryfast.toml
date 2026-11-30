@@ -173,9 +173,9 @@ rate.first_key_refine_frame = 1
 rate.first_key_refine_mv_shoulder = 1.5
 rate.first_key_refine_cam_shoulder = 1.5
 rate.first_key_refine_cam_scale = 4
-rate.r1_inter_min_3 = 0
-rate.r1_rd_split = 0
-rate.r1_lambda_scale = 0
+rate.first_key_refine_inter_8x8 = 0
+rate.first_key_refine_rd_split = 0
+rate.first_key_refine_lambda_scale = 0
 h264.scaling_list = 0
 
 # Non-monotone: rate.key_cap_frames_first, rate.first_key_keep_loan and

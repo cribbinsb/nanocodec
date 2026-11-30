@@ -2639,9 +2639,9 @@ impl CodecBackend for H264Backend {
         ("rate.first_key_refine_cam_shoulder", 1.0),
         ("rate.first_key_refine_cam_scale", 2.0),
         ("rate.first_key_cold_learn_damp", 0.7),
-        ("rate.r1_inter_min_3", 1.0),
-        ("rate.r1_rd_split", 1.0),
-        ("rate.r1_lambda_scale", 0.7),
+        ("rate.first_key_refine_inter_8x8", 1.0),
+        ("rate.first_key_refine_rd_split", 1.0),
+        ("rate.first_key_refine_lambda_scale", 0.7),
         ("h264.scaling_list", 1.0),
         // The residual DC error in the inter vector ranking. Codec reason:
         // H.264 inter luma codes each 4x4 / 8x8 block's DC as an ordinary
