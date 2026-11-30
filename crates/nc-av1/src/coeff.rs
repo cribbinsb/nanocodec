@@ -395,10 +395,14 @@ impl<'a> Magnitudes<'a> {
                 let offset = self.steps.nz_offset[c];
                 let level = i32::from(self.levels[pos]).abs();
                 let ctx = usize::from(contexts[pos] + offset);
-                w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
-                if level > NUM_BASE_LEVELS {
-                    let at = usize::from(self.steps.at[c]);
-                    map.code_level::<W, true>(w, range_cdfs, self.levels, pos, at, level);
+                if level == 0 {
+                    w.write_symbol(0, &mut base_cdfs[ctx], BASE_SYMBOLS);
+                } else {
+                    w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
+                    if level > NUM_BASE_LEVELS {
+                        let at = usize::from(self.steps.at[c]);
+                        map.code_level::<W, true>(w, range_cdfs, self.levels, pos, at, level);
+                    }
                 }
             }
         } else {
@@ -406,8 +410,10 @@ impl<'a> Magnitudes<'a> {
                 let (pos, at, offset) = self.steps.step(c);
                 let (_, level) = self.level(pos);
                 let ctx = ac_base_context(map.base_sum(at), offset);
-                w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
-                if level != 0 {
+                if level == 0 {
+                    w.write_symbol(0, &mut base_cdfs[ctx], BASE_SYMBOLS);
+                } else {
+                    w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
                     map.code_level::<W, false>(w, range_cdfs, self.levels, pos, at, level);
                 }
             }
