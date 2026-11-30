@@ -344,7 +344,30 @@ of 3, bundle against main's medium):
   - Fable's `feature/fable-midkey` and `diag/midkey-diag` carry the WIP deferred keys
     (`persist.reuse_keys` 3), band-by-band refinement (`persist.reuse_key_spread`) and debt
     payment (`persist.debt`), all default off and unmeasured.
-- **The design to test next (owner):** the same two mechanisms at every key.
+- **Refinement after every key, tried 2026-11-30** (`rate.key_refine_every`, a temporary build,
+  not landed: the first key's refinement on frame K+2 after every key, the same per-block
+  weights):
+  - **3-frame test around frame 150** (H.264, HEVC, AV1 medium; 11 clips of 600 frames x 2
+    rates): on still clips the reference at K+2 gains +2.7..+4.5 dB for +1..2.5 mean frames. On
+    moving clips it gains +0.9..+3 dB for +4..+8 mean frames: break-even with a larger key in
+    H.264, costly in HEVC and AV1.
+  - **600-frame windows** (keys every 150, 11 clips x 4 rates, PSNR BD against the first-key
+    bundle alone):
+    - refinement after every key: H.264 +0.40 % (median; still +0.04, moving +0.90), HEVC
+      -0.05 % (still -0.05, moving -0.00), AV1 +0.14 % (still +0.07, moving +0.36);
+    - periodic cap 0.4 (share 0.35-0.39, against 0.41-0.63 now): H.264 +0.74 % (mean +2.21,
+      moving +2.81), HEVC +0.16 % (+0.60), AV1 +0.36 % (+0.55);
+    - cap 0.4 plus refinement: H.264 +1.22 % (+3.24), HEVC +0.25 % (+0.34), AV1 +0.68 %
+      (+0.49).
+  - **Reading:** the refinement's reference gain at K+2 does not carry over the GOP on still
+    clips (+0.0 on windows), and it costs on moving ones. A history-gated version could at best
+    bring moving content to 0, so it would gain nothing over no periodic refinement on this
+    evidence.
+  - Periodic keys on still content are already planned per block against the inter level
+    (`persist.reuse_keys` 2, `key_still_boost`); that is the likely reason.
+  - Not pursued further. Periodic key size is the allocation knob (`rate.key_cap_buffer`), and
+    its cost curve is above.
+- **The design the owner proposed:** the same two mechanisms at every key.
   - A uniform cap on the key.
   - A refinement frame after it, with weights from the measured history of the last GOP
     (persistence, camera, noise) instead of frames 1-2.
