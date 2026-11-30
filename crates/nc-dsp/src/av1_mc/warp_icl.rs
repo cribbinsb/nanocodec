@@ -8,17 +8,18 @@ use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_cvtsi32_si128, _mm_storeu_si128, _mm256_add_epi32,
     _mm256_castsi256_si128, _mm256_cvtepi32_epi16, _mm256_extracti128_si256, _mm256_loadu_si256,
     _mm256_mullo_epi32, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_sra_epi32, _mm256_srai_epi32,
-    _mm512_add_epi32, _mm512_castsi256_si512, _mm512_castsi512_si256, _mm512_cvtepi8_epi16,
-    _mm512_cvtepi32_epi16, _mm512_cvtepi64_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64,
-    _mm512_i32gather_epi64, _mm512_loadu_si512, _mm512_maskz_compress_epi32, _mm512_max_epi32,
-    _mm512_min_epi32, _mm512_permutex2var_epi8, _mm512_permutexvar_epi16, _mm512_set1_epi32,
-    _mm512_setzero_si512, _mm512_shuffle_epi32, _mm512_shuffle_i32x4, _mm512_sra_epi32,
-    _mm512_srli_epi64, _mm512_storeu_si512,
+    _mm512_add_epi8, _mm512_add_epi32, _mm512_castps_si512, _mm512_castsi256_si512,
+    _mm512_castsi512_ps, _mm512_castsi512_si256, _mm512_cvtepi8_epi16, _mm512_cvtepi32_epi16,
+    _mm512_cvtepi64_epi32, _mm512_cvtepu16_epi64, _mm512_dpwssd_epi32, _mm512_i32gather_epi64,
+    _mm512_loadu_si512, _mm512_maskz_compress_epi32, _mm512_max_epi32, _mm512_min_epi32,
+    _mm512_multishift_epi64_epi8, _mm512_permutexvar_epi16, _mm512_permutexvar_epi32,
+    _mm512_set1_epi8, _mm512_set1_epi32, _mm512_set1_epi64, _mm512_setzero_si512,
+    _mm512_shrdi_epi64, _mm512_shuffle_epi8, _mm512_shuffle_epi32, _mm512_shuffle_i32x4,
+    _mm512_shuffle_ps, _mm512_slli_epi64, _mm512_sra_epi32, _mm512_srli_epi64, _mm512_storeu_si512,
 };
 
 use super::high_mc::warp8x8_u16_lanes;
 use super::warp::{PHASE_ROUND, PHASE_SHIFT, WARPED_FILTERS};
-use super::warp_avx2::interleave_rows;
 use super::warp_kernels::{WARP_BLOCK, WINDOW_SIDE, WINDOW_STRIDE, WarpOut, WarpPhases};
 use crate::simd::avx2::I16x8;
 
@@ -37,41 +38,40 @@ const fn source_shuffle(first: usize) -> [i16; 32] {
     indices
 }
 
-/// For two output rows, collect pairs 0–1 or 2–3 from the two gathered
-/// tables. Each set of 32 bytes sign-extends to 16 packed word pairs.
-const fn paired_taps(first: usize) -> [u8; 64] {
-    let mut indices = [0; 64];
+// Each dword holds a pair of source samples. Within every qword the
+// first pair belongs to the first output row and the second to the next row.
+const fn paired_source(first: usize) -> [i16; 32] {
+    let mut indices = [0; 32];
     let mut lane = 0;
     while lane < indices.len() {
-        let pair = first + lane / 32;
-        let source = lane / 16 % 2;
-        let column = lane / 2 % WARP_BLOCK;
-        indices[lane] = (64 * source + column * WARP_BLOCK + 2 * pair + lane % 2) as u8;
+        let column = lane / 4;
+        let row = lane / 2 % 2;
+        indices[lane] = (16 * row + column + first + lane % 2) as i16;
         lane += 1;
     }
     indices
 }
 
-const fn paired_source(first: usize) -> [i16; 32] {
-    let mut indices = [0; 32];
-    let mut lane = 0;
+// VPSHUFB zeroes the low bytes. Each signed tap is in a word's high
+// byte; the output shift accounts for the resulting factor of 256.
+const fn tap_pair_shuffle(first: usize) -> [u8; 64] {
+    let mut indices = [0x80; 64];
+    let mut lane = 1;
     while lane < indices.len() {
-        indices[lane] = (16 * (lane / 16) + (lane % 16) / 2 + first + lane % 2) as i16;
-        lane += 1;
+        let pixel = (lane % 16) / 4;
+        indices[lane] = (8 * (pixel % 2) + 4 * (pixel / 2) + first + lane / 2 % 2) as u8;
+        lane += 2;
     }
     indices
 }
 
 static SOURCE_LOW: [i16; 32] = source_shuffle(0);
 static SOURCE_HIGH: [i16; 32] = source_shuffle(HALF_TAPS);
-static VERTICAL_FIRST: [u8; 64] = paired_taps(0);
-static VERTICAL_LAST: [u8; 64] = paired_taps(2);
-static PAIR_SOURCE: [[i16; 32]; HALF_TAPS] = [
-    paired_source(0),
-    paired_source(2),
-    paired_source(4),
-    paired_source(6),
-];
+static PAIR_SOURCE_LOW: [i16; 32] = paired_source(0);
+static PAIR_SOURCE_HIGH: [i16; 32] = paired_source(6);
+static TAP_PAIR_FIRST: [u8; 64] = tap_pair_shuffle(0);
+static TAP_PAIR_LAST: [u8; 64] = tap_pair_shuffle(2);
+static DEINTERLEAVE_ROWS: [i32; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
 
 fn checked(src_len: usize, stride: usize, phases: &WarpPhases) -> bool {
     stride
@@ -84,8 +84,7 @@ fn checked(src_len: usize, stride: usize, phases: &WarpPhases) -> bool {
 /// All eight gathers address complete filter rows, as proved by dispatch.
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
-unsafe fn taps(base: __m256i, step: __m256i, row: i32) -> __m512i {
-    let phases = _mm256_add_epi32(base, _mm256_mullo_epi32(step, _mm256_set1_epi32(row)));
+unsafe fn taps(phases: __m256i) -> __m512i {
     let rows = _mm256_srai_epi32::<{ PHASE_SHIFT as i32 }>(phases);
     // SAFETY: the affine range check bounds each row index.
     unsafe { _mm512_i32gather_epi64::<8>(rows, WARPED_FILTERS.as_ptr().cast()) }
@@ -137,58 +136,58 @@ unsafe fn horizontal_row(
     }
 }
 
-/// Three consecutive word rows contribute one tap pair to each output row.
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
-fn vertical_input(first: __m128i, middle: __m128i, last: __m128i) -> __m512i {
-    pairs_in_two_rows(
-        interleave_rows(first, middle),
-        interleave_rows(middle, last),
+fn tap_pairs(first: __m512i, second: __m512i) -> (__m512i, __m512i) {
+    let a = _mm512_castsi512_ps(first);
+    let b = _mm512_castsi512_ps(second);
+    (
+        _mm512_castps_si512(_mm512_shuffle_ps::<0x88>(a, b)),
+        _mm512_castps_si512(_mm512_shuffle_ps::<0xdd>(a, b)),
     )
 }
 
-#[inline]
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
-fn row_weights(first: __m512i, second: __m512i, (low, high): (__m512i, __m512i)) -> [__m256i; 4] {
-    let low = _mm512_permutex2var_epi8(first, low, second);
-    let high = _mm512_permutex2var_epi8(first, high, second);
-    [
-        _mm512_castsi512_si256(low),
-        _mm512_extracti64x4_epi64::<1>(low),
-        _mm512_castsi512_si256(high),
-        _mm512_extracti64x4_epi64::<1>(high),
-    ]
-}
-
-/// Keep each output in one dword across all four horizontal tap pairs.
+/// Source pairs one and two reuse the outer pairs' 128-bit subgroups.
 #[inline]
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
 unsafe fn horizontal_pair(
     source: (*const u16, usize),
-    weights: [__m256i; 4],
-    (rounding, shift): (__m512i, __m128i),
-) -> [__m128i; 2] {
-    // SAFETY: both selected rows contain sixteen words.
+    (first, last): (__m512i, __m512i),
+    (taps0, taps1): (__m512i, __m512i),
+    (round, pack): (__m512i, __m512i),
+) -> __m512i {
+    // SAFETY: both selected rows contain sixteen words. The tables contain
+    // a full vector, and this caller enables the gather and dot ISA.
     unsafe {
         let pixels = pairs_in_two_rows(
             _mm256_loadu_si256(source.0.cast()),
             _mm256_loadu_si256(source.0.add(source.1).cast()),
         );
-        let mut sum = rounding;
-        for (indices, weight) in PAIR_SOURCE.iter().zip(weights) {
-            let indices = _mm512_loadu_si512(indices.as_ptr().cast());
-            sum = _mm512_dpwssd_epi32(
-                sum,
-                _mm512_permutexvar_epi16(indices, pixels),
-                _mm512_cvtepi8_epi16(weight),
-            );
-        }
-        let words = _mm512_cvtepi32_epi16(_mm512_sra_epi32(sum, shift));
-        [
-            _mm256_castsi256_si128(words),
-            _mm256_extracti128_si256::<1>(words),
-        ]
+        let low =
+            _mm512_permutexvar_epi16(_mm512_loadu_si512(PAIR_SOURCE_LOW.as_ptr().cast()), pixels);
+        let high =
+            _mm512_permutexvar_epi16(_mm512_loadu_si512(PAIR_SOURCE_HIGH.as_ptr().cast()), pixels);
+        let middle0 = _mm512_shuffle_i32x4::<0x49>(low, high);
+        let middle1 = _mm512_shuffle_i32x4::<0x9e>(low, high);
+        let a = _mm512_dpwssd_epi32(round, low, _mm512_shuffle_epi8(taps0, first));
+        let b = _mm512_dpwssd_epi32(
+            _mm512_setzero_si512(),
+            high,
+            _mm512_shuffle_epi8(taps1, last),
+        );
+        let a = _mm512_dpwssd_epi32(a, middle0, _mm512_shuffle_epi8(taps0, last));
+        let b = _mm512_dpwssd_epi32(b, middle1, _mm512_shuffle_epi8(taps1, first));
+        // Each qword carries A, A, B, B where A and B are the two rounded
+        // output samples in that column. Pull their low 16 bits directly.
+        _mm512_multishift_epi64_epi8(pack, _mm512_add_epi32(a, b))
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512vbmi2")]
+fn vertical_pair(previous: __m512i, next: __m512i) -> __m512i {
+    // [P, P, Q, Q] and [R, R, S, S] become [Q, R, R, S].
+    _mm512_shrdi_epi64::<48>(previous, next)
 }
 
 /// Output of the two vertical rows. Direct destinations hold complete tiles.
@@ -252,7 +251,7 @@ impl Output<'_> {
 }
 
 /// Filter a complete tile to a validated word destination.
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512vnni")]
 pub(super) unsafe fn try_word(
     window: (&[u16], usize),
     phases: &WarpPhases,
@@ -267,7 +266,7 @@ pub(super) unsafe fn try_word(
     true
 }
 
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512vnni")]
 unsafe fn apply(
     source: (*const u16, usize),
     phases: &WarpPhases,
@@ -277,7 +276,7 @@ unsafe fn apply(
     // SAFETY: valid window, filter and destination extents are preconditions.
     unsafe {
         let (sx, alpha, beta) = phases.x;
-        let x = phase_grid(sx - SOURCE_BEFORE * beta, alpha);
+        let mut x = phase_grid(sx - SOURCE_BEFORE * beta, alpha);
         let beta = _mm256_set1_epi32(beta);
         let shuffle = (
             _mm512_loadu_si512(SOURCE_LOW.as_ptr().cast()),
@@ -287,60 +286,70 @@ unsafe fn apply(
             _mm256_set1_epi32(1 << (round0 - 1)),
             _mm_cvtsi32_si128(round0 as i32),
         );
-        let filter_layout = (
-            _mm512_loadu_si512(VERTICAL_FIRST.as_ptr().cast()),
-            _mm512_loadu_si512(VERTICAL_LAST.as_ptr().cast()),
-        );
-        let pair_round = (_mm512_set1_epi32(1 << (round0 - 1)), horizontal_round.1);
-        let horizontal = |row| {
-            let f0 = taps(x, beta, row as i32);
-            let f1 = taps(x, beta, row as i32 + 1);
-            let weights = row_weights(f0, f1, filter_layout);
+        let first = _mm512_loadu_si512(TAP_PAIR_FIRST.as_ptr().cast());
+        let last = _mm512_loadu_si512(TAP_PAIR_LAST.as_ptr().cast());
+        let shift0 = 8 + round0;
+        let low_bytes = i64::from_le_bytes([8, 16, 8, 16, 40, 48, 40, 48]);
+        let pack = _mm512_add_epi8(_mm512_set1_epi64(low_bytes), _mm512_set1_epi8(round0 as i8));
+        let pair_round = (_mm512_set1_epi32(1 << (shift0 - 1)), pack);
+        let initial = horizontal_row(source.0, taps(x), shuffle, horizontal_round);
+        x = _mm256_add_epi32(x, beta);
+        let mut horizontal = |row| {
+            let next = _mm256_add_epi32(x, beta);
+            let filters = tap_pairs(taps(x), taps(next));
+            x = _mm256_add_epi32(next, beta);
             horizontal_pair(
                 (source.0.add(row * source.1), source.1),
-                weights,
+                (first, last),
+                filters,
                 pair_round,
             )
         };
-        let mut previous = horizontal_row(source.0, taps(x, beta, 0), shuffle, horizontal_round);
-        // dav1d's four live tap pairs span nine rows for the first two
-        // outputs. Each later output pair consumes just two new rows.
+        let mut previous = _mm512_slli_epi64::<48>(_mm512_cvtepu16_epi64(initial));
+        // The first two outputs use the initial nine rows. Each later pair
+        // keeps three groups and reads just two new rows.
         let mut rows: [__m512i; HALF_TAPS] = core::array::from_fn(|i| {
-            let [first, last] = horizontal(2 * i + 1);
-            let pair = vertical_input(previous, first, last);
-            previous = last;
+            let fresh = horizontal(2 * i + 1);
+            let pair = vertical_pair(previous, fresh);
+            previous = fresh;
             pair
         });
 
         let (sy, gamma, delta) = phases.y;
-        let y = phase_grid(sy, gamma);
+        let mut y = phase_grid(sy, gamma);
         let delta = _mm256_set1_epi32(delta);
-        let shift = _mm_cvtsi32_si128(round1 as i32);
-        let rounding = _mm512_set1_epi32((1 << (round1 - 1)) - (out.bias() << round1));
+        let shift = _mm_cvtsi32_si128((round1 + 8) as i32);
+        // The maximum absolute tap sum is 222. Each narrowed horizontal
+        // sample is signed i16, so the scaled word dot stays below 2^31
+        // even with the standard 8192 compound bias at round1 = 7.
+        let rounding = _mm512_set1_epi32(((1 << (round1 - 1)) - (out.bias() << round1)) << 8);
+        let order = _mm512_loadu_si512(DEINTERLEAVE_ROWS.as_ptr().cast());
         for row in (0..WARP_BLOCK).step_by(2) {
-            let f0 = taps(y, delta, row as i32);
-            let f1 = taps(y, delta, row as i32 + 1);
-            let weights = row_weights(f0, f1, filter_layout);
+            let next = _mm256_add_epi32(y, delta);
+            let (lo, hi) = tap_pairs(taps(y), taps(next));
+            y = _mm256_add_epi32(next, delta);
+            let weights = [
+                _mm512_shuffle_epi8(lo, first),
+                _mm512_shuffle_epi8(lo, last),
+                _mm512_shuffle_epi8(hi, first),
+                _mm512_shuffle_epi8(hi, last),
+            ];
             let mut sum = rounding;
             for (pixels, weight) in rows.into_iter().zip(weights) {
-                sum = _mm512_dpwssd_epi32(sum, pixels, _mm512_cvtepi8_epi16(weight));
+                sum = _mm512_dpwssd_epi32(sum, pixels, weight);
             }
-            out.store(row, _mm512_sra_epi32(sum, shift));
+            let sum = _mm512_permutexvar_epi32(order, _mm512_sra_epi32(sum, shift));
+            out.store(row, sum);
             if row + 2 < WARP_BLOCK {
-                let [first, last] = horizontal(row + WARP_BLOCK + 1);
-                rows = [
-                    rows[1],
-                    rows[2],
-                    rows[3],
-                    vertical_input(previous, first, last),
-                ];
-                previous = last;
+                let fresh = horizontal(row + WARP_BLOCK + 1);
+                rows = [rows[1], rows[2], rows[3], vertical_pair(previous, fresh)];
+                previous = fresh;
             }
         }
     }
 }
 
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512vnni")]
 pub(super) unsafe fn word(
     window: (&[u16], usize),
     phases: &WarpPhases,

@@ -241,6 +241,13 @@ On two 30-frame external AV1 warp-heavy fixtures, Main10 and Main12 decode
 take 1.34% and 0.84% less median user CPU. The frame hashes match the
 previous Ice Lake path and AVX2.
 
+The packed tap follow-up cuts another 13–16% per checked word call.
+It advances each phase vector in registers, uses byte shuffles for
+signed tap pairs and forms each overlapping row pair with one double
+shift. The repeated paired whole-decode medians improve 1.04% at
+Main10 and 0.20% at Main12, with confidence intervals spanning zero.
+The same-link 8-bit Pan control is within 0.07%.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
