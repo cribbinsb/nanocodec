@@ -1029,8 +1029,9 @@ in the Rust implementation.
 boundaries between AV2 and AV1.
 
 Additional native AV2 modules reference the same pinned release:
-- `crates/nc-dsp/src/av2_dec/ipred/directional/z2_word_x86.rs` uses the
-  two-tile word prediction, left transpose and edge selection from
+- The x86 and NEON `z2_word` modules under
+  `crates/nc-dsp/src/av2_dec/ipred/directional/` use the two-tile word
+  prediction, left transpose and edge selection from
   `avm_dsp/x86/intrapred_avx2.c`.
 - `crates/nc-dsp/src/av2_dec/ipred/directional/z1_word_x86.rs` uses its
   width-specific upper-edge rows with the shared four-tap word arithmetic.

@@ -375,8 +375,8 @@ fn mrl_idx(angle: i32) -> usize {
     ((angle & ANGLE_MRL_IDX_MASK) >> ANGLE_MRL_IDX_SHIFT) as usize
 }
 
-/// Run the x86 word both-edge luma predictor when the prepared block fits.
-#[cfg(target_arch = "x86_64")]
+/// Run the SIMD word both-edge luma predictor when the prepared block fits.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub fn try_predict_word_zone2(
     dsp: &crate::Dsp,
     mode: ImplMode,
@@ -400,8 +400,8 @@ pub fn try_predict_word_zone2(
         )
 }
 
-/// Run an x86 word luma direction when the prepared block fits.
-#[cfg(target_arch = "x86_64")]
+/// Run a SIMD word luma direction when the prepared block fits.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub fn try_predict_word_directional(
     dsp: &crate::Dsp,
     mode: ImplMode,
@@ -413,6 +413,7 @@ pub fn try_predict_word_directional(
     depth: BitDepth,
 ) -> bool {
     let angle = flags & ANGLE_MASK;
+    #[cfg(target_arch = "x86_64")]
     let kernel: directional::ZoneFn<u16> = match mode {
         ImplMode::Z1 if (1..90).contains(&angle) && flags & ANGLE_IBP_FLAG == 0 => {
             directional::z1_word_x86
@@ -423,7 +424,21 @@ pub fn try_predict_word_directional(
         }
         _ => return false,
     };
-    if !matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512)
+    #[cfg(target_arch = "aarch64")]
+    let kernel: directional::ZoneFn<u16> = match mode {
+        ImplMode::Z2 if (91..180).contains(&angle) => directional::z2_word_neon,
+        _ => return false,
+    };
+    #[cfg(target_arch = "x86_64")]
+    let valid_isa = matches!(dsp.isa(), crate::Isa::Avx2 | crate::Isa::Avx512);
+    #[cfg(target_arch = "aarch64")]
+    let valid_isa = match dsp.isa() {
+        crate::Isa::Neon => true,
+        #[cfg(target_os = "linux")]
+        crate::Isa::Sve2 => true,
+        _ => false,
+    };
+    if !valid_isa
         || flags & ANGLE_IS_LUMA == 0
         || flags & ANGLE_MULTI_MRL_FLAG != 0
         || mrl_idx(flags) != 0

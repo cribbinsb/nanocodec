@@ -18,36 +18,10 @@ use core::arch::x86_64::{
 use nc_common::{BitDepth, PlaneViewMut};
 
 use super::Block;
+use super::mixed_word_edges::{EDGE, LEAD, TILE, padded};
 use crate::deblock::samples::transpose;
 use crate::intra_prediction::av2::{FOUR_TAP, FOUR_TAP_BITS};
 use crate::simd::avx2::I16x8;
-
-const TILE: usize = 8;
-const LEAD: isize = 9;
-const EDGE: usize = 64 + LEAD as usize + TILE + 3;
-
-/// The prepared corner and one forward side at offsets -1 and 0..side.
-/// Repeat the two endpoint samples so a vector can start up to eight samples
-/// before the corner and extend two taps beyond the side.
-#[inline(always)]
-fn padded<const REVERSED: bool>(side: &[u16], corner: u16) -> [u16; EDGE] {
-    let far = if REVERSED {
-        side[0]
-    } else {
-        side[side.len() - 1]
-    };
-    let mut edge = [far; EDGE];
-    edge[..LEAD as usize].fill(corner);
-    let active = &mut edge[LEAD as usize..][..side.len()];
-    if REVERSED {
-        for (dst, &sample) in active.iter_mut().zip(side.iter().rev()) {
-            *dst = sample;
-        }
-    } else {
-        active.copy_from_slice(side);
-    }
-    edge
-}
 
 /// Pair tap coefficients once per phase for a signed word dot product.
 const fn tap_pairs() -> [[i32; 2]; FOUR_TAP.len()] {

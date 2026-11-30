@@ -68,13 +68,13 @@ pub(crate) fn check_av2_intra(
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     check_word_directional(candidate, iterations, rng, report);
 }
 
 /// Exercise the high-depth decoder entry, including clipped inputs,
 /// active edge filtering, odd output strides and padding canaries.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn check_word_directional(
     candidate: &Dsp,
     iterations: usize,
@@ -100,13 +100,15 @@ fn check_word_directional(
         (32, 32),
         (64, 64),
     ];
-    const DIRECTIONS: [(ImplMode, [i32; 7]); 3] = [
+    const DIRECTIONS: &[(ImplMode, [i32; 7])] = &[
+        #[cfg(target_arch = "x86_64")]
         (ImplMode::Z1, [3, 31, 39, 45, 61, 73, 87]),
         (ImplMode::Z2, [93, 104, 119, 135, 151, 166, 177]),
+        #[cfg(target_arch = "x86_64")]
         (ImplMode::Z3, [183, 194, 203, 212, 225, 247, 267]),
     ];
 
-    if !matches!(candidate.isa(), Isa::Avx2 | Isa::Avx512) {
+    if candidate.isa() == Isa::Scalar {
         return;
     }
 
@@ -132,7 +134,7 @@ fn check_word_directional(
                 let limits = (width as i32 - 1, height as i32 - 1);
                 let mut out = vec![u16::MAX; 1 + stride * height];
                 let mut expected = out.clone();
-                for (mode, angles) in DIRECTIONS {
+                for &(mode, angles) in DIRECTIONS {
                     for angle in angles {
                         let flags = angle | ANGLE_IS_LUMA | filter;
                         ipred::predict(

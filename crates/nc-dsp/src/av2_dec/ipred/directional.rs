@@ -14,8 +14,12 @@
 
 use nc_common::{BitDepth, Sample};
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod mixed_word_edges;
 #[cfg(target_arch = "x86_64")]
 mod z1_word_x86;
+#[cfg(target_arch = "aarch64")]
+mod z2_word_neon;
 #[cfg(target_arch = "x86_64")]
 mod z2_word_x86;
 #[cfg(target_arch = "x86_64")]
@@ -420,6 +424,30 @@ pub(super) fn z2_word_x86(
         depth,
         |dst, above, left, geometry| {
             z2_word_x86::predict(dst, above, left, geometry, (width, height), depth);
+        },
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) fn z2_word_neon(
+    dst: &mut Block<'_, u16>,
+    edge: SampleRef<'_, u16>,
+    width: usize,
+    height: usize,
+    flags: i32,
+    limits: PictureLimits,
+    depth: BitDepth,
+) {
+    z2_prepared::<_, true>(
+        dst,
+        edge,
+        width,
+        height,
+        flags,
+        limits,
+        depth,
+        |dst, above, left, geometry| {
+            z2_word_neon::predict(dst, above, left, geometry, (width, height), depth);
         },
     );
 }

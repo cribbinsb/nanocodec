@@ -157,7 +157,7 @@ impl Av2Sample for u8 {
 }
 
 impl Av2Sample for u16 {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn try_intra_word(
         dsp: &Dsp,
         mode: ipred::ImplMode,
