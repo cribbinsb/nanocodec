@@ -29,12 +29,17 @@ use core::arch::x86_64::{
     _mm256_castsi128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maskz_loadu_epi8,
     _mm256_zextsi128_si256, _mm512_add_epi16, _mm512_add_epi32, _mm512_avg_epu8,
     _mm512_broadcast_i32x4, _mm512_castsi128_si512, _mm512_castsi256_si512, _mm512_castsi512_si256,
-    _mm512_cvtepu8_epi16, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti32x4,
-    _mm512_inserti64x4, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16,
-    _mm512_maskz_compress_epi64, _mm512_mulhrs_epi16, _mm512_permutex2var_epi8,
-    _mm512_reduce_add_epi32, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_shuffle_epi32,
-    _mm512_shuffle_i64x2, _mm512_sub_epi16, _mm512_unpackhi_epi8, _mm512_unpackhi_epi32,
-    _mm512_unpacklo_epi8, _mm512_unpacklo_epi32,
+    _mm512_cvtepu8_epi16, _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64,
+    _mm512_inserti32x4, _mm512_inserti64x4, _mm512_loadu_si512, _mm512_madd_epi16,
+    _mm512_maddubs_epi16, _mm512_maskz_compress_epi64, _mm512_mulhrs_epi16,
+    _mm512_permutex2var_epi8, _mm512_reduce_add_epi32, _mm512_set1_epi8, _mm512_set1_epi16,
+    _mm512_setzero_si512, _mm512_shuffle_epi32, _mm512_shuffle_i64x2, _mm512_sub_epi16,
+    _mm512_unpackhi_epi8, _mm512_unpackhi_epi32, _mm512_unpacklo_epi8, _mm512_unpacklo_epi32,
+    _mm512_xor_si512,
+};
+use core::arch::x86_64::{
+    _mm_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm512_slli_epi32,
+    _mm512_unpackhi_epi64, _mm512_unpacklo_epi64,
 };
 
 /// Word lanes per vector.
@@ -45,7 +50,7 @@ pub(crate) fn install(table: &mut DiffFns) {
     table.plane_sse = plane_sse;
     table.halfpel_cross = Some([halfpel_cross16, halfpel_cross::<32>, halfpel_cross::<64>]);
     table.variance[2..].copy_from_slice(&[variance16, variance_wide::<32>, variance_wide::<64>]);
-    table.variance_energy[2..].copy_from_slice(&[energy::<16>, energy::<32>, energy::<64>]);
+    table.variance_energy[2..].copy_from_slice(&[energy16, energy::<32>, energy::<64>]);
     table.sub_pixel_variance[2..].copy_from_slice(&[
         sub_pixel_variance_w16,
         sub_pixel_variance_wide::<32>,
@@ -267,16 +272,115 @@ fn finish_variance(sum: __m512i, first: __m512i, second: __m512i) -> Variance {
     let squares = _mm512_add_epi32(first, second);
     let sum = _mm512_madd_epi16(sum, _mm512_set1_epi16(1));
     // Finish both statistics together using the shared alternating lanes.
-    let pairs = _mm512_add_epi32(
-        _mm512_unpacklo_epi32(squares, sum),
-        _mm512_unpackhi_epi32(squares, sum),
-    );
+    let pairs = variance_pairs(sum, squares);
     let halves = _mm256_add_epi32(
         _mm512_castsi512_si256(pairs),
         _mm512_extracti64x4_epi64::<1>(pairs),
     );
     // SAFETY: the target feature includes AVX2 and the lane order matches.
     unsafe { super::x86_narrow::finish(halves) }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn variance_pairs(sum: __m512i, squares: __m512i) -> __m512i {
+    _mm512_add_epi32(
+        _mm512_unpacklo_epi32(squares, sum),
+        _mm512_unpackhi_epi32(squares, sum),
+    )
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn energy16(src: &[u8], ss: usize, pred: &[u8], ps: usize, h: usize) -> VarianceEnergy {
+    debug_assert!(
+        h.is_multiple_of(4) && covers(src.len(), ss, h, 16) && covers(pred.len(), ps, h, 16)
+    );
+    // SAFETY: both planes cover the block. The packed case has four
+    // consecutive prediction rows, as produced by fractional motion search.
+    unsafe {
+        if ps == 16 {
+            energy16_rows::<true>(src, ss, pred, ps, h)
+        } else {
+            energy16_rows::<false>(src, ss, pred, ps, h)
+        }
+    }
+}
+
+/// Four rows per step. Prediction stays in bytes for both dot products.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn energy16_rows<const PACKED: bool>(
+    src: &[u8],
+    ss: usize,
+    pred: &[u8],
+    ps: usize,
+    h: usize,
+) -> VarianceEnergy {
+    let zero = _mm512_setzero_si512();
+    let (mut sum, mut first, mut second) = (zero, zero, zero);
+    let (mut psum, mut psquared) = (zero, zero);
+    let subtract = _mm512_set1_epi16(i16::from_le_bytes([1, u8::MAX]));
+    let sign = _mm512_set1_epi8(i8::MIN);
+    let ones = _mm512_set1_epi8(1);
+    for batch in 0..h / 4 {
+        let y = batch * 4;
+        let rows = |data, stride| {
+            // SAFETY: four complete rows starting at y fit in each plane.
+            unsafe {
+                _mm512_inserti64x4::<1>(
+                    _mm512_castsi256_si512(load_byte_pair(data, stride, y, y + 1, 0)),
+                    load_byte_pair(data, stride, y + 2, y + 3, 0),
+                )
+            }
+        };
+        let a = rows(src, ss);
+        let b = if PACKED {
+            // SAFETY: ps is 16 and the block covers all four rows.
+            unsafe { _mm512_loadu_si512(pred.as_ptr().add(y * ps).cast()) }
+        } else {
+            rows(pred, ps)
+        };
+        let lo = _mm512_maddubs_epi16(_mm512_unpacklo_epi8(a, b), subtract);
+        let hi = _mm512_maddubs_epi16(_mm512_unpackhi_epi8(a, b), subtract);
+        sum = _mm512_add_epi16(sum, _mm512_add_epi16(lo, hi));
+        first = _mm512_dpwssd_epi32(first, lo, lo);
+        second = _mm512_dpwssd_epi32(second, hi, hi);
+        psum = _mm512_dpbusd_epi32(psum, b, ones);
+        // Interpreting b ^ 128 as signed gives b - 128. Add back
+        // 128 * sum(b) before the reduction to recover sum(b * b).
+        psquared = _mm512_dpbusd_epi32(psquared, b, _mm512_xor_si512(b, sign));
+    }
+    // Put one residual and one prediction pair in each 128-bit lane.
+    let residual = variance_pairs(
+        _mm512_madd_epi16(sum, _mm512_set1_epi16(1)),
+        _mm512_add_epi32(first, second),
+    );
+    let prediction = variance_pairs(
+        psum,
+        _mm512_add_epi32(psquared, _mm512_slli_epi32::<7>(psum)),
+    );
+    let both = _mm512_add_epi32(
+        _mm512_unpacklo_epi64(residual, prediction),
+        _mm512_unpackhi_epi64(residual, prediction),
+    );
+    let halves = _mm256_add_epi32(
+        _mm512_castsi512_si256(both),
+        _mm512_extracti64x4_epi64::<1>(both),
+    );
+    let totals = _mm_add_epi32(
+        _mm256_castsi256_si128(halves),
+        _mm256_extracti128_si256::<1>(halves),
+    );
+    // SAFETY: the four initialized dwords contain both pairs of totals.
+    let [sse, sum, psse, psum] = unsafe { core::mem::transmute::<__m128i, [u32; 4]>(totals) };
+    VarianceEnergy {
+        residual: Variance {
+            sse,
+            sum: sum as i32,
+        },
+        prediction: Variance {
+            sse: psse,
+            sum: psum as i32,
+        },
+    }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
