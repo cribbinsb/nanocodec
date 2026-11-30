@@ -112,6 +112,11 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
 /// its held-out worst-1% VMAF is +3.8% (the same pan +44%). `VP9 Fast`
 /// takes 1.4 (TRAIN -1.9%, VAL -1.7%, no guard).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
+    // 1.04 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium)
+    // (docs/analysis/key-size-regression-2026-11-30.md section 6); screened with the uniform
+    // first key (DEFAULT_PARAMS).
+    first_key_bits_per_pixel: 0.031,
     cadence_scale: 1.2,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -924,23 +929,13 @@ impl CodecBackend for Vp9Backend {
         // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
         // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
         ("rate.key_cap_buffer_first", 0.8),
-        // Non-uniform (2026-11-30): VP9 keeps the first key uncapped and unrefined, the values
-        // before the engine's uniform setup (docs/handoff/key-frame-size.md). Its adoption screen
-        // at medium (bundle + prior 0.031, 62 clips, both chips) scored mean -0.25, dJ -0.85 %,
-        // but dCPU +3.6 / +3.2 % and an upper bound of +0.34 over the +0.3 key-size allowance:
-        // static clips pay +15..+20 % CPU, their refinement frame overflowing the strict buffer
-        // and being coded two or three times. Fix that, then screen again.
-        ("rate.key_cap_frames_first", 0.0),
-        ("rate.first_key_keep_loan", 0.0),
-        ("rate.first_key_cold_learn_damp", 0.0),
-        ("rate.first_key_refine_qp", 0.0),
-        ("rate.first_key_refine_frame", 1.0),
-        ("rate.first_key_refine_mv_shoulder", 1.5),
-        ("rate.first_key_refine_cam_shoulder", 1.5),
-        ("rate.first_key_refine_cam_scale", 4.0),
-        ("rate.first_key_refine_inter_8x8", 0.0),
-        ("rate.first_key_refine_rd_split", 0.0),
-        ("rate.first_key_refine_lambda_scale", 0.0),
+        // The engine's uniform first key (2026-11-30) with replayed overflow re-codes
+        // (`rate.recode_replay`, `decision_replay.rs`): the refinement frame's re-codes no longer
+        // repeat its searches. Adoption screen at medium (`--key-size`, 62 clips, both chips,
+        // draw 2026-11-30): IMPROVES THE FRONT, mean -0.41, upper bound +0.17; dJ -0.77 %, dCPU
+        // +2.24 / +1.70 % (c8i / c8g). Without replay the same setup failed on CPU (mean -0.25,
+        // upper bound +0.34, dCPU +3.6 / +3.2 %).
+        ("rate.recode_replay", 1.0),
         // Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on
         // moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23
         // baseline through the timed front gate under the key-frame exception (a change that only
