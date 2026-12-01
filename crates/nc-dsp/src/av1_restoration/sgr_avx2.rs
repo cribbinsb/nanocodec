@@ -624,6 +624,8 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
     type Sums = Sums;
     type Stats = Statistics;
 
+    const PAIR_BOX_LOOKUPS: bool = ICL;
+
     #[inline(always)]
     unsafe fn statistics(count: i32, scale: u32) -> Statistics {
         Statistics::new(count, scale)
@@ -706,6 +708,16 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
                 store_packed(dst, k, stats.packed(sums));
             }
         }
+    }
+
+    #[inline(always)]
+    unsafe fn store_packed_pair(
+        stats: [Statistics; 2],
+        sums: [Sums; 2],
+        [(dst0, k0), (dst1, k1)]: [(*mut i32, usize); 2],
+    ) {
+        // SAFETY: this entry is used only for Ice Lake and both steps exist.
+        unsafe { icl::store_packed_pair(stats, sums, [dst0.add(k0 * STEP), dst1.add(k1 * STEP)]) }
     }
 
     #[inline(always)]

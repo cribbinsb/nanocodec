@@ -12,11 +12,12 @@ use core::arch::x86_64::{
     _mm512_cvtepi32_epi16, _mm512_cvtepu8_epi32, _mm512_cvtepu16_epi32, _mm512_cvtusepi32_epi8,
     _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_inserti64x4,
     _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mask_blend_epi16, _mm512_mask_blend_epi32,
-    _mm512_maskz_loadu_epi8, _mm512_max_epi32, _mm512_min_epu32, _mm512_mullo_epi32,
-    _mm512_or_si512, _mm512_permutex2var_epi8, _mm512_permutexvar_epi8, _mm512_set1_epi8,
-    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_slli_epi32,
-    _mm512_srai_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
-    _mm512_test_epi16_mask, _mm512_test_epi32_mask, _mm512_xor_si512,
+    _mm512_maskz_loadu_epi8, _mm512_max_epi32, _mm512_min_epu16, _mm512_min_epu32,
+    _mm512_mullo_epi32, _mm512_or_si512, _mm512_packus_epi32, _mm512_permutex2var_epi8,
+    _mm512_permutexvar_epi8, _mm512_set1_epi8, _mm512_set1_epi16, _mm512_set1_epi32,
+    _mm512_setzero_si512, _mm512_slli_epi32, _mm512_srai_epi32, _mm512_srli_epi32,
+    _mm512_storeu_si512, _mm512_sub_epi32, _mm512_test_epi16_mask, _mm512_test_epi32_mask,
+    _mm512_unpackhi_epi16, _mm512_unpacklo_epi16, _mm512_xor_si512,
 };
 
 const FACTORS: [u8; 256] = {
@@ -182,10 +183,9 @@ pub(super) unsafe fn sums35(src: *const u8) -> (Sums, Sums) {
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
 #[inline]
-pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) {
+fn box_index(stats: Statistics, sums: Sums) -> (__m512i, __m512i) {
     let sum = _mm512_cvtepu16_epi32(sums.sum);
     let square = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(sums.squares[0]), sums.squares[1]);
-    // Ice Lake stores squares in contiguous column order.
     let scale = _mm512_broadcast_i64x4(stats.scale);
     let reciprocal = _mm512_broadcast_i64x4(stats.reciprocal);
     // n * sum(x * (x - 128)) + sum(x) * (128 * n - sum(x)).
@@ -199,20 +199,51 @@ pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) 
         _mm512_mullo_epi32(p, scale),
         _mm512_set1_epi32(1 << (MTABLE_BITS - 1)),
     ));
-    let z = _mm512_min_epu32(z, _mm512_set1_epi32(255));
-    // SAFETY: the caller reserves sixteen consecutive columns in the
-    // packed statistics row.
+    (z, _mm512_madd_epi16(sum, reciprocal))
+}
+
+#[target_feature(enable = "avx512f,avx512bw")]
+#[inline]
+fn pack_factor(product: __m512i, factor: __m512i) -> __m512i {
+    let b = _mm512_add_epi32(
+        _mm512_mullo_epi32(product, factor),
+        _mm512_set1_epi32(B_ROUND << (PACKED_X_BITS - X_BITS)),
+    );
+    _mm512_or_si512(
+        _mm512_and_si512(b, _mm512_set1_epi32(-1 << PACKED_X_BITS)),
+        factor,
+    )
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+pub(super) unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32) {
+    let (z, product) = box_index(stats, sums);
+    let factor = lookup_complement(_mm512_min_epu32(z, _mm512_set1_epi32(255)));
+    // SAFETY: the packed statistics row reserves sixteen columns.
+    unsafe { _mm512_storeu_si512(dst.cast(), pack_factor(product, factor)) };
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vnni")]
+#[inline]
+pub(super) unsafe fn store_packed_pair(
+    [stat0, stat1]: [Statistics; 2],
+    [sums0, sums1]: [Sums; 2],
+    [dst0, dst1]: [*mut i32; 2],
+) {
+    let (z0, product0) = box_index(stat0, sums0);
+    let (z1, product1) = box_index(stat1, sums1);
+    // The indices have at most 12 bits. Pair both groups in words
+    // for one lookup, then restore the dword order within each group.
+    let indices = _mm512_min_epu16(_mm512_packus_epi32(z0, z1), _mm512_set1_epi16(255));
+    let factors = lookup_complement_words(indices);
+    let zero = _mm512_setzero_si512();
+    let factor0 = _mm512_unpacklo_epi16(factors, zero);
+    let factor1 = _mm512_unpackhi_epi16(factors, zero);
+    // SAFETY: each destination reserves sixteen columns.
     unsafe {
-        let x = lookup_complement(z);
-        let b = _mm512_add_epi32(
-            _mm512_mullo_epi32(_mm512_madd_epi16(sum, reciprocal), x),
-            _mm512_set1_epi32(B_ROUND << (PACKED_X_BITS - X_BITS)),
-        );
-        let packed = _mm512_or_si512(
-            _mm512_and_si512(b, _mm512_set1_epi32(-1 << PACKED_X_BITS)),
-            x,
-        );
-        _mm512_storeu_si512(dst.cast(), packed);
+        _mm512_storeu_si512(dst0.cast(), pack_factor(product0, factor0));
+        _mm512_storeu_si512(dst1.cast(), pack_factor(product1, factor1));
     }
 }
 

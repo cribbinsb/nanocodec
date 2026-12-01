@@ -94,6 +94,8 @@ pub(super) trait StripeLanes {
     /// One radius's constants.
     type Stats: Copy;
 
+    const PAIR_BOX_LOOKUPS: bool = false;
+
     /// The constants of a radius with `count` (9 or 25) samples a box and
     /// scale `s` (below 2^12).
     unsafe fn statistics(count: i32, scale: u32) -> Self::Stats;
@@ -112,6 +114,19 @@ pub(super) trait StripeLanes {
     /// Store the packed `x` and `B` words of one step's box sums at
     /// step `k` of `dst` (AV1 §7.17.3 `p`, `z`, `a2`, `b2`).
     unsafe fn store_packed(stats: Self::Stats, sums: Self::Sums, dst: *mut i32, k: usize);
+    /// Store two groups of packed box statistics.
+    #[inline(always)]
+    unsafe fn store_packed_pair(
+        [stat0, stat1]: [Self::Stats; 2],
+        [sums0, sums1]: [Self::Sums; 2],
+        [(dst0, k0), (dst1, k1)]: [(*mut i32, usize); 2],
+    ) {
+        // SAFETY: the caller supplies two writable packed steps.
+        unsafe {
+            Self::store_packed(stat0, sums0, dst0, k0);
+            Self::store_packed(stat1, sums1, dst1, k1);
+        }
+    }
     /// Keep a radius-1 box row's 222 and 343 rows (the first two box rows,
     /// which have no output row of their own).
     unsafe fn radius1_start(packed: *const i32, kept: Kept, w: usize);
@@ -240,6 +255,19 @@ impl RowWork {
     };
 
     #[inline(always)]
+    unsafe fn complete<V: StripeLanes>(self, k: usize, row: V::Sums) -> V::Sums {
+        // SAFETY: all three rows contain this step.
+        unsafe {
+            let total = V::add(
+                V::add(row, V::load(self.running[0], k)),
+                V::load(self.running[1], k),
+            );
+            V::store(self.target, k, row);
+            total
+        }
+    }
+
+    #[inline(always)]
     unsafe fn apply<V: StripeLanes>(self, k: usize, row: V::Sums, statistics: V::Stats) {
         // SAFETY: the rows were carved for this stripe; `k` is a step.
         unsafe {
@@ -248,14 +276,35 @@ impl RowWork {
                 Step::Store => V::store(self.target, k, row),
                 Step::Add => V::store(self.target, k, V::add(row, V::load(self.target, k))),
                 Step::Box => {
-                    let total = V::add(
-                        V::add(row, V::load(self.running[0], k)),
-                        V::load(self.running[1], k),
-                    );
-                    V::store(self.target, k, row);
+                    let total = self.complete::<V>(k, row);
                     V::store_packed(statistics, total, self.packed, k);
                 }
             }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn paired_box_row<V: StripeLanes>(
+    src: *const u8,
+    steps: usize,
+    work: RowWork,
+    stats: V::Stats,
+) {
+    // SAFETY: the caller supplies a radius-one box row and all its steps.
+    unsafe {
+        let paired = steps & !1;
+        for k in (0..paired).step_by(2) {
+            let left = work.complete::<V>(k, V::sums3(src.add(k * STEP)));
+            let right = work.complete::<V>(k + 1, V::sums3(src.add((k + 1) * STEP)));
+            V::store_packed_pair(
+                [stats, stats],
+                [left, right],
+                [(work.packed, k), (work.packed, k + 1)],
+            );
+        }
+        if paired != steps {
+            work.apply::<V>(paired, V::sums3(src.add(paired * STEP)), stats);
         }
     }
 }
@@ -273,13 +322,27 @@ unsafe fn window_row<V: StripeLanes>(
     // SAFETY: the ISA is enabled in the calling kernel; the row holds
     // `steps · 16 + 8` bytes and the overread.
     unsafe {
+        if V::PAIR_BOX_LOOKUPS && three.step == Step::Box && five.step == Step::Skip {
+            paired_box_row::<V>(src, steps, three, stat3);
+            return;
+        }
         for k in 0..steps {
             let bytes = src.add(k * STEP);
             match (three.step == Step::Skip, five.step == Step::Skip) {
                 (false, false) => {
                     let (row3, row5) = V::sums35(bytes);
-                    three.apply::<V>(k, row3, stat3);
-                    five.apply::<V>(k, row5, stat5);
+                    if V::PAIR_BOX_LOOKUPS && three.step == Step::Box && five.step == Step::Box {
+                        let three_sum = three.complete::<V>(k, row3);
+                        let five_sum = five.complete::<V>(k, row5);
+                        V::store_packed_pair(
+                            [stat3, stat5],
+                            [three_sum, five_sum],
+                            [(three.packed, k), (five.packed, k)],
+                        );
+                    } else {
+                        three.apply::<V>(k, row3, stat3);
+                        five.apply::<V>(k, row5, stat5);
+                    }
                 }
                 (false, true) => three.apply::<V>(k, V::sums3(bytes), stat3),
                 (true, false) => five.apply::<V>(k, V::sums5(bytes), stat5),
