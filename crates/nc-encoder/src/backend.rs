@@ -998,12 +998,14 @@ pub trait CodecBackend {
     const RECTANGULAR_LEAVES: bool = false;
 
     /// The rectangular partitions (`shape.rs`) this backend can code for
-    /// square inter-frame `node` as leaves, besides the quadtree split.
-    /// The engine plans them only on inter frames, only for nodes wholly
-    /// inside the picture, and never under intra refresh. Rectangular
-    /// leaves are always predicted inter: the engine never chooses intra
-    /// for them. None by default, which keeps the square quadtree; a
-    /// backend declaring shapes sets [`CodecBackend::RECTANGULAR_LEAVES`].
+    /// square `node` of the current frame as leaves, besides the quadtree
+    /// split. The engine uses them only for nodes wholly inside the
+    /// picture, and never under intra refresh. On inter frames it plans
+    /// them, and their leaves are always predicted inter: the engine never
+    /// chooses intra for them. On key frames the key RD search tries them
+    /// (`planner.key_rd_shapes`), coded intra. None by default, which keeps
+    /// the square quadtree; a backend declaring shapes sets
+    /// [`CodecBackend::RECTANGULAR_LEAVES`].
     fn partition_shapes(&self, node: &Block) -> crate::ShapeSet {
         let _ = node;
         crate::ShapeSet::EMPTY
@@ -1484,4 +1486,15 @@ pub trait CodecBackend {
     fn filter_outcomes(&self) -> Vec<(crate::FilterTool, crate::FilterOutcome)> {
         Vec::new()
     }
+}
+
+/// The rectangular shapes `backend` declares for `node` whose leaves are no
+/// smaller than its minimum block.
+pub(crate) fn legal_shapes<B: CodecBackend>(backend: &B, node: &Block) -> crate::ShapeSet {
+    let min = backend.min_block_log2();
+    backend
+        .partition_shapes(node)
+        .iter()
+        .filter(|shape| shape.log2_min_side(node.log2_size()) >= min)
+        .fold(crate::ShapeSet::EMPTY, crate::ShapeSet::with)
 }

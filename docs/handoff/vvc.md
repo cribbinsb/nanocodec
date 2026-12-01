@@ -1,5 +1,34 @@
 # H.266 / VVC handoff
 
+## Intra multi-type tree (vvc-mtt-intra, 2026-12-01): `vvc.intra_mtt`, landed off
+
+**Why.** VVenC medium loses J +7.2 % on single-frame keys with `--MaxMTTDepthI 0`, the largest of
+its intra tools we lacked (docs/handoff/key-frame-size.md "AV2 and VVC keys: where the gap is").
+
+**What** (default `vvc.intra_mtt` 0 = previous streams, `preset_identity` identical):
+- 1 signals `sps_max_mtt_hierarchy_depth_intra_slice_luma` 1 with binary splits up to 32x32, 2
+  also ternary (`coding_tree::Partitioning::of_modes`, the SPS's intra and inter fields side
+  by side). One level, as inter: the parts of a shape are CUs. Single tree.
+- Intra nodes split shapes only up to 32x32 (`INTRA_MTT_MAX_LOG2`): 64x32 CUs would need
+  rectangular 64-point transforms and would switch `vvc.tx64` off for the stream.
+- `MinCbSizeY` 8 with either tree: no split ever makes the mode constraint (local dual tree)
+  of §7.4.12.4 apply.
+- Rectangular intra CUs everywhere in the intra path: references of `2w` top and `2h` left
+  samples (`intra::gather_chain`), the general rectangular predictor with wide angles
+  (`Dsp::vvc_intra_predict_rect`, scalar), the §8.4.5.2.8 filter rule by shape
+  (`nc_dsp::vvc_intra_filter_references`), the SATD direction proxy and RD on rectangles, and
+  chroma on rectangles. ISP stays square-only (`isp::supported`).
+- Our decoder's own-stream path decodes rectangular intra CUs (it refused them before).
+- Search: the key RD search's shapes (`planner.key_rd_split` with `planner.key_rd_shapes`), or
+  the key plan's shapes (`planner.key_shape_ratio`, engine `key_plan.rs` "Shapes": a planned
+  leaf becomes its cheapest shape where the shape's transform estimate is below the ratio
+  times the leaf's; under the key RD search the planned shape is then coded against the leaf).
+- Tests: `roundtrip::intra_multi_type_tree_streams_reconstruct_exactly` (own decoder = recon:
+  RD shapes, plan shapes, random shapes, with inter shapes, CTU 32/64) and
+  `conformance::intra_multi_type_tree_matches_standard_decoders` (VVdeC, FFmpeg and ours
+  bit-exact, 48 streams). Landing conformance cases `vvc-medium-intramtt` and
+  `vvc-medium-intramttplan`.
+
 ## Gap vs VVenC v1.14.0 at matched CPU (vvc-gap, 2026-11-22)
 
 Measurement only, no encoder or preset change. Build df380823 (variance-integration

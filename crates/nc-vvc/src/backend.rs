@@ -178,6 +178,10 @@ nc_encoder::param_group! {
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
+        // Default off until screened (docs/handoff/vvc.md "Intra multi-type
+        // tree").
+        intra_mtt: 0.0, [0.0, 2.0],
+            "intra-slice multi-type tree (sps_max_mtt_hierarchy_depth_intra_slice_luma 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; rectangular intra CUs on key pictures, tried by the key partition search (planner.key_rd_shapes): more key partitioning work, CUs that follow edges and textures",
         // On in Default (`DEFAULT_PARAMS`).
         temporal_mvp: 0.0, [0.0, 1.0],
             "1 enables temporal motion vector prediction (sps_temporal_mvp_enabled_flag): merge and AMVP lists also hold the vector of the previous picture's block below-right of (or at the centre of) the CU: cheaper motion where it continues, a few more candidates to evaluate",
@@ -1148,8 +1152,11 @@ impl CodecBackend for VvcBackend {
         check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
         let ctu_log2 = params.ctu_log2()?;
-        let partitioning =
-            crate::coding_tree::Partitioning::of_mode(params.mtt.round() as u8, ctu_log2);
+        let partitioning = crate::coding_tree::Partitioning::of_modes(
+            params.mtt.round() as u8,
+            params.intra_mtt.round() as u8,
+            ctu_log2,
+        );
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
             .with_partitioning(partitioning);
         let (long_term_slot, tools) = sequence_tools(&params, config);
@@ -1662,8 +1669,10 @@ impl CodecBackend for VvcBackend {
         let (allowed, contexts) = self.split_choices(node);
         crate::coding_tree::bits(&self.contexts.tree, allowed, contexts, split)
     }
+    // Intra slices declare shapes only with `vvc.intra_mtt` (their split
+    // constraints allow none otherwise).
     fn partition_shapes(&self, node: &Block) -> ShapeSet {
-        if !self.inter || !node.is_inside(self.geometry.coded_width, self.geometry.coded_height) {
+        if !node.is_inside(self.geometry.coded_width, self.geometry.coded_height) {
             return ShapeSet::EMPTY;
         }
         let (allowed, _) = self.split_choices(node);
@@ -2375,11 +2384,7 @@ impl VvcBackend {
             block: *node,
             mtt_depth: 0,
         };
-        let limits = if self.inter {
-            self.geometry.partitioning
-        } else {
-            self.geometry.partitioning.intra()
-        };
+        let limits = self.geometry.partitioning.slice(self.inter);
         let picture = (self.geometry.coded_width, self.geometry.coded_height);
         let allowed = Allowed::of(&node, limits, picture);
         (allowed, self.motion.split_contexts(&node, allowed))

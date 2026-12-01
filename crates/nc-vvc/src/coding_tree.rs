@@ -4,78 +4,35 @@
 //! and `mtt_split_cu_binary_flag` bins, shared by the encoder and our
 //! decoder's own-stream path.
 //!
-//! The subset: quadtree nodes are square; inter slices may add one level of
-//! multi-type tree (binary or ternary splits of a quadtree leaf,
-//! `sps_max_mtt_hierarchy_depth_inter_slice` 0 or 1), intra slices none.
-//! Across the picture edge the encoder always splits by quadtree. Rules
-//! checked against `VVdeC`/`VVenC` (BSD-3-Clause-Clear, `THIRD_PARTY.md`)
-//! and the general decoder's `decoder_blocks/tree.rs`.
+//! The subset: quadtree nodes are square; inter slices (`vvc.mtt`) and
+//! intra slices (`vvc.intra_mtt`) may each add one level of multi-type
+//! tree (binary or ternary splits of a quadtree leaf,
+//! `sps_max_mtt_hierarchy_depth_{inter_slice,intra_slice_luma}` 0 or 1),
+//! in a single tree. Across the picture edge the encoder always splits by
+//! quadtree. Rules checked against `VVdeC`/`VVenC` (BSD-3-Clause-Clear,
+//! `THIRD_PARTY.md`) and the general decoder's `decoder_blocks/tree.rs`.
 use crate::{coeff::Bins, contexts::Context, headers};
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::{Block, PartitionShape};
 
-/// The SPS partition constraints of inter slices (§7.4.3.4); intra slices
-/// have no multi-type tree.
+/// One slice type's partition constraints (§7.4.3.4): its multi-type tree
+/// and the sequence's `MinCbSizeY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Partitioning {
-    /// `sps_max_mtt_hierarchy_depth_inter_slice`: 0 or 1.
+pub(crate) struct SliceLimits {
+    /// `sps_max_mtt_hierarchy_depth_inter_slice` or
+    /// `sps_max_mtt_hierarchy_depth_intra_slice_luma`: 0 or 1.
     pub mtt_depth: u8,
     /// log2 of `MaxBtSizeY` minus log2 of `MinQtSizeY`
-    /// (`sps_log2_diff_max_bt_min_qt_inter_slice`; coded when `mtt_depth` > 0).
+    /// (`sps_log2_diff_max_bt_min_qt_*`; coded when `mtt_depth` > 0).
     pub bt_diff: u8,
-    /// `sps_log2_diff_max_tt_min_qt_inter_slice`.
+    /// `sps_log2_diff_max_tt_min_qt_*`.
     pub tt_diff: u8,
     /// log2 of `MinCbSizeY` (`sps_log2_min_luma_coding_block_size_minus2`
     /// + 2), for both slice types.
     pub min_cb_log2: u8,
 }
 
-impl Partitioning {
-    /// Quadtree only.
-    pub(crate) const QUADTREE: Self = Self {
-        mtt_depth: 0,
-        bt_diff: 0,
-        tt_diff: 0,
-        min_cb_log2: QUADTREE_MIN_CB_LOG2,
-    };
-
-    /// The configuration of `vvc.mtt` `mode` (0 quadtree, 1 binary, 2
-    /// binary and ternary splits of quadtree leaves, one level) in CTUs of
-    /// `ctu_log2`: splits up to the CTU size (§7.4.3.4 bounds the
-    /// differences by `CtbLog2SizeY` − `MinQtLog2SizeInterY`), and
-    /// `MaxTtSizeY` = `MinQtSizeY` rules every ternary split out of mode 1.
-    /// With a multi-type tree `MinCbSizeY` is 8 (our smallest CU anyway):
-    /// at 4, 8x8 nodes would code a `split_cu_flag` for binary splits we
-    /// never make.
-    pub(crate) fn of_mode(mode: u8, ctu_log2: u8) -> Self {
-        let largest = ctu_log2 - headers::MIN_QT_LOG2;
-        match mode {
-            0 => Self::QUADTREE,
-            1 => Self {
-                mtt_depth: 1,
-                bt_diff: largest,
-                tt_diff: 0,
-                min_cb_log2: MTT_MIN_CB_LOG2,
-            },
-            _ => Self {
-                mtt_depth: 1,
-                bt_diff: largest,
-                tt_diff: largest,
-                min_cb_log2: MTT_MIN_CB_LOG2,
-            },
-        }
-    }
-
-    /// The constraints of intra slices: no multi-type tree.
-    pub(crate) fn intra(self) -> Self {
-        Self {
-            mtt_depth: 0,
-            bt_diff: 0,
-            tt_diff: 0,
-            ..self
-        }
-    }
-
+impl SliceLimits {
     fn max_bt(self) -> usize {
         1 << (headers::MIN_QT_LOG2 + self.bt_diff)
     }
@@ -84,12 +41,110 @@ impl Partitioning {
     }
 }
 
-/// The largest `vvc.mtt` mode.
+/// A slice type's multi-type tree fields of the SPS (§7.3.2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MttFields {
+    pub depth: u8,
+    pub bt_diff: u8,
+    pub tt_diff: u8,
+}
+
+impl MttFields {
+    /// No multi-type tree.
+    pub(crate) const NONE: Self = Self {
+        depth: 0,
+        bt_diff: 0,
+        tt_diff: 0,
+    };
+
+    /// The fields of `mode` (0 quadtree, 1 binary, 2 binary and ternary
+    /// splits of quadtree leaves, one level) of nodes up to `max_log2`
+    /// (at most the CTU: §7.4.3.4 bounds the differences by
+    /// `CtbLog2SizeY` − `MinQtLog2Size*`); `MaxTtSizeY` = `MinQtSizeY`
+    /// rules every ternary split out of mode 1.
+    pub(crate) fn of_mode(mode: u8, max_log2: u8) -> Self {
+        let largest = max_log2 - headers::MIN_QT_LOG2;
+        match mode {
+            0 => Self::NONE,
+            1 => Self {
+                depth: 1,
+                bt_diff: largest,
+                tt_diff: 0,
+            },
+            _ => Self {
+                depth: 1,
+                bt_diff: largest,
+                tt_diff: largest,
+            },
+        }
+    }
+}
+
+/// The sequence's coding-tree constraints: each slice type's multi-type
+/// tree and `MinCbSizeY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Partitioning {
+    pub inter: MttFields,
+    pub intra: MttFields,
+    /// log2 of `MinCbSizeY`.
+    pub min_cb_log2: u8,
+}
+
+impl Partitioning {
+    /// Quadtree only.
+    pub(crate) const QUADTREE: Self = Self {
+        inter: MttFields::NONE,
+        intra: MttFields::NONE,
+        min_cb_log2: QUADTREE_MIN_CB_LOG2,
+    };
+
+    /// The configuration of `vvc.mtt` `inter_mode` and `vvc.intra_mtt`
+    /// `intra_mode` ([`MttFields::of_mode`]) in CTUs of `ctu_log2`. With a
+    /// multi-type tree in either slice type `MinCbSizeY` is 8 (our smallest
+    /// CU anyway): at 4, 8x8 nodes would code a `split_cu_flag` for binary
+    /// splits we never make. At 8 no split makes the 4:2:0 single tree's
+    /// chroma blocks smaller than 4x4, so no node is ever constrained to
+    /// one prediction mode (`mode_constraint_flag`, §7.4.12.4: luma areas
+    /// of 64 split by BT, or of 128 by TT, need 4-sample CUs). Intra
+    /// slices split shapes from nodes up to 32x32 ([`INTRA_MTT_MAX_LOG2`]).
+    pub(crate) fn of_modes(inter_mode: u8, intra_mode: u8, ctu_log2: u8) -> Self {
+        let (inter, intra) = (
+            MttFields::of_mode(inter_mode, ctu_log2),
+            MttFields::of_mode(intra_mode, ctu_log2.min(INTRA_MTT_MAX_LOG2)),
+        );
+        Self {
+            inter,
+            intra,
+            min_cb_log2: if inter.depth > 0 || intra.depth > 0 {
+                MTT_MIN_CB_LOG2
+            } else {
+                QUADTREE_MIN_CB_LOG2
+            },
+        }
+    }
+
+    /// The constraints of an `inter` or intra slice.
+    pub(crate) fn slice(self, inter: bool) -> SliceLimits {
+        let fields = if inter { self.inter } else { self.intra };
+        SliceLimits {
+            mtt_depth: fields.depth,
+            bt_diff: fields.bt_diff,
+            tt_diff: fields.tt_diff,
+            min_cb_log2: self.min_cb_log2,
+        }
+    }
+}
+
+/// The largest `vvc.mtt` and `vvc.intra_mtt` mode.
 pub(crate) const MAX_MODE: u8 = 2;
 
 /// The 64x64 virtual pipeline data unit that §6.4.2/§6.4.3 keep binary
 /// and ternary splits within.
 const VPDU_SIZE: usize = 64;
+/// The largest intra-slice node a shape splits: 32x32. A 64x64 node's
+/// 64x32 and 64x16 CUs would need rectangular 64-point transforms, which we
+/// do not implement, and would switch `vvc.tx64` off for the whole stream.
+const INTRA_MTT_MAX_LOG2: u8 = 5;
 /// log2 of `MinCbSizeY` without and with a multi-type tree.
 const QUADTREE_MIN_CB_LOG2: u8 = 2;
 const MTT_MIN_CB_LOG2: u8 = 3;
@@ -127,7 +182,7 @@ impl Allowed {
     /// The splits of `node` in a slice whose multi-type tree follows
     /// `limits`, in a `width` x `height` coded picture. A multi-type tree
     /// leaf's parent was a quadtree node (depth 1 is the deepest we code).
-    pub(crate) fn of(node: &Node, limits: Partitioning, (width, height): (usize, usize)) -> Self {
+    pub(crate) fn of(node: &Node, limits: SliceLimits, (width, height): (usize, usize)) -> Self {
         let block = &node.block;
         let (w, h) = (block.width(), block.height());
         let quad = node.mtt_depth == 0 && w > (1 << headers::MIN_QT_LOG2);

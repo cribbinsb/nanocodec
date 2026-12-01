@@ -3986,8 +3986,9 @@ impl<B: CodecBackend> Encoder<B> {
         if split {
             return NodeSplit::Split(None);
         }
+        // Key frames take the shapes a backend declares for them (VVC's
+        // `vvc.intra_mtt`), coded intra.
         let random_shape = if B::RECTANGULAR_LEAVES
-            && inter
             && self.window.is_none()
             && node.is_inside(self.layer.coded_width, self.layer.coded_height)
         {
@@ -4002,12 +4003,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// The rectangular shapes the backend declares for `node` whose leaves
     /// are no smaller than its minimum block.
     fn legal_shapes(&self, node: &Block) -> ShapeSet {
-        let min = self.backend.min_block_log2();
-        self.backend
-            .partition_shapes(node)
-            .iter()
-            .filter(|shape| shape.log2_min_side(node.log2_size()) >= min)
-            .fold(ShapeSet::EMPTY, ShapeSet::with)
+        crate::backend::legal_shapes(&self.backend, node)
     }
 
     /// Whether the split override (`split_override.rs`) opens the leaf

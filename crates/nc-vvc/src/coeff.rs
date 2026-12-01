@@ -646,7 +646,7 @@ fn signs<B: Bins, V: LevelValues>(
 
 /// Read the levels of a `side`-square block of channel `ch` (§7.3.11.11)
 /// into the result (`source` is unused by a reader); writers and pricers
-/// code through [`emit`].
+/// code through [`emit_rect`].
 #[cfg(test)]
 pub(crate) fn code(
     io: &mut impl Bins,
@@ -674,7 +674,9 @@ pub(crate) fn code_rect(
 }
 
 /// [`code`] of an encoder's own levels, without collecting them: writing
-/// them, or pricing them (`BitCost`) in the RD searches.
+/// them, or pricing them (`BitCost`) in the RD searches (square blocks, in
+/// the tests; the coders use [`emit_rect`]).
+#[cfg(test)]
 pub(crate) fn emit(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -686,7 +688,8 @@ pub(crate) fn emit(
     emit_rect(io, c, dsp, levels, (side, side), ch);
 }
 
-/// [`emit`] of a `width` x `height` block.
+/// Code an encoder's own levels of a `width` x `height` block, without
+/// collecting them: writing them, or pricing them (`BitCost`).
 pub(crate) fn emit_rect(
     io: &mut impl Bins,
     c: &mut CoeffContexts,

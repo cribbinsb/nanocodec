@@ -259,7 +259,9 @@ impl std::fmt::Debug for QuantScratch {
 /// quantisation's state search (instead of the plain quantiser).
 ///
 /// Returns the levels in raster order (borrowed from `scratch`), or an empty
-/// slice when every level is zero (most inter blocks at our rates).
+/// slice when every level is zero (most inter blocks at our rates). Square
+/// blocks in the tests; the coders use [`quantize_rect`].
+#[cfg(test)]
 pub(crate) fn quantize<'a>(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
@@ -284,8 +286,9 @@ pub(crate) fn quantize<'a>(
     )
 }
 
-/// [`quantize`] of a block `width` samples wide (`pred.len() / width`
-/// high) at `(x, y)`, its levels chosen by `search` when given.
+/// Quantise the residual of a block `width` samples wide (`pred.len() /
+/// width` high) at `(x, y)`, its levels chosen by `search` when given: see
+/// `quantize` (the tests' square form) for the transform and the levels.
 pub(crate) fn quantize_rect<'a>(
     dsp: &nc_dsp::Dsp,
     source: &Picture,

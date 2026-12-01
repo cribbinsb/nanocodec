@@ -462,6 +462,74 @@ fn rd_split_streams_reconstruct_exactly_and_differ() {
 }
 
 #[test]
+fn intra_multi_type_tree_streams_reconstruct_exactly() {
+    // Rectangular intra CUs (`vvc.intra_mtt`) on key pictures, chosen by the
+    // key RD search's shapes or at random, beside inter-slice shapes:
+    // every stream decodes on our own-stream path to the encoder's
+    // reconstruction (rectangular references, wide angles, chroma).
+    for ((w, h), intra_mtt, ctu) in [(66, 34), (192, 136)].into_iter().flat_map(|size| {
+        [1., 2.]
+            .into_iter()
+            .flat_map(move |mtt| [32., 64.].map(|ctu| (size, mtt, ctu)))
+    }) {
+        let mut streams = Vec::new();
+        // (seed, inter mtt, key RD search, its shapes everywhere, key-plan
+        // shape ratio): the search's shapes, planned shapes coded as
+        // planned, planned shapes under the search, random shapes.
+        let runs: [(f32, f32, f32, f32, f32); 5] = [
+            (0., 0., 1., 1., 0.),
+            (0., 2., 0., 0., 1.2),
+            (0., 0., 1., 0., 1.2),
+            (5., 0., 1., 1., 0.),
+            (9., 2., 1., 1., 0.),
+        ];
+        for (seed, mtt, rd, shapes, ratio) in runs {
+            let mut c = config(w, h, 32);
+            c.intra_period = 2;
+            c.params.set("vvc.ctu_size", ctu);
+            c.block_log2 = (ctu as usize).ilog2() as u8;
+            c.params.set("vvc.intra_mtt", intra_mtt);
+            c.params.set("vvc.mtt", mtt);
+            c.params.set("planner.key_rd_split", rd);
+            c.params.set("planner.key_rd_shapes", shapes);
+            c.params.set("planner.key_shape_ratio", ratio);
+            c.params.set("debug.random_decisions", seed);
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = Decoder::new();
+            let mut stream = Vec::new();
+            for frame in 0..4 {
+                let packet = encoder.encode(&shearing_texture(w, h, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "{w}x{h} intra mtt {intra_mtt} ctu {ctu} seed {seed} mtt {mtt} rd {rd} ratio {ratio} frame {frame}"
+                );
+                stream.extend(packet.data);
+            }
+            streams.push(stream);
+        }
+        let mut c = config(w, h, 32);
+        c.intra_period = 2;
+        c.params.set("vvc.ctu_size", ctu);
+        c.block_log2 = (ctu as usize).ilog2() as u8;
+        c.params.set("planner.key_rd_split", 1.);
+        c.params.set("planner.key_rd_shapes", 1.);
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+        let quadtree: Vec<u8> = (0..4)
+            .flat_map(|frame| encoder.encode(&shearing_texture(w, h, frame)).data)
+            .collect();
+        // The runs with the key RD search, against it without shapes.
+        for index in [0, 2] {
+            assert_ne!(
+                streams[index], quadtree,
+                "{w}x{h} intra mtt {intra_mtt} ctu {ctu} run {index}: no shape was coded"
+            );
+        }
+    }
+}
+
+#[test]
 fn cu_pricing_screens_rectangular_leaves_without_panicking() {
     // The CU pricing's intra screen (`decision.cu_price_screen_ratio`) runs
     // before the trial that rejects multi-type tree leaves: the backend's

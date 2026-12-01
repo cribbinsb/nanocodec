@@ -67,7 +67,7 @@ impl ForcedFrame {
         };
         let allowed = crate::coding_tree::Allowed::of(
             &node,
-            headers::Partitioning::QUADTREE,
+            headers::Partitioning::QUADTREE.slice(false),
             (GEOMETRY.coded_width, GEOMETRY.coded_height),
         );
         let tree_split = if split {
