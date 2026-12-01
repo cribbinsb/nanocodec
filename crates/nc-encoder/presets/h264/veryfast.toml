@@ -56,7 +56,12 @@ nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
 nonbase.h264.inter_zero_luma_scale = 3
-nonbase.analysis.hme_from_seed = 1
+# Disposable frames run their own HME (was 1: the parent's vectors rescaled, which missed
+# motion changes and cost 0.04-0.13 dB on layered streams). nceval.quick --local 2026-12-01
+# (k 0.349, 60 clips): veryfast IMPROVES THE FRONT, dJ -0.78 %, dCPU +1.18 %, score -0.36
+# [upper -0.03]; faster (k 0.285) IMPROVES, dJ -1.33 %, dCPU +1.19 %, score -0.99 [upper -0.41].
+# Fast already pins 0, so the ladder is uniform (off everywhere).
+nonbase.analysis.hme_from_seed = 0
 rate.cadence_scale = 1
 # The Fastest levers; Jetson time each on top of the others (jfps, chart
 # timing clips, 600 kbps rung), J_real alone vs h264-faster (k 0, proxy-4,
