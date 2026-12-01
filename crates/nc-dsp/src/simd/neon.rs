@@ -1148,39 +1148,39 @@ impl I16x8 {
         }
     }
 
-    /// Keep the same four input vectors live across two independent output dots.
+    /// Keep four inputs live over two outputs and load their weights together.
     #[inline(always)]
     pub(crate) fn matrix_dot_pair<const H: usize>(
         input: &[Self; H],
-        a: &[i16; H],
-        b: &[i16; H],
+        weights: &[[i16; H]; 2],
     ) -> [[I32x4; 2]; 2] {
-        if H < 4 || !H.is_multiple_of(4) {
-            return [Self::matrix_dot(input, a), Self::matrix_dot(input, b)];
-        }
-        // SAFETY: this runs in a NEON kernel. All three arrays contain H
-        // values, so every four-input group has four readable tap weights.
+        debug_assert!(H.is_multiple_of(4));
+        let taps = weights.as_flattened().as_chunks::<8>().0;
+        // SAFETY: this runs in a NEON kernel. Each group has four inputs and
+        // a full vector of eight weights, four from each output row.
         unsafe {
-            let mut acc = [[vdupq_n_s32(0); 2]; 2];
-            for (x, (a, b)) in input
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0))
-            {
-                let weights = [vld1_s16(a.as_ptr()), vld1_s16(b.as_ptr())];
-                for ([lo, hi], c) in acc.iter_mut().zip(weights) {
-                    *lo = vmlal_lane_s16::<0>(*lo, vget_low_s16(x[0].0), c);
-                    *hi = vmlal_high_lane_s16::<0>(*hi, x[0].0, c);
-                    *lo = vmlal_lane_s16::<1>(*lo, vget_low_s16(x[1].0), c);
-                    *hi = vmlal_high_lane_s16::<1>(*hi, x[1].0, c);
-                    *lo = vmlal_lane_s16::<2>(*lo, vget_low_s16(x[2].0), c);
-                    *hi = vmlal_high_lane_s16::<2>(*hi, x[2].0, c);
-                    *lo = vmlal_lane_s16::<3>(*lo, vget_low_s16(x[3].0), c);
-                    *hi = vmlal_high_lane_s16::<3>(*hi, x[3].0, c);
-                }
+            let (mut alo, mut ahi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            let (mut blo, mut bhi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            for (x, tap) in input.as_chunks::<4>().0.iter().zip(taps) {
+                let c = vld1q_s16(tap.as_ptr());
+                alo = vmlal_laneq_s16::<0>(alo, vget_low_s16(x[0].0), c);
+                ahi = vmlal_high_laneq_s16::<0>(ahi, x[0].0, c);
+                blo = vmlal_laneq_s16::<4>(blo, vget_low_s16(x[0].0), c);
+                bhi = vmlal_high_laneq_s16::<4>(bhi, x[0].0, c);
+                alo = vmlal_laneq_s16::<1>(alo, vget_low_s16(x[1].0), c);
+                ahi = vmlal_high_laneq_s16::<1>(ahi, x[1].0, c);
+                blo = vmlal_laneq_s16::<5>(blo, vget_low_s16(x[1].0), c);
+                bhi = vmlal_high_laneq_s16::<5>(bhi, x[1].0, c);
+                alo = vmlal_laneq_s16::<2>(alo, vget_low_s16(x[2].0), c);
+                ahi = vmlal_high_laneq_s16::<2>(ahi, x[2].0, c);
+                blo = vmlal_laneq_s16::<6>(blo, vget_low_s16(x[2].0), c);
+                bhi = vmlal_high_laneq_s16::<6>(bhi, x[2].0, c);
+                alo = vmlal_laneq_s16::<3>(alo, vget_low_s16(x[3].0), c);
+                ahi = vmlal_high_laneq_s16::<3>(ahi, x[3].0, c);
+                blo = vmlal_laneq_s16::<7>(blo, vget_low_s16(x[3].0), c);
+                bhi = vmlal_high_laneq_s16::<7>(bhi, x[3].0, c);
             }
-            acc.map(|output| output.map(I32x4))
+            [[I32x4(alo), I32x4(ahi)], [I32x4(blo), I32x4(bhi)]]
         }
     }
 

@@ -44,18 +44,36 @@ const fn narrow<const H: usize>(matrix: [[i32; H]; H]) -> [[i16; H]; H] {
     result
 }
 
+/// Group four adjacent weights from each output row in the same vector.
+const fn paired_weights<const H: usize>(matrix: [[i16; H]; H]) -> [[i16; H]; H] {
+    assert!(H.is_multiple_of(8));
+    let mut paired = [[0; H]; H];
+    let mut row = 0;
+    while row < H {
+        let mut col = 0;
+        while col < H {
+            let index = (col / 4) * 8 + (row % 2) * 4 + col % 4;
+            paired[(row / 2) * 2 + index / H][index % H] = matrix[row][col];
+            col += 1;
+        }
+        row += 1;
+    }
+    paired
+}
+
 // At every first-pass level, each fold combines disjoint subsets of a
 // column. Its magnitude is at most 64 * 255 = 16320.
 impl ForwardLanes<Av2Basis> for I16x8 {
     type Output = [I32x4; 2];
     type Weight = i16;
-    const PAIRED_DOTS: bool = true;
     const ODD2: [[i16; 1]; 1] = narrow(Av2Basis::ODD2);
     const ODD4: [[i16; 2]; 2] = narrow(Av2Basis::ODD4);
     const ODD8: [[i16; 4]; 4] = narrow(Av2Basis::ODD8);
     const ODD16: [[i16; 8]; 8] = narrow(Av2Basis::ODD16);
     const ODD32: [[i16; 16]; 16] = narrow(Av2Basis::ODD32);
     const ODD64: Option<[[i16; 32]; 32]> = Some(narrow(Av2Basis::ODD64.unwrap()));
+    const PAIRED_ODD32: Option<[[i16; 16]; 16]> = Some(paired_weights(Self::ODD32));
+    const PAIRED_ODD64: Option<[[i16; 32]; 32]> = Some(paired_weights(Self::ODD64.unwrap()));
 
     #[inline]
     fn zero() -> Self {
@@ -72,13 +90,10 @@ impl ForwardLanes<Av2Basis> for I16x8 {
         Self::matrix_dot(input, weights)
     }
 
-    #[inline]
-    fn dot_pair<const H: usize>(
-        input: &[Self; H],
-        a: &[i16; H],
-        b: &[i16; H],
-    ) -> [Self::Output; 2] {
-        Self::matrix_dot_pair(input, a, b)
+    #[allow(clippy::inline_always)] // Keep the dot in the dispatched transform loop.
+    #[inline(always)]
+    fn dot_pair<const H: usize>(input: &[Self; H], weights: &[[i16; H]; 2]) -> [Self::Output; 2] {
+        Self::matrix_dot_pair(input, weights)
     }
 
     #[inline]
