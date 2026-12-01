@@ -51,7 +51,6 @@ ALLOWLIST = {
     "crates/nc-av2/src/backend.rs": 2116,
     "crates/nc-hevc/src/dec/ctu.rs": 2008,
     "crates/nc-vvc/src/decoder.rs": 1665,
-    "crates/nc-checkasm/src/check_high_depth.rs": 1656,
     "crates/nc-analysis/src/motion.rs": 1526,
 }
 
