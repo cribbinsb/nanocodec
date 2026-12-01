@@ -48,8 +48,8 @@ oracle first.
 **Adaptive tool thresholds** (`threshold_control.rs`) are the engine's online version of the
 same idea. At H.264 veryfast only `adapt.refine` applies (the seed gate is 0 so it has no band;
 rank and probe do not run), and it measured as a quality lever there on 11-23. It was landed at
-that rung (522ed5e23) and is absent from today's `veryfast.toml`: apparently lost in the 11-23
-baseline reset. `adapt.*` is on at AV1 faster/veryfast, HEVC and VVC fast/faster only: a
+that rung (522ed5e23) and is absent from today's `veryfast.toml`: it was re-screened on 11-29 and dropped on its numbers
+(coordinator). `adapt.*` is on at AV1 faster/veryfast, HEVC and VVC fast/faster only: a
 uniformity gap for the audit.
 
 ## 2. The skip guide
@@ -186,7 +186,81 @@ levers cost 0.57 (`skip_no_refine_lambdas` 0.5) to 1.56 (`subpel_skip_variance` 
 A fifth off those slopes does not reach 0.35. Not built. The same paired evidence could make
 the skip-refine gate a threshold-controller tool (an online per-clip threshold); not tried.
 
-## 4. Conclusions
+## 4. Second round (2026-12-01, later): cheap guide, the decline role, the corrected base
+
+Asked for by the coordinator after the first write-up. All free again (PC callgrind, 8 clips,
+16 frames; PSNR-YUV BD on the 22 held-out clips, 88 points). "Corrected base" is veryfast with
+faster's zero-residual group (`h264.inter_zero_luma_scale` 1.25, `h264.static_skip_chroma_scale`
+1, `decision.static_zero_vector` 0), set by parameters: it had not landed when this was measured.
+
+### 4.1 The offer role, rebuilt cheap, on the corrected base: still fails
+
+Greedy input selection on the corrected base: the cells' largest zero-vector SAD over the step,
+then how the left, above and above-left leaves were coded. Those four give 42.9 % of S1 at 5 %
+of D with a depth-8 tree, more than all 18 inputs on this base (38-40 %); further inputs add
+nothing. The guide was rebuilt on them: a depth-6 tree as generated nested compares (62 leaves,
+`probe/gen.py`), one outcome grid with a border instead of three, no search or vector inputs.
+
+| confidence at least | offline: S1 caught / D leaked | BD | instructions |
+|---|---|---|---|
+| 0.85 | 21 % / 1.5 % | +0.11 % (se 0.06) | +2.28 % |
+| 0.80 | 31 % / 2.5 % | +0.14 % (se 0.09) | +1.94 % |
+| 0.70 | 55 % / 9.0 % | +0.51 % (se 0.19) | +0.88 % |
+
+Quality cost per unit of recall did halve on the corrected base, as section 2.4 expected. CPU
+still did not come: the guide costs about 2.2 % of the encode (the classes where it offers
+nothing: +1.9 to +3.1 %). Per call, by callgrind: 229 instructions for the inputs and the tree
+(12,073 calls on the profiled clip), 168 + 85 of `memset` to record an outcome, about 100 a
+leaf of glue in the leaf coder. The under-100 target was not met.
+
+It was not chased further, because the saving itself is too small: at 0.70 the guide removes
+about 1.3 % of the encode (crowd -3.2 % net, videocall -0.8 %) for +0.51 % BD. With FREE
+inference that is a slope of about 0.4 against the rung's 0.35; at 0.80 about 0.3 % saved for
++0.14 %. No inference cost makes those pass. The offer role is closed at H.264 veryfast.
+
+Cost-weighted labels were not fitted. The dump for them exists (the skip vector's ranking cost
+beside the decision's, `PAIR=1` in `probe/lg.py`), but weights only change which D leaves leak;
+they cannot raise the 1.3 % ceiling above.
+
+### 4.2 The decline role is a one-compare rule: `decision.static_skip_texture`
+
+Which static-rule tests fail is carried by one ratio: the leaf's mean 8x8 cell texture (summed
+squared deviation) over the squared quantiser step. Pre-analysis calls a cell static against a
+noise-aware bound on the source; the test asks that the residual against the reconstruction
+quantises to nothing, and texture finer than the step rarely does. Offline on the corrected
+base (34 % of leaves are tested, 35 % of those tests fail):
+
+| decline when texture > k step² | failing tests avoided | passing tests declined |
+|---|---|---|
+| k 2 | 77 % | 9.9 % |
+| k 4 | 68 % | 5.7 % |
+| k 8 | 56 % | 3.0 % |
+| depth-8 tree, 18 inputs | 57 % | 1.8 % |
+
+A fitted tree is barely better than the single compare, so the engine got the compare
+(branch `static-skip-texture`, one commit on main, off at 0, clippy clean, NOT landed in any
+preset). Measured:
+
+| base | k | instructions | by class | BD |
+|---|---|---|---|---|
+| H.264 veryfast, corrected | 4 | -0.58 % | drone -3.2, static -2.9, bodycam -0.5, others +0.1 to +0.6 | -0.02 % (se 0.01) |
+| H.264 veryfast, corrected | 8 | -0.47 % | drone -2.4, static -2.8 | -0.01 % (se 0.01) |
+| H.264 faster, as shipped | 4 | -0.40 % | static -2.6, drone -1.3, lowlight +0.7 | 0.00 % (se 0.01) |
+| H.264 faster, as shipped | 8 | -0.41 % | static -2.4, drone -1.1 | -0.01 % (se 0.01) |
+| H.264 veryfast, as shipped (2x bound) | 8 / 16 | +0.76 % / +0.54 % | the test rarely fails there | not measured |
+| HEVC faster | 4 / 8 | +0.07 % / +0.08 % | no effect | not measured |
+
+The rule itself still costs about 0.2 % (k 64, which declines nothing: +0.22 %; +0.5 to +0.6 %
+on lowlight and pan, where most leaves are static). The first version cost 0.4 %: the generic
+cell loop was auto-vectorised with about 150 instructions of set-up a leaf, found in the
+disassembly; a two-cell row path removed half of it.
+
+This is a small, real candidate (score about -0.2 at k 0.35 in instructions) for H.264 faster
+now and veryfast once the corrected static settings land. It is not adoption evidence: no
+timed encodes, no c8g, no J. It should ride in the same sized screen as those settings.
+AV1, VP9, AV2 and VVC were not measured.
+
+## 5. Conclusions
 
 - At H.264 veryfast a macroblock costs about 10,000 instructions and the work a pre-decision
   predictor can remove on a would-be-skip leaf is about 2,100. A per-leaf model has to cost
@@ -196,8 +270,7 @@ the skip-refine gate a threshold-controller tool (an online per-clip threshold);
   six more free inputs did not move it.
 - The larger, cheaper finding is in the settings: the loose zero-residual bound is what makes
   the skip test unsafe (D), and correcting it is worth more J than any guide.
-- Worth one more round, in this order: the corrected static settings landed; the guide rebuilt
-  as a few generated compares with both roles (offer, decline) and judged in instructions
-  first; then the per-clip threshold. Candidate for a cheap re-screen: the 2026-11-22 int8
+- That round was run (section 4): the offer role fails even with free inference; the decline
+  role reduces to one compare worth about 0.4-0.6 % of instructions. Candidate for a cheap re-screen: the 2026-11-22 int8
   motion-effort gate (branch `archive/feature/gemini-learned`), the one earlier attempt never
   measured properly; it shares these per-block SAD inputs.
