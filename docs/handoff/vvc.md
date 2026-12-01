@@ -203,6 +203,52 @@ median over clips; key CPU is the run's own ratio):
   zeroed per call cost 3 G). With the gate and inheritance: 7.03 G (1.31x). What remains is RD
   pricing itself: the coefficient walk 31 %, quantisation and trellis 16 %, the predictor 8 %.
 
+**Later rounds (2026-12-01, not landed; branch `feature/vvc-mtt-intra`), key loop against the key
+RD quadtree:**
+- Leaf-cost gate (`planner.key_rd_shape_min_cost` 4 / 8 / 16 / 32): -2.0 / -1.8 / -1.4 / -1.0 at
+  1.56 / 1.51 / 1.45 / 1.39x. Shapes at planned leaves only: -0.5 at 1.17x.
+- `VVenC`'s rules, read from v1.14.0 (`EncModeCtrl::trySplit`, `IntraSearch::
+  xEstimateLumaRdModeList`) and tried as switches on the branch:
+  - no ternary where the leaf coded no residual: no effect (-2.2 at 2.06x, against -2.2 at 2.07x);
+  - its gradient gate with the diagonal guard, 1.0: -2.0 at 1.57x (our gate: -2.1 at 1.53x);
+  - 3 full-RD modes plus the MPMs per part: dearer (-2.3 at 2.35x), as the MPMs add RD candidates;
+  - all three: -2.3 at 1.75x.
+  - `VVenC` is not cheap per trial: it pays the same per-part RD inside a search ~20x our CPU.
+- SVT-AV1 codes no rectangles at our benchmark's settings
+  (docs/analysis/rect-partition-decision-2026-12-01.md): rectangles are a slow-rung tool.
+- **Parked (coordinator, 2026-12-01):** intra MTT is worth about 2 % of a key at ~1.5x key CPU,
+  about 0.05 % of a stream. The shared square-reading gate stage of the rect-partition study is
+  the way to make it cheaper if it is resumed; target slower and veryslow, which already run the
+  key RD search. The branch's extra switches (`planner.key_rd_tt_residual`, the diagonal-guarded
+  gradient gate, `vvc.shape_rd_candidates` without inheritance) did not earn a place and stay
+  off main.
+
+## VVC vs VVenC at low delay on P frames (2026-12-01, stopped before any result)
+
+Asked: which `VVenC` tools carry its low-delay P-frame lead at real-time speed (the H.264 key
+decomposition method). Stopped by the owner (near-term gains first) after the pipe-clean; no
+numbers. What there was:
+- **Prior result** (above, "Gap vs VVenC", 2026-11-22): `VVenC` LD faster, our closest point, costs
+  13x our medium; with our flat structure it is +21.6 J worse than our medium. Its lead in that
+  configuration was the picture structure (GOP-8 QP cascade, 4 references, MCTF), not tools.
+- **`VVenC` LD faster switches almost every P tool off** (`lowdelay_faster.cfg`: Affine, SbTMVP,
+  MMVD, IMV, Geo, CIIP, BCW, LFNST, MIP, ISP, MTS, SBT, DQ, JCCR and P-slice MTT all 0; on: ALF,
+  CCALF, CCLM, TMVP, DMVR (inactive without a future reference), MCTF, BIM, RDOQ, sign hiding).
+  `lowdelay_fast.cfg` adds Affine 5 + PROF, SbTMVP, MMVD 3, IMV 5, DQ, LFNST, MRL, JCCR, merge 6,
+  intra MTT 1 and SAO. So a tool decomposition only means something on the fast configuration.
+- **Planned run** (free, build box): 20 of the 30 history clips (`cheapkeys/spec_h264c.json`),
+  150-frame windows, fixed QP 27/32/37/42, bits at equal J plus CPU:
+  - our VVC faster and medium; `VVenC` LD faster and fast in their own configuration and on our
+    flat structure (`share/vvenc/cfg/nanocodec/structure-flat.cfg`);
+  - then `VVenC` fast on the flat structure with one tool off at a time: Affine, SbTMVP, MMVD,
+    IMV, DQ (with sign hiding back), LFNST, JCCR, MRL, P-slice MTT, intra MTT, ALF, CCALF, SAO,
+    CCLM, TMVP, MCTF, BIM, dual tree.
+  - Size: 1,920 encodes, three ~15-min runs on the build box.
+- **Tooling note:** `nceval.fixedqp gap` cannot run on the build box: the pool draw needs the
+  clip-set JSONs, which nc-remote refuses to upload (they name private clips). A small window loop
+  over the history clips (`.yuv.zst`, uploaded with `--clip`) did run its pipe-clean; it lived
+  in the agent's scratch (`scratch/vvc-ld/wloop.py`), which is not kept.
+
 ## Gap vs VVenC v1.14.0 at matched CPU (vvc-gap, 2026-11-22)
 
 Measurement only, no encoder or preset change. Build df380823 (variance-integration
