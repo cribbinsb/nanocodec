@@ -72,10 +72,12 @@ h264.partition_search = 0
 h264.inter_intra_dc_only = 0
 # Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
 persist.reuse = 0
-# Inter zero-residual bound 2x (was 3x, time -1.6 %, J +0.5 % then): 2026-11-21
-# nceval.train (k 0.6, base 9771674cf) L3 J -2.06 % [-2.72, -1.22] n=108, final-check
-# -4.08 % [-4.88, -3.59] n=34, no guard; cycles +2.6..+2.7 % (Graviton 3/4, Zen 5).
-h264.inter_zero_luma_scale = 2
+# Inter zero-residual bound 1.25x, as fast and faster (was 2x; 3x before 2026-11-21):
+# 2026-12-01 nceval.quick (draw 2026-12-01, base aa1b33be3, k 0.349) IMPROVES THE FRONT,
+# 60 clips, score mean -0.95, upper bound -0.30; dJ -2.80 %, CPU +3.91 % c8i / +6.30 % c8g
+# (score -1.44 / -0.60). 1.0 (the uniform value) did not pass: upper bound +0.32, CPU
+# +5.78 % c8i / +9.09 % c8g.
+h264.inter_zero_luma_scale = 1.25
 # Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
 # Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
 # [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
