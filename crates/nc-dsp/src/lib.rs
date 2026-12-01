@@ -42,6 +42,7 @@ mod av2_intra;
 mod av2_txfm;
 mod block;
 mod block_copy;
+mod bounds;
 mod cdef;
 #[allow(unsafe_code)]
 pub mod cfl_sse;

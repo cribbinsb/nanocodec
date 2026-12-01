@@ -2589,28 +2589,45 @@ impl Dsp {
     ) {
         const SIZE: usize = 4;
         assert!(matches!(sec, 0 | 1 | 2 | 4), "CDEF strength out of range");
-        assert!(
-            dst.width() >= src.width() && dst.height() >= src.height(),
-            "CDEF destination smaller than the plane"
-        );
+        if blocks.is_empty() {
+            return;
+        }
+        // Checks the destination covers the plane, and filters the blocks
+        // that do not go through `pair`, one at a time as they come.
+        let plane = CdefPlane::new(self, SIZE, src, dst);
         let reach = crate::CDEF_PADDING;
         let (width, height) = (src.width(), src.height());
         let filled_rows = src.filled_rows();
         let dst_stride = dst.stride();
         let mut by_strength: [Option<CdefArgs>; 16] = [None; 16];
-        let mut singles = Vec::new();
         let mut waiting: Option<CdefBlock> = None;
         let dst_data = dst.data_mut();
+        let filter_single =
+            |block: CdefBlock, by_strength: &mut [Option<CdefArgs>; 16], dst_data: &mut [u8]| {
+                assert!(block.pri <= 15, "CDEF strength out of range");
+                let args = by_strength[usize::from(block.pri)]
+                    .get_or_insert_with(|| CdefArgs::new(block.pri, sec, 0, damping))
+                    .with_dir(block.dir);
+                plane.filter((block.x, block.y), &args, dst_data);
+            };
         for &block in blocks {
             let (x, y) = (block.x, block.y);
-            let interior =
-                x >= reach && y >= reach && x + SIZE + reach <= width && y + SIZE + reach <= height;
+            // Overflow-checked: a block near `usize::MAX` is not interior.
+            let interior = x >= reach
+                && y >= reach
+                && crate::bounds::span_within(x, SIZE + reach, width)
+                && crate::bounds::span_within(y, SIZE + reach, height);
             if !interior {
-                singles.push(block);
+                filter_single(block, &mut by_strength, dst_data);
                 continue;
             }
             match waiting.take() {
-                Some(first) if first.pri == block.pri => {
+                // The pair kernel writes through two pointers at once, so
+                // the two blocks must not overlap (a list may repeat one).
+                Some(first)
+                    if first.pri == block.pri
+                        && (first.x.abs_diff(x) >= SIZE || first.y.abs_diff(y) >= SIZE) =>
+                {
                     assert!(block.pri <= 15, "CDEF strength out of range");
                     assert!(
                         first.y.max(y) + SIZE + reach <= filled_rows,
@@ -2624,8 +2641,9 @@ impl Dsp {
                     // tap lies inside the plane rows `src.samples()` holds
                     // (checked above, and by the kernel's window checks).
                     // Both blocks lie inside the plane `dst_data` views
-                    // (`dst` is at least the source's size) and are
-                    // distinct 4x4 blocks of the list, so the two
+                    // (`dst` is at least the source's size, checked by
+                    // `CdefPlane::new`) and are at least 4 apart in a
+                    // coordinate (the match guard), so the two
                     // destinations do not overlap and `dst_data` is not
                     // otherwise used during the call.
                     unsafe {
@@ -2644,13 +2662,16 @@ impl Dsp {
                     }
                 }
                 unpaired => {
-                    singles.extend(unpaired);
+                    if let Some(first) = unpaired {
+                        filter_single(first, &mut by_strength, dst_data);
+                    }
                     waiting = Some(block);
                 }
             }
         }
-        singles.extend(waiting);
-        self.cdef_filter_each_block(SIZE, src, &singles, sec, damping, dst);
+        if let Some(last) = waiting {
+            filter_single(last, &mut by_strength, dst_data);
+        }
     }
 
     /// [`Dsp::cdef_filter_blocks`] one block at a time.
@@ -2740,8 +2761,8 @@ impl Dsp {
         assert!(
             x >= reach
                 && y >= reach
-                && x + size + reach <= src.width()
-                && y + size + reach <= src.height(),
+                && crate::bounds::span_within(x, size + reach, src.width())
+                && crate::bounds::span_within(y, size + reach, src.height()),
             "CDEF block within {reach} samples of the plane's edge"
         );
         assert!(
@@ -4101,7 +4122,7 @@ impl Dsp {
     pub fn av1_forward_dct(&self, size: DctSize, residual: &[i16], stride: usize, out: &mut [i16]) {
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride),
+            crate::bounds::covers_rect(residual.len(), stride, n, n),
             "residual of {} values at stride {stride} does not cover {n}x{n}",
             residual.len()
         );
@@ -4140,7 +4161,8 @@ impl Dsp {
         };
         let coded = side.min(32);
         assert!(
-            square_i16_covers(side, residual.len(), stride) && out.len() >= coded * coded,
+            crate::bounds::covers_rect(residual.len(), stride, side, side)
+                && out.len() >= coded * coded,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_low[index] {
@@ -4180,7 +4202,7 @@ impl Dsp {
         };
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
+            crate::bounds::covers_rect(residual.len(), stride, n, n) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4207,7 +4229,8 @@ impl Dsp {
             _ => panic!("raster low-frequency forward of a {side}x{side} block"),
         };
         assert!(
-            square_i16_covers(side, residual.len(), stride) && out.len() >= side * side,
+            crate::bounds::covers_rect(residual.len(), stride, side, side)
+                && out.len() >= side * side,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_raster_low[index] {
@@ -4235,7 +4258,7 @@ impl Dsp {
     ) {
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
+            crate::bounds::covers_rect(residual.len(), stride, n, n) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4530,7 +4553,7 @@ impl Dsp {
         assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
         let (width, height) = (tx.width(), tx.height());
         assert!(
-            stride >= width && residual.len() >= (height - 1) * stride + width,
+            crate::bounds::covers_rect(residual.len(), stride, width, height),
             "residual of {} values at stride {stride} does not cover {width}x{height}",
             residual.len()
         );
@@ -4561,7 +4584,7 @@ impl Dsp {
     /// than 1024.
     pub fn av1_forward_dct_64(&self, residual: &[i16], stride: usize, out: &mut [i16]) {
         assert!(
-            square_i16_covers(64, residual.len(), stride),
+            crate::bounds::covers_rect(residual.len(), stride, 64, 64),
             "residual of {} values at stride {stride} does not cover 64x64",
             residual.len()
         );
@@ -5307,7 +5330,7 @@ impl Dsp {
         let (w, h) = (4 * blocks_wide, 4 * (out.len() / blocks_wide));
         if h > 0 {
             assert!(
-                stride >= w && residual.len() >= (h - 1) * stride + w,
+                crate::bounds::covers_rect(residual.len(), stride, w, h),
                 "residual of {} values at stride {stride} does not cover {w}x{h}",
                 residual.len()
             );
@@ -6007,18 +6030,9 @@ impl Dsp {
 /// Panics unless an `i16` slice of `len` covers `n` rows of `n` at `stride`.
 fn check_square_i16(n: usize, len: usize, stride: usize) {
     assert!(
-        square_i16_covers(n, len, stride),
+        crate::bounds::covers_rect(len, stride, n, n),
         "residual of {len} values at stride {stride} does not cover {n}x{n}"
     );
-}
-
-/// Whether a residual slice covers a nonempty square at the given stride.
-fn square_i16_covers(n: usize, len: usize, stride: usize) -> bool {
-    stride >= n
-        && (n - 1)
-            .checked_mul(stride)
-            .and_then(|last| last.checked_add(n))
-            .is_some_and(|span| span <= len)
 }
 
 /// Panics unless `len` holds an `n`x`n` block of coefficients.
@@ -6069,12 +6083,6 @@ fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
     );
 }
 
-/// An `i16` buffer of `len` values at `stride` must cover the block.
-#[allow(
-    clippy::inline_always,
-    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
-)]
-#[inline(always)]
 /// The taps of a mixed-family AV1 block: each direction's filter for its
 /// block edge, at its phase.
 fn av1_mixed_taps(
@@ -6127,7 +6135,7 @@ fn sample_buffers_cover(
     let covers = |len: usize, stride: usize, (w, h): (usize, usize)| {
         // The product can fit usize while adding the final row wraps it.
         // Validate the entire exclusive tail before entering raw kernels.
-        crate::block_copy::covers_rect(len, stride, w, h)
+        crate::bounds::covers_rect(len, stride, w, h)
     };
     covers(src_len, src_stride, (w + extra, h + extra))
         && covers(dst_len, dst_stride, (w, h))
@@ -6135,10 +6143,16 @@ fn sample_buffers_cover(
         && frac_y < filter.positions()
 }
 
+/// An `i16` buffer of `len` values at `stride` must cover the block.
+#[allow(
+    clippy::inline_always,
+    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
+)]
+#[inline(always)]
 pub(crate) fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
     let (w, h) = (size.width(), size.height());
     assert!(
-        crate::block_copy::covers_rect(len, stride, w, h),
+        crate::bounds::covers_rect(len, stride, w, h),
         "{what} buffer of {len} values at stride {stride} does not cover {w}x{h}"
     );
 }

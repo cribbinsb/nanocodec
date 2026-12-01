@@ -917,7 +917,7 @@ pub(crate) fn warp_compound<T: Sample>(
     depth: BitDepth,
 ) {
     assert!(
-        dst_stride >= w && dst.len() >= (h - 1) * dst_stride + w,
+        crate::bounds::covers_rect(dst.len(), dst_stride, w, h),
         "warp compound buffer too small for {w}x{h}"
     );
     let bias = av1_compound_bias(depth);

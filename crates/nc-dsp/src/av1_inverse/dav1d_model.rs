@@ -906,7 +906,7 @@ pub(crate) fn inverse_add(
     assert!(eob >= 1, "an inverse transform needs a coded coefficient");
     assert!(coeffs.len() >= tx.coded_area(), "too few coefficients");
     assert!(
-        dst.len() >= (tx.height() - 1) * stride + tx.width(),
+        crate::bounds::holds_rect(dst.len(), stride, tx.width(), tx.height()),
         "destination too small"
     );
     if kind == Av1TxType::DctDct && eob == 1 {

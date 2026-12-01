@@ -375,7 +375,12 @@ pub(super) unsafe fn run<V: StripeLanes>(
     // may read on into the next; the last must end inside the window.
     let row_bytes = (layout.steps * STEP + 8).max(AV1_LR_BORDER + w.next_multiple_of(STEP));
     assert!(w > 0 && h > 0 && stride >= w + 2 * AV1_LR_BORDER);
-    assert!(window.len() >= (h + 2 * AV1_LR_BORDER - 1) * stride + row_bytes);
+    assert!(crate::bounds::holds_rect(
+        window.len(),
+        stride,
+        row_bytes,
+        h + 2 * AV1_LR_BORDER
+    ));
     let rows = Rows::carve(&layout, scratch);
     let stripe = Stripe {
         window,

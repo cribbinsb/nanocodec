@@ -159,7 +159,7 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
-            crate::block_copy::covers_rect(self.dst.len(), self.stride, width, height),
+            crate::bounds::covers_rect(self.dst.len(), self.stride, width, height),
             "prediction output too small"
         );
     }
@@ -274,7 +274,7 @@ impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
-            crate::block_copy::covers_rect(self.dst.len(), self.stride, width, height),
+            crate::bounds::covers_rect(self.dst.len(), self.stride, width, height),
             "prediction output too small"
         );
     }
@@ -1008,7 +1008,7 @@ fn coefficients<const AV1: bool>(taps: &[i16; TAPS]) -> [i16; TAPS] {
 #[inline]
 fn check_window<const W: usize>(src: &[u8], ss: usize, h: usize) {
     assert!(
-        crate::block_copy::covers_rect(src.len(), ss, W + TAPS - 1, h + TAPS - 1),
+        crate::bounds::covers_rect(src.len(), ss, W + TAPS - 1, h + TAPS - 1),
         "AV1 prediction window too small"
     );
 }

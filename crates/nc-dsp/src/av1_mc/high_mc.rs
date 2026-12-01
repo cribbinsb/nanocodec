@@ -728,8 +728,13 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Pairs, const W: usize, const ICL: 
     assert!(
         h > 0
             && h <= KERNEL_EDGE
-            && src.len() >= (h + AV1_FILTER_TAPS - 2) * ss + W + AV1_FILTER_TAPS - 1
-            && dst.len() >= (h - 1) * ds + W,
+            && crate::bounds::holds_rect(
+                src.len(),
+                ss,
+                W + AV1_FILTER_TAPS - 1,
+                h + AV1_FILTER_TAPS - 1
+            )
+            && crate::bounds::holds_rect(dst.len(), ds, W, h),
         "AV1 u16 put window or destination too small"
     );
     debug_assert!(W.is_multiple_of(V::LANES));
@@ -847,8 +852,13 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Pairs, const W: usize, const ICL:
     assert!(
         h > 0
             && h <= KERNEL_EDGE
-            && src.len() >= (h + AV1_FILTER_TAPS - 2) * ss + W + AV1_FILTER_TAPS - 1
-            && dst.len() >= (h - 1) * ds + W,
+            && crate::bounds::holds_rect(
+                src.len(),
+                ss,
+                W + AV1_FILTER_TAPS - 1,
+                h + AV1_FILTER_TAPS - 1
+            )
+            && crate::bounds::holds_rect(dst.len(), ds, W, h),
         "AV1 u16 prep window or destination too small"
     );
     debug_assert!(W.is_multiple_of(V::LANES));
@@ -1325,8 +1335,13 @@ pub(crate) unsafe fn unscaled_put_halves<
     assert!(
         h > 0
             && h <= KERNEL_EDGE
-            && src.len() >= (h + AV1_FILTER_TAPS - 2) * ss + W + AV1_FILTER_TAPS - 1
-            && dst.len() >= (h - 1) * ds + W,
+            && crate::bounds::holds_rect(
+                src.len(),
+                ss,
+                W + AV1_FILTER_TAPS - 1,
+                h + AV1_FILTER_TAPS - 1
+            )
+            && crate::bounds::holds_rect(dst.len(), ds, W, h),
         "AV1 u16 put window or destination too small"
     );
     debug_assert_eq!(2 * W, V::LANES);
@@ -1457,8 +1472,13 @@ pub(crate) unsafe fn unscaled_prep_halves<
     assert!(
         h > 0
             && h <= KERNEL_EDGE
-            && src.len() >= (h + AV1_FILTER_TAPS - 2) * ss + W + AV1_FILTER_TAPS - 1
-            && dst.len() >= (h - 1) * ds + W,
+            && crate::bounds::holds_rect(
+                src.len(),
+                ss,
+                W + AV1_FILTER_TAPS - 1,
+                h + AV1_FILTER_TAPS - 1
+            )
+            && crate::bounds::holds_rect(dst.len(), ds, W, h),
         "AV1 u16 prep window or destination too small"
     );
     debug_assert_eq!(2 * W, V::LANES);
@@ -2335,8 +2355,12 @@ mod neon {
         (dst, ds): (&mut [u16], usize),
     ) -> ((*const u16, usize), (*mut u16, usize)) {
         assert!(
-            src.len() >= (4 + super::AV1_FILTER_TAPS - 2) * ss + 4 + super::AV1_FILTER_TAPS - 1
-                && dst.len() >= 3 * ds + 4,
+            crate::bounds::holds_rect(
+                src.len(),
+                ss,
+                4 + super::AV1_FILTER_TAPS - 1,
+                4 + super::AV1_FILTER_TAPS - 1
+            ) && crate::bounds::holds_rect(dst.len(), ds, 4, 4),
             "AV1 u16 put window or destination too small"
         );
         ((src.as_ptr(), ss), (dst.as_mut_ptr(), ds))
@@ -2490,8 +2514,12 @@ mod neon {
 
     #[inline]
     fn prep_4x4_fits((src, ss): (&[u16], usize), dst_len: usize) -> bool {
-        src.len() >= (4 + super::AV1_FILTER_TAPS - 2) * ss + 4 + super::AV1_FILTER_TAPS - 1
-            && dst_len >= 16
+        crate::bounds::holds_rect(
+            src.len(),
+            ss,
+            4 + super::AV1_FILTER_TAPS - 1,
+            4 + super::AV1_FILTER_TAPS - 1,
+        ) && dst_len >= 16
     }
 
     #[target_feature(enable = "neon")]

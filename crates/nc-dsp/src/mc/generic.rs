@@ -33,12 +33,8 @@ use crate::simd::I16Lanes;
 /// Pixel and compound outputs use the same element-count contract.
 #[inline(always)]
 pub(crate) fn check_plane<T>(data: &[T], stride: usize, w: usize, h: usize) {
-    let end = h
-        .checked_sub(1)
-        .and_then(|row| row.checked_mul(stride))
-        .and_then(|at| at.checked_add(w));
     assert!(
-        w > 0 && stride >= w && end.is_some_and(|end| end <= data.len()),
+        w > 0 && crate::bounds::covers_rect(data.len(), stride, w, h),
         "prediction plane footprint too small"
     );
 }
@@ -972,11 +968,8 @@ pub(crate) fn check_h264_window<T>(
     (w, h, extra): (usize, usize, usize),
 ) {
     assert!(
-        h > 0
-            && src_stride >= w + extra
-            && src.len() >= (h + extra - 1) * src_stride + w + extra
-            && dst_stride >= w
-            && dst.len() >= (h - 1) * dst_stride + w,
+        crate::bounds::covers_rect(src.len(), src_stride, w + extra, h + extra)
+            && crate::bounds::covers_rect(dst.len(), dst_stride, w, h),
         "H.264 prediction window or destination too small"
     );
 }

@@ -360,6 +360,9 @@ impl HighFns {
 
     /// The table for `isa`: the scalar references, and the ISA's vector
     /// kernels where one exists (see the module docs for adding one).
+    /// AVX-512 and SVE2 never come here: `Dsp::with_isa` builds them from
+    /// the AVX2 and NEON tables and installs their kernels on top
+    /// ([`Self::install_avx512`], [`Self::install_sve2_mc`]).
     pub(crate) fn for_isa(isa: Isa) -> Self {
         #[cfg_attr(
             not(any(
@@ -407,8 +410,6 @@ impl HighFns {
         match isa {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => table.install_avx2(),
-            #[cfg(target_arch = "x86_64")]
-            Isa::Avx512 => table.install_avx512(),
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => table.install_neon(),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

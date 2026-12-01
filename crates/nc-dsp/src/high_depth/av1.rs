@@ -1100,7 +1100,7 @@ impl Av1Pixel for u16 {
         (dst, stride): (&mut [i16], usize),
     ) {
         assert!(
-            stride >= w && dst.len() >= (h - 1) * stride + w,
+            crate::bounds::covers_rect(dst.len(), stride, w, h),
             "AV1 compound prediction buffer too small for {w}x{h}"
         );
         if let Some(case) = Unscaled::of(filters, (w, h), axes) {

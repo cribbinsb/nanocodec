@@ -651,7 +651,9 @@ impl<'a, T: Av2Pixel> Block<'a, T> {
     fn new(dst: &'a mut [T], offset: usize, stride: usize, width: usize, height: usize) -> Self {
         assert!(stride >= width, "AV2 transform stride below its width");
         assert!(
-            offset + (height - 1) * stride + width <= dst.len(),
+            crate::bounds::rect_end(stride, width, height)
+                .and_then(|end| end.checked_add(offset))
+                .is_some_and(|end| end <= dst.len()),
             "AV2 transform block outside its plane"
         );
         Self {

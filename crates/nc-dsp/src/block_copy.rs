@@ -12,6 +12,7 @@
 #![allow(unsafe_code)]
 
 use crate::Isa;
+use crate::bounds::covers_rect;
 use nc_common::{PlaneView, PlaneViewMut, Sample};
 
 mod rows;
@@ -199,20 +200,6 @@ impl BlockCopy {
             }
         }
     }
-}
-
-/// A nonempty rectangle's exclusive tail must fit its sample slice. The
-/// tail is computed with overflow checks: a tail past `usize::MAX` cannot
-/// fit any slice. (A widened `u128` product, the former form, cost about
-/// as much as the 8x8 copies it guarded: ~1 % of H.264 Veryfast's x86
-/// instructions over the macroblock prediction copies.)
-#[inline]
-pub(crate) fn covers_rect(len: usize, stride: usize, w: usize, h: usize) -> bool {
-    stride >= w
-        && (h - 1)
-            .checked_mul(stride)
-            .and_then(|tail| tail.checked_add(w))
-            .is_some_and(|end| end <= len)
 }
 
 /// Empty rectangles access no memory; all others validate their full tail

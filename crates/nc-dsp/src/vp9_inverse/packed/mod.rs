@@ -215,7 +215,7 @@ fn transform<V: Lanes, const N: usize>(
 /// pointer: one up-front check instead of one per eight-sample add.
 #[inline(always)]
 fn block_rows<const N: usize>(dst: &mut [u8], dst_stride: usize) -> *mut u8 {
-    assert!(dst_stride >= N && dst.len() >= (N - 1) * dst_stride + N);
+    assert!(crate::bounds::covers_rect(dst.len(), dst_stride, N, N));
     dst.as_mut_ptr()
 }
 

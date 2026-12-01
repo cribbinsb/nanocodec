@@ -90,7 +90,9 @@ pub(crate) unsafe fn store_transposed<B: Bytes>(
     let out = dst.data_mut();
     // The view holds `(height − 1) · stride + width` bytes (its contract);
     // these checks make every offset below provably in bounds.
-    assert!(columns.len() >= side * side && out.len() >= (side - 1) * stride + side);
+    assert!(
+        columns.len() >= side * side && crate::bounds::holds_rect(out.len(), stride, side, side)
+    );
     let (src, out) = (columns.as_ptr(), out.as_mut_ptr());
     for i0 in (0..side).step_by(LANES) {
         for j0 in (0..side).step_by(LANES) {
