@@ -67,15 +67,9 @@ main {
   align-items: flex-end;
   margin-bottom: 32px;
 }
-.eyebrow {
-  font-size: 10px;
-  letter-spacing: 2px;
-  font-weight: 700;
-  color: var(--green);
-  margin: 0 0 13px;
-}
+/* The top of the page is kept short so the pictures and their numbers start high on a laptop screen. */
 h1 {
-  font-size: clamp(30px,3.6vw,47px);
+  font-size: clamp(22px,2.2vw,30px);
   font-weight: 550;
   line-height: 1.12;
   letter-spacing: -1.8px;
@@ -83,8 +77,8 @@ h1 {
 }
 .lede {
   color: var(--muted);
-  font-size: 14px;
-  margin: 13px 0 0;
+  font-size: 13px;
+  margin: 6px 0 0;
 }
 .runtime {
   font-size: 11px;
@@ -162,13 +156,16 @@ select {
 .primary:hover {
   background: #3d5847;
 }
+/* One row under the source bar: the view tools on the left, the source and the session line on the right. */
 .session-row {
   display: flex;
   justify-content: space-between;
-  gap: 15px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 15px;
   font-size: 11px;
   color: var(--muted);
-  padding: 15px 2px 20px;
+  padding: 10px 2px 10px;
 }
 .notice {
   border: 1px solid #d6c69e;
@@ -183,9 +180,9 @@ select {
   border: 1px solid var(--line);
   background: #fff;
   border-radius: 8px;
-  padding: 10px 16px;
+  padding: 6px 14px;
   margin: 0 0 18px;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.6;
   color: #52625b;
 }
@@ -509,18 +506,18 @@ footer {
 }
 @media(min-width:701px) {
   main {
-    padding-top: 32px;
+    padding-top: 18px;
   }
   .intro {
-    margin-bottom: 26px;
+    margin-bottom: 14px;
   }
   .source-bar {
-    padding-top: 14px;
-    padding-bottom: 14px;
+    padding-top: 10px;
+    padding-bottom: 10px;
   }
   .version-top {
-    padding-top: 14px;
-    padding-bottom: 14px;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
   .metrics {
     padding-top: 15px;
@@ -831,19 +828,6 @@ footer {
   font: 10px/1.5 ui-monospace,monospace;
   pointer-events: none;
 }
-/* Top left: the zoom chip has the top right corner. */
-.analysis-fullscreen {
-  position: absolute;
-  left: 10px;
-  top: 10px;
-  z-index: 3;
-  background: #0d171bc9;
-  color: #e4ede8;
-  border: 1px solid #ffffff30;
-  border-radius: 5px;
-  padding: 3px 8px;
-  font-size: 14px;
-}
 .viewport:fullscreen {
   aspect-ratio: auto;
   width: 100vw;
@@ -879,12 +863,78 @@ footer {
 }
 .versions.layout-stacked,
 .versions.layout-expand-A,
-.versions.layout-expand-B {
+.versions.layout-expand-B,
+.versions.layout-wipe {
   grid-template-columns: 1fr;
 }
 .versions.layout-expand-A .version:nth-child(2) .viewport,
-.versions.layout-expand-B .version:nth-child(1) .viewport {
+.versions.layout-expand-B .version:nth-child(1) .viewport,
+.versions.layout-wipe .version:nth-child(2) .viewport {
   display: none;
+}
+/* The other view's picture over this one (mirror.js): the A/B flip and the wipe. */
+.mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  background: #101a18;
+}
+.mirror.wiping {
+  background: none;
+}
+.mirror-canvas {
+  position: absolute;
+  inset: 0;
+}
+.mirror-label {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  background: #0d171bc9;
+  color: #e4ede8;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font: 600 11px/1 system-ui,sans-serif;
+}
+.mirror.wiping .mirror-label {
+  left: auto;
+  right: 12px;
+  top: 44px;
+}
+.wipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  margin-left: -12px;
+  z-index: 2;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.wipe-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 4px #0008;
+}
+.wipe-divider::after {
+  content: "‹ ›";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: #fff;
+  color: #263b30;
+  border-radius: 12px;
+  padding: 3px 7px;
+  font: 700 12px/1 system-ui,sans-serif;
+  white-space: nowrap;
 }
 .versions.layout-expand-B .version:nth-child(2) {
   order: -1;
@@ -1033,7 +1083,14 @@ footer {
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
-  margin: 0 0 14px;
+}
+.session-facts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  margin-left: auto;
+  text-align: right;
 }
 .layout-control {
   flex-direction: row;
@@ -1071,11 +1128,30 @@ footer {
 .analysis:not(.active) {
   display: none;
 }
-.zoom-chip {
+/* Each view's buttons, top right (view-zoom.js): the zoom chip while zoomed, −, + and fullscreen. */
+.view-controls {
   position: absolute;
   top: 8px;
   right: 8px;
   z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.view-button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  background: #0d171bc9;
+  color: #e4ede8;
+  border: 1px solid #ffffff30;
+  border-radius: 6px;
+  font: 600 15px/1 system-ui,sans-serif;
+}
+.view-button:hover {
+  background: #263b30;
+}
+.zoom-chip {
   background: #263b30;
   color: #fff;
   font: 600 11px/1 system-ui,sans-serif;
@@ -1236,7 +1312,7 @@ footer {
 /* One slot for the legal note and the transient notices, so the page never jumps: a notice takes the legal note's place instead of pushing the views down. */
 .notice-slot {
   display: grid;
-  margin: 0 0 18px;
+  margin: 0 0 10px;
 }
 .notice-slot>* {
   grid-area: 1/1;
@@ -1452,6 +1528,22 @@ footer {
   display: inline-block;
   min-width: 4ch;
 }
+/* B against A under each metric (deltas.js): one line, kept when empty. */
+.metric .delta {
+  display: block;
+  min-height: 1.4em;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.metric .delta.better {
+  color: #226b51;
+}
+.metric .delta.worse {
+  color: #9a4237;
+}
 /* A phone has room for the session line's note ("running at 0.6× real time…") only on a second line: it is kept, empty or not. */
 @media(max-width:700px) {
   #session-stats {
@@ -1469,4 +1561,10 @@ footer {
   .view-source button {
     padding: 6px 7px;
   }
+}
+/* A video file dragged over the page (app.js): the views show where it will play. */
+body.dropping .versions {
+  outline: 3px dashed var(--green);
+  outline-offset: 6px;
+  border-radius: 12px;
 }
