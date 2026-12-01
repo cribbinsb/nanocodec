@@ -269,10 +269,11 @@ pub struct Encoder<B: CodecBackend> {
     switched_recon: Option<Picture>,
     /// The reference/GOP manager.
     structure: TemporalStructure,
-    /// The caller asked for temporal layers ([`EncoderConfig::temporal_layers`]
-    /// above 1, not a preset's `layers.count`): intra refresh must code them
-    /// (`fixed_layers_for_refresh`), never hold them flat.
-    caller_layers: bool,
+    /// The temporal layer count the caller asked for
+    /// ([`EncoderConfig::temporal_layers`], not a preset's `layers.count`):
+    /// above 1, intra refresh must code them (`fixed_layers_for_refresh`),
+    /// never hold them flat; `set_resolution` rebuilds from it.
+    caller_temporal_layers: u8,
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
@@ -543,7 +544,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     #[allow(clippy::too_many_lines)]
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
-        let caller_layers = config.temporal_layers > 1;
+        let caller_temporal_layers = config.temporal_layers;
         fixed_layers_for_refresh(&mut config);
         let caller_params = config.params.clone();
         config.params =
@@ -716,7 +717,7 @@ impl<B: CodecBackend> Encoder<B> {
             resolution_probe,
             switched_recon: None,
             structure,
-            caller_layers,
+            caller_temporal_layers,
             dsp: Dsp::new(),
             next_index: 0,
             timeline,
@@ -1459,27 +1460,37 @@ impl<B: CodecBackend> Encoder<B> {
         if (width, height) == (self.config.width, self.config.height) {
             return Ok(());
         }
+        // The caller's layer count: `self.config` holds the configured one
+        // (`configured_temporal_layers`), which would read as the caller's.
         let mut next = Self::new(EncoderConfig {
             width,
             height,
+            temporal_layers: self.caller_temporal_layers,
             ..self.config.clone()
         })?;
+        let refresh = self.refresh.as_ref().map(RefreshSweep::settings);
+        if refresh.is_some() {
+            next.set_intra_refresh(refresh)?;
+        }
+        // Nothing below fails: `self` is unchanged on every error.
         next.backend.continue_from(&self.backend);
         next.info = self.info.clone();
         next.send_encoder_info();
+        next.packet_loss_rate = self.packet_loss_rate;
         if let Some(mut controller) = self.layer.rate_control.take() {
-            controller.set_picture_size(width * height);
+            controller.set_picture_size(next.layer.width * next.layer.height);
             next.backend.set_rate_control_enabled(true);
             next.layer.rate_control = Some(controller);
         } else if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
             next.set_rate_control(rc_cfg)
                 .expect("rate control validated earlier");
         }
-        if let Some(sweep) = self.refresh.as_ref() {
-            next.set_intra_refresh(Some(sweep.settings()))?;
+        if refresh.is_some() {
+            next.sync_key_period();
         }
         next.next_index = self.next_index;
         next.timeline = self.timeline.clone();
+        next.key_clock = self.key_clock.clone();
         next.layer.last_key_index = self.layer.last_key_index;
         next.random = self.random.take();
         next.force_keyframe = true;
@@ -1557,12 +1568,15 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             [None; MAX_REFERENCE_SLOTS]
         };
+        // The backend's check is the one that can refuse sizes the engine
+        // accepted; the analyzer's resize then fails only where the
+        // padding and scaler above already did.
         self.backend.set_frame_size(width, height, &held)?;
-        if self.next_index > 0 && self.switched_recon.is_none() {
-            self.switched_recon = Some(self.reconstruction().clone());
-        }
         if let Some(analyzer) = self.layer.analyzer.as_mut() {
             analyzer.resize(width, height).map_err(bad_dims)?;
+        }
+        if self.next_index > 0 && self.switched_recon.is_none() {
+            self.switched_recon = Some(self.reconstruction().clone());
         }
         self.layer.references = Some(resampled);
         self.layer.padding = padding;
@@ -1575,9 +1589,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         // The reuse term's per-cell history is laid out for the old size.
         if let Some(old) = self.layer.reuse.as_ref() {
-            let level_priced = old.prices_at_level();
-            self.layer.reuse =
-                Some(ReuseTerm::new(B::SUPPORTS_BLOCK_QP).level_priced(level_priced));
+            self.layer.reuse = Some(old.restarted());
             self.layer.reuse_last_frame = None;
         }
         Ok(())
@@ -1699,7 +1711,7 @@ impl<B: CodecBackend> Encoder<B> {
             // caller asked for would silently not be coded. Asked for at
             // creation without `layers.adaptive`, the sweep selects the
             // fixed structure instead (`fixed_layers_for_refresh`).
-            if self.caller_layers && self.structure.is_adaptive() {
+            if self.caller_temporal_layers > 1 && self.structure.is_adaptive() {
                 return Err(ConfigError::IntraRefresh(
                     "the adaptive temporal layers (layers.adaptive 1) would be coded flat: use \
                      fixed layers (layers.adaptive 0, the default when intra refresh is set at \
@@ -1729,11 +1741,16 @@ impl<B: CodecBackend> Encoder<B> {
                 .with_frame_spacing(base_spacing)
             });
         }
+        self.sync_key_period();
+        Ok(())
+    }
+
+    /// Tell rate control the key period as it now stands.
+    fn sync_key_period(&mut self) {
         let period = u32::try_from(self.key_period()).unwrap_or(u32::MAX);
         if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_key_period(period);
         }
-        Ok(())
     }
 
     /// Whether frame `index` at `position` is a base frame of SVT's

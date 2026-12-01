@@ -324,6 +324,18 @@ impl ReuseTerm {
         }
     }
 
+    /// A fresh term with this one's settings (block quantizers, pricing,
+    /// key cells), for a new picture size: the per-cell history is laid out
+    /// for the old one.
+    #[must_use]
+    pub fn restarted(&self) -> Self {
+        Self {
+            price_base: self.price_base,
+            keys: self.keys,
+            ..Self::new(self.per_block)
+        }
+    }
+
     /// This term pricing refinements against the inter level on every
     /// frame (`persist.reuse_level_price`), or against the frame's own
     /// quantizer.
@@ -1055,6 +1067,13 @@ mod tests {
             restore,
             ..ReuseTerm::new(true)
         }
+    }
+
+    #[test]
+    fn a_restarted_term_keeps_its_settings() {
+        let term = ReuseTerm::new(true).level_priced(true).key_cells(2.0);
+        let restarted = term.restarted();
+        assert!(restarted.wants_key_bound() && restarted.prices_at_level());
     }
 
     #[test]
