@@ -165,7 +165,8 @@ impl<B: CodecBackend> Encoder<B> {
                 key_aq_qp: f64::from(rate_params.key_aq_qp),
                 last_camera_motion: 0.,
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
-                rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
+                rate_control_ladder: layer_params
+                    .rate_control_ladder(config.temporal_layers, structure.is_adaptive()),
                 cadence,
                 last_key_index: 0,
                 noise_map: NoiseMap::new(),

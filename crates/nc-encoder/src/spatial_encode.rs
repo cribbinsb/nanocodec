@@ -271,7 +271,11 @@ fn spatial_layer_state<B: CodecBackend>(
         key_aq_qp: 0.0,
         last_camera_motion: 0.0,
         ladder: layer_params.fixed_ladder(temporal_layers),
-        rate_control_ladder: layer_params.rate_control_ladder(temporal_layers),
+        // The base-layer cadence only on fixed structures; an adaptive rule
+        // counts as adaptive even where an enhancement interval fixes the
+        // structure (no base-layer cadence there).
+        rate_control_ladder: layer_params
+            .rate_control_ladder(temporal_layers, layer_params.adaptive_rule().is_some()),
         cadence: configured_cadence(&layer_cfg, backend),
         last_key_index: 0,
         noise_map: NoiseMap::new(),

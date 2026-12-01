@@ -755,6 +755,65 @@ decoders). Two-layer mini-GOPs have their own CBR T0 ratio,
   pair the camera limit with a compensable-share floor, or use the
   inheritance loss, on the next draw.
 
+### Layered rate control fixes (l1t2-defect agent, 2026-12-01)
+
+Reference check first (H.264 CBR, 150 frames, 300/500 rungs scaled, PSNR-YUV
+2-point BD, each encoder against its own flat; scripts and per-frame data in
+`~/nanocodec-data/scratch/l1t2-defect/`): SVT-AV1 rtc M12 `--hierarchical-levels
+1` vs 0 gains on every clip (vidyo4 -3.3, kristen_sara -5.9, static_cam29
+-4.4, lowlight_pp22_093 -9.6, pan_jaad_0223 -11.2, pan_jaad_0202 -13.1;
+mean -7.9 %); openh264 two layers lose +11.8 % (its rate control gives
+the layers nearly equal bits). Ours at fixed QP: L1T2 vs flat without the
+cadence -4 to -16 % (mean -9 %); under CBR the static clips kept only -0.6
+to -4 %, and against our cadence flat L1T2 lost +0.6 to +7.7 % on them while
+winning -6 to -12 % on slow pans. Two defects:
+
+- **No cadence on the base layer.** Inside layered mini-GOPs the QP cadence
+  was off, so every T0 sat at the level: a period-2 chain could never refine
+  still content as finely as flat's rarer boosted frames. `layers.base_cadence`
+  (1 = T0 frames take the flat cadence's offsets at their distance from the
+  key, in the frame offset and the per-cycle level solve). Forced L1T2 vs our
+  flat, 6 clips: medium -0.4 -> -3.7 %, veryfast -0.35 -> -3.5 %, every clip
+  better. Not: the non-base cuts, the L1T2 step ratio (0.35-0.8), base-frame
+  lambda, motion window, the static rate-control terms (each under a point).
+- **First-key refinement on a frame the base chain does not use.**
+  `rate.first_key_refine_frame` 2 is a T1 frame in L1T3 (T0 frame 4 predicts
+  from the key): the 9-QP-finer refinement was spent on one frame and the base
+  chain inherited the starved key (static_cam29, 97 kbit/s: frame 2 6216 B at
+  QP 33, frame 4 598 B at QP 41, 28.5 dB). Moving it to the first base-layer
+  frame (frame 4) fixed forced L1T3 on static clips (medium vs flat:
+  static_cam29 +20.8 -> +0.4 %, kristen_sara +14.0 -> +1.3 %, vidyo4 +16.4 ->
+  +5.5 %) but NOT ADOPTED: in the shipped adaptive presets static scenes are
+  flat anyway, and on layered moving content the move cost (medium, 150
+  frames: crowd_mot17_09 +2.2 %, ducks_take_off +1.3 %, mot20_08 +0.6 %); the
+  local screen of the bundle with it stopped at stage 1 (+0.18). Lead: refine
+  on frame 4 only on still scenes, or keep the first mini-GOP flat.
+
+Gates re-checked with both fixes (14 clips x 2 rates, medium and veryfast):
+opening the noisy-still gate (`adaptive_max_noise_residual` 64) costs nothing
+on four noisy still clips and gains pan_jaad_0223 -5 to -7 %; the static gate
+(0.68) stays (opening it wins school330 -4/-13 % and crowd pp22_027, loses
+vidyo4 +3/+7 % and lowlight +4 %); jitter stays (mixed, small).
+
+Local screens (draw 2026-12-01, 60 clips, score = dJ + k dCPU), all on the
+shipped adaptive presets: `layers.base_cadence=1` medium IMPROVES (-0.23,
+upper bound -0.02; dJ +0.01 %, dCPU -1.14 %), veryfast DOES NOT (+0.35
+[+0.06, +0.64]; dJ +0.06 %, dCPU +0.78 %); with the noise gate off too,
+medium -0.13 [-0.56, +0.21], veryfast -0.38 [-0.90, +0.07], both DOES NOT;
+with the refinement move as well, medium stopped at stage 1 (+0.18).
+Quality is flat in every one (|dJ| <= 0.27 %) and the CPU halves swing by
+about 1 point between runs of the same change: in the shipped adaptive
+presets the fixes are neutral, because the gates keep the static scenes,
+where the defects cost, flat. Nothing landed; `layers.base_cadence` and
+the refinement move are on branch `l1t2-probes` (5f115a056 probe, 1111e7940 refinement move).
+
+**Landed (2026-12-01):** `layers.base_cadence` 1 for fixed structures only
+(`layers.adaptive` off: `--param layers.adaptive=0`, the web and C ABI fixed
+L1T2/L1T3 sessions; `LayerParams::rate_control_ladder` gives adaptive
+structures none, so every adaptive preset is byte-identical). The noisy-still
+gate stays (its removal did not pass a screen); the refinement move is not
+landed.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
