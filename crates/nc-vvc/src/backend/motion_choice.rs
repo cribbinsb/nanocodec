@@ -26,7 +26,8 @@
 //! neighbours' motion differs from the vector (`motion_varies`: half the
 //! static CUs skipped at ~1% of the gain), and the search predicts in 8x8
 //! blocks (`Frame::predict_coarse`).
-use super::{VvcBackend, merge_position};
+use super::VvcBackend;
+use super::references::merge_position;
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};

@@ -45,7 +45,6 @@ GENERATED = {
 # Offenders at the time the check was added (2026-12-01), non-test lines. Shrink only.
 ALLOWLIST = {
     "crates/nc-av2/src/block_coder.rs": 5061,
-    "crates/nc-vvc/src/backend.rs": 3178,
     "crates/nc-av2/src/backend.rs": 2116,
     "crates/nc-vvc/src/decoder.rs": 1665,
     "crates/nc-analysis/src/motion.rs": 1526,
