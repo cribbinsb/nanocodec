@@ -2575,6 +2575,12 @@ mod tests {
                     config.intra_period = 8;
                     config.params.set("planner.rd_split", rd_split);
                     config.params.set("planner.inter_min_log2", 3.0);
+                    // The 8x8 inter floor (Default since the AV1 parity
+                    // bundle, 5d3ca10bb) settles these bands' leaves before
+                    // the RD search sees them; this test is of the search.
+                    config.params.set("planner.fine_floor_bias", 0.0);
+                    config.params.set("planner.fine_floor_motion_gain", 0.0);
+                    config.params.set("planner.fine_floor_camera", 0.0);
                     for &(name, value) in extra {
                         config.params.set(name, value);
                     }
