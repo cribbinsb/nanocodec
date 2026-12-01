@@ -1383,6 +1383,12 @@ impl CodecBackend for Av2Backend {
         self.block_qp = true;
     }
 
+    /// The tile's coded and recorded bits so far, read between superblock
+    /// rows by in-frame rate control (`rate.in_frame`).
+    fn coded_bits(&mut self) -> Option<f64> {
+        self.coder.as_mut().map(BlockCoder::coded_bits)
+    }
+
     /// The shared kernel that computes the frame's filter exactly; motion
     /// search in switchable frames ranks with regular, the filter every
     /// block starts its filter search from.

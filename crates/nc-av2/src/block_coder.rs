@@ -1478,6 +1478,11 @@ impl BlockCoder {
         self.pool.push(coded);
     }
 
+    /// Bits the tile's coding holds so far (`CodecBackend::coded_bits`).
+    pub(crate) fn coded_bits(&mut self) -> f64 {
+        self.writer.coded_bits()
+    }
+
     /// The next block replays `choices` (`CodecBackend::replay_leaf_choices`).
     pub fn replay_leaf_choices(&mut self, choices: Av2LeafChoices) {
         self.leaf_choices.replay(choices);

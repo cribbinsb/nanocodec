@@ -324,6 +324,9 @@ pub struct Writer {
     /// Number of the current (or last) estimate; scratch models carrying
     /// another number are stale.
     estimate_id: u32,
+    /// [`Self::coded_bits`] of a recording writer: the log's length when it
+    /// last read and the bits of the operations up to there.
+    priced: (usize, f64),
 }
 
 impl Default for Writer {
@@ -348,6 +351,7 @@ impl Writer {
             estimate_id: 0,
             frozen_estimates: false,
             modelled_levels: false,
+            priced: (0, 0.),
         }
     }
 
@@ -489,6 +493,34 @@ impl Writer {
         let log = self.log.as_mut().expect("marks need a recording writer");
         log.truncate(mark);
         log.extend_from_slice(&run.0);
+        // A reading that priced operations from `mark` on is stale, even
+        // where the log has since grown back past it.
+        if mark < self.priced.0 {
+            self.priced = (0, 0.);
+        }
+    }
+
+    /// Bits the tile holds so far: the bytes the coder finished and the bits
+    /// pending in it, plus the recorded operations priced as
+    /// [`Self::bits_since`] prices them (deferred symbols, chosen later, add
+    /// nothing). In-frame rate control (`rate.in_frame`) reads this after
+    /// every superblock row, so each recorded operation is priced once,
+    /// unless the log changed before the last reading
+    /// ([`Self::restore_after`]). As `nc_av1::range_coder`'s `coded_bits`.
+    pub(crate) fn coded_bits(&mut self) -> f64 {
+        let finished =
+            (self.out.len() * 8) as f64 + f64::from((self.pending - PENDING_START).max(0));
+        let Some(logged) = self.log.as_ref().map(Vec::len) else {
+            return finished;
+        };
+        let (from, bits) = if self.priced.0 <= logged {
+            self.priced
+        } else {
+            (0, 0.)
+        };
+        let bits = bits + f64::from(self.bits_since(from));
+        self.priced = (logged, bits);
+        finished + bits
     }
 
     /// The tile's live adaptive models in their box (`None` when it does
@@ -1301,6 +1333,41 @@ mod tests {
         writer.start_estimate();
         assert!(writer.model(3, &fixed, |m| &mut m.inter_mode[0]).is_err());
         writer.finish_estimate();
+    }
+
+    #[test]
+    fn coded_bits_counts_the_coder_and_reprices_a_replaced_log() {
+        // Symbol 2 is likelier than symbol 3: it costs fewer bits.
+        let cdf = [30000, 20000, 1000, 0];
+        let mut direct = Writer::new();
+        for _ in 0..400 {
+            direct.fixed(3, &cdf).unwrap();
+        }
+        let coded = direct.coded_bits();
+        let packet = direct.finish_with_models().0;
+        assert!((coded - (packet.len() * 8) as f64).abs() <= 16.0);
+
+        let mut recorded = Writer::new();
+        recorded.record();
+        let mark = recorded.mark();
+        let mut cheap = SymbolRun::default();
+        for _ in 0..8 {
+            recorded.fixed(2, &cdf).unwrap();
+        }
+        recorded.save_after(mark, &mut cheap);
+        let mut costly = SymbolRun::default();
+        recorded.restore_after(mark, &costly);
+        for _ in 0..8 {
+            recorded.fixed(3, &cdf).unwrap();
+        }
+        recorded.save_after(mark, &mut costly);
+        let costly_bits = recorded.coded_bits();
+        assert!((costly_bits - f64::from(recorded.bits_since(mark))).abs() < 1e-3);
+        // The same length of log, now holding the cheap symbols.
+        recorded.restore_after(mark, &cheap);
+        let cheap_bits = recorded.coded_bits();
+        assert!((cheap_bits - f64::from(recorded.bits_since(mark))).abs() < 1e-3);
+        assert!(cheap_bits < costly_bits);
     }
 
     #[test]
