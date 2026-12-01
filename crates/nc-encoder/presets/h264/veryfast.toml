@@ -171,7 +171,7 @@ rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
 rate.first_key_cold_learn_damp = 0
 rate.first_key_refine_qp = 0
-rate.first_key_bits_per_pixel = 0.08
+rate.first_key_bits_per_pixel = 0.0738
 
 # The I_NxN gates are the shared λ-scaled gate every rung takes (DEFAULT_PARAMS
 # decision.intra_split_lambdas 0.651; the fixed SATD gate pins it made inert went with it), with
@@ -180,14 +180,24 @@ rate.first_key_bits_per_pixel = 0.08
 # dCPU +0.54 / +1.07 %, no worst-clip flag. With P-frame Intra_8x8 as well it failed (mean
 # -0.21, upper +0.35, one videocall clip +18 %), so P-frame Intra_8x8 stays off at this rung.
 
-# The key frames' intra settings of medium and slower (DEFAULT_PAR0S, 2026-12-01: SATD-ranked
-# block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis
-# at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed
-# its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it
-# and medium wait for the cheaper form (monotone: on from medium to the slow end).
-key.h264.intra_rd_candidates = 5
-key.h264.intra4x4_all_modes = 0
-key.h264.intra8x8_all_modes = 0
-decision.intra_split_key_scale = 1
-key.h264.deblock_alpha_offset = 0
-key.h264.deblock_beta_offset = 0
+# The key frames' intra settings, the cheap form (2026-12-01): SATD-ranked block modes over all
+# nine (one RD candidate), the I_NxN gate at 0.7 of the stream's on keys, key deblocking -2, no
+# Intra_8x8 trellis (key.h264.trellis_i8x8 0 above), the first-key estimate 0.0738 (medium's
+# 0.0664 recalibration applied to this rung's 0.08). Key x1.04 instructions (one 960x540 key,
+# QP 32), about -4 % key bits at equal J. nceval.quick 2026-12-01 (main 6bacdca9e, k 0.349, both
+# chips): IMPROVES THE FRONT, 60 clips, mean -0.75, upper bound -0.37; dJ -0.77 %, dCPU +0.01 % c8i
+# / +0.03 % c8g.
+# Non-monotone: key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes,
+# key.h264.intra8x8_all_modes, decision.intra_split_key_scale, key.h264.deblock_alpha_offset,
+# key.h264.deblock_beta_offset are on here and from medium to the slow end, off at faster and fast:
+# in the same run K1 failed there (faster +0.14, fast +0.02 stage-1 mean; dJ +0.10 % / -0.08 %,
+# c8i / c8g scores +0.16 / +0.10 and -0.01 / +0.04), a score difference of 0.8-0.9 from this
+# rung's -0.77 / -0.76 on both chips. The rungs differ in their intra RD: faster and fast code
+# with h264.intra_rd 1 (medium 2, this rung 0), and there the same switches bought no J in the
+# stream; why the level-1 RD alone loses the gain was not measured.
+key.h264.intra_rd_candidates = 1
+key.h264.intra4x4_all_modes = 1
+key.h264.intra8x8_all_modes = 1
+decision.intra_split_key_scale = 0.7
+key.h264.deblock_alpha_offset = -2
+key.h264.deblock_beta_offset = -2
