@@ -5,6 +5,7 @@
 use super::Encoder;
 use super::search_seeds::{scaled_vector, within_reach};
 use crate::backend::{CodecBackend, FinalCandidate, PredictionMode, ReferenceChoice};
+use crate::decision::AnalysisSads;
 use crate::decision::{
     Choice, choose_compound_mode, choose_inter_mode, choose_pair_merge, choose_primary_pair,
     choose_secondary_mode,
@@ -28,7 +29,7 @@ impl<B: CodecBackend> Encoder<B> {
         primary_reference: &Picture,
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         // What it skips: the second reference's mode decision (and the
@@ -123,7 +124,7 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference): (&Picture, &Picture),
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         let best = self.with_secondary(
@@ -154,7 +155,7 @@ impl<B: CodecBackend> Encoder<B> {
         source: &Picture,
         (reference, secondary): (&Picture, Option<&Picture>),
         best: (Choice, ReferenceChoice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         let (choice, chosen) = best;
@@ -275,7 +276,7 @@ impl<B: CodecBackend> Encoder<B> {
         source: &Picture,
         secondary: &Picture,
         (seed, primary_cost, include_dc): (Mv, f32, bool),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> Option<Choice> {
         self.backend
@@ -303,7 +304,7 @@ impl<B: CodecBackend> Encoder<B> {
             seed,
             None,
             &mut self.decision_scratch,
-            analysis,
+            (analysis.0, analysis.1, None), // SADs of the primary reference
             &self.frame_decision_params,
             refresh,
         );

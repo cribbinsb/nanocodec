@@ -378,7 +378,7 @@ fn cached_prediction_tracks_rate_weighted_winner_not_lowest_distortion() {
         Mv { x: 4, y: 0 },
         None,
         &mut DecisionScratch::default(),
-        (None, false),
+        (None, false, None),
         &params,
         None,
     );

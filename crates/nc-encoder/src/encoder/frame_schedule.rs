@@ -3,6 +3,7 @@
 //! references, and the motion signals the temporal structure adapts to.
 
 use super::Encoder;
+use super::recon_analysis::scene_residual;
 use super::{FrameDecision, FrameSchedule, FrameStart};
 use crate::backend::{CodecBackend, FrameType};
 use crate::layer::LayerPosition;
@@ -323,7 +324,7 @@ pub(super) fn motion_signal(
         still_fraction: frame.map_or(0.0, |f| f.still.fraction),
         repeat: frame.and_then(|f| f.repeat),
         static_fraction: frame.filter(|_| adjacent).map(|f| f.pre.static_fraction),
-        residual: adjacent.then(|| motion.residual_per_sample()),
+        residual: adjacent.then(|| scene_residual(motion, frame)),
     }
 }
 

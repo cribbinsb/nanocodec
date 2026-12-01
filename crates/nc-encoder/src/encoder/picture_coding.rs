@@ -556,6 +556,8 @@ pub(super) fn frame_inputs<'a>(
         pre,
         still,
         secondary_ratio,
+        on_reference: analysis.and_then(|a| a.reconstruction_slot)
+            == Some(references.reference.slot),
     })
 }
 

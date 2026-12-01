@@ -75,6 +75,19 @@ const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 /// frame or its sampled rows (`RowSample::slice`).
 #[must_use]
 pub fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f32 {
+    update_from(previous, stats, matches.iter().map(|m| m.sad))
+}
+
+/// [`update`] from any per-block SADs against the previous source frame for
+/// the same blocks (`sads`, in `stats`' order): the flat blocks' zero-vector
+/// SADs serve as well as their best matches, since on a flat block motion
+/// cannot explain a difference (module docs).
+#[must_use]
+pub fn update_from(
+    previous: f32,
+    stats: &[BlockStats],
+    sads: impl IntoIterator<Item = u32>,
+) -> f32 {
     // The flattest blocks are those with the smallest (variance, SAD)
     // pairs among the flat ones. Count the blocks per variance bucket
     // (textured blocks into one bucket of their own, no branch), then gather
@@ -109,10 +122,10 @@ pub fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f
     // (variance, SAD) packed into one integer that orders exactly as the
     // pair does.
     let mut edge_keys: Vec<u64> = Vec::with_capacity(counts[edge] as usize);
-    for ((s, m), &bucket) in stats.iter().zip(matches).zip(&buckets) {
+    for ((s, sad), &bucket) in stats.iter().zip(sads).zip(&buckets) {
         match usize::from(bucket).cmp(&edge) {
-            Ordering::Less => flat_sads.push(m.sad),
-            Ordering::Equal => edge_keys.push((u64::from(s.sum_sq_dev) << 32) | u64::from(m.sad)),
+            Ordering::Less => flat_sads.push(sad),
+            Ordering::Equal => edge_keys.push((u64::from(s.sum_sq_dev) << 32) | u64::from(sad)),
             Ordering::Greater => {}
         }
     }

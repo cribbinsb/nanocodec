@@ -135,7 +135,7 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
             let analyzer = backend
                 .supports_inter()
-                .then(|| source_analyzer(&picture, slots, structure.reads_repeats()))
+                .then(|| source_analyzer(&picture, slots, structure.reads_repeats(), true))
                 .flatten();
             let input = analyzer
                 .is_none()
@@ -228,6 +228,9 @@ impl<B: CodecBackend> Encoder<B> {
             hold: FrameHold::new(&config),
             repeating: false,
             packet_loss_rate: None,
+            recon: super::recon_analysis::ReconSettings::new(&AnalysisParams::from_overrides(
+                &config.params,
+            )),
             config,
             backend,
             layer,
@@ -697,17 +700,24 @@ pub(super) fn configured_cadence<B: CodecBackend>(
 
 /// The source analyzer for `config`, keeping `slots` reference sources and
 /// detecting repeated inputs if the structure reads them; `None` when the
-/// picture is too small for the analysis pyramid.
-/// The source analyzer.
+/// picture is too small for the analysis pyramid. Only a single-layer
+/// stream matches against its reconstructions (`analysis.recon_reference`):
+/// the spatial layers' pools also hold upscaled proxies, not wired yet.
 pub(super) fn source_analyzer(
     config: &EncoderConfig,
     slots: usize,
     detect_repeats: bool,
+    single_layer: bool,
 ) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
     analyzer.set_repeat_detection(detect_repeats);
     let analysis = AnalysisParams::from_overrides(&config.params);
+    if single_layer {
+        analyzer
+            .set_reference_source(analysis.reference_source())
+            .ok()?;
+    }
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_frame_sample(analysis.frame_sample());

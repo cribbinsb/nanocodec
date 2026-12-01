@@ -56,7 +56,7 @@
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
 
-use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
@@ -512,7 +512,7 @@ impl ReuseTerm {
             cells: std::mem::take(&mut self.offset_cells),
         };
         for &cell in &candidates {
-            let change = source_change(pre[cell].sad_prev());
+            let change = source_change(frame.pre.source_change(cell));
             if frame.key {
                 let Some(price) = price(cell, change) else {
                     continue;
@@ -706,10 +706,7 @@ impl ReuseTerm {
         let cells = cols * rows;
         let fresh = self.cols != cols || self.restore.len() != cells;
         self.cols = cols;
-        let pre = coded
-            .pre
-            .map(|pre| pre.blocks.cells())
-            .filter(|pre| pre.len() == cells);
+        let pre = coded.pre.filter(|pre| pre.blocks.cells().len() == cells);
         let runs = coded
             .still
             .map(|still| (still.static_runs.cells(), still.runs.cells()))
@@ -731,7 +728,7 @@ impl ReuseTerm {
         dsp: &Dsp,
         (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
         rows: usize,
-        pre: Option<&[BlockStats]>,
+        pre: Option<&PreAnalysis>,
         coded: CodedFrame<'_>,
         fresh: bool,
     ) {
@@ -778,7 +775,8 @@ impl ReuseTerm {
                 self.error[cell] = f64::from(sse) / CELL_SAMPLES;
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
-                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev()));
+                let change =
+                    pre.map_or(f64::INFINITY, |pre| source_change(pre.source_change(cell)));
                 self.follow(cell, before, change);
                 self.refresh(cell);
             }
@@ -797,11 +795,11 @@ impl ReuseTerm {
         &mut self,
         dsp: &Dsp,
         pictures: (&PlaneView<'_>, &PlaneView<'_>),
-        (pre, (static_runs, still_runs)): (&[BlockStats], (&[u8], &[u8])),
+        (pre, (static_runs, still_runs)): (&PreAnalysis, (&[u8], &[u8])),
         coded: CodedFrame<'_>,
     ) {
         let cols = self.cols;
-        let rows = pre.len() / cols;
+        let rows = pre.blocks.cells().len() / cols;
         let mut pending = std::mem::take(&mut self.pending);
         pending.clear();
         for row in (0..rows).filter(|&row| self.turn(row)) {
@@ -850,7 +848,7 @@ impl ReuseTerm {
         dsp: &Dsp,
         (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
         cells: &[usize],
-        (pre, static_runs): (&[BlockStats], &[u8]),
+        (pre, static_runs): (&PreAnalysis, &[u8]),
         coded: CodedFrame<'_>,
     ) {
         let cols = self.cols;
@@ -877,7 +875,7 @@ impl ReuseTerm {
         &mut self,
         cell: usize,
         sse: u32,
-        (pre, run): (&[BlockStats], u8),
+        (pre, run): (&PreAnalysis, u8),
         coded: CodedFrame<'_>,
     ) {
         let flags = self.flags[cell];
@@ -900,7 +898,7 @@ impl ReuseTerm {
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
-        self.follow(cell, before, source_change(pre[cell].sad_prev()));
+        self.follow(cell, before, source_change(pre.source_change(cell)));
         self.refresh(cell);
     }
 
@@ -1036,6 +1034,8 @@ mod tests {
             .map(|&sad| BlockStats::new(0, 0, Some(sad), true))
             .collect();
         PreAnalysis {
+            source_sads: None,
+            sampled: None,
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,

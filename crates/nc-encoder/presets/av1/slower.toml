@@ -75,3 +75,7 @@ av1.key_rect_partitions = 1
 # 62 clips, c8i and c8g timed): -0.57, upper bound -0.21.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+# Non-monotone: analysis.recon_reference is on at medium only (screened there,
+# IMPROVES THE FRONT, score -0.71 [-1.19, -0.22]); the end rungs are being
+# screened next (coordinator, 2026-12-01), then the ladder is made monotone.
+analysis.recon_reference = 0

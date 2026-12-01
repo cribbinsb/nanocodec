@@ -219,7 +219,7 @@ impl BlockAq {
             self.offset.resize(pre.blocks.cells().len(), 0.);
         }
         if let Some(persistence) = self.persistence.as_mut() {
-            persistence.observe(motion);
+            persistence.observe(motion, pre);
             persistence.add_offsets(self.cols, &mut self.offset);
         }
         self.reuse_offset.clear();
@@ -369,6 +369,10 @@ impl BlockAq {
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
             return None;
         }
+        // How well the scene predicts itself: against the reconstruction
+        // the key's lost detail, which the refinement re-sends, is taken
+        // out of the matches, and vectors it alone explains are still.
+        let fine_cells = motion.scene_blocks(pre);
         let n = pre_cells.len();
         if pass == 1 {
             self.r1_refined.clear();
@@ -494,6 +498,9 @@ impl BlockAq {
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || strength_qp <= 0. {
             return;
         }
+        // Confidence in the scene's own predictability (see
+        // `apply_first_key_mc_refine`).
+        let fine_cells = motion.scene_blocks(pre);
         let cam_decay = (-(camera_motion - 1.0).max(0.) / 2.0).exp();
         let eff_qp = strength_qp * cam_decay;
         if eff_qp < 0.25 {
@@ -813,6 +820,8 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
+                sampled: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -844,6 +853,8 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
+                sampled: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -875,6 +886,8 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
+                sampled: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -898,6 +911,8 @@ mod tests {
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            source_sads: None,
+            sampled: None,
             blocks: Grid::from_cells(
                 2,
                 1,
@@ -1016,6 +1031,8 @@ mod tests {
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            source_sads: None,
+            sampled: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
             mean_luma: 128.,

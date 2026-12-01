@@ -93,6 +93,7 @@ mod rate_plan;
 #[path = "rd_split.rs"]
 mod rd_split;
 mod receiver_reports;
+mod recon_analysis;
 mod reconfigure;
 mod reference_choice;
 mod search_seeds;
@@ -435,6 +436,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Multi-layer spatial scalability session (`spatial.layers == 2`);
     /// `None` on every single-layer stream.
     spatial: Option<Box<SpatialSession>>,
+    /// The analysis settings against the reconstruction.
+    recon: recon_analysis::ReconSettings,
 }
 
 /// A frame past staging that will be coded: neither held nor dropped
@@ -641,4 +644,7 @@ struct FrameInputs<'a> {
     /// frame has one: motion measured against the primary is scaled by it
     /// to seed the secondary's search.
     secondary_ratio: Option<f32>,
+    /// Whether `pre` and `motion` measured the primary reference's
+    /// reconstruction, so decisions may reuse their SADs (`analysis_sads`).
+    on_reference: bool,
 }

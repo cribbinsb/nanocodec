@@ -5,6 +5,7 @@
 use super::block_walk::{
     MAX_SUB_BLOCKS, SUB_BLOCK_LOG2, forbid_sub_block_vectors, sub_block_vectors,
 };
+use super::recon_analysis::analysis_sads;
 use super::search_seeds::search_vector;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{CodecBackend, PredictionMode, ReferenceChoice};
@@ -88,7 +89,8 @@ impl<B: CodecBackend> Encoder<B> {
             // picture samples (not replicated border).
             let (width, height) = leaf_extent::<B>(node);
             let inside = node.x + width <= self.layer.width && node.y + height <= self.layer.height;
-            let analysis = (frame.pre.filter(|_| inside), inside && static_block);
+            let sads = analysis_sads::<B>(frame, node, inside, &self.frame_decision_params);
+            let analysis = (frame.pre.filter(|_| inside), inside && static_block, sads);
             let primary = choose_inter_mode(
                 &self.dsp,
                 &mut self.backend,

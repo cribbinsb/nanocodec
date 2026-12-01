@@ -18,6 +18,7 @@
 //! most `1 - persist.memory` of the change in its log error per frame.
 
 use nc_analysis::MotionAnalysis;
+use nc_analysis::preanalysis::PreAnalysis;
 
 use crate::params::PersistParams;
 
@@ -52,20 +53,21 @@ impl PersistenceTracker {
     /// Fold in one frame's analysis. Frames without motion (key frames)
     /// keep the history, so a key frame refines the regions the previous
     /// frames found persistent.
-    pub fn observe(&mut self, motion: Option<&MotionAnalysis>) {
+    /// The error is the scene's own ([`MotionAnalysis::scene_blocks`],
+    /// with `pre` the frame's pre-analysis).
+    pub fn observe(&mut self, motion: Option<&MotionAnalysis>, pre: &PreAnalysis) {
         if let Some(motion) = motion {
             let fine = &motion.fine;
             let fresh = self.cols != fine.cols() || self.error.len() != fine.cells().len();
             self.cols = fine.cols();
             let sample_error = |sad: u32| (f64::from(sad) / CELL_SAMPLES).max(MIN_ERROR);
+            let sads: Vec<u32> = motion.scene_blocks(pre).iter().map(|b| b.sad).collect();
             if fresh {
                 self.error.clear();
-                self.error
-                    .extend(fine.cells().iter().map(|b| sample_error(b.sad)));
+                self.error.extend(sads.iter().map(|&sad| sample_error(sad)));
             } else {
-                for (average, block) in self.error.iter_mut().zip(fine.cells()) {
-                    *average =
-                        self.memory * *average + (1. - self.memory) * sample_error(block.sad);
+                for (average, &sad) in self.error.iter_mut().zip(&sads) {
+                    *average = self.memory * *average + (1. - self.memory) * sample_error(sad);
                 }
             }
         }

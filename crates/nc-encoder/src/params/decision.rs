@@ -31,6 +31,11 @@ param_group! {
         /// (docs/handoff/rd-depth.md). Positive values replace
         /// `intra_gate_variance` with this multiple of λ per sample: the
         /// gate follows the quantiser, not the content's brightness.
+        /// The analysis' SADs are reused only where it measured the
+        /// block's own reference (`analysis.recon_reference`): see
+        /// `decision::zero_pruned`.
+        analysis_zero_prune: 0.0, [0.0, 16.0],
+            "if > 0, the zero vector is not ranked where the analysis measured it above this multiple of the search vector's SAD against the same reconstruction: lower prunes more (faster)",
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
         /// The shared gate on finer intra sizes (`intra_gate.rs`): H.264

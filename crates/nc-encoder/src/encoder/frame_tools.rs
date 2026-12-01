@@ -2,6 +2,7 @@
 //! the backend's role and light-superblock settings, the loop-filter effort,
 //! and the frame's decision and planner parameters.
 
+use super::recon_analysis::slot_pictures;
 use super::{Encoder, FrameLight};
 use super::{FrameDecision, FrameSchedule, FrameTools};
 use crate::backend::CodecBackend;
@@ -38,7 +39,8 @@ impl<B: CodecBackend> Encoder<B> {
                 &schedule.planned,
                 schedule.scheduled == FrameType::Key,
             );
-            a.analyze_written_timed(schedule.planned.link(), &mut NoTimer);
+            let refs = slot_pictures(self.layer.references.as_ref());
+            a.analyze_written_against(schedule.planned.link(), &refs, &mut NoTimer);
         }
     }
 
@@ -181,6 +183,8 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
         }
+        let at = (planned.position.layer, self.layer.last_quantizer);
+        self.recon.apply(analyzer, at, |q| self.sample_step(q));
     }
 
     /// The motion search settings of frames of `role` when they differ from

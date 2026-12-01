@@ -1,6 +1,7 @@
 //! Frames not coded normally: held frames (`hold.rs`), frames rate control
 //! drops, and repeat frames coded as a copy of their reference.
 
+use super::recon_analysis::{hold_compares_sads, slot_pictures};
 use super::{EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
@@ -50,8 +51,8 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         // The frame's analysis reuses this pre-analysis if it is coded.
-        analyzer.pre_analyze_next(link);
-        let referenced = analyzer.references_last(link);
+        analyzer.pre_analyze_next_against(link, &slot_pictures(self.layer.references.as_ref()));
+        let referenced = hold_compares_sads(analyzer, link);
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => {
                 let last = LastCoded {

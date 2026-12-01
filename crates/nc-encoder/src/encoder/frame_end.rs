@@ -4,6 +4,7 @@
 
 use super::Encoder;
 use super::picture_coding::bit_count;
+use super::recon_analysis::reconstruction_refreshed;
 use super::staging::Padding;
 use super::staging::visible_luma;
 use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
@@ -90,6 +91,7 @@ impl<B: CodecBackend> Encoder<B> {
         decision: &FrameDecision,
     ) {
         pool.finish(decision.references.refresh, self.backend.row_filter());
+        reconstruction_refreshed(self.layer.analyzer.as_mut(), decision.references.refresh);
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }
@@ -157,6 +159,7 @@ impl<B: CodecBackend> Encoder<B> {
         if (key || high_quality) && !self.repeating {
             self.layer.last_quantizer = quantizer;
         }
+        self.recon.coded(key, position.layer, quantizer);
         let wants_distortion = self.layer.inheritance.is_some()
             || self
                 .layer

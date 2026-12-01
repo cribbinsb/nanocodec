@@ -28,6 +28,7 @@
 //! Details: `docs/handoff/realuse.md`.
 
 use nc_analysis::FrameAnalysis;
+use nc_analysis::motion::MotionBlock;
 
 use crate::params::SceneParams;
 
@@ -56,6 +57,12 @@ impl FrameCosts {
     /// The costs of an analysed inter frame, or `None` without motion.
     pub fn of(analysis: &FrameAnalysis) -> Option<Self> {
         let motion = analysis.motion.as_ref()?;
+        // Against the reconstruction the scene's own matches over the
+        // frame's sample (`MotionAnalysis::frame_sample`): the best matches
+        // also hold the reference's coding error, which is no cut.
+        if let Some(sample) = motion.frame_sample(&analysis.pre) {
+            return Some(Self::of_sample(analysis, &sample));
+        }
         // Both costs read the frame's sampled rows (`PreAnalysis::sample`).
         let pre = &analysis.pre;
         let samples = BLOCK_SAMPLES * pre.sampled_count() as f64;
@@ -72,6 +79,22 @@ impl FrameCosts {
             inter_per_pixel: inter / samples,
             intra_per_pixel: (intra / samples).max(MIN_ACTIVITY_PER_SAMPLE),
         })
+    }
+
+    /// The costs over `sample` (raster index and scene match per block).
+    fn of_sample(analysis: &FrameAnalysis, sample: &[(usize, MotionBlock)]) -> Self {
+        let blocks = analysis.pre.blocks.cells();
+        let samples = BLOCK_SAMPLES * sample.len().max(1) as f64;
+        let inter = sample.iter().map(|(_, b)| u64::from(b.sad)).sum::<u64>() as f64;
+        let intra: f64 = sample
+            .iter()
+            .filter_map(|&(cell, _)| blocks.get(cell))
+            .map(|b| MEAN_ABS_PER_RMS * (BLOCK_SAMPLES * f64::from(b.sum_sq_dev)).sqrt())
+            .sum();
+        Self {
+            inter_per_pixel: inter / samples,
+            intra_per_pixel: (intra / samples).max(MIN_ACTIVITY_PER_SAMPLE),
+        }
     }
 }
 

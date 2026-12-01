@@ -34,9 +34,10 @@
 //!   displacement cheaply (a sample-energy bound of half a step held
 //!   `static_london_bus` frames with small moving details at H.264 QP 51:
 //!   `J_real` +4.7%). So exact and near-exact repeats are held.
-//! - Otherwise (a layered frame predicted from further back) only an exact
-//!   repeat is held: every block's sum and spread equal the last coded
-//!   frame's.
+//! - Otherwise (a layered frame predicted from further back, or analysis
+//!   matched against the reconstruction, whose SADs also hold the coding
+//!   error) only an exact repeat is held: every block's sum and spread
+//!   equal the last coded frame's.
 //!
 //! A frame is held whole or not at all.
 //!
@@ -332,6 +333,8 @@ mod tests {
             .map(|&(sad, sum)| BlockStats::new(sum, 0, Some(sad), false))
             .collect();
         PreAnalysis {
+            source_sads: None,
+            sampled: None,
             blocks: Grid::from_cells(blocks.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,

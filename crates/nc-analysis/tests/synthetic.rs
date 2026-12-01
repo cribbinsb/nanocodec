@@ -401,3 +401,84 @@ fn zero_sads_from_pre_analysis_are_per_visible_pixel_at_the_edge() {
     let ratio = gated(ZeroSads::PreAnalysis) / gated(ZeroSads::Measured);
     assert!((0.8..1.25).contains(&ratio), "{ratio}");
 }
+
+/// Matched against a reconstruction that equals the previous source (a
+/// lossless coding, here coded at a padded size), the analysis is the one
+/// against the source frame: the same changes, stillness and vectors.
+#[test]
+fn a_lossless_reconstruction_matches_like_the_source() {
+    use nc_analysis::{ReferenceSource, SlotMask};
+    let shift = |dx: f64| picture(move |x, y| detailed(x - dx, y));
+    let frames = [shift(0.0), shift(3.0), shift(6.0)];
+    let mut source = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut recon = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    recon
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut reference: Option<Picture> = None;
+    for frame in &frames {
+        let expected = source.analyze(frame).clone();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        refs[0] = reference.as_ref();
+        recon.write_next(frame);
+        let got = recon
+            .analyze_written_against(
+                nc_analysis::FrameLink::PREVIOUS,
+                &refs,
+                &mut nc_analysis::NoTimer,
+            )
+            .clone();
+        assert_eq!(got.pre.blocks, expected.pre.blocks);
+        assert_eq!(got.still, expected.still);
+        assert_eq!(got.motion, expected.motion);
+        assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
+        recon.reconstruction_refreshed(SlotMask::ALL);
+        // The encoder's reconstruction: coded 16 samples larger.
+        let coded = as_reconstruction(frame, 16);
+        reference = Some(coded);
+    }
+}
+
+/// A key frame's refresh names every slot; later refreshes of one slot
+/// still find a free pyramid.
+#[test]
+fn reconstruction_slots_follow_key_and_inter_refreshes() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let reconstruction = as_reconstruction(&frame, 0);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    refs[0] = Some(&reconstruction);
+    for refresh in [
+        SlotMask::ALL,
+        SlotMask::only(0),
+        SlotMask::only(0),
+        SlotMask::ALL,
+    ] {
+        analyzer.write_next(&frame);
+        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        analyzer.reconstruction_refreshed(refresh);
+    }
+}
+
+/// `frame` as the encoder keeps a reconstruction: coded `pad` samples
+/// larger (the edge replicated), with extended borders.
+fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
+    let mut coded = Picture::new(WIDTH + pad, HEIGHT + pad, 64).unwrap();
+    for plane in PlaneIndex::ALL {
+        let (w, h) = (frame.plane(plane).width(), frame.plane(plane).height());
+        let src = frame.plane(plane).view();
+        let mut dst = coded.plane_mut(plane).view_mut();
+        for y in 0..dst.height() {
+            let row = src.row(y.min(h - 1));
+            for (x, s) in dst.row_mut(y).iter_mut().enumerate() {
+                *s = row[x.min(w - 1)];
+            }
+        }
+    }
+    coded.extend_borders();
+    coded
+}

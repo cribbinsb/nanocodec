@@ -1145,6 +1145,17 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
     // and stays (coordinator decision); a screen of it alone is queued.
     ("rate.key_level_finer", 3.0),
+    // Analysis on the reconstruction (`nc_encoder::recon_analysis`): pre-analysis
+    // and motion search against the encoder's reconstructed reference, a
+    // quarter of the previous input's luma rows kept, static floor 0.15 of
+    // the layer's step, reference coding error 0.15 of the high-quality
+    // step. Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
+    // clips, PC timed + callgrind check): dJ -0.20 %, dCPU -3.61 %, score
+    // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. The other rungs
+    // pin it off until screened (presets/av1/*.toml).
+    ("analysis.recon_reference", 1.0),
+    ("analysis.recon_static_step", 0.15),
+    ("analysis.recon_error_step", 0.15),
 ];
 
 /// Buffers reused by every block (no per-block allocation).
