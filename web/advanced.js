@@ -5,6 +5,7 @@
 // and a free-form `name=value` editor checked against the engine's parameter
 // registry (options.js). Its settings apply over the panel's preset.
 import { loadOptions, PERSISTENCE_AQ, SECOND_REFERENCE, layerCount, settingLines } from './options.js';
+import { escapeHtml } from './html.js';
 
 const TIPS = {
   filmGrain: 'Experimental AV1 film grain synthesis: the encoder measures the texture that coding smoothed away and signals grain parameters; the decoder re-synthesizes the grain on its output. The WASM decoder\'s grain synthesis is still slow scalar code (no SIMD yet), so decode time rises, roughly doubling on textured clips. PSNR is measured on the grained output and drops by construction. Clean content is gated off and gets no grain.',
@@ -12,7 +13,6 @@ const TIPS = {
   temporalLayers: 'Temporal layers (layers.count): a hierarchical-P structure whose upper layers a receiver may drop. Costs some compression; not with the second reference.',
   secondReference: 'Second reference (refs.second=1): inter blocks may also predict from the last high-quality frame, at a second mode decision per block. Not with temporal layers.',
 };
-const escapeHtml = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 export class Advanced {
   /** `changed()` restarts the panel's encoder with the new settings; `general`: the panel's own controls, shown first. */

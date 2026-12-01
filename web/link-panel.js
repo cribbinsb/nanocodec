@@ -8,6 +8,7 @@
 import { loadOptions } from './options.js';
 import { DEFAULT_NETWORK, DEFAULT_PRESET, LOSS_SCOPES, NETWORK_PRESETS, roundTripMs } from './network.js';
 import { TIMELINE_LANES } from './rtp-link.js';
+import { escapeHtml, options } from './html.js';
 
 export const LINK_MODES = { bitstream: 'bitstream', rtp: 'rtp', lossy: 'lossy' };
 /** Frames between long-term reference marks with LTR feedback on: the loss simulator's checked setting (docs/handoff/loss-resilience.md). */
@@ -45,8 +46,6 @@ const TIPS = {
   temporalLayers: 'Temporal layers: no frame predicts from the top layer, so a lost top-layer frame is dropped by the receiver and the picture goes on (a skip, not a freeze). Over RTP the structure is fixed (layers.adaptive=0): the presets\' adaptive layers would code flat while the content allows.',
 };
 
-const escapeHtml = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const options = (items, selected) => items.map(([value, label]) => `<option value="${value}"${String(value) === String(selected) ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
 const numberField = (name, label, value, min, max, step, unit) =>
   `<label class="compact-control">${label}<span class="unit-input"><input class="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${value}"><small>${unit}</small></span></label>`;
 /** Disable `control` (kept in place, dimmed, `why` as its tooltip) or enable it with its own tooltip. */

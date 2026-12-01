@@ -28,13 +28,15 @@ const MICROSECONDS_PER_MS = 1000;
 import { warmUpEncoder } from './encode-warmup.js';
 import { tickAt } from './timeline.js';
 import { DEPENDENCY_DESCRIPTOR_ID } from './rtp-link.js';
+import { ViewSourceFrame } from './view-source-frame.js';
 // The colour of the sample clips (limited-range BT.709): the usual first frame's.
 const DEFAULT_COLOUR = 'bt709';
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(MODULE_URL);
 let module, wasm, encoder, decoderPort, config;
-// The view's converted source frame, reused.
-let source;
+// The view's converted source frame, reused (view-source-frame.js, as the decode
+// and original workers place theirs).
+let viewSource, source;
 // Frame 0, held back one frame while the encoder looks ahead to frame 1
 // (encoder.wants_look_ahead: rate control sizes the first key from start-up
 // camera motion).
@@ -64,11 +66,7 @@ function keyAtClipStart(timestamp) {
 }
 /** Convert a captured frame (capture-worker.js) into `source`. */
 function convert(frame) {
-  if (frame.kind === 'planes') {
-    source.from_planes(new Uint8Array(frame.data), frame.format, frame.colour, frame.width, frame.height, Uint32Array.from(frame.layout));
-  } else {
-    source.from_rgba(new Uint8Array(frame.data));
-  }
+  source = viewSource.load({ frame, width: config.width, height: config.height });
   if (encoder.colour !== source.colour) createEncoder(source.colour);
 }
 /** `source` packed as I420, copied out of WASM memory. */
@@ -148,7 +146,7 @@ async function receive({ data: message }) {
       wasm = await module.default({ module_or_path: message.wasmModule });
       config = message.config;
       createEncoder(DEFAULT_COLOUR);
-      source = new module.SourceFrame(config.width, config.height);
+      viewSource = new ViewSourceFrame(module, wasm);
       const link = config.link;
       sender = link && link.mode !== 'bitstream' ? new module.RtpSender(config.codec, link.network.mtu, DEPENDENCY_DESCRIPTOR_ID) : null;
       decoderPort = message.port;

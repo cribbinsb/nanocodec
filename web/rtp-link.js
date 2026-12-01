@@ -15,7 +15,7 @@
 // any format), so the receiver knows each frame's number and the frames it
 // predicts from, and drops what it cannot decode instead of handing it to the
 // decoder: what the view shows is what the decoder really outputs.
-import { NetworkEmulator, PERFECT_NETWORK, feedbackDelayMs, playoutDelayMs, roundTripMs } from './network.js';
+import { NetworkEmulator, PERFECT_NETWORK, UDP_IP_OVERHEAD_BYTES, feedbackDelayMs, playoutDelayMs, roundTripMs } from './network.js';
 
 /** The RFC 8285 extension id of the Dependency Descriptor, sender and receiver alike. */
 export const DEPENDENCY_DESCRIPTOR_ID = 1;
@@ -183,7 +183,7 @@ export class RtpLink {
   state(shownLayer) {
     const since = this.now - WIRE_WINDOW_MS;
     this.wire = this.wire.filter(w => w.at > since);
-    const wireBytes = this.wire.reduce((sum, w) => sum + w.bytes + 28, 0);
+    const wireBytes = this.wire.reduce((sum, w) => sum + w.bytes + UDP_IP_OVERHEAD_BYTES, 0);
     const n = this.network.stats;
     const events = this.events; this.events = [];
     if (this.freezeStart !== null) events.push({ lane: 'receiver', at: this.freezeStart, until: this.now });

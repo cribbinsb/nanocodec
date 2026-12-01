@@ -12,9 +12,10 @@
 // Drawing is in picture coordinates through the context's transform (the
 // caller maps picture to screen pixels, zoom and pan included), with line
 // widths divided by the scale so outlines stay one screen pixel at any zoom.
+import { CODECS } from './codecs.js';
 
 /** Codecs whose decoders fill the records (others show a notice). */
-export const ANALYSIS_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'vvc', 'av2']);
+export const ANALYSIS_CODECS = new Set(Object.keys(CODECS).filter(codec => CODECS[codec].analysis));
 /** Values per record and their order (nc-common `pack_records`). */
 export const HALFWORDS = 24;
 export const FIELD = {
@@ -31,18 +32,8 @@ const INTRA_CLASS = { planar: 0, dc: 1, angular: 2 };
 /** The intra class names by `cls` (the statistics' and the hover record's). */
 export const INTRA_CLASS_NAMES = ['planar', 'DC', 'angular', 'other'];
 const FLAG = { codedY: 1, codedCb: 2, codedCr: 4, transformSkip: 8, qpDeltaCoded: 16, bi: 32 };
-/** Each codec's record conventions: motion vector units per luma sample, and
- * the QP heat map's range and scale (H.264 / HEVC / VVC QP; AV1 / VP9 / AV2
- * qindex, 0..255). */
-const CODEC_UNITS = {
-  h264: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } },
-  hevc: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } },
-  av1: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } },
-  vp9: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } },
-  vvc: { mv: 16, qp: { low: 15, high: 63, scale: 'qp' } },
-  av2: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } },
-};
-const units = codec => CODEC_UNITS[codec] ?? CODEC_UNITS.hevc;
+/** A codec's analysis record conventions (codecs.js `analysis`): MV units per sample and the QP heat scale. */
+const units = codec => (CODECS[codec] ?? CODECS.hevc).analysis;
 /** The overlay layers a viewer can switch on. */
 export const LAYERS = ['blocks', 'transforms', 'vectors', 'intra', 'qp', 'bits', 'psnr'];
 export const LAYER_LABELS = { blocks: 'Blocks', transforms: 'Transforms', vectors: 'Motion vectors', intra: 'Intra modes', qp: 'QP map', bits: 'Bits map', psnr: 'PSNR map' };
