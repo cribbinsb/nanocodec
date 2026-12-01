@@ -72,16 +72,21 @@ struct Placement {
 impl Placement {
     fn of(source: (usize, usize), view: (usize, usize)) -> Self {
         let ((sw, sh), (vw, vh)) = (source, view);
-        let even = |numerator: usize, denominator: usize| {
-            // round(numerator / denominator / 2) * 2
-            2 * ((numerator + denominator) / (2 * denominator))
+        // Products of two sizes overflow 32-bit `usize` (wasm32) past
+        // 65535 x 65535: work in u64, where they cannot.
+        let [sw64, sh64, vw64, vh64] = [sw, sh, vw, vh].map(|size| size as u64);
+        let even = |numerator: u64, denominator: u64, limit: usize| {
+            // round(numerator / denominator / 2) * 2, at most `limit`.
+            let size = 2 * ((numerator + denominator) / (2 * denominator));
+            usize::try_from(size).map_or(limit, |size| size.min(limit))
         };
-        let (width, height) = if sw * vh >= sh * vw {
-            (vw, even(sh * vw, sw).min(vh))
+        let (width, height) = if sw64 * vh64 >= sh64 * vw64 {
+            (vw, even(sh64 * vw64, sw64, vh))
         } else {
-            (even(sw * vh, sh).min(vw), vh)
+            (even(sw64 * vh64, sh64, vw), vh)
         };
-        let (width, height) = (width.max(1), height.max(1));
+        // An extreme aspect ratio rounds to 0: keep one whole chroma sample.
+        let (width, height) = (width.max(2).min(vw), height.max(2).min(vh));
         Self {
             x: (vw - width) / 4 * 2,
             y: (vh - height) / 4 * 2,
@@ -371,6 +376,30 @@ mod tests {
                 y: 92,
                 width: 1280,
                 height: 534
+            }
+        );
+    }
+
+    #[test]
+    fn placement_keeps_even_sizes_at_extreme_aspect_and_large_sizes() {
+        // 2000:1 rounds to height 0: kept at one even chroma row.
+        assert_eq!(
+            Placement::of((4000, 2), (100, 100)),
+            Placement {
+                x: 0,
+                y: 48,
+                width: 100,
+                height: 2
+            }
+        );
+        // 70000 x 70000 products exceed 32 bits (wasm32 `usize`).
+        assert_eq!(
+            Placement::of((70_000, 35_000), (70_000, 70_000)),
+            Placement {
+                x: 0,
+                y: 17_500,
+                width: 70_000,
+                height: 35_000
             }
         );
     }

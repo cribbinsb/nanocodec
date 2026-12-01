@@ -81,10 +81,8 @@ impl<R: Read> FrameReader<R> {
                 None => encoder.encode_written(),
             }));
         }
-        match self.input.read_exact(&mut self.packed) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+        if !read_whole_frame(&mut self.input, &mut self.packed)? {
+            return Ok(None);
         }
         let (width, height) = (encoder.config().width, encoder.config().height);
         let frame = match self.format {
@@ -94,10 +92,12 @@ impl<R: Read> FrameReader<R> {
             InputFormat::I420 => unreachable!("read in place above"),
         }
         .map_err(|e| e.to_string())?;
-        encoder
-            .encode_raw(&frame)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        match timestamp_us {
+            Some(t) => encoder.encode_raw_at(&frame, t),
+            None => encoder.encode_raw(&frame),
+        }
+        .map(Some)
+        .map_err(|e| e.to_string())
     }
 
     /// Hand the second frame to `encoder` before the first is encoded
@@ -168,6 +168,28 @@ fn packed_buffer(format: InputFormat, width: usize, height: usize) -> Vec<u8> {
     }
 }
 
+/// Fill `frame` from `input`: `false` at the end of the input, an error for
+/// a truncated last frame (as `yuv::read_frame` for I420).
+fn read_whole_frame(input: &mut impl Read, frame: &mut [u8]) -> Result<bool, String> {
+    let mut got = 0;
+    while got < frame.len() {
+        match input.read(&mut frame[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    match got {
+        0 => Ok(false),
+        _ if got == frame.len() => Ok(true),
+        _ => Err(format!(
+            "truncated input frame: expected {} bytes, got {got}",
+            frame.len()
+        )),
+    }
+}
+
 /// A tightly packed YV12 frame (Y, then Cr, then Cb).
 fn packed_yv12(data: &[u8], width: usize, height: usize) -> nc_common::Result<RawFrame<'_>> {
     // Read it as I420 and swap the chroma planes back.
@@ -179,7 +201,7 @@ fn packed_yv12(data: &[u8], width: usize, height: usize) -> nc_common::Result<Ra
 
 #[cfg(test)]
 mod tests {
-    use super::{InputFormat, Replayed, packed_yv12};
+    use super::{InputFormat, Replayed, packed_yv12, read_whole_frame};
     use nc_common::RawFrame;
 
     #[test]
@@ -195,6 +217,17 @@ mod tests {
         let mut output = Vec::new();
         nc_common::yuv::write_frame(&mut output, &picture).unwrap();
         assert_eq!(output, data);
+    }
+
+    #[test]
+    fn packed_frames_end_cleanly_and_refuse_a_truncated_last_frame() {
+        let mut frame = [0u8; 6];
+        let mut whole = std::io::Cursor::new(vec![1u8; 6]);
+        assert_eq!(read_whole_frame(&mut whole, &mut frame), Ok(true));
+        assert_eq!(read_whole_frame(&mut whole, &mut frame), Ok(false));
+        let mut truncated = std::io::Cursor::new(vec![1u8; 9]);
+        assert_eq!(read_whole_frame(&mut truncated, &mut frame), Ok(true));
+        assert!(read_whole_frame(&mut truncated, &mut frame).is_err());
     }
 
     #[test]

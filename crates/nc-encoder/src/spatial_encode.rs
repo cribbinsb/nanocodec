@@ -607,6 +607,9 @@ impl SpatialSession {
     pub(super) fn set_frame_rate(&mut self, active: &mut LayerState, rate: FrameRate) {
         let fps = f64::from(rate.num) / f64::from(rate.den);
         self.nominal_tu_dt = 1.0 / fps;
+        if let Some(cbr) = self.combined_cbr.as_mut() {
+            cbr.set_frame_rate(rate);
+        }
         let enhancement_interval = self.config.enhancement_interval.max(1);
         for sid in 0..self.config.layers {
             let layer_fps = if sid == 1 && self.config.layers == 2 {

@@ -323,7 +323,8 @@ impl BrowserEncoder {
     /// cost in PSNR/VMAF/MS-SSIM.
     /// # Errors
     /// Rejects invalid codecs, presets, overrides, configurations, film
-    /// grain outside AV1, unknown colours, or dimensions above1080p.
+    /// grain outside AV1, unknown colours, a negative or non-finite `psy_rd`,
+    /// or dimensions outside 64x64 to 1920x1080.
     #[wasm_bindgen(constructor)]
     pub fn new(
         codec: &str,
@@ -341,10 +342,14 @@ impl BrowserEncoder {
         psy_rd: Option<f32>,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
-            return Err(js_error("Use dimensions between64x64 and1920x1080"));
+            return Err(js_error("Use dimensions between 64x64 and 1920x1080"));
         }
         if fps == 0 || fps > 60 || key_interval == 0 || key_interval > fps.saturating_mul(30) {
             return Err(js_error("Invalid frame rate or keyframe interval"));
+        }
+        // As the C API: 0 is off, a negative or non-finite strength an error.
+        if psy_rd.is_some_and(|strength| !strength.is_finite() || strength < 0.0) {
+            return Err(js_error("psy_rd must be a finite strength of 0 or more"));
         }
         let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
         let colour = colour.unwrap_or_else(|| "bt601".to_owned());
@@ -1140,6 +1145,9 @@ impl BrowserDecoder {
             DecoderKind::Av2(_) => false,
             DecoderKind::Vvc(d) => d.is_high_depth(),
         };
+        // Until a deep picture is downshifted below, the display is not the
+        // deep one: a rejected deep window must not leave a stale display.
+        self.display_is_deep = false;
         if deep {
             // A rejected display window/allocation must not advertise a frame.
             let (picture, depths) = Self::native_high_shown(&self.inner).ok_or(
@@ -1163,8 +1171,9 @@ impl BrowserDecoder {
             );
         }
         self.display_is_deep = deep;
-        self.last_shown = true;
-        Ok(true)
+        // A picture the page cannot show (not 4:2:0) counts as none shown.
+        self.last_shown = self.shown().is_some();
+        Ok(self.last_shown)
     }
 
     /// The latest decoded frame's visible samples. The page shows 4:2:0
