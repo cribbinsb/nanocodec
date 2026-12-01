@@ -8349,10 +8349,12 @@ impl Dsp {
             src.width() >= w && src.height() >= h,
             "copy source too small"
         );
-        // SAFETY: both validated views cover the rectangle and the ISA was checked.
-        unsafe {
-            (self.copies.copy)(src.data(), src.stride(), dst.data_mut(), ds, w, h);
+        if w == 0 || h == 0 {
+            return;
         }
+        let kernel = self.copies.plain_kernel(w);
+        // SAFETY: both validated views cover the rectangle and the ISA was checked.
+        unsafe { kernel(src.data(), src.stride(), dst.data_mut(), ds, w, h) };
     }
 }
 

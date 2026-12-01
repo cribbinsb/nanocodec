@@ -125,6 +125,16 @@ impl BlockCopy {
         }
     }
 
+    /// Resolve a checked, nonempty plain copy to its existing width entry.
+    #[inline]
+    pub(crate) fn plain_kernel(&self, width: usize) -> CopyFn {
+        if (4..=64).contains(&width) && width.is_power_of_two() {
+            self.whole_put[width.trailing_zeros() as usize - 2]
+        } else {
+            self.copy
+        }
+    }
+
     /// Copy a rectangle, optionally replacing each destination with
     /// `(source + destination + 1) >> 1` (VP9 compound's byte average).
     ///
@@ -141,9 +151,16 @@ impl BlockCopy {
         average: bool,
     ) {
         let (w, h) = size;
+        if w == 0 || h == 0 {
+            return;
+        }
         check_rect(src.len(), ss, w, h);
         check_rect(dst.len(), ds, w, h);
-        let kernel = if average { self.average } else { self.copy };
+        let kernel = if average {
+            self.average
+        } else {
+            self.plain_kernel(w)
+        };
         // SAFETY: both footprints are checked, references cannot overlap,
         // and construction checked the entry's ISA.
         unsafe { kernel(src, ss, dst, ds, w, h) }
