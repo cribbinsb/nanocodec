@@ -3,7 +3,7 @@
 // block lookup behind the hover record.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELD, HALFWORDS, KIND, PRED, RunningSummary, describeBlock, differenceSummary, intraDirection, recordCount, recordsAt, summarise } from '../analysis.js';
+import { FIELD, HALFWORDS, KIND, PRED, RunningSummary, describeBlock, differenceSummary, intraDirection, recordCount, recordsAt, summarise, vectorAlphaStep } from '../analysis.js';
 
 /** Pack records given as field objects (the nc-common layout). */
 function pack(list) {
@@ -88,4 +88,10 @@ test('the difference line compares two views by area', () => {
     'A vs B, mean by area: skip 40% vs 29% · intra 3% vs 7% · blocks ≥32 90% vs 20% · QP 37.8 vs 35.1');
   assert.match(differenceSummary(a, b, ['hevc', 'av1']), /QP \(different scales\)/);
   assert.match(differenceSummary(a, b, ['vvc', 'h264']), /· QP 37\.8/);
+});
+
+test('small vectors are drawn lighter than large ones', () => {
+  assert.equal(vectorAlphaStep(0.25), 0);
+  assert.ok(vectorAlphaStep(4) < vectorAlphaStep(9));
+  assert.equal(vectorAlphaStep(100), vectorAlphaStep(12));
 });
