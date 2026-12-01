@@ -117,6 +117,9 @@ fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
         cfg.intra_period = 300;
         cfg.temporal_layers = 2;
         cfg.params.set("layers.adaptive", 0.0);
+        // The chroma policy's error gap reads the previous frame's plane
+        // errors, a disposable frame's included: off, so only the overlay differs.
+        cfg.params.set("chroma.gap_slope", 0.0);
         for &(name, value) in settings {
             cfg.params.set(name, value);
         }
@@ -581,22 +584,19 @@ fn layered_streams_and_their_operating_points_decode_exactly() {
 }
 
 #[test]
-fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
+fn changing_chroma_offsets_roundtrip_and_match_frame_headers() {
     let mut cfg = config(64, 64, 190, 6);
-    cfg.params.set("av1.chroma_delta_q", -24.0);
-    // A fixed offset: no quantiser ramp on top of the noise attenuation.
-    cfg.params.set("av1.chroma_delta_q_coarse", 0.0);
-    cfg.params.set("av1.chroma_noise_scale", 2.0);
-    // The unscaled key offset, so the key frame carries the noise offset.
-    cfg.params.set("av1.keyframe_chroma_scaled", 0.0);
+    // The engine chroma policy: a chroma offset that changes with each
+    // frame's quantizer.
+    cfg.params.set("chroma.policy", 2.0);
     // This test drives blocks by hand and never calls `filter_frame`, so
     // per-superblock CDEF (whose choices are made there) stays off.
     cfg.params.set("av1.cdef_per_superblock", 0.0);
     let mut encoder = Av1Backend::new(&cfg).unwrap();
     let mut decoder = Decoder::new();
     let mut previous = None;
-    for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
-        encoder.set_noise_sigma(sigma);
+    let mut deltas = Vec::new();
+    for (index, quantizer) in [(0, 190), (1, 120), (2, 40)] {
         encoder.begin_frame(&FramePlan {
             index,
             frame_type: if index == 0 {
@@ -604,7 +604,7 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
             } else {
                 FrameType::Inter
             },
-            quantizer: cfg.quantizer,
+            quantizer,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
             block_qp: false,
@@ -623,12 +623,18 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
         );
         let packet = encoder.end_frame();
         encoder.commit_frame();
-        assert_eq!(decoder.peek_header(&packet).quant_deltas[1].1, delta);
+        let delta = decoder.peek_header(&packet).quant_deltas[1].1;
+        assert!(delta < 0, "frame {index}: chroma finer than luma");
+        deltas.push(delta);
         let decoded = decoder.decode(&packet).unwrap();
         assert_picture(&decoded, &expected);
         expected.extend_borders();
         previous = Some(expected);
     }
+    assert!(
+        deltas.windows(2).all(|pair| pair[0] != pair[1]),
+        "{deltas:?}"
+    );
 }
 
 #[test]
@@ -642,10 +648,10 @@ fn optional_intra_cfl_local_cdef_and_fast_controls_roundtrip() {
         }
         cfg.params.set("av1.keyframe_intra_modes", 2.0);
         cfg.params.set("av1.keyframe_cfl", 1.0);
-        cfg.params.set(
-            "av1.chroma_delta_q",
-            if variant % 2 == 0 { -12.0 } else { 11.0 },
-        );
+        // Chroma finer and coarser than luma (the engine chroma policy).
+        cfg.params.set("chroma.policy", 2.0);
+        cfg.params
+            .set("chroma.octaves", if variant % 2 == 0 { -0.5 } else { 0.5 });
         cfg.params.set("av1.cdef_per_superblock", 1.0);
         if variant >= 2 {
             cfg.params.set("av1.pre_tx_skip", 1.0);

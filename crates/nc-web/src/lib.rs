@@ -1463,13 +1463,7 @@ mod preset_tests {
     #[test]
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
-        for (name, expected) in [
-            // AV1's one chroma value since the unification (c4567df0a).
-            ("av1.chroma_delta_q", -32.0),
-            ("av1.chroma_noise_scale", 2.0),
-            ("av1.transform_rd_skip", 2.0),
-            ("av1.pre_tx_skip", 1.0),
-        ] {
+        for (name, expected) in [("av1.transform_rd_skip", 2.0), ("av1.pre_tx_skip", 1.0)] {
             let spec = Av1Backend::PARAM_SPECS
                 .iter()
                 .flat_map(|specs| specs.iter())
@@ -1513,13 +1507,13 @@ mod preset_tests {
             Codec::Av1,
             "fast",
             1,
-            "av1.chroma_delta_q = -12",
+            "av1.pre_tx_skip_score = 60",
             false,
             false,
             None,
         )
         .unwrap();
-        assert_eq!(params.value(spec("av1.chroma_delta_q")), -12.0);
+        assert_eq!(params.value(spec("av1.pre_tx_skip_score")), 60.0);
         assert_eq!(
             params.value(spec("av1.pre_tx_skip")),
             1.0,

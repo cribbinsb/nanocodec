@@ -87,7 +87,7 @@ nc_encoder::param_group! {
         chroma_delta_q_coarse_end: 180.0, [1.0, 255.0], "frame qindex from which the whole av2.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 2.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). J_real TRAIN (k 0.1): 1 vs 0 -0.3% BETTER (PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%), 2 vs 1 -0.4% BETTER (full -0.4% / low -0.3%; PSNR-YUV -0.8%, NEG -0.2%, MS-SSIM -0.2%; pan -1.2%, static -1.0%, texture +0.4%), no guard, periodic-key pulse +0.05 / -0.07 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
-        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
+        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as AV1's former av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
         key_dc_delta_q: -8.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
         inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
@@ -784,7 +784,7 @@ impl Av2Backend {
     /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
     /// `av2.chroma_delta_q` on every frame type, moved by the previous
     /// frame's luma/chroma error gap ([`nc_encoder::error_gap_offset`]). Unlike AV1
-    /// (`av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
+    /// (AV1's former `av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
     /// step doubles every 24 qindex, so the same offset keeps the inter
     /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
     /// (`av2.key_dc_delta_q` on key frames) below each plane's AC qindex, so

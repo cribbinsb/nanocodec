@@ -601,8 +601,8 @@ pub struct Av1Backend {
     /// the last picture's (`nc_encoder::FilterOutcome`).
     cdef_outcome: nc_encoder::OutcomeTracker<bool>,
     noise_sigma: f32,
-    /// The engine chroma policy (`chroma.policy` 1): replaces
-    /// `av1.chroma_delta_q` and its noise and key-frame adaptations.
+    /// The engine chroma policy (`chroma.policy`, 2 by default): the chroma
+    /// step ratio and its error-gap shift; `None` codes chroma at luma's qindex.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
     kind: FrameKind,
     current: Option<CurrentBlock>,
@@ -815,11 +815,6 @@ nc_encoder::param_group! {
         /// Off by default: docs/analysis/av1-key-intra-2026-11-28.md.
         keyframe_chroma_modes: 0.0, [0.0, 2.0],
             "key frames: chroma by estimated coded cost (prediction, transform, quantisation, coefficient and mode bits) among DC, CfL (with av1.keyframe_cfl) and the luma block's mode: 1 offers the luma mode only where it reads no samples past the block's edges (V, H, the smooth modes, Paeth), 2 every luma mode, with no angle delta and with luma's; 0 codes DC or CfL by CfL's prediction gain; rounded",
-        /// TRAIN6 150f calibrated QPs vs 0: PSNR-YUV/V1 BD −0.01%/+0.26%
-        /// (all within ±0.8%); high-quality grid (pp22_004) −0.57%/−0.52%.
-        /// A consistency fix: 0 sent key chroma to qindex 0 at inter q108.
-        keyframe_chroma_scaled: 1.0, [0.0, 1.0],
-            "key-frame chroma offset: 1 keeps the inter chroma/luma step ratio on key frames (fixed QP and rate control), 0 subtracts the inter qindex offset from the key qindex (much finer key chroma)",
         /// 2 vs 0 (transform-RD mode ranking), staged screen, full TRAIN15
         /// 60f: PSNR-YUV/V1 BD −1.28%/−2.19%, 13/15 clips better on both;
         /// +172M instructions per 720p key frame at q200 (key ~1.9x).
@@ -989,33 +984,6 @@ nc_encoder::param_group! {
             "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
-        // Default 0 since 2026-11-28: the tuned -32 (was -24; staged TRAIN
-        // proxy-6, AV1 Fast, J -1.58) moved to `chroma_delta_q_coarse`,
-        // which ramps it in by quantiser.
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        chroma_delta_q: -32.0, [-64.0, 63.0],
-            "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
-        // As AV2's and VP9's (`nc_encoder::coarse_chroma_extra`): a qindex
-        // offset is a step ratio that grows towards fine quantisers (-32 is
-        // 1.6-1.8x on the ladder, 2.1x at qindex 55 and 5x at 33), so one
-        // value over-codes chroma at high rates, where the inter chroma SAD
-        // skip (`chroma_skip_sad_num`) was all that kept it in check: chroma
-        // has no rate check of its own (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 8). The ramp reads the
-        // frame's own qindex, keys included. -32 over qindex 60..120
-        // against -32 everywhere (2026-11-28, AV1 Medium): direct loop
-        // -0.1 % | -2.7 % BD (300-800 kbit/s | 4-9 Mbit/s; lowlight -5.8 %,
-        // vidyo1 -3.6 % at high rate); pool quick L1 J -0.54 % [-0.83,
-        // -0.24], probe mean +0.01 % [-0.16, +0.12]; 90..150 L1 -0.08 %.
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        chroma_delta_q_coarse: 0.0, [-64.0, 0.0],
-            "extra chroma qindex offset reached at av1.chroma_delta_q_coarse_end, ramped linearly from zero at av1.chroma_delta_q_coarse_start (0 off): with av1.chroma_delta_q 0, chroma is finer only at coarse quantisers",
-        chroma_delta_q_coarse_start: 60.0, [0.0, 255.0],
-            "frame qindex at which av1.chroma_delta_q_coarse starts to apply",
-        chroma_delta_q_coarse_end: 120.0, [1.0, 255.0],
-            "frame qindex from which the whole av1.chroma_delta_q_coarse applies",
-        chroma_noise_scale: 2.0, [0.0, 32.0],
-            "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         // Built-in AV1 quantisation matrices (§7.12.3; SVT-AV1/libaom
         // `aom_get_qmlevel`): 15 is flat (off), lower levels quantise high
         // spatial frequencies more coarsely relative to low/mid frequencies.
@@ -1450,6 +1418,14 @@ impl CodecBackend for Av1Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // The engine chroma policy (`nc_encoder::chroma_policy`, 2: chroma's step
+        // 2^`chroma.octaves` times luma's at every rate, moved by the previous
+        // frame's luma/chroma error gap) in place of AV1's own -32 qindex offset,
+        // its noise fade and its key-frame rescaling, which it retires. Adoption
+        // screen, --unify, stage 1 (draw 2026-12-01, 16 clips, both chips): veryfast
+        // score -0.58 (upper bound +0.22), medium -1.20 (-0.44), slower -1.12
+        // (-0.35), each chip's mean below 0 (docs/analysis/chroma-octaves-2026-12-01.md).
+        ("chroma.policy", 2.0),
         // Switchable interpolation filters, regular or sharp per block (`backend/interp_filter.rs`,
         // the engine's shared filter search), its gate at 0.25 (an AV1 value: VP9 keeps the exact
         // shared default 1, unscreened at 0.25). Adoption screens (draw 2026-12-01, both chips):
@@ -1715,11 +1691,7 @@ impl CodecBackend for Av1Backend {
             delta_q: DeltaQ::with_res(params.delta_q_res.round() as u8),
             segments: SegmentCoding::default(),
             segment_qp: params.segment_qp >= 0.5,
-            frame_chroma_delta_q: noise_adapted_chroma_delta(
-                params.chroma_delta_q,
-                0.0,
-                params.chroma_noise_scale,
-            ),
+            frame_chroma_delta_q: 0,
             frame_qm: None,
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             chroma_rounding_q7: params.keyframe_rounding_q7.round() as i32,
@@ -2440,8 +2412,7 @@ impl CodecBackend for Av1Backend {
         self.begin_frame_kind(plan.frame_type);
         self.base_q_idx = plan.quantizer;
         let fixed_key = self.kind == FrameKind::Key && self.quantizer_mode == QuantizerMode::Fixed;
-        let (frame_q_idx, key_scale) = self.frame_qindex(fixed_key);
-        self.frame_q_idx = frame_q_idx;
+        self.frame_q_idx = self.frame_qindex(fixed_key);
         self.references = plan.references;
         // Either reference may be held: after a size switch the primary is
         // the new size while the second reference (`LAST2_FRAME`, the
@@ -2457,38 +2428,12 @@ impl CodecBackend for Av1Backend {
                     .is_some_and(|link| held(link.slot)));
         self.set_rounding();
 
-        let p = &self.params;
-        let coarse = nc_encoder::coarse_chroma_extra(
-            self.frame_q_idx as f32,
-            p.chroma_delta_q_coarse,
-            p.chroma_delta_q_coarse_start,
-            p.chroma_delta_q_coarse_end,
-        );
-        self.frame_chroma_delta_q = noise_adapted_chroma_delta(
-            self.params.chroma_delta_q + coarse,
-            self.noise_sigma,
-            self.params.chroma_noise_scale,
-        );
-        if let Some(policy) = self.chroma_policy {
-            self.frame_chroma_delta_q = policy_chroma_delta(
+        self.frame_chroma_delta_q = self.chroma_policy.map_or(0, |policy| {
+            policy_chroma_delta(
                 policy.after_error_ratio(self.grids.chroma_error_ratio),
                 self.frame_q_idx,
-            );
-        } else if self.kind == FrameKind::Key && self.params.keyframe_chroma_scaled >= 0.5 {
-            // Under rate control the controller picks the key qindex itself;
-            // its inter equivalent undoes the key-frame step factor.
-            let inter_q_idx = if fixed_key {
-                self.base_q_idx
-            } else {
-                scaled_qindex(self.frame_q_idx, 1.0 / self.key_step_scale())
-            };
-            self.frame_chroma_delta_q = key_chroma_delta(
-                inter_q_idx,
-                self.frame_q_idx,
-                self.frame_chroma_delta_q,
-                key_scale,
-            );
-        }
+            )
+        });
         self.choose_frame_syntax();
         self.frame_qm = frame_qm_levels(self.frame_q_idx, &self.params);
         self.set_block_qindex(self.frame_q_idx);
@@ -3987,29 +3932,18 @@ impl Av1Backend {
         }
     }
 
-    /// The frame's `base_q_idx`, and a key frame's luma step relative to the
-    /// inter step, which its chroma follows (`key_chroma_delta`). A
-    /// fixed-QP key frame is made finer by the configured offset
-    /// (`EncoderConfig::key_qp_offset`) or `av1.keyframe_step_permille`.
-    fn frame_qindex(&self, fixed_key: bool) -> (u32, f64) {
+    /// The frame's `base_q_idx`: a fixed-QP key frame is made finer by the
+    /// configured offset (`EncoderConfig::key_qp_offset`) or
+    /// `av1.keyframe_step_permille`.
+    fn frame_qindex(&self, fixed_key: bool) -> u32 {
         if !fixed_key {
-            return (self.base_q_idx, self.key_step_scale());
+            return self.base_q_idx;
         }
         match self.key_qindex_offset {
             Some(offset) => {
-                let key = nc_encoder::offset_key_quantizer(
-                    self.base_q_idx,
-                    offset,
-                    QINDEX_MIN,
-                    QINDEX_MAX,
-                );
-                let step = |q: u32| f64::from(AC_QLOOKUP[q as usize]);
-                (key, step(key) / step(self.base_q_idx))
+                nc_encoder::offset_key_quantizer(self.base_q_idx, offset, QINDEX_MIN, QINDEX_MAX)
             }
-            None => (
-                scaled_qindex(self.base_q_idx, self.key_step_scale()),
-                self.key_step_scale(),
-            ),
+            None => scaled_qindex(self.base_q_idx, self.key_step_scale()),
         }
     }
 
@@ -7843,22 +7777,6 @@ fn strong_luma_primary(configured: f32, modeled: u8, scale: f32) -> u8 {
     }
 }
 
-/// Chroma offset for a key frame that keeps the inter frames'
-/// chroma-to-luma step ratio: the chroma qindex inter frames use at the
-/// equivalent inter quality (`inter_q_idx + inter_delta`) scaled by the same key-frame step factor as
-/// luma, expressed relative to the key frame's own qindex. Subtracting
-/// `inter_delta` from the boosted key qindex instead lands where the AC table
-/// is steep: at inter q120 the key chroma step became 0.35x the key luma
-/// step (0.68x on inter frames), and at q108 chroma qindex clamped to 0
-/// (`bodycam_airport` key 70.6 KB against 26.2 KB with no chroma offset, same
-/// luma PSNR).
-fn key_chroma_delta(inter_q_idx: u32, key_q_idx: u32, inter_delta: i32, key_scale: f64) -> i32 {
-    let inter_chroma =
-        (inter_q_idx as i32 + inter_delta).clamp(QINDEX_MIN as i32, QINDEX_MAX as i32);
-    let key_chroma = scaled_qindex(inter_chroma as u32, key_scale);
-    (key_chroma as i32 - key_q_idx as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
-}
-
 /// The `delta_q` that puts the chroma AC step of frame qindex `q_idx`
 /// nearest the engine chroma policy's step (`nc_encoder::chroma_policy`;
 /// AV1 8-bit steps are 8x the H.264-style sample step).
@@ -7872,19 +7790,6 @@ fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, q_idx: u
 /// AV1 8-bit quantiser steps over the H.264-normalised sample step
 /// (`nc_encoder::chroma_policy::q_of_step`): qindex 255 maps to about QP 51.
 const AV1_STEP_SCALE: f64 = 8.0;
-
-/// Retain the chroma allocation on clean input, without spending it on noise.
-/// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight
-/// is 0.22–0.49, though natural motion can also cause high spikes. Reuses frame
-/// analysis without another pixel pass. With base -24, the 15-natural-clip TRAIN
-/// mean PSNR/VMAF-v1 BD-rate is -7.77%/-6.28% versus offset 0. Noise protection
-/// trades some clean-content gain for avoiding chroma allocation to noise.
-/// Native 360p CBR CPU changes are within noise (-0.14% body, +0.09% crowd).
-/// See docs/handoff/av1.md for the scope, reuse proofs and held-out validation.
-fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
-    (nc_encoder::noise_attenuated_chroma_offset(base, sigma, scale).round() as i32)
-        .clamp(DELTA_Q_MIN, DELTA_Q_MAX)
-}
 
 #[cfg(test)]
 mod parameter_tests {
@@ -7913,98 +7818,6 @@ mod parameter_tests {
             let mut overrides = ParamOverrides::default();
             overrides.set("av1.cdef_local_strong_model_scale", value);
             assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
-        }
-    }
-
-    #[test]
-    fn noise_chroma_defaults_and_scale_are_range_checked() {
-        assert_eq!(Av1Params::default().chroma_delta_q, -32.0);
-        assert_eq!(Av1Params::default().chroma_delta_q_coarse, 0.0);
-        assert_eq!(Av1Params::default().chroma_noise_scale, 2.0);
-        for value in [0.0, 0.125, 2.0, 32.0] {
-            let mut overrides = ParamOverrides::default();
-            overrides.set("av1.chroma_noise_scale", value);
-            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_ok());
-        }
-        for value in [-0.1, 32.1, f32::NAN, f32::INFINITY] {
-            let mut overrides = ParamOverrides::default();
-            overrides.set("av1.chroma_noise_scale", value);
-            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
-        }
-        for sigma in [0.0, 0.25, 2.0, 12.0] {
-            assert_eq!(noise_adapted_chroma_delta(0.0, sigma, 2.0), 0);
-            assert_eq!(noise_adapted_chroma_delta(-24.0, sigma, 0.0), -24);
-        }
-        assert_eq!(noise_adapted_chroma_delta(-24.0, 0.0, 2.0), -24);
-        assert_eq!(noise_adapted_chroma_delta(-24.0, 1.0, 2.0), -12);
-        assert_eq!(noise_adapted_chroma_delta(-24.0, 2.0, 2.0), 0);
-        assert_eq!(noise_adapted_chroma_delta(-24.0, 12.0, 2.0), 0);
-        assert_eq!(noise_adapted_chroma_delta(24.0, 1.25, 2.5), 12);
-    }
-
-    #[test]
-    fn scaled_key_chroma_keeps_the_inter_step_ratio() {
-        // Inter q120: chroma qindex 96. Key luma 30; scaling chroma 96 by the
-        // same 0.24 gives qindex 18 (delta -12), not 30 - 24 = 6.
-        assert_eq!(key_chroma_delta(120, 30, -24, 0.24), -12);
-        // q108: the unscaled offset would clamp chroma to qindex 0.
-        assert_eq!(key_chroma_delta(108, 24, -24, 0.24), -9);
-        assert_eq!(key_chroma_delta(120, 30, 0, 0.24), 0);
-        let mut backend = prediction_backend();
-        backend.params.chroma_delta_q = -24.0;
-        backend.params.keyframe_chroma_scaled = 1.0;
-        let key = |quantizer| FramePlan {
-            index: 0,
-            frame_type: FrameType::Key,
-            quantizer,
-            references: nc_encoder::FrameReferences::FLAT,
-            lambda_scale: 1.0,
-            block_qp: false,
-        };
-        backend.begin_frame(&key(120));
-        assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -12));
-        let _ = backend.end_frame();
-        backend.commit_frame();
-        // Rate control picks the key qindex directly; its inter equivalent
-        // (the first qindex at or above step 37 / 0.24) is 121, one above.
-        backend.set_rate_control_enabled(true);
-        backend.begin_frame(&key(30));
-        assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -11));
-    }
-
-    #[test]
-    fn chroma_quantization_and_header_keep_one_frame_offset() {
-        let mut backend = prediction_backend();
-        backend.params.chroma_delta_q = -24.0;
-        // A fixed offset: no quantiser ramp on top of the noise attenuation.
-        backend.params.chroma_delta_q_coarse = 0.0;
-        // The unscaled key offset, so every frame carries the noise offset.
-        backend.params.keyframe_chroma_scaled = 0.0;
-        backend.params.chroma_noise_scale = 2.0;
-        for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
-            backend.set_noise_sigma(sigma);
-            backend.begin_frame(&FramePlan {
-                index,
-                frame_type: if index == 0 {
-                    FrameType::Key
-                } else {
-                    FrameType::Inter
-                },
-                quantizer: 100,
-                references: nc_encoder::FrameReferences::FLAT,
-                lambda_scale: 1.0,
-                block_qp: false,
-            });
-            assert_eq!(backend.chroma_delta_q(), delta);
-            assert_eq!(
-                backend.chroma_steps,
-                QuantSteps::for_qindex((backend.frame_q_idx as i32 + delta).clamp(0, 255) as u32)
-            );
-            // Header emission must retain the value used for this frame's pixels.
-            backend.set_noise_sigma(100.0);
-            assert_eq!(backend.chroma_delta_q(), delta);
-            let _ = backend.end_frame();
-            backend.commit_frame();
         }
     }
 
@@ -8049,6 +7862,39 @@ mod parameter_tests {
             }
         }
     }
+    #[test]
+    fn policy_chroma_offset_follows_each_frame_and_stays_in_the_header() {
+        let mut backend = prediction_backend();
+        let policy = nc_encoder::chroma_policy::ChromaPolicy::constant(-0.67);
+        backend.chroma_policy = Some(policy);
+        for (index, frame_type, quantizer) in [
+            (0, FrameType::Key, 100),
+            (1, FrameType::Inter, 180),
+            (2, FrameType::Inter, 60),
+        ] {
+            backend.begin_frame(&FramePlan {
+                index,
+                frame_type,
+                quantizer,
+                references: nc_encoder::FrameReferences::FLAT,
+                lambda_scale: 1.0,
+                block_qp: false,
+            });
+            let delta = policy_chroma_delta(policy, backend.frame_q_idx);
+            assert!(delta < 0, "frame {index}: chroma finer than luma");
+            assert_eq!(backend.chroma_delta_q(), delta);
+            assert_eq!(
+                backend.chroma_steps,
+                QuantSteps::for_qindex((backend.frame_q_idx as i32 + delta).clamp(0, 255) as u32)
+            );
+            // Header emission must retain the value used for this frame's pixels.
+            backend.set_noise_sigma(100.0);
+            assert_eq!(backend.chroma_delta_q(), delta);
+            let _ = backend.end_frame();
+            backend.commit_frame();
+        }
+    }
+
     fn prediction_backend() -> Av1Backend {
         Av1Backend::new(&EncoderConfig {
             codec: nc_encoder::Codec::Av1,

@@ -379,7 +379,7 @@ param_group! {
             "with `planner.split_override`: 1 splits every block above one whose quadrants move apart, 0 offers their split to the selector's evidence instead: 0 changes fewer camera blocks",
         split_override_share_per_step: 0.0, [0.0, 1.0],
             "with `planner.split_override`: share added per quantizer step of the block's one-vector SAD per sample (capped at 0.9): higher lets blocks whose residual is large against the step split at a smaller relative gain",
-        /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
+        /// 2 vs fixed 16x16 (with AV1's then key-frame chroma scaling), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.
         intra_plan: 2.0, [0.0, 2.0],

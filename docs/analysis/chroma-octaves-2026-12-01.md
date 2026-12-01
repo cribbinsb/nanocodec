@@ -92,22 +92,30 @@ term, AV1 slower is +0.07.
 Under policy 2 the codecs' own offsets, noise fades and coarse extras are not read, so
 adopting it retires them all; the separate drops above apply only to policy 0.
 
-### Proposed screen bundle (not submitted: the AWS budget line)
+### Adoption screen (`--unify --stage1-only`, draw 2026-12-01, 16 clips, both chips)
 
-One `--unify` screen arm per codec at each of its fast end, medium and slow end:
-`chroma.policy=2` with every other `chroma.*` value at its default. That is 18 arms:
-- H.264 veryfast / medium / slower
-- HEVC faster / medium / veryslow
-- VVC faster / medium / veryslow
-- AV1 veryfast / medium / slower
-- VP9 veryfast / medium / slower
-- AV2 faster / medium / slower
+All 18 arms ran stage 1 only. A codec lands where all three of its rungs pass: the score
+(dJ + k·dCPU) must be below the +0.3 unification allowance with its 95 % upper bound and
+each chip's mean also below it, so that stage 2 is not needed. Stage 1 cost about $4.7
+(per-codec plans $0.67 to $1.07). No stage 2 was taken: no other codec could land all
+three rungs.
 
-Dry-run price: 3 arms (H.264) cost ~$0.64 and ~22 min for stage 1 (16 clips), which
-gives about $3.8 for all 18 arms at stage 1. All 64 clips cost about $15 to $18, with
-HEVC and VVC veryslow at 2.5 times the rest. Look first at AV2 faster (+1.03) and the
-VVC and HEVC fast ends (+0.5, +0.4). A later step would give H.264, HEVC and VVC the
-plane-error measurement, so the shared gap and weight reach them too.
+| Codec | fast end | medium | slow end | landed |
+|---|---|---|---|---|
+| AV1 | −0.58 (upper +0.22) | −1.20 (−0.44) | −1.12 (−0.35) | yes: policy 2, AV1's own offsets retired |
+| VP9 | +0.38, fails | −0.42 (+0.22) | −0.42 (+0.43) | no |
+| AV2 | +0.83, fails | +0.11 (+0.55) | +0.14 (+0.64) | no |
+| H.264 | +0.36, fails | −0.03 (+0.92) | +0.36, fails | no |
+| HEVC | +1.03, fails | +0.87, fails | +1.44, fails | no |
+| VVC | +0.97, fails | +1.13, fails | +0.68, fails | no |
+
+The free windows did not predict the pool. On the draw's clips, HEVC and VVC are clearly
+worse, and both are flagged on `pool_pan_jaad_video_0128` (dJ +9 to +12.5 %). These are
+the codecs whose policy has no error gap or adaptive weight: they measure no plane errors,
+so they get only the constant ratio. Next for them: measure the plane error ratio in
+H.264, HEVC and VVC (one row-subsampled pass per frame, as AV1, VP9 and AV2 already do),
+then screen again. VP9 and AV2 fail only at the fast end; H.264 misses at both ends by
++0.06.
 
 ## 2. Camera fit: consensus fit, and the still test by translation
 

@@ -355,9 +355,9 @@ try:
         overrides.fill('nope.nothing=1')
         overrides.dispatch_event('change')
         page.wait_for_function("document.querySelectorAll('.param-errors')[1].textContent.includes('Line 1: unknown parameter')")
-        overrides.fill('av1.chroma_delta_q = -12')
+        overrides.fill('av1.pre_tx_skip_score = 60')
         overrides.dispatch_event('change')
-        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain && c.overrides === 'av1.chroma_delta_q=-12')", timeout=10000)
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain && c.overrides === 'av1.pre_tx_skip_score=60')", timeout=10000)
         assert page.evaluate("document.querySelectorAll('.param-errors')[1].textContent") == ''
         page.wait_for_function(f'window.workerFrames.length >= {before} + 8', timeout=60000)
         assert not any(c['filmGrain'] or c['overrides'] for c in page.evaluate('window.workerConfigs') if c['codec'] != 'av1')
@@ -366,10 +366,10 @@ try:
         search.dispatch_event('input')
         assert 'range 0 to 3' in page.locator('.param-doc').nth(1).inner_text()
         # The equivalent CLI command, always shown under the view; the effective settings under Advanced.
-        assert 'av1.chroma_delta_q=-12' in page.locator('.advanced .effective').nth(1).inner_text()
+        assert 'av1.pre_tx_skip_score=60' in page.locator('.advanced .effective').nth(1).inner_text()
         page.wait_for_function("document.querySelectorAll('.reproduce .cli')[1].textContent.startsWith('nanocodec encode')")
         command = page.locator('.reproduce .cli').nth(1).inner_text()
-        for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.chroma_delta_q=-12', '--film-grain', '--output stream.ivf'):
+        for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.pre_tx_skip_score=60', '--film-grain', '--output stream.ivf'):
             assert part in command, command
         assert not errors, errors
         # A pre-encoded reference stream in B (reference.js) against live A at another
