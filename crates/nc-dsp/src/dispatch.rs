@@ -395,12 +395,12 @@ impl Dsp {
         diff::avx512::install(&mut dsp.diff);
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
-        if granite {
-            dsp.av1_forward = crate::av1_forward_simd::avx512_granite;
+        crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
+        dsp.av1_forward = if granite {
+            crate::av1_forward_simd::avx512_granite
         } else {
-            crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
-            dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
-        }
+            crate::av1_forward::kernel(Isa::Avx512)
+        };
         dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         av2_txfm::avx512::install_typed(&mut dsp.av2_typed);
