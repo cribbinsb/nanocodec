@@ -744,6 +744,11 @@ marker = false  # cargo owns the directory
 # --- the nn dataset (learned encoder models) ---------------------------------------------
 
 [[regenerable]]
+path = "work/localscreen"
+reader = "tools/bench/localscreen.py: raw clips leased by running local screens (clips/) and per-process scratch (scratch/<pid>-*); localscreen.sweep (each screen's start, the janitor) removes what no live process holds"
+regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
+
+[[regenerable]]
 path = "clips/nn-excerpts"
 reader = "nceval.nndata generate: lossless FFV1 excerpts of raw pool clips, sent to the labelling boxes with --clip"
 regen = "nceval.nndata plan rewrites any missing excerpt from its raw clip (seconds each)"

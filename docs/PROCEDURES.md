@@ -1342,8 +1342,14 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   - **Encodes and time:** every job coded once on the PC's timing cores (CPUs 14 and 15 of
     `timing.slice`, under `tools/dev/host-timed.sh`'s lock, so one timing job runs at a time;
     the siblings 30 and 31 hold only the harness), base and candidate interleaved per clip as
-    on the boxes, with box.py's own checks (V2, V4/V9, V5 tmpfs, V7, V8, V19). Clips are
-    decompressed outside the slice, a few ahead. After each clip, a rung whose base/candidate
+    on the boxes, with box.py's own checks (V2, V4/V9, V5 page-cache residency, V7, V8, V19).
+    Raw clips live on disk in one store, `work/localscreen/clips` (diskguard-checked; never
+    /tmp, the agents' shared RAM tmpfs: 2026-12-01, killed screens' clips there hit its quota
+    and every agent's shell failed with EDQUOT), staged outside the slice a few ahead and
+    shared by every arm and the callgrind workers through flock leases: the last holder
+    removes a clip, a killed holder's lock goes with it, and `localscreen.sweep` (each local
+    screen's start and the janitor) removes clips and PID-named scratch no live process
+    holds. SIGTERM exits through the cleanup. After each clip, a rung whose base/candidate
     time ratio is more than 8 % from the clip's median pair is coded again, both sides, once
     (the PC has no timing references to bracket a disturbed moment). dCPU per clip is the log
     ratio of these encodes' CPU-seconds over its ladder: actual quiet-core time, never

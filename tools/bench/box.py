@@ -181,13 +181,15 @@ def on_ram_disk(path: Path) -> bool:
                for block in info.split("=" * 10))
 
 
-def check_resident(path: Path) -> None:
-    """V5: on tmpfs and every byte in memory (macOS: on a RAM disk)."""
+def check_resident(path: Path, tmpfs: bool = True) -> None:
+    """V5: on tmpfs and every byte in memory (macOS: on a RAM disk). With `tmpfs` False (the
+    PC's local screen, tools/bench/localscreen.py: its clips stay off the agents' shared RAM
+    /tmp) every byte in the page cache is enough: no encode reads the disk either way."""
     if DARWIN:
         if not on_ram_disk(path):
             raise Refusal(f"V5: {path} is not on a RAM disk")
         return
-    if mount_type(path) != "tmpfs":
+    if tmpfs and mount_type(path) != "tmpfs":
         raise Refusal(f"V5: {path} is not on tmpfs")
     def resident() -> int:
         out = subprocess.run(["fincore", "--bytes", "--noheadings", "--output", "RES", str(path)],
@@ -455,7 +457,7 @@ def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
                       "(libaom's example has no working frame-count option)")
     if job.get("input_sha256") and sha256(clip) != job["input_sha256"]:
         raise Refusal(f"V4: {clip.name} is not the manifest's clip")
-    check_resident(clip)
+    check_resident(clip, box.get("tmpfs", True))
     codec = Codec(job["codec"])
     name = f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
     stream = box["streams"] / name

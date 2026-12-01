@@ -807,6 +807,7 @@ def measure_local(run: Path, decoder: Path, pool: dict) -> dict[str, str]:
     then scored on this PC's GPU as the chips' runs are. {step: failure}."""
     failures: dict[str, str] = {}
     log = run / "devscreen.log"
+    localscreen.sweep()  # what killed screens left (their leases went with them)
     counted: list[int] = []
     counting = threading.Thread(target=lambda: counted.append(run_step(
         localscreen.instructions_command(run, pool["workers"], localscreen.SUBSET_CLIPS), log)))

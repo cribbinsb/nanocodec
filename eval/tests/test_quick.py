@@ -514,3 +514,31 @@ def test_a_local_arm_is_one_ledger_row_with_the_pcs_cpu():
     assert row["level"] == quick.LOCAL_LEVEL and row["x86_pct"] == 1.0
     assert "instruction check: agree" in row["x86_how"] and row["jetson_pct"] is None
     assert "local screen" in row["jetson_how"]
+
+
+def test_local_clips_are_shared_leased_and_swept(tmp_path, monkeypatch):
+    """2026-12-01: staged clips of killed screens filled the agents' RAM /tmp. One shared copy
+    on disk, leased; the last holder removes it; what no live process holds is swept."""
+    import localscreen
+    monkeypatch.setattr(localscreen, "CLIPS", tmp_path / "clips")
+    monkeypatch.setattr(localscreen, "SCRATCH", tmp_path / "scratch")
+    monkeypatch.setattr(localscreen, "decompress", lambda source, target: target.write_bytes(b"y"))
+    monkeypatch.setattr(localscreen.diskguard, "check_disk", lambda work: None)
+    first, second = localscreen.Leases(), localscreen.Leases()
+    raw = first.take("c1", Path("c1.yuv.zst"))
+    assert second.take("c1", Path("c1.yuv.zst")) == raw and raw.exists()
+    first.release("c1")
+    assert raw.exists()  # the second still holds it
+    second.release("c1")
+    assert not raw.exists() and not (tmp_path / "clips" / "c1.lease").exists()
+    held = localscreen.Leases()
+    kept = held.take("c2", Path("c2.yuv.zst"))
+    orphan = localscreen.Leases().take("c3", Path("c3.yuv.zst"))  # its holder "died"
+    import gc
+    gc.collect()
+    dead = tmp_path / "scratch" / "999999999-encode-x"
+    dead.mkdir(parents=True)
+    localscreen.sweep()
+    assert kept.exists() and not orphan.exists() and not dead.exists()
+    held.release("c2")
+    assert not kept.exists()
