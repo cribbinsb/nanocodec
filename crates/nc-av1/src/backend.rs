@@ -2230,9 +2230,11 @@ impl CodecBackend for Av1Backend {
                 // Mode decision prices every candidate vector of the block
                 // [`Self::stack_for`] cached: read the cache in place (a
                 // copy of it cost more than the pricing).
-                if let Some(c) = self.current.as_ref().filter(|c| {
-                    (c.block.x, c.block.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
-                }) {
+                if let Some(c) = self
+                    .current
+                    .as_ref()
+                    .filter(|c| c.block == *block && c.secondary_ref == secondary_ref)
+                {
                     return match inter_mode_for(&c.stack, mv) {
                         InterMode::Nearest => c.nearest_total,
                         InterMode::Global => c.global_total,
@@ -4042,9 +4044,10 @@ impl Av1Backend {
     /// the block is coded.
     fn stack_for(&mut self, block: &Block) -> MvStack {
         let secondary_ref = self.is_secondary();
-        if let Some(c) = self.current.filter(|c| {
-            (c.block.x, c.block.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
-        }) {
+        if let Some(c) = self
+            .current
+            .filter(|c| c.block == *block && c.secondary_ref == secondary_ref)
+        {
             return c.stack;
         }
         let stack = self.single_ref_stack(block, secondary_ref);
