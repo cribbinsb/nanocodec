@@ -27,10 +27,10 @@ use nc_analysis::mv::Mv;
 use nc_common::Picture;
 
 use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice};
-use crate::encoder::{
-    EncodedFrame, Encoder, FrameMetadata, LayerState, bit_count, check_dimensions,
-    configured_cadence, frame_buffers, source_analyzer,
+use crate::encoder::construct::{
+    check_dimensions, configured_cadence, frame_buffers, source_analyzer,
 };
+use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState, bit_count};
 use crate::rate_control::{
     RateControlConfig, RateControlStats, RateController, RecodeRule, quantizer_for_step,
 };
