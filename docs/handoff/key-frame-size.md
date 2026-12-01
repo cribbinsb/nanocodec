@@ -1000,6 +1000,20 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
   (`cfl=2`), `ho_epic_kitchens_p03_111` +0.52% (`cfl=1`) / +0.62% (`cfl=2`) vs `cfl=0` (down from
   ×1.6 on the general path). Fuzz seeds in `~/nanocodec-data/fuzz/av2-cfl/seeds` (43 seeds).
 
+**Per-transform intra luma type choice, built and parked** (`feature/av2-txtype-2`, 10b25c575,
+`av2.intra_type_per_transform`; 12-01):
+- **What it is:** the key intra retry gives each luma transform its cheapest allowed type (DCT or
+  ADST_ADST under `TxSetMode::IntraDctAdst`), by the coefficients' estimated error + λ x their bits
+  in the transform's contexts, as AV1's `rank_key_tx_types`, instead of ADST_ADST for every
+  transform. No decoder change.
+- **Checks:** off, 45/45 AV2 streams identical; on, landing conformance 46/46 bit-exact.
+- **Keys alone** (30 clips x 8 quantizers; key instructions by callgrind, 1 clip): medium -0.1
+  [-0.2] % bits at x1.015; faster -0.5 [-0.5] at x1.058. Bytes at equal quantizer x1.000 / x0.998.
+- **Parked:** with two types the per-transform choice adds little to the whole-block retry. AV1's
+  0.9 % comes from its fuller type set; AV2's (mode-dependent `EXT_NEW_TX_SET`, `TxSetMode::Full`)
+  needs the subset decoder to read it (`feature/av2-key-txset` has a whole-block version of both
+  sides). That is the next step if the type set gets a decoder owner.
+
 **Leads noted (coordinator, 12-01):**
 - AV2 faster spends 8.9 % of its instructions in the CDEF search.
 - AV2 quantizer matrices (`av2.qm_*`, flat in every preset) have never been screened. The TCQ+QM
