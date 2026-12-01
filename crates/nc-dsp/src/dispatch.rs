@@ -1421,6 +1421,28 @@ impl Dsp {
         unsafe { (self.pixel.ac_energy_8x8)(src.data(), src.stride(), w, h, out) }
     }
 
+    /// The transform of each 8x8 tile of `src` into `out`, in raster
+    /// order, from which the SATD of a vertical, horizontal, DC or
+    /// quadrant-DC prediction follows exactly without predicting
+    /// ([`crate::HadamardTile8x8`]; the `pixel` module docs).
+    ///
+    /// # Panics
+    ///
+    /// If an edge of `src` is not a multiple of 8, or `out` does not hold
+    /// one entry per tile.
+    pub fn hadamard_8x8_tiles(&self, src: &PlaneView<'_>, out: &mut [crate::HadamardTile8x8]) {
+        let (w, h) = (src.width(), src.height());
+        assert!(
+            w.is_multiple_of(8) && h.is_multiple_of(8),
+            "Hadamard tiles: {w}x{h} is not whole 8x8 tiles"
+        );
+        assert_eq!(out.len(), (w / 8) * (h / 8), "one transform per tile");
+        // SAFETY: the view covers `w` x `h` samples, whole 8x8 tiles, with
+        // one output per tile (checked above), and the table matches a
+        // supported ISA (checked in `with_isa`).
+        unsafe { (self.pixel.hadamard_8x8)(src.data(), src.stride(), w, h, out) }
+    }
+
     /// Four independently normalized 8x8 SATDs of a 16x16 block, ordered
     /// top-left, top-right, bottom-left, bottom-right.
     ///

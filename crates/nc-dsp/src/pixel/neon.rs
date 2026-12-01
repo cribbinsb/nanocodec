@@ -63,6 +63,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8: satd_8x8_tiles::<false>,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
+        hadamard_8x8: hadamard_8x8_tiles,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
@@ -938,4 +939,22 @@ unsafe fn chroma_skip((src, ss, pred, ps): BlockPair<'_>, ac_limit: u32, dc_limi
     // SAFETY: the wrapper forwards one validated 8x8 plane.
     let sad = unsafe { chroma_sad_lanes(src, ss, pred, ps) };
     u32::from(vmaxv_u16(sad)) <= ac_limit && u32::from(vaddv_u16(sad)) <= dc_limit
+}
+
+/// The transform of each 8x8 tile (`hadamard_tile`), one tile per set of
+/// eight vectors.
+#[target_feature(enable = "neon")]
+unsafe fn hadamard_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    _h: usize,
+    out: &mut [super::HadamardTile8x8],
+) {
+    // SAFETY: the kernel contract holds and this function enables the ISA.
+    unsafe {
+        super::hadamard_tile::lanes::tiles_one_at_a_time::<crate::simd::neon::I16x8>(
+            src, stride, w, out,
+        );
+    }
 }

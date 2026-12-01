@@ -32,6 +32,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8: satd_tiled::<8>,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
+        hadamard_8x8: super::hadamard_tile::hadamard_8x8_tiles,
     }
 }
 
@@ -183,7 +184,7 @@ fn sad_quads<const HALF: usize>(
 }
 
 /// SATD of a `w` x `h` block as a sum of `T` x `T` tiles (`T` is 4 or 8).
-fn satd_tiled<const T: usize>(
+pub(super) fn satd_tiled<const T: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],

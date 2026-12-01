@@ -843,6 +843,44 @@ impl I16FilterLanes for I16x8 {
     }
 
     #[inline(always)]
+    fn transpose_groups8(rows: [Self; 8]) -> [Self; 8] {
+        // Transposes of 16-, 32- then 64-bit elements.
+        let r = rows.map(|row| row.0);
+        let words = |a, b| {
+            (
+                i16x8_shuffle::<0, 8, 2, 10, 4, 12, 6, 14>(a, b),
+                i16x8_shuffle::<1, 9, 3, 11, 5, 13, 7, 15>(a, b),
+            )
+        };
+        let (t0, t1) = words(r[0], r[1]);
+        let (t2, t3) = words(r[2], r[3]);
+        let (t4, t5) = words(r[4], r[5]);
+        let (t6, t7) = words(r[6], r[7]);
+        let pairs = |a, b| {
+            (
+                i32x4_shuffle::<0, 4, 2, 6>(a, b),
+                i32x4_shuffle::<1, 5, 3, 7>(a, b),
+            )
+        };
+        let (u0, u2) = pairs(t0, t2);
+        let (u1, u3) = pairs(t1, t3);
+        let (u4, u6) = pairs(t4, t6);
+        let (u5, u7) = pairs(t5, t7);
+        let low = |a, b| Self(i64x2_shuffle::<0, 2>(a, b));
+        let high = |a, b| Self(i64x2_shuffle::<1, 3>(a, b));
+        [
+            low(u0, u4),
+            low(u1, u5),
+            low(u2, u6),
+            low(u3, u7),
+            high(u0, u4),
+            high(u1, u5),
+            high(u2, u6),
+            high(u3, u7),
+        ]
+    }
+
+    #[inline(always)]
     fn min_u16(self, other: Self) -> Self {
         Self(u16x8_min(self.0, other.0))
     }

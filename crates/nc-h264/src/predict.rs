@@ -54,6 +54,16 @@ impl<const N: usize> Edges<N> {
         }
     }
 
+    /// `p[i, -1]`, i = 0..N (zero where unavailable).
+    pub(crate) fn above(&self) -> &[u8; N] {
+        &self.above
+    }
+
+    /// `p[-1, j]`, j = 0..N (zero where unavailable).
+    pub(crate) fn left(&self) -> &[u8; N] {
+        &self.left
+    }
+
     /// Sum of the `len` samples above from `start`, if that row exists.
     fn sum_above(&self, start: usize, len: usize) -> Option<u32> {
         self.avail.above.then(|| {
@@ -77,7 +87,7 @@ impl<const N: usize> Edges<N> {
 
 /// `Intra_16x16` DC predictor of the macroblock with neighbours `edges`
 /// (§8.3.3.3).
-fn luma_dc_16x16(edges: &Edges<16>) -> u8 {
+pub(crate) fn luma_dc_16x16(edges: &Edges<16>) -> u8 {
     match (edges.sum_above(0, 16), edges.sum_left(0, 16)) {
         (Some(top), Some(left)) => ((top + left + 16) >> 5) as u8,
         (Some(one), None) | (None, Some(one)) => ((one + 8) >> 4) as u8,
@@ -90,7 +100,7 @@ fn luma_dc_16x16(edges: &Edges<16>) -> u8 {
 /// on the block's position: the top-right block prefers the samples above,
 /// the bottom-left block the samples to the left, the other two average
 /// both.
-fn chroma_dc_8x8(edges: &Edges<8>) -> [u8; 4] {
+pub(crate) fn chroma_dc_8x8(edges: &Edges<8>) -> [u8; 4] {
     let mut out = [NO_NEIGHBOUR_DC; 4];
     for (blk, dc) in out.iter_mut().enumerate() {
         // Neighbours of a 4x4 chroma block are only those of the whole 8x8
