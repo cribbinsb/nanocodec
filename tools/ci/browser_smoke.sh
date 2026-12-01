@@ -47,10 +47,25 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 node --no-warnings web/tests/colour-wasm.mjs
 # The page's own modules (timeline, pre-encoded stream manifest and loader, containers).
 node --test web/tests/*.test.js
-# Every pre-encoded reference stream decodes bit-exactly in all three WASM builds.
-node --no-warnings web/tests/reference-streams-wasm.mjs
-# The official conformance corpora (where fetched) through all three WASM builds.
-tools/ci/wasm_conformance.sh
+# Every pre-encoded reference stream decodes bit-exactly in all three WASM builds, and
+# the official conformance corpora (where fetched) go through all three builds. On a
+# machine with the cores (the build box) the two run side by side: one after the other
+# they took 309 s and 504 s of the verifier's browser step (2026-12-01).
+if (( $(nproc) >= 48 )); then
+    refs_log=$(mktemp "${TMPDIR:-/tmp}/nanocodec-reference-streams-XXXXXX")
+    node --no-warnings web/tests/reference-streams-wasm.mjs >"$refs_log" 2>&1 &
+    refs=$!
+    conformance_status=0
+    tools/ci/wasm_conformance.sh || conformance_status=$?
+    refs_status=0
+    wait "$refs" || refs_status=$?
+    cat -- "$refs_log"
+    rm -- "$refs_log"
+    ((refs_status == 0 && conformance_status == 0)) || exit 1
+else
+    node --no-warnings web/tests/reference-streams-wasm.mjs
+    tools/ci/wasm_conformance.sh
+fi
 # The page tests need Playwright's Chromium (this PC; not the Jetson). land.sh sets
 # NC_PAGE_TESTS=0 for a change that does not touch the page (web/, crates/nc-web):
 # the node tests above still cover the module, and tools/web/publish.sh runs the

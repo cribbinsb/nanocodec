@@ -812,11 +812,29 @@ rust_checks() {
     # machine) run only when the page itself changed; tools/web/publish.sh runs
     # them before any build goes live.
     export NC_PAGE_TESTS=${p[page]:-1} NC_BROWSER_TESTS=${p[web]:-1} NC_CHECKASM=${p[checkasm]:-1}
+    # The syntax stress binary (gate profile) builds beside check.sh's builds: cargo
+    # locks per artifact, so two profiles in one target dir compile at once (it took
+    # 60-292 s after check.sh, 2026-12-01). Only where the cores allow two builds (the
+    # build box); on the PC it builds after check.sh, as before.
+    local stress_build="" stress_log
+    if [[ "${p[rust]}" != none ]] && (( $(nproc) >= 4 * ${CARGO_BUILD_JOBS:-8} )); then
+        stress_log=$(mktemp "${TMPDIR:-/tmp}/nanocodec-stress-build-XXXXXX")
+        timed "syntax stress build" cargo build --profile gate --quiet -p nanocodec-cli \
+            >"$stress_log" 2>&1 &
+        stress_build=$!
+    fi
+    local check_status=0
     case ${p[rust]} in
         none) ;;
-        all) timed check.sh tools/ci/check.sh --quick || return 1 ;;
-        *) timed check.sh tools/ci/check.sh --quick --crates "${p[rust]}" || return 1 ;;
+        all) timed check.sh tools/ci/check.sh --quick || check_status=1 ;;
+        *) timed check.sh tools/ci/check.sh --quick --crates "${p[rust]}" || check_status=1 ;;
     esac
+    if [[ -n "$stress_build" ]]; then
+        wait "$stress_build" || check_status=1
+        cat -- "$stress_log"
+        rm -- "$stress_log"
+    fi
+    ((check_status == 0)) || return 1
     if [[ "${p[web]}" == 1 && "${p[rust]}" != all && " ${p[rust]} " != *" nc-web "* ]]; then  # web/ only
         timed "browser module and product smoke (web/ changed)" tools/ci/browser_smoke.sh || return 1
     fi
@@ -825,7 +843,8 @@ rust_checks() {
     # 4fc9a1de4, 2026-11-21) because no verify ran it. The gate build is the one the
     # landed-commit cache stores.
     if [[ "${p[rust]}" != none ]]; then
-        timed "syntax stress build" cargo build --profile gate --quiet -p nanocodec-cli || return 1
+        [[ -n "$stress_build" ]] ||
+            timed "syntax stress build" cargo build --profile gate --quiet -p nanocodec-cli || return 1
         NC_NANOCODEC_BIN="${CARGO_TARGET_DIR:-target}/gate" timed "syntax stress" \
             python3 tools/ci/syntax_stress.py --quick --workers 8 || return 1
     fi
