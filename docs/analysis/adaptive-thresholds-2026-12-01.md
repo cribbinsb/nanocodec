@@ -175,3 +175,31 @@ PSNR-BD, -1.1 % user CPU on one box) did not hold in J with timed CPU, and at AV
 motion and subpel controllers are worth +1.2 % in J together, not a loss. PSNR-only BD on 150
 frames with untimed CPU is not a reliable ranking for these tools; the next round should rank on
 the fast loop (`--fast-loop`, timed, J) instead.
+
+## 7. Parked: a λ-priced rule and `adapt.zero_bound` (2026-12-01, not built)
+
+Owner direction, parked for landed gains first. The rule would replace the win-rate target with a
+price: each band run records the J its work gained (cost without minus cost with, λ units) and a
+deterministic work estimate, and the multiplier moves until the marginal J per unit of work equals
+the rung's front slope k (`eval/configs/front_k.json`) times the frame's mean J per unit of work.
+Section 4 is the case for it: depth, rank and motion sit at their bounds under win-rate targets.
+`adapt.zero_bound` would sample band blocks of each codec's zero test (between 1x and the current
+multiple of the exact bound), code them, and record J_lost = (D_skip - D_coded) - λ(R_coded - R_skip);
+H.264 first, the one codec whose bound matters (free sweep 2026-12-01: dJ +0.4 % to +4.8 % across
+1-2; HEVC and VVC within +-0.05 %).
+
+Reference encoders (SVT-AV1 v4.3.0 source; x265 documentation only) have no such closed loop:
+their gates are per-preset constants in RD-cost units (cost deviation %, `RDCOST` thresholds),
+modulated per frame by QP and previous-frame statistics (reference skip share, co-located intra,
+neighbour skip). So: price in λ units, start the band from a λ- or step-scaled bound, keep
+sampling sparse and updates damped, and always measure against the best fixed value. A unit test
+must show any scaling actually moves the gate (SVT computes its parent-path QP scaling and then
+discards it, `enc_dec_process.c` around line 1655).
+
+Open lead (moving-still, 2026-12-01): on six still-camera pool clips at medium, re-codes of cells
+whose source has been still for 8+ frames take 11-19 % of the stream (H.264 11 %, HEVC and AV1
+19 %) and remove under 1 % of those cells' error against the source; whether those bits pay later
+(as references) was not measured. The noise skip does not catch them: on those clips its map is
+untrusted (the camera-still gate reads the global model's corner peak, 0.49 samples on a tripod
+clip) or its step gate or luma test rejects the block (diagnostic counts in the moving-still
+worktree); the camera-gate fix is with the global-motion agent.

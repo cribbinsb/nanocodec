@@ -335,6 +335,28 @@ instead of choices (+2.4 % at medium: the comparator's indexed loads cost more t
 saves), and skipping a mode whose signalling alone cannot beat the best cost (exact, but it
 almost never fires at key quantizers and its test cost +1.1 % of a veryfast all-modes key).
 
+**After the key-path kernels (2026-12-01 pm).** Callgrind of the same veryfast key (960x540, QP 32,
+instructions) on main 0a6ef70e2, which has the fused 4x4/8x8 SATD (05ea832cf, 77539527e), the
+deferred trellis (91dfb53f7) and the Hadamard SATD (819f41a98); every stream unchanged, so the key
+bits at equal J above still hold:
+
+| arm (key-scoped, deblock -2 and all nine modes ranked in each) | veryfast | faster | fast |
+|---|---|---|---|
+| base | 78.8 M | 163.4 M | 163.3 M |
+| K1 (candidates 1, gate 0.46, `Intra_8x8` trellis 0.4) | x1.40 | **x0.955** | **x0.955** |
+| K1 without the trellis | x1.10 | x0.81 | x0.81 |
+| K1 with the gate at 0.7 | x1.33 | x0.89 | x0.89 |
+| K1 without the trellis, gate 0.7 | **x1.04** | x0.75 | x0.75 |
+
+At faster and fast, K1's single RD candidate now gives back more than the trellis and the opened
+gate cost: the K1 key is cheaper than their current one (K1's streams are the same at both rungs).
+Veryfast has no key RD to give back; its cheapest form (no trellis, gate 0.7: about -4 % key bits
+at equal J from the per-component table) is x1.04. Whether this passes in the stream is open: the
+11:xx stage-1 screens failed faster and fast mostly on CPU (+0.7..+1.4 %) with dJ within +-0.1 %
+on 16 clips, against -0.4..-0.8 % in the 30 history clips' windows; the key is about 2 % of a
+150-frame encode, so the kernels move the whole-encode CPU by roughly -0.7..-0.9 % from those
+screens. No screen submitted (owner, 2026-12-01: only on a clear free pass).
+
 ## 8. Open
 
 - **Our H.264 key still takes 1.6x x264 medium's CPU** for the same efficiency. Where the time
