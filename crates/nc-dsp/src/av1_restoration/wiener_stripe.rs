@@ -59,6 +59,21 @@ pub(super) trait WienerLanes {
         dst: *mut u8,
         n: usize,
     );
+
+    /// Filter the newest horizontal row into the ring and produce one output row.
+    #[inline(always)]
+    unsafe fn hv_row<const H5: bool, const V5: bool>(
+        (horizontal, vertical): (Self::Horizontal, Self::Vertical),
+        (src, dst): (*const u8, *mut u8),
+        rows: &[*const i16; WIENER_ROWS],
+        (blocks, width): (usize, usize),
+    ) {
+        // SAFETY: the caller checked the complete source, ring and output spans.
+        unsafe {
+            Self::h_row::<H5>(horizontal, src, rows[WIENER_ROWS - 1].cast_mut(), blocks);
+            Self::v_row::<V5>(rows, vertical, dst, width);
+        }
+    }
 }
 
 /// Wiener-filter a `w`x`h` region of a stripe window into `dst` at
@@ -172,13 +187,15 @@ unsafe fn stripe<V: WienerLanes, const H5: bool, const V5: bool>(
         }
         let output = dst.data_mut().as_mut_ptr().add(y * dst_stride + x);
         for r in 0..h {
-            V::h_row::<H5>(
-                horizontal,
-                window.as_ptr().add((r + WIENER_ROWS - 1) * stride),
-                rows[WIENER_ROWS - 1].cast_mut(),
-                blocks,
+            V::hv_row::<H5, V5>(
+                (horizontal, vertical),
+                (
+                    window.as_ptr().add((r + WIENER_ROWS - 1) * stride),
+                    output.add(r * dst_stride),
+                ),
+                &rows,
+                (blocks, w),
             );
-            V::v_row::<V5>(&rows, vertical, output.add(r * dst_stride), w);
             let [a, b, c, d, e, f, g] = rows;
             rows = [b, c, d, e, f, g, a];
         }
