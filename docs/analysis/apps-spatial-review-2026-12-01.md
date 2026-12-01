@@ -17,9 +17,9 @@ Each fix has a regression test, named in the table.
 |---|---|---|---|
 | A1.1 | `set_resolution` makes the spatial-CBR branch unreachable | **real** | In spatial mode `self.layer` is the active spatial layer, so its controller is always `Some` under CBR and the `else if spatial.rate_config` branch never runs. After a resize the active layer's controller is carried over as if it were single-layer, the parked layers fall back to fixed QP, and `combined_cbr` is lost. The `tu_index` reset is correct for a new coded sequence. Fixed on top of engine-review's `set_resolution` fix (`414d35564`): the spatial case is now checked first and rebuilds every layer's controller and the combined buffer at the new layer sizes. Test: `set_resolution_keeps_spatial_rate_control`. |
 | A1.2 | `SpatialSession::set_frame_rate` leaves `CombinedCbrBuffer::nominal_dt` stale | **real** | Untimed units drained at the first rate. Fixed with `CombinedCbrBuffer::set_frame_rate`, called from the session. Test: `combined_buffer_drains_untimed_units_at_the_changed_frame_rate`. |
-| A1.3a | A re-code double-counts `step_ref_stats` | **real** | Each coding added its blocks' reference choices. This inflated `--spatial-stats` and fed the inter-layer hit-rate EMA (CBR share planning) with deltas summed over every coding. The fix restores the stats before each re-code; test (AV1 L2T1 under `debug.recode_identity`): `recoded_layers_count_their_reference_choices_once`. **Held**: it changes streams (free check). |
+| A1.3a | A re-code double-counts `step_ref_stats` | **real** | Each coding added its blocks' reference choices. This inflated `--spatial-stats` and fed the inter-layer hit-rate EMA (CBR share planning) with deltas summed over every coding. The fix restores the stats before each re-code; test (AV1 L2T1 under `debug.recode_identity`): `recoded_layers_count_their_reference_choices_once`. **Landed** `f272d19cd` as a correctness fix; it changes streams (free check). |
 | A1.3b | `(data, plan)` returned instead of `(data, first)` after an identity trial | **unreachable** | `identity_trial` returns `Some` only when `recode_identity && B::RECODE && random.is_none()`. Under exactly those conditions `recode_plan` returns `Some(plan)` at `codings == 1`, so the loop always runs once more, and `plan` is the real coding. |
-| A1.4a | No key-clock restart on a spatial scene cut | **real** | The single-layer path restarts the schedule on a cut (`key_clock.rs`); the spatial path kept the old grid. The fix restarts the clock on a cut in `analyze_and_commit_s0`. **Held** with A1.3a: it changes streams (free check). |
+| A1.4a | No key-clock restart on a spatial scene cut | **real** | The single-layer path restarts the schedule on a cut (`key_clock.rs`); the spatial path kept the old grid. The fix restarts the clock on a cut in `analyze_and_commit_s0`. **Landed** with A1.3a (`f272d19cd`); it changes streams (free check). |
 | A1.4b | `key_clock.coded` never called and `None` passed for timestamped spatial input | **intended for now** | The spatial path never sets `frame_time`, so its schedule counts units, untimed, and does so consistently. It does not desync. A time-based spatial key schedule would be a feature (follow-up). |
 | A2.1 | Lower-layer downscale runs before the hold/drop checks | **intended** | The hold check of a unit whose top layer is not due pre-analyses the downscaled `S0` source (`spatial_hold_due`, `layer_id = 0`). Only a dropped unit wastes the downscale, and those are rare. |
 | A2.2 | Dead `needs_repair` / `repaired_from` / `non_reference` | **real (cleanup)** | No callers. Removed. Streams are identical. |
@@ -66,7 +66,7 @@ Each fix has a regression test, named in the table.
 | Verdict | Count |
 |---|---:|
 | Real, fixed and landed | 24 |
-| Real, fixed but held for a decision (A1.3a, A1.4a) | 2 |
+| Real, fixed, stream-changing, landed as correctness fixes (A1.3a, A1.4a) | 2 |
 | Real, deferred (B2.2) | 1 |
 | Intended | 2 |
 | Unreachable | 2 |
@@ -93,9 +93,11 @@ compared base `e6cb9d12a` with the candidate:
 | crowd_mot17_09 VP9 L2T1 fast, 300 kbps | 300.5 → 299.8 | 27.699 → 27.694 dB |
 
 Rate accuracy is unchanged. Quality is 0.005 to 0.026 dB lower on the one clip that
-changed, which is noise-sized but a loss. As the brief asked, these two fixes are held,
-not landed, until the owner or coordinator decides. They are correctness fixes: stats
-counted once, and the key schedule that every other path follows.
+changed, which is noise-sized. They were held for a decision, then landed as `f272d19cd`
+under the owner's rule that bug fixes land as correctness fixes and a bug is never kept for
+score. `preset_identity` against main: 383/387 streams identical; the presets whose
+streams change are AV1 `l2-fast` and `l2-medium` and VP9 `l2-fast` and `l2-medium`, each on
+crowd_mot17_09 only.
 
 The landed commits leave streams identical except in two cases. A spatial stream resized
 mid-stream (`set_resolution`) gets its rate control back. Rate control after
@@ -103,7 +105,7 @@ mid-stream (`set_resolution`) gets its rate control back. Rate control after
 
 ## Follow-ups
 
-- **A1.3a / A1.4a**: decide whether to land (branch `apps-spatial-streams`), or screen them on the sized screen if the front matters here.
+- **Retune the spatial reliance constants** (`INITIAL_INTER_LAYER_HIT_RATE`, `INTER_LAYER_HIT_EMA`, `RELIANCE_HIT_RATE_START` / `_SPAN` in `spatial.rs`): they were set while re-codes double-counted the hit-rate inputs (A1.3a).
 - `set_rate_control` after `set_frame_rate` builds new controllers, and the spatial combined buffer, at `config.frame_rate`, not at the changed rate. The single-layer path does the same. This belongs to the RC/engine owners.
 - A time-based key schedule for timestamped spatial input (A1.4b).
 - One shared CLI flag parser that refuses unknown flags (B1.8b, B2.2).
