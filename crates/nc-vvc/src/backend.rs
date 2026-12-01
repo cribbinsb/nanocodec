@@ -2296,7 +2296,8 @@ impl VvcBackend {
     }
 
     /// A repeat CU's transform unit `unit` of `plane`: its prediction as
-    /// the reconstruction, no levels.
+    /// the reconstruction, no levels (empty: an all-zero unit, as
+    /// `transform_tree::place` takes it).
     fn place_prediction_only(
         &self,
         reconstruction: &mut Picture,
@@ -2318,7 +2319,7 @@ impl VvcBackend {
             (width, height),
             false,
         );
-        vec![0; prediction.len()]
+        Vec::new()
     }
 
     /// [`Self::reconstruct_unit`] of luma transform unit `unit` of CU

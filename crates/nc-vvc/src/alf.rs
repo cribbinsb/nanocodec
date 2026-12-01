@@ -617,7 +617,7 @@ impl Analysis<'_> {
         scratch: &mut DecideScratch,
     ) -> Decision {
         let original = source.plane(PlaneIndex::Y).view();
-        let plan = FilterPlan::new();
+        let plan = options.fixed.then(FilterPlan::new);
         debug_assert!(reuse.is_none() || (options.exact && !options.fixed));
         // Kept between pictures: each CTB's entry is overwritten in place.
         let count = ctbs(self.width, self.height, self.ctu).count();
@@ -637,7 +637,7 @@ impl Analysis<'_> {
                 &mut scratch.samples,
                 &mut statistics.classes,
             );
-            if options.fixed {
+            if let Some(plan) = &plan {
                 statistics.fixed =
                     plan.set_changes(self.dsp, &statistics.classes, &scratch.weights);
             }
@@ -1164,9 +1164,8 @@ impl Region {
         scratch
     }
 
-    /// The same region in a plane subsampled by two both ways (4:2:0
-    /// chroma).
-    /// The region in samples of a plane subsampled by `(sx, sy)`.
+    /// The region in samples of a plane subsampled by `(sx, sy)` (4:2:0
+    /// chroma: by two both ways).
     pub(crate) fn scaled(&self, (sx, sy): (usize, usize)) -> Self {
         let (x, y, w, h) = self.rect;
         Self {
@@ -1352,11 +1351,13 @@ impl Chooser<'_> {
                 0.
             }
         };
-        let weights: Option<Vec<[i32; VVC_ALF_DOT_LANES]>> = signalled.map(|bank| {
-            (0..CLASSES)
-                .map(|class| filter_weights(bank.filter(class)))
-                .collect()
-        });
+        // Exact changes need no estimate from the bank's weights.
+        let weights: Option<Vec<[i32; VVC_ALF_DOT_LANES]>> =
+            signalled.filter(|_| exact.is_none()).map(|bank| {
+                (0..CLASSES)
+                    .map(|class| filter_weights(bank.filter(class)))
+                    .collect()
+            });
         let mut decisions: Vec<CtbAlf> = Vec::with_capacity(self.ctbs.len());
         let mut total = 0.;
         for (index, statistics) in self.ctbs.iter().enumerate() {
@@ -1373,9 +1374,11 @@ impl Chooser<'_> {
                         best = (Some(CtbFilter::Fixed(set)), cost);
                     }
                 }
-                if let Some(weights) = &weights {
-                    let change = exact.map_or_else(
-                        || {
+                if signalled.is_some() {
+                    let change = match (exact, &weights) {
+                        (Some(exact), _) => exact[index],
+                        (None, weights) => {
+                            let weights = weights.as_ref().expect("a signalled bank's weights");
                             let change: i64 = statistics
                                 .classes
                                 .iter()
@@ -1384,9 +1387,8 @@ impl Chooser<'_> {
                                 .map(|(s, w)| self.dsp.vvc_alf_dot(w, &s.gram))
                                 .sum();
                             change as f64 * self.units.error_scale
-                        },
-                        |exact| exact[index],
-                    );
+                        }
+                    };
                     let cost = change + on + lambda * use_aps(true);
                     if cost < best.1 {
                         best = (Some(CtbFilter::Signalled), cost);
