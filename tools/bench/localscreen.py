@@ -484,7 +484,8 @@ class Encoder:
             return
         except box.TimingRefusal as why:
             rec = self.one(job, cpu, own, checked=False)
-            self.write({**rec, "untimed": True, "timing_refused": f"{first}; {why}"})
+            # the report's field for a point whose stream counts but whose time does not
+            self.write({**rec, "untimed": True, "untimed_reason": f"{first}; {why}"})
         except box.JobFailure as why:
             self.write({"id": job["id"], "refused": f"{first}; {why}"})
             with self.lock:

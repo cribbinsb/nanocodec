@@ -542,3 +542,25 @@ def test_local_clips_are_shared_leased_and_swept(tmp_path, monkeypatch):
     assert kept.exists() and not orphan.exists() and not dead.exists()
     held.release("c2")
     assert not kept.exists()
+
+
+def test_a_local_encode_timed_out_twice_counts_for_quality_only(tmp_path):
+    """2026-12-01: a local record marked untimed without the report's `untimed_reason` crashed
+    the AV2 slower arm's judgement (KeyError). Such a point is loaded with its reason, and
+    left out of the CPU ratio."""
+    import report
+    run = tmp_path / "run-pc"
+    base = run / "series" / "pc"
+    base.mkdir(parents=True)
+    job = {"id": "j1", "family": BASE, "input": "c", "rung": 300, "frames": 150,
+           "windows": [150]}
+    (run / "jobs.json").write_text(json.dumps([job]))
+    record = {"id": "j1", "family": BASE, "stream_sha256": "s", "stream": "streams/j1",
+              "cpu_s": 1.0, "untimed": True}
+    for extra in ({"timing_refused": "V7: wall over CPU"}, {"untimed_reason": "V7: twice"}):
+        (base / "encodes.jsonl").write_text(json.dumps({**record, **extra}) + "\n")
+        (base / "scores.jsonl").write_text(json.dumps(
+            {"id": "j1", "series": "pc", "stream_sha256": "s", "pooled": {}}) + "\n")
+        points = report.load_series(run, {"j1": job}, check_speed=False)["pc"]
+        assert points["j1"]["untimed"]
+    assert "c" not in devscreen.clip_cpu(points, BASE, CAND)  # no time to pair

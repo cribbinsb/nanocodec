@@ -322,7 +322,9 @@ def load_series(run: Path, jobs: dict[str, dict], check_speed: bool = True,
             points[job_id] = with_window_pooled({**jobs[job_id], **enc, **score})
             if enc.get("untimed"):
                 UNTIMED_POINTS.append({"series": series, "id": job_id,
-                                       "reason": str(enc["untimed_reason"])[:200]})
+                                       "reason": str(enc.get("untimed_reason") or
+                                                     enc.get("timing_refused") or
+                                                     "no valid time")[:200]})
         out[series] = points
     return out
 
