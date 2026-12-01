@@ -247,3 +247,36 @@ Kernel-side items the SIMD agent is taking: H.264 NEON deblock (luma+chroma
 AV1 loop-filter whole-plane copies (`__memcpy_generic` 3-5%, low IPC),
 HEVC angular (`predict_oriented` 1.8-3.5%) and H.264 directional intra
 (1.3-3.5%) as NEON kernels.
+
+## In-loop filters in the coding pass (row filter, deblock-rows agent, 2026-12-01)
+
+A backend's in-loop filter can run a fixed number of superblock rows behind
+coding, while the reconstruction is still in cache, instead of a second
+whole-picture pass (`crates/nc-encoder/src/row_filter.rs`).
+
+- **Hook.** `CodecBackend::row_filter() -> Option<RowFilter { lag, reach_above }>`
+  and `filter_superblock_row(source, recon, row)`. `FilterPass` (one per coding,
+  in `code_picture` / `code_repeat_picture`) filters row r once row r + lag is
+  coded and the rest after the last block, before `end_frame`. A backend
+  without a row filter keeps `filter_frame`, called by the same pass.
+- **Lag instead of line buffers.** Lag 1 keeps the row above unfiltered while
+  the next row is coded, which is all intra prediction reads (H.264, VP9). A
+  filter that must run closer, or a later stage that needs pre-filter lines
+  of the row above (CDEF, LR, ALF), keeps its own line buffers.
+- **Borders.** For a reference picture the pass extends borders band by band
+  as lines settle (`reach_above` lines above the last filtered row are still
+  open; `Picture::extend_border_rows`); `ReferencePool::finish` skips its
+  whole-picture extension when the backend has a row filter.
+- **Frame-end measurements.** VP9's chroma error ratio runs in the last row's
+  call. The engine's frame-end recon measurements (luma MSE for rate control
+  and inheritance, the HQ-frame SSE, resolution evidence) are conditional and
+  still read the whole picture after coding.
+- **Codecs.** H.264 (6237b3ec1, f8e8c8532): lag 1, reach 3, `deblock_mb_row`,
+  the threshold table built once per slice. VP9: lag 1, reach 14
+  (`loopfilter::apply_row`). HEVC, AV1, AV2 and VVC still use `filter_frame`.
+- **Gotcha.** `reach_above` counts chroma lines as the luma lines they cover:
+  VP9's 16-wide chroma edges change 7 chroma lines (14 luma); a reach of 7
+  extended reference borders too early and 23/387 VP9 streams differed.
+- **Cost.** H.264, crowd 720p, 31 f, CBR 600, x86 callgrind: veryfast +0.06 %,
+  medium +0.04 % instructions (banded border extension and the row hook;
+  the deblocking itself is unchanged).

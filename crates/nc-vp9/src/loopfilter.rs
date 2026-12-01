@@ -1,4 +1,5 @@
-//! VP9 in-loop deblocking of a finished frame (VP9 §8.8; libvpx
+//! VP9 in-loop deblocking, one superblock row at a time a row behind
+//! coding (`nc_encoder::RowFilter`; VP9 §8.8; libvpx
 //! `vp9_loopfilter.c` `vp9_filter_block_plane_non420` and
 //! `vpx_dsp/loopfilter.c`, BSD-3-Clause, see `THIRD_PARTY.md`).
 //!
@@ -14,6 +15,7 @@
 use nc_common::{Picture, Plane, PlaneIndex};
 use nc_dsp::{Vp9FilterLimits as Limits, Vp9FilterWidth as Width};
 
+use crate::header::FrameHeader;
 use crate::segmentation::MAX_SEGMENTS;
 use crate::transform::TxSize;
 use crate::types::{MI_PER_SUPERBLOCK, MI_SIZE, ModeInfo, ModeInfoGrid, uv_tx_size};
@@ -146,32 +148,42 @@ fn unit_edges(
     }
 }
 
-/// Deblock `recon` in place with frame filter `level`, adjusted per block
-/// by `segment_levels` (each segment's level) when segmentation is on.
-pub(crate) fn apply(
+/// Luma lines above a superblock row's top edge its filtering can change,
+/// counting the chroma lines it changes in luma lines: a 16-wide edge
+/// changes its `p` side's 7 lines (`op6..op0`, `vpx_lpf_horizontal_16`),
+/// in chroma too (edges of 32x32 chroma transforms), so 14 luma lines.
+pub(crate) const REACH_ABOVE: usize = 14;
+
+/// Deblock superblock row `sb_row` (64 luma lines) of `recon` in place with
+/// `header`'s filter level and sharpness, adjusted per block by each
+/// segment's level when segmentation is on. Rows filtered in order give
+/// the frame's raster order: a row changes its own samples and the bottom
+/// [`REACH_ABOVE`] lines of the row above.
+pub(crate) fn apply_row(
     dsp: &nc_dsp::Dsp,
     recon: &mut Picture,
     grid: &ModeInfoGrid,
-    (level, sharpness): (u8, u8),
-    segment_levels: Option<[u8; MAX_SEGMENTS]>,
+    header: &FrameHeader,
+    sb_row: usize,
 ) {
+    let level = header.filter_level;
     if level == 0 {
         return;
     }
-    let levels = segment_levels.unwrap_or([level; MAX_SEGMENTS]);
-    let limits = levels.map(|level| Limits::with_sharpness(level, sharpness));
-    for sb_row in (0..grid.rows).step_by(MI_PER_SUPERBLOCK) {
-        for sb_col in (0..grid.cols).step_by(MI_PER_SUPERBLOCK) {
-            for plane in PlaneIndex::ALL {
-                filter_superblock(
-                    dsp,
-                    recon.plane_mut(plane),
-                    plane,
-                    grid,
-                    (sb_row, sb_col),
-                    (&levels, &limits),
-                );
-            }
+    let levels = header.segmentation.active_filter_levels(level);
+    let levels = levels.unwrap_or([level; MAX_SEGMENTS]);
+    let limits = levels.map(|level| Limits::with_sharpness(level, header.sharpness));
+    let mi_row = sb_row * MI_PER_SUPERBLOCK;
+    for sb_col in (0..grid.cols).step_by(MI_PER_SUPERBLOCK) {
+        for plane in PlaneIndex::ALL {
+            filter_superblock(
+                dsp,
+                recon.plane_mut(plane),
+                plane,
+                grid,
+                (mi_row, sb_col),
+                (&levels, &limits),
+            );
         }
     }
 }

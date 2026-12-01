@@ -22,8 +22,8 @@ use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, Mv as EngineMv, PredictionMode,
-    QuantParams, ReferenceChoice, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    copy_zero_vector_prediction, spatial::layer_slot_offset,
+    QuantParams, ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
+    StaticSkipTest, copy_zero_vector_prediction, spatial::layer_slot_offset,
 };
 
 use crate::bool_coder::BitSink;
@@ -41,8 +41,8 @@ use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, TxSize};
 use crate::tree;
 use crate::types::{
-    InterMode, IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo, ModeInfoGrid, Mv,
-    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+    InterMode, IntraMode, MI_LOG2, MI_PER_SUPERBLOCK, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo,
+    ModeInfoGrid, Mv, SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
 };
 use crate::{loopfilter, motion};
 use nc_encoder::segment_quantizers::SegmentQuantizers;
@@ -2120,9 +2120,21 @@ impl CodecBackend for Vp9Backend {
         self.last_block_skipped
     }
 
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        self.loop_filter_frame(recon);
-        if self.measures_chroma_error_ratio() && !self.lossless {
+    // Intra prediction reads only the unfiltered line above a block
+    // (VP9 §8.5.1.1): one superblock row of lag, no line buffer.
+    fn row_filter(&self) -> Option<RowFilter> {
+        Some(RowFilter {
+            lag: 1,
+            reach_above: loopfilter::REACH_ABOVE,
+        })
+    }
+
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        let grid = &self.grids.grid;
+        loopfilter::apply_row(&self.dsp, recon, grid, &self.header, row);
+        // The error ratio measures the filtered frame: after its last row.
+        let last = (row + 1) * MI_PER_SUPERBLOCK >= grid.rows;
+        if last && self.measures_chroma_error_ratio() && !self.lossless {
             self.grids.frame_chroma_error_ratio =
                 nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
@@ -2217,18 +2229,6 @@ impl CodecBackend for Vp9Backend {
 }
 
 impl Vp9Backend {
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        loopfilter::apply(
-            &self.dsp,
-            recon,
-            &self.grids.grid,
-            (self.header.filter_level, self.header.sharpness),
-            self.header
-                .segmentation
-                .active_filter_levels(self.header.filter_level),
-        );
-    }
-
     /// Normative reference picture (when held in `self.store` for a lower
     /// spatial layer's slot referenced by an upper layer) and
     /// `(RefFrameWidth, RefFrameHeight)` for the active reference (`LAST_FRAME`

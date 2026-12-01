@@ -29,10 +29,11 @@ pub struct RowFilter {
     /// samples the coding of a later row reads, or the filter keeps those
     /// samples in line buffers of its own.
     pub lag: usize,
-    /// Luma lines above a row's first line the filtering of that row can
-    /// still change (H.264: 3, the `p` samples of its top edge), and chroma
-    /// lines that cover at most these luma lines. Lines above that are
-    /// final once the row above is filtered.
+    /// Lines above a row's first line the filtering of that row can still
+    /// change, in luma lines, a chroma line counting as the luma lines it
+    /// covers (H.264: 3, the luma `p` samples of its top edge; VP9: 14, a
+    /// 16-wide chroma edge's 7 chroma lines). Lines above that are final
+    /// once the row above is filtered, and their borders are extended.
     pub reach_above: usize,
 }
 
