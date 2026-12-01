@@ -114,6 +114,13 @@ impl<'a> BitReader<'a> {
     /// # Errors
     /// Rejects truncation and values outside `u32`.
     pub fn read_ue(&mut self) -> Result<u32> {
+        u32::try_from(self.read_code_num()?)
+            .map_err(|_| DecodeError::Malformed("exp-Golomb overflow"))
+    }
+
+    /// The exp-Golomb `codeNum` (H.264 §9.1), up to 32 leading zeros: wider
+    /// than `u32` for `se(v)` of `i32::MIN` (codeNum 2^32).
+    fn read_code_num(&mut self) -> Result<u64> {
         let mut zeros = 0;
         while !self.read_bit()? {
             zeros += 1;
@@ -121,9 +128,7 @@ impl<'a> BitReader<'a> {
                 return Err(DecodeError::Malformed("exp-Golomb overflow"));
             }
         }
-        let suffix = u64::from(self.read_bits(zeros)?);
-        u32::try_from(((1_u64 << zeros) - 1) + suffix)
-            .map_err(|_| DecodeError::Malformed("exp-Golomb overflow"))
+        Ok(((1_u64 << zeros) - 1) + u64::from(self.read_bits(zeros)?))
     }
 
     /// Read `ue(v)` syntax whose semantics bound it to `0..=max`, so the
@@ -142,8 +147,9 @@ impl<'a> BitReader<'a> {
     /// # Errors
     /// Rejects truncation and values outside `i32`.
     pub fn read_se(&mut self) -> Result<i32> {
-        let code = self.read_ue()?;
-        let magnitude = i64::from(code.div_ceil(2));
+        let code = self.read_code_num()?;
+        let magnitude = i64::try_from(code.div_ceil(2))
+            .map_err(|_| DecodeError::Malformed("signed exp-Golomb overflow"))?;
         let value = if code.is_multiple_of(2) {
             -magnitude
         } else {
@@ -156,12 +162,14 @@ impl<'a> BitReader<'a> {
     /// # Errors
     /// Returns `Truncated` when a field is incomplete.
     pub fn read_uvlc(&mut self) -> Result<u32> {
-        let mut zeros = 0;
+        // Every leading zero and the terminating one are read even past 32;
+        // only then does the sentinel skip the value bits.
+        let mut zeros = 0_u32;
         while !self.read_bit()? {
-            zeros += 1;
-            if zeros == 32 {
-                return Ok(u32::MAX);
-            }
+            zeros = zeros.saturating_add(1);
+        }
+        if zeros >= 32 {
+            return Ok(u32::MAX);
         }
         Ok(((1_u32 << zeros) - 1) + self.read_bits(zeros)?)
     }
@@ -341,7 +349,18 @@ mod tests {
         reader.trailing_bits().unwrap();
         assert_eq!(BitReader::new(&[0x81, 0x02]).read_leb128().unwrap(), 257);
         assert!(BitReader::new(&[0x80; 8]).read_leb128().is_err());
-        assert_eq!(BitReader::new(&[0; 4]).read_uvlc().unwrap(), u32::MAX);
+        assert!(BitReader::new(&[0; 4]).read_uvlc().is_err());
+    }
+
+    /// AV1 §4.10.3 reads every leading zero and the terminating one before
+    /// the 32-zero sentinel: 33 zeros, the one, then the next field's `1`.
+    /// The reader used to stop at the 32nd zero, misaligning what followed.
+    #[test]
+    fn uvlc_sentinel_consumes_its_zeros_and_one() {
+        let bytes = [0, 0, 0, 0, 0b0110_0000];
+        let mut reader = BitReader::new(&bytes);
+        assert_eq!(reader.read_uvlc().unwrap(), u32::MAX);
+        assert!(reader.read_bit().unwrap());
     }
 
     #[test]

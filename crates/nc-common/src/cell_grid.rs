@@ -43,8 +43,11 @@ pub fn fill_rect<T: Copy>(
     if row >= last_row {
         return;
     }
+    let width = (col + width).min(cols).saturating_sub(col);
+    if width == 0 {
+        return;
+    }
     let first = row * cols + col;
-    let width = (col + width).min(cols) - col;
     cells[first..first + width].fill(value);
     for r in row + 1..last_row {
         cells.copy_within(first..first + width, r * cols + col);
@@ -97,6 +100,17 @@ pub fn restore_rect<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block starting right of the grid used to underflow its clipped
+    /// width (a panic) instead of filling nothing, as `save_rect` does.
+    #[test]
+    fn fill_right_of_the_grid_is_empty() {
+        let (cols, rows) = (4, 2);
+        let mut cells = vec![0u8; cols * rows];
+        fill_rect(&mut cells, (cols, rows), (0, 4), (2, 2), 7);
+        fill_rect(&mut cells, (cols, rows), (1, 6), (2, 1), 7);
+        assert!(cells.iter().all(|&c| c == 0));
+    }
 
     #[test]
     fn fills_the_clipped_square_only() {

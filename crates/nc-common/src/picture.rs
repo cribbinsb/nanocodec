@@ -307,10 +307,11 @@ impl<T: Sample> Picture<T> {
     }
 
     fn set_size_in_storage(&mut self, width: usize, height: usize) {
-        let (x, y) = self.format.subsampling();
+        // Chroma of an odd size rounds up, as allocated.
+        let (chroma_width, chroma_height) = self.format.chroma_size((width, height));
         self.planes[0].set_size_in_storage(width, height);
         for chroma in &mut self.planes[1..] {
-            chroma.set_size_in_storage(width >> x, height >> y);
+            chroma.set_size_in_storage(chroma_width, chroma_height);
         }
     }
 
@@ -351,6 +352,24 @@ impl<T: Sample> Picture<T> {
 #[cfg(test)]
 mod tests {
     use super::{ChromaFormat, Picture, PlaneIndex};
+
+    /// Extending an odd-sized picture and dropping the extension restores
+    /// its chroma as allocated (rounded up); it used to round down,
+    /// shrinking the chroma planes by a sample for good.
+    #[test]
+    fn extension_restores_odd_chroma_sizes() {
+        let mut pic = Picture::<u8>::new(17, 9, 16).unwrap();
+        let before = [PlaneIndex::U, PlaneIndex::V].map(|p| {
+            let view = pic.plane(p).view();
+            (view.width(), view.height())
+        });
+        assert_eq!(before, [(9, 5); 2]);
+        drop(pic.extended(32, 16));
+        for (plane, size) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(before) {
+            let view = pic.plane(plane).view();
+            assert_eq!((view.width(), view.height()), size);
+        }
+    }
 
     #[test]
     fn replicate_beyond_copies_the_last_column_and_row() {
