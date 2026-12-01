@@ -96,6 +96,7 @@ TESTS = (
     PageTest("layout-stability.py", ("web/styles.css", "web/analysis-view.js", "web/link-panel.js")),
     PageTest("rtp-layer-switch.py", ("web/rtp-link.js", "web/link-panel.js", "web/decode-worker.js")),
     PageTest("compare-tools.py", ("web/deltas.js", "web/mirror.js", "web/view-zoom.js", "web/layout.js")),
+    PageTest("mp4-formats.py", ("web/mp4.js", "web/clip-source.js", "web/tests/data/")),
 )
 
 

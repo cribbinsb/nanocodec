@@ -66,11 +66,14 @@ are needed: each worker has its own ordinary WASM memory.
   camera, and showing it again restarts. When a comparison stops by itself (a local
   file's end, a failure), the Pause button becomes Play again / Restart.
 - **Top bar:** the source (Sample clip / Test scene / Webcam / Video file), the clip,
-  Pause, and **More**: Step one frame, Request keyframes, Debug report…. Choosing
-  the webcam asks for the camera at once; Video file opens the file chooser and
-  starts on the chosen file. Sample clips loop; local files stop at their end and
-  must be playable by the browser (if one refuses to autoplay, the notice says to
-  press Restart). The input is fitted into each version's resolution with letterboxing.
+  ‹ Pause › (step back, play/pause, step on), Keys (the shortcut panel) and **More**:
+  Request keyframes, Debug report…. Choosing the webcam asks for the camera at once;
+  Video file opens the file chooser and starts on the chosen file (a file can also
+  be dropped on the page). Sample clips loop; local files stop at their end and must
+  be playable by the browser (if one refuses to autoplay, the notice says to press
+  Restart). An MP4 file in H.264, HEVC, AV1 or VP9 is read frame by frame (mp4.js),
+  so it steps exactly as the sample clips do, wherever the browser decodes the codec
+  (`web/tests/mp4-formats.py`); otherwise it is sampled while it plays. The input is fitted into each version's resolution with letterboxing.
 - **Status line:** frames compared and delivered fps, plus "running at 0.6× real
   time, so no frame is skipped" (a clip, slowed) or "below 30 fps: frames are
   skipped" (a webcam) only when it applies. Its tooltip, and the debug report
