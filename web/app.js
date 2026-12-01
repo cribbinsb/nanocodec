@@ -50,9 +50,13 @@ import { parseDemoQuery, parseSceneQuery } from './deep-link.js';
 import { trace, traceTail } from './trace.js';
 import { buildReport, clipSeconds, formatReport, sha256 } from './debug-report.js';
 import { download } from './streams.js';
-import { BUILD, SIMD128 } from './wasm.js';
+import { BUILD, SIMD128, compiledModule } from './wasm.js';
 import { SpeedHint } from './speed-hint.js';
 
+// The codec module (the largest download) starts downloading and compiling now,
+// beside the stream list, the clip and the stream, not after them (wasm.js keeps
+// the one compile; a failure is retried at the start, which reports it).
+compiledModule().catch(() => {});
 const $ = selector => document.querySelector(selector);
 const pauseButton = $('#pause'), stepButton = $('#step');
 const video = $('#input-video'), notice = $('#notice');
@@ -582,9 +586,8 @@ async function start() {
   for (const panel of panels) { panel.reset(panel.config()); panel.analysis.reset(); }
   describeViews();
   try {
-    await prepareSource(token);
-    if (token !== generation) return;
-    await Promise.all(panels.map(panel => panel.prepare()));
+    // The source (a clip's file) and the pre-encoded streams load side by side.
+    await Promise.all([prepareSource(token), ...panels.map(panel => panel.prepare())]);
     if (token !== generation) return;
     if (!exact) frames.reset(kind, kind === 'clip' ? clip.fps : SOURCE_FPS, sceneId);
     const loopLength = (exact ?? frames).loopLength;
@@ -736,8 +739,11 @@ function pipelineState() {
   const deliveryRate = delivered > 1 ? (delivered - 1) * 1000 / Math.max(now - firstDeliveredAt, 1) : 0;
   return { deliveredFps: deliveryRate, targetFps: targetFps(), stages: stages(), summary: deliveryRate ? stageLine(deliveryRate) : null };
 }
-/** The source changed (or the clip): stop at once, and restart on it (a video file once one is chosen). */
-function sourceChanged(next) {
+/**
+ * The source changed (or the clip): stop at once, and restart on it (a video file once one is
+ * chosen). `now`: start at once instead of after RESTART_DELAY_MS (the page's opening: no burst to wait out).
+ */
+function sourceChanged(next, now = false) {
   // A held comparison stays paused, on the new source's first frame.
   const held = heldTick() !== null;
   stop(); kind = next; message();
@@ -760,7 +766,7 @@ function sourceChanged(next) {
   clipCredit.textContent = clip.credit; clipCredit.title = clip.notice ?? '';
   $('#session-stats').textContent = 'Starting…';
   describeViews();
-  scheduleRestart(`source ${kind}`);
+  if (now) start(); else scheduleRestart(`source ${kind}`);
 }
 // Video file: the comparison changes only once a file is chosen (cancelling the picker keeps the
 // current one), unless a file was chosen before, which plays again while the picker is open.
@@ -868,7 +874,7 @@ async function openPage() {
   const linkedScene = SCENES.find(scene => scene.id === parseSceneQuery(location.search));
   if (linkedScene) { sceneId = linkedScene.id; scenePicker.value = sceneId; }
   const opening = linkedScene ? 'scene' : 'clip';
-  if (await openLink()) { sourceChanged(opening); return; }
+  if (await openLink()) { sourceChanged(opening, true); return; }
   if (!LIVE_VIEWS && !linkedScene) {
     try {
       await panels[0].showStream(OPENING_STREAM);
@@ -879,6 +885,6 @@ async function openPage() {
       panels[0].goLive();
     }
   }
-  sourceChanged(opening);
+  sourceChanged(opening, true);
 }
 openPage();

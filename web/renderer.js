@@ -120,7 +120,8 @@ class CpuRenderer {
     }
     // A frame coded smaller than the stream: scaled to the canvas (bilinear).
     this.scratch ??= document.createElement('canvas');
-    this.scratch.width = image.width; this.scratch.height = image.height;
+    // Resizing a canvas reallocates it even at the same size: only when the frame's size changed.
+    if (this.scratch.width !== image.width || this.scratch.height !== image.height) { this.scratch.width = image.width; this.scratch.height = image.height; }
     this.scratch.getContext('2d').putImageData(image, 0, 0);
     this.context.imageSmoothingEnabled = true;
     this.context.drawImage(this.scratch, 0, 0, canvas.width, canvas.height);

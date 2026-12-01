@@ -104,8 +104,13 @@ function analysisRecords() {
   return new Int16Array(wasm.memory.buffer, offset, decoder.analysis_length).slice().buffer;
 }
 // MS-SSIM (analysis mode): the metrics worker, whether it is scoring a frame,
-// and the newest frame waiting for it ({ tick, width, height, reference, distorted }).
+// and the newest frame waiting for it ({ tick, width, height }, its lumas in `scoreLuma`).
 let metrics = null, metricsBusy = false, nextScore = null;
+// The newest shown frame's luma and its source's, copied here every frame (the decoder
+// and the source move on) into the same two buffers, which go to the metrics worker
+// once a second and come back with the score: no allocation per frame (two 0.9 MB
+// copies a 720p frame once were ~110 MB/s of garbage for two views at 30 fps).
+let scoreLuma = { reference: null, distorted: null };
 /**
  * A score starts at most this often (ms), whatever the frame rate: each costs
  * ~110 ms of CPU at 720p, which competes with the encoders and decoders on a
@@ -122,6 +127,8 @@ function startMetrics(wasmModule) {
   metrics.onmessage = ({ data }) => {
     if (data.type === 'error') { self.postMessage(data); return; }
     self.postMessage({ type: 'ms-ssim', tick: data.tick, value: data.value, ms: data.ms });
+    // The scored buffers come back for the next copies, unless a newer frame took new ones meanwhile.
+    if (!scoreLuma.reference) scoreLuma = { reference: new Uint8Array(data.reference), distorted: new Uint8Array(data.distorted) };
     metricsBusy = false;
     sendScore();
   };
@@ -133,10 +140,11 @@ function queueScore(tick, source) {
   const width = decoder.error_map_width, height = decoder.error_map_height;
   // After the frame's psnr call: the scored size is the source's. The copy may grow
   // WASM memory (detaching older views), so the view is made after it.
-  const offset = decoder.scored_luma();
-  const distorted = new Uint8Array(wasm.memory.buffer, offset, width * height).slice();
-  const reference = new Uint8Array(source, 0, width * height).slice();
-  nextScore = { tick, width, height, reference: reference.buffer, distorted: distorted.buffer };
+  const offset = decoder.scored_luma(), length = width * height;
+  if (scoreLuma.reference?.length !== length) scoreLuma = { reference: new Uint8Array(length), distorted: new Uint8Array(length) };
+  scoreLuma.distorted.set(new Uint8Array(wasm.memory.buffer, offset, length));
+  scoreLuma.reference.set(new Uint8Array(source, 0, length));
+  nextScore = { tick, width, height };
   sendScore();
 }
 /** Hand the metrics worker the waiting frame if it is free and its slot has come (SCORE_INTERVAL_MS). */
@@ -149,8 +157,8 @@ function sendScore() {
   }
   lastScoreAt = performance.now();
   metricsBusy = true;
-  const score = nextScore;
-  nextScore = null;
+  const { reference, distorted } = scoreLuma, score = { ...nextScore, reference: reference.buffer, distorted: distorted.buffer };
+  nextScore = null; scoreLuma = { reference: null, distorted: null };
   metrics.postMessage({ type: 'score', ...score }, [score.reference, score.distorted]);
 }
 /** The PSNR map of the decoder's latest frame against `result`'s source, scored last (null without analysis or a source). */

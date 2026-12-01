@@ -4,7 +4,8 @@
 // one with analysis on and sends it the newest shown frame's luma and its
 // source luma at most once a second (decode-worker.js `queueScore`,
 // SCORE_INTERVAL_MS): frames shown meanwhile are skipped, and the last one
-// shown (a paused frame) is always scored. Each score goes back with the tick it belongs to.
+// shown (a paused frame) is always scored. Each score goes back with the tick it belongs to,
+// and with the two luma buffers, which the decode worker reuses for its next copies.
 import { MODULE_URL } from './wasm.js';
 
 let module = null;
@@ -23,7 +24,8 @@ self.onmessage = async ({ data: message }) => {
     await ready;
     const start = performance.now();
     const value = module.ms_ssim_luma(new Uint8Array(message.reference), new Uint8Array(message.distorted), message.width, message.height) ?? null;
-    self.postMessage({ type: 'scored', tick: message.tick, value, ms: performance.now() - start });
+    self.postMessage({ type: 'scored', tick: message.tick, value, ms: performance.now() - start,
+      reference: message.reference, distorted: message.distorted }, [message.reference, message.distorted]);
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
   }
