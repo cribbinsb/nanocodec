@@ -344,7 +344,9 @@ impl HevcBackend {
         let src = src
             .sub_view(block.x, block.y, n, n)
             .expect("block inside the picture");
-        let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], n, n, block.size())
+        // The CU's prediction rows are `block.size()` apart; its first
+        // transform block is the top-left n x n of them.
+        let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], block.size(), n, n)
             .expect("CU prediction");
         let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
         let inter_cost = self.dsp.satd(size, &src, &pred) as f32
