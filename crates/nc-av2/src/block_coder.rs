@@ -198,6 +198,10 @@ struct CachedLuma {
     reference: u8,
 }
 
+/// The rank of the primary reference (`ReferenceChoice::single_index`):
+/// the only one the partition planner's statistics measure.
+const PRIMARY_RANK: u8 = 0;
+
 /// How RD-trial rate estimates use the tile's adaptive models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EstimateModels {
@@ -1144,6 +1148,10 @@ pub(crate) struct BlockCoder {
     /// The engine's exact luma prediction of the block it is about to code
     /// ([`Self::cache_luma`]), reused instead of predicting it again.
     cached_luma: Option<(CachedLuma, u32)>,
+    /// The partition planner's luma SSE of the block it is about to code
+    /// predicted from the primary reference with a whole-sample vector
+    /// ([`Self::cache_planned_luma`]): its position, side, vector and SSE.
+    planned_luma: Option<(CachedLuma, u32)>,
     /// The reference rank the engine is deciding for, and the next inter
     /// block predicts from ([`Self::select_reference`]).
     reference: u8,
@@ -1278,6 +1286,7 @@ impl BlockCoder {
             skip_second: Vec::new(),
             compound: crate::prediction::CompoundScratch::default(),
             cached_luma: None,
+            planned_luma: None,
             reference: 0,
             cached_luma_samples: Vec::with_capacity(MAX_PLANE_AREA),
             filter_trial: vec![0; MAX_PLANE_AREA],
@@ -4168,6 +4177,26 @@ impl BlockCoder {
                 return Ok(chosen);
             }
         };
+        let plane_sse = self.predict_known(reference, source, filter, (x, y), size, mv)?;
+        Ok((filter, plane_sse))
+    }
+
+    /// Predict every plane of the inter block into `self.prediction` with
+    /// `filter`, returning each plane's prediction error. Luma the engine
+    /// already predicted and measured is not measured again: its cached
+    /// exact prediction ([`Self::cache_luma`], taken without a copy), or a
+    /// whole-sample primary prediction inside the reference, which is the
+    /// plain copy of the reference block the planner measured
+    /// ([`Self::cache_planned_luma`]; `prediction::predict_into`).
+    fn predict_known(
+        &mut self,
+        reference: &Picture,
+        source: &Picture,
+        filter: InterpFilter,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+    ) -> Result<[u64; 3]> {
         let key = CachedLuma {
             position: (x, y),
             size,
@@ -4175,12 +4204,12 @@ impl BlockCoder {
             filter,
             reference: self.reference,
         };
-        let known_luma_sse = self
+        let cached_sse = self
             .cached_luma
             .take()
             .filter(|(cached, _)| *cached == key)
             .map(|(_, sse)| u64::from(sse));
-        if known_luma_sse.is_some() {
+        let known_luma_sse = if cached_sse.is_some() {
             // The cache becomes the luma prediction (no copy); the old
             // prediction buffer takes the next block's cache.
             std::mem::swap(&mut self.prediction[LUMA], &mut self.cached_luma_samples);
@@ -4193,9 +4222,11 @@ impl BlockCoder {
                 mv,
                 &[PlaneIndex::U, PlaneIndex::V],
             )?;
+            cached_sse
         } else {
             self.predict(reference, filter, (x, y), size, mv, &PlaneIndex::ALL)?;
-        }
+            self.planned_luma_sse(reference, (x, y), size, mv)
+        };
         let plane_sse = prediction_distortion(
             &self.quantizer.dsp,
             source,
@@ -4204,7 +4235,72 @@ impl BlockCoder {
             &self.prediction,
             known_luma_sse,
         );
-        Ok((filter, plane_sse))
+        debug_assert_eq!(
+            plane_sse,
+            prediction_distortion(
+                &self.quantizer.dsp,
+                source,
+                (x, y),
+                size,
+                &self.prediction,
+                None
+            )
+        );
+        Ok(plane_sse)
+    }
+
+    /// The planner's luma SSE of the block at `(x, y)` of side `size` with
+    /// vector `mv`, when its prediction is the copy of the primary
+    /// reference's block the planner measured: a whole-sample vector to a
+    /// block inside the reference (outside it, prediction extends the edge).
+    fn planned_luma_sse(
+        &mut self,
+        reference: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+    ) -> Option<u64> {
+        let (planned, sse) = self.planned_luma.take()?;
+        if planned.position != (x, y)
+            || planned.size != size
+            || planned.mv != mv
+            || self.reference != planned.reference
+            || mv.0 % LUMA_WHOLE_SAMPLE != 0
+            || mv.1 % LUMA_WHOLE_SAMPLE != 0
+        {
+            return None;
+        }
+        let luma = reference.plane(PlaneIndex::Y);
+        let left = x as i64 + i64::from(mv.1 / LUMA_WHOLE_SAMPLE);
+        let top = y as i64 + i64::from(mv.0 / LUMA_WHOLE_SAMPLE);
+        let inside = left >= 0
+            && top >= 0
+            && left + size as i64 <= luma.width() as i64
+            && top + size as i64 <= luma.height() as i64;
+        inside.then_some(u64::from(sse))
+    }
+
+    /// Keep the partition planner's luma SSE of the block at `(x, y)` of
+    /// side `size`, predicted from the primary reference with the
+    /// whole-sample vector `mv`, for the block's coding
+    /// ([`Self::planned_luma_sse`] says when it applies).
+    pub fn cache_planned_luma(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        sse: u32,
+    ) {
+        // Every filter predicts a whole-sample vector alike, so the key's
+        // filter is a placeholder that `planned_luma_sse` does not read.
+        let key = CachedLuma {
+            position: (x, y),
+            size,
+            mv,
+            filter: InterpFilter::Regular,
+            reference: PRIMARY_RANK,
+        };
+        self.planned_luma = Some((key, sse));
     }
 
     /// Keep the engine's exact luma prediction of the block at `(x, y)` with
@@ -4255,22 +4351,8 @@ impl BlockCoder {
         mv: (i32, i32),
         context: usize,
     ) -> Result<(InterpFilter, [u64; 3])> {
-        self.predict(
-            reference,
-            InterpFilter::Regular,
-            (x, y),
-            size,
-            mv,
-            &PlaneIndex::ALL,
-        )?;
-        let mut plane_sse = prediction_distortion(
-            &self.quantizer.dsp,
-            source,
-            (x, y),
-            size,
-            &self.prediction,
-            None,
-        );
+        let mut plane_sse =
+            self.predict_known(reference, source, InterpFilter::Regular, (x, y), size, mv)?;
         let bits = self.filter_symbols.bits(&self.writer, context);
         let symbol_cost = |filter: InterpFilter| {
             let symbol = InterpFilter::SWITCHABLE

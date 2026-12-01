@@ -1464,10 +1464,12 @@ impl CodecBackend for Av2Backend {
         prediction: &[u8],
         stats: nc_dsp::Variance,
     ) {
-        // Only a fixed frame filter predicts every block with this kernel;
-        // switchable blocks choose theirs while coding.
-        let FrameFilter::Fixed(frame_filter) = self.frame_filter else {
-            return;
+        // A fixed frame filter predicts every block with this kernel; a
+        // switchable block's filter search starts from regular, the kernel
+        // the engine ranks with there (`luma_filter`).
+        let frame_filter = match self.frame_filter {
+            FrameFilter::Fixed(filter) => filter,
+            FrameFilter::Switchable => InterpFilter::Regular,
         };
         if frame_filter.kernel() != filter {
             return;
@@ -1480,6 +1482,13 @@ impl CodecBackend for Av2Backend {
             prediction,
             stats.sse,
         );
+    }
+
+    const REUSE_PLANNED_LUMA_STATS: bool = true;
+
+    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: Mv, stats: nc_dsp::Variance) {
+        self.coder()
+            .cache_planned_luma((block.x, block.y), block.size(), to_av2(mv), stats.sse);
     }
 
     fn lambda(&self) -> f32 {
