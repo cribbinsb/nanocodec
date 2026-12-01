@@ -409,6 +409,10 @@ struct Scratch {
     coefficients: Vec<i16>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
+    /// The luma statistics of `prediction` against the source, when the
+    /// engine or the filter search already measured that exact prediction,
+    /// keyed by the block's origin and side.
+    prediction_luma: Option<((usize, usize, usize), nc_dsp::Variance)>,
     /// One block's luma prediction while choosing its filter, and the best
     /// one so far.
     filter_trial: Vec<u8>,
@@ -724,6 +728,13 @@ pub struct Vp9Backend {
     /// reference (`(row, col, log2_size, secondary_ref)`).
     refs: Option<BlockRefs>,
     ranked_luma: Option<RankedLuma>,
+    /// The luma statistics of `ranked_luma_samples` against the source, as
+    /// the engine measured them.
+    ranked_luma_stats: nc_dsp::Variance,
+    /// The partition planner's luma statistics of a whole-sample primary
+    /// prediction (`CodecBackend::reuse_planned_luma_stats`): the block's
+    /// origin and side, its VP9 vector and the statistics.
+    planned_luma: Option<((usize, usize, usize), Mv, nc_dsp::Variance)>,
     /// The next leaf's choices, from a replayed coding.
     replay_choices: Option<Vp9LeafChoices>,
     /// The choices of the leaf coded last.
@@ -1216,6 +1227,8 @@ impl CodecBackend for Vp9Backend {
             writer: TileRecorder::default(),
             refs: None,
             ranked_luma: None,
+            ranked_luma_stats: nc_dsp::Variance::default(),
+            planned_luma: None,
             replay_choices: None,
             coded_choices: None,
             ranked_luma_samples: Vec::new(),
@@ -1225,6 +1238,7 @@ impl CodecBackend for Vp9Backend {
                 residual: vec![0; MAX_TX_AREA],
                 coefficients: vec![0; MAX_TX_AREA],
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
+                prediction_luma: None,
                 best_recon: vec![0; MAX_BLOCK_SAMPLES],
                 filter_trial: vec![0; MAX_BLOCK_AREA],
                 filter_best: vec![0; MAX_BLOCK_AREA],
@@ -1407,7 +1421,7 @@ impl CodecBackend for Vp9Backend {
         mv: EngineMv,
         filter: nc_dsp::Filter,
         prediction: &[u8],
-        _stats: nc_dsp::Variance,
+        stats: nc_dsp::Variance,
     ) {
         // Spatial references can be resampled proxies, and near the edge
         // the engine and the bitstream predictor may extend different crops.
@@ -1440,6 +1454,13 @@ impl CodecBackend for Vp9Backend {
         ));
         self.ranked_luma_samples.clear();
         self.ranked_luma_samples.extend_from_slice(prediction);
+        self.ranked_luma_stats = stats;
+    }
+
+    const REUSE_PLANNED_LUMA_STATS: bool = true;
+
+    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: EngineMv, stats: nc_dsp::Variance) {
+        self.planned_luma = Some(((block.x, block.y, block.size()), to_vp9_mv(mv), stats));
     }
 
     /// At the current block's quantizer inside `encode_block` (the engine
@@ -1864,6 +1885,8 @@ impl CodecBackend for Vp9Backend {
         self.final_scratch.begin_frame();
         self.repeat_block = None;
         self.ranked_luma = None;
+        self.planned_luma = None;
+        self.scratch.prediction_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         if past_independent {
             // `vp9_setup_past_independence` resets every context.
@@ -2049,6 +2072,7 @@ impl CodecBackend for Vp9Backend {
             skip && info.inter.is_some_and(|(mode, _)| mode != InterMode::New);
         self.refs = None;
         self.ranked_luma = None;
+        self.planned_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         self.coding_q_idx = self.header.base_q_idx;
     }
@@ -2612,19 +2636,21 @@ impl Vp9Backend {
     /// The block's interpolation filter: the frame's, or with switchable
     /// filters the one whose luma prediction costs least (SSE plus
     /// lambda-weighted filter bits). A whole-sample vector predicts the same
-    /// with every filter, so it takes the cheapest symbol.
+    /// with every filter, so it takes the cheapest symbol. With a search, the
+    /// winner's luma prediction is left in `scratch.filter_best` and its
+    /// statistics are returned.
     fn choose_filter(
         &mut self,
         source: &Picture,
         (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         mv: Mv,
-    ) -> (nc_dsp::Vp9Filter, bool) {
+    ) -> (nc_dsp::Vp9Filter, Option<nc_dsp::Variance>) {
         if let Some(filter) = self.header.interp_filter {
-            return (filter, false);
+            return (filter, None);
         }
         if let Some(random) = &mut self.random {
-            return (random.block_filter(), false);
+            return (random.block_filter(), None);
         }
         let ctx = contexts::switchable_interp(&self.grids.grid, position.row, position.col);
         let bits = self.mode_costs.switchable[ctx];
@@ -2634,7 +2660,7 @@ impl Vp9Backend {
             unscaled && mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
         if whole_sample {
             let cheapest = nc_encoder::cheapest_filter_symbol(&bits);
-            return (contexts::symbol_filter(cheapest), false);
+            return (contexts::symbol_filter(cheapest), None);
         }
         let side = position.size * MI_SIZE;
         let (x, y) = (
@@ -2657,6 +2683,7 @@ impl Vp9Backend {
         // block's prediction does not filter it again. Regular (symbol 0)
         // is predicted first and starts the shared search.
         let mut search: Option<(nc_encoder::InterpFilterSearch<nc_dsp::Vp9Filter>, f32)> = None;
+        let mut best_stats = nc_dsp::Variance::default();
         for (symbol, &symbol_bits) in bits.iter().enumerate() {
             let filter = contexts::symbol_filter(symbol);
             if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
@@ -2687,8 +2714,14 @@ impl Vp9Backend {
                 );
                 trial
             };
-            let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
-            let sse = self.dsp.variance(size, &src, &pred).sse as f32;
+            // The engine measured its cached prediction already.
+            let stats = if cached {
+                self.ranked_luma_stats
+            } else {
+                let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+                self.dsp.variance(size, &src, &pred)
+            };
+            let sse = stats.sse as f32;
             let cost = sse + lambda * symbol_bits;
             let better = if let Some((search, _)) = &mut search {
                 search.offer(filter, f64::from(cost))
@@ -2706,6 +2739,7 @@ impl Vp9Backend {
                 true
             };
             if better {
+                best_stats = stats;
                 if cached {
                     self.scratch.filter_best[..side * side].copy_from_slice(prediction);
                 } else {
@@ -2717,7 +2751,7 @@ impl Vp9Backend {
             }
         }
         let (search, _) = search.expect("regular is always tried");
-        (search.best(), true)
+        (search.best(), Some(best_stats))
     }
 
     /// Chroma rounding for a block quantized with `block`
@@ -3190,7 +3224,13 @@ impl Vp9Backend {
             offset += n * n;
             let weight = self.distortion_weight(plane);
             coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
-            predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
+            let known = (plane == PlaneIndex::Y)
+                .then(|| self.prediction_luma_stats(block))
+                .flatten();
+            let predicted_stats =
+                known.unwrap_or_else(|| self.dsp.variance(size, &src, &predicted));
+            debug_assert_eq!(predicted_stats, self.dsp.variance(size, &src, &predicted));
+            predicted_total += weight * predicted_stats.sse as f32;
         }
         (coded_total, predicted_total)
     }
@@ -3216,6 +3256,16 @@ impl Vp9Backend {
         }
     }
 
+    /// The luma statistics of the inter prediction of `block` in
+    /// `scratch.prediction` against the source, when already measured
+    /// (exact: the same samples, see `predict_inter_block`).
+    fn prediction_luma_stats(&self, block: &Block) -> Option<nc_dsp::Variance> {
+        self.scratch
+            .prediction_luma
+            .filter(|(key, _)| *key == (block.x, block.y, block.size()))
+            .map(|(_, stats)| stats)
+    }
+
     /// Put the saved inter prediction of `planes` back into `recon`.
     fn restore_prediction(&self, block: &Block, recon: &mut Picture, planes: TrialPlanes) {
         copy_block_in(&self.dsp, block, &self.scratch.prediction, recon, planes);
@@ -3238,7 +3288,11 @@ impl Vp9Backend {
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
             .expect("block inside the source");
-        let sse = self.dsp.variance(size, &src, &pred).sse as f32;
+        let stats = self
+            .prediction_luma_stats(block)
+            .unwrap_or_else(|| self.dsp.variance(size, &src, &pred));
+        debug_assert_eq!(stats, self.dsp.variance(size, &src, &pred));
+        let sse = stats.sse as f32;
         ENERGY_SCALE * sse < energy * (n * n) as f32 * f32::from(self.coding_q_idx)
     }
 
@@ -3763,6 +3817,41 @@ impl Vp9Backend {
             .unwrap_or(plain)
     }
 
+    /// The planner's luma statistics of `block` predicted with the
+    /// whole-sample `mv`, when the block's prediction is the plain copy of
+    /// the engine's primary reference that the planner measured: no held or
+    /// resampled reference, and the referenced block inside the picture
+    /// (outside it, the engine's border and VP9's edge extension may differ).
+    fn planned_luma_stats(
+        &self,
+        block: &Block,
+        position: &BlockPosition,
+        mv: Mv,
+        (held, ref_size): (bool, (usize, usize)),
+    ) -> Option<nc_dsp::Variance> {
+        let (key, vector, stats) = self.planned_luma?;
+        let side = block.size();
+        if key != (block.x, block.y, side)
+            || vector != mv
+            || held
+            || self.spatial.is_some()
+            || self.random.is_some()
+            || self.active_ref != ReferenceChoice::Primary
+            || ref_size != (position.width, position.height)
+            || mv.row % MV_UNITS_PER_SAMPLE != 0
+            || mv.col % MV_UNITS_PER_SAMPLE != 0
+        {
+            return None;
+        }
+        let x = block.x as isize + (mv.col / MV_UNITS_PER_SAMPLE) as isize;
+        let y = block.y as isize + (mv.row / MV_UNITS_PER_SAMPLE) as isize;
+        let inside = x >= 0
+            && y >= 0
+            && x + side as isize <= self.grids.width as isize
+            && y + side as isize <= self.grids.height as isize;
+        inside.then_some(stats)
+    }
+
     fn predict_inter_block(
         &mut self,
         block: &Block,
@@ -3797,21 +3886,26 @@ impl Vp9Backend {
         } else {
             (mode, mv)
         };
-        let (filter, luma_ready) = if let Some((_, filter)) = replayed {
-            (filter, false)
+        let (filter, searched) = if let Some((_, filter)) = replayed {
+            (filter, None)
         } else {
             self.choose_filter(source, (ref_pic, ref_size), position, mv)
         };
         let side = block.size();
+        let planned = self.planned_luma_stats(block, position, mv, (held_pic.is_some(), ref_size));
         let scratch = &mut self.scratch;
         let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
-        let luma = if luma_ready {
-            Some(&scratch.filter_best[..side * side])
+        let (luma, luma_stats) = if let Some(stats) = searched {
+            (Some(&scratch.filter_best[..side * side]), Some(stats))
         } else if ref_size == (position.width, position.height) && self.ranked_luma == Some(key) {
-            Some(&self.ranked_luma_samples[..side * side])
+            (
+                Some(&self.ranked_luma_samples[..side * side]),
+                Some(self.ranked_luma_stats),
+            )
         } else {
-            None
+            (None, planned)
         };
+        scratch.prediction_luma = luma_stats.map(|stats| ((block.x, block.y, side), stats));
         recon::predict_inter(
             &self.dsp,
             &mut self.inter,
@@ -3866,7 +3960,12 @@ impl Vp9Backend {
             let rd_trim = self.rd_trim_lambda(plane);
             let plane_tx = self.plane_tx(block, tx, plane);
             let skip_plane = dropped.includes(plane)
-                || self.plane_skip(block, (plane, plane_tx), &shortcuts, (source, recon));
+                || self.plane_skip(
+                    block,
+                    (plane, plane_tx, intra.is_none()),
+                    &shortcuts,
+                    (source, recon),
+                );
             let quads = if quad_planes && !skip_plane {
                 self.quad_sads(block, (plane, plane_tx), (source, recon))
             } else {
@@ -4107,7 +4206,7 @@ impl Vp9Backend {
     fn plane_skip(
         &self,
         block: &Block,
-        (plane, tx): (PlaneIndex, TxSize),
+        (plane, tx, inter): (PlaneIndex, TxSize, bool),
         shortcuts: &ResidualShortcuts,
         (source, recon): (&Picture, &Picture),
     ) -> bool {
@@ -4129,7 +4228,13 @@ impl Vp9Backend {
             rec.expect("block inside the picture"),
         );
         let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
-        let whole = self.dsp.variance(size, &src, &rec);
+        // An inter block's `recon` holds its prediction here, whose luma the
+        // engine or the filter search may have measured already.
+        let known = (inter && plane == PlaneIndex::Y)
+            .then(|| self.prediction_luma_stats(block))
+            .flatten();
+        let whole = known.unwrap_or_else(|| self.dsp.variance(size, &src, &rec));
+        debug_assert_eq!(whole, self.dsp.variance(size, &src, &rec));
         // libvpx averages the block's sums over its transform blocks.
         let blocks = ((n / tx.side()) * (n / tx.side())) as i64;
         let average = nc_dsp::Variance {
