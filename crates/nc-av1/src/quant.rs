@@ -9,7 +9,7 @@ use crate::transform::TxSize;
 
 /// Magnitude at which an 8-bit dequantised coefficient saturates: AV1
 /// §7.12.3 clips `Dequant` to `[-(1 << (7 + BitDepth)), (1 << (7 + BitDepth)) - 1]`.
-const DEQUANT_SATURATION: i32 = 1 << (7 + 8);
+pub(crate) const DEQUANT_SATURATION: i32 = 1 << (7 + 8);
 
 /// Quantiser steps for one frame (no delta-q, no quantisation matrices).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

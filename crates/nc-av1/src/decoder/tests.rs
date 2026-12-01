@@ -1233,6 +1233,23 @@ fn flat_second_reference_round_trips_and_changes_the_stream() {
 }
 
 #[test]
+fn frame_ids_name_the_second_reference_by_its_own_distance() {
+    // `ref_frame_idx[1..7]` name the second reference's slot, so each
+    // `delta_frame_id_minus_1` must be that slot's distance (§7.20): the
+    // decoder refuses the frame otherwise (dav1d and libaom did, at frame 3,
+    // before 2026-12-01).
+    overlay_packets(
+        &[
+            ("structure.unified", 0.0),
+            ("refs.second", 1.0),
+            ("refs.second_full", 1.0),
+            ("av1.frame_ids", 1.0),
+        ],
+        12,
+    );
+}
+
+#[test]
 fn odd_upscaled_superres_width_is_rejected() {
     // Regression for fuzz crash: superres can downscale an odd `upscaled_width`
     // into an even coded `width`, which `ShownPicture::window` cannot represent.

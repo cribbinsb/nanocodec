@@ -35,7 +35,7 @@ use crate::mvcoding::codable;
 use crate::mvref::{CompoundMvStack, MvStack};
 use crate::predict::{FilterIntraMode, IntraMode};
 use crate::tables::CFL_ALLOWED;
-use crate::txsize::TxSplit;
+use crate::tx_partition::TxSplit;
 
 /// Largest `RefMvIdx` a `NEWMV` block can name (two `drl_mode` symbols).
 const MAX_NEW_INDEX: usize = 2;

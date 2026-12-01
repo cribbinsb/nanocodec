@@ -29,16 +29,18 @@
 //! still runs them on the candidate that wins.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::BlockSize;
+use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, PsyRd, ac_magnitude};
 
 use super::p_intra::InterIntraSearch;
-use super::{Av1Backend, Prediction, skip_context, to_av1_mv, to_engine_mv};
+use super::{
+    Av1Backend, Prediction, quantizer_matrix, skip_context, to_av1_mv, to_engine_mv, valid_av1_mv,
+};
 use crate::inter;
 use crate::intra::LumaIntra;
 use crate::predict::{IntraEdges, IntraMode, dc_value};
 use crate::tables::DC_PRED;
-use crate::transform::TxSize;
+use crate::transform::{TxSize, dequantize_qm};
 
 /// The intra modes the screen tries where the coder searches
 /// (`av1.inter_intra_search` 1 or 2): the smooth and axis-aligned members of
@@ -167,6 +169,9 @@ impl Av1Backend {
         let n = block.size();
         prediction.resize(n * n, 0);
         let priced = match candidate {
+            // A vector outside AV1's range has no code (`mode_bits`
+            // prices it at infinity) and no prediction to price.
+            FinalCandidate::Inter(mv) if valid_av1_mv(mv).is_none() => Some(f32::INFINITY),
             FinalCandidate::Inter(mv) => {
                 self.predict_inter_luma(reference, block, mv, &mut prediction);
                 let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
@@ -249,14 +254,27 @@ impl Av1Backend {
     fn psy_penalty(&mut self, psy: PsyRd, tx: TxSize, nonzero: u32) -> f32 {
         let coded_area = tx.coded_area();
         let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
+        // The weights `residual_rd_cost` quantised with.
+        let matrix = quantizer_matrix(
+            self.frame_qm,
+            PlaneIndex::Y,
+            tx,
+            Av1TxType::DctDct,
+            self.block_q_idx == 0,
+        );
         let scratch = &mut self.scratch;
         let source_ac = ac_magnitude(&scratch.original_coefficients[..coded_area], DC_INDEX);
         let recon_ac = if nonzero == 0 {
             0
         } else {
             let dequant = &mut scratch.dequant[..coded_area];
-            self.dsp
-                .av1_dequantize(&scratch.levels[0][..coded_area], &quantizer, dequant);
+            dequantize_qm(
+                &self.dsp,
+                &scratch.levels[0][..coded_area],
+                &quantizer,
+                matrix,
+                dequant,
+            );
             ac_magnitude(dequant, DC_INDEX)
         };
         let amplitude = 2_f32.powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);

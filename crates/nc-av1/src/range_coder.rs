@@ -634,11 +634,22 @@ impl SymbolWriter {
     /// Choose a reserved literal without changing any adaptive CDF state.
     pub fn set_literal(&mut self, slot: LiteralSlot, bit: bool) {
         self.intervals()[slot.0] = Interval::literal(bit);
+        self.forget_price_from(slot.0);
     }
 
     /// Remove a reserved bit when the frame instead signals one global strength.
     pub fn omit_literal(&mut self, slot: LiteralSlot) {
         self.intervals()[slot.0] = Interval::NOTHING;
+        self.forget_price_from(slot.0);
+    }
+
+    /// The logged symbols from `index` on changed: a [`Self::coded_bits`]
+    /// reading that priced them is stale, even where the log has since grown
+    /// back past it.
+    fn forget_price_from(&mut self, index: usize) {
+        if index < self.priced.0 {
+            self.priced = (0, 0.);
+        }
     }
 
     /// Reserve a place for symbols chosen later ([`Self::span`]).
@@ -802,6 +813,7 @@ impl SymbolWriter {
         let intervals = self.intervals();
         intervals.truncate(mark);
         intervals.extend_from_slice(&tail.intervals);
+        self.forget_price_from(mark);
     }
 
     /// The bits the symbols logged after `mark` cost: `-log2` of each
@@ -836,9 +848,9 @@ impl SymbolWriter {
     /// pending in it, plus any logged symbols priced ([`Self::bits_since`]):
     /// a deferred frame logs all of them, a node trial those after it began.
     /// Each logged symbol is priced once (in-frame rate control reads this
-    /// after every superblock) unless the log was cut back past the last
-    /// reading (a superblock undone), when it is priced afresh. Spans filled
-    /// in later are not in it.
+    /// after every superblock) unless the log was changed before the last
+    /// reading (a superblock undone, a kept coding put back, a literal set),
+    /// when it is priced afresh. Spans filled in later are not in it.
     pub fn coded_bits(&mut self) -> f64 {
         let pending = (self.coder.cnt - CNT_START).max(0);
         let finished = (self.coder.out.len() * 8) as f64 + f64::from(pending);
@@ -945,6 +957,32 @@ mod tests {
             }
         }
         assert_eq!(Interval::NOTHING.width(), PROB_TOP as usize);
+    }
+
+    #[test]
+    fn coded_bits_reprices_symbols_replaced_before_the_last_reading() {
+        let mut writer = SymbolWriter::new_deferred();
+        // Symbol 2 is likelier than symbol 3: it costs fewer bits.
+        let fixed = [30000, 20000, 1000, 0];
+        let mark = writer.mark();
+        let mut cheap = SymbolTail::default();
+        for _ in 0..8 {
+            writer.write_fixed(2, &fixed, 4);
+        }
+        writer.save_after(mark, &mut cheap);
+        let mut costly = SymbolTail::default();
+        writer.restore_after(mark, &costly);
+        for _ in 0..8 {
+            writer.write_fixed(3, &fixed, 4);
+        }
+        writer.save_after(mark, &mut costly);
+        // Read with the costly tail, then put the cheap one back: the log is
+        // as long as when it was priced, but holds other symbols.
+        let costly_bits = writer.coded_bits();
+        writer.restore_after(mark, &cheap);
+        let cheap_bits = writer.coded_bits();
+        assert!(cheap_bits < costly_bits);
+        assert_eq!(cheap_bits, f64::from(writer.bits_since(0)));
     }
 
     #[test]

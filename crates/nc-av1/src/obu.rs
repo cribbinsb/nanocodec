@@ -822,9 +822,12 @@ pub struct FrameId {
     pub lengths: FrameIdLengths,
     /// `current_frame_id` (below 2^`idLen`).
     pub current: u32,
-    /// Inter frames: `DeltaFrameId`, the current id minus the reference
-    /// slot's (1..=2^ the delta length).
+    /// Inter frames: `DeltaFrameId` of `ref_frame_idx[0]`, the current id
+    /// minus the primary reference slot's (1..=2^ the delta length).
     pub reference_delta: u32,
+    /// Inter frames: `DeltaFrameId` of `ref_frame_idx[1..7]`, which name the
+    /// secondary slot ([`SlotUse::secondary`]; the primary's when none).
+    pub secondary_delta: u32,
 }
 
 /// The encoder's frame ids: the next frame's, and each slot's (`RefFrameId`).
@@ -853,18 +856,25 @@ impl FrameIds {
     }
 
     /// The id syntax of the next frame, predicting from `reference_slot`
-    /// unless it is a key frame.
+    /// (`ref_frame_idx[0]`) and `secondary_slot` (`ref_frame_idx[1..7]`,
+    /// `reference_slot` when `None`) unless it is a key frame.
     #[must_use]
-    pub fn syntax(&self, kind: FrameKind, reference_slot: usize) -> FrameId {
+    pub fn syntax(
+        &self,
+        kind: FrameKind,
+        reference_slot: usize,
+        secondary_slot: Option<usize>,
+    ) -> FrameId {
         let range = 1 << self.lengths.id_bits();
-        let reference_delta = match kind {
+        let delta = |slot: usize| match kind {
             FrameKind::Key => 0,
-            FrameKind::Inter => (self.next + range - self.slots[reference_slot]) % range,
+            FrameKind::Inter => (self.next + range - self.slots[slot]) % range,
         };
         FrameId {
             lengths: self.lengths,
             current: self.next,
-            reference_delta,
+            reference_delta: delta(reference_slot),
+            secondary_delta: delta(secondary_slot.unwrap_or(reference_slot)),
         }
     }
 
@@ -947,11 +957,12 @@ impl FrameHeader {
             if let Some(id) = self.frame_id {
                 // The engine bounds every reference to the reach the
                 // lengths were sized for (`nc_encoder::reference_reach`).
-                debug_assert!(
-                    (1..=(1 << id.lengths.delta_bits())).contains(&id.reference_delta),
-                    "reference {} frames back",
-                    id.reference_delta
-                );
+                for delta in [id.reference_delta, id.secondary_delta] {
+                    debug_assert!(
+                        (1..=(1 << id.lengths.delta_bits())).contains(&delta),
+                        "reference {delta} frames back"
+                    );
+                }
             }
             let secondary = self
                 .references
@@ -965,8 +976,14 @@ impl FrameHeader {
                 };
                 w.put_bits(u32::from(slot), 3); // ref_frame_idx[i]
                 if let Some(id) = self.frame_id {
-                    let delta_bits = id.lengths.delta_bits();
-                    w.put_bits(id.reference_delta - 1, delta_bits); // delta_frame_id_minus_1
+                    // §7.20: the delta names the frame slot `ref_frame_idx[i]`
+                    // holds, so the secondary entries take its own distance.
+                    let delta = if i == 0 {
+                        id.reference_delta
+                    } else {
+                        id.secondary_delta
+                    };
+                    w.put_bits(delta - 1, id.lengths.delta_bits()); // delta_frame_id_minus_1
                 }
             }
             if self.size.override_size {
@@ -1105,8 +1122,8 @@ impl FrameHeader {
     }
 
     /// `frame_size_with_refs()` (§5.9.7): `found_ref` on the first
-    /// reference (every `ref_frame_idx` names the same slot) when it has
-    /// this frame's size, else all seven unset and the size coded.
+    /// reference (`LAST_FRAME`, the primary slot) when it has this frame's
+    /// size, else all seven unset and the size coded.
     fn write_frame_size_with_refs(&self, w: &mut BitWriter) {
         if self.size.found_ref {
             w.put_bit(true); // found_ref
@@ -1120,7 +1137,6 @@ impl FrameHeader {
         self.write_render_size(w);
     }
 
-    /// `tile_info()` for a single uniformly spaced tile (AV1 §5.9.15).
     /// `superres_params()` (§5.9.8), coded only when the sequence enables
     /// superres.
     fn write_superres_params(&self, w: &mut BitWriter) {
@@ -1144,6 +1160,7 @@ impl FrameHeader {
         }
     }
 
+    /// `tile_info()` for a single uniformly spaced tile (AV1 §5.9.15).
     fn write_tile_info(&self, w: &mut BitWriter) {
         let mi_cols = 2 * self.width.div_ceil(8);
         let mi_rows = 2 * self.height.div_ceil(8);
@@ -1209,14 +1226,19 @@ mod tests {
             ids.commit(false, SlotMask::only(0));
         }
         // Slot 0 holds frame 3, slot 1 the key (frame 0).
-        assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
-        assert_eq!(ids.syntax(FrameKind::Inter, 1).reference_delta, 4);
-        assert_eq!(ids.syntax(FrameKind::Key, 1).current, 4);
+        assert_eq!(ids.syntax(FrameKind::Inter, 0, None).reference_delta, 1);
+        assert_eq!(ids.syntax(FrameKind::Inter, 1, None).reference_delta, 4);
+        assert_eq!(ids.syntax(FrameKind::Key, 1, None).current, 4);
+        // A secondary reference names its own slot's distance
+        // (`ref_frame_idx[1..7]`); without one it repeats the primary's.
+        let both = ids.syntax(FrameKind::Inter, 0, Some(1));
+        assert_eq!((both.reference_delta, both.secondary_delta), (1, 4));
+        assert_eq!(ids.syntax(FrameKind::Inter, 1, None).secondary_delta, 4);
         for _ in 0..(1 << lengths.id_bits()) {
             ids.commit(false, SlotMask::only(0));
         }
         // The id wraps; the distance does not.
-        assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
+        assert_eq!(ids.syntax(FrameKind::Inter, 0, None).reference_delta, 1);
     }
 
     #[test]

@@ -3,12 +3,12 @@
 //! (`loop_filter_params()`, §5.9.11). The filters are nc-dsp's
 //! [`Dsp::av1_loop_filter_runs`], one call per plane and direction.
 //!
-//! In our subset every transform covers its whole block (`TX_MODE_LARGEST`,
-//! square blocks of 8x8 and up), so every transform edge is a block edge
-//! and the "both sides skipped" exemption (which applies only inside a
-//! block) never fires. There are no segments, no `delta_lf` and
-//! `loop_filter_delta_enabled = 0`, so a plane/direction has one level for
-//! the whole frame. The filter runs on the reconstruction before CDEF; for
+//! Transform edges inside a block come only from an inter block's transform
+//! tree, which a skipped block never codes (§5.11.15: its transform is the
+//! whole block), so the "both sides skipped" exemption (which applies only
+//! inside a block) never fires. Segments carry only `SEG_LVL_ALT_Q`, there
+//! is no `delta_lf` and `loop_filter_delta_enabled = 0`, so a
+//! plane/direction has one level for the whole frame. The filter runs on the reconstruction before CDEF; for
 //! each plane all vertical edges are filtered first, then all horizontal
 //! ones (§7.14.1).
 //!

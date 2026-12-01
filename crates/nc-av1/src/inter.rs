@@ -59,27 +59,74 @@ pub fn predict(
     // The window leaves the extended border: gather it with clamped
     // coordinates (as decoders do).
     let view = reference.view();
-    let (last_x, last_y) = (view.width() as isize - 1, view.height() as isize - 1);
-    let mut gathered = vec![0u8; span * span];
-    for (r, row) in gathered.chunks_exact_mut(span).enumerate() {
-        let src = view.row((y0 + r as isize).clamp(0, last_y) as usize);
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = src[(x0 + c as isize).clamp(0, last_x) as usize];
-        }
-    }
-    let window = PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
-    dsp.predict(Filter::Av1, block, &window, frac_x, frac_y, dst);
+    let last = (view.width() as isize - 1, view.height() as isize - 1);
+    with_clamped_window(&view, (x0, y0), (span, span), last, |window| {
+        dsp.predict(Filter::Av1, block, window, frac_x, frac_y, dst);
+    });
 }
 
-/// Small stack buffer (`1 KiB`) for boundary-clamped scaled windows up to
-/// `32x32` samples (covering `16x16` blocks at any `S0 -> S1` upscale ratio).
-const SMALL_STACK_SPAN: usize = 32 * 32;
-/// Maximum stack buffer (`16 KiB`) for boundary-clamped scaled windows up to
-/// `128x128` samples (covering every `S0 -> S1` upscale window up to `64x64`
-/// blocks — `span <= 71`, `total <= 5041` — and `64x64` downscales up to
-/// `step <= 1792`, `1.75x`, without heap allocation). Larger downscale windows
-/// fall back to `heap`.
-const MAX_STACK_SPAN: usize = 128 * 128;
+/// Stack buffers for boundary-clamped windows, smallest first, so a small
+/// window zeroes only a small buffer: up to `32x32` samples (`16x16` blocks
+/// unscaled or at any `S0 -> S1` upscale ratio); up to `72x72`, every
+/// unscaled window (`64 + 7` samples a side) and every `S0 -> S1` upscale
+/// window; up to `128x128`, `64x64` downscales up to `step <= 1792`
+/// (`1.75x`). Larger downscale windows gather on the heap.
+const STACK_WINDOW_SAMPLES: [usize; 3] = [32 * 32, 72 * 72, 128 * 128];
+
+/// Run `use_window` on the `span` window of `view` at `origin`, its
+/// coordinates clamped to `last` (the spec's `Clip3` of reference
+/// positions), gathered into the smallest buffer that holds it.
+fn with_clamped_window<R>(
+    view: &PlaneView<'_>,
+    origin: (isize, isize),
+    span: (usize, usize),
+    last: (isize, isize),
+    use_window: impl FnOnce(&PlaneView<'_>) -> R,
+) -> R {
+    let window = (origin, span, last);
+    let total = span.0 * span.1;
+    let [small, medium, large] = STACK_WINDOW_SAMPLES;
+    if total <= small {
+        use_window(&gather_clamped(
+            view,
+            window,
+            &mut [0; STACK_WINDOW_SAMPLES[0]][..total],
+        ))
+    } else if total <= medium {
+        use_window(&gather_clamped(
+            view,
+            window,
+            &mut [0; STACK_WINDOW_SAMPLES[1]][..total],
+        ))
+    } else if total <= large {
+        use_window(&gather_clamped(
+            view,
+            window,
+            &mut [0; STACK_WINDOW_SAMPLES[2]][..total],
+        ))
+    } else {
+        use_window(&gather_clamped(view, window, &mut vec![0; total]))
+    }
+}
+
+/// The window `(origin, span, last)` of [`with_clamped_window`], gathered
+/// into `gathered` (`span.0 * span.1` samples) by the shared
+/// [`nc_dsp::emulate_edges`] (AV2's prediction windows use it too).
+fn gather_clamped<'a>(
+    view: &PlaneView<'_>,
+    (origin, span, last): ((isize, isize), (usize, usize), (isize, isize)),
+    gathered: &'a mut [u8],
+) -> PlaneView<'a> {
+    let visible = ((last.0 + 1) as usize, (last.1 + 1) as usize);
+    nc_dsp::emulate_edges(
+        (view.data(), view.stride()),
+        visible,
+        origin,
+        span,
+        (&mut *gathered, span.0),
+    );
+    PlaneView::new(gathered, span.0, span.0, span.1).expect("window covers its samples")
+}
 
 /// [`predict`] from a reference scaled by `sizes` (luma sizes: the
 /// reference's upscaled size and the frame's coded size; AV1 §7.11.3.3).
@@ -108,28 +155,15 @@ pub fn predict_scaled(
         dsp.av1_predict(filters, &window, (size, size), axes, dst);
         return;
     }
-    let view = reference.view();
-    let total = span.0 * span.1;
-    let mut small = [0u8; SMALL_STACK_SPAN];
-    let mut large = [0u8; MAX_STACK_SPAN];
-    let mut heap = Vec::new();
-    let gathered: &mut [u8] = if total <= SMALL_STACK_SPAN {
-        &mut small[..total]
-    } else if total <= MAX_STACK_SPAN {
-        &mut large[..total]
-    } else {
-        heap.resize(total, 0);
-        &mut heap
-    };
-    for (r, row) in gathered.chunks_exact_mut(span.0).enumerate() {
-        let src = view.row((origin.1 + r as isize).clamp(0, last_y) as usize);
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = src[(origin.0 + c as isize).clamp(0, last_x) as usize];
-        }
-    }
-    let window =
-        PlaneView::new(gathered, span.0, span.0, span.1).expect("window covers its samples");
-    dsp.av1_predict(filters, &window, (size, size), axes, dst);
+    with_clamped_window(
+        &reference.view(),
+        origin,
+        span,
+        (last_x, last_y),
+        |window| {
+            dsp.av1_predict(filters, window, (size, size), axes, dst);
+        },
+    );
 }
 
 /// Compound `InterRound1 = 7` unscaled prediction of the `size`x`size` block at
@@ -161,16 +195,10 @@ pub fn predict_compound(
         return;
     }
     let view = reference.view();
-    let (last_x, last_y) = (view.width() as isize - 1, view.height() as isize - 1);
-    let mut gathered = vec![0u8; span * span];
-    for (r, row) in gathered.chunks_exact_mut(span).enumerate() {
-        let src = view.row((y0 + r as isize).clamp(0, last_y) as usize);
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = src[(x0 + c as isize).clamp(0, last_x) as usize];
-        }
-    }
-    let window = PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
-    dsp.predict_compound(Filter::Av1, block, &window, (frac_x, frac_y), dst, size);
+    let last = (view.width() as isize - 1, view.height() as isize - 1);
+    with_clamped_window(&view, (x0, y0), (span, span), last, |window| {
+        dsp.predict_compound(Filter::Av1, block, window, (frac_x, frac_y), dst, size);
+    });
 }
 
 /// Compound `InterRound1 = 7` scaled prediction of the `size`x`size` block at
@@ -199,26 +227,13 @@ pub fn predict_scaled_compound(
         dsp.av1_predict_compound(filters, &window, (size, size), axes, dst, size);
         return;
     }
-    let view = reference.view();
-    let total = span.0 * span.1;
-    let mut small = [0u8; SMALL_STACK_SPAN];
-    let mut large = [0u8; MAX_STACK_SPAN];
-    let mut heap = Vec::new();
-    let gathered: &mut [u8] = if total <= SMALL_STACK_SPAN {
-        &mut small[..total]
-    } else if total <= MAX_STACK_SPAN {
-        &mut large[..total]
-    } else {
-        heap.resize(total, 0);
-        &mut heap
-    };
-    for (r, row) in gathered.chunks_exact_mut(span.0).enumerate() {
-        let src = view.row((origin.1 + r as isize).clamp(0, last_y) as usize);
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = src[(origin.0 + c as isize).clamp(0, last_x) as usize];
-        }
-    }
-    let window =
-        PlaneView::new(gathered, span.0, span.0, span.1).expect("window covers its samples");
-    dsp.av1_predict_compound(filters, &window, (size, size), axes, dst, size);
+    with_clamped_window(
+        &reference.view(),
+        origin,
+        span,
+        (last_x, last_y),
+        |window| {
+            dsp.av1_predict_compound(filters, window, (size, size), axes, dst, size);
+        },
+    );
 }

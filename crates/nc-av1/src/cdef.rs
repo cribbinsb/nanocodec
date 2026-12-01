@@ -227,30 +227,38 @@ pub fn choose_chroma(
         map,
         with_directions,
     );
-    let mut best = ((0, 0), u64::MAX);
-    for strength in std::iter::once((0, 0)).chain(candidates.iter().copied()) {
-        let trial = CdefParams {
-            uv_pri: strength.0,
-            uv_sec: strength.1,
-            ..params
-        };
-        let mut error = 0;
-        for plane in [PlaneIndex::U, PlaneIndex::V] {
-            let unfiltered = recon.plane(plane).view();
-            let (width, height) = (unfiltered.width(), unfiltered.height());
-            let mut filtered = Vec::with_capacity(width * height);
+    // Off leaves the reconstruction as it is; each candidate filters a copy
+    // of it in one buffer per plane, from one filter input per plane.
+    let mut errors = vec![0u64; candidates.len()];
+    let mut off_error = 0;
+    let mut filtered = Vec::new();
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        let unfiltered = recon.plane(plane).view();
+        let reference = source.plane(plane).view();
+        let (width, height) = (unfiltered.width(), unfiltered.height());
+        off_error += sampled_sse(dsp, &unfiltered, &reference, row_step);
+        storage.fill_from(&unfiltered);
+        for (error, &strength) in errors.iter_mut().zip(candidates) {
+            filtered.clear();
             for row in unfiltered.rows() {
                 filtered.extend_from_slice(row);
             }
             if strength != (0, 0) {
-                storage.fill_from(&unfiltered);
+                let trial = CdefParams {
+                    uv_pri: strength.0,
+                    uv_sec: strength.1,
+                    ..params
+                };
                 let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
                     .expect("a buffer of the plane's size");
                 filter_plane(dsp, storage, &mut out, &units.list, trial, plane);
             }
             let view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
-            error += sampled_sse(dsp, &view, &source.plane(plane).view(), row_step);
+            *error += sampled_sse(dsp, &view, &reference, row_step);
         }
+    }
+    let mut best = ((0, 0), off_error);
+    for (&strength, &error) in candidates.iter().zip(&errors) {
         if error < best.1 {
             best = (strength, error);
         }
@@ -490,7 +498,8 @@ pub fn search_sets(
         uv_sec: uv.1,
     };
     let row = |unit: &Unit| rows[block_of(unit)];
-    let measure = |planes: &[PlaneIndex], candidates: &[(u8, u8)], storage: &mut CdefSource| {
+    let mut filtered = Vec::new();
+    let mut measure = |planes: &[PlaneIndex], candidates: &[(u8, u8)], storage: &mut CdefSource| {
         let mut errors = vec![0; coded.len() * candidates.len()];
         for &plane in planes {
             let measured = PlaneErrors {
@@ -505,7 +514,8 @@ pub fn search_sets(
                 } else {
                     set((0, 0), strength)
                 };
-                measured.add(dsp, storage, &sampled, params, |unit, error| {
+                let buffers = (&*storage, &mut filtered);
+                measured.add(dsp, buffers, &sampled, params, |unit, error| {
                     errors[row(unit) * candidates.len() + index] += error;
                 });
             }
@@ -558,25 +568,35 @@ struct PlaneErrors<'a> {
 
 impl PlaneErrors<'_> {
     /// Filter `units` of the plane with `params` from `storage` (its
-    /// unfiltered samples) and report each unit's squared error against
-    /// the source.
+    /// unfiltered samples) into `buffer` (one for every candidate) and
+    /// report each unit's squared error against the source. Strengths of
+    /// zero filter nothing: the unfiltered plane is measured as it is.
     fn add(
         &self,
         dsp: &Dsp,
-        storage: &CdefSource,
+        (storage, buffer): (&CdefSource, &mut Vec<u8>),
         units: &[Unit],
         params: CdefParams,
         mut report: impl FnMut(&Unit, u64),
     ) {
         let (width, height) = (self.unfiltered.width(), self.unfiltered.height());
-        let mut filtered = Vec::with_capacity(width * height);
-        for row in self.unfiltered.rows() {
-            filtered.extend_from_slice(row);
-        }
-        let mut out =
-            PlaneViewMut::new(&mut filtered, width, width, height).expect("a plane-sized buffer");
-        filter_plane(dsp, storage, &mut out, units, params, self.plane);
-        let filtered = out.as_view();
+        let strength = if self.plane == PlaneIndex::Y {
+            (params.y_pri, params.y_sec)
+        } else {
+            (params.uv_pri, params.uv_sec)
+        };
+        let filtered = if strength == (0, 0) {
+            *self.unfiltered
+        } else {
+            buffer.clear();
+            for row in self.unfiltered.rows() {
+                buffer.extend_from_slice(row);
+            }
+            let mut out =
+                PlaneViewMut::new(buffer, width, width, height).expect("a plane-sized buffer");
+            filter_plane(dsp, storage, &mut out, units, params, self.plane);
+            PlaneView::new(buffer, width, width, height).expect("the same buffer")
+        };
         let shift = usize::from(self.plane != PlaneIndex::Y);
         let side = FILTER_UNIT_SIZE >> shift;
         let inside = "CDEF units start inside the plane";

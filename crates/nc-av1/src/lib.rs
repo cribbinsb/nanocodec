@@ -7,7 +7,7 @@
 //! the long-term reference), on square and rectangular partitions of 64x64
 //! superblocks; directional, filter and chroma-from-luma intra; sub-pel
 //! motion; trellis-quantised residuals with adaptive CDFs; deblocking and
-//! CDEF, no loop restoration. The decoder (`decoder/`) aims at full Main
+//! CDEF; Wiener loop restoration. The decoder (`decoder/`) aims at full Main
 //! profile conformance; the Main tools it does not decode yet are named in
 //! `decoder/subset.rs` (docs/FAQ.md#conformance).
 //!
@@ -60,9 +60,9 @@ mod segment_id;
 mod superres;
 mod tables;
 mod transform;
+mod tx_partition;
 mod tx_size;
 mod tx_type;
-mod txsize;
 
 pub use backend::decoder::{
     Av1StreamExtractor, Decoder, ExtractedTemporalUnit, MAX_OPERATING_POINT,

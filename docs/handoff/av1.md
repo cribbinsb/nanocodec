@@ -818,7 +818,7 @@ display geometry) for both anchor and candidate. Callgrind cost: +2.3% to +5.9%.
 ## Inter transform trees (2026-11-08, av1-partitions agent)
 
 `av1.inter_tx_split` (default 0) codes inter frames with `TX_MODE_SELECT`
-(AV1 §5.11.15–17): `txsize.rs` (contexts, trees, leaves; shared by encoder
+(AV1 §5.11.15–17): `tx_partition.rs` (contexts, trees, leaves; shared by encoder
 and our decoder), `TXFM_PARTITION_CDF`/`TX_SIZE_CDF` in the generated
 tables, per-leaf coefficient contexts, `ModeInfo::tx_log2` (used by the loop
 filter's transform edges), intra `tx_depth` 0. The single decision point is

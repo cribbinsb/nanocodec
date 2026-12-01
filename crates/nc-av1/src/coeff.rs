@@ -1299,8 +1299,6 @@ fn br_context(pos: usize, row: usize, col: usize, br_sum: u32) -> usize {
     }
 }
 
-/// Exp-Golomb code of the remainder above `MAX_BASE_BR_RANGE - 1` in raw
-/// bits (AV1 §5.11.39 `read_golomb`; libaom `write_golomb`).
 /// The `coeff_br` symbols of a coefficient whose magnitude `level` exceeds
 /// the base levels (AV1 §5.11.39), up to [`COEFF_BASE_RANGE`] more.
 fn write_range<W: SymbolSink>(w: &mut W, cdf: &mut Cdf<{ BR_CDF_SIZE as usize }>, level: i32) {
@@ -1316,6 +1314,8 @@ fn write_range<W: SymbolSink>(w: &mut W, cdf: &mut Cdf<{ BR_CDF_SIZE as usize }>
     }
 }
 
+/// Exp-Golomb code of the remainder above `MAX_BASE_BR_RANGE - 1` in raw
+/// bits (AV1 §5.11.39 `read_golomb`; libaom `write_golomb`).
 fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     let x = value + 1;
     let length = 32 - x.leading_zeros();

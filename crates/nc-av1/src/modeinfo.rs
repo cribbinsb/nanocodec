@@ -263,6 +263,8 @@ impl ModeInfoGrid {
     }
 
     /// Reset every cell (start of a frame: no information crosses frames).
+    /// The secondary vectors stay: [`Self::mv2_at`] is read only for a cell
+    /// coded compound since this reset.
     pub fn clear(&mut self) {
         self.cells.fill(ModeInfo::default());
     }

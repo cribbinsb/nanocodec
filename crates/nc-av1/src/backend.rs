@@ -68,8 +68,10 @@ use crate::transform::{
     ForwardPolicy, TxSize, dequantize_qm, dequantized_extent, forward_dct_with, forward_with,
     inverse_add, inverse_dct_add, inverse_dct_dc_add, quantize_coded_from_qm, quantize_coded_qm,
 };
-use crate::tx_type::{chroma_tx_type, intra_luma_type_count, intra_luma_types};
-use crate::txsize::{self, TxSplit, TxfmContexts};
+use crate::tx_partition::{self, TxSplit, TxfmContexts};
+use crate::tx_type::{
+    CODED_INTRA_TYPE_COUNT, IntraLumaTypes, chroma_tx_type, intra_luma_type_count, intra_luma_types,
+};
 use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
@@ -83,7 +85,6 @@ mod segments;
 mod stress;
 use crate::segment_id::MAX_SEGMENTS;
 use delta_q::DeltaQ;
-use key_chroma::ChromaChoice;
 pub use leaf_choices::Av1LeafChoices;
 use leaf_choices::{IntraLeaf, LeafChoiceSlots};
 use p_intra::InterFrameIntra;
@@ -385,8 +386,9 @@ fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<CdefIndexSl
 /// The reference list of the block currently being decided and coded.
 #[derive(Debug, Clone, Copy)]
 struct CurrentBlock {
-    x: usize,
-    y: usize,
+    /// The whole block, not only its corner: a split parent and its first
+    /// child share (x, y), and the list depends on the size (§7.10.2).
+    block: Block,
     secondary_ref: bool,
     stack: MvStack,
     /// Candidate-independent inter syntax cost, before any block CDF updates.
@@ -1162,12 +1164,16 @@ const SEGMENT_QP_LOG2: u8 = 3;
 /// The frame ids of a stream with `config`: when `av1.frame_ids` asks for
 /// them or a long-term reference is in use (loss resilience, where a
 /// browser receiver must tell a lost reference from the stream), with
-/// fields as short as the stream's farthest reference allows.
+/// fields as short as the stream's farthest reference allows. A second
+/// reference (`refs.second`) may be as old as AV1 lets it be held
+/// (`SECOND_REFERENCE_REACH`).
 fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<FrameIds> {
     (params.frame_ids >= 0.5 || nc_encoder::long_term_requested(config)).then(|| {
-        FrameIds::new(FrameIdLengths::for_reach(nc_encoder::reference_reach(
-            config,
-        )))
+        let mut reach = nc_encoder::reference_reach(config);
+        if nc_encoder::second_reference_enabled(&config.params) {
+            reach = reach.max(<Av1Backend as CodecBackend>::SECOND_REFERENCE_REACH);
+        }
+        FrameIds::new(FrameIdLengths::for_reach(reach))
     })
 }
 
@@ -1383,8 +1389,8 @@ impl CodecBackend for Av1Backend {
     /// frame references a higher layer.
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
     // Slots are named by index, without order hints (`enable_order_hint`
-    // 0, obu.rs); frame ids, sized to `reference_reach`, are coded only with
-    // a long-term reference, which the second reference never runs beside.
+    // 0, obu.rs); frame ids, when coded, are sized to cover this reach
+    // (`configured_frame_ids`).
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
 
     /// A vector component lies strictly between `MV_LOW` and `MV_UPP`, ±2048
@@ -2225,7 +2231,7 @@ impl CodecBackend for Av1Backend {
                 // [`Self::stack_for`] cached: read the cache in place (a
                 // copy of it cost more than the pricing).
                 if let Some(c) = self.current.as_ref().filter(|c| {
-                    (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
+                    (c.block.x, c.block.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
                 }) {
                     return match inter_mode_for(&c.stack, mv) {
                         InterMode::Nearest => c.nearest_total,
@@ -2370,6 +2376,12 @@ impl CodecBackend for Av1Backend {
         self.scratch.cached_luma = None;
         self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
+        // Per-block state keyed by position: nothing of the last frame's
+        // blocks may match this frame's.
+        self.scratch.key_luma_ranking = None;
+        self.still_skipped = None;
+        self.luma_copy = None;
+        self.last_coded = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
@@ -2689,10 +2701,13 @@ impl CodecBackend for Av1Backend {
             film_grain: self.grain.as_ref().map(GrainState::syntax),
             superres_denom: self.superres.as_ref().map(Superres::denom),
             size: self.frame_size_syntax(),
-            frame_id: self
-                .frame_ids
-                .as_ref()
-                .map(|ids| ids.syntax(self.kind, refs.reference.slot)),
+            frame_id: self.frame_ids.as_ref().map(|ids| {
+                ids.syntax(
+                    self.kind,
+                    refs.reference.slot,
+                    refs.secondary.map(|s| s.slot),
+                )
+            }),
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -2933,13 +2948,7 @@ impl Av1Backend {
     ) -> Option<ChromaFromLuma> {
         match *coded {
             CodedPrediction::Intra(luma) if self.chooses_key_chroma() => {
-                match self.choose_key_chroma(block, luma, source, recon) {
-                    ChromaChoice::Cfl(cfl) => Some(*cfl),
-                    ChromaChoice::Mode(uv) => {
-                        self.scratch.uv_mode = uv;
-                        None
-                    }
-                }
+                self.choose_key_chroma(block, luma, source, recon)
             }
             CodedPrediction::Compound(_) => None,
             _ => self.choose_cfl(block, intra_mode.mode, !is_inter, source, recon),
@@ -3184,7 +3193,7 @@ struct Scratch {
     /// The key-frame luma transform types of a block and luma mode by
     /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while the
     /// leaf search codes that block and mode again.
-    key_tx_ranking: Option<(Block, LumaIntra, Vec<Av1TxType>)>,
+    key_tx_ranking: Option<(Block, LumaIntra, IntraLumaTypes)>,
     /// The transform type of the intra luma block being coded
     /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
     luma_tx_type: Av1TxType,
@@ -4033,10 +4042,9 @@ impl Av1Backend {
     /// the block is coded.
     fn stack_for(&mut self, block: &Block) -> MvStack {
         let secondary_ref = self.is_secondary();
-        if let Some(c) = self
-            .current
-            .filter(|c| (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref)
-        {
+        if let Some(c) = self.current.filter(|c| {
+            (c.block.x, c.block.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
+        }) {
             return c.stack;
         }
         let stack = self.single_ref_stack(block, secondary_ref);
@@ -4084,8 +4092,7 @@ impl Av1Backend {
             [t; MAX_NEAR_INDEX]
         };
         self.current = Some(CurrentBlock {
-            x: block.x,
-            y: block.y,
+            block: *block,
             secondary_ref,
             stack,
             inter_base_bits,
@@ -4564,7 +4571,7 @@ impl Av1Backend {
         }
         let (quarters, nonzero) = self.price_tx_quarters(n, block.log2_size() - 1, originals);
         self.scratch.tree_trial = Some((*block, nonzero, originals));
-        let ctx = txsize::split_context(
+        let ctx = tx_partition::split_context(
             &self.grids.txfm,
             block.x >> MI_LOG2,
             block.y >> MI_LOG2,
@@ -4797,7 +4804,7 @@ impl Av1Backend {
                     &mut dequant[..area],
                 );
                 if eob == 1 {
-                    inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
+                    inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst);
                 } else {
                     inverse_dct_add(&self.dsp, tx, dequant, eob, &mut dst);
                 }
@@ -4835,8 +4842,8 @@ impl Av1Backend {
             return;
         }
         if !is_inter {
-            let category = txsize::tx_size_category(block.log2_size());
-            let ctx = txsize::tx_size_context(
+            let category = tx_partition::tx_size_category(block.log2_size());
+            let ctx = tx_partition::tx_size_context(
                 &self.grids.txfm,
                 above,
                 left,
@@ -4847,12 +4854,12 @@ impl Av1Backend {
             self.writer.write_symbol(
                 0,
                 &mut self.cdfs.tx_depth[category][ctx],
-                txsize::tx_depth_symbols(block.log2_size()),
+                tx_partition::tx_depth_symbols(block.log2_size()),
             );
             self.grids.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
-        let ctx = txsize::split_context(
+        let ctx = tx_partition::split_context(
             &self.grids.txfm,
             mi_col,
             mi_row,
@@ -4870,8 +4877,13 @@ impl Av1Backend {
         for (i, &quadrant) in split.quadrants.iter().enumerate() {
             let (col, row) = (mi_col + (i % 2) * half_mi, mi_row + (i / 2) * half_mi);
             if TxSplit::flag_coded(1, half) {
-                let ctx =
-                    txsize::split_context(&self.grids.txfm, col, row, block.log2_size(), half);
+                let ctx = tx_partition::split_context(
+                    &self.grids.txfm,
+                    col,
+                    row,
+                    block.log2_size(),
+                    half,
+                );
                 self.writer
                     .write_bool(quadrant, &mut self.cdfs.txfm_split[ctx]);
             }
@@ -5295,16 +5307,18 @@ impl Av1Backend {
                 0 => types.len(),
                 limit => limit.min(types.len()),
             };
-            types = match self.scratch.key_tx_ranking.take() {
+            types = match self.scratch.key_tx_ranking {
                 Some((b, l, ranking)) if b == *block && l == luma => ranking,
                 _ => {
                     let mut ranking =
                         self.rank_key_tx_types(block, luma, &types[..ranked], source, recon);
-                    ranking.extend_from_slice(&types[ranked..]);
+                    for &kind in &types[ranked..] {
+                        ranking.push(kind);
+                    }
                     ranking
                 }
             };
-            self.scratch.key_tx_ranking = Some((*block, luma, types.clone()));
+            self.scratch.key_tx_ranking = Some((*block, luma, types));
         }
         types[usize::from(choice).min(types.len() - 1)]
     }
@@ -5325,24 +5339,25 @@ impl Av1Backend {
         types: &[Av1TxType],
         source: &Picture,
         recon: &mut Picture,
-    ) -> Vec<Av1TxType> {
+    ) -> IntraLumaTypes {
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let sse = self.luma_residual_of(block, source, recon);
-        let mut costed = Vec::with_capacity(types.len());
-        for &kind in types {
+        let mut costed = [(0.0, Av1TxType::DctDct); CODED_INTRA_TYPE_COUNT];
+        for (i, &kind) in types.iter().enumerate() {
             let (cost, eob) = self.luma_residual_rd(block, luma, kind, sse);
             // The early exit: where the encoder's own choice quantises to
             // nothing, the residual is below the step and the other types
             // are not tried (they would code at best a few levels the
             // first type's λ judged not worth it).
-            if eob == 0 && costed.is_empty() {
-                return types.to_vec();
+            if eob == 0 && i == 0 {
+                return types.iter().copied().collect();
             }
-            costed.push((cost, kind));
+            costed[i] = (cost, kind);
         }
+        let costed = &mut costed[..types.len()];
         // Stable: ties keep the encoder's order, its own choice first.
         costed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        costed.into_iter().map(|(_, kind)| kind).collect()
+        costed.iter().map(|&(_, kind)| kind).collect()
     }
 
     /// Put the luma residual of key-frame block `block` (its prediction
@@ -6541,7 +6556,7 @@ impl Av1Backend {
             }
         }
         if eob == 1 && kind == Av1TxType::DctDct && tx.is_square() {
-            inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
+            inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst);
         } else {
             inverse_add(&self.dsp, tx, kind, dequant, eob, &mut dst);
         }
@@ -7551,9 +7566,6 @@ fn ref_count_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize
     (near_ctx, p4_ctx, uni_p1_ctx)
 }
 
-/// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to
-/// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
-/// number of symbols.
 /// The AV1 partition of a rectangular shape (AV1 §6.10.4).
 fn shape_partition(shape: PartitionShape) -> Partition {
     match shape {
@@ -7571,6 +7583,9 @@ const MIN_RECT_NODE_LOG2: u8 = 4;
 /// Largest side (log2) of a block that may use chroma from luma.
 const CFL_MAX_LOG2: u8 = 5;
 
+/// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to
+/// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
+/// number of symbols.
 fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
     // `is_cfl_allowed` (AV1 §5.11.8): both sides at most 32.
     if block.log2_width.max(block.log2_height) <= CFL_MAX_LOG2 {

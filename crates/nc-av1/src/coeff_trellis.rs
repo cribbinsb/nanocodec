@@ -75,14 +75,19 @@ impl TrellisQuantizer {
             crate::transform::weighted_quant_step(quantizer, w, 0)
         }));
         let base_ac_step = i64::from(quantizer.ac_step);
-        let max_level = quantizer.max_level;
+        // Under a matrix each position saturates at its own weighted step,
+        // as the forward quantiser caps it (`quantize_coded_qm`).
+        let max_level_at = |step: i64| match matrix {
+            Some(_) => crate::transform::weighted_max_level(step as i32, log_scale),
+            None => quantizer.max_level,
+        };
         self.candidates.clear();
         if let Some((&dc_p, ac_scan)) = scan.split_first() {
             let pos = usize::from(dc_p);
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
             let plain = u32::from(levels[pos].unsigned_abs());
             let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * dc_step;
-            let nearest = if past_half && (plain as i32) < max_level {
+            let nearest = if past_half && (plain as i32) < max_level_at(dc_step) {
                 plain + 1
             } else {
                 plain
@@ -110,7 +115,7 @@ impl TrellisQuantizer {
                 }
                 let past_half =
                     2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * ac_step;
-                let nearest = if past_half && (plain as i32) < max_level {
+                let nearest = if past_half && (plain as i32) < max_level_at(ac_step) {
                     plain + 1
                 } else {
                     plain
