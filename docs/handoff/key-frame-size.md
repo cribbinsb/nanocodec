@@ -154,6 +154,10 @@ grew between 0.9.0 and 11-29 in every codec.**
       multi-type tree 7.2 %, dual tree 2.4, dependent quantisation 1.7, LFNST 1.5, MIP 1.0, CCLM 1.0.
       Our key settings give -2.4 % on the key alone, but only -0.3 % J in windows (noise).
       Our dependent quantisation still loses (+3..+6 %).
+    - **Later 12-01:** AV2 E1 landed (0e4cc8fb3, the AV2 gap to AV1 is now 1.1 %). VVC's chroma
+      offset is now -3, as in H.264 and HEVC (1e84f851b, J -1.20 % at medium). The AV2 RD
+      weighting fix landed (501923d7f). The full intra transform set did not pay in its
+      whole-block form ("screens, landings and the next tools" below).
 
 ## Mechanism reference (2026-11-30)
 
@@ -889,6 +893,79 @@ Detail: `docs/analysis/cheaper-keys-2026-12-01.md`. Harness (reusable, kept):
   step, a superres AV1 key (worse at our sizes; libaom's own gains at most 5 % at cap 5-7).
 - **The fireworks clip** is allocation, not coding: its keys are 7-12 dB finer than the level
   the scene sustains.
+
+### AV2 and VVC keys: screens, landings and the next tools (2026-12-01, later)
+
+**Screens** (draw 2026-12-01, both chips; results in `~/nanocodec-data/scratch/keyav2vvc/scr_*.json`;
+about $2.6 against a $3 approval). Mean score [upper bound]:
+
+| change | medium (60 clips) | end rungs (stage 1, 16 clips) | landed |
+|---|---|---|---|
+| AV2 E1, prior recalibrated (key-size bar) | IMPROVES -0.20 [+0.02]; dJ -0.17 %, dCPU -0.24 / -0.34 % | faster -0.38 [-0.07], slower +0.09 [+0.44] | 0e4cc8fb3, every rung |
+| VVC `vvc.chroma_qp_offset` -3, stream-wide (unify bar) | IMPROVES -1.18 [-0.70]; dJ -1.20 %, dCPU -0.07 / +0.00 % | faster -0.44 [+0.70], veryslow -0.83 [+0.18] | 1e84f851b, every rung; fast and faster lose their -1 pins |
+
+- E1 passed under the key-size bar its approval named. It does not make keys smaller: its upper
+  bound (+0.02) is just above the strict bar of 0.
+- Each landed default is byte-identical to its screened arm at every rung (crowd_mot17_09,
+  encoder-info SEI off; the SEI carries the preset text, so fast and faster differ with it on).
+- The VVC tx64 round-trip test no longer asks QP 22 to save bytes on its gradient (813 against
+  802 bytes): the finer chroma makes a 64x64 CU's chroma unit cost more. QP 37 and 51 still save.
+- **Chroma offsets across codecs, after the landing.** In octaves of step:
+  - H.264, HEVC and VVC: -3 QP (-0.5 octave);
+  - AV1: -32 qindex (about -0.67 octave);
+  - AV2: -16 qindex, plus -12 ramped in over qindex 120..180 (about -0.67, up to -1.2 at coarse
+    keys);
+  - VP9: -14 at medium, -8 default, -11 at veryfast (about -0.3).
+  - VP9 is the outlier and the next uniformity check.
+
+**The AV2 RD weighting fix** (62a6af408 from `av2-review-a-lambda`, landed as 501923d7f).
+- Node trials now price at the block's lambda. It was landed as a correctness fix, without needing
+  a win (owner).
+- Streams change on faster, slow and slower (36 of 45). Landing conformance: 46/46.
+- Free windows (150 f CBR, 30 clips x 4 rates, J BD fix against no fix): faster +0.00 [+0.12],
+  slower +0.07 [+0.16]. Key share unchanged. Within the window loop's noise, so there was nothing
+  to recover by retuning.
+
+**AV2 key gap, re-measured on main with E1** (keys alone): AV1 medium now needs only **1.1 % fewer**
+bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
+
+**The full intra transform set on AV2 keys, built and measured, not landed**
+(`feature/av2-key-txset`, `av2.intra_tx_types` 2):
+- **What it is:** `reduced_tx_set_used` 0 on key frames. The winner is recoded with each 2-D type of
+  its mode's `EXT_NEW_TX_SET` row, one type for the whole block. The 1-D types are left out: our
+  coefficient coder has no row or column scans.
+- **One table:** `tx_type::INTRA_MODE_TYPES`, which the general decoder now also reads.
+- **Checks:** streams identical when off (45/45). With it on, conformance passes, 46/46 bit-exact in
+  every decoder.
+- **Keys alone, against medium:** +0.3 % J at 1.29x key CPU, so no gain. At faster: -0.1 % at
+  1.37x. With no retry at all (DCT only) it is +0.4 %, so the existing ADST_ADST retry already
+  holds what a whole-block type choice gives.
+- **Why AV1 gets 0.9 % here:** it chooses a type per transform inside its search. The next form to
+  try is a greedy per-transform choice in `code_intra_plane`: each transform takes the cheapest
+  type of its row by distortion + lambda x its bits. About half a day.
+- It is not landed, because default-off code with no gain would be dead code.
+
+**The disabled AV2 tools: cost before building.**
+- Enabling any of them in the sequence header sends all our streams down the general decode path:
+  the subset parse rejects them. That decoder already reads CfL, MHCCP, MRL, the edge filter, IBP
+  and IST.
+- The encoder must predict with the decoder's kernels (`nc_dsp::av2_dec::ipred`); our own
+  `intra_prediction/av2.rs` has none of these tools.
+
+| tool | expected gain (evidence) | encoder work | decoder and conformance | CPU |
+|---|---|---|---|---|
+| CfL (explicit; implicit is cheap on top) | ~0.8 % key (AV1 ablation) | chroma CfL candidate: the luma downsample (decoder kernel), the alpha search (AV1's `cfl_best_alpha` if the alpha scale matches), the `is_cfl` / type / alpha syntax and models; ~500 lines, about 1 day | general path (exists); avmdec and dav2d through landing conformance; decode speed of our streams on the general path to measure | +3..5 % key |
+| intra edge filter (+ upsampling) | unknown, ~0.3..0.8 % (AV1 practice) | every directional prediction through the decoder's edge preparation; ~200-300 lines | as above | every intra prediction, P frames too |
+| MRL | ~0.5 % all-intra (AVM CTC order) | lines 1..3 for directional winners, `mrl_index` syntax; ~300 lines | as above | +10..20 % key |
+| loop restoration | ~2.2 % key (AV1 ablation, the largest) | Wiener / self-guided search | **the general decoder rejects restoration units**: decoder work too; several days | |
+
+- **Recommended order:** CfL first, then the per-transform type choice, then the edge filter. No
+  AVM encoder is in the anchors, so each tool can only be sized by building it.
+
+**Leads noted (coordinator, 12-01):**
+- AV2 faster spends 8.9 % of its instructions in the CDEF search.
+- AV2 quantizer matrices (`av2.qm_*`, flat in every preset) have never been screened. The TCQ+QM
+  fix (127a65a0d, 8f260f4c7) makes them screenable.
 
 ### Dead ends
 
