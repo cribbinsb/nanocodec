@@ -18,7 +18,7 @@ use nc_dsp::Dsp;
 
 use crate::grid::{Cell, Grid};
 use crate::mvpred::Motion;
-use crate::quant::chroma_qp;
+use crate::quant::chroma_qp_table;
 use nc_encoder::Mv;
 
 /// Luma edges are on this grid (`8x8`).
@@ -84,16 +84,22 @@ impl Strength {
         let index = qp + 2 * (i32::from(bs) - 1) + 2 * self.tc_offset_div2;
         TC_TABLE[index.clamp(0, 53) as usize] as u8
     }
+
+    /// Chroma `tC` at the average luma QP `qp` of an edge: `QpC` of
+    /// `qPi = qPL + cQpPicOffset` by Table 8-10 with `qPi` unclipped
+    /// (§8.7.2.5.5), at boundary strength 2, the only one filtering chroma.
+    fn chroma_tc(&self, qp: i32) -> u8 {
+        self.tc(CHROMA_BS, chroma_qp_table(qp + self.chroma_qp_offset))
+    }
 }
 
 /// Deblock `recon` in place using the coding information in `grid`.
-pub fn deblock(recon: &mut Picture, grid: &Grid, strength: &Strength) {
-    let dsp = Dsp::new();
+pub fn deblock(dsp: &Dsp, recon: &mut Picture, grid: &Grid, strength: &Strength) {
     for dir in [Direction::Vertical, Direction::Horizontal] {
         let strengths = EdgeStrengths::new(grid, dir);
         if strengths.any_edge {
-            filter_luma(&dsp, recon, dir, &strengths, strength);
-            filter_chroma(&dsp, recon, dir, &strengths, strength);
+            filter_luma(dsp, recon, dir, &strengths, strength);
+            filter_chroma(dsp, recon, dir, &strengths, strength);
         }
     }
 }
@@ -278,14 +284,7 @@ fn filter_chroma(
     strength: &Strength,
 ) {
     let (w, h) = (bs.cols * EDGE_SPACING, bs.rows * EDGE_SPACING);
-    // QpC is the chroma QP of qPL plus cQpPicOffset (§8.7.2.5.5); chroma
-    // edges are filtered only at boundary strength 2.
-    let tc_at = |x: usize, y: usize| {
-        strength.tc(
-            CHROMA_BS,
-            chroma_qp(bs.qp_at(x, y) + strength.chroma_qp_offset),
-        )
-    };
+    let tc_at = |x: usize, y: usize| strength.chroma_tc(bs.qp_at(x, y));
     let vertical = dir == Direction::Vertical;
     // Kernel calls cover up to CHROMA_PIECE chroma lines (two per luma
     // segment) of an edge on the chroma grid.
@@ -327,5 +326,26 @@ fn filter_chroma(
         for &(at, lines, tcs) in &calls {
             dsp.hevc_deblock_chroma_edge(&mut view, at, vertical, lines, tcs);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `qPi` above 57 maps through Table 8-10 unclipped (§8.7.2.5.5), as
+    /// the decoder does; the encoder used to clip it (as for dequantisation,
+    /// eq. 8-257), a weaker filter than the decoder's at a negative tC
+    /// offset.
+    #[test]
+    fn chroma_tc_does_not_clip_qpi() {
+        let strength = Strength {
+            chroma_qp_offset: 12,
+            beta_offset_div2: 0,
+            tc_offset_div2: -3,
+        };
+        // qPi 63: QpC 57, against 51 when clipped.
+        assert_eq!(strength.chroma_tc(51), strength.tc(CHROMA_BS, 57));
+        assert_ne!(strength.chroma_tc(51), strength.tc(CHROMA_BS, 51));
     }
 }

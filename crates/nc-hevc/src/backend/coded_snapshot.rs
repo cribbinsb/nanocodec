@@ -164,6 +164,8 @@ impl HevcBackend {
         self.current = snapshot.current;
         self.early_merge = snapshot.early_merge;
         self.cached_luma = None;
+        // The restored neighbours may not be those it was derived from.
+        self.l1_amvp = None;
     }
 
     /// The price of `block` as coded by the items from index `first` on.

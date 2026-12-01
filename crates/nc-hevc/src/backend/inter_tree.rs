@@ -179,6 +179,7 @@ impl HevcBackend {
             plane_rect(PlaneIndex::Y, node.x, node.y, node.log2_size()),
         );
         let start = tus.as_slice().len();
+        let levels = self.level_store.borrow().mark();
         let split_cost = self.rd_lambda() * flag_bits(true)
             + node
                 .quadrants()
@@ -193,6 +194,8 @@ impl HevcBackend {
         }
         saved.restore(recon);
         tus.truncate(start);
+        // The rejected quadrants' levels are referenced by no unit.
+        self.level_store.borrow_mut().truncate(levels);
         tus.push(tu);
         leaf_cost
     }

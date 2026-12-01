@@ -221,14 +221,15 @@ impl HevcBackend {
             (best.1, best.0)
         };
         if let Some(ranking) = ranking {
-            let mut others: Vec<(u8, f32)> = (0..predict::MODES)
-                .map(|m| (m, tried[usize::from(m)]))
-                .filter(|&(m, cost)| m != chosen.0 && cost.is_finite())
-                .collect();
-            others.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // The chosen mode, then the others by cost (a stable sort).
             ranking.clear();
             ranking.push((chosen.0, tried[usize::from(chosen.0)]));
-            ranking.extend(others);
+            ranking.extend(
+                (0..predict::MODES)
+                    .map(|m| (m, tried[usize::from(m)]))
+                    .filter(|&(m, cost)| m != chosen.0 && cost.is_finite()),
+            );
+            ranking[1..].sort_by(|a, b| a.1.total_cmp(&b.1));
         }
         chosen
     }
@@ -637,11 +638,14 @@ impl HevcBackend {
             return whole;
         }
         let saved = SavedSquare::save(recon, PlaneIndex::Y, (block.x, block.y, block.size()));
+        let levels = self.level_store.borrow().mark();
         let quarters = self.code_quarters(block, mode, source, recon);
         if quarters.cost < whole.cost {
             quarters
         } else {
             saved.restore(recon);
+            // The rejected units' levels are referenced by no unit.
+            self.level_store.borrow_mut().truncate(levels);
             whole
         }
     }
