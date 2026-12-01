@@ -1097,7 +1097,13 @@ param_group! {
         // +0.3%). 0.30 gains more on the mean
         // (AV1 -3.5% / -2.3%) but costs worst-1% VMAF up to +5.5% (flicker).
         cbr_base_step_ratio: 0.35, [0.1, 1.0],
-            "rate control: T0 step fraction of the top layer's around the controller's level (CBR prefers more T0 boost than fixed QP)",
+            "rate control: T0 step fraction of the top layer's around the controller's level in three-layer mini-GOPs (CBR prefers more T0 boost than fixed QP)",
+        // Two-layer mini-GOPs (L1T2 streams and the L1T2 mini-GOPs of an
+        // adaptive stream): forced L1T2, H.264 Veryfast, 4 clips x 2 rates
+        // (2026-12-01): 0.5 beat 0.35 by +0.03 to +0.10 dB luma on every
+        // clip at equal rate (`qp_cadence::LayerLadder`).
+        cbr_base_step_ratio_two: 0.5, [0.1, 1.0],
+            "rate control: T0 step fraction of the top layer's in two-layer mini-GOPs (L1T2, alone or inside an adaptive 3-layer stream)",
         cbr_middle_step_ratio: 0.70, [0.1, 1.0],
             "rate control: T1 step fraction of the top layer's in 3-layer structures",
         // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
@@ -1159,43 +1165,12 @@ param_group! {
             "layer propagation: 1 plans no offsets in the last `rate.prekey_quiet` seconds before a scheduled periodic key, so the inter level the key is planned from is the ladder's own (with them the key was planned finer: long-window key pulse +0.40 dB on AV1 Faster); 0 keeps them to the key",
         propagation_gate: 0.0, [0.0, 8.0],
             "layer propagation: forecast error (QP units, moving average of the offsets planned against those the measured propagation implies) at which the offsets fade to 0 (0 = no gate): lower falls back to the static ladder sooner on unpredictable content",
+        // L1T3 against L1T2 (l1t2 agent, 2026-12-01;
+        // `AdaptiveRule::deep_max_camera_motion`).
+        adaptive_deep_max_camera_motion: 64.0, [0.0, 64.0],
+            "adaptive, 3-layer streams: largest camera motion (luma samples/frame, running average) of an L1T3 mini-GOP; a layered mini-GOP above it is L1T2 (64 = no gate)",
         adaptive_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for adaptive temporal layering (0 = always allow): below this (high bitrates), the adaptive gate falls back to flat distance-1 P frames",
-    }
-}
-
-impl LayerParams {
-    /// The fixed-QP ladder for `layers` temporal layers.
-    #[must_use]
-    pub(crate) fn fixed_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
-        crate::qp_cadence::LayerLadder::new((self.base_step_ratio, self.middle_step_ratio), layers)
-    }
-
-    /// The rate-control ladder for `layers` temporal layers.
-    #[must_use]
-    pub(crate) fn rate_control_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
-        crate::qp_cadence::LayerLadder::new(
-            (self.cbr_base_step_ratio, self.cbr_middle_step_ratio),
-            layers,
-        )
-    }
-
-    /// The adaptive structure rule, if enabled.
-    #[must_use]
-    pub fn adaptive_rule(&self) -> Option<crate::structure::AdaptiveRule> {
-        (self.adaptive >= 0.5).then_some(crate::structure::AdaptiveRule {
-            max_camera_motion: self.adaptive_max_camera_motion,
-            max_compensable: self.adaptive_max_compensable,
-            min_still: self.adaptive_min_still,
-            max_repeat_share: self.adaptive_max_repeat_share,
-            max_static: self.adaptive_max_static,
-            max_camera_jitter: self.adaptive_max_camera_jitter,
-            max_noise_residual: self.adaptive_max_noise_residual,
-            max_inheritance_loss: self.adaptive_max_inheritance_loss,
-            noise_compensable: self.adaptive_noise_compensable,
-            enter_ratio: self.adaptive_enter_ratio,
-            min_quantizer: self.adaptive_min_quantizer,
-        })
     }
 }
 

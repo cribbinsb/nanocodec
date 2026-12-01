@@ -730,6 +730,31 @@ frames two apart).
   scored): +0.001%, every clip within 0.01% (none is a noisy still scene). H.264 Faster's val-proxy-5 gave -0.6% (homes390) before the run was
   stopped; H.264 Fast and AV1 Faster not screened with it yet.
 
+### L1T2 inside adaptive three-layer streams (l1t2 agent, 2026-12-01)
+
+The adaptive rule now chooses flat, L1T2 or L1T3 per mini-GOP: a layered
+mini-GOP of a three-layer stream is L1T3 only while the camera-motion trend is
+at or below `layers.adaptive_deep_max_camera_motion` (64 = off, the default:
+streams unchanged), else L1T2 (leaf labelled T2; H.264, HEVC, AV1, VP9, AV2 and
+VVC streams with L1T2 mini-GOPs decode bit-exactly in ours and the reference
+decoders). Two-layer mini-GOPs have their own CBR T0 ratio,
+`layers.cbr_base_step_ratio_two` 0.5.
+
+- **Fast loop (H.264, CBR, 150 frames, 300/500 kbps rungs, PSNR-YUV and
+  J):** opening the static gate for L1T2 lost on every clip but one talking
+  head (+3 to +17 %; on static scenes L1T2 lost more than L1T3, +17 % against
+  +8 %), so L1T2 keeps L1T3's gates. Where the gate layers, L1T2 beat L1T3 on
+  moving cameras (bodycam, driving, pans with mean camera motion 1.1 to 3.0:
+  -0.7 to -4.5 %, two pans +2 and +6 %) and lost on still ones (+0.7 to
+  +12.6 %, two talking heads -0.2 and -0.5 %). Ratio 0.35 against 0.5 for
+  L1T2: mixed.
+- **Local screen, H.264 Veryfast, camera limit 1 (draw 2026-12-01, 60
+  clips):** DOES NOT IMPROVE: dJ -0.74 %, dCPU +0.54 %, score -0.55
+  [-1.27, +0.19]; LOOK pool_otw_homes_00015 (static, noisy) +10.0 %. Lead: a
+  noisy still scene whose global-motion fit reads above the limit takes L1T2;
+  pair the camera limit with a compensable-share floor, or use the
+  inheritance loss, on the next draw.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It

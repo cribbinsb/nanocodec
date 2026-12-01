@@ -16,9 +16,11 @@
 //!                  pos 3: T2, refs slot 1, non-reference
 //! ```
 //!
-//! An adaptive structure (`TemporalStructure::adaptive`) chooses flat or
-//! the full layered pattern per mini-GOP from the camera and scene motion
-//! the analysis measures, switching at T0 frames only.
+//! An adaptive structure (`TemporalStructure::adaptive`) chooses flat,
+//! L1T2 or (in a three-layer stream, under stricter limits) L1T3 per
+//! mini-GOP from the camera and scene motion the analysis measures,
+//! switching at T0 frames only. Every mini-GOP keeps the stream's
+//! signalling: an L1T2 mini-GOP of a three-layer stream labels its leaf T2.
 //!
 //! Every frame references exactly one earlier frame, so coding order is
 //! display order (no reorder delay). T0 frames reference only T0 frames,
@@ -29,6 +31,7 @@
 use nc_analysis::link::{FrameLink, MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 
 use crate::layer::LayerPosition;
+use crate::params::LayerParams;
 
 /// Most temporal layers supported.
 pub const MAX_TEMPORAL_LAYERS: u8 = 3;
@@ -204,6 +207,43 @@ pub struct AdaptiveRule {
     /// Below this (high bitrates), distance-1 flat P frames replace layered
     /// mini-GOPs (`layers.adaptive_min_quantizer`).
     pub min_quantizer: f32,
+    /// Largest camera motion (luma samples per frame, running average) of
+    /// an L1T3 mini-GOP; a layered mini-GOP of a three-layer stream above it
+    /// is L1T2. At or above [`CAMERA_MOTION_OFF`] the gate is off (the full
+    /// pattern wherever layering is allowed).
+    ///
+    /// L1T3's base frame predicts from four frames back and its leaves from
+    /// up to two, against two and one in L1T2: camera motion grows with that
+    /// distance, and the extra distance pays only where the camera holds
+    /// still. CBR, H.264 Veryfast, 18 clips x 2 rates x 150 frames, forced
+    /// L1T2 against L1T3 where the gate layered (PSNR-YUV BD-rate): the
+    /// moving cameras (mean 1.1 to 3.0 samples/frame: bodycam, driving,
+    /// pans) gained 0.7 to 4.5 % with L1T2 apart from two pans (2 and 6 %
+    /// worse); the still cameras (0.04 to 0.5) lost 0.7 to 12.6 % with it,
+    /// apart from two talking heads (0.2 and 0.5 % better).
+    pub deep_max_camera_motion: f32,
+}
+
+/// The `layers.adaptive*` rule (the parameters live in `params.rs`).
+impl LayerParams {
+    /// The adaptive structure rule, if enabled.
+    #[must_use]
+    pub fn adaptive_rule(&self) -> Option<AdaptiveRule> {
+        (self.adaptive >= 0.5).then_some(AdaptiveRule {
+            max_camera_motion: self.adaptive_max_camera_motion,
+            max_compensable: self.adaptive_max_compensable,
+            min_still: self.adaptive_min_still,
+            max_repeat_share: self.adaptive_max_repeat_share,
+            max_static: self.adaptive_max_static,
+            max_camera_jitter: self.adaptive_max_camera_jitter,
+            max_noise_residual: self.adaptive_max_noise_residual,
+            max_inheritance_loss: self.adaptive_max_inheritance_loss,
+            noise_compensable: self.adaptive_noise_compensable,
+            enter_ratio: self.adaptive_enter_ratio,
+            min_quantizer: self.adaptive_min_quantizer,
+            deep_max_camera_motion: self.adaptive_deep_max_camera_motion,
+        })
+    }
 }
 
 /// One frame's motion, as the adaptive rule reads it.
@@ -228,6 +268,9 @@ pub struct MotionSignal {
     /// over longer distances, where it is not comparable).
     pub residual: Option<f32>,
 }
+
+/// An L1T3 camera-motion limit at or above this switches that gate off.
+pub const CAMERA_MOTION_OFF: f32 = 64.0;
 
 /// A camera-jitter limit at or above this switches the jitter gate off.
 pub const CAMERA_JITTER_OFF: f32 = 64.0;
@@ -327,8 +370,8 @@ impl TemporalStructure {
         }
     }
 
-    /// A stream signalled with `layers` layers whose mini-GOPs are flat or
-    /// fully layered as `rule` decides from the motion trend. Switching
+    /// A stream signalled with `layers` layers whose mini-GOPs are flat,
+    /// L1T2 or fully layered as `rule` decides from the motion trend. Switching
     /// happens only at T0 frames, which always reference the previous T0,
     /// so every codec's signalling stays the `layers`-layer one.
     #[must_use]
@@ -454,9 +497,28 @@ impl TemporalStructure {
                         || self
                             .quantizer_trend
                             .is_none_or(|q| q * scale >= rule.min_quantizer));
-                if layered { self.layers } else { 1 }
+                if !layered {
+                    1
+                } else if self.layers < MAX_TEMPORAL_LAYERS || self.deep_allowed(rule) {
+                    self.layers
+                } else {
+                    2
+                }
             }
         }
+    }
+
+    /// Whether a layered mini-GOP takes the full three-layer pattern:
+    /// staying L1T3 uses the limit, switching to it needs the entry margin
+    /// (`AdaptiveRule::enter_ratio`).
+    fn deep_allowed(&self, rule: AdaptiveRule) -> bool {
+        let scale = if self.pattern_layers < MAX_TEMPORAL_LAYERS {
+            rule.enter_ratio
+        } else {
+            1.0
+        };
+        rule.deep_max_camera_motion >= CAMERA_MOTION_OFF
+            || self.trend.camera_motion.value() <= rule.deep_max_camera_motion * scale
     }
 
     /// Entry `position` of the current pattern, with its top layer labelled
@@ -685,6 +747,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
@@ -719,6 +782,45 @@ mod tests {
     }
 
     #[test]
+    fn moving_cameras_take_l1t2_and_still_ones_l1t3() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 16.0,
+            max_compensable: 1.0,
+            min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            max_inheritance_loss: INHERITANCE_LOSS_OFF,
+            noise_compensable: 0.0,
+            enter_ratio: 0.9,
+            min_quantizer: 0.0,
+            deep_max_camera_motion: 1.0,
+        };
+        let layers_with_camera = |camera_motion: f32| {
+            let mut s = TemporalStructure::adaptive(3, rule);
+            let mut layers = Vec::new();
+            for i in 0..13u64 {
+                let r = s.next(i, i == 0);
+                layers.push(r.position.layer);
+                s.observe(MotionSignal {
+                    camera_motion,
+                    compensable: Some(0.3),
+                    still_fraction: 0.0,
+                    repeat: None,
+                    static_fraction: None,
+                    residual: None,
+                });
+            }
+            layers
+        };
+        // A still camera: the full pattern; a panning one: L1T2, its leaf
+        // labelled as the stream's top layer.
+        assert_eq!(layers_with_camera(0.2)[1..9], [0, 2, 1, 2, 0, 2, 1, 2]);
+        assert_eq!(layers_with_camera(4.0)[1..9], [0, 2, 0, 2, 0, 2, 0, 2]);
+    }
+
+    #[test]
     fn high_rates_keep_still_scenes_flat() {
         let rule = AdaptiveRule {
             max_camera_motion: 1.0,
@@ -732,6 +834,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.5,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
@@ -772,6 +875,7 @@ mod tests {
             noise_compensable: 0.2,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let layered_after = |compensable: f32, residual: f32| {
             let mut s = TemporalStructure::adaptive(3, rule);
@@ -810,6 +914,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
@@ -862,6 +967,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
@@ -902,6 +1008,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         let signal = |compensable| MotionSignal {
             camera_motion: 0.0,
@@ -941,6 +1048,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         // A fixed camera over a crowd: little compensable motion on
         // average, but few still blocks.
@@ -984,6 +1092,7 @@ mod tests {
             noise_compensable: 0.0,
             enter_ratio: 0.9,
             min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
         };
         // A handheld camera: much compensable motion, few still blocks.
         let handheld = MotionSignal {

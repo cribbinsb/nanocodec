@@ -3665,7 +3665,7 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 self.layer.ladder
             };
-            return (position.layer, ladder.top_offset());
+            return (position.layer, ladder.top_offset(position));
         }
         let layer = u8::from(!self.is_high_quality(index, position));
         let strength = depth.unwrap_or(0.);
