@@ -3,7 +3,8 @@
 //! and intra refresh.
 
 use super::construct::{check_dimensions, max_quantizer};
-use super::{Encoder, RECON_BORDER, padding_buffers, visible_luma};
+use super::staging::{padding_buffers, visible_luma};
+use super::{Encoder, RECON_BORDER};
 use crate::backend::CodecBackend;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshSweep};

@@ -7,9 +7,8 @@ use super::decision_replay::DecisionReplay;
 use super::leaf_rd::LeafSearch;
 use super::rd_split::LeafTally;
 use super::spatial_encode::SpatialSession;
-use super::{
-    CHROMA_SUBSAMPLING, Encoder, LayerState, Padding, RECON_BORDER, StopRule, padding_buffers,
-};
+use super::staging::{Padding, padding_buffers};
+use super::{CHROMA_SUBSAMPLING, Encoder, LayerState, RECON_BORDER, StopRule};
 use crate::aq::BlockAq;
 use crate::backend::CodecBackend;
 use crate::config::{Codec, ConfigError, EncoderConfig};

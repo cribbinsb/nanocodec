@@ -4,10 +4,10 @@
 
 use super::{LayerFrameMetadata, UpperLayerDone, next_layer_hme_seed};
 use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
-use crate::encoder::{
-    Encoder, FrameInputs, FramePictures, analyzed_frame, bit_count, coded_source, copy_visible,
-    on_reuse_chain,
-};
+use crate::encoder::block_plan::on_reuse_chain;
+use crate::encoder::picture_coding::bit_count;
+use crate::encoder::staging::{analyzed_frame, coded_source, copy_visible};
+use crate::encoder::{Encoder, FrameInputs, FramePictures};
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, layer_temporal_slots};
 use nc_analysis::grid::Grid;

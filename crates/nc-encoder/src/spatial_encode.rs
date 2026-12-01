@@ -30,7 +30,8 @@ use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, Referen
 use crate::encoder::construct::{
     check_dimensions, configured_cadence, frame_buffers, source_analyzer,
 };
-use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState, bit_count};
+use crate::encoder::picture_coding::bit_count;
+use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
 use crate::rate_control::{
     RateControlConfig, RateControlStats, RateController, RecodeRule, quantizer_for_step,
 };

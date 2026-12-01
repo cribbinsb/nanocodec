@@ -1,0 +1,466 @@
+//! Coding one picture: the superblock walk (or a picture-owning backend's
+//! own pipeline) with in-frame rate control, decision replay and the row
+//! filter behind it (`row_filter.rs`).
+
+use super::decision_replay::Coding;
+use super::frame_end::record_depth_evidence;
+use super::frame_schedule::camera_displacement;
+use super::rd_split;
+use super::{Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
+use crate::backend::{CodecBackend, FramePlan, FrameType};
+use crate::fine_floor;
+use crate::fine_floor::FineFloorGate;
+use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, watch_grid, watches_rows};
+use crate::key_plan::{KeyPlanMode, KeyPlanner};
+use crate::params::PlannerParams;
+use crate::partition::Block;
+use crate::partition_plan::{NoiseTest, Partition, Planner};
+use crate::rate_control::RateController;
+use crate::row_filter::FilterPass;
+use crate::split_override::SplitOverride;
+use crate::threshold_control::{Switch, ThresholdControl};
+use crate::transplant::Transplant;
+use nc_common::Picture;
+use std::cell::{Cell, OnceCell, RefCell};
+
+impl<B: CodecBackend> Encoder<B> {
+    /// [`Self::code_picture`] of a coding that is never stopped (spatial
+    /// layers, which have no in-frame rate control).
+    pub(super) fn code_whole_picture(
+        &mut self,
+        plan: &FramePlan,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        planner_params: &PlannerParams,
+    ) -> Vec<u8> {
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        let pictures = FramePictures {
+            source,
+            reference,
+            secondary,
+            recon: &mut *recon,
+        };
+        let Ok(data) = self.code_picture(
+            plan,
+            pictures,
+            inter,
+            planner_params,
+            (StopRule::Never, Coding::First),
+        ) else {
+            unreachable!("a coding that may not stop always finishes");
+        };
+        data
+    }
+
+    /// Start in-frame rate control (`in_frame_rate.rs`) on a coding of the
+    /// frame at `plan`, whose superblocks have side `1 << sb_log2`; a coding
+    /// that may not be stopped (`may_stop` false) is only steered.
+    pub(super) fn begin_in_frame(&mut self, plan: &FramePlan, sb_log2: u8, may_stop: bool) {
+        if self.in_frame.is_none() {
+            return;
+        }
+        let Some(bounds) = self
+            .layer
+            .rate_control
+            .as_ref()
+            .map(RateController::in_frame_bounds)
+        else {
+            return;
+        };
+        let key = plan.frame_type == FrameType::Key;
+        let step = self.quantizer_steps[plan.quantizer as usize];
+        let watched = self
+            .in_frame
+            .as_ref()
+            .is_some_and(|control| control.watches(key, (bounds.predicted, bounds.room), step));
+        let start = watched.then(|| self.backend.coded_bits()).flatten();
+        let Some(start) = start else {
+            if let Some(control) = self.in_frame.as_mut() {
+                control.skip_frame();
+            }
+            return;
+        };
+        let (columns, rows) = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
+        let units = columns * rows;
+        let frame = FrameStart {
+            key,
+            steerable: plan.block_qp,
+            units,
+            predicted: bounds.predicted,
+            room: bounds.room,
+            recodable: bounds.recodable && may_stop && B::RECODE && !self.recode_identity,
+            step,
+            start,
+        };
+        if let Some(control) = self.in_frame.as_mut() {
+            control.begin(&frame);
+        }
+    }
+
+    /// Superblock `unit` (raster order) is coded: in-frame rate control
+    /// reads the bits so far and says what follows (a wind-back only where
+    /// the superblock is `undoable`).
+    pub(super) fn end_in_frame_superblock(&mut self, unit: usize, undoable: bool) -> Verdict {
+        let Some(control) = self.in_frame.as_mut().filter(|c| c.watching()) else {
+            return Verdict::Continue;
+        };
+        match self.backend.coded_bits() {
+            Some(bits) => control.end_superblock(unit, bits, undoable),
+            None => Verdict::Continue,
+        }
+    }
+
+    /// Start a coding of the frame at `plan`: everything a coding gathers
+    /// starts empty, so a re-coded frame keeps nothing of a discarded one,
+    /// except the decision evidence of a coding it `replays`
+    /// (`decision_replay.rs`), whose decisions it keeps.
+    pub(super) fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
+        self.backend.begin_frame(plan);
+        if let Some(term) = self.layer.reuse.as_mut() {
+            term.begin_coding();
+        }
+        let control = self
+            .threshold_control
+            .as_ref()
+            .filter(|_| plan.frame_type == FrameType::Inter);
+        let role = self.frame_role(plan.index, &plan.references, false);
+        // A replayed coding makes none of the decisions the evidence, the
+        // noise-skipped area and the leaf-size map count: it keeps the
+        // coding's it replays. Any other coding starts them empty (a
+        // discarded coding's, or the map's frame before last, would
+        // otherwise leak into this one).
+        if replays {
+            return;
+        }
+        self.layer.noise_skipped_area = 0;
+        self.depths.clear_current();
+        let wanted = self
+            .threshold_control
+            .iter()
+            .flat_map(ThresholdControl::adapted_tools);
+        self.decision_scratch.evidence.clear(
+            self.threshold_control.as_ref().map(ThresholdControl::band),
+            wanted,
+            control.map_or(Switch::Preset, |control| control.quarter(role)),
+        );
+    }
+
+    /// Code one picture from `begin_frame` to `end_frame` (the partition
+    /// walk, or a picture-owning backend's own pipeline), writing its
+    /// reconstruction into `pictures.recon`; returns the unit, not yet
+    /// committed (`CodecBackend::commit_frame`), or, when `stop` lets
+    /// in-frame rate control stop it and it finds it past its room part-way
+    /// (`rate.recode_early`), the size to re-code it from, without
+    /// finishing it (`begin_frame` of the next coding starts afresh).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the frame walk owns per-superblock planning"
+    )]
+    pub(super) fn code_picture(
+        &mut self,
+        plan: &FramePlan,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        planner_params: &PlannerParams,
+        (stop, coding): (StopRule, Coding),
+    ) -> Result<Vec<u8>, StoppedCoding> {
+        let FramePictures {
+            source: coded_source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        let record = self.records_decisions(coding);
+        let replays = coding == Coding::ReplayedRecode;
+        let sb_log2 = self.backend.superblock_log2();
+        let superblocks = self.layer.coded_width.div_ceil(1 << sb_log2)
+            * self.layer.coded_height.div_ceil(1 << sb_log2);
+        self.replay
+            .begin_coding((record, record && replays), superblocks);
+        // The superblocks the previous coding coded, replayed
+        // (`decision_replay.rs`); empty unless this coding replays.
+        let replayed = self.replay.take_previous();
+        self.begin_coding(plan, record && replays);
+        self.begin_label_coding(plan, sb_log2);
+        self.begin_in_frame(plan, sb_log2, stop == StopRule::InFrame);
+        let columns = self.layer.coded_width.div_ceil(1 << sb_log2);
+        let units = columns * self.layer.coded_height.div_ceil(1 << sb_log2);
+        let halfway = (stop == StopRule::Halfway).then_some(units / 2);
+        let mut stopped = None;
+        let sb = 1usize << sb_log2;
+        let regular_decision = self.frame_decision_params;
+        let step = self.sample_step(self.frame_quantizer) as f32;
+        // Inter frames choose their partition per superblock first
+        // (VLPD0); key frames code the configured fixed size, or with
+        // `planner.intra_plan` a planned one (`key_plan`). A superblock that
+        // cannot be split (H.264 macroblocks) has nothing to plan.
+        let splittable = sb_log2 > self.backend.min_block_log2();
+        // Intra refresh constrains leaves by region; rectangular shapes stay
+        // out of it (`CodecBackend::partition_shapes`).
+        let shapes = self.window.is_none();
+        let row_watch = watches_rows(sb_log2);
+        // Taken for the frame (and put back for a recode).
+        let light = self.frame_light.take();
+        // The fine-floor gate's frame features (`fine_floor.rs`).
+        let fine_floor_frame = inter.map_or((0.0, 0.0), |frame| {
+            (
+                frame
+                    .motion
+                    .map_or(0.0, |m| camera_displacement(m, self.layer.width)),
+                frame.pre.map_or(0.0, |p| p.static_fraction),
+            )
+        });
+        let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
+        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
+        // The class the settings are in: they change only where the class
+        // does (H.264 classes every macroblock; copying the decision
+        // parameters per superblock cost ~1.5 % there).
+        let mut coded_light = false;
+        'rows: for y in (0..self.layer.coded_height).step_by(sb) {
+            for x in (0..self.layer.coded_width).step_by(sb) {
+                self.backend.begin_superblock(x, y);
+                let sb = Block::square(x, y, sb_log2);
+                let light_params = light
+                    .as_ref()
+                    .filter(|_| light_superblocks.next() == Some(true))
+                    .map(|l| &l.params);
+                if light.is_some() && light_params.is_some() != coded_light {
+                    coded_light = light_params.is_some();
+                    self.frame_decision_params =
+                        light_params.map_or(regular_decision, |p| p.decision);
+                    self.backend.use_light_params(coded_light);
+                }
+                let planner_params = light_params.map_or(planner_params, |p| &p.planner);
+                // The fine-floor gate (`fine_floor.rs`) raises this
+                // superblock's floor one level where it closes.
+                let raised_floor;
+                let planner_params =
+                    match inter.zip(FineFloorGate::of(planner_params, fine_floor_frame, step)) {
+                        Some((frame, gate))
+                            if !gate.opens(
+                                frame.motion,
+                                &sb,
+                                (self.layer.coded_width, self.layer.coded_height),
+                            ) =>
+                        {
+                            raised_floor = fine_floor::raised(planner_params);
+                            &raised_floor
+                        }
+                        _ => planner_params,
+                    };
+                self.leaf_split_override = SplitOverride::of(planner_params);
+                let decision = &self.frame_decision_params;
+                let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
+                    .then_some(NoiseTest {
+                        map: &self.layer.noise_map,
+                        scale: decision.noise_skip,
+                        chroma_ratio: decision.noise_skip_chroma_ratio,
+                        step,
+                    });
+                let planner = |motion, pre| Planner {
+                    dsp: &self.dsp,
+                    backend: &self.backend,
+                    source: coded_source,
+                    reference,
+                    motion,
+                    pre,
+                    noise,
+                    width: self.layer.coded_width,
+                    height: self.layer.coded_height,
+                    params: planner_params,
+                    shapes,
+                    lambda_headroom: plan.lambda_scale,
+                    step,
+                    leaf_bits: OnceCell::new(),
+                    margins: RefCell::default(),
+                    // The label dump records the value network's inputs; the
+                    // stop network reads them.
+                    record_inputs: self.labels.is_some()
+                        || (planner_params.rd_split >= 0.5
+                            && rd_split::stop_reads_inputs(planner_params)),
+                    selector_terms: crate::split_selector::selector_terms(planner_params),
+                    split_override: self.leaf_split_override,
+                    owed: None,
+                    survey: Cell::new(None),
+                };
+                let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
+                let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
+                let replay = replayed
+                    .superblock(unit_index)
+                    .map(|steps| (steps, &replayed));
+                let plan = match inter {
+                    // A replayed superblock codes its previous coding's tree.
+                    _ if replay.is_some() => None,
+                    // Random decisions choose every split themselves.
+                    _ if self.random.is_some() => None,
+                    Some(frame) if splittable => {
+                        let planner = planner(frame.motion, frame.pre);
+                        let record_margins = planner_params.rd_split >= 0.5
+                            && (planner_params.rd_split_margin > 1.0
+                                || rd_split::context_reads_margins(planner_params))
+                            && self.rd_split_applies()
+                            && !self.replays_partitions();
+                        let partition = planner.plan(sb, record_margins);
+                        self.plan_margins = planner.take_margins();
+                        record_depth_evidence(
+                            &planner,
+                            &sb,
+                            &partition,
+                            &mut self.decision_scratch.evidence,
+                        );
+                        Some(self.replayed(&sb).unwrap_or(partition))
+                    }
+                    None if splittable && key_mode != KeyPlanMode::Fixed => {
+                        Some(self.plan_key_superblock(sb, coded_source, planner_params, key_mode))
+                    }
+                    _ => None,
+                };
+                // A superblock in-frame rate control may wind back is coded
+                // inside a node trial it can undo.
+                let undoable = inter.is_some()
+                    && !row_watch
+                    && self.rd_split_applies()
+                    && sb.is_inside(self.layer.coded_width, self.layer.coded_height)
+                    && self.in_frame.as_ref().is_some_and(InFrameRate::winds_back);
+                let mark = undoable.then(|| self.engine_mark());
+                if undoable {
+                    self.backend.begin_node_trial(&sb, recon);
+                }
+                let pictures = FramePictures {
+                    source: coded_source,
+                    reference,
+                    secondary,
+                    recon: &mut *recon,
+                };
+                let light = light_params.is_some();
+                self.replay.begin_superblock(unit_index);
+                self.code_or_replay_superblock(
+                    sb,
+                    (plan.as_ref(), replay),
+                    pictures,
+                    inter,
+                    (planner_params, light),
+                );
+                let unit = if row_watch {
+                    y >> sb_log2
+                } else {
+                    (y >> sb_log2) * columns + (x >> sb_log2)
+                };
+                let row_end = x + (1 << sb_log2) >= self.layer.coded_width;
+                let mut verdict = if row_watch && !row_end {
+                    Verdict::Continue
+                } else {
+                    self.end_in_frame_superblock(unit, undoable)
+                };
+                if let (Verdict::WindBack, Some(mark)) = (verdict, mark.as_ref()) {
+                    // Coded again from where it began, at the raised offset,
+                    // with the same planned partition: nothing of the first
+                    // coding stays (`engine_trial.rs`).
+                    self.backend.undo_node_trial(recon);
+                    self.undo_engine(mark);
+                    if let (Some(control), Some(bits)) =
+                        (self.in_frame.as_mut(), self.backend.coded_bits())
+                    {
+                        control.wound_back(bits);
+                    }
+                    let pictures = FramePictures {
+                        source: coded_source,
+                        reference,
+                        secondary,
+                        recon: &mut *recon,
+                    };
+                    self.replay.begin_superblock(unit_index);
+                    self.code_or_replay_superblock(
+                        sb,
+                        (plan.as_ref(), replay),
+                        pictures,
+                        inter,
+                        (planner_params, light),
+                    );
+                    verdict = self.end_in_frame_superblock(unit, false);
+                }
+                if undoable {
+                    self.backend.end_node_trial();
+                }
+                self.replay.end_superblock();
+                if halfway == Some(unit_index) {
+                    stopped = Some(StoppedCoding { bits: 0. });
+                    break 'rows;
+                }
+                if let Verdict::Recode(bits) = verdict {
+                    stopped = Some(StoppedCoding { bits });
+                    break 'rows;
+                }
+                if row_end {
+                    filter.row_coded(&mut self.backend, (coded_source, recon), y);
+                }
+            }
+        }
+        if let Some(control) = self.in_frame.as_mut() {
+            control.finish();
+        }
+        if light.is_some() {
+            self.frame_decision_params = regular_decision;
+            self.backend.use_light_params(false);
+        }
+        self.frame_light = light;
+        if let Some(stopped) = stopped {
+            return Err(stopped);
+        }
+        filter.finish(&mut self.backend, coded_source, recon);
+        Ok(self.backend.end_frame())
+    }
+
+    /// Inter superblock `sb`'s partition from the transplant log, when
+    /// replaying one that holds it in a form this encode can code
+    /// (`transplant.rs`).
+    pub(super) fn replayed(&self, sb: &Block) -> Option<Partition> {
+        let Some(Transplant::Replay(log)) = &self.transplant else {
+            return None;
+        };
+        log.replay(self.next_index.saturating_sub(1), sb, |node| {
+            self.legal_shapes(node)
+        })
+    }
+
+    /// The key plan of superblock `sb` (`key_plan.rs`); its margins are kept
+    /// for the key RD search's gate (`planner.key_rd_margin`).
+    pub(super) fn plan_key_superblock(
+        &mut self,
+        sb: Block,
+        source: &Picture,
+        params: &PlannerParams,
+        mode: KeyPlanMode,
+    ) -> Partition {
+        let (partition, margins) = KeyPlanner {
+            dsp: &self.dsp,
+            backend: &mut self.backend,
+            source,
+            width: self.layer.coded_width,
+            height: self.layer.coded_height,
+            params,
+            mode,
+        }
+        .plan(sb);
+        self.plan_margins = Some(margins);
+        partition
+    }
+
+    /// Start counting the coding of a frame's use of the second reference
+    /// (`refs.second_hold_min_share`; again when the frame is re-coded).
+    pub(super) fn begin_second_usage(&mut self) {
+        if let Some(second) = self.layer.second.as_mut() {
+            second.begin_usage();
+        }
+    }
+}
+
+/// Bits of a coded unit.
+pub(super) fn bit_count(data: &[u8]) -> u64 {
+    (data.len() as u64).saturating_mul(8)
+}

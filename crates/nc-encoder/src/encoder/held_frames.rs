@@ -1,0 +1,223 @@
+//! Frames not coded normally: held frames (`hold.rs`), frames rate control
+//! drops, and repeat frames coded as a copy of their reference.
+
+use super::{EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
+use crate::backend::{CodecBackend, FramePlan, FrameType};
+use crate::feedback::ReferencedFrames;
+use crate::hold::LastCoded;
+use crate::ltr::LongTermReference;
+use crate::mv::Mv;
+use crate::partition::Block;
+use crate::row_filter::FilterPass;
+use crate::still_skip::StaticSkipTest;
+use crate::structure::FrameReferences;
+use crate::timeline::FrameTime;
+use nc_common::Picture;
+
+impl<B: CodecBackend> Encoder<B> {
+    /// Whether the next input, written into the analyzer's buffer, is held
+    /// (`hold.rs`). Never the first frame, a requested key frame or a loss
+    /// recovery, which the receiver needs.
+    pub(super) fn hold_due(&mut self) -> bool {
+        let waiting = self.force_keyframe
+            || self
+                .ltr
+                .as_ref()
+                .is_some_and(LongTermReference::recovery_pending);
+        if self.hold.is_none() || waiting || self.next_index == 0 {
+            return false;
+        }
+        let planned = self.structure.peek(self.next_index, false);
+        let link = planned.link();
+        let steps = (
+            self.reuse_sample_step(),
+            self.sample_step(self.layer.last_quantizer),
+        );
+        let mut analyzer = self.layer.analyzer.take();
+        if let Some(a) = analyzer.as_mut() {
+            // The search settings of the frame's expected role, so its
+            // pre-analysis builds the half-resolution level only when its
+            // search will read it (`Analyzer::pre_analyze_next`); the frame's
+            // own analysis applies its final role.
+            self.apply_search_role(a, self.next_index, &planned, false);
+        }
+        self.layer.analyzer = analyzer;
+        let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.layer.analyzer.as_mut())
+        else {
+            return false;
+        };
+        if analyzer.analysis().is_none() {
+            return false;
+        }
+        // The frame's analysis reuses this pre-analysis if it is coded.
+        analyzer.pre_analyze_next(link);
+        let referenced = analyzer.references_last(link);
+        let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
+            (Some(next), Some(last)) => {
+                let last = LastCoded {
+                    pre: &last.pre,
+                    referenced,
+                };
+                hold.repeats(next, last, steps)
+            }
+            _ => false,
+        };
+        let fullness = self
+            .layer
+            .rate_control
+            .as_ref()
+            .map(|rc| rc.stats().buffer_fullness);
+        let held = hold.holds(repeat);
+        held && !hold.refine_instead(fullness)
+    }
+
+    /// Hold the last picture instead of coding a frame: only time passes,
+    /// which rate control accounts as an interval without bits.
+    pub(super) fn hold_frame(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
+        let time = self.timeline.next(timestamp_us);
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.set_frame_interval(time.interval);
+            controller.hold_frame();
+        }
+        EncodedFrame {
+            data: Vec::new(),
+            metadata: FrameMetadata {
+                index: self.next_index,
+                frame_type: FrameType::Inter,
+                temporal_layer: 0,
+                timestamp_us: time.timestamp_us,
+                dropped: false,
+                held: true,
+                quantizer: 0,
+                references: ReferencedFrames::NONE,
+            },
+            layers: Vec::new(),
+        }
+    }
+
+    /// Whether rate control drops the next frame (see
+    /// [`RateControlConfig::frame_drop`]). Key frames, periodic or
+    /// requested, are never dropped, nor are frames other frames reference.
+    pub(super) fn drop_due(&self, index: u64) -> bool {
+        let inter = self.backend.supports_inter()
+            && !self.force_keyframe
+            && !self.periodic_key(index)
+            && !self.ltr.as_ref().is_some_and(|l| l.protects(index));
+        let protected = self.structure.protected_after_next();
+        inter
+            && self.structure.next_is_droppable()
+            && self
+                .layer
+                .rate_control
+                .as_ref()
+                .is_some_and(|rc| rc.should_drop(protected))
+    }
+
+    /// Skip frame `index`: nothing is coded and no reference, analysis or
+    /// backend state changes. A flat chain's next frame takes the same
+    /// index (frame numbers and POCs stay contiguous); in a layered
+    /// structure the dropped top-layer frame keeps its place, so the
+    /// pattern continues unchanged.
+    pub(super) fn drop_frame(&mut self, index: u64, time: FrameTime) -> EncodedFrame {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.drop_frame();
+        }
+        // A layered mini-GOP keeps the dropped frame's place; a flat chain
+        // gives its index to the next frame.
+        let layer = match self.structure.drop_next() {
+            Some(layer) => {
+                self.next_index += 1;
+                layer
+            }
+            None => 0,
+        };
+        EncodedFrame {
+            data: Vec::new(),
+            metadata: FrameMetadata {
+                index,
+                frame_type: FrameType::Inter,
+                temporal_layer: layer,
+                timestamp_us: time.timestamp_us,
+                dropped: true,
+                held: false,
+                quantizer: 0,
+                references: ReferencedFrames::NONE,
+            },
+            layers: Vec::new(),
+        }
+    }
+
+    /// The plan of repeat frame `index` (`hold.rs` "Repeat frames"): at the
+    /// last coded frame's quantizer, which only its headers carry, without
+    /// asking rate control for one (its bits are charged after coding,
+    /// [`RateController::repeat_frame`]).
+    pub(super) fn repeat_plan(&self, index: u64, references: FrameReferences) -> FramePlan {
+        FramePlan {
+            index,
+            frame_type: FrameType::Inter,
+            quantizer: self.frame_quantizer,
+            references,
+            lambda_scale: 1.,
+            block_qp: false,
+        }
+    }
+
+    /// Code repeat frame `plan` (`hold.rs` "Repeat frames"): every leaf at
+    /// the largest size the picture allows, each the backend's skip at the
+    /// zero vector ([`StaticSkipTest::repeat`]); a leaf the backend declines
+    /// is decided as usual. Never stopped or re-coded.
+    pub(super) fn code_repeat_picture(
+        &mut self,
+        plan: &FramePlan,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+    ) -> Vec<u8> {
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        self.replay.begin_coding((false, false), 0);
+        self.begin_coding(plan, false);
+        let sb_log2 = self.backend.superblock_log2();
+        let sb = 1usize << sb_log2;
+        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
+        for y in (0..self.layer.coded_height).step_by(sb) {
+            for x in (0..self.layer.coded_width).step_by(sb) {
+                self.backend.begin_superblock(x, y);
+                let pictures = FramePictures {
+                    source,
+                    reference,
+                    secondary,
+                    recon: &mut *recon,
+                };
+                self.code_node(Block::square(x, y, sb_log2), None, pictures, inter);
+            }
+            filter.row_coded(&mut self.backend, (source, recon), y);
+        }
+        filter.finish(&mut self.backend, source, recon);
+        self.backend.end_frame()
+    }
+
+    /// Code leaf `node` of a repeat frame as the backend's skip at the zero
+    /// vector ([`StaticSkipTest::repeat`]), unless the backend declines.
+    pub(super) fn code_repeat_leaf(
+        &mut self,
+        node: &Block,
+        (source, reference): (&Picture, &Picture),
+        recon: &mut Picture,
+    ) -> bool {
+        let repeat = StaticSkipTest {
+            repeat: true,
+            ..StaticSkipTest::default()
+        };
+        let accepted = self
+            .backend
+            .try_static_skip(node, source, reference, recon, repeat);
+        if accepted {
+            self.code_static_skip(node, Mv::ZERO, (source, reference), recon);
+        }
+        accepted
+    }
+}
