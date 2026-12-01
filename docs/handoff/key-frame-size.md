@@ -144,6 +144,17 @@ grew between 0.9.0 and 11-29 in every codec.**
     - Killed with free oracles: a temporal filter on the periodic key's source, a noise floor on
       the key step, a superres key.
 
+20. **12-01 AV2 and VVC key efficiency, decomposed** ("AV2 and VVC keys: where the gap is" below).
+    - **AV2:** the gap to our AV1 key (3.6 %) is the four AV1 tools AV2's subset lacks (loop
+      restoration 2.2, the intra transform-type set 0.9, CfL 0.8; together 3.7 % in AV1). Settings
+      recover most of it on the key alone (-2.7 % at 1.06x key CPU): a lower key lambda, a coarser
+      key trellis, DC rounding and DC delta. Windows, recalibrated to the same first-key share:
+      J -0.57 % median.
+    - **VVC:** our search matches VVenC's on the tools we have. Its 18 % lead is tools: intra
+      multi-type tree 7.2 %, dual tree 2.4, dependent quantisation 1.7, LFNST 1.5, MIP 1.0, CCLM 1.0.
+      Our key settings give -2.4 % on the key alone, but only -0.3 % J in windows (noise).
+      Our dependent quantisation still loses (+3..+6 %).
+
 ## Mechanism reference (2026-11-30)
 
 Every parameter that sizes or shapes a key frame, grouped by the two questions the owner set
@@ -698,6 +709,124 @@ main -> arm; class = mean per-clip score on still (static, videocall) / moving c
     (persistence, camera, noise) instead of frames 1-2.
   - Tested with the same 3-frame RD method around a key at frame 150, then confirmed on
     windows with a key every 150.
+
+### AV2 and VVC keys: where the gap is (2026-12-01, free)
+
+**Method.** The cheaper-keys key loop (`kloop6.py`, scripts copied to
+`~/nanocodec-data/scratch/keyav2vvc`):
+- frame 0 of the 30 history clips, coded alone at 8 quantizers;
+- build fbbaacdf, medium, on the build box;
+- bits at equal J (thirds of PSNR-YUV, VMAF v1, MS-SSIM), where the base key is 0.15-0.5 of the
+  1 s buffer;
+- median [mean] over the clips; negative is cheaper; key CPU is a ratio within the run.
+
+Windows are 150-frame CBR encodes under the benchmark's argv (`run3.py`), 30 clips x 4 rates, J
+BD median [mean]. They use the owner's 12-01 rule: the first key keeps today's buffer share, and
+the key's efficiency is banked as quality. Each arm's first-key prior
+(`rate.first_key_bits_per_pixel`) is the codec's calibration times the arm's key bytes at equal
+quantizer.
+
+**AV2 against our AV1** (AV2 medium needs 3.6 % more bits than AV1 medium).
+- *Which AV1 tools give AV1 its lead.* Each was switched off in AV1 medium; J % lost:
+  - loop restoration (`av1.restoration` 0): +2.2;
+  - angle deltas: +1.6 (AV2 has these);
+  - transform-type search (`keyframe_tx_type_search` 0): +0.9;
+  - CfL: +0.8;
+  - filter intra: +0.0.
+  - The four tools AV2's subset lacks (CfL, filter intra, the type set, restoration), all off
+    together: **+3.7**, the whole gap.
+  - AV2's sequence header turns CfL, MRL, the intra edge filter, IBP, DIP, MHCCP and the
+    secondary transforms off. Intra keys code only DCT or ADST_ADST (`TxSetMode::IntraDctAdst`).
+- *AV2 switches, one at a time* (J %, key CPU):
+  - lambda (`av2.lambda_per_step_squared` 0.125): 0.10 -1.2, 0.08 -1.7, 0.135 (AV1's) +1.0;
+  - key trellis lambda (`quant.trellis_key_lambda_scale`): 0.5 -1.1 (mean -0.5), 0.8 -0.4;
+  - `quant.trellis_key_states` 4: -0.6 at 1.20x;
+  - `av2.intra_rd_candidates` 4: -0.3 at 1.16x;
+  - `av2.tcq` 1: -3.0 at 3.62x, every frame; pruned at 4 bits, -2.3 at 3.5x. A `key.` scope does
+    nothing, because TCQ is a sequence flag.
+  - key DC rounding +8, key rounding 56, `av2.key_dc_delta_q` -8: -0.3 each;
+  - no effect: chroma candidates, layouts, plan chroma, deblock delta, CDEF sets, CCSO;
+  - losers: trimming keys +1.6, no key trellis +3.4.
+- *Bundles.* `key.av2.lambda_per_step_squared` 0.08 + `quant.trellis_key_lambda_scale` 0.8 +
+  `key.av2.dc_rounding_delta_q7` 8 + `av2.key_rounding_q7` 56 + `av2.key_dc_delta_q` -8:
+  - **-2.7 [-2.6] at 1.06x** (E1);
+  - + `key.av2.intra_rd_candidates` 4: -3.1 at 1.24x;
+  - + trellis states 4: -3.3 at 1.43x.
+  - Every bundle codes 1.18x the bytes at equal quantizer: the lower lambda keeps more levels.
+- *Windows* (first-key prior 0.015 x 1.176 = 0.0176):
+
+  | arm | J median [mean] | first-key share | key dPSNR |
+  |---|---|---|---|
+  | E1 | **-0.57 [-0.49]** | 0.36 -> 0.36 | +0.03 |
+  | E1, prior not recalibrated | -0.97 [-1.03] | 0.36 -> 0.43 | +0.78 |
+  | E1 + rd 4 | -0.61 [-0.49] | 0.36 -> 0.35 | |
+  | lambda and trellis only | -0.31 [-0.28] | 0.36 | |
+
+  - Without the recalibration the cheaper key comes out 20 % larger: that is a key-size move,
+    not this question.
+
+**VVC against x265 slow and VVenC** (x265 slow -4.1 %, VVenC medium -18.0 % at 22x).
+- *VVenC medium, one tool off* (J % lost):
+
+  | tool | J % lost |
+  |---|---|
+  | intra multi-type tree (`--MaxMTTDepthI 0`) | **+7.2** |
+  | dual tree | +2.4 |
+  | DepQuant (with sign hiding) | +1.7 |
+  | LFNST | +1.5 |
+  | MIP | +1.0 |
+  | CCLM | +1.0 |
+  | MRL | +0.5 |
+  | ISP | +0.4 |
+  | JCCR | +0.3 |
+  | ALF | +0.9 |
+  | CCALF | +0.0 |
+  | CTU 64 | +0.0 |
+
+  - With all of our missing tools off together (MTT, LFNST, MIP, CCLM, MRL, dual tree, DQ,
+    CCALF, JCCR, CTU 64), VVenC loses **+16.6**. That is within 1.4 % of our VVC medium, so our
+    search is at VVenC's level on the tools we have. Its lead is the toolset.
+- *Our switches, one at a time* (J %, key CPU):
+  - `vvc.trellis_key_lambda_scale` (0.5): 1.0 -0.7, 1.4 -1.1 (mean -0.6), 0.35 +0.8;
+  - `vvc.isp_modes` 2: -1.1 at 1.19x;
+  - `vvc.rd_candidates` 6 / 8: -0.3 / -0.5;
+  - deblock offsets -2: -0.3 (a stream-wide PPS value);
+  - `vvc.chroma_qp_offset` -3: -0.6 (stream-wide);
+  - losers: `vvc.mts` 1 +1.4, `vvc.isp` 0 +2.0, `planner.intra_bias` 1100 +1.5, ALF off +1.0.
+  - `vvc.dep_quant` 1 loses +5.9. Its lambda and key scales move it only to +3.0 (lambda 2 or
+    key scale 1). The 11-20 ledger rows found the same (+6.5 %). It needs a better rate model in
+    `dep_quant.rs`, not a setting.
+- *Bundles:*
+  - trellis 1.0 + rd 6 + deblock -2: -1.8 at 1.11x;
+  - + ISP 2: -2.4 at 1.24x;
+  - + chroma -3: -3.1 at 1.30x.
+  - These code 0.94x the bytes at equal QP.
+- *Windows:* the key-only gain does not reach the stream.
+
+  | arm | J median [mean] | note |
+  |---|---|---|
+  | key only: trellis 1.0, rd 6, ISP 2 (prior 0.0617) | -0.29 [-0.18] | noise |
+  | rd 6, ISP 2 only (prior 0.0656) | -0.08 [-0.30] | |
+  | + deblock -2 | +0.20 [-0.02] | deblock -2 alone +0.28 [+0.21] |
+  | chroma QP offset -3 alone (stream-wide) | **-1.47 [-1.09]** | PSNR-YUV -2.6, VMAF -2.9, MS-SSIM +2.3 |
+
+  - The chroma offset is a stream-wide chroma/luma trade, not key work: still clips -0.67,
+    moving -1.30. MS-SSIM (luma) loses +2.3, so it needs its own screen with the class guards.
+
+**Readings.**
+- AV2: parameter values, not tools, explain most of the gap on the key alone (-2.7 of 3.6).
+  E1 is a candidate for the adoption screen. The rest is AV1's restoration, type set and CfL.
+  The cheapest build of those is the full intra type set on keys: `TxSetMode::Full` with the
+  mode-dependent `EXT_NEW_TX_SET` index (the general decoder has the table, `INTRA_TYPES`), worth
+  about 0.9-1.2 % if AV1's share carries.
+- VVC: no setting is worth a screen except perhaps chroma -3. To beat x265 slow, VVC needs
+  intra MTT (7.2 % in VVenC), then dual tree and LFNST.
+  - Our intra search is square-only (`intra.rs`, `cu_trial.rs`).
+  - The coding tree codes MTT only in inter slices (`coding_tree.rs`).
+  - So intra MTT needs rectangular intra prediction (wide angles), transforms, MPMs and ISP, and
+    key-plan shapes (`planner.key_rd_shapes`).
+- Screen cost (dry run, 12-01 draw, 16 + 44 clips, both chips): AV2 E1 and the VVC key bundle
+  each ~22 min, ~$0.55.
 
 ### Dead ends
 
