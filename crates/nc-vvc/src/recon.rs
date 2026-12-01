@@ -43,11 +43,11 @@ pub(crate) struct Quant {
     pub(crate) transform: crate::mts::Selection,
     /// The luma secondary transform (`lfnst.rs`), after a DCT-II.
     pub(crate) secondary: Option<nc_dsp::VvcLfnst>,
-    /// With `vvc.dep_quant_decide_survivors`, the channel, λ and survivors
-    /// with which the decisions' blocks (no explicit [`LevelSearch`]) choose
-    /// their levels by dependent quantisation's search, reconstructed as
-    /// such: the decisions then weigh what the coded blocks will be.
-    pub(crate) decide_dependent: Option<(usize, f32, usize)>,
+    /// With `vvc.dep_quant_decide`, the channel and λ with which the
+    /// decisions' blocks (no explicit [`LevelSearch`]) choose their levels
+    /// by dependent quantisation's search, reconstructed as such: the
+    /// decisions then weigh what the coded blocks will be.
+    pub(crate) decide_dependent: Option<(usize, f32)>,
 }
 
 impl Quant {
@@ -114,9 +114,8 @@ pub(crate) struct Quantizers {
     /// [`Quant::transform`] of intra luma blocks that are not sub-partitions:
     /// implicit MTS when the SPS enables MTS but not explicitly for intra.
     pub(crate) intra_luma: crate::mts::Selection,
-    /// [`Quant::decide_dependent`]'s λ by channel (luma, chroma) and
-    /// survivors.
-    pub(crate) decide_dependent: Option<([f32; 2], usize)>,
+    /// [`Quant::decide_dependent`]'s λ by channel (luma, chroma).
+    pub(crate) decide_dependent: Option<[f32; 2]>,
 }
 
 impl Quantizers {
@@ -160,7 +159,7 @@ impl Quantizers {
             secondary: None,
             decide_dependent: self
                 .decide_dependent
-                .map(|(lambdas, survivors)| (chroma, lambdas[chroma], survivors)),
+                .map(|lambdas| (chroma, lambdas[chroma])),
         }
     }
 }
@@ -249,6 +248,7 @@ impl QuantScratch {
         contexts: Option<&crate::coeff_contexts::CoeffContexts>,
     ) {
         self.decision_contexts = contexts.map(|c| Box::new(c.clone()));
+        self.dependent.forget_rates();
     }
 
     /// Reuse the recent forward parameters of this area. Different AQ QPs
@@ -641,7 +641,7 @@ fn choose_levels(
     let levels = &mut scratch.levels[..samples];
     let decision = match (&search, quant.decide_dependent) {
         (Some(LevelSearch::Dependent(search)), _) => Some(*search),
-        (None, Some((ch, lambda, survivors))) => {
+        (None, Some((ch, lambda))) => {
             scratch
                 .decision_contexts
                 .as_deref()
@@ -649,7 +649,7 @@ fn choose_levels(
                     contexts,
                     ch,
                     lambda,
-                    survivors,
+                    fixed_contexts: true,
                 })
         }
         _ => None,
@@ -668,6 +668,7 @@ fn choose_levels(
             VvcQuantizer::rect(quant.qp as u8, sides.0.ilog2() as u8, sides.1.ilog2() as u8);
         let scratch = &mut scratch.dependent;
         return crate::dep_quant::quantize(
+            dsp,
             &search,
             coefficients,
             &nearest,

@@ -58,28 +58,47 @@ Windows (150 frames, benchmark CBR argv, 30 clips x 4 rates, first-key prior rec
 key bytes at equal QP): DQ key scale 1: faster **-4.11 [-3.83] J at x2.63 encode time**;
 medium +0.27 [+0.43] at x1.96. DQ is not landable on the front until its search is cheap.
 
-**Dependent quantisation** (`dep_quant.rs`): the old search priced every position's contexts
-from the nearest Q0 levels and left out the group flags and the bin budget; it lost +5.9 %.
-Now each of the four survivors uses its own levels for the context template and Rice
-parameter (the current group's in the survivor, earlier groups' in a few shared buffers
-copied only when survivors part). Also priced: `sb_coded_flag` with the option to skip a
-whole group (sixteen zeros leave the state), the inferred DC significance, and the bin
-budget with bypass levels past it. Test `chosen_levels_cost_what_the_coder_prices`: the
-search's rate of its chosen path equals `coeff::emit_rect`'s bits at frozen contexts.
-- `vvc.dep_quant_key_scale` 1 is the right value now (0.75-1.25 and chroma 0.5-1 are flat);
-  the 0.5 compensated the old model.
-- `vvc.dep_quant_decide_survivors` (0 off): the decisions' trial blocks (directions, ISP,
-  MTS, LFNST, chroma) also quantise by the search, as a beam of that many survivors
-  (`recon::Quant::decide_dependent`). Worth 2-4 % on keys, but too slow as it stands.
-- `vvc.dep_quant_survivors` / `_chroma_survivors`: the coded blocks' beam. 2 loses +2.6 %:
-  keep 4.
-- Tried: offering only level zero to coefficients under 1/2 step (Q0) or 1/4 (Q1): +2.3 %
-  for no CPU saved (the parity a level hands on matters). Removed.
-- Speed so far (10 frames medium CBR 296, callgrind): +87 % -> +55 % instructions over the
-  base after per-block rate tables, one survivor copy per state and position, a last-position
-  table and a plain-quantiser gate (`recon::choose_levels`). **Next:** the search as an
-  nc-dsp kernel (SoA over the four states, integer costs, incremental templates as VVenC's
-  `DepQuant`), target <= 1.15x encode time at faster.
+**Dependent quantisation** (`dep_quant.rs`, kernel `nc_dsp::vvc_dep_quant`): the first search
+priced every position's contexts from the nearest Q0 levels and left out the group flags and
+the bin budget; it lost +5.9 %. A per-survivor rewrite (f701f9402) fixed the rate model;
+the search is now rebuilt on `VVenC`'s `DepQuant` design (read in v1.14.0, reimplemented, see
+"How VVenC keeps DepQuant cheap" below) as an nc-dsp kernel:
+- integer costs (1/2^15 bits; distortion change against zero, divided by λ, from
+  r (r − 2m) so the large squares do not cancel);
+- per path its group's levels and packed templates; a decided level adds itself to its
+  dependents' templates (`VvcDqPosition::dependents`); the next position's context indices
+  are set at each update;
+- one pre-quantisation per position (two candidates per quantiser; near zero only level 1);
+- group ends: per-path buffers of earlier groups in two generations, copying only the span
+  later templates read (`reach`); skip states for `sb_coded_flag` 0; a start pseudo-path.
+- nc-vvc gives it the scan description per shape and channel (built once) and the block's
+  bin tables (`rates`; kept per picture for the decisions' fixed contexts).
+- Tests: `chosen_levels_cost_what_the_coder_prices` (the kernel's rate of its chosen path =
+  `coeff::emit_rect`'s bits at frozen contexts) and the standard-decoder conformance test.
+- `vvc.dep_quant_key_scale` 1 (0.75-1.25 and chroma 0.5-1 are flat); the 0.5 made up for the
+  first model. `vvc.dep_quant_decide` 1: the decisions' trial blocks quantise by the search
+  too (as `VVenC` prices every RD check), with the picture-start contexts.
+- Tried and removed: a beam (1-2 survivors) for the coded blocks (+2.6 %) or the decisions;
+  offering only level zero to small coefficients (+2.3 %, the parity a level hands on matters).
+
+| measure | medium | faster |
+|---|---|---|
+| keys, DQ (J, key CPU) | +0.6 [-0.1] at 1.09x | -3.5 [-4.2] at 1.34x |
+| keys, DQ in every decision | -5.3 [-5.0] at 2.35x | -6.4 [-6.6] at 2.94x |
+| windows, DQ (J, encode time) | -0.09 [-0.19] at 1.24x | **-4.26 [-4.34] at 1.60x** |
+| windows, DQ in every decision | -0.64 [-1.03] at 1.35x | -4.47 [-4.36] at 1.72x |
+| instructions, 10 frames CBR 296 | +30 % | +80 % |
+
+With the front slopes (`eval/configs/front_k.json`), faster DQ estimates at about -1.4
+(J + k dCPU): the adoption candidate. Medium does not pay.
+
+**Speed: SIMD over the four paths** (in progress on `feature/vvc-intra-tools`, not landed):
+the paths' group levels and templates as bytes interleaved by position, a step's transitions as
+byte shuffles (`pshufb`, `tbl`, `i8x16.swizzle`); prices and decisions as the scalar search's,
+so every ISA codes the same levels (an nc-checkasm check passes 1.4M cases on AVX2 and
+AVX-512; streams identical to the scalar ISA). Shuffles alone are 6 % slower than the scalar
+path version (faster 2.06G vs 1.93G instructions); **next:** the pricing in vector lanes
+(gathered table entries, i64x4 costs, the fixed state routing as min/blend).
 
 **LFNST** (`lfnst.rs`, `Dsp::vvc_forward_lfnst`: the transpose of the shared inverse, which
 shares its kernel and set derivation): after the luma direction (and MTS) choice, the CU's

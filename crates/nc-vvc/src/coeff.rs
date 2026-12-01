@@ -208,6 +208,36 @@ pub(crate) fn last_coordinate_bits(
     let suffix = if target > 3 { (target - 2) >> 1 } else { 0 };
     prefix + stop + suffix as f32
 }
+/// [`last_coordinate_bits`] of every coordinate of a side of `side` (its
+/// coded part) into `bits`, each prefix's bins summed once.
+pub(crate) fn last_coordinate_table(
+    contexts: &[Context],
+    side: usize,
+    ch: usize,
+    bits: &mut [f32],
+) {
+    let coded = coded_side(side);
+    let largest = position_group(coded - 1);
+    let prefix_contexts = LastPrefixContexts::new(side, ch);
+    let mut by_group = [0f32; GROUP_START.len()];
+    let mut prefix = 0.;
+    for (group, slot) in by_group.iter_mut().enumerate().take(largest + 1) {
+        let stop = if group < largest {
+            contexts[prefix_contexts.context(group)].bits(false)
+        } else {
+            0.
+        };
+        let suffix = if group > 3 { (group - 2) >> 1 } else { 0 };
+        *slot = prefix + stop + suffix as f32;
+        if group < largest {
+            prefix += contexts[prefix_contexts.context(group)].bits(true);
+        }
+    }
+    for (value, slot) in bits[..coded].iter_mut().enumerate() {
+        *slot = by_group[position_group(value)];
+    }
+}
+
 fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> {
     Ok(GROUP_START[group]
         + if group > 3 {

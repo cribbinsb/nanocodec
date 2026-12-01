@@ -168,6 +168,7 @@ pub struct Dsp {
     end_of_block: crate::end_of_block::EobFn,
     end_of_block_wide: crate::end_of_block::WideEobFn,
     last_nonzero_wide: crate::end_of_block::WideEobFn,
+    vvc_dep_quant: crate::vvc_dep_quant::DepQuantFn,
     intra_estimate: crate::intra_estimate::StatsFn,
     analysis_stats: crate::analysis_stats::StatsFn,
     copies: crate::BlockCopy,
@@ -334,6 +335,7 @@ impl Dsp {
             end_of_block: crate::end_of_block::kernel(isa),
             end_of_block_wide: crate::end_of_block::wide_kernel::<true>(isa),
             last_nonzero_wide: crate::end_of_block::wide_kernel::<false>(isa),
+            vvc_dep_quant: crate::vvc_dep_quant::kernel(isa),
             intra_estimate: crate::intra_estimate::kernel(isa),
             analysis_stats: crate::analysis_stats::kernel(isa),
             copies: crate::BlockCopy::with_isa(isa).expect("supported copy ISA"),
@@ -2311,6 +2313,26 @@ impl Dsp {
                 size.height(),
             );
         }
+    }
+
+    /// The levels of a block (`levels`, raster order of its coded region,
+    /// unsigned) chosen by the four-state search, and the chosen path's cost
+    /// against the all-zero block (negative: worth coding); `None` when no
+    /// level pays.
+    ///
+    /// # Panics
+    /// If the block's scan, magnitudes or levels are shorter than its first
+    /// position needs.
+    pub fn vvc_dep_quant(
+        &self,
+        block: &crate::VvcDqBlock<'_>,
+        rates: &crate::VvcDqRates,
+        scratch: &mut crate::VvcDqScratch,
+        levels: &mut [u16],
+    ) -> Option<i64> {
+        assert!(block.first < block.positions.len() && levels.len() >= block.positions.len());
+        // SAFETY: the table holds this CPU's kernel (`kernel`).
+        unsafe { (self.vvc_dep_quant)(block, rates, scratch, levels) }
     }
 
     /// [`Self::end_of_block`] of 32-bit `levels`, with the OR of their

@@ -228,7 +228,7 @@ OFF_TOOL_ARMS = {
     "intratools": (Codec.VVC, ("vvc.lfnst=1", "vvc.lfnst_min_levels=1", "vvc.cclm=1",
                                "vvc.mip=1")),
     "depquant": (Codec.VVC, ("vvc.dep_quant=1", "vvc.dep_quant_key_scale=1",
-                             "vvc.dep_quant_decide_survivors=1")),
+                             "vvc.dep_quant_decide=1")),
     "interp": (Codec.AV1, ("av1.interp_switchable=2",)),
     "interpgate": (Codec.AV1, ("av1.interp_switchable=1", "gate.interp_search_max_gain=0.05")),
     "amvr": (Codec.VVC, ("vvc.amvr_search=2",)),

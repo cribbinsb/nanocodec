@@ -83,12 +83,8 @@ nc_encoder::param_group! {
             "with vvc.dep_quant, multiple of the mode-decision λ its search trades bits at: higher drops more levels",
         dep_quant_chroma_scale: 0.25, [0.0, 2.0],
             "with vvc.dep_quant, a further multiple of that λ for chroma (the plain chroma quantiser keeps a fine dead zone): lower keeps more colour",
-        dep_quant_survivors: 4.0, [1.0, 4.0],
-            "with vvc.dep_quant, survivors the coded blocks' level search keeps per position, luma then (vvc.dep_quant_chroma_survivors) chroma: 4 is the exact four-state search, fewer keep the cheapest: less search, coarser levels",
-        dep_quant_chroma_survivors: 4.0, [1.0, 4.0],
-            "with vvc.dep_quant, survivors the coded chroma blocks' level search keeps (as vvc.dep_quant_survivors)",
-        dep_quant_decide_survivors: 0.0, [0.0, 4.0],
-            "with vvc.dep_quant, the decisions' trial blocks (directions, ISP, MTS, LFNST, chroma) also choose their levels by the dependent quantiser's search, keeping this many of its four survivors per position (0: plain quantiser): decisions weigh what is coded; more survivors, more exact and more search",
+        dep_quant_decide: 0.0, [0.0, 1.0],
+            "with vvc.dep_quant, 1 also chooses the levels of the decisions' trial blocks (directions, ISP, MTS, LFNST, chroma) by the dependent quantiser's search, as VVenC prices every RD check: decisions weigh what is coded, more search",
         // 1 since the search prices each survivor's own contexts: 0.75-1.25
         // are flat on keys, and the old 0.5 made up for the old rate model
         // (docs/handoff/vvc.md "Intra tools").
@@ -1301,11 +1297,7 @@ impl CodecBackend for VvcBackend {
                     params.dep_quant_chroma_scale,
                     params.dep_quant_key_scale,
                 ],
-                decide_survivors: params.dep_quant_decide_survivors.round() as usize,
-                survivors: [
-                    params.dep_quant_survivors.round() as usize,
-                    params.dep_quant_chroma_survivors.round() as usize,
-                ],
+                decide: params.dep_quant_decide >= 0.5,
             },
             isp_search: params.isp_search(),
             affine_search: params.affine_search(),
@@ -1723,8 +1715,8 @@ impl CodecBackend for VvcBackend {
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
-        let decision = (self.tools.dep_quant && self.dep_quant_search.decide_survivors > 0)
-            .then_some(&self.contexts.coeff);
+        let decision =
+            (self.tools.dep_quant && self.dep_quant_search.decide).then_some(&self.contexts.coeff);
         for scratch in &mut *self.quant_scratch {
             scratch.set_decision_contexts(decision);
         }
@@ -2248,7 +2240,7 @@ impl VvcBackend {
                 contexts: &self.contexts.coeff,
                 ch,
                 lambda: self.dep_quant_lambdas(lambdas)[ch],
-                survivors: self.dep_quant_search.survivors[ch],
+                fixed_contexts: false,
             }))
         } else if let Some(trellis) = self.trellis.as_mut() {
             trellis
@@ -2874,10 +2866,9 @@ impl VvcBackend {
             intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
             decide_dependent: None,
         };
-        let survivors = self.dep_quant_search.decide_survivors;
-        if self.tools.dep_quant && survivors > 0 {
+        if self.tools.dep_quant && self.dep_quant_search.decide {
             let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
-            quantizers.decide_dependent = Some((self.dep_quant_lambdas(lambdas), survivors));
+            quantizers.decide_dependent = Some(self.dep_quant_lambdas(lambdas));
         }
         quantizers
     }
