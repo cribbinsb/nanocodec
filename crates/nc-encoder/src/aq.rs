@@ -198,7 +198,7 @@ impl BlockAq {
         // vectorises (in one pass it cost ~20 instructions per cell). f32
         // is ample for a weight and halves the passes' memory.
         self.bit_weight
-            .extend(pre.blocks.cells().iter().map(cell_activity));
+            .extend(pre.blocks.cells().iter().copied().map(cell_activity));
         for weight in &mut self.bit_weight {
             *weight = bits_weight(*weight);
         }
@@ -327,7 +327,7 @@ impl BlockAq {
         // largest block); the frame's total comes from rate control's
         // complexity pass ([`Self::set_total_weight`]).
         for &cell in &self.nonzero {
-            self.bit_weight[cell] = bit_weight(&pre.blocks.cells()[cell]);
+            self.bit_weight[cell] = bit_weight(pre.blocks.cells()[cell]);
         }
         self.active = !self.nonzero.is_empty();
     }
@@ -527,7 +527,7 @@ impl BlockAq {
             if centered.abs() > 1e-6 {
                 self.offset[i] += centered;
                 if self.bit_weight[i] == 0. {
-                    self.bit_weight[i] = bit_weight(&pre_cells[i]);
+                    self.bit_weight[i] = bit_weight(pre_cells[i]);
                 }
             }
         }
@@ -623,7 +623,7 @@ impl BlockAq {
             if centered.abs() > 1e-6 {
                 self.offset[i] += centered;
                 if self.bit_weight[i] == 0. {
-                    self.bit_weight[i] = bit_weight(&pre_cells[i]);
+                    self.bit_weight[i] = bit_weight(pre_cells[i]);
                 }
             }
         }
@@ -742,7 +742,7 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
 
 /// Expected share of the frame's bits of a cell: its residual activity,
 /// temporal where the pre-analysis has a previous frame, spatial otherwise.
-fn bit_weight(block: &BlockStats) -> f32 {
+fn bit_weight(block: BlockStats) -> f32 {
     1. + (block.sad_prev().map_or(block.sum_sq_dev, u32::from) as f32).sqrt()
 }
 
@@ -772,7 +772,7 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
 /// A cell's activity: its motion error against the reference where the
 /// analysis has one, else its sum of squared deviations.
 #[inline]
-pub(crate) fn cell_activity(b: &BlockStats) -> f32 {
+pub(crate) fn cell_activity(b: BlockStats) -> f32 {
     b.sad_prev().map_or(b.sum_sq_dev, u32::from) as f32
 }
 

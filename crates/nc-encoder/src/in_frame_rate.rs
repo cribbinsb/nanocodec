@@ -591,7 +591,11 @@ pub(crate) fn superblock_weights(
         let row = (cell_row >> shift).min(rows - 1);
         let units = &mut weights[row * columns..(row + 1) * columns];
         for (unit, chunk) in units.iter_mut().zip(cells.chunks(cells_per_unit)) {
-            let sum: f32 = chunk.iter().map(|cell| bits_weight(activity(cell))).sum();
+            let sum: f32 = chunk
+                .iter()
+                .copied()
+                .map(|cell| bits_weight(activity(cell)))
+                .sum();
             *unit += f64::from(sum);
         }
     }
@@ -599,7 +603,7 @@ pub(crate) fn superblock_weights(
 }
 
 /// A key's cell activity: its spatial detail (a key has no reference).
-fn cell_activity_spatial(cell: &BlockStats) -> f32 {
+fn cell_activity_spatial(cell: BlockStats) -> f32 {
     cell.sum_sq_dev as f32
 }
 

@@ -444,6 +444,7 @@ fn chroma_strip_sads(
 
 #[cfg(test)]
 mod tests {
+    use super::BlockStats;
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
