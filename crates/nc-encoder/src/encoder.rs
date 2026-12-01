@@ -82,6 +82,7 @@ use crate::refresh::{
 use crate::resolution::{CodedScale, ResolutionPolicy, half_size};
 use crate::resolution_evidence::HalfSizeProbe;
 use crate::reuse::{CodedFrame, ReuseFrame, ReuseTerm};
+use crate::row_filter::FilterPass;
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::second_reference::{
     SecondReference, TierPlan, second_reference_enabled, second_reference_steps_aside,
@@ -2662,9 +2663,6 @@ impl<B: CodecBackend> Encoder<B> {
             };
             data
         };
-        if !B::FILTER_BEFORE_END {
-            self.backend.filter_frame(coded_source, recon);
-        }
         self.backend.commit_frame();
         if let Some(control) = self.in_frame.as_mut() {
             control.commit();
@@ -2697,7 +2695,7 @@ impl<B: CodecBackend> Encoder<B> {
         drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
-        pool.finish(references.refresh);
+        pool.finish(references.refresh, self.backend.row_filter());
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }
@@ -2797,6 +2795,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
+        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -2808,10 +2807,9 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 self.code_node(Block::square(x, y, sb_log2), None, pictures, inter);
             }
+            filter.row_coded(&mut self.backend, (source, recon), y);
         }
-        if B::FILTER_BEFORE_END {
-            self.backend.filter_frame(source, recon);
-        }
+        filter.finish(&mut self.backend, source, recon);
         self.backend.end_frame()
     }
 
@@ -2990,9 +2988,6 @@ impl<B: CodecBackend> Encoder<B> {
         ) else {
             unreachable!("a coding that may not stop always finishes");
         };
-        if !B::FILTER_BEFORE_END {
-            self.backend.filter_frame(source, recon);
-        }
         data
     }
 
@@ -3180,6 +3175,7 @@ impl<B: CodecBackend> Encoder<B> {
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
+        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
@@ -3359,6 +3355,9 @@ impl<B: CodecBackend> Encoder<B> {
                     stopped = Some(StoppedCoding { bits });
                     break 'rows;
                 }
+                if row_end {
+                    filter.row_coded(&mut self.backend, (coded_source, recon), y);
+                }
             }
         }
         if let Some(control) = self.in_frame.as_mut() {
@@ -3372,9 +3371,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        if B::FILTER_BEFORE_END {
-            self.backend.filter_frame(coded_source, recon);
-        }
+        filter.finish(&mut self.backend, coded_source, recon);
         Ok(self.backend.end_frame())
     }
 

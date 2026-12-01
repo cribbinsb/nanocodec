@@ -1906,14 +1906,6 @@ impl CodecBackend for VvcBackend {
         // The next CU's decision starts from the previous picture.
         self.active_ref = PRIMARY_REF_IDX;
     }
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        let qp = crate::filter::DeblockQp {
-            frame: self.quantizers().qp,
-            blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
-            offsets: self.deblock_offsets,
-        };
-        crate::filter::apply(&self.dsp, recon, &self.motion, &qp);
-    }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
         self.decide_sao(source, recon);
@@ -2134,6 +2126,14 @@ impl Rounding {
 }
 
 impl VvcBackend {
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        let qp = crate::filter::DeblockQp {
+            frame: self.quantizers().qp,
+            blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
+            offsets: self.deblock_offsets,
+        };
+        crate::filter::apply(&self.dsp, recon, &self.motion, &qp);
+    }
     /// Record coded CU `block` (its `levels` and directions) for the slice
     /// data and in the neighbour grid.
     fn push_leaf(

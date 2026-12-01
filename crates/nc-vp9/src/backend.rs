@@ -2128,18 +2128,6 @@ impl CodecBackend for Vp9Backend {
         }
     }
 
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        loopfilter::apply(
-            &self.dsp,
-            recon,
-            &self.grids.grid,
-            (self.header.filter_level, self.header.sharpness),
-            self.header
-                .segmentation
-                .active_filter_levels(self.header.filter_level),
-        );
-    }
-
     fn end_frame(&mut self) -> Vec<u8> {
         self.finish_segment_quantizers();
         // Forward updates of this frame's coefficient models, chosen on
@@ -2229,6 +2217,18 @@ impl CodecBackend for Vp9Backend {
 }
 
 impl Vp9Backend {
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        loopfilter::apply(
+            &self.dsp,
+            recon,
+            &self.grids.grid,
+            (self.header.filter_level, self.header.sharpness),
+            self.header
+                .segmentation
+                .active_filter_levels(self.header.filter_level),
+        );
+    }
+
     /// Normative reference picture (when held in `self.store` for a lower
     /// spatial layer's slot referenced by an upper layer) and
     /// `(RefFrameWidth, RefFrameHeight)` for the active reference (`LAST_FRAME`

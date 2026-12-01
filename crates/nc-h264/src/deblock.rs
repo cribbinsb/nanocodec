@@ -1,5 +1,6 @@
-//! The H.264 deblocking filter (§8.7), applied to a whole reconstructed
-//! picture in place after its last macroblock.
+//! The H.264 deblocking filter (§8.7), applied in place to one
+//! macroblock row of the reconstruction at a time, a row behind coding
+//! (`nc_encoder::RowFilter`).
 //!
 //! Macroblocks are filtered in raster order; within one, the four vertical
 //! luma edges left to right, then the four horizontal edges top to bottom,
@@ -83,15 +84,21 @@ enum Direction {
     Horizontal,
 }
 
-/// Deblock `recon` (coded size, `mb_cols` x `mb_rows` macroblocks) using
-/// the per-macroblock state `mbs`, including each macroblock's `QP_Y`.
-/// `chroma_offset` is the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of
-/// each side); `control` the slice header's deblocking control.
-pub fn deblock_picture(
+/// Deblock macroblock row `row` of `recon` (coded size, `mb_cols`
+/// macroblocks wide) in place, using the per-macroblock state `mbs`,
+/// including each macroblock's `QP_Y`. `chroma_offset` is the PPS
+/// `chroma_qp_index_offset` (§8.7.2.2: `QPc` of each side); `control` the
+/// slice header's deblocking control.
+///
+/// Rows filtered in order, each once every macroblock of the row and of
+/// the row above is coded, give the picture's raster-order filtering: a
+/// row's edges change its own samples and the bottom [`REACH_ABOVE`] lines
+/// of the row above, and read the row above as its own filtering left it.
+pub fn deblock_mb_row(
     dsp: &Dsp,
     recon: &mut Picture,
-    mbs: &[Option<MbInfo>],
-    mb_cols: usize,
+    (mbs, mb_cols): (&[Option<MbInfo>], usize),
+    row: usize,
     chroma_offset: i8,
     control: DeblockControl,
 ) {
@@ -99,39 +106,41 @@ pub fn deblock_picture(
         return;
     }
     let thresholds = ThresholdTable::new(control, chroma_offset);
-    let mb_rows = mbs.len() / mb_cols;
     let [y_plane, u_plane, v_plane] = recon.planes_mut();
     let (mut luma, mut u, mut v) = (y_plane.view_mut(), u_plane.view_mut(), v_plane.view_mut());
     // Planes do not interact, and within each plane raster order (vertical
     // edges before horizontal ones) is preserved without allocating a
-    // per-frame strength buffer or dividing `index` by `mb_cols`.
-    for row in 0..mb_rows {
-        let row_base = row * mb_cols;
-        let y_pos = row * MB_SIZE;
-        let uv_y = row * MB_CHROMA_SIZE;
-        for col in 0..mb_cols {
-            let index = row_base + col;
-            let Some(mb) = mbs[index].as_ref() else {
-                continue;
-            };
-            let left = (col > 0).then(|| mbs[index - 1].as_ref()).flatten();
-            let above = (row > 0).then(|| mbs[index - mb_cols].as_ref()).flatten();
-            let Some(bs) = mb_strengths_with(mb, left, above) else {
-                continue;
-            };
-            let left_qp = left.map_or(mb.qp, |n| n.qp);
-            let above_qp = above.map_or(mb.qp, |n| n.qp);
-            let l_edges = luma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
-            if l_edges.mask != 0 {
-                dsp.h264_deblock_mb_luma(&mut luma, (col * MB_SIZE, y_pos), &l_edges);
-            }
-            let c_edges = chroma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
-            if c_edges.mask != 0 {
-                dsp.h264_deblock_mb_chroma(&mut u, &mut v, (col * MB_CHROMA_SIZE, uv_y), &c_edges);
-            }
+    // strength buffer.
+    let row_base = row * mb_cols;
+    let y_pos = row * MB_SIZE;
+    let uv_y = row * MB_CHROMA_SIZE;
+    for col in 0..mb_cols {
+        let index = row_base + col;
+        let Some(mb) = mbs[index].as_ref() else {
+            continue;
+        };
+        let left = (col > 0).then(|| mbs[index - 1].as_ref()).flatten();
+        let above = (row > 0).then(|| mbs[index - mb_cols].as_ref()).flatten();
+        let Some(bs) = mb_strengths_with(mb, left, above) else {
+            continue;
+        };
+        let left_qp = left.map_or(mb.qp, |n| n.qp);
+        let above_qp = above.map_or(mb.qp, |n| n.qp);
+        let l_edges = luma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
+        if l_edges.mask != 0 {
+            dsp.h264_deblock_mb_luma(&mut luma, (col * MB_SIZE, y_pos), &l_edges);
+        }
+        let c_edges = chroma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
+        if c_edges.mask != 0 {
+            dsp.h264_deblock_mb_chroma(&mut u, &mut v, (col * MB_CHROMA_SIZE, uv_y), &c_edges);
         }
     }
 }
+
+/// Luma lines above a macroblock's top edge its filtering can change: the
+/// `p` samples of a bS 4 edge (`p0..p2`, §8.7.2.4). Chroma changes `p0`
+/// only, one chroma line, within the same 3 luma lines' cover.
+pub const REACH_ABOVE: usize = 3;
 
 /// Luma macroblock size, and 4:2:0 chroma.
 const MB_SIZE: usize = 16;

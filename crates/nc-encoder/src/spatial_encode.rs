@@ -1758,7 +1758,7 @@ impl<B: CodecBackend> Encoder<B> {
         drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
-        pool.finish(layer_plan.references.refresh);
+        pool.finish(layer_plan.references.refresh, self.backend.row_filter());
         copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;

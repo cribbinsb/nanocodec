@@ -20,14 +20,14 @@ use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, DecisionParams, EncoderConfig,
     FramePlan, FrameType, IntraGate, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk,
-    ReferenceChoice, RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector,
+    ReferenceChoice, RefreshWindow, RowFilter, StaticSkipTest, long_term_slot, rd_refine_vector,
     reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
 use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
-use crate::deblock::{DeblockControl, deblock_picture};
+use crate::deblock::{self, DeblockControl, deblock_mb_row};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
@@ -3601,18 +3601,18 @@ impl CodecBackend for H264Backend {
         self.use_qp(self.qp);
     }
 
-    // Deblocking only changes reconstruction. Its syntax is in the slice header.
-    const FILTER_BEFORE_END: bool = false;
+    // Intra prediction reads only the line above a macroblock, unfiltered
+    // (§8.3.1.2): one row of lag keeps it so, with no line buffer.
+    fn row_filter(&self) -> Option<RowFilter> {
+        Some(RowFilter {
+            lag: 1,
+            reach_above: deblock::REACH_ABOVE,
+        })
+    }
 
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        deblock_picture(
-            &self.dsp,
-            recon,
-            &self.mbs,
-            self.params.mb_cols,
-            self.chroma_offset,
-            self.deblock,
-        );
+    fn filter_superblock_row(&mut self, _: &Picture, recon: &mut Picture, row: usize) {
+        let mbs = (&self.mbs[..], self.params.mb_cols);
+        deblock_mb_row(&self.dsp, recon, mbs, row, self.chroma_offset, self.deblock);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {

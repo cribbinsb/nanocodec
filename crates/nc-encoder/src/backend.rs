@@ -19,7 +19,7 @@
 //!         (inter frames) mv_candidates, mode_bits for each candidate mode,
 //!                        sub_block_motion (if wants_sub_block_motion)
 //!         encode_block
-//! loop_filter_frame
+//! filter_superblock_row after each row (row_filter), else filter_frame
 //! end_frame
 //! ```
 //!
@@ -1414,29 +1414,28 @@ pub trait CodecBackend {
         self.encode_block(block, decision, source, Some(primary_reference), recon);
     }
 
-    /// Whether frame filtering must precede bitstream finalisation. A
-    /// reconstruction-only filter can run once on the accepted coding,
-    /// after the rate controller has inspected the finished bitstream.
-    const FILTER_BEFORE_END: bool = true;
-
-    /// In-loop filtering of the finished picture, called after the last
-    /// block. `recon` holds the
-    /// unfiltered reconstruction of every block (intra prediction inside
-    /// the frame must see unfiltered samples); the backend filters it in
-    /// place, so the filtered picture becomes the next frame's reference
-    /// (e.g. the H.264 deblocking filter, §8.7). The default does nothing.
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        let _ = recon;
+    /// How this backend filters inside the coding pass, superblock row by
+    /// row behind coding (`row_filter.rs`); `None` (the default): the whole
+    /// picture after its last block ([`CodecBackend::filter_frame`]).
+    fn row_filter(&self) -> Option<crate::RowFilter> {
+        None
     }
 
-    /// The engine's in-loop filtering entry point: like
-    /// [`CodecBackend::loop_filter_frame`], with the coded source picture
-    /// for filters whose strength the encoder chooses by measuring
-    /// distortion (AV1 CDEF). The default ignores the source and calls
-    /// `loop_filter_frame`.
+    /// In-loop filtering, in place, of superblock row `row` by a backend with
+    /// a [`CodecBackend::row_filter`], once per row in order (`row_filter.rs`).
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        let _ = (source, recon, row);
+        unreachable!("a backend with a row filter filters its rows");
+    }
+
+    /// In-loop filtering, in place, of the finished picture by a backend
+    /// without a [`CodecBackend::row_filter`], after the last block and
+    /// before `end_frame`; `recon` holds every block's unfiltered
+    /// reconstruction (intra prediction must see unfiltered samples).
+    /// `source` is the coded source, for filters whose strength the
+    /// encoder chooses by measuring distortion. The default does nothing.
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        let _ = source;
-        self.loop_filter_frame(recon);
+        let _ = (source, recon);
     }
 
     /// Finish the frame and return its bitstream unit (one AV1 temporal

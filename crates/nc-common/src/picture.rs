@@ -273,6 +273,33 @@ impl<T: Sample> Picture<T> {
         }
     }
 
+    /// Replicate edge samples into the border beside the luma `rows` and
+    /// the chroma rows they cover (`Plane::extend_border_rows`): a picture
+    /// whose rows become final in bands extends each band once. A chroma
+    /// row counts as covered only when every luma row it sits beside is in
+    /// a band up to now, so consecutive bands extend each chroma row once.
+    ///
+    /// # Panics
+    ///
+    /// If `rows` reaches past the luma height.
+    pub fn extend_border_rows(&mut self, rows: core::ops::Range<usize>) {
+        let height = self.height();
+        let (_, shift_y) = self.format.subsampling();
+        let [luma, chroma @ ..] = &mut self.planes;
+        luma.extend_border_rows(rows.clone());
+        for plane in chroma {
+            let chroma_height = plane.height();
+            let chroma_row = |row: usize| {
+                if row == height {
+                    chroma_height
+                } else {
+                    row >> shift_y
+                }
+            };
+            plane.extend_border_rows(chroma_row(rows.start)..chroma_row(rows.end));
+        }
+    }
+
     /// Whether all three planes can expose the requested area in their right
     /// and bottom borders.
     #[must_use]
@@ -368,6 +395,33 @@ mod tests {
         for (plane, size) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(before) {
             let view = pic.plane(plane).view();
             assert_eq!((view.width(), view.height()), size);
+        }
+    }
+
+    /// Luma bands at odd boundaries, in order, extend every chroma row once
+    /// and give the whole-picture extension (an odd height included).
+    #[test]
+    fn banded_border_extension_matches_the_whole_picture() {
+        let filled = || {
+            let mut pic = Picture::<u8>::new(12, 11, 4).unwrap();
+            for (index, plane) in pic.planes_mut().iter_mut().enumerate() {
+                let mut view = plane.view_mut();
+                for y in 0..view.height() {
+                    for (x, s) in view.row_mut(y).iter_mut().enumerate() {
+                        *s = (13 * y + 3 * x + 50 * index) as u8;
+                    }
+                }
+            }
+            pic
+        };
+        let mut whole = filled();
+        whole.extend_borders();
+        let mut banded = filled();
+        for rows in [0..3, 3..8, 8..11] {
+            banded.extend_border_rows(rows);
+        }
+        for (a, b) in whole.planes_mut().iter().zip(banded.planes_mut().iter()) {
+            assert_eq!(a.padded_view().data(), b.padded_view().data());
         }
     }
 

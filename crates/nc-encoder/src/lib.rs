@@ -113,6 +113,7 @@ mod refresh;
 mod resolution;
 mod resolution_evidence;
 mod reuse;
+mod row_filter;
 mod rtp_frames;
 pub mod sao;
 mod scene;
@@ -225,6 +226,7 @@ pub use rate_trim::{
 };
 pub use rd_refine::{RdWalk, rd_refine_vector};
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use session_switches::SessionSwitches;
