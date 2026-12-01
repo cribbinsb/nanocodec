@@ -35,12 +35,14 @@ impl SlotMask {
     /// The mask holding only `slot`.
     #[must_use]
     pub const fn only(slot: usize) -> Self {
+        debug_assert!(slot < MAX_REFERENCE_SLOTS);
         SlotMask(1 << slot)
     }
 
     /// Whether `slot` is in the mask.
     #[must_use]
     pub const fn contains(self, slot: usize) -> bool {
+        debug_assert!(slot < MAX_REFERENCE_SLOTS);
         self.0 & (1 << slot) != 0
     }
 
@@ -112,11 +114,11 @@ impl DistanceRatio {
     }
 
     fn scale(self, v: i16) -> i16 {
-        let (to, from) = (i32::try_from(self.to), i32::try_from(self.from));
-        let (to, from) = (to.unwrap_or(i32::MAX), from.unwrap_or(i32::MAX));
-        let product = i32::from(v).saturating_mul(to);
+        // i64: an i16 times a u32 distance, plus half a u32, cannot overflow.
+        let (to, from) = (i64::from(self.to), i64::from(self.from));
+        let product = i64::from(v) * to;
         let rounded = (product.abs() + from / 2) / from * product.signum();
-        rounded.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        rounded.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
     }
 
     /// The ratio as a float, for continuous models.
@@ -159,6 +161,17 @@ pub(crate) fn scale_global(global: GlobalMotion, ratio: DistanceRatio) -> Global
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ratio_far_past_any_distance_saturates_without_overflow() {
+        let far = DistanceRatio::new(u32::MAX, 1);
+        assert_eq!(
+            far.scale_mv(Mv::new(i16::MIN, 3)),
+            Mv::new(i16::MIN, i16::MAX)
+        );
+        let near = DistanceRatio::new(1, u32::MAX);
+        assert_eq!(near.scale_mv(Mv::new(i16::MIN, i16::MAX)), Mv::ZERO);
+    }
 
     #[test]
     fn ratio_rounds_half_away_from_zero() {

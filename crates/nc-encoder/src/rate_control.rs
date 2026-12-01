@@ -961,7 +961,8 @@ pub(crate) struct RateController {
     /// scheduled key loan) not yet repaid, accumulated over the repay
     /// horizon and never negative; `None` when off ([`Self::debit`]).
     debit: Option<f64>,
-    /// `rate.debit_credit` times the buffer: most undershoot the debt keeps.
+    /// `rate.debit_credit`: most undershoot the debt keeps, in buffers (so a reconfigured
+    /// buffer scales it).
     debit_credit: f64,
     /// `rate.debit_margin` with the debit term, else 0 (`uniform_budget`).
     debit_margin: f64,
@@ -1143,7 +1144,7 @@ impl RateController {
             last_key: false,
             last_predicted: 1.,
             debit: (params.debit >= 0.5).then_some(0.),
-            debit_credit: f64::from(params.debit_credit) * s.capacity,
+            debit_credit: f64::from(params.debit_credit),
             debit_margin: if params.debit >= 0.5 {
                 f64::from(params.debit_margin)
             } else {
@@ -1457,11 +1458,7 @@ impl RateController {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget()
-                .max(self.inter_budget() * MIN_BUDGET_CORRECTION)
-                * self.share.budget_scale
-                * skip_scale
-                + self.held_budget()
+            self.inter_budget() * self.share.budget_scale * skip_scale + self.held_budget()
         };
         if !key && self.share.reallocated_bits > 0. {
             scheduled += self.share.reallocated_bits;
@@ -1512,7 +1509,8 @@ impl RateController {
         let Some(integral) = self.debit else {
             return;
         };
-        let floor = self.settings.capacity / 2. + self.scheduled_debt() - self.debit_credit;
+        let floor = self.settings.capacity / 2. + self.scheduled_debt()
+            - self.debit_credit * self.settings.capacity;
         self.fullness = self.fullness.max(floor);
         let horizon = (self.key_repay_seconds * self.frame_fps).max(1.);
         let most = DEBIT_MAX_BUFFERS * self.settings.capacity;
@@ -2328,11 +2326,6 @@ impl RateController {
         self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
     }
 
-    /// The picture has `pixels` luma samples from the next frame on (a
-    /// resolution change). The models are bits per unit of the complexity
-    /// hint, which sums over the picture's cells, so they carry over as a
-    /// start, but each is replaced by its first observation at the new
-    /// size (`relearn`); the first-frame guess reads the size.
     /// Whether the start-up lookahead is wanted (`rate.first_key_lookahead`).
     pub fn wants_startup_motion(&self) -> bool {
         self.first_key_lookahead.cap > 0.
@@ -2423,6 +2416,11 @@ impl RateController {
         }
     }
 
+    /// The picture has `pixels` luma samples from the next frame on (a
+    /// resolution change). The models are bits per unit of the complexity
+    /// hint, which sums over the picture's cells, so they carry over as a
+    /// start, but each is replaced by its first observation at the new
+    /// size (`relearn`); the first-frame guess reads the size.
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
         self.relearn = [true; MODEL_CLASSES];
@@ -2779,13 +2777,17 @@ impl RateController {
             return None;
         }
         let current_step = self.steps[self.current as usize];
-        let exponent =
-            self.coding
-                .trial
-                .map_or(self.recode.first_exponent, |(step, trial_bits)| {
-                    ((trial_bits / size).ln() / (current_step / step).ln())
-                        .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
-                });
+        // The slope measured between the last two codings, where they measure one: two codings
+        // of equal size at equal steps (a step table with repeated entries) measure none, and
+        // their 0/0 slope would send the frame to the largest quantizer.
+        let exponent = self
+            .coding
+            .trial
+            .map(|(step, trial_bits)| (trial_bits / size).ln() / (current_step / step).ln())
+            .filter(|slope| !slope.is_nan())
+            .map_or(self.recode.first_exponent, |slope| {
+                slope.clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
+            });
         let goal = self.recode.fill * room.max(1.);
         let step = current_step * (size / goal).powf(1. / exponent);
         let quantizer = self.quantizer_for(step).max(self.current + 1);
@@ -2821,14 +2823,14 @@ impl RateController {
         self.period = period;
     }
 
-    /// Time the next frame covers: the seconds since the previous frame's
-    /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
-    /// exactly that of a controller without timestamps).
     /// Untimed frames from now on are `1 / fps` apart (a camera's new
     /// nominal rate; timestamped frames follow their own intervals).
     pub fn set_nominal_rate(&mut self, fps: f64) {
         self.fps = fps;
     }
+    /// Time the next frame covers: the seconds since the previous frame's
+    /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
+    /// exactly that of a controller without timestamps).
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
     }
@@ -3355,7 +3357,6 @@ pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -
         .unwrap_or(bounds.1)
 }
 
-/// Where the frame being planned stands against the key schedule.
 /// The caps on a key's bits (`key_bits_cap`).
 #[derive(Debug, Clone, Copy)]
 struct KeyCaps {
@@ -3386,6 +3387,7 @@ impl KeyCaps {
     }
 }
 
+/// Where the frame being planned stands against the key schedule.
 #[derive(Debug, Clone, Copy, Default)]
 struct KeySchedule {
     /// The encoder's frames to the next scheduled key for the next frame
@@ -4392,6 +4394,39 @@ mod tests {
         assert!(recoded.is_some_and(|coarser| coarser > q));
     }
     #[test]
+    fn a_second_recode_at_a_repeated_step_is_not_sent_to_the_largest_quantizer() {
+        let mut r = controller_with(
+            300_000,
+            &[
+                ("rate.recode_overflow", 1.4),
+                ("rate.recode_overflow_inter", 1.1),
+                ("rate.startup_temporal_ref", 0.),
+            ],
+        );
+        r.period = 300;
+        let capacity = r.settings.capacity;
+        // A key at 1.2 buffers; then a burst half again past the inter frame's room.
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback((1.2 * capacity) as u64);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        // Planned mid-range, so that both re-codes have coarser quantizers to go to.
+        r.current = 20;
+        let burst = (1.5 * r.strict_room(false)) as u64;
+        let first = r.recode_quantizer(burst).expect("a burst is re-coded");
+        // A step table that repeats the first re-code's step (as AV1's DC table does at low
+        // qindex), and a second coding of the same size: no slope is measured.
+        let (_, trial_bits) = r.coding.trial.expect("the first coding is the trial");
+        let repeated = r.steps[first as usize - 1];
+        for step in &mut r.steps[first as usize..=first as usize + 1] {
+            *step = repeated;
+        }
+        r.coding.trial = Some((repeated, trial_bits));
+        let second = r
+            .recode_quantizer(burst)
+            .expect("still over: re-coded again");
+        assert!(second < r.settings.max, "{second}");
+    }
+    #[test]
     fn a_burst_just_before_a_key_is_recoded_to_keep_the_keys_room() {
         let mut r = controller_with(
             300_000,
@@ -4512,6 +4547,20 @@ mod tests {
         }
         assert!(r.excess() >= -0.25 * r.settings.capacity - 1e-6);
         assert!(r.budget(false) <= r.inter_budget() * 1.25 + 1e-6);
+    }
+
+    #[test]
+    fn debit_credit_follows_a_reconfigured_buffer() {
+        let mut r = controller_with(300_000, &[("rate.debit", 1.), ("rate.debit_credit", 0.25)]);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(20_000);
+        r.reconfigure(RateControlConfig::new(100_000)).unwrap();
+        for i in 1..300 {
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            r.feedback(50);
+        }
+        // A quarter of the new (smaller) buffer, not of the old one.
+        assert!(r.excess() >= -0.25 * r.settings.capacity - 1e-6);
     }
 
     #[test]

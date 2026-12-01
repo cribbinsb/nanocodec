@@ -186,8 +186,10 @@ pub const REPEAT_BLOCK_SHARE: f32 = 0.98;
 /// stalled capture) shows almost every block's sum and spread unchanged.
 #[must_use]
 pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
+    let shape = |p: &PreAnalysis| (p.blocks.cols(), p.blocks.rows());
     let (a, b) = (cur.blocks.cells(), prev.blocks.cells());
-    if a.len() != b.len() || a.is_empty() {
+    // A resized picture repeats nothing, even one of the same area.
+    if shape(cur) != shape(prev) || a.is_empty() {
         return false;
     }
     let same = a
@@ -448,7 +450,8 @@ mod tests {
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{StatRows, analyze, repeats};
+    use super::{PreAnalysis, StatRows, analyze, repeats};
+    use crate::grid::Grid;
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -561,5 +564,16 @@ mod tests {
         let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
+    }
+
+    #[test]
+    fn a_picture_resized_to_the_same_area_does_not_repeat() {
+        let flat = |cols, rows| PreAnalysis {
+            blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
+            static_fraction: 1.,
+            mean_luma: 0.,
+        };
+        assert!(repeats(&flat(4, 2), &flat(4, 2)));
+        assert!(!repeats(&flat(2, 4), &flat(4, 2)));
     }
 }
