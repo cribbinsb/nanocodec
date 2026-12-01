@@ -28,6 +28,8 @@ const PRED_NAMES = ['intra', 'inter', 'skip', 'merge'];
 export const SHAPE_NAMES = ['2Nx2N', '2NxN', 'Nx2N', 'NxN', '2NxnU', '2NxnD', 'nLx2N', 'nRx2N', '4x4 (16)', 'PCM'];
 const H264_INTRA_4X4 = SHAPE_NAMES[8];
 const INTRA_CLASS = { planar: 0, dc: 1, angular: 2 };
+/** The intra class names by `cls` (the statistics' and the hover record's). */
+export const INTRA_CLASS_NAMES = ['planar', 'DC', 'angular', 'other'];
 const FLAG = { codedY: 1, codedCb: 2, codedCr: 4, transformSkip: 8, qpDeltaCoded: 16, bi: 32 };
 /** Each codec's record conventions: motion vector units per luma sample, and
  * the QP heat map's range and scale (H.264 / HEVC / VVC QP; AV1 / VP9 / AV2
@@ -151,7 +153,7 @@ export function summarise(records, codec = 'hevc') {
       s.bits += records[r + FIELD.bits];
     } else if (kind === KIND.prediction) {
       if (records[r + FIELD.pred] === PRED.intra) {
-        add(s.intraClass, ['planar', 'DC', 'angular', 'other'][records[r + FIELD.cls]], area);
+        add(s.intraClass, INTRA_CLASS_NAMES[records[r + FIELD.cls]], area);
         continue;
       }
       const x = records[r + FIELD.mv0x], y = records[r + FIELD.mv0y];
@@ -167,7 +169,7 @@ export function summarise(records, codec = 'hevc') {
   return {
     cbSize: shares(s.cbSize), pred: shares(s.pred), shape: shares(s.shape), intraClass: shares(s.intraClass),
     mvPrecision: shares(s.mvPrecision), zeroMv: s.inter ? s.zeroMv / s.inter : null, tbSize: shares(s.tbSize),
-    coded: s.area ? s.codedArea / s.area : 0, qp: s.area ? s.qpSum / s.area : null, qpRange: [s.qpMin, s.qpMax],
+    coded: s.area ? s.codedArea / s.area : 0, qp: s.area ? s.qpSum / s.area : null, qpRange: s.area ? [s.qpMin, s.qpMax] : null,
     qpDeltas: s.qpDeltas, bitsPerPixel: s.area ? s.bits / s.area : 0,
   };
 }
@@ -178,14 +180,14 @@ export const PRECISION_NAMES = ['integer', 'half', 'quarter', 'eighth', 'sixteen
  * The share categories a codec's statistics always list (analysis-view.js), so a
  * category that first turns up mid-stream does not lengthen the line: the
  * prediction types every codec codes, the four partition shapes every codec
- * has (whole, halved either way, split; H.264 also Intra 4x4's sixteen), the intra classes (H.264 has no planar
- * class) and every motion vector precision its units can express.
+ * has (whole, halved either way, split; H.264 also Intra 4x4's sixteen), the intra classes
+ * (planar, DC, angular, and the other modes of AV1, VP9 and AV2: Paeth, smooth, CfL, TM) and every motion vector precision its units can express.
  */
 export function shareCategories(codec) {
   return {
     pred: ['intra', 'inter', 'skip'],
     shape: codec === 'h264' ? [...SHAPE_NAMES.slice(0, 4), H264_INTRA_4X4] : SHAPE_NAMES.slice(0, 4),
-    intraClass: codec === 'h264' ? ['DC', 'angular'] : ['planar', 'DC', 'angular'],
+    intraClass: codec === 'h264' ? INTRA_CLASS_NAMES.slice(0, 3) : INTRA_CLASS_NAMES,
     mvPrecision: PRECISION_NAMES.slice(0, Math.log2(units(codec).mv) + 1),
   };
 }
@@ -279,6 +281,14 @@ export function drawOverlay(context, records, { codec, layers, scale, clip }) {
     && records[r + FIELD.x] + records[r + FIELD.w] > clip.x && records[r + FIELD.y] + records[r + FIELD.h] > clip.y;
   context.save();
   context.lineWidth = px;
+  // Each layer collects its rectangles into one path per style (Path2D) and draws
+  // each path once: a few fill and stroke calls per frame instead of thousands of
+  // per-block calls and opacity changes. The blocks of a layer do not overlap and
+  // each outline lies inside its own block, so the picture is as drawing them one
+  // by one.
+  const paths = new Map();
+  const pathFor = key => { if (!paths.has(key)) paths.set(key, new Path2D()); return paths.get(key); };
+  const drawn = draw => { for (const [key, path] of paths) draw(key, path); paths.clear(); };
   // Heat maps first, under the outlines.
   if (layers.has('qp') || layers.has('bits')) {
     for (let i = 0; i < n; i++) {
@@ -289,40 +299,52 @@ export function drawOverlay(context, records, { codec, layers, scale, clip }) {
         ? (records[r + FIELD.qp] - qpScale.low) / (qpScale.high - qpScale.low)
         : (Math.log2(Math.max(records[r + FIELD.bits], 1) / (w * h)) - BITS_PER_PIXEL_SCALE.low)
           / (BITS_PER_PIXEL_SCALE.high - BITS_PER_PIXEL_SCALE.low);
-      context.fillStyle = heat(t);
-      context.fillRect(records[r + FIELD.x], records[r + FIELD.y], w, h);
+      pathFor(heat(t)).rect(records[r + FIELD.x], records[r + FIELD.y], w, h);
     }
+    drawn((colour, path) => { context.fillStyle = colour; context.fill(path); });
   }
   if (layers.has('transforms')) {
     context.setLineDash([2 * px, 2 * px]);
     for (let i = 0; i < n; i++) {
       const r = i * HALFWORDS;
       if (records[r + FIELD.kind] !== KIND.transform || !visible(r)) continue;
-      context.strokeStyle = records[r + FIELD.flags] & FLAG.codedY ? '#fff9' : '#fff4';
-      context.strokeRect(records[r + FIELD.x] + px / 2, records[r + FIELD.y] + px / 2, records[r + FIELD.w] - px, records[r + FIELD.h] - px);
+      pathFor(records[r + FIELD.flags] & FLAG.codedY ? '#fff9' : '#fff4')
+        .rect(records[r + FIELD.x] + px / 2, records[r + FIELD.y] + px / 2, records[r + FIELD.w] - px, records[r + FIELD.h] - px);
     }
+    drawn((colour, path) => { context.strokeStyle = colour; context.stroke(path); });
     context.setLineDash([]);
   }
   if (layers.has('blocks')) {
+    // Fills and outlines by prediction type (`fill:pred`, `outline:pred`).
     for (let i = 0; i < n; i++) {
       const r = i * HALFWORDS;
       if (records[r + FIELD.kind] !== KIND.coding || !visible(r)) continue;
-      const pred = records[r + FIELD.pred], colour = PRED_COLOURS[pred];
+      const pred = records[r + FIELD.pred];
       const x = records[r + FIELD.x], y = records[r + FIELD.y], w = records[r + FIELD.w], h = records[r + FIELD.h];
-      if (BLOCK_FILL_ALPHA[pred] > 0) {
-        context.globalAlpha = BLOCK_FILL_ALPHA[pred]; context.fillStyle = colour; context.fillRect(x, y, w, h);
-      }
-      context.globalAlpha = BLOCK_OUTLINE_ALPHA[pred]; context.strokeStyle = colour;
-      context.strokeRect(x + px / 2, y + px / 2, w - px, h - px);
+      if (BLOCK_FILL_ALPHA[pred] > 0) pathFor(`fill:${pred}`).rect(x, y, w, h);
+      pathFor(`outline:${pred}`).rect(x + px / 2, y + px / 2, w - px, h - px);
     }
+    const fills = [...paths].filter(([key]) => key.startsWith('fill:')), outlines = [...paths].filter(([key]) => key.startsWith('outline:'));
+    for (const [key, path] of fills) {
+      const pred = +key.split(':')[1];
+      context.globalAlpha = BLOCK_FILL_ALPHA[pred]; context.fillStyle = PRED_COLOURS[pred]; context.fill(path);
+    }
+    for (const [key, path] of outlines) {
+      const pred = +key.split(':')[1];
+      context.globalAlpha = BLOCK_OUTLINE_ALPHA[pred]; context.strokeStyle = PRED_COLOURS[pred]; context.stroke(path);
+    }
+    paths.clear();
     context.globalAlpha = 1;
     // Prediction blocks that split their coding block: thin lines inside it.
-    context.strokeStyle = SUB_BLOCK_OUTLINE;
+    const inside = new Path2D();
     for (let i = 0; i < n; i++) {
       const r = i * HALFWORDS;
       if (records[r + FIELD.kind] !== KIND.prediction || records[r + FIELD.pred] === PRED.intra || !visible(r)) continue;
-      context.strokeRect(records[r + FIELD.x] + px, records[r + FIELD.y] + px, records[r + FIELD.w] - 2 * px, records[r + FIELD.h] - 2 * px);
+      // Zoomed out, a block under two screen pixels has no inside to outline (a negative size would draw outside it).
+      if (Math.min(records[r + FIELD.w], records[r + FIELD.h]) <= 2 * px) continue;
+      inside.rect(records[r + FIELD.x] + px, records[r + FIELD.y] + px, records[r + FIELD.w] - 2 * px, records[r + FIELD.h] - 2 * px);
     }
+    context.strokeStyle = SUB_BLOCK_OUTLINE; context.stroke(inside);
   }
   if (layers.has('vectors')) drawVectors(context, records, n, px, visible, mvUnits);
   if (layers.has('intra')) drawIntra(context, records, n, px, codec, scale, visible);
@@ -369,14 +391,15 @@ function drawIntra(context, records, n, px, codec, scale, visible) {
     const r = i * HALFWORDS;
     if (records[r + FIELD.kind] !== KIND.prediction || records[r + FIELD.pred] !== PRED.intra || !visible(r)) continue;
     const w = records[r + FIELD.w], h = records[r + FIELD.h];
-    if (w * scale < MIN_INTRA_MARK_PX) continue;
+    if (Math.min(w, h) * scale < MIN_INTRA_MARK_PX) continue;
     const cx = records[r + FIELD.x] + w / 2, cy = records[r + FIELD.y] + h / 2;
     const direction = intraDirection(codec, records[r + FIELD.mode], w);
     if (!direction) {
-      if (w * scale >= 2 * MIN_INTRA_MARK_PX) context.fillText(records[r + FIELD.cls] === INTRA_CLASS.dc ? 'DC' : 'P', cx, cy);
+      if (Math.min(w, h) * scale >= 2 * MIN_INTRA_MARK_PX) context.fillText(records[r + FIELD.cls] === INTRA_CLASS.dc ? 'DC' : 'P', cx, cy);
       continue;
     }
-    const half = 0.4 * w / Math.hypot(direction[0], direction[1]);
+    // The line stays inside the block's shorter side (a 32x8 block's mark is 8 long, not 32).
+    const half = 0.4 * Math.min(w, h) / Math.hypot(direction[0], direction[1]);
     context.moveTo(cx - direction[0] * half, cy - direction[1] * half);
     context.lineTo(cx + direction[0] * half, cy + direction[1] * half);
   }
@@ -410,7 +433,7 @@ export function describeBlock(records, { coding, prediction, transform }, codec 
   }
   if (prediction >= 0) {
     if (v(prediction, 'pred') === PRED.intra) {
-      lines.push(`intra mode ${v(prediction, 'mode')} (${['planar', 'DC', 'angular', 'other'][v(prediction, 'cls')]}), chroma ${v(prediction, 'mode2')} · PB ${v(prediction, 'w')}×${v(prediction, 'h')}`);
+      lines.push(`intra mode ${v(prediction, 'mode')} (${INTRA_CLASS_NAMES[v(prediction, 'cls')]}), chroma ${v(prediction, 'mode2')} · PB ${v(prediction, 'w')}×${v(prediction, 'h')}`);
     } else {
       const mv = [v(prediction, 'mv0x') / mvUnits, v(prediction, 'mv0y') / mvUnits];
       const how = v(prediction, 'pred') === PRED.inter ? `MVD (${v(prediction, 'mvd0x') / mvUnits}, ${v(prediction, 'mvd0y') / mvUnits})` : `mode ${v(prediction, 'mode')}`;

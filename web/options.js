@@ -29,6 +29,10 @@ export function loadOptions() {
       },
       checkParameters: (codec, text) => JSON.parse(module.check_parameters(codec, text)),
     };
+  }).catch(error => {
+    // Not kept: the next Advanced section opened tries again.
+    loading = null;
+    throw error;
   });
   return loading;
 }

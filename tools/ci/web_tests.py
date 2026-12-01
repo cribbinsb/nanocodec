@@ -94,6 +94,7 @@ TESTS = (
     PageTest("keyboard-steps.py", ("web/shortcuts.js",)),
     PageTest("view-layout.py", ("web/layout.js", "web/view-zoom.js", "web/view-settings.js", "web/analysis-view.js")),
     PageTest("layout-stability.py", ("web/styles.css", "web/analysis-view.js", "web/link-panel.js")),
+    PageTest("rtp-layer-switch.py", ("web/rtp-link.js", "web/link-panel.js", "web/decode-worker.js")),
 )
 
 

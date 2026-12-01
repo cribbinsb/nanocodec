@@ -145,19 +145,22 @@ export class ViewZoom {
       const map = this.mapping(panel);
       if (!map) return;
       if (pointers.size === 2) {
-        // Pinch: zoom by the change of the two pointers' distance.
+        // Pinch: zoom by the change of the two pointers' distance, about their midpoint.
         const [a, b] = [...pointers.values()], distance = Math.hypot(a.x - b.x, a.y - b.y);
-        if (drag.pinch) this.zoomBy(distance / drag.pinch);
+        const middle = { clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 };
+        if (drag.pinch) this.zoomBy(distance / drag.pinch, this.pointAt(panel, middle));
         drag.pinch = distance;
-      } else if (!this.atFit) {
-        this.panBy(-(event.clientX - drag.x) / (map.s * map.width), -(event.clientY - drag.y) / (map.s * map.height));
+        return;
       }
+      if (!this.atFit) this.panBy(-(event.clientX - drag.x) / (map.s * map.width), -(event.clientY - drag.y) / (map.s * map.height));
       drag.x = event.clientX; drag.y = event.clientY;
     });
     const end = event => {
       if (!pointers.delete(event.pointerId) || !drag) return;
       const tap = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < TAP_SLOP_PX && !drag.pinch;
       if (pointers.size === 0) drag = null;
+      // One finger of a pinch lifted: the one left pans on from where it is, without a jump.
+      else [{ x: drag.x, y: drag.y }] = [...pointers.values()];
       if (tap && event.type === 'pointerup') this.onTap(panel, event);
     };
     area.addEventListener('pointerup', end);

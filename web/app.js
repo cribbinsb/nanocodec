@@ -160,7 +160,7 @@ async function sourceState(loopLength) {
   const base = { kind, path: kind === 'camera' ? 'webcam, sampled live' : exact ? 'exact: decoded frame by frame' : 'sampled while the video plays',
     loopLength: Number.isFinite(loopLength) ? loopLength : null };
   if (kind === 'clip') {
-    const files = [...new Set(panels.map(panel => panel.current.rendition))];
+    const files = [...new Set(panels.map(panel => panel.current?.rendition).filter(Boolean))];
     const renditions = await Promise.all(files.map(async name => {
       const decoded = exact?.entries.find(entry => entry.url.endsWith(`/${name}`))?.source.clip;
       const bytes = decoded?.bytes ?? new Uint8Array(await (await fetch(`clips/${name}`)).arrayBuffer());
@@ -220,6 +220,8 @@ function stop(keepSource = false) {
   ++generation; clearTimeout(timer);
   switchWanted = false; switchBusy = false;
   comparison?.terminate(); comparison = null; speedHint.clear();
+  // The staged video pictures are released; a restart on a sampled source stages new ones.
+  frames.release();
   running = false; preparing = false; paused = false; pausing = false; ended = false; seekTo = null;
   pauseButton.disabled = true; setPauseButton('Pause', false); stepButton.disabled = true;
   $("#keyframe").disabled = true;
@@ -344,7 +346,7 @@ function nextCodedTick(after) {
   return tick;
 }
 /** Release pictures that will not be sent. */
-function closeShots(shots) { for (const shot of shots) shot.picture.close?.(); }
+function closeShots(shots) { for (const shot of shots) Promise.resolve(shot.picture).then(picture => picture.close(), () => {}); }
 /** The largest view size, at which the scene is drawn. */
 function largestView() {
   const largest = panels.map(p => p.current).reduce((a, b) => (b.width > a.width ? b : a));
@@ -400,6 +402,8 @@ function home() {
 }
 /** Space, K or the Pause button: play, pause, or start again once ended. */
 function togglePlayback() {
+  // While the decoders switch (analysis), as the Pause button is disabled meanwhile.
+  if (switchWanted || switchBusy) return;
   if (ended) start(); else if (heldTick() !== null && !pausing) resume(); else pause();
 }
 function fail(error) {
@@ -503,12 +507,14 @@ function viewSourceUrls() {
   return panels.map(panel => (kind === 'clip' ? clipUrl(clip, panel.current.height) : kind === 'file' ? fileUrl : kind === 'scene' ? `scene:${sceneId}` : kind));
 }
 /** The exact sources for the current clip, file or scene, reused while they are the same (null: none). */
-async function openExact() {
+async function openExact(token) {
   const urls = viewSourceUrls(), identity = urls.join(' ');
   if (exactFor === identity) return exact;
-  exact?.close();
-  exact = kind === 'camera' ? null : await ViewSources.open(kind, urls, { fps: kind === 'clip' ? clip.fps : null, loops: kind === 'clip', scene: sceneId });
-  exactFor = identity;
+  exact?.close(); exact = null; exactFor = null;
+  const opened = kind === 'camera' ? null : await ViewSources.open(kind, urls, { fps: kind === 'clip' ? clip.fps : null, loops: kind === 'clip', scene: sceneId });
+  // A newer start opened (or is opening) its own: this one's decoders are closed, not kept.
+  if (token !== generation) { opened?.close(); return null; }
+  exact = opened; exactFor = identity;
   return exact;
 }
 async function prepareSource(token) {
@@ -516,7 +522,8 @@ async function prepareSource(token) {
     if (fileUrl) URL.revokeObjectURL(fileUrl);
     fileUrl = URL.createObjectURL(file); loadedSource = null;
   }
-  if (await openExact()) { video.pause(); return; }
+  if (await openExact(token)) { video.pause(); return; }
+  if (token !== generation) return;
   if (kind === 'scene') return;
   if (kind === 'camera') {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires HTTPS or localhost and a browser with camera support. You can still use the test scene or a video file.');
@@ -755,7 +762,13 @@ function sourceChanged(next) {
   describeViews();
   scheduleRestart(`source ${kind}`);
 }
-for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => { sourceChanged(button.dataset.source); if (kind === 'file') $('#file').click(); });
+// Video file: the comparison changes only once a file is chosen (cancelling the picker keeps the
+// current one), unless a file was chosen before, which plays again while the picker is open.
+for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => {
+  if (button.dataset.source !== 'file') { sourceChanged(button.dataset.source); return; }
+  if (file && kind !== 'file') sourceChanged('file');
+  $('#file').click();
+});
 const clipPicker = $('#clip'), clipCredit = $('#clip-credit');
 for (const group of CLIP_GROUPS) {
   const optgroup = document.createElement('optgroup'); optgroup.label = group;
@@ -776,8 +789,11 @@ $('#keyframe').addEventListener('click', () => {
 // Debug report: a dialog asks whether to embed the coded streams, then the report downloads.
 const debugDialog = $('#debug-dialog');
 $('#debug-report').addEventListener('click', () => debugDialog.showModal());
-// A choice in the More menu closes it.
-for (const item of document.querySelectorAll('.more-menu button')) item.addEventListener('click', () => { $('details.more').open = false; });
+// A choice in the More menu closes it, and so do a click elsewhere and Escape.
+const moreMenu = $('details.more');
+for (const item of document.querySelectorAll('.more-menu button')) item.addEventListener('click', () => { moreMenu.open = false; });
+document.addEventListener('pointerdown', event => { if (moreMenu.open && !moreMenu.contains(event.target)) moreMenu.open = false; });
+moreMenu.addEventListener('keydown', event => { if (event.key === 'Escape' && moreMenu.open) { moreMenu.open = false; moreMenu.querySelector('summary').focus(); } });
 debugDialog.addEventListener('close', () => {
   if (debugDialog.returnValue !== 'download') return;
   downloadReport($('#debug-streams').checked).catch(error => message(`Debug report failed: ${error.message}`));
@@ -841,8 +857,9 @@ async function openLink() {
       trace('linked stream unavailable', error.message);
     }
   }
-  if (!shown) panels[0].showOriginal();
   panels[1].applyLink(link);
+  // Without a stream, A shows the original at B's linked size and rate, so the two compare directly.
+  if (!shown) panels[0].showOriginal(panels[1].config());
   return true;
 }
 /** The opening comparison (a results link, else OPENING_STREAM), then the first start. */

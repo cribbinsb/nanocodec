@@ -78,6 +78,9 @@ WATCHER = '''(tracked) => {
   sample();
 }'''
 
+# Software rendering only: a page test never touches the machine's GPU (a driver fault took the PC down, 2026-12-01).
+NO_GPU_ARGS = ['--disable-gpu', '--enable-unsafe-swiftshader']
+
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -158,7 +161,7 @@ def main():
     base = f'http://127.0.0.1:{server.server_port}'
     failed = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=True, args=NO_GPU_ARGS)
         desktop, phone = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
         scenarios = [
             ('opening page (x264 stream vs live H.264)', '', desktop, None),

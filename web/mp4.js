@@ -62,6 +62,15 @@ function avcCodec(record) {
  * with samples in decode order and `pts` in timescale units, edit-list shift applied.
  */
 export function readMp4(bytes) {
+  // A file whose boxes are missing or cut short (fragmented, non-standard, truncated) is
+  // not one this reader handles: null, and the page plays it in a <video> instead.
+  try { return readVideoTrack(bytes); } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+function readVideoTrack(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const moov = boxes(view, 0, bytes.length).find(b => b.type === 'moov');
   if (!moov) return null;

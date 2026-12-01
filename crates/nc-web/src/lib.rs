@@ -681,6 +681,11 @@ pub struct BrowserDecoder {
     /// Whether the most recent `decode` / `decode_frame` call produced a shown
     /// picture (`false` when the selected operating point dropped the packet).
     last_shown: bool,
+    /// The stream size the sender announced (`set_stream_size`), a floor
+    /// under what the stream itself says: over RTP a VP9 spatial stream's
+    /// layer frames arrive one by one, and a base frame can be decoded before
+    /// any full-size one says how large the stream is.
+    announced_size: Option<(usize, usize)>,
     /// The latest picture's analysis records, packed for the page
     /// (`analysis_frame`), reused across frames.
     #[cfg(feature = "analysis")]
@@ -780,6 +785,7 @@ impl BrowserDecoder {
             scaled_decoded: None,
             frames: ReceivedFrames::default(),
             last_shown: false,
+            announced_size: None,
             #[cfg(feature = "analysis")]
             analysis: Vec::new(),
             #[cfg(feature = "analysis")]
@@ -958,6 +964,13 @@ impl BrowserDecoder {
         Ok(self.scored_luma.as_ptr() as usize)
     }
 
+    /// Announce the stream's full size (the sender's configured picture
+    /// size), so a smaller layer decoded first is scored and shown against
+    /// it (`stream_width`, `psnr`) as it is once a full-size frame came.
+    pub fn set_stream_size(&mut self, width: usize, height: usize) {
+        self.announced_size = Some((width, height));
+    }
+
     /// Select the operating point (`0..=31` on AV1, `0..=2` on VP9; default `0`)
     /// before or between packets.
     /// # Errors
@@ -992,6 +1005,13 @@ impl BrowserDecoder {
     /// Sequence-header or stream maximum frame dimensions on AV1 and VP9, or
     /// the current frame dimensions on other codecs.
     fn stream_dimensions(&self) -> (usize, usize) {
+        let (width, height) = self.coded_stream_dimensions();
+        self.announced_size
+            .map_or((width, height), |(w, h)| (width.max(w), height.max(h)))
+    }
+
+    /// The stream size the stream itself gives (see `stream_dimensions`).
+    fn coded_stream_dimensions(&self) -> (usize, usize) {
         match &self.inner {
             DecoderKind::Av1(d) => d
                 .max_frame_size()
@@ -1582,6 +1602,17 @@ mod input_tests {
         let mut packed = Vec::new();
         pixels::pack_i420(ShownPicture::whole(source.picture()), &mut packed);
         (source, packed)
+    }
+
+    #[test]
+    fn an_announced_stream_size_is_a_floor_under_the_streams_own() {
+        let mut decoder = BrowserDecoder::new("vp9").unwrap();
+        assert_eq!(decoder.stream_dimensions(), (0, 0));
+        decoder.set_stream_size(640, 360);
+        assert_eq!(
+            (decoder.stream_width(), decoder.stream_height()),
+            (640, 360)
+        );
     }
 
     #[test]

@@ -426,9 +426,11 @@ packetized by nanocodec-rtp with nc-web `RtpSender`, depacketized by
 an in-page network emulator (network.js: random or Gilbert-Elliott burst loss,
 optionally on base or enhancement layers only, delay, jitter, reordering,
 duplication, a bandwidth cap with a queue that drops on overflow; seeded, on the
-source timeline, so a run repeats exactly). AV2 has no RTP payload format, and
-the demo does not send VP9 spatial layers over RTP yet (nanocodec-rtp carries
-them since 2026-11-27): those buttons are disabled with the reason.
+source timeline, so a run repeats exactly). AV2 has no RTP payload format: its
+buttons are disabled with the reason. Every other codec sends its spatial and
+temporal layers over RTP (VP9 spatial SVC as RFC 9628 since 2026-11-27), and the
+layer shown switches over the link as over the bitstream: down at once, back up
+at the next key frame (`web/tests/rtp-layer-switch.py`, VP9 and AV1).
 
 - Every codec's packets carry the AV1 **Dependency Descriptor** (nc-rtp writes it
   for any format): the receiver knows each frame's number and its references, so

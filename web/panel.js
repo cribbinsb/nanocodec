@@ -41,6 +41,8 @@ const PSY_RD_TIP = 'Psychovisual RD (--psy-rd, off by default): mode decision ke
 // The psychovisual RD strengths offered (`psy.rd_strength`; 0 = off, the default).
 const PSY_RD_LEVELS = [[0, 'Off'], [1, 'Light (1)'], [2, 'Medium (2)'], [4, 'Strong (4)']];
 const onOff = on => (on ? 'on' : 'off');
+// How long the Copy button says whether it copied.
+const COPIED_MS = 1500;
 const bufferLabel = ms => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
 // Spatial layers (SVC) are a mode beside the speed preset: one layer, or a full-size
 // layer over a half-size one (and a quarter-size one), each an operating point.
@@ -157,9 +159,23 @@ export class Panel {
     this.markSource();
     for (const button of this.sourceButtons) button.addEventListener('click', () => { if (button.dataset.viewSource !== this.sourceChoice) this.setSource(button.dataset.viewSource); });
     this.streamPicker.addEventListener('change', () => { this.choose(this.streams.find(s => s.id === this.streamPicker.value)); changed('reference'); });
-    $('.copy-command').addEventListener('click', () => navigator.clipboard?.writeText(this.reproduce.querySelector('.cli').textContent));
+    $('.copy-command').addEventListener('click', event => this.copyCommand(event.currentTarget));
     $('.match').addEventListener('click', () => { if (this.reference) onMatch(this.reference); });
     this.downloadButton.addEventListener('click', () => this.save());
+  }
+  /**
+   * Copy the command line, saying on `button` whether it worked: the clipboard needs a
+   * secure page and the visitor's permission (otherwise the command is selected to copy by hand).
+   */
+  async copyCommand(button) {
+    const code = this.reproduce.querySelector('.cli');
+    let copied = false;
+    try { await navigator.clipboard.writeText(code.textContent); copied = true; } catch {
+      getSelection().selectAllChildren(code);
+    }
+    button.textContent = copied ? 'Copied' : 'Selected';
+    clearTimeout(this.copiedTimer);
+    this.copiedTimer = setTimeout(() => { button.textContent = 'Copy'; }, COPIED_MS);
   }
   /** Draw with `preferred` (renderer.js), falling back to the CPU path if GL set-up fails. */
   useRenderer(preferred) {
@@ -237,6 +253,8 @@ export class Panel {
     this.showSource();
     if (!this.preEncoded) { this.changed(); return; }
     try { await this.loadStreams(); } catch (error) { this.status(error.message, true); return; }
+    // Switched away while the list loaded: that switch has already restarted the comparison.
+    if (!this.preEncoded) return;
     this.choose(this.reference ?? this.streams.find(s => s.clip === this.clip) ?? this.streams[0]);
     this.changed('reference');
   }
@@ -325,16 +343,19 @@ export class Panel {
     // A restart while the file is still arriving waits for that same fetch.
     if (!this.fetches.has(entry.id)) {
       this.status(`Fetching ${entry.file}…`);
-      this.fetches.set(entry.id, fetchStream(entry, fraction => this.status(`Fetching ${entry.file} · ${(fraction * 100).toFixed(0)}%`))
+      // A fetch outlives a restart onto another stream: only the stream this view still wants reports.
+      const report = text => { if (this.current?.entry?.id === entry.id) this.status(text); };
+      this.fetches.set(entry.id, fetchStream(entry, fraction => report(`Fetching ${entry.file} · ${(fraction * 100).toFixed(0)}%`))
         .then(bytes => referenceStream(entry, bytes)));
     }
+    const wanted = () => this.current?.entry?.id === entry.id;
     try {
       this.loaded.set(entry.id, await this.fetches.get(entry.id));
-      this.status('');
+      if (wanted()) this.status('');
       trace('fetched', this.letter, entry.id);
     } catch (error) {
       this.fetches.delete(entry.id);
-      this.status(error.message, true);
+      if (wanted()) this.status(error.message, true);
       throw new Error(`Version ${this.letter}: ${error.message}`);
     }
   }
@@ -380,8 +401,11 @@ export class Panel {
     this.compareLink.href = +this.spatialLayers.value === 1 && CHART_PRESETS.includes(preset)
       ? `results/${resultsQuery({ codec: this.codec.value, preset })}` : 'results/index.html';
   }
-  /** Show the original source in this view (a demo link's view A). */
-  showOriginal() { this.sourceChoice = SOURCES.original; this.showSource(); }
+  /** Show the original source in this view (a demo link's view A), at `size` ({ width, height, fps }) if given. */
+  showOriginal(size = null) {
+    this.sourceChoice = SOURCES.original; this.showSource();
+    if (size) { this.resolution.value = `${size.width}x${size.height}`; this.fps.value = String(size.fps); }
+  }
   /**
    * The bitrate target (with peak and buffer) or the fixed quantizer's slider, by the rate
    * control chosen under Advanced: the other stays in place, disabled, saying why.

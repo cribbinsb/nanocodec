@@ -69,7 +69,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 # the running encoder (encode-worker.js 'loss-rate').
 RTP_CODECS = ('h264', 'hevc', 'vvc', 'av1', 'vp9')
 # [codec, temporal layers, spatial layers]: layered loss, enhancement layers only.
-RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2))
+RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2), ('vp9', 1, 2))
 # Loss (%) on every packet, and on enhancement packets only: there only the
 # few small enhancement packets draw losses.
 LOSS_PERCENT = {'all': '5', 'enhancement': '20'}

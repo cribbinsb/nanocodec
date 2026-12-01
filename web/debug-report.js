@@ -31,6 +31,8 @@ const JSON_FENCE = '```json';
 
 /** Lowercase hex SHA-256 of `bytes` (Web Crypto). */
 export async function sha256(bytes) {
+  // Web Crypto exists only on secure pages (HTTPS, localhost): elsewhere the report has no hashes.
+  if (!globalThis.crypto?.subtle) return null;
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }

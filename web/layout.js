@@ -24,7 +24,7 @@ export class Layout {
     this.select = select; this.versions = versions; this.onChange = onChange;
     select.innerHTML = Object.entries(LAYOUTS).map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
     const saved = remembered();
-    this.apply(saved in LAYOUTS ? saved : matchMedia(NARROW_QUERY).matches ? 'stacked' : 'side');
+    this.apply(saved !== null && Object.hasOwn(LAYOUTS, saved) ? saved : matchMedia(NARROW_QUERY).matches ? 'stacked' : 'side');
     select.addEventListener('change', () => { remember(select.value); this.apply(select.value); });
   }
   apply(layout) {
