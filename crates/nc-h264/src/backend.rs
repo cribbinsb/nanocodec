@@ -256,9 +256,14 @@ nc_encoder::param_group! {
         /// In the slices `intra_rd` covers.
         intra8x8_rd_candidates: 0.0, [0.0, 9.0],
             "with intra_rd, the Intra_8x8 modes per block (lowest SATD cost first, rounded) coded and priced, 0: by SATD alone; higher is slower, better intra",
-        /// With `quant.trellis` on, also trellis-quantise `Intra_8x8` luma
-        /// blocks (each before the next one predicts from it), in key frames
-        /// only when `quant.trellis_key` is 1.
+        /// Also trellis-quantise `Intra_8x8` luma blocks (each before the
+        /// next one predicts from it): in key frames when `quant.trellis_key`
+        /// is 1, whether or not `quant.trellis` is on (`H264Trellis::serves`),
+        /// and in P frames with `quant.trellis`. The one intra trellis that
+        /// pays on a key (keys alone, 30 clips, bits at equal J,
+        /// docs/analysis/cheaper-keys-2026-12-01.md §4): at
+        /// `trellis_intra_lambda_ratio` 0.4, -2.4 % for 1.13x the key's time
+        /// (`Intra_4x4` -1.1 % at 1.73x, `I_16x16` -0.1 %).
         trellis_i8x8: 0.0, [0.0, 1.0],
             "1 also trellis-quantises Intra_8x8 luma blocks: slower, fewer bits per intra macroblock",
         /// The intra trellis's λ as a multiple of the inter one
@@ -512,6 +517,8 @@ pub struct H264Backend {
     /// The shared `I_NxN` gate's multiple (`decision.intra_split_lambdas`;
     /// 0: the fixed `h264.intra*_gate_satd`).
     intra_split_lambdas: f32,
+    /// The key frames' multiple of it (`decision.intra_split_key_scale`).
+    intra_split_key_scale: f32,
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
@@ -548,15 +555,28 @@ struct H264Trellis {
     /// the squared chroma/luma step ratio, and key frames hold only intra
     /// macroblocks.
     settings: nc_encoder::TrellisSettings,
+    /// `quant.trellis`: P slices are trellised too. Without it only the
+    /// intra macroblocks of key frames are (`h264.trellis_i*` under
+    /// `quant.trellis_key`), so a rung that leaves the trellis off its P
+    /// frames can still take the key frames' values.
+    inter_frames: bool,
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
 impl H264Trellis {
     fn from_params(quant: &QuantParams) -> Option<Self> {
-        nc_encoder::TrellisSettings::from_params(quant).map(|settings| Self {
+        let settings = nc_encoder::TrellisSettings::configured(quant);
+        let inter_frames = quant.trellis >= 0.5;
+        (inter_frames || settings.key_frames).then(|| Self {
             settings,
+            inter_frames,
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
+    }
+
+    /// Whether any macroblock of a `slice` may be trellised.
+    fn serves(&self, slice: SliceKind) -> bool {
+        self.inter_frames || slice == SliceKind::I
     }
 
     /// The trellis λ (sample squared error per bit) of macroblocks coded as
@@ -584,7 +604,7 @@ impl H264Trellis {
             ResidualKind::Intra4x4 => tuning.trellis_i4x4 >= 0.5,
             ResidualKind::Intra8x8 => tuning.trellis_i8x8 >= 0.5,
         };
-        kind_covered && self.settings.covers(slice == SliceKind::I)
+        kind_covered && self.serves(slice) && self.settings.covers(slice == SliceKind::I)
     }
 }
 
@@ -945,17 +965,25 @@ impl H264Backend {
     /// The `Intra_8x8` and `Intra_4x4` gates of the current slice on the
     /// best `Intra_16x16` SATD ([`IntraGate`], in the SATD domain):
     /// `decision.intra_split_lambdas` λ per sample where set (`Intra_4x4`
-    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it), else the fixed
+    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it; in an I slice both times
+    /// `decision.intra_split_key_scale`), else the fixed
     /// `h264.intra*_gate_satd`; `Intra_8x8` closed in slices
     /// `h264.intra8x8` leaves it out of.
     fn intra_nxn_gates(&self) -> (IntraGate, IntraGate) {
         let lambdas = self.intra_split_lambdas;
+        let key_scale = if self.slice == SliceKind::I {
+            self.intra_split_key_scale
+        } else {
+            1.0
+        };
         let gate_8x8 = IntraGate::new(lambdas, self.tuning.intra8x8_gate_satd)
+            .scaled(key_scale)
             .open_if(self.intra_8x8_covers(self.slice));
         let gate_4x4 = IntraGate::new(
             lambdas * INTRA_4X4_LAMBDA_RATIO,
             self.tuning.intra4x4_gate_satd,
-        );
+        )
+        .scaled(key_scale);
         (gate_8x8, gate_4x4)
     }
 
@@ -1602,7 +1630,7 @@ impl H264Backend {
                         && self.params.scaling_lists
                         && self.lambda_scale <= 1.0
                         && self.random.is_none()
-                        && match &self.trellis {
+                        && match self.trellis.as_ref().filter(|t| t.serves(self.slice)) {
                             Some(trellis) => trellis.covers(kind, self.slice, &self.tuning),
                             None => self
                                 .rd_trim
@@ -1845,7 +1873,8 @@ impl H264Backend {
     /// ~0.1% of host instructions in spills on every macroblock.
     #[inline]
     fn trellis_residual(&mut self, block: &Block, source: &Picture, pred: &Prediction) {
-        let Some(trellis) = self.trellis.as_ref() else {
+        let slice = self.slice;
+        let Some(trellis) = self.trellis.as_ref().filter(|t| t.serves(slice)) else {
             self.rate_trim_residual();
             return;
         };
@@ -2049,7 +2078,8 @@ impl H264Backend {
     /// Trellis quantisation of the coded luma in `self.residual` (an inter
     /// macroblock's), as [`Self::trellis_coded_residual`] does it.
     fn trellis_residual_luma(&mut self, block: &Block) {
-        let Some(trellis) = self.trellis.as_mut() else {
+        let slice = self.slice;
+        let Some(trellis) = self.trellis.as_mut().filter(|t| t.serves(slice)) else {
             return;
         };
         let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
@@ -2907,6 +2937,8 @@ impl CodecBackend for H264Backend {
         Ok(Self {
             tuning,
             intra_split_lambdas: DecisionParams::from_overrides(&config.params).intra_split_lambdas,
+            intra_split_key_scale: DecisionParams::from_overrides(&config.params)
+                .intra_split_key_scale,
             light: None,
             refresh: None,
             mc: McKernels::new(&dsp),
@@ -2980,7 +3012,9 @@ impl CodecBackend for H264Backend {
             self.quantizer_cache.fill(None);
         }
         self.tuning = tuning;
-        self.intra_split_lambdas = DecisionParams::from_overrides(params).intra_split_lambdas;
+        let decision = DecisionParams::from_overrides(params);
+        self.intra_split_lambdas = decision.intra_split_lambdas;
+        self.intra_split_key_scale = decision.intra_split_key_scale;
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -3621,6 +3655,25 @@ mod weight_tests {
         assert_eq!(mixed.static_skip_luma_scale, 3.0);
         // A per-frame setting keeps the frame's value.
         assert_eq!(mixed.keyframe_qp_offset, regular.keyframe_qp_offset);
+    }
+
+    #[test]
+    fn without_the_stream_trellis_only_key_frame_intra_blocks_are_trellised() {
+        let mut overrides = ParamOverrides::default();
+        overrides.set("quant.trellis", 0.0);
+        overrides.set("quant.trellis_key", 1.0);
+        overrides.set("h264.trellis_i8x8", 1.0);
+        let tuning = H264Params::from_overrides(&overrides);
+        let trellis = H264Trellis::from_params(&QuantParams::from_overrides(&overrides))
+            .expect("quant.trellis_key keeps the key frames' trellis");
+        assert!(trellis.covers(ResidualKind::Intra8x8, SliceKind::I, &tuning));
+        assert!(!trellis.covers(ResidualKind::Intra8x8, SliceKind::P, &tuning));
+        assert!(!trellis.covers(ResidualKind::Inter, SliceKind::P, &tuning));
+        // Not without its own switch, and not with the key trellis off.
+        let plain = H264Params::from_overrides(&ParamOverrides::default());
+        assert!(!trellis.covers(ResidualKind::Intra8x8, SliceKind::I, &plain));
+        overrides.set("quant.trellis_key", 0.0);
+        assert!(H264Trellis::from_params(&QuantParams::from_overrides(&overrides)).is_none());
     }
 
     #[test]

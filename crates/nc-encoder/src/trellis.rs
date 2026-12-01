@@ -61,7 +61,16 @@ impl TrellisSettings {
     /// The trellis `quant` switches on, if any.
     #[must_use]
     pub fn from_params(quant: &QuantParams) -> Option<Self> {
-        (quant.trellis >= 0.5).then(|| Self {
+        (quant.trellis >= 0.5).then(|| Self::configured(quant))
+    }
+
+    /// The controls of `quant` whether or not `quant.trellis` is on: for a
+    /// backend whose key frames have their own trellis switches (H.264's
+    /// `h264.trellis_i*`), which then take the same λ scales, states and
+    /// tilt as the stream's trellis would.
+    #[must_use]
+    pub fn configured(quant: &QuantParams) -> Self {
+        Self {
             lambda_scale: quant.trellis_lambda_scale,
             key_lambda_scale: quant.trellis_key_lambda_scale,
             chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
@@ -73,7 +82,7 @@ impl TrellisSettings {
                 quant.trellis_states.round() as usize
             },
             csf_tilt: quant.trellis_csf,
-        })
+        }
     }
 
     /// Effective λ multiple for a key (`true`) or inter (`false`) frame.

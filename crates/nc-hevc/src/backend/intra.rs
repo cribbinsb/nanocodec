@@ -624,15 +624,16 @@ impl HevcBackend {
         };
         whole.cost = tree_cost + self.rd_lambda() * (part_bits + self.intra_mode_bits(code));
         // NxN gate (the shared intra gate): a 2Nx2N cost within
-        // `decision.intra_split_lambdas` λ per sample means the block is
-        // already cheap to code; four 4x4 units would add mode bits for
+        // `decision.intra_split_lambdas` λ per sample (times
+        // `decision.intra_split_key_scale` on a key frame) means the block
+        // is already cheap to code; four 4x4 units would add mode bits for
         // little gain.
-        if !try_quarters
-            || !self
-                .tools
-                .intra_nxn
-                .admits(whole.cost, MIN_CU_SAMPLES, self.rd_lambda())
-        {
+        let gate = if self.slice == SliceKind::Intra {
+            self.tools.intra_nxn.scaled(self.tools.intra_nxn_key_scale)
+        } else {
+            self.tools.intra_nxn
+        };
+        if !try_quarters || !gate.admits(whole.cost, MIN_CU_SAMPLES, self.rd_lambda()) {
             return whole;
         }
         let saved = SavedSquare::save(recon, PlaneIndex::Y, (block.x, block.y, block.size()));

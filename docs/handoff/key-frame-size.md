@@ -134,6 +134,16 @@ grew between 0.9.0 and 11-29 in every codec.**
     took, recovers 45-75 % of the cap-9 and cap-7 cost (PSNR). Landed default off:
     `rate.first_key_refine_cap_ref`.
 
+19. **12-01 cheaper keys, not smaller** ("Cheaper keys" below;
+    `docs/analysis/cheaper-keys-2026-12-01.md`). Per-bit efficiency re-measured in six codecs.
+    - **H.264 had a real gap and it closes with settings:** x264 medium's key was 7.9 % cheaper
+      at 0.6x our key CPU. Looser `I_NxN` gate on keys, `Intra_8x8` trellis at lambda ratio 0.4,
+      block modes by SATD and key deblock -2 give -7.8 % key bits at 1.05x key CPU.
+    - AV1, HEVC and VP9 keys are level with their references. AV2 and VVC keys are behind our
+      own AV1 and x265.
+    - Killed with free oracles: a temporal filter on the periodic key's source, a noise floor on
+      the key step, a superres key.
+
 ## Mechanism reference (2026-11-30)
 
 Every parameter that sizes or shapes a key frame, grouped by the two questions the owner set

@@ -930,6 +930,9 @@ struct CodingTools {
     /// `PART_NxN`'s gate on the 2Nx2N CU's cost (`decision.intra_split_lambdas`
     /// λ per sample), closed with `hevc.intra_nxn` 0.
     intra_nxn: IntraGate,
+    /// The key frames' multiple of that gate
+    /// (`decision.intra_split_key_scale`).
+    intra_nxn_key_scale: f32,
     /// `hevc.intra_tu_split_spread` and `_min_cost` (the depth is in the
     /// SPS).
     intra_tu_split_spread: f32,
@@ -949,6 +952,7 @@ impl CodingTools {
             intra_leaf_cost: params.intra_leaf_cost >= 0.5,
             intra_nxn: IntraGate::new(decision.intra_split_lambdas, 0.0)
                 .open_if(params.intra_nxn >= 0.5),
+            intra_nxn_key_scale: decision.intra_split_key_scale,
             intra_tu_split_spread: params.intra_tu_split_spread,
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,

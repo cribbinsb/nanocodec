@@ -649,6 +649,14 @@ param_group! {
         /// anything).
         intra_split_lambdas: 0.0, [0.0, 64.0],
             "if > 0, a finer intra size (H.264 `I_NxN`, HEVC `PART_NxN`) is tried only where the coarser intra choice costs more than this many lambda per sample, in the codec's cost domain (replaces H.264's fixed SATD gates): higher is faster, tries finer intra on less detail",
+        /// The key frames' multiple of `intra_split_lambdas`
+        /// (`IntraGate::scaled`). 1 gates a key like any frame. Measured on
+        /// H.264 medium keys alone (30 clips, bits at equal J,
+        /// docs/analysis/cheaper-keys-2026-12-01.md): the gate at 0.3 λ on
+        /// the key (scale 0.46 of medium's 0.651) is -2.5 % key bits for
+        /// 1.14x the key's time.
+        intra_split_key_scale: 1.0, [0.0, 4.0],
+            "multiple of `decision.intra_split_lambdas` on key frames (1: as other frames): lower tries the finer intra sizes on more of a key frame's blocks (slower keys, cheaper per bit)",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
         // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
         // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.
