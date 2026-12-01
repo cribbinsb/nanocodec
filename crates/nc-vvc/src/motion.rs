@@ -568,7 +568,7 @@ impl MotionGrid {
         }
     }
     /// The coded cell covering luma sample `(x, y)`, if any. A reference:
-    /// a cell is about 140 bytes, and every neighbour lookup (predictors,
+    /// a cell is up to 40 bytes, and every neighbour lookup (predictors,
     /// contexts, the deblocking walk) reads only a field or two of it.
     fn get(&self, x: isize, y: isize) -> Option<&Cell> {
         if x < 0 || y < 0 {
