@@ -90,6 +90,28 @@ impl<'a> SourcePlane<'a> {
         })
     }
 
+    /// Rows `y..y + height`, columns `0..width`, as at most two blocks side
+    /// by side (`(first column, view)`): the caller's samples (or the bottom
+    /// strip) left of the right strip, then the right strip. A pass over
+    /// whole rows (pre-analysis, the pyramid's half level) calls its row
+    /// kernel once per segment; the split falls on an aligned column.
+    pub fn row_segments(
+        &self,
+        y: usize,
+        height: usize,
+        width: usize,
+    ) -> impl Iterator<Item = (usize, PlaneView<'a>)> + '_ {
+        let split = if self.right.is_some() && width > self.right_x {
+            self.right_x
+        } else {
+            width
+        };
+        [(0, split), (split, width)]
+            .into_iter()
+            .filter(|&(start, end)| end > start)
+            .map(move |(start, end)| (start, self.block(start, y, end - start, height)))
+    }
+
     /// The whole plane at its coded size, when that is the caller's own
     /// samples (no strip is needed): frame-wide passes take it as one view.
     #[must_use]
@@ -370,5 +392,25 @@ mod tests {
             p.plane(PlaneIndex::Y).view().data().as_ptr()
         );
         assert!(luma.region(56, 0, 16, 16).is_none(), "past the plane");
+    }
+
+    #[test]
+    fn row_segments_split_at_the_right_strip() {
+        let p = picture(100, 40);
+        let mut edges = SourceEdges::new();
+        let source = edges.source(views(&p), (104, 40), 16);
+        let luma = source.plane(PlaneIndex::Y);
+        let parts: Vec<_> = luma.row_segments(8, 8, 104).collect();
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(x, v)| (*x, v.width()))
+                .collect::<Vec<_>>(),
+            [(0, 96), (96, 8)]
+        );
+        assert_eq!(
+            parts[1].1.row(0)[4..],
+            [p.plane(PlaneIndex::Y).view().row(8)[99]; 4]
+        );
     }
 }
