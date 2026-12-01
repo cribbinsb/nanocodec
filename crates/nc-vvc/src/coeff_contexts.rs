@@ -24,8 +24,8 @@ pub(crate) struct CoeffContexts {
 // and leave the tail of each array unused. Fixed arrays make the per-candidate
 // snapshots of the RD searches a copy rather than fourteen allocations.
 const GROUP_CONTEXTS: usize = 2;
-const SIG_CONTEXTS: usize = 12;
-const LEVEL_CONTEXTS: usize = 21;
+pub(crate) const SIG_CONTEXTS: usize = 12;
+pub(crate) const LEVEL_CONTEXTS: usize = 21;
 const LAST_CONTEXTS: usize = 20;
 impl CoeffContexts {
     #[allow(

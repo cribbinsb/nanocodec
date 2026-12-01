@@ -214,6 +214,8 @@ SVC_RATE_BPP = {
 # - VVC's intra multi-type tree (`vvc.intra_mtt`): rectangles chosen by the key RD
 #   search, and planned by the key plan's estimate and coded as planned
 #   (docs/handoff/vvc.md "Intra multi-type tree");
+# - VVC's intra tools LFNST, CCLM and MIP together, and dependent quantisation
+#   with its decisions' beam (docs/handoff/vvc.md "Intra tools");
 # - AV1's switchable interpolation filters (`av1.interp_switchable`), every
 #   candidate searched, and with the cheap gate (docs/handoff/av1.md
 #   "Switchable interpolation filters");
@@ -223,6 +225,10 @@ OFF_TOOL_ARMS = {
     "intramtt": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_rd_split=1",
                              "planner.key_rd_shapes=1")),
     "intramttplan": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_shape_ratio=1.1")),
+    "intratools": (Codec.VVC, ("vvc.lfnst=1", "vvc.lfnst_min_levels=1", "vvc.cclm=1",
+                               "vvc.mip=1")),
+    "depquant": (Codec.VVC, ("vvc.dep_quant=1", "vvc.dep_quant_key_scale=1",
+                             "vvc.dep_quant_decide_survivors=1")),
     "interp": (Codec.AV1, ("av1.interp_switchable=2",)),
     "interpgate": (Codec.AV1, ("av1.interp_switchable=1", "gate.interp_search_max_gain=0.05")),
     "amvr": (Codec.VVC, ("vvc.amvr_search=2",)),

@@ -72,6 +72,8 @@ pub(crate) struct Coding {
     pub qp_delta: Option<i32>,
     /// `mts_idx` (`mts.rs`): 0 (DCT-II) unless signalled.
     pub mts: u8,
+    /// `lfnst_idx` (`lfnst.rs`): 0 unless signalled.
+    pub lfnst: u8,
 }
 
 /// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
@@ -114,6 +116,7 @@ pub(crate) fn block(
         isp,
         qp_delta,
         mts,
+        lfnst,
     } = coding;
     let mut qp_delta = qp_delta;
     let intra = motion.is_none();
@@ -143,12 +146,22 @@ pub(crate) fn block(
             }
         }
     } else {
-        crate::isp::code_split(w, c, tools, &cu, isp).expect("valid ISP flags");
-        crate::intra::mode(w, c, p.mpm, intra_mode, isp.is_some()).expect("valid intra mode");
-        crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
+        // §7.3.11.5: a MIP CU codes its prediction instead of the
+        // sub-partition and direction syntax.
+        let mip = crate::mip::Mip::of(intra_mode);
+        if tools.mip {
+            crate::mip::code(w, &mut c.mip, (&cu, p.mip_ctx), mip).expect("valid MIP syntax");
+        }
+        if mip.is_none() {
+            crate::isp::code_split(w, c, tools, &cu, isp).expect("valid ISP flags");
+            crate::intra::mode(w, c, p.mpm, intra_mode, isp.is_some()).expect("valid intra mode");
+        }
+        let luma = crate::mip::as_direction(intra_mode);
+        crate::cclm::code_mode(w, c, tools.cclm, luma, chroma_mode).expect("valid chroma mode");
     }
     if let Some(split) = isp {
         isp_units((w, c, dsp), &cu, split, levels, qp_delta);
+        lfnst_index(w, c, (tools, intra), &cu, isp, coding);
         return;
     }
     let max_tb_log2 = tools.max_tb_log2();
@@ -168,10 +181,33 @@ pub(crate) fn block(
             &mut qp_delta,
         );
     }
-    if tools.mts.is_some() && crate::mts::signalled(tools.mts, intra, &cu, &levels[0]) {
+    lfnst_index(w, c, (tools, intra), &cu, isp, coding);
+    if lfnst == 0 && tools.mts.is_some() && crate::mts::signalled(tools.mts, intra, &cu, &levels[0])
+    {
         crate::mts::code(w, &mut c.mts_idx, mts).expect("valid mts_idx");
     } else {
         debug_assert_eq!(mts, 0, "mts_idx without its syntax");
+    }
+}
+
+/// §7.3.11.5 `lfnst_idx` of CU `cu` (`intra`, its luma split as `isp`)
+/// after its transform units, when its levels let it be coded.
+fn lfnst_index(
+    w: &mut impl Bins,
+    c: &mut Contexts,
+    (tools, intra): (crate::headers::Tools, bool),
+    cu: &nc_encoder::Block,
+    isp: Option<crate::isp::Split>,
+    coding: &Coding,
+) {
+    let mip = crate::mip::Mip::of(coding.intra_mode).is_some();
+    if tools.lfnst
+        && intra
+        && crate::lfnst::signalled((cu, isp, mip), &coding.levels, tools.max_tb_log2())
+    {
+        crate::lfnst::code(w, &mut c.lfnst_idx, coding.lfnst).expect("valid lfnst_idx");
+    } else {
+        debug_assert_eq!(coding.lfnst, 0, "lfnst_idx without its syntax");
     }
 }
 

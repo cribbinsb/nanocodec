@@ -135,6 +135,8 @@ impl ForcedFrame {
                     shave_gap: 0,
                     forward: nc_dsp::HevcForwardMode::EXACT,
                     transform: crate::mts::Selection::Dct2,
+                    secondary: None,
+                    decide_dependent: None,
                 },
                 None,
                 &mut scratch,
@@ -151,6 +153,7 @@ impl ForcedFrame {
                     qp: self.qp,
                     dependent: false,
                     transform: crate::mts::Selection::Dct2,
+                    secondary: None,
                 },
             );
             levels[plane as usize] = coeff;
@@ -177,6 +180,7 @@ impl ForcedFrame {
                 isp: None,
                 qp_delta: None,
                 mts: 0,
+                lfnst: 0,
             },
         );
         self.grid.record(&block, None, 0, false, selected, &units);

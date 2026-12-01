@@ -30,6 +30,78 @@ but drops the gain (the wrong measure). Not proposed for any rung as is. Next: a
 search around the rounded vector (the engine's integer stage already has the SADs) and a gate on
 the MVD length instead of the bits share.
 
+## Intra tools (vvc-intra-tools, 2026-12-01): dependent quantisation, LFNST, CCLM, MIP; all off
+
+**Why.** VVenC medium, one tool off, single-frame keys (J % lost): DepQuant +1.7, LFNST +1.5,
+MIP +1.0, CCLM +1.0, MRL +0.5 (docs/handoff/key-frame-size.md "AV2 and VVC keys"). Our decoder
+already decoded all of them; the encoder had none but a losing DQ.
+
+**Measured** (key loop: frame 0 of the 30 history clips at 8 QPs, J bits at equal quality
+inside 0.15-0.5 of the 1 s buffer, median [mean]; key CPU ratio; harness in
+`~/nanocodec-data/scratch/vvc-intra-tools`, `rrun.sh`, `an_k6.py`):
+
+| arm | medium | faster |
+|---|---|---|
+| DQ, key scale 1 (was +5.9 with the old model) | -0.4 [-0.9] at 1.23x | -4.6 at 1.70x |
+| DQ + decisions at DQ, 1 survivor | -2.1 at 2.56x | -5.2 at 3.13x |
+| DQ + decisions at DQ, 4 survivors | -4.4 at 3.96x | -6.7 at 4.99x |
+| LFNST | -0.2 at 1.07x | -0.8 at 1.18x |
+| CCLM | +0.3 at 1.11x | 0.0 |
+| MIP (`vvc.mip_rd_candidates` 2) | -1.0 [-0.6] at 1.21x | -1.7 [-2.1] at 1.61x |
+| MIP, 1 RD candidate | -0.3 at 1.17x | -1.5 at 1.45x |
+| LFNST + MIP | -0.5 at 1.30x | -2.1 [-2.4] at 1.77x |
+
+Windows (150 frames, benchmark CBR argv, 30 clips x 4 rates, first-key prior recalibrated by the
+key bytes at equal QP): DQ key scale 1: faster **-4.11 [-3.83] J at x2.63 encode time**;
+medium +0.27 [+0.43] at x1.96. DQ is not landable on the front until its search is cheap.
+
+**Dependent quantisation** (`dep_quant.rs`): the old search priced every position's contexts
+from the nearest Q0 levels and left out the group flags and the bin budget; it lost +5.9 %.
+Now each of the four survivors uses its own levels for the context template and Rice
+parameter (the current group's in the survivor, earlier groups' in a few shared buffers
+copied only when survivors part). Also priced: `sb_coded_flag` with the option to skip a
+whole group (sixteen zeros leave the state), the inferred DC significance, and the bin
+budget with bypass levels past it. Test `chosen_levels_cost_what_the_coder_prices`: the
+search's rate of its chosen path equals `coeff::emit_rect`'s bits at frozen contexts.
+- `vvc.dep_quant_key_scale` 1 is the right value now (0.75-1.25 and chroma 0.5-1 are flat);
+  the 0.5 compensated the old model.
+- `vvc.dep_quant_decide_survivors` (0 off): the decisions' trial blocks (directions, ISP,
+  MTS, LFNST, chroma) also quantise by the search, as a beam of that many survivors
+  (`recon::Quant::decide_dependent`). Worth 2-4 % on keys, but too slow as it stands.
+- `vvc.dep_quant_survivors` / `_chroma_survivors`: the coded blocks' beam. 2 loses +2.6 %:
+  keep 4.
+- Tried: offering only level zero to coefficients under 1/2 step (Q0) or 1/4 (Q1): +2.3 %
+  for no CPU saved (the parity a level hands on matters). Removed.
+- Speed so far (10 frames medium CBR 296, callgrind): +87 % -> +55 % instructions over the
+  base after per-block rate tables, one survivor copy per state and position, a last-position
+  table and a plain-quantiser gate (`recon::choose_levels`). **Next:** the search as an
+  nc-dsp kernel (SoA over the four states, integer costs, incremental templates as VVenC's
+  `DepQuant`), target <= 1.15x encode time at faster.
+
+**LFNST** (`lfnst.rs`, `Dsp::vvc_forward_lfnst`: the transpose of the shared inverse, which
+shares its kernel and set derivation): after the luma direction (and MTS) choice, the CU's
+luma tries `lfnst_idx` 1 and 2 by exact RD (plain quantiser), gated by
+`vvc.lfnst_min_levels`; chroma levels past the coded positions are dropped so the index
+stays codable; ISP CUs code `lfnst_idx` 0 where the syntax is present. Not searched: ISP and
+64-point CUs. VVenC searches LFNST inside the mode decision; ours after it is worth less.
+
+**CCLM** (`cclm.rs`, shared with our decoder, which used to hold it): after the CU's luma is
+reconstructed, LM / LM_L / LM_T compete with the chosen chroma direction by full chroma RD.
+It improves chroma PSNR but saves no bits; λ x2 / x4 on the choice is worse. Parked.
+AV1 CfL is the same family but not the same arithmetic (signalled scale on the AC vs a
+min/max-derived model), so only the family is shared in name.
+
+**MIP** (`mip.rs`): the CU's MIP predictions (shared kernel `Dsp::vvc_mip_predict`) ranked by
+the direction search's SATD proxy, the best `vvc.mip_rd_candidates` priced in full RD beside
+the directions. Luma modes 128+ stand for MIP predictions through the search, syntax and grid
+(`Mip::direction`); they count as planar for MPMs, the derived chroma and LFNST's set; MIP
+CUs code no ISP, take the DCT-II under implicit MTS, and code `lfnst_idx` only from 16x16.
+
+**Our decoder:** streams with any of these tools fail the own-stream path's canonical SPS
+check and decode through the general path. Tests `lfnst_ / cclm_ / mip_ /
+dependent_quantization_matches_standard_decoders` (VVdeC, FFmpeg and ours bit-exact, DQ on
+and off); landing conformance cases `vvc-medium-intratools` and `vvc-medium-depquant`.
+
 ## Intra multi-type tree (vvc-mtt-intra, 2026-12-01): `vvc.intra_mtt`, landed off
 
 **Why.** VVenC medium loses J +7.2 % on single-frame keys with `--MaxMTTDepthI 0`, the largest of

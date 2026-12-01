@@ -4,7 +4,6 @@
 mod analysis;
 #[cfg(feature = "analysis")]
 pub(crate) use analysis::record as record_analysis;
-mod cclm;
 mod chroma_alf;
 mod ciip;
 mod coeff;

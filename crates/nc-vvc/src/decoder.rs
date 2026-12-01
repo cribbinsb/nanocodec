@@ -1559,6 +1559,7 @@ impl SliceDecoder<'_, '_> {
                     qp: self.qp[0],
                     dependent: self.tools.dep_quant,
                     transform: crate::mts::luma(self.tools.mts, true, true, 0),
+                    secondary: None,
                 },
             );
         }
@@ -1581,6 +1582,8 @@ impl SliceDecoder<'_, '_> {
             } else {
                 crate::mts::Selection::Dct2
             },
+            // Our own streams with `lfnst_idx` take the general path.
+            secondary: None,
         };
         let levels = &coding.levels[plane as usize];
         let units = crate::transform_tree::units(cu, self.tools.max_tb_log2());

@@ -179,6 +179,15 @@ pub(crate) struct Tools {
     /// `sps_mts_enabled_flag` and which prediction types signal `mts_idx`
     /// (`mts.rs`); `None`: every transform is a DCT-II.
     pub mts: Option<crate::mts::Mts>,
+    /// `sps_mip_enabled_flag` (`mip.rs`). Our own decoder's fast path does
+    /// not take it: such streams decode through the general path.
+    pub mip: bool,
+    /// `sps_cclm_enabled_flag` (`cclm.rs`). Our own decoder's fast path
+    /// does not take it: such streams decode through the general path.
+    pub cclm: bool,
+    /// `sps_lfnst_enabled_flag` (`lfnst.rs`). Our own decoder's fast path
+    /// does not take it: such streams decode through the general path.
+    pub lfnst: bool,
     /// `sps_max_luma_transform_size_64_flag` (64x64 CTUs only): a 64x64 CU
     /// codes one 64-point transform unit (`transform_tree`).
     pub large_transforms: bool,
@@ -214,6 +223,10 @@ impl Tools {
     }
 }
 
+/// `sps_chroma_vertical_collocated_flag`: 4:2:0 chroma samples sit on
+/// luma rows (CCLM's luma downsampling follows, `cclm.rs`).
+pub(crate) const CHROMA_VERTICAL_COLLOCATED: bool = true;
+
 /// Two merge candidates, as HEVC's backend: the second costs one context bin.
 pub(crate) const DEFAULT_MERGE_CANDIDATES: usize = 2;
 
@@ -227,6 +240,9 @@ impl Default for Tools {
             temporal_mvp: false,
             merge_candidates: DEFAULT_MERGE_CANDIDATES,
             mts: None,
+            mip: false,
+            cclm: false,
+            lfnst: false,
             large_transforms: false,
             long_term_slot: false,
             poc_bits: POC_BITS,
@@ -358,7 +374,7 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u
     write_partitioning(&mut w, partitioning);
     write_transform_sizes(&mut w, ctu_log2, tools.large_transforms);
     write_mts(&mut w, tools.mts);
-    write_after_mts(&mut w);
+    write_after_mts(&mut w, tools.lfnst);
     w
 }
 
@@ -408,8 +424,8 @@ pub(crate) fn read_mts(r: &mut BitReader<'_>) -> Result<Option<crate::mts::Mts>>
 }
 
 /// [`sps_head`] after the MTS flags.
-fn write_after_mts(w: &mut BitWriter) {
-    w.put_bit(false); // LFNST
+fn write_after_mts(w: &mut BitWriter, lfnst: bool) {
+    w.put_bit(lfnst); // sps_lfnst_enabled_flag
     w.put_bit(false); // joint CbCr
     w.put_bit(true); // same chroma QP table
 }
@@ -493,7 +509,7 @@ pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
     // Everything after the MTS flags is the same for every geometry.
     let mut after = BitWriter::new();
     write_mts(&mut after, None);
-    write_after_mts(&mut after);
+    write_after_mts(&mut after, false);
     sps_head(geometry, Tools::default(), 0).bit_len() - after.bit_len()
 }
 
@@ -549,10 +565,10 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_ue(0); // parallel merge level minus two
     w.put_bit(tools.isp); // sps_isp_enabled_flag
     w.put_bit(false); // MRL
-    w.put_bit(false); // MIP
-    w.put_bit(false); // CCLM
+    w.put_bit(tools.mip); // sps_mip_enabled_flag
+    w.put_bit(tools.cclm); // sps_cclm_enabled_flag
     w.put_bit(false); // horizontal chroma collocation
-    w.put_bit(true); // vertical chroma collocation
+    w.put_bit(CHROMA_VERTICAL_COLLOCATED); // sps_chroma_vertical_collocated_flag
     w.put_bit(false); // palette
     w.put_bit(false); // IBC
     w.put_bit(false); // LADF

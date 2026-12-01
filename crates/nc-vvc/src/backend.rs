@@ -83,7 +83,16 @@ nc_encoder::param_group! {
             "with vvc.dep_quant, multiple of the mode-decision λ its search trades bits at: higher drops more levels",
         dep_quant_chroma_scale: 0.25, [0.0, 2.0],
             "with vvc.dep_quant, a further multiple of that λ for chroma (the plain chroma quantiser keeps a fine dead zone): lower keeps more colour",
-        dep_quant_key_scale: 0.5, [0.0, 2.0],
+        dep_quant_survivors: 4.0, [1.0, 4.0],
+            "with vvc.dep_quant, survivors the coded blocks' level search keeps per position, luma then (vvc.dep_quant_chroma_survivors) chroma: 4 is the exact four-state search, fewer keep the cheapest: less search, coarser levels",
+        dep_quant_chroma_survivors: 4.0, [1.0, 4.0],
+            "with vvc.dep_quant, survivors the coded chroma blocks' level search keeps (as vvc.dep_quant_survivors)",
+        dep_quant_decide_survivors: 0.0, [0.0, 4.0],
+            "with vvc.dep_quant, the decisions' trial blocks (directions, ISP, MTS, LFNST, chroma) also choose their levels by the dependent quantiser's search, keeping this many of its four survivors per position (0: plain quantiser): decisions weigh what is coded; more survivors, more exact and more search",
+        // 1 since the search prices each survivor's own contexts: 0.75-1.25
+        // are flat on keys, and the old 0.5 made up for the old rate model
+        // (docs/handoff/vvc.md "Intra tools").
+        dep_quant_key_scale: 1.0, [0.0, 2.0],
             "with vvc.dep_quant, a further multiple of that λ on key pictures (as vvc.trellis_key_lambda_scale)",
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
@@ -226,6 +235,20 @@ nc_encoder::param_group! {
             "with vvc.mts, 1 lets inter CUs up to 32x32 choose their luma transforms (mts_idx, by RD); 0 keeps their DCT-II",
         mts_min_levels: 2.0, [1.0, 64.0],
             "with vvc.mts_intra or vvc.mts_inter, other transforms are tried only on luma blocks whose DCT-II codes at least this many nonzero levels: higher tries fewer blocks, less search",
+        cclm: 0.0, [0.0, 1.0],
+            "1 enables cross-component linear model chroma prediction (sps_cclm_enabled_flag): intra CUs may predict chroma from their reconstructed luma by a model fitted to the neighbours (three template choices), chosen by chroma RD against the chosen direction: better colour edges, more search",
+        mip: 0.0, [0.0, 1.0],
+            "1 enables matrix-based intra prediction (sps_mip_enabled_flag): intra CUs up to 32x32 may predict luma by one of the normative matrices from their downsampled edges, the cheapest vvc.mip_rd_candidates by the SATD proxy priced in full RD beside the directions: more search",
+        mip_rd_candidates: 2.0, [0.0, 32.0],
+            "with vvc.mip, MIP predictions (the cheapest by the SATD proxy) priced in full RD per intra CU (0: none): more is slower and finds more",
+        cclm_lambda_scale: 1.0, [0.25, 8.0],
+            "with vvc.cclm, multiple of the chroma λ the choice between the chosen direction and the CCLM modes trades bits at: higher picks CCLM only where it saves more",
+        lfnst: 0.0, [0.0, 1.0],
+            "1 enables the low-frequency non-separable transform (sps_lfnst_enabled_flag): intra CUs may code a secondary transform of their low DCT-II coefficients (lfnst_idx 1 or 2), chosen by luma RD: sharper directional texture, more search",
+        lfnst_min_levels: 2.0, [1.0, 64.0],
+            "with vvc.lfnst, nonzero levels a CU's coded DCT-II needs before LFNST is tried: higher tries fewer CUs, less search",
+        lfnst_lambda_scale: 1.0, [0.25, 8.0],
+            "with vvc.lfnst, multiple of the mode-decision λ the lfnst_idx choice trades bits at: higher picks LFNST only where it saves more",
         mts_lambda_scale: 1.0, [0.25, 8.0],
             "with vvc.mts_intra or vvc.mts_inter, multiple of the mode-decision λ the mts_idx choice trades bits at: higher picks the DST-VII / DCT-VIII only where they save more",
         mts_predicted: 0.0, [0.0, 1.0],
@@ -446,6 +469,12 @@ pub struct VvcBackend {
     /// Each plane's inter prediction of the CU being coded (kept allocated).
     inter_predictions: [Vec<u8>; 3],
     unit_prediction: Vec<u8>,
+    /// CCLM's downsampled luma and template of the current CU (`cclm.rs`).
+    cclm: crate::cclm::CclmScratch<u8>,
+    /// `vvc.cclm_lambda_scale`.
+    cclm_lambda_scale: f32,
+    /// `vvc.mip_rd_candidates`.
+    mip_rd_candidates: usize,
     /// Luma predictions of the motion choice's candidates, which it
     /// prices through a shared reference (kept allocated): the one being
     /// ranked, and the cheapest off-grid merge candidate so far, which its
@@ -487,6 +516,8 @@ pub struct VvcBackend {
     affine_search: AffineSearch,
     /// How explicit MTS is searched (`vvc.mts_*`).
     mts_search: crate::mts::Search,
+    /// How LFNST is searched (`vvc.lfnst_*`).
+    lfnst_search: crate::lfnst::Search,
     /// `vvc.pairwise_merge_reach`, quarter samples.
     pairwise_merge_reach: i32,
     /// `vvc.pairwise_merge_check`: off-grid merge candidates are confirmed
@@ -503,8 +534,8 @@ pub struct VvcBackend {
     amvr_search_gate: f32,
     /// `vvc.early_merge_lambdas` (`CodecBackend::prefer_cached_inter`).
     early_merge_lambdas: f32,
-    /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
-    dep_quant_lambda: [f32; 3],
+    /// How dependent quantisation searches (`vvc.dep_quant_*`).
+    dep_quant_search: crate::dep_quant::Settings,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// `quant.rd_trim`: rate-aware trimming of the coded luma units' plain
@@ -569,6 +600,9 @@ impl VvcParams {
                 intra: self.mts_intra >= 0.5,
                 inter: self.mts_inter >= 0.5,
             }),
+            mip: self.mip >= 0.5,
+            cclm: self.cclm >= 0.5,
+            lfnst: self.lfnst >= 0.5,
             large_transforms: self.large_transforms(),
             // The backend sets them from the engine's parameters (`new`).
             long_term_slot: false,
@@ -596,6 +630,14 @@ impl VvcParams {
             lambda_scale: self.mts_lambda_scale,
             predicted: self.mts_predicted >= 0.5,
             candidates: self.mts_candidates.round() as u8,
+        }
+    }
+
+    /// How LFNST is searched.
+    fn lfnst_search(&self) -> crate::lfnst::Search {
+        crate::lfnst::Search {
+            min_levels: self.lfnst_min_levels.round() as usize,
+            lambda_scale: self.lfnst_lambda_scale,
         }
     }
 
@@ -1243,14 +1285,22 @@ impl CodecBackend for VvcBackend {
             // Used only where dependent quantisation and the trellis are off
             // (`reconstruct_unit`).
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            dep_quant_lambda: [
-                params.dep_quant_lambda_scale,
-                params.dep_quant_chroma_scale,
-                params.dep_quant_key_scale,
-            ],
+            dep_quant_search: crate::dep_quant::Settings {
+                lambda_scales: [
+                    params.dep_quant_lambda_scale,
+                    params.dep_quant_chroma_scale,
+                    params.dep_quant_key_scale,
+                ],
+                decide_survivors: params.dep_quant_decide_survivors.round() as usize,
+                survivors: [
+                    params.dep_quant_survivors.round() as usize,
+                    params.dep_quant_chroma_survivors.round() as usize,
+                ],
+            },
             isp_search: params.isp_search(),
             affine_search: params.affine_search(),
             mts_search: params.mts_search(),
+            lfnst_search: params.lfnst_search(),
             pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
             pairwise_merge_check: params.pairwise_merge_check >= 0.5,
             pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
@@ -1271,6 +1321,9 @@ impl CodecBackend for VvcBackend {
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
             unit_prediction: Vec::new(),
+            cclm: crate::cclm::CclmScratch::default(),
+            cclm_lambda_scale: params.cclm_lambda_scale,
+            mip_rd_candidates: params.mip_rd_candidates.round() as usize,
             rd_prediction: std::cell::RefCell::default(),
             rd_best_prediction: std::cell::RefCell::default(),
             amvr_prediction: std::cell::RefCell::default(),
@@ -1660,6 +1713,11 @@ impl CodecBackend for VvcBackend {
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        let decision = (self.tools.dep_quant && self.dep_quant_search.decide_survivors > 0)
+            .then_some(&self.contexts.coeff);
+        for scratch in &mut *self.quant_scratch {
+            scratch.set_decision_contexts(decision);
+        }
         self.begin_block_qp_frame();
         self.references.begin(plan.references, self.poc, self.inter);
         self.motion.select_references(
@@ -1747,7 +1805,7 @@ impl CodecBackend for VvcBackend {
     ) {
         self.begin_block_qp(decision.qp_offset);
         self.set_active_ref(decision.reference.single_index());
-        let (mode, (intra_mode, chroma_mode, isp)) =
+        let (mode, (intra_mode, mut chroma_mode, isp)) =
             self.block_mode(block, decision, source, reference, reconstruction);
         let motion = self.block_motion(block, mode, source, reference);
         // A sub-partitioned luma quantised to nothing is coded whole instead.
@@ -1762,16 +1820,19 @@ impl CodecBackend for VvcBackend {
         let quantizers = self.quantizers();
         let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
-        let mut mts = 0;
-        let search_mts = self
-            .mts_search
-            .tries(self.tools.mts, motion.is_none(), block);
+        let (mut mts, mut lfnst) = (0, 0);
+        let intra_direction = motion.is_none().then_some(intra_mode);
+        let search = self.transform_search(block, intra_direction);
         for plane in PlaneIndex::ALL {
             if plane == PlaneIndex::Y
                 && let Some((_, luma)) = isp_luma.take()
             {
                 levels[0] = luma;
                 continue;
+            }
+            if plane == PlaneIndex::U && motion.is_none() {
+                let modes = (crate::mip::as_direction(intra_mode), chroma_mode);
+                chroma_mode = self.choose_cclm(source, reconstruction, block, modes);
             }
             let shift = usize::from(plane != PlaneIndex::Y);
             let mut buffer = std::mem::take(&mut self.inter_predictions[plane as usize]);
@@ -1785,13 +1846,13 @@ impl CodecBackend for VvcBackend {
                 );
                 &buffer
             });
-            let quant = quantizers.plane(plane, motion.is_none());
-            let searched = plane == PlaneIndex::Y && search_mts;
-            let direction = if plane == PlaneIndex::Y {
-                intra_mode
-            } else {
-                chroma_mode
-            };
+            let mut quant = quantizers.plane(plane, motion.is_none());
+            // Implicit MTS leaves a MIP CU the DCT-II (§8.7.4.1).
+            if crate::mip::Mip::of(intra_mode).is_some() && motion.is_none() {
+                quant.transform = crate::mts::Selection::Dct2;
+            }
+            let searched = plane == PlaneIndex::Y && (search.mts || search.lfnst);
+            let direction = [intra_mode, chroma_mode][shift];
             for (index, tu) in transform_tree::units(block, max_tb_log2).enumerate() {
                 let prediction = match &inter_prediction {
                     Some(prediction) if tu == *block => prediction,
@@ -1806,26 +1867,24 @@ impl CodecBackend for VvcBackend {
                         &unit_prediction
                     }
                     None => {
-                        crate::intra::prediction_into(
-                            &self.dsp,
-                            reconstruction,
-                            Some(&self.motion),
-                            plane,
-                            (&tu, block),
-                            direction,
-                            &mut unit_prediction,
-                        );
+                        let unit = (&tu, block);
+                        let mode = (plane, direction);
+                        self.intra_prediction(reconstruction, unit, mode, &mut unit_prediction);
                         &unit_prediction
                     }
                 };
                 let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
-                let (level, unit_mts) = self.code_unit(
+                let (mut level, unit_mts, unit_lfnst) = self.code_unit(
                     (source, reconstruction),
-                    (block, plane, motion.is_none(), searched),
+                    (block, plane, intra_direction, searched.then_some(search)),
                     (unit, prediction),
                     (quant, lambdas),
                 );
                 mts = mts.max(unit_mts);
+                lfnst = lfnst.max(unit_lfnst);
+                if plane != PlaneIndex::Y && lfnst != 0 {
+                    self.clip_lfnst_chroma(reconstruction, plane, (unit, prediction), &mut level);
+                }
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
             self.inter_predictions[plane as usize] = buffer;
@@ -1840,7 +1899,7 @@ impl CodecBackend for VvcBackend {
             levels,
             (intra_mode, chroma_mode, isp),
             qp_delta,
-            mts,
+            (mts, lfnst),
         );
         self.current = None;
         self.repeat_block = None;
@@ -2084,7 +2143,7 @@ impl VvcBackend {
         levels: [Vec<i32>; 3],
         (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
         qp_delta: Option<i32>,
-        mts: u8,
+        (mts, lfnst): (u8, u8),
     ) {
         let p = self.predictors(block);
         let ref_idx = self.active_ref;
@@ -2113,6 +2172,7 @@ impl VvcBackend {
                 isp,
                 qp_delta,
                 mts,
+                lfnst,
             },
         });
         self.motion
@@ -2174,15 +2234,11 @@ impl VvcBackend {
     ) -> Vec<i32> {
         let search = if self.tools.dep_quant {
             let ch = usize::from(plane != PlaneIndex::Y);
-            let [scale, chroma, key] = self.dep_quant_lambda;
-            let lambda = lambdas[ch]
-                * scale
-                * if ch == 0 { 1. } else { chroma }
-                * if self.inter { 1. } else { key };
             Some(recon::LevelSearch::Dependent(crate::dep_quant::DepQuant {
                 contexts: &self.contexts.coeff,
                 ch,
-                lambda,
+                lambda: self.dep_quant_lambdas(lambdas)[ch],
+                survivors: self.dep_quant_search.survivors[ch],
             }))
         } else if let Some(trellis) = self.trellis.as_mut() {
             trellis
@@ -2202,6 +2258,7 @@ impl VvcBackend {
             qp: quant.qp,
             dependent: self.tools.dep_quant,
             transform: quant.transform,
+            secondary: quant.secondary,
         };
         recon::store(
             &self.dsp,
@@ -2232,6 +2289,12 @@ impl VvcBackend {
             return Vec::new();
         }
         level
+    }
+
+    /// Dependent quantisation's λ by channel (luma, chroma) from the
+    /// planes' `lambdas`.
+    fn dep_quant_lambdas(&self, lambdas: [f32; 2]) -> [f32; 2] {
+        self.dep_quant_search.lambdas(lambdas, !self.inter)
     }
 
     /// The per-unit keep/drop check (`vvc.unit_zero_rd`): whether P-picture
@@ -2322,29 +2385,188 @@ impl VvcBackend {
         }
     }
 
-    /// Code transform unit `unit` of `plane` of CU `block` (`intra` or
-    /// inter): with the MTS search when `searched`, else the DCT-II; a
-    /// repeat CU's (`try_static_skip`) is its prediction alone.
-    /// Returns its levels and the `mts_idx` chosen (0 unless searched).
+    /// Code transform unit `unit` of `plane` of CU `block` (intra in
+    /// direction `intra`, or inter): with the transform searches `search`
+    /// when given, else the default transform; a repeat CU's
+    /// (`try_static_skip`) is its prediction alone. Returns its levels and
+    /// the `mts_idx` and `lfnst_idx` chosen (0 unless searched).
     fn code_unit(
         &mut self,
         (source, reconstruction): (&Picture, &mut Picture),
-        (block, plane, intra, searched): (&Block, PlaneIndex, bool, bool),
+        (block, plane, intra, search): (&Block, PlaneIndex, Option<u8>, Option<TransformSearch>),
         (unit, prediction): ((usize, usize, usize), &[u8]),
         inputs: (recon::Quant, [f32; 2]),
-    ) -> (Vec<i32>, u8) {
+    ) -> (Vec<i32>, u8, u8) {
         if self.repeat_block == Some((block.x, block.y)) {
             let level = self.place_prediction_only(reconstruction, plane, unit, prediction);
-            return (level, 0);
+            return (level, 0, 0);
         }
-        if searched {
+        if let Some(search) = search {
             let pictures = (source, reconstruction);
-            self.reconstruct_luma(pictures, (block, intra), unit, prediction, inputs)
+            self.reconstruct_luma(pictures, (block, intra, search), unit, prediction, inputs)
         } else {
             let level =
                 self.reconstruct_unit(source, reconstruction, plane, unit, prediction, inputs);
-            (level, 0)
+            (level, 0, 0)
         }
+    }
+
+    /// The transform choices the luma of CU `block` (intra in luma mode
+    /// `intra`, or inter) searches.
+    fn transform_search(&self, block: &Block, intra: Option<u8>) -> TransformSearch {
+        let mip = intra.is_some_and(|mode| crate::mip::Mip::of(mode).is_some());
+        TransformSearch {
+            mts: self
+                .mts_search
+                .tries(self.tools.mts, intra.is_some(), block),
+            lfnst: self.tools.lfnst && intra.is_some() && crate::lfnst::tries(block, mip),
+        }
+    }
+
+    /// The intra prediction of transform unit `tu` of CU `cu` in `plane`
+    /// and `direction` (a CCLM mode or an ordinary direction) into `out`.
+    fn intra_prediction(
+        &mut self,
+        reconstruction: &Picture,
+        (tu, cu): (&Block, &Block),
+        (plane, direction): (PlaneIndex, u8),
+        out: &mut Vec<u8>,
+    ) {
+        if plane != PlaneIndex::Y && crate::cclm::is_cclm(direction) {
+            self.cclm_prediction(reconstruction, tu, (plane, direction), out);
+        } else {
+            let grid = Some(&self.motion);
+            let unit = (tu, cu);
+            crate::intra::prediction_into(
+                &self.dsp,
+                reconstruction,
+                grid,
+                plane,
+                unit,
+                direction,
+                out,
+            );
+        }
+    }
+
+    /// The CCLM prediction (`cclm.rs`) of chroma `plane` of transform unit
+    /// `tu` (luma coordinates) in CCLM mode `mode`, from the luma already
+    /// reconstructed, into `out`; the scratch's cache serves the second
+    /// plane.
+    fn cclm_prediction(
+        &mut self,
+        reconstruction: &Picture,
+        tu: &Block,
+        (plane, mode): (PlaneIndex, u8),
+        out: &mut Vec<u8>,
+    ) {
+        let chroma = reconstruction.plane(PlaneIndex::U).view();
+        let (width, height) = (chroma.width() as isize, chroma.height() as isize);
+        let motion = &self.motion;
+        let available = |x: isize, y: isize| {
+            (0..width).contains(&x) && (0..height).contains(&y) && motion.available(2 * x, 2 * y)
+        };
+        let template = crate::cclm::Template {
+            mode,
+            subsampling: (1, 1),
+            collocated: headers::CHROMA_VERTICAL_COLLOCATED,
+            ctu_log2: self.geometry.ctu_log2,
+            available: &available,
+        };
+        out.resize(tu.area() / 4, 0);
+        crate::cclm::predict_cached(
+            &mut self.cclm,
+            reconstruction,
+            &template,
+            *tu,
+            (plane, nc_common::BitDepth::EIGHT),
+            out,
+        );
+    }
+
+    /// The chroma direction of intra CU `block` (luma direction `luma`,
+    /// its luma reconstructed): `chosen` (`chroma::choose`'s), or the CCLM
+    /// mode whose full chroma RD cost beats it (`vvc.cclm`). Only CUs of
+    /// one transform unit are searched.
+    fn choose_cclm(
+        &mut self,
+        source: &Picture,
+        reconstruction: &Picture,
+        block: &Block,
+        (luma, chosen): (u8, u8),
+    ) -> u8 {
+        let max_side = 1 << self.tools.max_tb_log2();
+        if !self.tools.cclm || block.width().max(block.height()) > max_side {
+            return chosen;
+        }
+        let quantizers = self.quantizers();
+        let lambda = quantizers.chroma_lambda(self.lambda) * self.cclm_lambda_scale;
+        let region = (
+            block.x / 2,
+            block.y / 2,
+            block.width() / 2,
+            block.height() / 2,
+        );
+        let cost = |backend: &mut Self, mode: u8| {
+            let mut predictions = [Vec::new(), Vec::new()];
+            let planes = [PlaneIndex::U, PlaneIndex::V];
+            for (plane, prediction) in planes.into_iter().zip(&mut predictions) {
+                backend.intra_prediction(reconstruction, (block, block), (plane, mode), prediction);
+            }
+            // The cache holds one mode's template: the next mode, and the
+            // coded chroma after the choice, gather their own.
+            backend.cclm.invalidate();
+            let bits = crate::cclm::mode_bits(&backend.contexts, true, luma, mode);
+            let [cb, cr] = &mut predictions;
+            crate::chroma::predicted_cost(
+                &backend.dsp,
+                source,
+                [&mut cb[..], &mut cr[..]],
+                region,
+                (bits, (&backend.contexts, &quantizers, lambda)),
+                &mut backend.quant_scratch,
+            )
+        };
+        let mut best = (chosen, cost(self, chosen));
+        for mode in [crate::cclm::LM, crate::cclm::LM_LEFT, crate::cclm::LM_TOP] {
+            let c = cost(self, mode);
+            if c < best.1 {
+                best = (mode, c);
+            }
+        }
+        best.0
+    }
+
+    /// Keep an LFNST CU's chroma transform unit `unit` of `plane` (the
+    /// CU's only one: `lfnst::tries`) codable with `lfnst_idx`: drop its
+    /// levels past the coded positions and reconstruct it again from
+    /// `prediction` when any were.
+    fn clip_lfnst_chroma(
+        &self,
+        reconstruction: &mut Picture,
+        plane: PlaneIndex,
+        (unit, prediction): ((usize, usize, usize), &[u8]),
+        levels: &mut [i32],
+    ) {
+        let width = unit.2;
+        if !crate::lfnst::clip_chroma(levels, (width, prediction.len() / width)) {
+            return;
+        }
+        let scaling = recon::Scaling {
+            qp: self.quantizers().plane(plane, true).qp,
+            dependent: self.tools.dep_quant,
+            transform: crate::mts::Selection::Dct2,
+            secondary: None,
+        };
+        recon::store(
+            &self.dsp,
+            reconstruction,
+            plane,
+            unit,
+            prediction,
+            levels,
+            scaling,
+        );
     }
 
     /// A repeat CU's transform unit `unit` of `plane`: its prediction as
@@ -2375,20 +2597,23 @@ impl VvcBackend {
     }
 
     /// [`Self::reconstruct_unit`] of luma transform unit `unit` of CU
-    /// `block` (`intra` or inter, which the MTS search tries) with the
-    /// `mts_idx` [`Self::choose_mts`] picks; returns the levels and that index. The coded block's level
-    /// search (trellis) may leave levels that cannot signal it (only a DC
-    /// level): the unit is then coded with its default transform.
+    /// `block` (intra in direction `intra`, or inter) with the `mts_idx`
+    /// [`Self::choose_mts`] picks, else the `lfnst_idx` `lfnst::choose`
+    /// picks, as `search` tries them; returns the levels and both indices.
+    /// The coded block's level search (trellis) may leave levels that
+    /// cannot signal an index (only a DC level): the unit is then coded
+    /// with its default transform.
     // Kept out of `encode_block`, whose loop codes every other unit.
     #[inline(never)]
     fn reconstruct_luma(
         &mut self,
         (source, reconstruction): (&Picture, &mut Picture),
-        (block, intra): (&Block, bool),
+        (block, direction, search): (&Block, Option<u8>, TransformSearch),
         unit: (usize, usize, usize),
         prediction: &[u8],
         (quant, lambdas): (recon::Quant, [f32; 2]),
-    ) -> (Vec<i32>, u8) {
+    ) -> (Vec<i32>, u8, u8) {
+        let intra = direction.is_some();
         let mut code = |backend: &mut Self, quant| {
             backend.reconstruct_unit(
                 source,
@@ -2401,24 +2626,55 @@ impl VvcBackend {
         };
         // The default transform first: most blocks keep it, and its coded
         // levels decide whether the others are tried at all.
-        let level = code(self, quant);
+        let mut level = code(self, quant);
         let nonzero = level.iter().filter(|&&v| v != 0).count();
-        if nonzero < self.mts_search.min_levels {
-            return (level, 0);
+        if search.mts && nonzero >= self.mts_search.min_levels {
+            let index = self.choose_mts(source, block, intra, prediction, quant);
+            if index == 0 {
+                return (level, 0, 0);
+            }
+            let chosen = recon::Quant {
+                transform: crate::mts::luma(self.tools.mts, intra, false, index),
+                ..quant
+            };
+            level = code(self, chosen);
+            if crate::mts::signalled(self.tools.mts, intra, block, &level) {
+                return (level, index, 0);
+            }
+            level = code(self, quant);
         }
-        let index = self.choose_mts(source, block, intra, prediction, quant);
+        let Some(direction) = direction.filter(|_| search.lfnst) else {
+            return (level, 0, 0);
+        };
+        if nonzero < self.lfnst_search.min_levels {
+            return (level, 0, 0);
+        }
+        let candidate = crate::mts::Candidate {
+            source,
+            cu: block,
+            intra,
+            prediction,
+            quant,
+            lambda: self.lambda * self.lfnst_search.lambda_scale,
+        };
+        let scratch = &mut self.quant_scratch[0];
+        // A MIP CU takes planar's kernel set (§8.7.4.2).
+        let direction = crate::mip::as_direction(direction);
+        let index = crate::lfnst::choose(&self.dsp, &candidate, direction, &self.contexts, scratch);
         if index == 0 {
-            return (level, 0);
+            return (level, 0, 0);
         }
+        let size = (block.width(), block.height());
         let chosen = recon::Quant {
-            transform: crate::mts::luma(self.tools.mts, intra, false, index),
+            transform: crate::mts::Selection::Dct2,
+            secondary: crate::lfnst::transform(index, direction, size),
             ..quant
         };
-        let level = code(self, chosen);
-        if crate::mts::signalled(self.tools.mts, intra, block, &level) {
-            return (level, index);
+        let coded = code(self, chosen);
+        if crate::lfnst::codes_alone(&coded, size) {
+            return (coded, 0, index);
         }
-        (code(self, quant), 0)
+        (code(self, quant), 0, 0)
     }
 
     /// The allowed splits of quadtree node `node` in this slice and their
@@ -2597,7 +2853,7 @@ impl VvcBackend {
 
     /// The current picture's forward quantisers.
     fn quantizers(&self) -> recon::Quantizers {
-        recon::Quantizers {
+        let mut quantizers = recon::Quantizers {
             qp: [self.qp, self.chroma_qp.map(self.qp)],
             intra_rounding: self.rounding.intra,
             inter_rounding: self.rounding.inter,
@@ -2606,7 +2862,14 @@ impl VvcBackend {
             shave_gap: self.shave_gap,
             forward: self.forward,
             intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
+            decide_dependent: None,
+        };
+        let survivors = self.dep_quant_search.decide_survivors;
+        if self.tools.dep_quant && survivors > 0 {
+            let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
+            quantizers.decide_dependent = Some((self.dep_quant_lambdas(lambdas), survivors));
         }
+        quantizers
     }
 
     /// This picture's SAO parameters (`self.sao`): classes searched on key
@@ -2749,7 +3012,7 @@ impl VvcBackend {
                 &self.contexts,
                 &self.quantizers(),
                 self.lambda,
-                search,
+                (search, self.mip_search(block)),
                 &mut self.quant_scratch[0],
             )
         });
@@ -2801,6 +3064,14 @@ impl VvcBackend {
                 && block.x + block.width() <= leaf.x + leaf.width()
                 && block.y + block.height() <= leaf.y + leaf.height();
             inside.then(|| modes.first(count))
+        })
+    }
+
+    /// How MIP is searched on intra CU `block`, when the SPS enables it.
+    fn mip_search(&self, block: &Block) -> Option<crate::mip::Search> {
+        self.tools.mip.then(|| crate::mip::Search {
+            ctx: self.motion.mip_flag_context(block),
+            rd_candidates: self.mip_rd_candidates,
         })
     }
 
@@ -2857,13 +3128,14 @@ impl VvcBackend {
                 &self.contexts,
                 &self.quantizers(),
                 self.quantizers().chroma_lambda(self.lambda),
-                intra_mode,
+                crate::mip::as_direction(intra_mode),
                 self.chroma_rd_candidates,
                 &mut self.quant_scratch,
             )
             .0
         } else {
-            intra_mode
+            // The derived direction: planar under a MIP CU (§8.4.3).
+            crate::mip::as_direction(intra_mode)
         };
         (intra_mode, chroma_mode, isp)
     }
@@ -2892,7 +3164,9 @@ impl VvcBackend {
         // and the parts' smaller transforms rarely keep levels the whole
         // CU's transform drops; it skips both ISP splits' prediction,
         // quantisation and pricing for such CUs.
+        // A MIP CU codes no sub-partitions (§7.3.11.5).
         if !self.tools.isp
+            || crate::mip::Mip::of(best).is_some()
             || !crate::isp::supported(block, self.tools.mts.is_some())
             || (self.inter && !self.isp_search.inter)
             || (self.isp_search.residual_gate && !residual)
@@ -2909,7 +3183,9 @@ impl VvcBackend {
         );
         let quant = self.isp_quant(&self.quantizers());
         let mpm = self.motion.intra_mpm(block);
-        let modes = std::iter::once(best).chain(second.filter(|_| self.isp_search.modes > 1));
+        let runner_up =
+            second.filter(|&m| self.isp_search.modes > 1 && crate::mip::Mip::of(m).is_none());
+        let modes = std::iter::once(best).chain(runner_up);
         let mut choice = (best, None, whole);
         for mode in modes {
             for split in crate::isp::Split::ALL {
@@ -3010,6 +3286,15 @@ impl VvcBackend {
         }
         levels.iter().any(|&v| v != 0).then_some(levels)
     }
+}
+
+/// Which transform choices a CU's luma searches.
+#[derive(Debug, Clone, Copy)]
+struct TransformSearch {
+    /// `mts_idx` (`vvc.mts_*`).
+    mts: bool,
+    /// `lfnst_idx` (`vvc.lfnst_*`).
+    lfnst: bool,
 }
 
 /// In-frame rate control's running estimate of a frame's recorded items

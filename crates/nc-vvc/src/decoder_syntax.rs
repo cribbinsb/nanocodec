@@ -44,6 +44,7 @@ pub(crate) fn block(
         isp: None,
         qp_delta: None,
         mts: 0,
+        lfnst: 0,
     };
     let mut delta = if delta_pending {
         DeltaRead::Pending

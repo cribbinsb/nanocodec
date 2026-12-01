@@ -13,6 +13,7 @@ mod alf_aps;
 mod analysis;
 mod backend;
 mod cabac;
+mod cclm;
 mod chroma;
 mod chroma_qp;
 mod coding_tree;
@@ -40,6 +41,8 @@ mod temporal;
 mod coeff;
 mod coeff_contexts;
 mod dep_quant;
+mod lfnst;
+mod mip;
 mod quant_group;
 
 mod inter_intra;

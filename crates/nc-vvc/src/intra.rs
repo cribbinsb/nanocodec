@@ -112,6 +112,23 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
     }
 }
 
+/// The bits of luma mode `selected` of a `size` CU with MPM list
+/// `candidates`, without sub-partitions: a MIP prediction's flag and mode,
+/// or a direction's [`mode_bits`] after a zero `intra_mip_flag` when the
+/// SPS enables MIP (`mip_ctx`, its context).
+pub(crate) fn luma_mode_bits(
+    c: &Contexts,
+    (candidates, mip_ctx): ([u8; 6], Option<usize>),
+    selected: u8,
+    size: (usize, usize),
+) -> f32 {
+    let flag = |mip: bool| mip_ctx.map_or(0., |ctx| c.mip[ctx].bits(mip));
+    match crate::mip::Mip::of(selected) {
+        Some(mip) => flag(true) + crate::mip::mode_bins(size, mip.mode),
+        None => flag(false) + mode_bits(c, candidates, selected),
+    }
+}
+
 /// Exact bit cost of [`mode`] into `bits` without cloning all of [`Contexts`].
 #[inline]
 pub(crate) fn price_mode(
@@ -433,6 +450,10 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
     }
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
+        if let Some(mip) = crate::mip::Mip::of(selected) {
+            predict_mip(dsp, self.size, mip, &self.raw, out);
+            return;
+        }
         let (mode, edges) = self.mode(selected);
         predict_edges::<EDGE>(dsp, self.size, mode, edges, out);
     }
@@ -469,6 +490,25 @@ fn predict_edges<const EDGE: usize>(
     }
 }
 
+/// The MIP prediction `mip` of a `w` x `h` block from its unfiltered,
+/// substituted `edges` (§8.4.5.2.2), through the shared kernel.
+fn predict_mip<const EDGE: usize>(
+    dsp: &Dsp,
+    (w, h): (usize, usize),
+    mip: crate::mip::Mip,
+    edges: &Edges<EDGE>,
+    out: &mut [u8],
+) {
+    dsp.vvc_mip_predict(
+        (w, h),
+        mip.mode,
+        mip.transposed,
+        &edges.top[..w],
+        &edges.left[..h],
+        out,
+    );
+}
+
 /// Predict one `tu` of `cu` into `out` using only the single edge set
 /// `selected` needs (skipping [1, 2, 1] smoothing when not used).
 fn predict_single<const EDGE: usize, const CHAIN: usize>(
@@ -482,6 +522,10 @@ fn predict_single<const EDGE: usize, const CHAIN: usize>(
 ) {
     let luma = plane == PlaneIndex::Y;
     let (chain, size) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
+    if let Some(mip) = crate::mip::Mip::of(selected) {
+        predict_mip(dsp, size, mip, &Edges::<EDGE>::of(&chain, size), out);
+        return;
+    }
     let edges = if needs_filtered_edges(luma, size, selected) {
         Edges::<EDGE>::smoothed(&chain, size)
     } else {
@@ -839,6 +883,8 @@ struct DirectionProxy<'a> {
     transposed: [u8; SEARCH_SAMPLES],
     prediction: [u8; SEARCH_SAMPLES],
     sqrt_lambda: f32,
+    /// The `intra_mip_flag` context when the SPS enables MIP.
+    mip_ctx: Option<usize>,
 }
 
 /// The raw and (luma from 8x8) smoothed edges of a square block.
@@ -874,13 +920,15 @@ impl<'a> DirectionProxy<'a> {
             transposed,
             prediction: [0; SEARCH_SAMPLES],
             sqrt_lambda: lambda.sqrt(),
+            mip_ctx: None,
         }
     }
 
     /// The proxy cost of direction `m` with MPM list `candidates`.
     fn cost(&mut self, m: u8, contexts: &Contexts, candidates: [u8; 6]) -> f32 {
         let (w, h) = self.references.size;
-        let transposed = if let Some(square) = &self.square {
+        let mip = crate::mip::Mip::of(m);
+        let transposed = if let Some(square) = self.square.as_ref().filter(|_| mip.is_none()) {
             let edges = match square.smooth {
                 Some(smooth) if needs_filtered_edges(true, (w, h), m) => smooth,
                 _ => square.raw,
@@ -904,7 +952,7 @@ impl<'a> DirectionProxy<'a> {
         };
         self.dsp
             .satd(nc_dsp::BlockSize::new(w, h).unwrap(), source, &predicted) as f32
-            + self.sqrt_lambda * mode_bits(contexts, candidates, m)
+            + self.sqrt_lambda * luma_mode_bits(contexts, (candidates, self.mip_ctx), m, (w, h))
     }
 }
 
@@ -989,10 +1037,12 @@ pub(crate) fn choose(
     contexts: &Contexts,
     quantizers: &recon::Quantizers,
     lambda: f32,
-    search: DirectionSearch,
+    (search, mip): (DirectionSearch, Option<crate::mip::Search>),
     scratch: &mut recon::QuantScratch,
 ) -> LumaChoice {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
+    // MIP is searched on CUs of one transform unit (`mip::Search::tries`).
+    let mip = mip.filter(|m| m.tries(block));
     let cu = block;
     let block = &transform_tree::units(cu, transform_tree::MAX_TB_LOG2)
         .next()
@@ -1007,7 +1057,7 @@ pub(crate) fn choose(
             block.height(),
         )
         .unwrap();
-    let selected = rd_directions(
+    let mut selected = rd_directions(
         dsp,
         (&references, &source_luma),
         contexts,
@@ -1015,12 +1065,32 @@ pub(crate) fn choose(
         lambda,
         search,
     );
+    if let Some(mip) = mip {
+        let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
+        proxy.mip_ctx = Some(mip.ctx);
+        let modes =
+            crate::mip::Mip::all((block.width(), block.height())).map(crate::mip::Mip::direction);
+        let ranked = nc_encoder::rank_intra(modes, mip.rd_candidates, |m: u8| {
+            proxy.cost(m, contexts, candidates)
+        });
+        selected.extend(ranked.into_iter().map(|(m, _)| m));
+    }
+    let size = (block.width(), block.height());
     let mut costs: Vec<(u8, f32, bool)> = selected
         .into_iter()
         .map(|selected| {
             let mut coeff_snapshot = None;
             let mut bits = BitCost::default();
-            price_mode(&mut bits, contexts, candidates, selected, false);
+            match (mip, crate::mip::Mip::of(selected)) {
+                (Some(m), Some(_)) => {
+                    bits.0 += luma_mode_bits(contexts, (candidates, Some(m.ctx)), selected, size);
+                }
+                (Some(m), None) => {
+                    price_mode(&mut bits, contexts, candidates, selected, false);
+                    bits.0 += contexts.mip[m.ctx].bits(false);
+                }
+                (None, _) => price_mode(&mut bits, contexts, candidates, selected, false),
+            }
             let quant = quantizers.plane(PlaneIndex::Y, true);
             let pricing = (
                 selected,
@@ -1117,12 +1187,15 @@ mod tests {
                 &contexts,
                 &recon::Quantizers::defaults(22),
                 5.7,
-                DirectionSearch::Ranked {
-                    angular_candidates: budget,
-                    coarse_step: 2,
-                    rd_candidates: 0,
-                    rd_margin_permille: 0,
-                },
+                (
+                    DirectionSearch::Ranked {
+                        angular_candidates: budget,
+                        coarse_step: 2,
+                        rd_candidates: 0,
+                        rd_margin_permille: 0,
+                    },
+                    None,
+                ),
                 &mut recon::QuantScratch::default(),
             )
         };

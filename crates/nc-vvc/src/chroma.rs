@@ -152,19 +152,45 @@ fn rd_cost(
     dsp: &Dsp,
     source: &Picture,
     references: &[intra::References; 2],
-    (x, y, w, h): (usize, usize, usize, usize),
+    region: (usize, usize, usize, usize),
     selected: u8,
     (contexts, luma, quantizers, lambda): (&Contexts, u8, &recon::Quantizers, f32),
     scratch: &mut [recon::QuantScratch; 2],
 ) -> f32 {
     let mut bits = BitCost::default();
     price_mode(&mut bits, contexts, luma, selected);
+    let area = region.2 * region.3;
+    let mut buffers = [[0u8; SEARCH_SAMPLES]; 2];
+    for (buffer, references) in buffers.iter_mut().zip(references) {
+        references.predict(dsp, selected, &mut buffer[..area]);
+    }
+    let [cb, cr] = &mut buffers;
+    let predictions = [&mut cb[..area], &mut cr[..area]];
+    let pricing = (contexts, quantizers, lambda);
+    predicted_cost(dsp, source, predictions, region, (bits.0, pricing), scratch)
+}
+
+/// Full RD cost of chroma predicted as `predictions` (Cb, Cr; each
+/// reconstructed in place) in the `w` x `h` blocks at `(x, y)`: their
+/// squared error plus λ times the direction's `mode_bits` and the
+/// coded-block flags' and coefficients' bits.
+pub(crate) fn predicted_cost(
+    dsp: &Dsp,
+    source: &Picture,
+    predictions: [&mut [u8]; 2],
+    (x, y, w, h): (usize, usize, usize, usize),
+    (mode_bits, (contexts, quantizers, lambda)): (f32, (&Contexts, &recon::Quantizers, f32)),
+    scratch: &mut [recon::QuantScratch; 2],
+) -> f32 {
+    let mut bits = BitCost(mode_bits);
     let mut distortion = 0u64;
     let mut levels: [&[i32]; 2] = [&[]; 2];
-    for ((index, plane), scratch) in PLANES.into_iter().enumerate().zip(scratch.iter_mut()) {
-        let mut buffer = [0u8; SEARCH_SAMPLES];
-        let pred = &mut buffer[..w * h];
-        references[index].predict(dsp, selected, pred);
+    for (((index, plane), scratch), pred) in PLANES
+        .into_iter()
+        .enumerate()
+        .zip(scratch.iter_mut())
+        .zip(predictions)
+    {
         let quant = quantizers.plane(plane, true);
         let quantized =
             recon::quantize_rect(dsp, source, plane, (x, y, w), pred, quant, None, scratch);
