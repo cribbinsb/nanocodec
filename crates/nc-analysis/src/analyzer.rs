@@ -327,6 +327,9 @@ pub struct Analyzer {
     slots_kept: usize,
     /// Frames analysed so far: the serial of the most recent one.
     serial: u64,
+    /// Against the reconstruction: the least static limit, as SAD per pixel
+    /// ([`Analyzer::set_static_floor`]).
+    static_floor: f32,
     /// The frame the next input is written into; no slot holds it.
     next: usize,
     /// The most recently analysed frame.
@@ -398,6 +401,7 @@ impl Analyzer {
             recon: None,
             slots_kept: slots,
             serial: 0,
+            static_floor: 0.0,
             next: 0,
             current: 0,
             last: None,
@@ -505,6 +509,14 @@ impl Analyzer {
             }
         }
         Ok(())
+    }
+
+    /// Against the reconstruction, count a block static while its change
+    /// is under `per_pixel` SAD per pixel even where the noise estimate
+    /// asks for less (`preanalysis::noise_with_static_floor`); the encoder
+    /// sets it from its quantizer step. Ignored against the source.
+    pub fn set_static_floor(&mut self, per_pixel: f32) {
+        self.static_floor = per_pixel;
     }
 
     /// What each frame is matched against.
@@ -674,7 +686,10 @@ impl Analyzer {
         }
         let builds_pyramid = !skip_pyramid;
         let stat_rows = self.stat_rows;
-        let noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        let mut noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        if self.recon.is_some() {
+            noise_hint = preanalysis::noise_with_static_floor(noise_hint, self.static_floor);
+        }
         let dsp = &self.dsp;
         let slot = link.reference.slot;
         let (next, prev, previous_input) = match self.recon.as_ref() {

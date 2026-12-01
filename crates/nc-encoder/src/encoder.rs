@@ -432,6 +432,9 @@ pub struct Encoder<B: CodecBackend> {
     /// shifts (`analysis.{zero_gate,window_exit}_shift_*`), applied to each
     /// frame's search settings; `None` while every shift term is 0.
     motion_shifts: Option<AnalysisParams>,
+    /// `analysis.recon_static_step`: the analyzer's static floor per unit
+    /// of the last quantizer's sample step.
+    recon_static_step: f64,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
     /// `debug.replay_identity`: every frame is coded twice, the second
@@ -585,8 +588,9 @@ impl<B: CodecBackend> Encoder<B> {
         let effort_params = EffortParams::from_overrides(&config.params);
         let filter_params = FilterParams::from_overrides(&config.params);
         let threshold_control = ThresholdControl::new(AdaptParams::from_overrides(&config.params));
-        let motion_shifts = Some(AnalysisParams::from_overrides(&config.params))
-            .filter(AnalysisParams::has_motion_shifts);
+        let analysis_params = AnalysisParams::from_overrides(&config.params);
+        let recon_static_step = f64::from(analysis_params.recon_static_step);
+        let motion_shifts = Some(analysis_params).filter(AnalysisParams::has_motion_shifts);
         let mut backend = B::new(&config)?;
         check_temporal_layers(&config, &backend)?;
         let spatial_cfg =
@@ -796,6 +800,7 @@ impl<B: CodecBackend> Encoder<B> {
             cdef_reused: 0,
             threshold_control,
             motion_shifts,
+            recon_static_step,
             random,
             spatial,
         };
@@ -1835,6 +1840,10 @@ impl<B: CodecBackend> Encoder<B> {
         let role = self.frame_role(index, planned, key);
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
+        }
+        if self.recon_static_step > 0. {
+            let step = self.sample_step(self.layer.last_quantizer);
+            analyzer.set_static_floor((self.recon_static_step * step) as f32);
         }
     }
 

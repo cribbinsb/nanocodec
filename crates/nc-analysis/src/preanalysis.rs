@@ -193,6 +193,16 @@ impl StaticLimits {
     }
 }
 
+/// The noise sigma whose static limits ([`analyze`]) are at least
+/// `floor_per_pixel` SAD per pixel: `noise_sigma`, or more where the floor
+/// asks. Against a reconstruction, a block whose difference stays under
+/// what its quantizer leaves (a floor relative to the step) is as good as
+/// unchanged: coding it again would change nothing.
+#[must_use]
+pub fn noise_with_static_floor(noise_sigma: f32, floor_per_pixel: f32) -> f32 {
+    noise_sigma.max(floor_per_pixel / (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA))
+}
+
 /// Share of 8x8 blocks whose exact moments must equal the previous frame's
 /// for the frame to count as a repeat. Sensor noise makes equal moments
 /// rare elsewhere; the slack admits a repeat whose source refreshed a few

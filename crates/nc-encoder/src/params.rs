@@ -1015,6 +1015,8 @@ param_group! {
         // (`feature/analysis-on-recon`): off until measured.
         recon_reference: 0.0, [0.0, 1.0],
             "1 matches pre-analysis and motion search against the encoder's reconstructed reference instead of the previous source frame (`nc_analysis::ReferenceSource`): no source ring; the noise estimates keep the source's own change against the input before",
+        recon_static_step: 0.0, [0.0, 2.0],
+            "with `recon_reference`: a block whose change against the reconstruction is under this times the last frame's quantizer step (SAD per pixel) counts as static (0 = the noise-relative limit alone)",
         zero_sads_from_pre: 0.0, [0.0, 1.0],
             "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
     }
