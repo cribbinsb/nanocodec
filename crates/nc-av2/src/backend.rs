@@ -812,9 +812,11 @@ impl Av2Backend {
             };
         }
         let chroma_ac = match self.chroma_policy {
-            Some(policy) => {
-                policy_chroma_delta(policy, u32::from(self.qindex), range.clone()) as f32
-            }
+            Some(policy) => policy_chroma_delta(
+                policy.after_error_ratio(self.chroma_error_ratio),
+                u32::from(self.qindex),
+                range.clone(),
+            ) as f32,
             None => self.legacy_chroma_delta(),
         };
         let dc = if self.key {
@@ -862,7 +864,10 @@ impl Av2Backend {
     /// The frame's chroma error weight ([`chroma_weight`]).
     fn chroma_weight(&self) -> f64 {
         let weight = match self.chroma_policy {
-            Some(_) => ChromaWeight::BY_STEP,
+            Some(policy) => ChromaWeight {
+                adapt_gain: policy.weight_adapt(),
+                ..ChromaWeight::BY_STEP
+            },
             None => ChromaWeight {
                 scale: self.params.chroma_distortion_weight,
                 by_step: self.params.chroma_rd_by_step >= 0.5,
@@ -1923,8 +1928,12 @@ impl CodecBackend for Av2Backend {
         } else {
             CcsoParams::OFF
         };
-        let measures_ratio = self.chroma_policy.is_none()
-            && (self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0);
+        let measures_ratio = match self.chroma_policy {
+            Some(policy) => policy.reads_error_ratio(),
+            None => {
+                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
+            }
+        };
         if measures_ratio && self.qindex != 0 {
             self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }

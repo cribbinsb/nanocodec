@@ -3160,8 +3160,12 @@ impl Vp9Backend {
 
     /// Whether a chroma control reads the luma/chroma error ratio.
     fn measures_chroma_error_ratio(&self) -> bool {
-        self.chroma_policy.is_none()
-            && (self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0)
+        match self.chroma_policy {
+            Some(policy) => policy.reads_error_ratio(),
+            None => {
+                self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0
+            }
+        }
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
@@ -3197,14 +3201,15 @@ impl Vp9Backend {
     fn distortion_weight(&self, plane: PlaneIndex) -> f32 {
         match (plane, self.chroma_policy) {
             (PlaneIndex::Y, _) => 1.0,
-            (_, Some(_)) => {
+            (_, Some(policy)) => {
                 let (luma, chroma) = (
                     self.header.steps_at(self.header.base_q_idx, PlaneIndex::Y),
                     self.header.steps_at(self.header.base_q_idx, plane),
                 );
-                nc_encoder::chroma_policy::distortion_weight(
+                policy.chroma_weight(
                     f64::from(luma.ac),
                     f64::from(chroma.ac),
+                    self.grids.chroma_error_ratio,
                 ) as f32
             }
             (_, None) => self.own_chroma_weight(),
@@ -3711,7 +3716,10 @@ impl Vp9Backend {
             segmentation: Segmentation::disabled(segment_state),
             chroma_delta_q: match (self.lossless, self.chroma_policy) {
                 (true, _) => 0,
-                (false, Some(policy)) => policy_chroma_delta(policy, qindex),
+                (false, Some(policy)) => policy_chroma_delta(
+                    policy.after_error_ratio(self.grids.chroma_error_ratio),
+                    qindex,
+                ),
                 (false, None) => self.own_chroma_delta(qindex),
             },
             colour: self.colour,

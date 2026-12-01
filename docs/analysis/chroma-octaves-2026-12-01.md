@@ -54,11 +54,60 @@ The codec-local extras, each switched off on its codec's medium:
 | VP9 −15 instead of −14 (medium) | −0.05 ± 0.15 | neutral |
 | VP9 veryfast −14 instead of −11 | +0.06 ± 0.12 | unify (neutral) |
 
-Proposal: one engine setting, `chroma.policy` 2 with `chroma.octaves` −0.67, for H.264,
-HEVC, VVC and AV1 (`--unify` screens at both end rungs and medium); VP9 veryfast −14 in
-the same bundle; the AV1 and AV2 noise fades and AV2's coarse extra dropped. VP9 and AV2
-move to the policy only after it carries the shared error-gap offset
-(`nc_encoder::error_gap_offset`, worth 1 % in AV2) and the adaptive weight.
+### Extended policy: the error gap and the adaptive weight shared (`3abf84a88` + follow-up)
+
+Policy 2 now also carries AV2's two adaptive controls as engine settings:
+- **Error gap:** `chroma.gap_slope` 0.083 octave per dB beyond `chroma.gap_pivot`
+  10 dB, at most 2/3 octave. This is AV2's 2 qindex per dB, and VP9's 3 per dB is
+  about the same.
+- **Adaptive weight:** `chroma.weight_adapt` 0.67, the weight taken from the previous
+  frame's `MSE_Y / MSE_C`.
+
+They apply where a backend measures that ratio: the gap in AV1, VP9 and AV2, the weight
+in VP9 and AV2. H.264, HEVC and VVC measure no ratio, so their streams under policy 2
+are the ones measured above.
+
+BD-J (%) of policy 2 with its defaults (−0.67 octave, gap, weight) against each codec's
+own settings, same windows and clips as above:
+
+| Codec | fast end | medium | slow end |
+|---|---|---|---|
+| H.264 | −0.37 | −0.55 | −0.44 |
+| HEVC | +0.39 | −0.07 | −0.23 |
+| VVC | +0.51 | −0.16 | −0.17 |
+| AV1 | −0.35 ± 0.68 | −1.03 ± 0.42 | +0.07 ± 1.02 |
+| VP9 | −0.01 ± 0.21 | −0.10 ± 0.24 | −1.04 ± 0.47 |
+| AV2 | +1.03 ± 0.74 | −0.06 ± 0.22 | −0.25 ± 0.23 |
+
+The adaptive weight is what VP9 and AV2 needed. Without it (`chroma.weight_adapt` 0)
+VP9 scores +0.64 / +0.77 / +1.49 and AV2 +4.92 / +2.91 / +2.77. With the gap and the
+weight, every codec sits within noise of its own tuned chroma or better.
+
+AV1 slower (+1.06 with the plain −0.67 policy) is one clip.
+`pool_meva_hospital_g301` reads VMAF BD +29.8 % on a flat VMAF curve while its luma
+and chroma PSNR both gain 0.2 dB and its VMAF moves −0.4 points. Without that clip,
+AV1 slower's mean VMAF BD is about +1 % and its BD-J about +0.2. With the gap
+term, AV1 slower is +0.07.
+
+Under policy 2 the codecs' own offsets, noise fades and coarse extras are not read, so
+adopting it retires them all; the separate drops above apply only to policy 0.
+
+### Proposed screen bundle (not submitted: the AWS budget line)
+
+One `--unify` screen arm per codec at each of its fast end, medium and slow end:
+`chroma.policy=2` with every other `chroma.*` value at its default. That is 18 arms:
+- H.264 veryfast / medium / slower
+- HEVC faster / medium / veryslow
+- VVC faster / medium / veryslow
+- AV1 veryfast / medium / slower
+- VP9 veryfast / medium / slower
+- AV2 faster / medium / slower
+
+Dry-run price: 3 arms (H.264) cost ~$0.64 and ~22 min for stage 1 (16 clips), which
+gives about $3.8 for all 18 arms at stage 1. All 64 clips cost about $15 to $18, with
+HEVC and VVC veryslow at 2.5 times the rest. Look first at AV2 faster (+1.03) and the
+VVC and HEVC fast ends (+0.5, +0.4). A later step would give H.264, HEVC and VVC the
+plane-error measurement, so the shared gap and weight reach them too.
 
 ## 2. Camera fit: consensus fit, and the still test by translation
 

@@ -2156,11 +2156,22 @@ param_group! {
         /// MS-SSIM; medium 20 clips, end rungs 12): H.264 -0.55 / -0.37 /
         /// -0.44 %, HEVC -0.07 / +0.39 / -0.23, VVC -0.16 / +0.51 / -0.17,
         /// AV1 -0.12 / +0.33 / +1.06 (medium / fast end / slow end); -0.5 is
-        /// +0.1 to +1.7 worse everywhere. VP9 (+0.7..+1.5) and AV2 (+4..+5)
-        /// lose their adaptive chroma weight and error-gap offset under the
-        /// policy (`docs/analysis/chroma-octaves-2026-12-01.md`).
+        /// +0.1 to +1.7 worse everywhere. With the shared error gap and
+        /// adaptive weight below: AV1 -1.03 / -0.35 / +0.07, VP9 -0.10 / -0.01
+        /// / -1.04, AV2 -0.06 / +1.03 / -0.25 (without them VP9 +0.7..+1.5,
+        /// AV2 +4..+5; `docs/analysis/chroma-octaves-2026-12-01.md`).
         octaves: -0.67, [-2.0, 1.0],
             "`chroma.policy` 2: chroma's quantiser step over luma's, in octaves (log2), at every rate: negative codes chroma finer",
+        /// AV2's `chroma_delta_gap_slope` 2 qindex per dB in octaves (its
+        /// step doubles every 24 qindex); pivot and limit as AV2's.
+        gap_slope: 0.083, [0.0, 0.25],
+            "`chroma.policy` 2, codecs that measure plane errors (AV1, VP9, AV2): octaves of chroma step per dB that the previous frame's chroma was cleaner than its luma beyond `chroma.gap_pivot` (finer above, coarser below, at most 2/3 octave; 0 off)",
+        gap_pivot: 10.0, [0.0, 30.0],
+            "`chroma.policy` 2: luma-chroma PSNR gap (dB) at which `chroma.gap_slope` leaves the step ratio unchanged",
+        /// AV2's `chroma_weight_adapt` (PSNR-YUV's marginal value of chroma
+        /// error per unit of `MSE_Y / MSE_C`, `nc_encoder::PSNR_YUV_CHROMA_GAIN`).
+        weight_adapt: 0.67, [0.0, 4.0],
+            "`chroma.policy` 2, codecs that measure plane errors (VP9, AV2): chroma error weight from the previous frame's `MSE_Y / MSE_C` times this gain in place of the squared step ratio (0: the step weight)",
     }
 }
 

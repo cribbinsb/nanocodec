@@ -29,6 +29,17 @@
 //!   QP 35, −1.33 at QP 45), AV1 −32 qindex (−0.6..−0.9, faded to 0 by
 //!   noise), AV2 −16 (−0.67, to −1.17 with its coarse extra, ±0.67 by its
 //!   error gap), VP9 −14 (−0.25..−0.38).
+//! - **Error gap and adaptive weight** (policy 2 only, for the codecs that
+//!   measure the previous frame's luma/chroma error ratio, AV1, VP9 and
+//!   AV2): the step ratio moves by `chroma.gap_slope` octaves per dB that
+//!   chroma was cleaner than luma beyond `chroma.gap_pivot` (finer above,
+//!   coarser below, within [`GAP_LIMIT_OCTAVES`]), and chroma error is
+//!   weighed by that ratio times `chroma.weight_adapt` instead of by the
+//!   step. Both were AV2's own (`av2.chroma_delta_gap_slope` 2 qindex per
+//!   dB, its step doubling every 24: 0.083 octave per dB; VP9's 3 per dB is
+//!   about the same in octaves), worth 1 % BD-J in AV2 (free test
+//!   2026-12-01); the H.26x backends measure no ratio, so they keep the
+//!   constant ratio and the step weight.
 //! - **Distortion weight** ([`distortion_weight`]): chroma squared error
 //!   counts (`step_Y` / `step_C`)² times luma's against bits, so a finer
 //!   chroma step is not traded away again by chroma's own decisions (HM,
@@ -45,7 +56,31 @@ pub struct ChromaPolicy {
     offset: f64,
     /// How chroma's step follows luma's.
     curve: ChromaCurve,
+    /// The error-gap shift and adaptive weight (policy 2; zero: off).
+    feedback: ErrorFeedback,
 }
+
+/// How the previous frame's luma/chroma error ratio moves the policy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ErrorFeedback {
+    /// Octaves of chroma step per dB of luma/chroma PSNR gap beyond the pivot.
+    gap_slope: f64,
+    /// The gap (dB) at which the step ratio is unchanged.
+    gap_pivot_db: f64,
+    /// Chroma error weight per unit of `MSE_Y / MSE_C` (0: the step weight).
+    weight_adapt: f64,
+}
+
+impl ErrorFeedback {
+    const OFF: Self = Self {
+        gap_slope: 0.0,
+        gap_pivot_db: 0.0,
+        weight_adapt: 0.0,
+    };
+}
+
+/// Largest error-gap shift of the step ratio, octaves (AV2's ±16 qindex).
+pub const GAP_LIMIT_OCTAVES: f64 = 2.0 / 3.0;
 
 /// The shape of the policy's chroma step against luma's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,16 +102,61 @@ impl ChromaPolicy {
         Self {
             offset,
             curve: ChromaCurve::CtcMap,
+            feedback: ErrorFeedback::OFF,
         }
     }
 
-    /// Chroma's step `2^octaves` times luma's at every rate.
+    /// Chroma's step `2^octaves` times luma's at every rate, without
+    /// error feedback.
     #[must_use]
     pub fn constant(octaves: f64) -> Self {
         Self {
             offset: octaves * Q_PER_OCTAVE,
             curve: ChromaCurve::Constant,
+            feedback: ErrorFeedback::OFF,
         }
+    }
+
+    /// Whether the policy reads the previous frame's luma/chroma error
+    /// ratio (`nc_encoder::plane_error_ratio`).
+    #[must_use]
+    pub fn reads_error_ratio(&self) -> bool {
+        self.feedback.gap_slope > 0.0 || self.feedback.weight_adapt > 0.0
+    }
+
+    /// The policy for a frame whose previous frame's `MSE_Y / MSE_C` is
+    /// `error_ratio`: the step ratio shifted by the error gap (unchanged
+    /// before a ratio is measured).
+    #[must_use]
+    pub fn after_error_ratio(self, error_ratio: Option<f64>) -> Self {
+        let Some(ratio) = error_ratio.filter(|_| self.feedback.gap_slope > 0.0) else {
+            return self;
+        };
+        let gap_db = 10.0 * ratio.log10();
+        let octaves = (-self.feedback.gap_slope * (gap_db - self.feedback.gap_pivot_db))
+            .clamp(-GAP_LIMIT_OCTAVES, GAP_LIMIT_OCTAVES);
+        Self {
+            offset: self.offset + octaves * Q_PER_OCTAVE,
+            ..self
+        }
+    }
+
+    /// Chroma squared error's weight against luma's for steps `luma_step`
+    /// and `chroma_step` (any one unit): the previous frame's error ratio
+    /// times `chroma.weight_adapt` once one is measured
+    /// ([`crate::adaptive_error_weight`]), else [`distortion_weight`].
+    #[must_use]
+    pub fn chroma_weight(&self, luma_step: f64, chroma_step: f64, error_ratio: Option<f64>) -> f64 {
+        match error_ratio.filter(|_| self.feedback.weight_adapt > 0.0) {
+            Some(ratio) => crate::adaptive_error_weight(self.feedback.weight_adapt as f32, ratio),
+            None => distortion_weight(luma_step, chroma_step),
+        }
+    }
+
+    /// The adaptive weight's gain (`chroma.weight_adapt`; 0: the step weight).
+    #[must_use]
+    pub fn weight_adapt(&self) -> f32 {
+        self.feedback.weight_adapt as f32
     }
 
     /// The policy of an encoder's parameters, if switched on.
@@ -85,7 +165,14 @@ impl ChromaPolicy {
         let chroma = ChromaParams::from_overrides(params);
         let nearest = |value: f32| (chroma.policy - value).abs() < 0.5;
         if nearest(POLICY_CONSTANT) {
-            Some(Self::constant(f64::from(chroma.octaves)))
+            Some(Self {
+                feedback: ErrorFeedback {
+                    gap_slope: f64::from(chroma.gap_slope),
+                    gap_pivot_db: f64::from(chroma.gap_pivot),
+                    weight_adapt: f64::from(chroma.weight_adapt),
+                },
+                ..Self::constant(f64::from(chroma.octaves))
+            })
         } else if nearest(POLICY_CTC_MAP) {
             Some(Self::ctc_map(f64::from(chroma.offset)))
         } else {
@@ -241,6 +328,25 @@ mod tests {
             assert!((ratio - 0.5f64.sqrt()).abs() < 1e-9, "step {luma}");
         }
         assert!((policy.chroma_q(42.0) - 39.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn error_gap_moves_the_step_ratio_within_its_limit() {
+        let policy = ChromaPolicy {
+            feedback: ErrorFeedback {
+                gap_slope: 0.1,
+                gap_pivot_db: 10.0,
+                weight_adapt: 0.0,
+            },
+            ..ChromaPolicy::constant(-0.5)
+        };
+        assert_eq!(policy.after_error_ratio(None), policy);
+        // Chroma 15 dB cleaner than luma: 5 dB beyond the pivot, half an octave finer.
+        let cleaner = policy.after_error_ratio(Some(10f64.powf(1.5)));
+        assert!((cleaner.chroma_q(30.0) - (30.0 - 6.0)).abs() < 1e-9);
+        // 30 dB beyond the pivot: held at the limit.
+        let far = policy.after_error_ratio(Some(10f64.powf(4.0)));
+        assert!((far.chroma_q(30.0) - (30.0 - 3.0 - 4.0)).abs() < 1e-9);
     }
 
     #[test]

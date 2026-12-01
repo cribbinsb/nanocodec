@@ -2458,7 +2458,10 @@ impl CodecBackend for Av1Backend {
             self.params.chroma_noise_scale,
         );
         if let Some(policy) = self.chroma_policy {
-            self.frame_chroma_delta_q = policy_chroma_delta(policy, self.frame_q_idx);
+            self.frame_chroma_delta_q = policy_chroma_delta(
+                policy.after_error_ratio(self.grids.chroma_error_ratio),
+                self.frame_q_idx,
+            );
         } else if self.kind == FrameKind::Key && self.params.keyframe_chroma_scaled >= 0.5 {
             // Under rate control the controller picks the key qindex itself;
             // its inter equivalent undoes the key-frame step factor.
@@ -2695,7 +2698,7 @@ impl CodecBackend for Av1Backend {
         if (recon.width(), recon.height()) != (self.grids.width, self.grids.height) {
             recon.replicate_beyond(self.grids.width, self.grids.height);
         }
-        if self.chroma_trim.is_some() {
+        if self.chroma_trim.is_some() || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()) {
             self.grids.frame_chroma_error_ratio =
                 nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
