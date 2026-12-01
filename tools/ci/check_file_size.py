@@ -46,7 +46,6 @@ GENERATED = {
 ALLOWLIST = {
     "crates/nc-encoder/src/encoder.rs": 6179,
     "crates/nc-av2/src/block_coder.rs": 5061,
-    "crates/nc-vp9/src/backend.rs": 4871,
     "crates/nc-hevc/src/backend.rs": 4113,
     "crates/nc-vvc/src/backend.rs": 3178,
     "crates/nc-av2/src/backend.rs": 2116,

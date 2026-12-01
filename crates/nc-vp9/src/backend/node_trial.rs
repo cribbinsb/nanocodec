@@ -43,7 +43,10 @@ use nc_common::{Picture, PlaneIndex};
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 use nc_encoder::{Block, CodecBackend};
 
-use super::{MI_LOG2, TrialPlanes, Vp9Backend, copy_block_in, copy_block_out};
+use super::residual::copy_block_in;
+use super::residual::copy_block_out;
+use super::residual_skip::TrialPlanes;
+use super::{MI_LOG2, Vp9Backend};
 use crate::contexts::EntropyContexts;
 use crate::probs::Counts;
 use crate::recorder::{RecordedRun, RecorderMark};
