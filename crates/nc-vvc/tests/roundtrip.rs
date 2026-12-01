@@ -585,6 +585,39 @@ fn block_qp_streams_reconstruct_exactly_and_differ() {
     }
 }
 
+/// The AMVR search (`vvc.amvr_search`, whole and four samples, with and
+/// without its gate) decodes to the reconstruction. (These small synthetic
+/// pictures rarely make a coarse vector win; real content does, which the
+/// landing conformance arm `amvr` codes and checks against `VVdeC` and ffmpeg.)
+#[test]
+fn amvr_search_streams_reconstruct_exactly() {
+    let (w, h) = (192, 136);
+    for params in [
+        &[("vvc.amvr_search", 1.0)][..],
+        &[("vvc.amvr_search", 2.0)],
+        &[("vvc.amvr_search", 2.0), ("vvc.amvr_search_gate", 0.2)],
+    ] {
+        for qp in [30, 45] {
+            let mut c = config(w, h, qp);
+            c.intra_period = 8;
+            for &(name, value) in params {
+                c.params.set(name, value);
+            }
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..6 {
+                let packet = encoder.encode(&shearing_texture(w, h, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "{params:?} QP{qp} frame {frame}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn temporal_layers_decode_every_extracted_substream() {
     for layers in [2, 3] {

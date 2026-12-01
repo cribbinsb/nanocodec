@@ -2,6 +2,8 @@
 //!
 //! The engine decides inter CUs with quarter-sample vectors. Each inter CU
 //! also considers, ranked by luma SATD plus √λ-weighted bits:
+//! - with `vvc.amvr_search`, the vector rounded to whole (and four)
+//!   samples, which code a shorter AMVP difference (AMVR);
 //! - regular merge candidates off the quarter-sample grid (merged from an
 //!   affine neighbour, or pairwise averages at an eighth sample in lists of
 //!   three or more, within `vvc.pairwise_merge_reach` of the vector without
@@ -68,20 +70,26 @@ impl VvcBackend {
         // it, and each costs an exact prediction and two RD checks.
         let reach = 4 * self.pairwise_merge_reach;
         let near = |c: Mv16| affine || ((c.x - mv.x).abs() <= reach && (c.y - mv.y).abs() <= reach);
-        if !affine && (reach == 0 || self.tools.merge_candidates < PAIRWISE_LIST_SIZE) {
+        let coarse = !self.amvr_precisions.is_empty();
+        let pairwise = affine || (reach > 0 && self.tools.merge_candidates >= PAIRWISE_LIST_SIZE);
+        if !pairwise && !coarse {
             return vector;
         }
         let p = self.predictors(block);
-        if !affine
-            && !p
-                .merge
-                .vectors_into(self.active_ref)
-                .any(|m| m.quarter().is_none() && near(m))
-        {
+        let merge_near = affine
+            || pairwise
+                && p.merge
+                    .vectors_into(self.active_ref)
+                    .any(|m| m.quarter().is_none() && near(m));
+        if !merge_near && !coarse {
             return vector;
         }
         let search = self.search(block, mv, p, source, reference);
-        let mut best = self.off_grid_merge(&search, near);
+        let mut best = if merge_near {
+            self.off_grid_merge(&search, near)
+        } else {
+            None
+        };
         // The off-grid candidate's prediction is kept in `rd_best_prediction`
         // for its confirmation unless an affine model replaces it.
         let off_grid = best.map(|(candidate, _)| candidate);
@@ -100,6 +108,13 @@ impl VvcBackend {
         }
         if let Some((model, cost)) = best_affine {
             keep_cheapest(&mut best, Motion::Affine(model), cost);
+        }
+        if coarse
+            && search.vector_cost - search.vector_satd as f32
+                > self.amvr_search_gate * search.vector_cost
+            && let Some((coarse_mv, cost)) = self.coarse_vector(&search)
+        {
+            keep_cheapest(&mut best, Motion::Vector(coarse_mv), cost);
         }
         let Some((candidate, cost)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
             return vector;
@@ -194,6 +209,31 @@ impl VvcBackend {
                     std::mem::swap(&mut *prediction, &mut *kept);
                 }
             }
+        }
+        best
+    }
+
+    /// The cheapest of the vector rounded to each searched AMVR precision
+    /// (`vvc.amvr_search`), by SATD plus √λ-weighted bits: a coarser vector
+    /// codes a shorter MVD (§7.4.11.5 `AmvrShift`) for a little more
+    /// prediction error. `VVenC` values AMVR at +3.0 to +4.8 % bits in flat-P
+    /// coding (docs/analysis/tool-coverage-2026-12-01.md, #3). Its
+    /// prediction goes through `amvr_prediction`, so the off-grid merge
+    /// candidate's kept prediction survives for its confirmation.
+    fn coarse_vector(&self, s: &Search<'_>) -> Option<(Mv16, f32)> {
+        let mut best = None;
+        let mut prediction = self.amvr_prediction.borrow_mut();
+        let mut tried = [s.mv; 2];
+        for (slot, &precision) in self.amvr_precisions.iter().enumerate() {
+            let candidate = precision.round(s.mv);
+            if tried[..slot].contains(&candidate) || candidate == s.mv {
+                continue;
+            }
+            tried[slot] = candidate;
+            let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
+            vector_prediction(&s.frame, candidate, &mut prediction);
+            let cost = s.frame.satd(&prediction) as f32 + s.satd_lambda * bits;
+            keep_cheapest(&mut best, candidate, cost);
         }
         best
     }

@@ -336,6 +336,16 @@ impl Predictors {
 impl Amvr {
     pub(crate) const ALL: [Self; 3] = [Self::Quarter, Self::Integer, Self::FourSamples];
 
+    /// The coarse precisions `vvc.amvr_search` searches: none (0), whole
+    /// samples (1), whole and four samples (2).
+    pub(crate) fn searched(setting: u8) -> &'static [Self] {
+        match setting {
+            0 => &[],
+            1 => &[Self::Integer],
+            _ => &[Self::Integer, Self::FourSamples],
+        }
+    }
+
     /// `AmvrShift`: log2 of the precision in sixteenth samples.
     pub(crate) fn shift(self) -> u32 {
         match self {
@@ -346,7 +356,7 @@ impl Amvr {
     }
 
     /// `v` rounded to the precision (§8.5.2.14, ties towards zero).
-    fn round(self, v: Mv16) -> Mv16 {
+    pub(crate) fn round(self, v: Mv16) -> Mv16 {
         v.round(self.shift())
     }
 

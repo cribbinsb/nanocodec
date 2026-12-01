@@ -1,5 +1,35 @@
 # H.266 / VVC handoff
 
+## AMVR search (toolsearch, 2026-12-01): `vvc.amvr_search`, landed off
+
+Until now AMVR was signalling only (a vector already on the whole- or four-sample grid coded
+`amvr_flag`). `vvc.amvr_search` 1 (whole samples) or 2 (whole and four) adds the engine's
+vector rounded to each coarse grid (§8.5.2.14 rounding) as a candidate of the motion choice
+(`crates/nc-vvc/src/backend/motion_choice.rs`): ranked by luma SATD plus sqrt(lambda) x bits, then
+confirmed by luma RD cost against the vector. `vvc.amvr_search_gate` (0 = every AMVP CU) tries
+it only where the vector's bits exceed that share of its SATD-domain cost. Off by default;
+streams unchanged (`preset_identity` 54/54); conformance arm `amvr` in landing_conformance.
+
+**Free window measurement** (30 history clips, 150-frame CBR windows, benchmark ladder and
+conditions; J median [mean], negative better; instructions = callgrind, two 960x540 clips, 30
+frames incl. the key):
+
+| rung | arm | J | PSNR / VMAF / MS-SSIM | instructions |
+|---|---|---|---|---|
+| faster | 2 | -0.73 [-0.88] | -0.75 / -1.11 / -0.77 | x1.080 |
+| faster | 2, gate 0.1 | -0.22 [-0.22] | | x1.029 |
+| medium | 1 | -0.05 [-0.05] | | x1.017 |
+| medium | 2 | -0.26 [-0.19] | -0.30 / -0.18 / -0.09 | x1.023 |
+| medium | 2, gate 0.1 / 0.25 | +0.01 / +0.01 | | x1.008 |
+| slower | 2 | -0.46 [-0.49] | -0.42 / -0.58 / -0.46 | x1.023 |
+| slower | 2, gate 0.1 | -0.07 [-0.05] | | x1.007 |
+
+Reading: far below VVenC's +3.0..+4.8 (its AMVR runs a full integer-precision motion search per
+precision; ours only rounds the quarter-sample winner), and the bits-share gate keeps the cost
+but drops the gain (the wrong measure). Not proposed for any rung as is. Next: a whole-sample
+search around the rounded vector (the engine's integer stage already has the SADs) and a gate on
+the MVD length instead of the bits share.
+
 ## Intra multi-type tree (vvc-mtt-intra, 2026-12-01): `vvc.intra_mtt`, landed off
 
 **Why.** VVenC medium loses J +7.2 % on single-frame keys with `--MaxMTTDepthI 0`, the largest of

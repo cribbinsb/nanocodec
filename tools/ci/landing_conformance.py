@@ -216,13 +216,16 @@ SVC_RATE_BPP = {
 #   (docs/handoff/vvc.md "Intra multi-type tree");
 # - AV1's switchable interpolation filters (`av1.interp_switchable`), every
 #   candidate searched, and with the cheap gate (docs/handoff/av1.md
-#   "Switchable interpolation filters").
+#   "Switchable interpolation filters");
+# - VVC's AMVR search (`vvc.amvr_search`), whole- and four-sample vectors
+#   (docs/handoff/vvc.md "AMVR search").
 OFF_TOOL_ARMS = {
     "intramtt": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_rd_split=1",
                              "planner.key_rd_shapes=1")),
     "intramttplan": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_shape_ratio=1.1")),
     "interp": (Codec.AV1, ("av1.interp_switchable=2",)),
     "interpgate": (Codec.AV1, ("av1.interp_switchable=1", "gate.interp_search_max_gain=0.05")),
+    "amvr": (Codec.VVC, ("vvc.amvr_search=2",)),
 }
 # Codecs without intra refresh (docs/handoff/vp9-av2.md).
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
