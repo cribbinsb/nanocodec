@@ -50,10 +50,24 @@ export const PRED_COLOURS = ['#ff5a36', '#3b8bff', '#a8b3ad', '#27c27a'];
 // Heat maps use fixed scales so two views compare directly.
 const BITS_PER_PIXEL_SCALE = { low: Math.log2(1 / 64), high: Math.log2(4) };
 const HEAT_ALPHA = 0.5;
-// Fill of a coding block in the block layer; outlines are opaque.
-const BLOCK_FILL_ALPHA = 0.16;
-// Vectors shorter than this many screen pixels are drawn as dots.
+// How strongly the block layer marks each prediction type (indexed by PRED):
+// the fill and outline opacity. The common inter types (inter, skip, merge)
+// cover most of a P frame, so they are only lightly blended in and the picture
+// stays readable; intra blocks, the rare and costly ones, stand out.
+const BLOCK_FILL_ALPHA = [0.18, 0.05, 0, 0.04];
+const BLOCK_OUTLINE_ALPHA = [0.85, 0.3, 0.18, 0.25];
+// Prediction blocks inside a split coding block: thin, faint lines.
+const SUB_BLOCK_OUTLINE = '#ffffff40';
+// Vectors shorter than this many screen pixels are drawn as dots; zero vectors
+// are not drawn at all (no mark means "predicted from the same place").
 const MIN_VECTOR_PX = 1.5;
+// A vector's opacity grows with its length, so the many small vectors of a
+// slow scene stay light and the large ones carry the eye: from the minimum at
+// zero length to opaque at VECTOR_FULL_PX picture pixels, in a few steps (each
+// step is one stroke call).
+const VECTOR_MIN_ALPHA = 0.3;
+const VECTOR_FULL_PX = 12;
+const VECTOR_ALPHA_STEPS = 4;
 // Arrow head length in screen pixels.
 const ARROW_PX = 4;
 // An intra direction mark is drawn when its block is at least this many screen pixels wide.
@@ -269,13 +283,17 @@ export function drawOverlay(context, records, { codec, layers, scale, clip }) {
     for (let i = 0; i < n; i++) {
       const r = i * HALFWORDS;
       if (records[r + FIELD.kind] !== KIND.coding || !visible(r)) continue;
-      const colour = PRED_COLOURS[records[r + FIELD.pred]];
+      const pred = records[r + FIELD.pred], colour = PRED_COLOURS[pred];
       const x = records[r + FIELD.x], y = records[r + FIELD.y], w = records[r + FIELD.w], h = records[r + FIELD.h];
-      context.globalAlpha = BLOCK_FILL_ALPHA; context.fillStyle = colour; context.fillRect(x, y, w, h);
-      context.globalAlpha = 1; context.strokeStyle = colour; context.strokeRect(x + px / 2, y + px / 2, w - px, h - px);
+      if (BLOCK_FILL_ALPHA[pred] > 0) {
+        context.globalAlpha = BLOCK_FILL_ALPHA[pred]; context.fillStyle = colour; context.fillRect(x, y, w, h);
+      }
+      context.globalAlpha = BLOCK_OUTLINE_ALPHA[pred]; context.strokeStyle = colour;
+      context.strokeRect(x + px / 2, y + px / 2, w - px, h - px);
     }
+    context.globalAlpha = 1;
     // Prediction blocks that split their coding block: thin lines inside it.
-    context.strokeStyle = '#fffc';
+    context.strokeStyle = SUB_BLOCK_OUTLINE;
     for (let i = 0; i < n; i++) {
       const r = i * HALFWORDS;
       if (records[r + FIELD.kind] !== KIND.prediction || records[r + FIELD.pred] === PRED.intra || !visible(r)) continue;
@@ -288,22 +306,35 @@ export function drawOverlay(context, records, { codec, layers, scale, clip }) {
 }
 
 function drawVectors(context, records, n, px, visible, mvUnits) {
-  context.strokeStyle = '#ffe14d'; context.fillStyle = '#ffe14d';
-  context.beginPath();
-  for (let i = 0; i < n; i++) {
-    const r = i * HALFWORDS;
-    if (records[r + FIELD.kind] !== KIND.prediction || records[r + FIELD.pred] === PRED.intra || !visible(r)) continue;
-    const cx = records[r + FIELD.x] + records[r + FIELD.w] / 2, cy = records[r + FIELD.y] + records[r + FIELD.h] / 2;
-    // The vector points to where the block was predicted from.
-    const dx = records[r + FIELD.mv0x] / mvUnits, dy = records[r + FIELD.mv0y] / mvUnits;
-    const length = Math.hypot(dx, dy);
-    if (length < MIN_VECTOR_PX * px) { context.rect(cx - px, cy - px, 2 * px, 2 * px); continue; }
-    const ex = cx + dx, ey = cy + dy, head = ARROW_PX * px, ux = dx / length, uy = dy / length;
-    context.moveTo(cx, cy); context.lineTo(ex, ey);
-    context.moveTo(ex - head * (ux - uy * 0.5), ey - head * (uy + ux * 0.5)); context.lineTo(ex, ey);
-    context.lineTo(ex - head * (ux + uy * 0.5), ey - head * (uy - ux * 0.5));
+  context.strokeStyle = '#ffe14d';
+  // One path per opacity step, so the whole layer is still a few stroke calls.
+  for (let step = 0; step < VECTOR_ALPHA_STEPS; step++) {
+    context.globalAlpha = VECTOR_MIN_ALPHA + (1 - VECTOR_MIN_ALPHA) * step / (VECTOR_ALPHA_STEPS - 1);
+    context.beginPath();
+    for (let i = 0; i < n; i++) {
+      const r = i * HALFWORDS;
+      if (records[r + FIELD.kind] !== KIND.prediction || records[r + FIELD.pred] === PRED.intra || !visible(r)) continue;
+      const mvx = records[r + FIELD.mv0x], mvy = records[r + FIELD.mv0y];
+      if (mvx === 0 && mvy === 0) continue;
+      // The vector points to where the block was predicted from.
+      const dx = mvx / mvUnits, dy = mvy / mvUnits;
+      const length = Math.hypot(dx, dy);
+      if (vectorAlphaStep(length) !== step) continue;
+      const cx = records[r + FIELD.x] + records[r + FIELD.w] / 2, cy = records[r + FIELD.y] + records[r + FIELD.h] / 2;
+      if (length < MIN_VECTOR_PX * px) { context.rect(cx - px / 2, cy - px / 2, px, px); continue; }
+      const ex = cx + dx, ey = cy + dy, head = ARROW_PX * px, ux = dx / length, uy = dy / length;
+      context.moveTo(cx, cy); context.lineTo(ex, ey);
+      context.moveTo(ex - head * (ux - uy * 0.5), ey - head * (uy + ux * 0.5)); context.lineTo(ex, ey);
+      context.lineTo(ex - head * (ux + uy * 0.5), ey - head * (uy - ux * 0.5));
+    }
+    context.stroke();
   }
-  context.stroke();
+  context.globalAlpha = 1;
+}
+
+/** The opacity step (0..VECTOR_ALPHA_STEPS-1) of a vector `length` picture pixels long. */
+export function vectorAlphaStep(length) {
+  return Math.min(VECTOR_ALPHA_STEPS - 1, Math.floor(VECTOR_ALPHA_STEPS * length / VECTOR_FULL_PX));
 }
 
 function drawIntra(context, records, n, px, codec, scale, visible) {
