@@ -276,6 +276,19 @@ nc_encoder::param_group! {
         /// all three kinds +1.9 %); at 0.4-0.7 of it Intra_8x8 gains -2.1 %.
         trellis_intra_lambda_ratio: 1.0, [0.1, 2.0],
             "the intra macroblocks' trellis lambda as a multiple of the inter trellis lambda: lower keeps more intra levels",
+        /// Where the `I_NxN` trellis runs (`trellis_i8x8`, `trellis_i4x4`): 0 in every
+        /// `Intra_8x8` / `Intra_4x4` trial, so the macroblock type is decided on trellised
+        /// levels; 1 only once the type is decided, by coding the winning `I_NxN` type again
+        /// with it (x264's `trellis 1`). The trials quantise plainly, so their later blocks
+        /// predict from a slightly different reconstruction and a few decisions change; the
+        /// winner's coding is the one the trial with the trellis would have made. Keys alone
+        /// (30 clips, bits at equal J against the same settings with 0, under the K1 key
+        /// settings of docs/analysis/cheaper-keys-2026-12-01.md): veryfast +0.0 % at 0.88x
+        /// the key's CPU (callgrind 131.9 M -> 118.3 M instructions, one 960x540 key); medium
+        /// +1.0 % at 0.96x (its macroblock type is chosen by RD cost, which sees the trellis's
+        /// levels), so it is a setting for the rungs that choose the type by SATD.
+        trellis_intra_final: 0.0, [0.0, 1.0],
+            "1 trellis-quantises I_NxN luma only when coding the winning macroblock type again, not in every Intra_8x8 / Intra_4x4 trial: faster, slightly different decisions",
         /// A speed lever (H.264 Faster): `disable_deblocking_filter_idc` 1 in P
         /// slices skips the boundary-strength pass and every edge filter of
         /// the frame. Key frames stay filtered: every later frame predicts
@@ -818,11 +831,21 @@ impl H264Backend {
             modes.luma_satd as f32
         };
         let abort_above = |best: f32| if rd { f32::INFINITY } else { best };
+        // `h264.trellis_intra_final`: the trials quantise plainly and the winning
+        // I_NxN type is coded again with the trellis.
+        let defer = self.tuning.trellis_intra_final >= 0.5;
+        let final_8x8 = defer && self.nxn_trellis_covers(ResidualKind::Intra8x8);
+        let final_4x4 = defer && self.nxn_trellis_covers(ResidualKind::Intra4x4);
         let mut best = MbChoice::Intra16x16(modes);
         let mut luma_8x8 = None;
         if try_8x8
-            && let Some(i8) =
-                self.code_intra_8x8_mb(source, recon, (col, row), rd, abort_above(best_cost))
+            && let Some(i8) = self.code_intra_8x8_mb(
+                source,
+                recon,
+                (col, row),
+                (rd, !defer),
+                abort_above(best_cost),
+            )
         {
             let cost = if rd {
                 let luma = NxnLuma::Blocks8x8(&i8);
@@ -832,7 +855,7 @@ impl H264Backend {
             };
             if cost < best_cost {
                 best_cost = cost;
-                luma_8x8 = try_4x4.then(|| copy_luma(recon, (x, y)));
+                luma_8x8 = (try_4x4 && !final_8x8).then(|| copy_luma(recon, (x, y)));
                 best = MbChoice::Intra8x8 {
                     modes,
                     i8: Box::new(i8),
@@ -840,7 +863,15 @@ impl H264Backend {
             }
         }
         let i4 = try_4x4
-            .then(|| self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost)))
+            .then(|| {
+                self.code_intra_4x4_mb(
+                    source,
+                    recon,
+                    (col, row),
+                    (rd, !defer),
+                    abort_above(best_cost),
+                )
+            })
             .flatten();
         if let Some(i4) = i4 {
             let cost = if rd {
@@ -850,6 +881,12 @@ impl H264Backend {
                 i4.cost
             };
             if cost < best_cost {
+                let i4 = if final_4x4 {
+                    self.code_intra_4x4_mb(source, recon, (col, row), (rd, true), f32::INFINITY)
+                        .expect("a trial without a bound runs to the end")
+                } else {
+                    i4
+                };
                 let i4 = MbChoice::Intra4x4 {
                     modes,
                     i4: Box::new(i4),
@@ -857,7 +894,13 @@ impl H264Backend {
                 return (i4, cost);
             }
         }
-        if let Some(luma) = luma_8x8 {
+        if let MbChoice::Intra8x8 { i8, .. } = &mut best
+            && final_8x8
+        {
+            **i8 = self
+                .code_intra_8x8_mb(source, recon, (col, row), (rd, true), f32::INFINITY)
+                .expect("a trial without a bound runs to the end");
+        } else if let Some(luma) = luma_8x8 {
             // The Intra_4x4 trial overwrote the Intra_8x8 reconstruction.
             restore_luma(recon, (x, y), &luma);
         }
@@ -1013,9 +1056,19 @@ impl H264Backend {
         }
     }
 
+    /// Whether `I_NxN` luma coded as `kind` (`Intra_4x4` or `Intra_8x8`) is
+    /// trellised in the current slice.
+    fn nxn_trellis_covers(&self, kind: ResidualKind) -> bool {
+        self.lambda_scale <= 1.0
+            && self
+                .trellis
+                .as_ref()
+                .is_some_and(|t| t.covers(kind, self.slice, &self.tuning))
+    }
+
     /// Code the luma of macroblock `(col, row)` as `Intra_4x4` into `recon`,
-    /// each block trellised if the trellis covers `Intra_4x4` and its mode
-    /// chosen by rate-distortion cost if `rd`.
+    /// each block trellised if `trellis` is set and the trellis covers
+    /// `Intra_4x4`, and its mode chosen by rate-distortion cost if `rd`.
     // Out of line, so the block loop and its predictors are optimised as
     // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
     // a call and key frames cost 5% more instructions.
@@ -1025,17 +1078,13 @@ impl H264Backend {
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        rd: bool,
+        (rd, trellis): (bool, bool),
         abort_above: f32,
     ) -> Option<Intra4x4Result> {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
-        let covered = self.lambda_scale <= 1.0
-            && self
-                .trellis
-                .as_ref()
-                .is_some_and(|t| t.covers(ResidualKind::Intra4x4, self.slice, &self.tuning));
+        let covered = trellis && self.nxn_trellis_covers(ResidualKind::Intra4x4);
         let cabac = self.cabac.as_ref().filter(|_| covered || rd);
         let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
         let luma = bins.as_ref().map(|bins| {
@@ -1097,7 +1146,8 @@ impl H264Backend {
 
     /// Code the luma of macroblock `(col, row)` as `Intra_8x8` into `recon`
     /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]),
-    /// each block trellised if the trellis covers `Intra_8x8` and its mode
+    /// each block trellised if `trellis` is set and the trellis covers
+    /// `Intra_8x8`, and its mode
     /// chosen by rate-distortion cost if `rd` and
     /// `h264.intra8x8_rd_candidates` is set.
     // Out of line, so the block loop and its predictors are optimised as
@@ -1109,17 +1159,14 @@ impl H264Backend {
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        rd: bool,
+        (rd, trellis): (bool, bool),
         abort_above: f32,
     ) -> Option<Intra8x8Result> {
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let trellis = self
             .trellis
             .as_ref()
-            .filter(|t| {
-                self.lambda_scale <= 1.0
-                    && t.covers(ResidualKind::Intra8x8, self.slice, &self.tuning)
-            })
+            .filter(|_| trellis && self.nxn_trellis_covers(ResidualKind::Intra8x8))
             .map(|t| {
                 (
                     t.lambda(
