@@ -50,7 +50,13 @@ decision.final_stage = 0
 decision.subpel_quarter_needs_half_move = 1
 decision.subpel_quarter_predict = 1
 decision.max_cheap_vectors = 2
-vvc.zero_residual_texture = 2
+# Energy zero bound 1.25^2 = 1.5625 (was 2), the shared zero-bound rule (2026-12-01: 1.25x the
+# exact bound at the fast rungs, its square for energy forms). nceval.quick 2026-12-01 --unify,
+# k 0.101, faster with vvc.pre_transform_zero_scale 1.25 as well: IMPROVES (mean -0.10, UB +0.00;
+# dJ -0.23 %, CPU +1.35 % c8i / +1.18 % c8g). The SAD bound stays 2 to keep the ladder monotone
+# (VVC medium codes at 2; the free sweep found 2 -> 1.25 inert at faster, dJ -0.02 %). Fast is set
+# as faster (between faster 1.5625 and medium, off).
+vvc.zero_residual_texture = 1.5625
 planner.split_selector = 0
 vvc.sao_stats_row_step = 4
 # Filter-search effort by usage (nc_encoder::UsageGate): on inter pictures, base
