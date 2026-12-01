@@ -335,3 +335,69 @@ fn a_small_mover_on_a_still_background_is_searched() {
             .all(|&(col, row)| fine.get(col, row).mv == Mv::ZERO)
     );
 }
+
+#[test]
+fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x + 2.0, y));
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut search = SearchConfig::default();
+    let configured = search.gates.one_position_per_pixel;
+    // A bias of +0.5 scales every zero-vector gate by 1.5 (no features).
+    search.zero_gate_shift = nc_analysis::linear_threshold::LinearThreshold::new(0.5, [0.0; 2]);
+    analyzer.set_search_config(search);
+    analyzer.analyze(&first);
+    let analysis = analyzer.analyze(&second).clone();
+    let motion = analysis.motion.as_ref().unwrap();
+    for stats in motion.sb.cells() {
+        assert!((stats.one_position_gate - 1.5 * configured).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn an_hme_seed_past_the_search_reach_is_held_within_it() {
+    // A seed rescaled past the HME's reach (a larger layer, a longer distance) centres the
+    // window at the reach, not past the full-pel limit where every position clamps to one.
+    use nc_analysis::{FrameLink, Grid, NoTimer};
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x + 12.0, y + 4.0));
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer.analyze(&first);
+    analyzer.write_next(&second);
+    let seeds = Grid::filled(WIDTH.div_ceil(64), HEIGHT.div_ceil(64), Mv::new(400, -400));
+    let analysis =
+        analyzer.analyze_written_spatial(FrameLink::PREVIOUS, Some(&seeds), true, &mut NoTimer);
+    let motion = analysis.motion.as_ref().expect("an inter frame");
+    for centre in motion.hme.cells() {
+        assert!(centre.x.abs() <= 128 && centre.y.abs() <= 128, "{centre:?}");
+    }
+}
+
+#[test]
+fn zero_sads_from_pre_analysis_are_per_visible_pixel_at_the_edge() {
+    // 360 rows: the bottom superblock row shows 40 of its 64. Pre-analysis sums only those
+    // rows' SADs; per pixel they must match the measured SAD's average, not 40/64 of it.
+    use nc_analysis::motion::{GateCell, ZeroSads, ZeroVectorGates};
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x + 3.0, y + 2.0));
+    let gated = |zero_sads| {
+        let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+        analyzer.set_search_config(SearchConfig {
+            zero_sads,
+            gates: ZeroVectorGates {
+                cell: GateCell::Superblock,
+                ..ZeroVectorGates::default()
+            },
+            ..SearchConfig::default()
+        });
+        analyzer.analyze(&first);
+        let analysis = analyzer.analyze(&second);
+        let sb = &analysis.motion.as_ref().expect("an inter frame").sb;
+        let bottom = sb.rows() - 1;
+        (0..sb.cols())
+            .map(|col| sb.get(col, bottom).gated_per_pixel)
+            .sum::<f32>()
+    };
+    let ratio = gated(ZeroSads::PreAnalysis) / gated(ZeroSads::Measured);
+    assert!((0.8..1.25).contains(&ratio), "{ratio}");
+}

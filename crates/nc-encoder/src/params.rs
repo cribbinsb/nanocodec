@@ -379,7 +379,7 @@ param_group! {
             "with `planner.split_override`: 1 splits every block above one whose quadrants move apart, 0 offers their split to the selector's evidence instead: 0 changes fewer camera blocks",
         split_override_share_per_step: 0.0, [0.0, 1.0],
             "with `planner.split_override`: share added per quantizer step of the block's one-vector SAD per sample (capped at 0.9): higher lets blocks whose residual is large against the step split at a smaller relative gain",
-        /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
+        /// 2 vs fixed 16x16 (with AV1's then key-frame chroma scaling), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.
         intra_plan: 2.0, [0.0, 2.0],
@@ -397,6 +397,10 @@ param_group! {
             "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],
             "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",
+        /// Key-plan rectangles (`key_plan.rs` "Shapes"), only for backends
+        /// declaring key-frame shapes (VVC `vvc.intra_mtt`).
+        key_shape_ratio: 0.0, [0.0, 2.0],
+            "key frames, transform planning: a planned leaf becomes the backend's cheapest rectangular shape where the shape's estimated cost (its parts' leaf costs and shape bits) is below this fraction of the leaf's (0: no shapes): higher plans more rectangles; with the key RD search they are then coded against the leaf",
         intra_flat_stop: 0.0, [0.0, 16.0],
             "key frames: a node whose leaf costs at most this many λ per 8x8 of its area is kept whole without planning its quadrants (0: off): higher is faster, keeping smooth areas in large blocks",
         /// Rectangular leaves (`partition_plan.rs` "Rectangular shapes"),
@@ -577,6 +581,12 @@ param_group! {
         /// section 5): the full search by default.
         key_rd_shape_leaves: 1.0, [0.0, 1.0],
             "with `planner.key_rd_shapes`, 1 tries rectangles at every node where a leaf is tried, 0 only at the key plan's leaves: lower is faster",
+        /// The direction gate of key shapes (`shape_gradient.rs`).
+        key_rd_shape_gradient: 0.0, [0.0, 4.0],
+            "with `planner.key_rd_shapes`, a horizontal (vertical) shape is tried only where the source's luma changes from row to row (along the rows) at least this multiple of the other way (0: every shape): higher is faster, rectangles only along clearly directional content",
+        /// The leaf-cost gate of key shapes (`rd_split.rs` "Key shapes").
+        key_rd_shape_min_cost: 0.0, [0.0, 64.0],
+            "with `planner.key_rd_shapes`, shapes are tried only where the leaf, coded first, costs at least this many λ per 8x8 of its area (0: always): higher is faster, rectangles only where the leaf predicts badly",
         key_rd_deeper: 1.0, [0.0, 3.0],
             "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
         key_rd_shallower: 1.0, [0.0, 3.0],
@@ -649,6 +659,14 @@ param_group! {
         /// anything).
         intra_split_lambdas: 0.0, [0.0, 64.0],
             "if > 0, a finer intra size (H.264 `I_NxN`, HEVC `PART_NxN`) is tried only where the coarser intra choice costs more than this many lambda per sample, in the codec's cost domain (replaces H.264's fixed SATD gates): higher is faster, tries finer intra on less detail",
+        /// The key frames' multiple of `intra_split_lambdas`
+        /// (`IntraGate::scaled`). 1 gates a key like any frame. Measured on
+        /// H.264 medium keys alone (30 clips, bits at equal J,
+        /// docs/analysis/cheaper-keys-2026-12-01.md): the gate at 0.3 λ on
+        /// the key (scale 0.46 of medium's 0.651) is -2.5 % key bits for
+        /// 1.14x the key's time.
+        intra_split_key_scale: 1.0, [0.0, 4.0],
+            "multiple of `decision.intra_split_lambdas` on key frames (1: as other frames): lower tries the finer intra sizes on more of a key frame's blocks (slower keys, cheaper per bit)",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
         // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
         // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.
@@ -865,6 +883,8 @@ param_group! {
         // docs/analysis/static-noise-2026-11-14.md.
         noise_skip: 0.0, [0.0, 8.0],
             "codes a still block as a zero-vector skip when its zero-vector residual's mean squared error is at most this multiple of the cell's temporal noise variance, in every 8x8 cell (0 = off): higher stops coding sensor noise sooner, at a reconstruction further from the scene",
+        noise_skip_still_translation: 0.0, [0.0, 1.0],
+            "the noise skip's still-camera test (`noise_skip::camera_is_still`): 0 the camera model's peak displacement at the picture's corners, 1 its translation alone (the fitted zoom of a still camera is vector noise that the corners magnify)",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
         static_zero_vector: 0.0, [0.0, 1.0],
@@ -1077,7 +1097,13 @@ param_group! {
         // +0.3%). 0.30 gains more on the mean
         // (AV1 -3.5% / -2.3%) but costs worst-1% VMAF up to +5.5% (flicker).
         cbr_base_step_ratio: 0.35, [0.1, 1.0],
-            "rate control: T0 step fraction of the top layer's around the controller's level (CBR prefers more T0 boost than fixed QP)",
+            "rate control: T0 step fraction of the top layer's around the controller's level in three-layer mini-GOPs (CBR prefers more T0 boost than fixed QP)",
+        // Two-layer mini-GOPs (L1T2 streams and the L1T2 mini-GOPs of an
+        // adaptive stream): forced L1T2, H.264 Veryfast, 4 clips x 2 rates
+        // (2026-12-01): 0.5 beat 0.35 by +0.03 to +0.10 dB luma on every
+        // clip at equal rate (`qp_cadence::LayerLadder`).
+        cbr_base_step_ratio_two: 0.5, [0.1, 1.0],
+            "rate control: T0 step fraction of the top layer's in two-layer mini-GOPs (L1T2, alone or inside an adaptive 3-layer stream)",
         cbr_middle_step_ratio: 0.70, [0.1, 1.0],
             "rate control: T1 step fraction of the top layer's in 3-layer structures",
         // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
@@ -1139,43 +1165,12 @@ param_group! {
             "layer propagation: 1 plans no offsets in the last `rate.prekey_quiet` seconds before a scheduled periodic key, so the inter level the key is planned from is the ladder's own (with them the key was planned finer: long-window key pulse +0.40 dB on AV1 Faster); 0 keeps them to the key",
         propagation_gate: 0.0, [0.0, 8.0],
             "layer propagation: forecast error (QP units, moving average of the offsets planned against those the measured propagation implies) at which the offsets fade to 0 (0 = no gate): lower falls back to the static ladder sooner on unpredictable content",
+        // L1T3 against L1T2 (l1t2 agent, 2026-12-01;
+        // `AdaptiveRule::deep_max_camera_motion`).
+        adaptive_deep_max_camera_motion: 64.0, [0.0, 64.0],
+            "adaptive, 3-layer streams: largest camera motion (luma samples/frame, running average) of an L1T3 mini-GOP; a layered mini-GOP above it is L1T2 (64 = no gate)",
         adaptive_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for adaptive temporal layering (0 = always allow): below this (high bitrates), the adaptive gate falls back to flat distance-1 P frames",
-    }
-}
-
-impl LayerParams {
-    /// The fixed-QP ladder for `layers` temporal layers.
-    #[must_use]
-    pub(crate) fn fixed_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
-        crate::qp_cadence::LayerLadder::new((self.base_step_ratio, self.middle_step_ratio), layers)
-    }
-
-    /// The rate-control ladder for `layers` temporal layers.
-    #[must_use]
-    pub(crate) fn rate_control_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
-        crate::qp_cadence::LayerLadder::new(
-            (self.cbr_base_step_ratio, self.cbr_middle_step_ratio),
-            layers,
-        )
-    }
-
-    /// The adaptive structure rule, if enabled.
-    #[must_use]
-    pub fn adaptive_rule(&self) -> Option<crate::structure::AdaptiveRule> {
-        (self.adaptive >= 0.5).then_some(crate::structure::AdaptiveRule {
-            max_camera_motion: self.adaptive_max_camera_motion,
-            max_compensable: self.adaptive_max_compensable,
-            min_still: self.adaptive_min_still,
-            max_repeat_share: self.adaptive_max_repeat_share,
-            max_static: self.adaptive_max_static,
-            max_camera_jitter: self.adaptive_max_camera_jitter,
-            max_noise_residual: self.adaptive_max_noise_residual,
-            max_inheritance_loss: self.adaptive_max_inheritance_loss,
-            noise_compensable: self.adaptive_noise_compensable,
-            enter_ratio: self.adaptive_enter_ratio,
-            min_quantizer: self.adaptive_min_quantizer,
-        })
     }
 }
 
@@ -1506,6 +1501,8 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
+        first_key_refine_cap_ref: 0.0, [0.0, 24.0],
+            "rate control, with `rate.first_key_refine_qp` and `rate.key_cap_frames_first`: the first-key cap (mean frames) whose key the refinement makes up to: when the cap is smaller, the refinement goes deeper by the octaves of key bits the cap took (one QP octave per octave of bits; 0 = off): a smaller first key at a smaller loss",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
@@ -2010,11 +2007,14 @@ param_group! {
             "share of superblocks just above the one-position exit whose search must find a 64x64 prediction clearly better than the zero vector for the exits to stay where they are: higher searches fewer superblocks (faster)",
         refine: 0.0, [0.0, 1.0],
             "1 adapts the gate below which the bilinear ranking does not refine its winner (`decision.winner_refine_gate_scale`; the codecs and rungs that rank on bilinear predictions) per clip and frame role",
-        refine_target: 0.01, [0.0, 1.0],
+        // The refine and quarter targets are the values every rung that ran them was screened
+        // at (adapt.refine: H.264 veryfast, VP9 faster; adapt.quarter: AV1 veryfast, faster),
+        // so they are the engine's (docs/analysis/adaptive-thresholds-2026-12-01.md).
+        refine_target: 0.02, [0.0, 1.0],
             "share of the cost of the winners just above that gate that their refinement must save for the gate to stay where it is: higher refines fewer winners (faster)",
         quarter: 0.0, [0.0, 1.0],
             "1 switches the sub-sample walk's quarter stage after a half stage that did not move (`decision.subpel_walk` above 0) per clip and frame role between running it and the step the half stage's costs predict (`decision.subpel_quarter_predict`; 0: no step)",
-        quarter_target: 0.005, [0.0, 1.0],
+        quarter_target: 0.02, [0.0, 1.0],
             "share of the cost of the refinements whose half stage did not move that the quarter stage must save over its cheap alternative to keep running: higher runs it on fewer clips (faster)",
         probe_period: 8.0, [1.0, 256.0],
             "while a switched tool's cheap alternative runs, one opportunity in this many runs the tool itself as a probe: lower notices sooner that the tool pays again, saves less",
@@ -2118,14 +2118,35 @@ param_group! {
     /// The engine's chroma policy (`chroma_policy.rs`): one luma/chroma
     /// balance for every codec, mapped by each backend to its own syntax.
     pub struct ChromaParams ("chroma") {
-        policy: 0.0, [0.0, 1.0],
-            "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map) and weighs chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
+        policy: 0.0, [0.0, 2.0],
+            "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map), 2 at luma's step times 2^`chroma.octaves` at every rate, each weighing chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
         /// -1 (chroma 1 QP finer than the CTC map at every rate): better
         /// than 0 in every codec screened at both (staged TRAIN `J_real`,
         /// k 0.1: AV1 -0.3% -> -0.4%, H.264 +0.1% -> -0.2%, VVC +0.3% ->
         /// +0.1%, VP9 +0.2% -> +0.1%; docs/handoff/chroma-policy.md).
         offset: -1.0, [-6.0, 6.0],
             "QP-equivalent shift of the policy's chroma step (6 doubles it): higher codes chroma more coarsely",
+        /// -0.67 (free test 2026-12-01, 150-frame CBR ladder windows, policy 2
+        /// against each codec's own settings, BD-J of PSNR-YUV / VMAF v1 /
+        /// MS-SSIM; medium 20 clips, end rungs 12): H.264 -0.55 / -0.37 /
+        /// -0.44 %, HEVC -0.07 / +0.39 / -0.23, VVC -0.16 / +0.51 / -0.17,
+        /// AV1 -0.12 / +0.33 / +1.06 (medium / fast end / slow end); -0.5 is
+        /// +0.1 to +1.7 worse everywhere. With the shared error gap and
+        /// adaptive weight below: AV1 -1.03 / -0.35 / +0.07, VP9 -0.10 / -0.01
+        /// / -1.04, AV2 -0.06 / +1.03 / -0.25 (without them VP9 +0.7..+1.5,
+        /// AV2 +4..+5; `docs/analysis/chroma-octaves-2026-12-01.md`).
+        octaves: -0.67, [-2.0, 1.0],
+            "`chroma.policy` 2: chroma's quantiser step over luma's, in octaves (log2), at every rate: negative codes chroma finer",
+        /// AV2's `chroma_delta_gap_slope` 2 qindex per dB in octaves (its
+        /// step doubles every 24 qindex); pivot and limit as AV2's.
+        gap_slope: 0.083, [0.0, 0.25],
+            "`chroma.policy` 2, codecs that measure plane errors (AV1, VP9, AV2): octaves of chroma step per dB that the previous frame's chroma was cleaner than its luma beyond `chroma.gap_pivot` (finer above, coarser below, at most 2/3 octave; 0 off)",
+        gap_pivot: 10.0, [0.0, 30.0],
+            "`chroma.policy` 2: luma-chroma PSNR gap (dB) at which `chroma.gap_slope` leaves the step ratio unchanged",
+        /// AV2's `chroma_weight_adapt` (PSNR-YUV's marginal value of chroma
+        /// error per unit of `MSE_Y / MSE_C`, `nc_encoder::PSNR_YUV_CHROMA_GAIN`).
+        weight_adapt: 0.67, [0.0, 4.0],
+            "`chroma.policy` 2, codecs that measure plane errors (VP9, AV2): chroma error weight from the previous frame's `MSE_Y / MSE_C` times this gain in place of the squared step ratio (0: the step weight)",
     }
 }
 

@@ -271,8 +271,8 @@ unsafe fn separable<
         (K == TAPS || K == SHORT_TAPS)
             && h > 0
             && h.is_multiple_of(2)
-            && src.len() >= (h + K - 2) * src_stride + W + K - 1
-            && dst.len() >= (h - 1) * dst_stride + W,
+            && crate::bounds::holds_rect(src.len(), src_stride, W + K - 1, h + K - 1)
+            && crate::bounds::holds_rect(dst.len(), dst_stride, W, h),
         "separable prediction window or destination too small"
     );
     let window = Raw {
@@ -379,8 +379,8 @@ unsafe fn put_with<'t, const W: usize, const N: usize, Z: OuterTaps>(
     assert!(
         h > 0
             && h.is_multiple_of(2)
-            && src.len() >= (h + TAPS - 2) * src_stride + W + TAPS - 1
-            && dst.len() >= (h - 1) * dst_stride + W,
+            && crate::bounds::holds_rect(src.len(), src_stride, W + TAPS - 1, h + TAPS - 1)
+            && crate::bounds::holds_rect(dst.len(), dst_stride, W, h),
         "AV1 prediction window or destination too small"
     );
     if (frac_x, frac_y) == (0, 0) {
@@ -472,8 +472,8 @@ unsafe fn prep_with<'t, const W: usize, const N: usize, Z: OuterTaps>(
     assert!(
         h > 0
             && h.is_multiple_of(2)
-            && src.len() >= (h + TAPS - 2) * src_stride + W + TAPS - 1
-            && dst.len() >= (h - 1) * dst_stride + W,
+            && crate::bounds::holds_rect(src.len(), src_stride, W + TAPS - 1, h + TAPS - 1)
+            && crate::bounds::holds_rect(dst.len(), dst_stride, W, h),
         "AV1 prediction window or destination too small"
     );
     let window = Raw {

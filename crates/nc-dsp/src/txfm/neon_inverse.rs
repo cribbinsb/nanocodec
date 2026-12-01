@@ -56,6 +56,7 @@ impl Narrow {
 }
 
 impl InverseLanes for Narrow {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: NEON kernels only; the graphs splat only zero.
@@ -119,7 +120,7 @@ impl InverseLanes for Narrow {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -268,7 +269,7 @@ pub(crate) unsafe fn inverse_8_sparse_rows_u16(
     let zero = Narrow::splat(0);
     let columns = [a, b, c, d, zero, zero, zero, zero];
     let mut output = [zero; SIDE];
-    narrow_inverse::transform(vertical, &columns, &mut output, FIRST_PASS_ROWS);
+    narrow_inverse::transform(vertical, &columns, &mut output, FIRST_PASS_ROWS, ());
 
     assert!(stride >= SIDE);
     let span = stride

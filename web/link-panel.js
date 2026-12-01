@@ -8,6 +8,7 @@
 import { loadOptions } from './options.js';
 import { DEFAULT_NETWORK, DEFAULT_PRESET, LOSS_SCOPES, NETWORK_PRESETS, roundTripMs } from './network.js';
 import { TIMELINE_LANES } from './rtp-link.js';
+import { escapeHtml, options } from './html.js';
 
 export const LINK_MODES = { bitstream: 'bitstream', rtp: 'rtp', lossy: 'lossy' };
 /** Frames between long-term reference marks with LTR feedback on: the loss simulator's checked setting (docs/handoff/loss-resilience.md). */
@@ -33,7 +34,6 @@ const TIPS = {
   rtp: 'The encoder\'s output is packetized as RTP by nanocodec-rtp (RFC 6184 / 7798 / 9328, the AV1 and VP9 payload formats, with the Dependency Descriptor), sent over a perfect network, depacketized and decoded.',
   lossy: 'RTP over an emulated network in this page: loss, delay, jitter, reordering and a bandwidth cap, with the receiver\'s loss feedback back to the encoder one round trip later. The picture is what the decoder really outputs: a lost frame freezes it until a repair arrives (no concealment).',
   noRtp: 'AV2 has no RTP payload format yet (docs/handoff/rtp.md)',
-  vp9Spatial: 'VP9 spatial layers are not carried over RTP: our VP9 SVC shows lower layers with show_existing_frame, which RFC 9628\'s picture model does not carry (docs/handoff/rtp.md). Temporal layers are.',
   ltr: `Long-term reference with loss feedback: the encoder marks a long-term reference every ${LTR_INTERVAL} frames; the receiver acknowledges the frames it decodes and reports the ones it lost, and the encoder repairs from the newest acknowledged long-term reference instead of a key frame (ltr.interval=${LTR_INTERVAL}).`,
   ltrSpatial: 'Long-term references are not combined with spatial layers. With spatial layers the receiver reports each lost layer picture anyway: a lost enhancement layer is repaired from the layer below (the base layer is shown meanwhile), a lost base layer by a key frame.',
   refresh: 'Intra refresh: a column of intra blocks sweeps the picture every second, so there are no large key frames. Our decoders refuse a frame whose reference was lost, so after a loss the repair still comes from the long-term reference or a key frame (docs/FAQ.md).',
@@ -46,8 +46,6 @@ const TIPS = {
   temporalLayers: 'Temporal layers: no frame predicts from the top layer, so a lost top-layer frame is dropped by the receiver and the picture goes on (a skip, not a freeze). Over RTP the structure is fixed (layers.adaptive=0): the presets\' adaptive layers would code flat while the content allows.',
 };
 
-const escapeHtml = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const options = (items, selected) => items.map(([value, label]) => `<option value="${value}"${String(value) === String(selected) ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
 const numberField = (name, label, value, min, max, step, unit) =>
   `<label class="compact-control">${label}<span class="unit-input"><input class="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${value}"><small>${unit}</small></span></label>`;
 /** Disable `control` (kept in place, dimmed, `why` as its tooltip) or enable it with its own tooltip. */
@@ -152,7 +150,8 @@ export class LinkControls {
     try { this.supported = (await loadOptions()).codecOptions(codec); } catch { this.supported = null; }
     if (this.codec !== codec) return;
     const s = this.supported ?? {};
-    const rtpOff = !s.rtp ? TIPS.noRtp : codec === 'vp9' && spatialLayers > 1 ? TIPS.vp9Spatial : null;
+    // Every codec with a payload format carries its spatial and temporal layers (VP9 SVC since 2026-11-27, docs/handoff/rtp.md).
+    const rtpOff = !s.rtp ? TIPS.noRtp : null;
     for (const button of this.modeButtons.slice(1)) {
       button.disabled = Boolean(rtpOff);
       button.title = rtpOff ?? TIPS[button.dataset.link];
@@ -213,6 +212,25 @@ export class LinkControls {
   }
 }
 
+/** The timeline lane of freezes (rtp-link.js TIMELINE_LANES). */
+const FREEZE_LANE = 'receiver';
+
+/**
+ * The timeline's events at source time `now`: `kept` with a link state's new
+ * `events` (rtp-link.js `state`). A freeze still going on comes with every state,
+ * growing: it replaces the one kept from the same start rather than adding a bar
+ * per frame. An event leaves once its end is older than TIMELINE_MS, so a long
+ * freeze stays drawn while it lasts.
+ */
+export function timelineEvents(kept, events, now) {
+  const merged = [...kept];
+  for (const event of events) {
+    const same = event.lane === FREEZE_LANE ? merged.findIndex(e => e.lane === FREEZE_LANE && e.at === event.at) : -1;
+    if (same >= 0) merged[same] = event; else merged.push(event);
+  }
+  return merged.filter(e => (e.until ?? e.at) >= now - TIMELINE_MS);
+}
+
 /** The live statistics strip and the event timeline under a view's picture. */
 export class LinkMonitor {
   constructor() {
@@ -225,25 +243,24 @@ export class LinkMonitor {
   reset(link) {
     this.element.hidden = !link || link.mode === LINK_MODES.bitstream;
     this.events = []; this.now = 0; this.state = null;
-    this.stats.innerHTML = '';
+    this.stats.innerHTML = ''; this.chips = null;
     this.canvas.getContext('2d').clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
   /** A decode result's link state (rtp-link.js `RtpLink.state`): keep its new events. */
   update(state) {
     if (!state) return;
     this.state = state; this.now = state.now;
-    this.events.push(...state.events);
-    this.events = this.events.filter(e => e.at >= this.now - TIMELINE_MS);
+    this.events = timelineEvents(this.events, state.events, this.now);
   }
   /** Redraw the strip and the timeline (as often as the panel's metrics). */
   draw() {
     const s = this.state;
     if (!s || this.element.hidden) return;
-    const chip = (label, value, title, warn = false) => `<span class="link-stat${warn ? ' warn' : ''}" title="${escapeHtml(title)}"><small>${label}</small><b>${value}</b></span>`;
+    const chip = (label, value, title, warn = false) => ({ label, value, title, warn });
     const recover = s.recoveries.length ? `${Math.round(s.recoveries.at(-1))} ms` : '—';
     const meanRecover = s.recoveries.length ? `mean ${Math.round(s.recoveries.reduce((a, b) => a + b, 0) / s.recoveries.length)} ms over ${s.recoveries.length}` : 'no freeze yet';
     const layers = Object.entries(s.layerLoss).map(([layer, { sent, lost }]) => `${layer} ${lost}/${sent}`).join(' · ');
-    this.stats.innerHTML = [
+    this.showChips([
       chip('Packets', `${s.packetsSent}`, 'RTP packets sent by the encoder\'s side'),
       chip('Lost', `${s.packetsLost}${s.packetsSent ? ` (${(100 * s.packetsLost / s.packetsSent).toFixed(1)} %)` : ''}`, `Lost by the network or its queue, per layer (lost/sent): ${layers || 'none'}${s.sfuDropped ? `; ${s.sfuDropped} more dropped by the SFU on purpose` : ''}`, s.packetsLost > 0),
       chip('Late', `${s.packetsLate}`, 'Packets that arrived after the jitter buffer had given them up'),
@@ -255,8 +272,26 @@ export class LinkMonitor {
       chip('Loss reports', `${s.lossReports}`, 'Lost frames the receiver reported to the encoder'),
       chip('Wire', `${Math.round(s.wireKbps)} kbps`, 'Bitrate on the wire over the last second, with RTP, UDP and IP headers'),
       chip('On screen', s.frozen ? 'frozen' : s.shownLayer, 'Which layer the picture on screen is decoded from'),
-    ].join('');
+    ]);
     this.drawTimeline();
+  }
+  /**
+   * Show the statistics chips: made once, then only their value, tooltip and
+   * warning change (rewriting the strip every METRICS interval reflowed it and
+   * dropped an open tooltip). They sit on a grid of fixed cells (styles.css), so
+   * a value's width never moves its neighbours.
+   */
+  showChips(chips) {
+    if (this.chips?.length !== chips.length) {
+      this.stats.innerHTML = chips.map(({ label }) => `<span class="link-stat"><small>${label}</small><b></b></span>`).join('');
+      this.chips = [...this.stats.children].map(element => ({ element, value: element.querySelector('b') }));
+    }
+    chips.forEach(({ value, title, warn }, i) => {
+      const { element, value: shown } = this.chips[i];
+      if (shown.textContent !== value) shown.textContent = value;
+      if (element.title !== title) element.title = title;
+      element.classList.toggle('warn', warn);
+    });
   }
   drawTimeline() {
     const ctx = this.canvas.getContext('2d'), { width, height } = this.canvas;

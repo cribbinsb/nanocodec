@@ -126,8 +126,8 @@ unsafe fn convolve_lanes<V: I16Lanes, const W: usize, const AVG: bool, const SVE
     assert!(
         h > 0
             && h <= MAX_BLOCK_HEIGHT
-            && src.len() >= (h + VP9_TAPS - 2) * ss + W + VP9_TAPS - 1
-            && dst.len() >= (h - 1) * ds + W,
+            && crate::bounds::holds_rect(src.len(), ss, W + VP9_TAPS - 1, h + VP9_TAPS - 1)
+            && crate::bounds::holds_rect(dst.len(), ds, W, h),
         "VP9 u16 MC window or destination too small"
     );
     debug_assert!(W.is_multiple_of(V::LANES));
@@ -390,8 +390,13 @@ mod x86 {
         assert!(
             height > 0
                 && height <= MAX_BLOCK_HEIGHT
-                && src.len() >= (height + VP9_TAPS - 2) * ss + WIDTH + VP9_TAPS - 1
-                && dst.len() >= (height - 1) * ds + WIDTH,
+                && crate::bounds::holds_rect(
+                    src.len(),
+                    ss,
+                    WIDTH + VP9_TAPS - 1,
+                    height + VP9_TAPS - 1
+                )
+                && crate::bounds::holds_rect(dst.len(), ds, WIDTH, height),
             "VP9 u16 MC window or destination too small"
         );
         let taps = if vertical_identity {
@@ -401,7 +406,7 @@ mod x86 {
         };
         let full_horizontal = vertical_identity
             && super::tap_pair_count(taps) == 4
-            && src.len() >= (height + super::VP9_TAPS_BEFORE - 1) * ss + 2 * WIDTH;
+            && crate::bounds::holds_rect(src.len(), ss, 2 * WIDTH, height + super::VP9_TAPS_BEFORE);
         let src = (src.as_ptr(), ss);
         let dst = (dst.as_mut_ptr(), ds);
         // SAFETY: the ISA, complete tap footprint and even height are checked.
@@ -452,11 +457,20 @@ mod x86 {
             && height.is_multiple_of(2)
         {
             assert!(
-                src.0.len() >= (height + VP9_TAPS - 2) * src.1 + WIDTH + VP9_TAPS - 1
-                    && dst.0.len() >= (height - 1) * dst.1 + WIDTH,
+                crate::bounds::holds_rect(
+                    src.0.len(),
+                    src.1,
+                    WIDTH + VP9_TAPS - 1,
+                    height + VP9_TAPS - 1
+                ) && crate::bounds::holds_rect(dst.0.len(), dst.1, WIDTH, height),
                 "VP9 u16 MC window or destination too small"
             );
-            if src.0.len() >= (height + super::VP9_TAPS_BEFORE - 1) * src.1 + 2 * WIDTH {
+            if crate::bounds::holds_rect(
+                src.0.len(),
+                src.1,
+                2 * WIDTH,
+                height + super::VP9_TAPS_BEFORE,
+            ) {
                 let src = (src.0.as_ptr(), src.1);
                 let dst = (dst.0.as_mut_ptr(), dst.1);
                 // SAFETY: the selected ICL dispatch and complete two-row windows were checked.

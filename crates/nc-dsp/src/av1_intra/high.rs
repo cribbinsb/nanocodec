@@ -245,7 +245,9 @@ unsafe fn store_transposed_u16<V8: I16x8Shuffles>(
     assert!(side.is_multiple_of(8) && dst.width() >= side && dst.height() >= side);
     let stride = dst.stride();
     let out = dst.data_mut();
-    assert!(columns.len() >= side * side && out.len() >= (side - 1) * stride + side);
+    assert!(
+        columns.len() >= side * side && crate::bounds::holds_rect(out.len(), stride, side, side)
+    );
     let (src_p, out_p) = (
         columns.as_ptr().cast::<i16>(),
         out.as_mut_ptr().cast::<i16>(),

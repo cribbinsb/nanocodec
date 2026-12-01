@@ -2,8 +2,10 @@
 //! context (VP9 §6.4.22 / §9.3; libvpx `vp9_mvref_common.c`
 //! `find_mv_refs_idx` and `vp9_decodemv.c`, BSD-3-Clause, see `THIRD_PARTY.md`).
 //!
-//! Streams use one reference frame (`LAST_FRAME`) with no compound
-//! prediction, so the sign-bias and second-reference branches never apply.
+//! Streams use no compound prediction and every sign bias is zero, so the
+//! sign-bias branch never applies; a block's reference is the frame's
+//! primary or secondary one, and the other reference's vectors join the list
+//! last (`different_ref_found`).
 //! The previous frame's vector at the block's position joins the list after
 //! the spatial neighbours when the frame allows it (`use_prev_frame_mvs`).
 //! Candidates keep 1/8 precision only when the frame allows it and they
@@ -72,7 +74,7 @@ pub(crate) fn find(
         .map(ModeInfo::mode_counter)
         .sum();
     let co_located = previous.map(|p| p.at(row, col));
-    let mut list: Vec<Mv> = Vec::with_capacity(2);
+    let mut list = Candidates::default();
     // libvpx's `different_ref_found` pass adds only inter candidates of the
     // other reference: with every neighbour on this one (all single-layer
     // frames) it adds nothing, so it is skipped.
@@ -129,8 +131,30 @@ pub(crate) fn find(
         )
     };
     MvRefs {
-        nearest: clamp(list.first().copied().unwrap_or(Mv::ZERO)),
-        near: clamp(list.get(1).copied().unwrap_or(Mv::ZERO)),
+        nearest: clamp(list.mvs[0]),
+        near: clamp(list.mvs[1]),
         mode_context: COUNTER_TO_CONTEXT[mode_counter],
+    }
+}
+/// The candidate list being built: at most two vectors, the rest zero
+/// (an array, not a `Vec`: this runs for every inter block).
+#[derive(Default)]
+struct Candidates {
+    mvs: [Mv; 2],
+    count: usize,
+}
+
+impl Candidates {
+    fn first(&self) -> Option<&Mv> {
+        self.mvs[..self.count].first()
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn push(&mut self, mv: Mv) {
+        self.mvs[self.count] = mv;
+        self.count += 1;
     }
 }

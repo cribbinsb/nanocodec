@@ -11,7 +11,7 @@
  },
  "arms": {
   "before": "0.6.0: re-code ceiling 1.4 buffers, no key cap (AV2 also rate.recode_overflow_inter 1.1)",
-  "ceiling": "0.6.1 default: re-code ceiling 1.15 buffers, key cap 0.8 of a buffer",
+  "ceiling": "the default from 0.7.0 (measured as the planned 0.6.1): re-code ceiling 1.15 buffers, key cap 0.8 of a buffer",
   "strict": "--strict-buffer: ceiling 1.0 buffer for every frame"
  },
  "runs": "One run per arm, no confidence interval; medium presets only",

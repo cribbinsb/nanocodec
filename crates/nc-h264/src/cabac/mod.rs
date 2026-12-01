@@ -268,6 +268,10 @@ impl BinSink for CabacEncoder {
 
 /// Bits of `low` below the code bits: the spec's 10-bit `codILow`.
 const LOW_BITS: i32 = 10;
+/// `queue` threshold at which [`Output::put_bytes`] flushes pending code bits
+/// from the 64-bit `low` window (40+ bits = 5+ whole bytes at once; a single
+/// decision shifts by at most 7, keeping `low` within 56 bits plus carry).
+const FLUSH_QUEUE: i32 = 32;
 
 /// A CABAC encoding engine for one slice.
 #[derive(Debug)]
@@ -289,10 +293,11 @@ const QUEUE_START_OFFSET: i32 = 9;
 struct Registers {
     /// The spec's `codILow` in bits 9..0, preceded by `queue + 8` code
     /// bits that are not written yet (plus a possible carry above them).
-    low: u32,
+    low: u64,
     range: u32,
-    /// Code bits waiting in `low`, minus 8: a byte is written when it
-    /// reaches 0. Starts at -9, which drops the spec's suppressed first bit.
+    /// Code bits waiting in `low`, minus 8: flushed in multi-byte chunks
+    /// once it reaches [`FLUSH_QUEUE`]. Starts at -9, which drops the spec's
+    /// suppressed first bit.
     queue: i32,
 }
 
@@ -418,7 +423,7 @@ impl BinSink for CabacWriter<'_> {
         // Branch-free: whether a bin is the MPS is close to a coin toss for
         // the significance and level bins, so selects beat a branch.
         let is_lps = bin != ctx.val_mps();
-        r.low += if is_lps { range_mps } else { 0 };
+        r.low += u64::from(if is_lps { range_mps } else { 0 });
         r.range = if is_lps { range_lps } else { range_mps };
         *ctx = ctx.next(bin);
         // `RenormE` (§9.3.4.3) unconditionally: the range stays below 512,
@@ -428,8 +433,8 @@ impl BinSink for CabacWriter<'_> {
         r.range <<= shift;
         r.low <<= shift;
         r.queue += shift as i32;
-        if r.queue >= 0 {
-            (r.low, r.queue) = self.out.put_byte(r.low, r.queue);
+        if r.queue >= FLUSH_QUEUE {
+            (r.low, r.queue) = self.out.put_bytes(r.low, r.queue);
         }
     }
 
@@ -443,28 +448,28 @@ impl BinSink for CabacWriter<'_> {
         let r = &mut self.registers;
         r.low <<= 1;
         if bin {
-            r.low += r.range;
+            r.low += u64::from(r.range);
         }
         r.queue += 1;
-        if r.queue >= 0 {
-            (r.low, r.queue) = self.out.put_byte(r.low, r.queue);
+        if r.queue >= FLUSH_QUEUE {
+            (r.low, r.queue) = self.out.put_bytes(r.low, r.queue);
         }
     }
 
-    /// Accumulate a group up to the next output byte. In bypass mode
+    /// Accumulate a group up to the next flush window. In bypass mode
     /// range is constant, so n shifts/adds are one shift and multiply.
     /// This follows libavc's `ih264e_cabac_encode_bypass_bins`.
     #[inline]
     fn encode_bypass_bits(&mut self, bits: u32, mut count: u32) {
         let r = &mut self.registers;
         while count != 0 {
-            let take = count.min((-r.queue) as u32);
+            let take = count.min((FLUSH_QUEUE - r.queue) as u32);
             count -= take;
-            let group = (bits >> count) & ((1 << take) - 1);
-            r.low = (r.low << take) + r.range * group;
+            let group = u64::from(bits >> count) & ((1_u64 << take) - 1);
+            r.low = (r.low << take) + u64::from(r.range) * group;
             r.queue += take as i32;
-            if r.queue >= 0 {
-                (r.low, r.queue) = self.out.put_byte(r.low, r.queue);
+            if r.queue >= FLUSH_QUEUE {
+                (r.low, r.queue) = self.out.put_bytes(r.low, r.queue);
             }
         }
     }
@@ -476,7 +481,7 @@ impl BinSink for CabacWriter<'_> {
         let r = &mut self.registers;
         r.range -= 2;
         if bin {
-            r.low += r.range;
+            r.low += u64::from(r.range);
             self.flush();
         } else if r.range < RENORM_THRESHOLD {
             // As for decisions: a range of 256 or more needs no
@@ -494,21 +499,24 @@ impl CabacWriter<'_> {
     /// below are dropped and the last byte is padded with zeros.
     fn flush(&mut self) {
         self.registers.range = 2;
-        let r = self.out.renormalize(self.registers);
+        let mut r = self.out.renormalize(self.registers);
+        if r.queue >= 0 {
+            (r.low, r.queue) = self.out.put_bytes(r.low, r.queue);
+        }
         self.registers = r;
         let low = (r.low | 0x80) >> 7;
         // `low` now holds the remaining code bits (`queue + 11` of them)
         // with a possible carry above.
         let count = (r.queue + LOW_BITS + 1) as u32;
         let out = &mut *self.out;
-        out.resolve(low >> count);
+        out.resolve((low >> count) as u32);
         let pad = (8 - count % 8) % 8;
-        let mut bits = u64::from(low & ((1 << count) - 1)) << pad;
+        let mut bits = (low & ((1_u64 << count) - 1)) << pad;
         let mut remaining = count + pad;
         while remaining > 0 {
             remaining -= 8;
             out.bytes.push((bits >> remaining) as u8);
-            bits &= (1 << remaining) - 1;
+            bits &= (1_u64 << remaining) - 1;
         }
     }
 }
@@ -522,28 +530,46 @@ impl Output {
         r.range <<= shift;
         r.low <<= shift;
         r.queue += shift as i32;
-        if r.queue >= 0 {
-            (r.low, r.queue) = self.put_byte(r.low, r.queue);
+        if r.queue >= FLUSH_QUEUE {
+            (r.low, r.queue) = self.put_bytes(r.low, r.queue);
         }
         r
     }
 
-    /// Write the top 8 code bits of `low` (resolving a carry into what was
-    /// written before) once there are at least 8 of them, and return the
-    /// new `(low, queue)`. Out of line: it runs about once per 8 code bits.
-    /// The registers go by value (not as one struct, which would be passed
-    /// through memory), so that the callers keep them in machine registers.
+    /// Write all finished whole bytes of `low` (resolving any carry into what
+    /// was written before), and return the remaining `(low, queue)`. Out of
+    /// line and cold: runs once per ~40 code bits (5+ bytes) instead of every
+    /// byte. Registers pass by value so callers keep them in machine registers.
+    #[cold]
     #[inline(never)]
-    fn put_byte(&mut self, low: u32, queue: i32) -> (u32, i32) {
-        let shift = queue + LOW_BITS;
-        let out = low >> shift;
-        if out & 0xff == 0xff {
-            self.outstanding += 1;
-        } else {
-            self.resolve(out >> 8);
-            self.bytes.push(out as u8);
+    fn put_bytes(&mut self, mut low: u64, mut queue: i32) -> (u64, i32) {
+        let ready_bits = (queue & !7) + 8;
+        let kept_bits = (queue + LOW_BITS + 8 - ready_bits) as u32;
+        let output = low >> kept_bits;
+        let padded = output << (64 - ready_bits);
+        let inv = !padded;
+        let has_ff = (inv.wrapping_sub(0x0101_0101_0101_0101) & !inv & 0x8080_8080_8080_8080) != 0;
+        if !has_ff {
+            self.resolve((output >> ready_bits) as u32);
+            let window = padded.to_be_bytes();
+            let len = self.bytes.len();
+            self.bytes.extend_from_slice(&window);
+            self.bytes.truncate(len + (ready_bits >> 3) as usize);
+            return (low & ((1_u64 << kept_bits) - 1), queue - ready_bits);
         }
-        (low & ((1 << shift) - 1), queue - 8)
+        while queue >= 0 {
+            let shift = (queue + LOW_BITS) as u32;
+            let out = (low >> shift) as u32;
+            if out & 0xff == 0xff {
+                self.outstanding += 1;
+            } else {
+                self.resolve(out >> 8);
+                self.bytes.push(out as u8);
+            }
+            low &= (1_u64 << shift) - 1;
+            queue -= 8;
+        }
+        (low, queue)
     }
 
     /// Settle held-back bytes: add `carry` (0 or 1) to the last written byte

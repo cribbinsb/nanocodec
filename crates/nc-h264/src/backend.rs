@@ -1,10 +1,11 @@
-//! The H.264 [`CodecBackend`]: IDR pictures of `I_16x16` DC macroblocks and
-//! P pictures of `P_L0_16x16`, `P_Skip` and `I_16x16` macroblocks, each with
-//! one slice, CABAC, and the deblocking filter on.
+//! The H.264 [`CodecBackend`]: IDR pictures of intra macroblocks and P
+//! pictures of partitioned `P_L0` macroblocks, `P_Skip` and intra ones,
+//! each picture one slice (CABAC or CAVLC) with the deblocking filter
+//! controlled per frame.
 //!
 //! Per frame one access unit: SPS + PPS + IDR slice for key frames (NAL
-//! unit types 7, 8, 5; parameter sets have constant ids and content), a
-//! non-IDR P slice (type 1) otherwise, predicted from the previous picture.
+//! unit types 7, 8, 5), a non-IDR P slice (type 1) otherwise, predicted
+//! from the references the layer structure keeps (`references`).
 //! The engine walks 16x16 "superblocks", which are exactly the macroblocks in
 //! raster (= decoding) order.
 
@@ -19,14 +20,14 @@ use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, ChromaRamp, CodecBackend, ConfigError, DecisionParams, EncoderConfig,
     FramePlan, FrameType, IntraGate, Mv, ParamOverrides, PredictionMode, QuantParams, RdWalk,
-    ReferenceChoice, RefreshWindow, StaticSkipTest, long_term_slot, rd_refine_vector,
+    ReferenceChoice, RefreshWindow, RowFilter, StaticSkipTest, long_term_slot, rd_refine_vector,
     reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
-use crate::cavlc::CavlcEncoder;
+use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
-use crate::deblock::{DeblockControl, deblock_picture};
+use crate::deblock::{self, DeblockControl, deblock_mb_row};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
@@ -256,9 +257,14 @@ nc_encoder::param_group! {
         /// In the slices `intra_rd` covers.
         intra8x8_rd_candidates: 0.0, [0.0, 9.0],
             "with intra_rd, the Intra_8x8 modes per block (lowest SATD cost first, rounded) coded and priced, 0: by SATD alone; higher is slower, better intra",
-        /// With `quant.trellis` on, also trellis-quantise `Intra_8x8` luma
-        /// blocks (each before the next one predicts from it), in key frames
-        /// only when `quant.trellis_key` is 1.
+        /// Also trellis-quantise `Intra_8x8` luma blocks (each before the
+        /// next one predicts from it): in key frames when `quant.trellis_key`
+        /// is 1, whether or not `quant.trellis` is on (`H264Trellis::serves`),
+        /// and in P frames with `quant.trellis`. The one intra trellis that
+        /// pays on a key (keys alone, 30 clips, bits at equal J,
+        /// docs/analysis/cheaper-keys-2026-12-01.md §4): at
+        /// `trellis_intra_lambda_ratio` 0.4, -2.4 % for 1.13x the key's time
+        /// (`Intra_4x4` -1.1 % at 1.73x, `I_16x16` -0.1 %).
         trellis_i8x8: 0.0, [0.0, 1.0],
             "1 also trellis-quantises Intra_8x8 luma blocks: slower, fewer bits per intra macroblock",
         /// The intra trellis's λ as a multiple of the inter one
@@ -270,6 +276,19 @@ nc_encoder::param_group! {
         /// all three kinds +1.9 %); at 0.4-0.7 of it Intra_8x8 gains -2.1 %.
         trellis_intra_lambda_ratio: 1.0, [0.1, 2.0],
             "the intra macroblocks' trellis lambda as a multiple of the inter trellis lambda: lower keeps more intra levels",
+        /// Where the `I_NxN` trellis runs (`trellis_i8x8`, `trellis_i4x4`): 0 in every
+        /// `Intra_8x8` / `Intra_4x4` trial, so the macroblock type is decided on trellised
+        /// levels; 1 only once the type is decided, by coding the winning `I_NxN` type again
+        /// with it (x264's `trellis 1`). The trials quantise plainly, so their later blocks
+        /// predict from a slightly different reconstruction and a few decisions change; the
+        /// winner's coding is the one the trial with the trellis would have made. Keys alone
+        /// (30 clips, bits at equal J against the same settings with 0, under the K1 key
+        /// settings of docs/analysis/cheaper-keys-2026-12-01.md): veryfast +0.0 % at 0.88x
+        /// the key's CPU (callgrind 131.9 M -> 118.3 M instructions, one 960x540 key); medium
+        /// +1.0 % at 0.96x (its macroblock type is chosen by RD cost, which sees the trellis's
+        /// levels), so it is a setting for the rungs that choose the type by SATD.
+        trellis_intra_final: 0.0, [0.0, 1.0],
+            "1 trellis-quantises I_NxN luma only when coding the winning macroblock type again, not in every Intra_8x8 / Intra_4x4 trial: faster, slightly different decisions",
         /// A speed lever (H.264 Faster): `disable_deblocking_filter_idc` 1 in P
         /// slices skips the boundary-strength pass and every edge filter of
         /// the frame. Key frames stay filtered: every later frame predicts
@@ -288,6 +307,14 @@ nc_encoder::param_group! {
             "slice_alpha_c0_offset_div2 (§7.4.3): higher treats more edges as blocking and allows larger corrections (more filtering)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
             "slice_beta_offset_div2 (§7.4.3): higher filters edges with more texture across them (more filtering)",
+        /// Where `deblock_beta_offset` applies: only on slices coded at
+        /// this QP or coarser (0: every slice). A positive beta offset
+        /// clears specks a skip carries on flat background, which show at
+        /// coarse QP; at finer QP it filters real texture (31 clips, CBR
+        /// ladder: beta +2 gained at the lowest rung, lost above it;
+        /// docs/analysis/trailing-dots-2026-11-30.md).
+        deblock_beta_offset_qp_from: 0.0, [0.0, 51.0],
+            "with deblock_beta_offset, the slice QP from which it applies (0: every slice): higher limits the offset to coarser, low-rate slices",
         /// A speed lever (H.264 Veryfast): CAVLC slice data
         /// (`entropy_coding_mode_flag` 0, `cavlc.rs`) instead of CABAC. Mode
         /// decision and the rate-distortion tools keep pricing with the
@@ -363,8 +390,11 @@ const NAL_REF_IDC_SHIFT: u8 = 5;
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
     // 0.90 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
-    first_key_bits_per_pixel: 0.072,
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6): 0.072.
+    // 2026-12-01: times 0.922, the key's bits at equal quality under the key settings of
+    // `DEFAULT_PARAMS` (docs/analysis/cheaper-keys-2026-12-01.md §4.5), so the cheaper key
+    // still spends its plan: first key share 0.43 -> 0.43 on the same clips.
+    first_key_bits_per_pixel: 0.0664,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -458,6 +488,8 @@ pub struct H264Backend {
     cabac: Option<CabacEncoder>,
     /// The slice's CAVLC writer in CAVLC streams (`h264.cavlc`).
     cavlc: Option<CavlcEncoder>,
+    /// The last CAVLC slice's store, for the next one.
+    cavlc_scratch: CavlcScratch,
     /// CABAC bin costs by probability state, for pricing macroblocks.
     bin_costs: BinCosts,
     access_unit: Vec<u8>,
@@ -504,6 +536,8 @@ pub struct H264Backend {
     /// The shared `I_NxN` gate's multiple (`decision.intra_split_lambdas`;
     /// 0: the fixed `h264.intra*_gate_satd`).
     intra_split_lambdas: f32,
+    /// The key frames' multiple of it (`decision.intra_split_key_scale`).
+    intra_split_key_scale: f32,
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
@@ -540,15 +574,28 @@ struct H264Trellis {
     /// the squared chroma/luma step ratio, and key frames hold only intra
     /// macroblocks.
     settings: nc_encoder::TrellisSettings,
+    /// `quant.trellis`: P slices are trellised too. Without it only the
+    /// intra macroblocks of key frames are (`h264.trellis_i*` under
+    /// `quant.trellis_key`), so a rung that leaves the trellis off its P
+    /// frames can still take the key frames' values.
+    inter_frames: bool,
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
 impl H264Trellis {
     fn from_params(quant: &QuantParams) -> Option<Self> {
-        nc_encoder::TrellisSettings::from_params(quant).map(|settings| Self {
+        let settings = nc_encoder::TrellisSettings::configured(quant);
+        let inter_frames = quant.trellis >= 0.5;
+        (inter_frames || settings.key_frames).then(|| Self {
             settings,
+            inter_frames,
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
+    }
+
+    /// Whether any macroblock of a `slice` may be trellised.
+    fn serves(&self, slice: SliceKind) -> bool {
+        self.inter_frames || slice == SliceKind::I
     }
 
     /// The trellis λ (sample squared error per bit) of macroblocks coded as
@@ -576,7 +623,7 @@ impl H264Trellis {
             ResidualKind::Intra4x4 => tuning.trellis_i4x4 >= 0.5,
             ResidualKind::Intra8x8 => tuning.trellis_i8x8 >= 0.5,
         };
-        kind_covered && self.settings.covers(slice == SliceKind::I)
+        kind_covered && self.serves(slice) && self.settings.covers(slice == SliceKind::I)
     }
 }
 
@@ -784,11 +831,21 @@ impl H264Backend {
             modes.luma_satd as f32
         };
         let abort_above = |best: f32| if rd { f32::INFINITY } else { best };
+        // `h264.trellis_intra_final`: the trials quantise plainly and the winning
+        // I_NxN type is coded again with the trellis.
+        let defer = self.tuning.trellis_intra_final >= 0.5;
+        let final_8x8 = defer && self.nxn_trellis_covers(ResidualKind::Intra8x8);
+        let final_4x4 = defer && self.nxn_trellis_covers(ResidualKind::Intra4x4);
         let mut best = MbChoice::Intra16x16(modes);
         let mut luma_8x8 = None;
         if try_8x8
-            && let Some(i8) =
-                self.code_intra_8x8_mb(source, recon, (col, row), rd, abort_above(best_cost))
+            && let Some(i8) = self.code_intra_8x8_mb(
+                source,
+                recon,
+                (col, row),
+                (rd, !defer),
+                abort_above(best_cost),
+            )
         {
             let cost = if rd {
                 let luma = NxnLuma::Blocks8x8(&i8);
@@ -798,7 +855,7 @@ impl H264Backend {
             };
             if cost < best_cost {
                 best_cost = cost;
-                luma_8x8 = try_4x4.then(|| copy_luma(recon, (x, y)));
+                luma_8x8 = (try_4x4 && !final_8x8).then(|| copy_luma(recon, (x, y)));
                 best = MbChoice::Intra8x8 {
                     modes,
                     i8: Box::new(i8),
@@ -806,7 +863,15 @@ impl H264Backend {
             }
         }
         let i4 = try_4x4
-            .then(|| self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost)))
+            .then(|| {
+                self.code_intra_4x4_mb(
+                    source,
+                    recon,
+                    (col, row),
+                    (rd, !defer),
+                    abort_above(best_cost),
+                )
+            })
             .flatten();
         if let Some(i4) = i4 {
             let cost = if rd {
@@ -816,6 +881,12 @@ impl H264Backend {
                 i4.cost
             };
             if cost < best_cost {
+                let i4 = if final_4x4 {
+                    self.code_intra_4x4_mb(source, recon, (col, row), (rd, true), f32::INFINITY)
+                        .expect("a trial without a bound runs to the end")
+                } else {
+                    i4
+                };
                 let i4 = MbChoice::Intra4x4 {
                     modes,
                     i4: Box::new(i4),
@@ -823,7 +894,13 @@ impl H264Backend {
                 return (i4, cost);
             }
         }
-        if let Some(luma) = luma_8x8 {
+        if let MbChoice::Intra8x8 { i8, .. } = &mut best
+            && final_8x8
+        {
+            **i8 = self
+                .code_intra_8x8_mb(source, recon, (col, row), (rd, true), f32::INFINITY)
+                .expect("a trial without a bound runs to the end");
+        } else if let Some(luma) = luma_8x8 {
             // The Intra_4x4 trial overwrote the Intra_8x8 reconstruction.
             restore_luma(recon, (x, y), &luma);
         }
@@ -937,17 +1014,25 @@ impl H264Backend {
     /// The `Intra_8x8` and `Intra_4x4` gates of the current slice on the
     /// best `Intra_16x16` SATD ([`IntraGate`], in the SATD domain):
     /// `decision.intra_split_lambdas` λ per sample where set (`Intra_4x4`
-    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it), else the fixed
+    /// at [`INTRA_4X4_LAMBDA_RATIO`] times it; in an I slice both times
+    /// `decision.intra_split_key_scale`), else the fixed
     /// `h264.intra*_gate_satd`; `Intra_8x8` closed in slices
     /// `h264.intra8x8` leaves it out of.
     fn intra_nxn_gates(&self) -> (IntraGate, IntraGate) {
         let lambdas = self.intra_split_lambdas;
+        let key_scale = if self.slice == SliceKind::I {
+            self.intra_split_key_scale
+        } else {
+            1.0
+        };
         let gate_8x8 = IntraGate::new(lambdas, self.tuning.intra8x8_gate_satd)
+            .scaled(key_scale)
             .open_if(self.intra_8x8_covers(self.slice));
         let gate_4x4 = IntraGate::new(
             lambdas * INTRA_4X4_LAMBDA_RATIO,
             self.tuning.intra4x4_gate_satd,
-        );
+        )
+        .scaled(key_scale);
         (gate_8x8, gate_4x4)
     }
 
@@ -971,9 +1056,19 @@ impl H264Backend {
         }
     }
 
+    /// Whether `I_NxN` luma coded as `kind` (`Intra_4x4` or `Intra_8x8`) is
+    /// trellised in the current slice.
+    fn nxn_trellis_covers(&self, kind: ResidualKind) -> bool {
+        self.lambda_scale <= 1.0
+            && self
+                .trellis
+                .as_ref()
+                .is_some_and(|t| t.covers(kind, self.slice, &self.tuning))
+    }
+
     /// Code the luma of macroblock `(col, row)` as `Intra_4x4` into `recon`,
-    /// each block trellised if the trellis covers `Intra_4x4` and its mode
-    /// chosen by rate-distortion cost if `rd`.
+    /// each block trellised if `trellis` is set and the trellis covers
+    /// `Intra_4x4`, and its mode chosen by rate-distortion cost if `rd`.
     // Out of line, so the block loop and its predictors are optimised as
     // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
     // a call and key frames cost 5% more instructions.
@@ -983,17 +1078,13 @@ impl H264Backend {
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        rd: bool,
+        (rd, trellis): (bool, bool),
         abort_above: f32,
     ) -> Option<Intra4x4Result> {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
-        let covered = self.lambda_scale <= 1.0
-            && self
-                .trellis
-                .as_ref()
-                .is_some_and(|t| t.covers(ResidualKind::Intra4x4, self.slice, &self.tuning));
+        let covered = trellis && self.nxn_trellis_covers(ResidualKind::Intra4x4);
         let cabac = self.cabac.as_ref().filter(|_| covered || rd);
         let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
         let luma = bins.as_ref().map(|bins| {
@@ -1055,7 +1146,8 @@ impl H264Backend {
 
     /// Code the luma of macroblock `(col, row)` as `Intra_8x8` into `recon`
     /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]),
-    /// each block trellised if the trellis covers `Intra_8x8` and its mode
+    /// each block trellised if `trellis` is set and the trellis covers
+    /// `Intra_8x8`, and its mode
     /// chosen by rate-distortion cost if `rd` and
     /// `h264.intra8x8_rd_candidates` is set.
     // Out of line, so the block loop and its predictors are optimised as
@@ -1067,17 +1159,14 @@ impl H264Backend {
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        rd: bool,
+        (rd, trellis): (bool, bool),
         abort_above: f32,
     ) -> Option<Intra8x8Result> {
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let trellis = self
             .trellis
             .as_ref()
-            .filter(|t| {
-                self.lambda_scale <= 1.0
-                    && t.covers(ResidualKind::Intra8x8, self.slice, &self.tuning)
-            })
+            .filter(|_| trellis && self.nxn_trellis_covers(ResidualKind::Intra8x8))
             .map(|t| {
                 (
                     t.lambda(
@@ -1220,10 +1309,6 @@ impl H264Backend {
         predicted: PredictedVectors,
         pred: &mut Prediction,
     ) -> (MbChoice, ResidualSkip, Option<Motion>) {
-        let unsplit = MbChoice::Inter {
-            partition: MbPartition::P16x16,
-            mvs: [mv; 4],
-        };
         // A cached prediction belongs to one macroblock of this frame (the
         // cache is cleared per frame), so position and vector identify it.
         let exact = self.exact_luma.take().filter(|cached| {
@@ -1237,6 +1322,30 @@ impl H264Backend {
         }
         let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         let zero16 = self.screen_luma((x, y), zero16, self.quantizers.inter_zero_luma_limit());
+        self.choose_predicted_inter(
+            (source, reference),
+            (x, y),
+            (mv, sub_vectors),
+            predicted,
+            (pred, zero16),
+        )
+    }
+
+    /// [`Self::choose_inter`] once the 16x16 prediction at `mv` is in
+    /// `pred` and its residual skips (screened, [`Self::screen_luma`]) are
+    /// `zero16`.
+    fn choose_predicted_inter(
+        &mut self,
+        (source, reference): (&Picture, &Picture),
+        (x, y): (usize, usize),
+        (mv, sub_vectors): (Mv, Option<[Mv; 4]>),
+        predicted: PredictedVectors,
+        (pred, zero16): (&mut Prediction, ResidualSkip),
+    ) -> (MbChoice, ResidualSkip, Option<Motion>) {
+        let unsplit = MbChoice::Inter {
+            partition: MbPartition::P16x16,
+            mvs: [mv; 4],
+        };
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
@@ -1408,6 +1517,10 @@ impl H264Backend {
             // here is its best vector, whose SATD sets the gate.
             let mut lowest = cost;
             let (mv, refined) = rd_refine_vector(start, cost, walk, |mv| {
+                // A step past the level's range (Table A-1) cannot be coded.
+                if !self.mv_range.contains(i32::from(mv.x), i32::from(mv.y)) {
+                    return None;
+                }
                 let candidate = with(mvs, mv);
                 if !self.refresh_allows_quadrants(block.x, &candidate) {
                     return None;
@@ -1594,7 +1707,7 @@ impl H264Backend {
                         && self.params.scaling_lists
                         && self.lambda_scale <= 1.0
                         && self.random.is_none()
-                        && match &self.trellis {
+                        && match self.trellis.as_ref().filter(|t| t.serves(self.slice)) {
                             Some(trellis) => trellis.covers(kind, self.slice, &self.tuning),
                             None => self
                                 .rd_trim
@@ -1797,6 +1910,7 @@ impl H264Backend {
         let predicted = self.predicted_vectors(block);
         let zero =
             inter_residual_skip_views(&self.dsp, source, pos, (&luma, &chroma), &self.quantizers);
+        let zero = self.screen_luma(pos, zero, self.quantizers.inter_zero_luma_limit());
         // The exact-ranking cache holds this whole-sample prediction at
         // best: the reference blocks themselves.
         self.exact_luma.set(None);
@@ -1825,8 +1939,15 @@ impl H264Backend {
             };
             return Some((unsplit, zero, None));
         }
-        // The skip vector with a residual: the split search decides.
-        Some(self.choose_inter(source, reference, pos, mv, sub_vectors, predicted, pred))
+        // The skip vector with a residual: the split search decides, from
+        // the prediction and skips already in hand.
+        Some(self.choose_predicted_inter(
+            (source, reference),
+            pos,
+            (mv, sub_vectors),
+            predicted,
+            (pred, zero),
+        ))
     }
 
     /// Trellis quantisation (`quant.trellis`) of the coded residual in
@@ -1837,7 +1958,8 @@ impl H264Backend {
     /// ~0.1% of host instructions in spills on every macroblock.
     #[inline]
     fn trellis_residual(&mut self, block: &Block, source: &Picture, pred: &Prediction) {
-        let Some(trellis) = self.trellis.as_ref() else {
+        let slice = self.slice;
+        let Some(trellis) = self.trellis.as_ref().filter(|t| t.serves(slice)) else {
             self.rate_trim_residual();
             return;
         };
@@ -2041,7 +2163,8 @@ impl H264Backend {
     /// Trellis quantisation of the coded luma in `self.residual` (an inter
     /// macroblock's), as [`Self::trellis_coded_residual`] does it.
     fn trellis_residual_luma(&mut self, block: &Block) {
-        let Some(trellis) = self.trellis.as_mut() else {
+        let slice = self.slice;
+        let Some(trellis) = self.trellis.as_mut().filter(|t| t.serves(slice)) else {
             return;
         };
         let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
@@ -2533,12 +2656,17 @@ impl H264Params {
     }
 
     /// The slice deblocking control of a `frame_type` frame.
-    fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
+    fn deblock_control(&self, frame_type: FrameType, qp: u8) -> DeblockControl {
+        let beta_applies = f32::from(qp) >= self.deblock_beta_offset_qp_from.round();
         match frame_type {
             FrameType::Inter if self.deblock_inter < 0.5 => DeblockControl::OFF,
             _ => DeblockControl {
                 alpha_offset_div2: self.deblock_alpha_offset.round() as i8,
-                beta_offset_div2: self.deblock_beta_offset.round() as i8,
+                beta_offset_div2: if beta_applies {
+                    self.deblock_beta_offset.round() as i8
+                } else {
+                    0
+                },
                 ..DeblockControl::DEFAULT
             },
         }
@@ -2862,6 +2990,28 @@ impl CodecBackend for H264Backend {
         ("decision.subpel_seed_shift_nonbase", 0.134_65),
         ("decision.subpel_seed_shift_size", -0.014_316_6),
         ("decision.subpel_seed_shift_zero_mv", 0.170_256),
+        // The key frames' own intra coding, medium to slower (cheaper-keys study,
+        // docs/analysis/cheaper-keys-2026-12-01.md §4): x264 medium coded a key with 7.9 %
+        // fewer bits at equal J at 0.6x the CPU. Re-spent its way: block modes ranked by SATD
+        // over all nine (RD stays at the macroblock type), the `I_NxN` gate at 0.3 λ on keys
+        // (0.46 of the stream's 0.651), `Intra_8x8` blocks trellised at 0.4 of the inter λ
+        // (at ratio 1 MS-SSIM loses 3 %, which is why earlier tests found no gain), and the
+        // key's deblocking two steps weaker. Key alone, 30 clips: -7.8 % bits at equal J.
+        // With the first-key estimate lowered to match (`RATE_MODEL`), so the key keeps its
+        // share of the buffer and the saving is quality: nceval.quick, draw 2026-12-01,
+        // medium 60 clips IMPROVES THE FRONT, mean -0.31 (upper -0.10), dJ -0.54 %, dCPU
+        // +1.11 % (c8i) / +0.95 % (c8g); slower stage 1 (16 clips) -0.20 (upper +0.05), dJ
+        // -0.22 %, dCPU +1.49 / +1.00 %. Slow lies between the two passes. Veryfast failed on
+        // CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), so veryfast, faster and fast pin the
+        // earlier key until their cheaper form is screened (monotone: on from medium up).
+        ("key.h264.intra_rd_candidates", 1.0),
+        ("key.h264.intra4x4_all_modes", 1.0),
+        ("key.h264.intra8x8_all_modes", 1.0),
+        ("decision.intra_split_key_scale", 0.46),
+        ("key.h264.trellis_i8x8", 1.0),
+        ("key.h264.trellis_intra_lambda_ratio", 0.4),
+        ("key.h264.deblock_alpha_offset", -2.0),
+        ("key.h264.deblock_beta_offset", -2.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -2894,6 +3044,8 @@ impl CodecBackend for H264Backend {
         Ok(Self {
             tuning,
             intra_split_lambdas: DecisionParams::from_overrides(&config.params).intra_split_lambdas,
+            intra_split_key_scale: DecisionParams::from_overrides(&config.params)
+                .intra_split_key_scale,
             light: None,
             refresh: None,
             mc: McKernels::new(&dsp),
@@ -2934,6 +3086,7 @@ impl CodecBackend for H264Backend {
             idr_pic_id: 0,
             cabac: None,
             cavlc: None,
+            cavlc_scratch: CavlcScratch::default(),
             bin_costs: BinCosts::new(),
             access_unit: Vec::new(),
             encoder_info: None,
@@ -2967,7 +3120,9 @@ impl CodecBackend for H264Backend {
             self.quantizer_cache.fill(None);
         }
         self.tuning = tuning;
-        self.intra_split_lambdas = DecisionParams::from_overrides(params).intra_split_lambdas;
+        let decision = DecisionParams::from_overrides(params);
+        self.intra_split_lambdas = decision.intra_split_lambdas;
+        self.intra_split_key_scale = decision.intra_split_key_scale;
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -3325,6 +3480,12 @@ impl CodecBackend for H264Backend {
         self.access_unit.clear();
         self.predicted.set(None);
         self.exact_luma.set(None);
+        // Per-macroblock hand-offs never outlive their frame (nor the
+        // frame's recode).
+        self.sub_vectors = None;
+        self.split_forced = false;
+        self.static_skip = None;
+        self.screened_intra = None;
         if self.tuning.skip_pred_sad > 0.0 {
             self.neighbour_sads
                 .reset(self.params.mb_cols, self.params.mb_rows);
@@ -3363,7 +3524,7 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
-        self.deblock = self.tuning.deblock_control(plan.frame_type);
+        self.deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
             self.deblock = random.deblock_control();
@@ -3398,6 +3559,7 @@ impl CodecBackend for H264Backend {
                     self.slice,
                     self.active_references,
                     (self.params.mb_count(), self.params.mb_cols),
+                    std::mem::take(&mut self.cavlc_scratch),
                 ));
                 BitWriter::new()
             }
@@ -3431,28 +3593,36 @@ impl CodecBackend for H264Backend {
         self.use_qp(mb_qp as u8);
         self.selected_ref = decision.reference.single_index();
         self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        // The split override belongs to this macroblock: one the engine
+        // reports no sub-block motion for (a still block's zero vector)
+        // must not inherit it.
+        self.split_forced = false;
         self.selected_ref = 0;
         self.use_qp(self.qp);
     }
 
-    // Deblocking only changes reconstruction. Its syntax is in the slice header.
-    const FILTER_BEFORE_END: bool = false;
+    // Intra prediction reads only the line above a macroblock, unfiltered
+    // (§8.3.1.2): one row of lag keeps it so, with no line buffer.
+    fn row_filter(&self) -> Option<RowFilter> {
+        Some(RowFilter {
+            lag: 1,
+            reach_above: deblock::REACH_ABOVE,
+        })
+    }
 
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        deblock_picture(
-            &self.dsp,
-            recon,
-            &self.mbs,
-            self.params.mb_cols,
-            self.chroma_offset,
-            self.deblock,
-        );
+    fn filter_superblock_row(&mut self, _: &Picture, recon: &mut Picture, row: usize) {
+        let mbs = (&self.mbs[..], self.params.mb_cols);
+        deblock_mb_row(&self.dsp, recon, mbs, row, self.chroma_offset, self.deblock);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
         let cabac = self.cabac.take().expect("end_frame without begin_frame");
         let slice_data = match self.cavlc.take() {
-            Some(cavlc) => cavlc.finish(),
+            Some(cavlc) => {
+                let (data, scratch) = cavlc.finish();
+                self.cavlc_scratch = scratch;
+                data
+            }
             None => cabac.finish(),
         };
         let nal_type = if self.slice == SliceKind::I {
@@ -3530,12 +3700,6 @@ fn cond_term_flag(m: Option<&MbInfo>, current_intra: bool, flag: impl Fn(&MbInfo
     }
 }
 
-/// The residual kind of a coded inter macroblock. Coded inter luma always
-/// uses the 8x8 transform: on the quick clips choosing per macroblock by 4x4-
-/// vs 8x8-Hadamard SATD gave -8.0% BD-rate against openh264-baseline and
-/// always-8x8 -8.1% (always-4x4 +1.6%), so the two SATDs (about 5M
-/// instructions per 720p frame) buy nothing. Proven-zero luma is coded empty
-/// (the 4x4 kind, no levels).
 /// The 8x8 quadrants (raster) of partition `part` of `partition`.
 fn partition_quadrants(partition: MbPartition, part: usize) -> impl Iterator<Item = usize> + Clone {
     let (x8, y8, w8, h8) = partition.rect(part);
@@ -3551,6 +3715,12 @@ fn macroblock_sse(dsp: &Dsp, source: &Picture, recon: &Picture, (x, y): (usize, 
     luma_sse(dsp, source, recon, (x, y)) + chroma(PlaneIndex::U) + chroma(PlaneIndex::V)
 }
 
+/// The residual kind of a coded inter macroblock. Coded inter luma always
+/// uses the 8x8 transform: on the quick clips choosing per macroblock by 4x4-
+/// vs 8x8-Hadamard SATD gave -8.0% BD-rate against openh264-baseline and
+/// always-8x8 -8.1% (always-4x4 +1.6%), so the two SATDs (about 5M
+/// instructions per 720p frame) buy nothing. Proven-zero luma is coded empty
+/// (the 4x4 kind, no levels).
 fn inter_residual_kind(zero: ResidualSkip) -> ResidualKind {
     if zero.luma {
         ResidualKind::Inter
@@ -3608,6 +3778,57 @@ mod weight_tests {
         assert_eq!(mixed.static_skip_luma_scale, 3.0);
         // A per-frame setting keeps the frame's value.
         assert_eq!(mixed.keyframe_qp_offset, regular.keyframe_qp_offset);
+    }
+
+    #[test]
+    fn without_the_stream_trellis_only_key_frame_intra_blocks_are_trellised() {
+        let mut overrides = ParamOverrides::default();
+        overrides.set("quant.trellis", 0.0);
+        overrides.set("quant.trellis_key", 1.0);
+        overrides.set("h264.trellis_i8x8", 1.0);
+        let tuning = H264Params::from_overrides(&overrides);
+        let trellis = H264Trellis::from_params(&QuantParams::from_overrides(&overrides))
+            .expect("quant.trellis_key keeps the key frames' trellis");
+        assert!(trellis.covers(ResidualKind::Intra8x8, SliceKind::I, &tuning));
+        assert!(!trellis.covers(ResidualKind::Intra8x8, SliceKind::P, &tuning));
+        assert!(!trellis.covers(ResidualKind::Inter, SliceKind::P, &tuning));
+        // Not without its own switch, and not with the key trellis off.
+        let plain = H264Params::from_overrides(&ParamOverrides::default());
+        assert!(!trellis.covers(ResidualKind::Intra8x8, SliceKind::I, &plain));
+        overrides.set("quant.trellis_key", 0.0);
+        assert!(H264Trellis::from_params(&QuantParams::from_overrides(&overrides)).is_none());
+    }
+
+    #[test]
+    fn the_beta_offset_applies_from_its_qp() {
+        let mut params = ParamOverrides::default();
+        params.set("h264.deblock_beta_offset", 2.0);
+        params.set("h264.deblock_beta_offset_qp_from", 36.0);
+        let tuning = H264Params::from_overrides(&params);
+        assert_eq!(
+            tuning
+                .deblock_control(FrameType::Inter, 35)
+                .beta_offset_div2,
+            0
+        );
+        assert_eq!(
+            tuning
+                .deblock_control(FrameType::Inter, 36)
+                .beta_offset_div2,
+            2
+        );
+        assert_eq!(
+            tuning.deblock_control(FrameType::Key, 40).beta_offset_div2,
+            2
+        );
+        params.set("h264.deblock_beta_offset_qp_from", 0.0);
+        let everywhere = H264Params::from_overrides(&params);
+        assert_eq!(
+            everywhere
+                .deblock_control(FrameType::Inter, 20)
+                .beta_offset_div2,
+            2
+        );
     }
 
     #[test]

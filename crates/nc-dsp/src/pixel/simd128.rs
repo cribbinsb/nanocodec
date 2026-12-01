@@ -63,6 +63,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
+        hadamard_8x8: hadamard_8x8_tiles,
     }
 }
 
@@ -694,7 +695,7 @@ unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, ou
 /// rows of words (differences or samples, each within ±255).
 #[target_feature(enable = "simd128")]
 #[inline]
-fn rows_abs_sum<const N: usize>(mut d: [v128; 8]) -> u32 {
+pub(crate) fn rows_abs_sum<const N: usize>(mut d: [v128; 8]) -> u32 {
     let mut half = 1;
     while half < N {
         butterflies(&mut d, N, half);
@@ -765,4 +766,22 @@ unsafe fn sad_4x4_macroblock(
     // SAFETY: the row kernel's ISA is this module's (checked by the
     // dispatcher), and the slices satisfy the kernel contract.
     unsafe { super::macroblock_from_rows(sad_quads_8x8_row, luma, chroma) }
+}
+
+/// The transform of each 8x8 tile (`hadamard_tile`), one tile per set of
+/// eight vectors.
+#[target_feature(enable = "simd128")]
+unsafe fn hadamard_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    _h: usize,
+    out: &mut [super::HadamardTile8x8],
+) {
+    // SAFETY: the kernel contract holds and this function enables the ISA.
+    unsafe {
+        super::hadamard_tile::lanes::tiles_one_at_a_time::<crate::simd::simd128::I16x8>(
+            src, stride, w, out,
+        );
+    }
 }

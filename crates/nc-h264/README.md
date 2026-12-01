@@ -1,6 +1,6 @@
 # nanocodec-h264
 
-Nanocodec H.264 encoder backend for the shared engine, and an H.264 decoder for progressive Constrained Baseline, Main, High and High 10 streams (not yet interlaced streams or sizes above level 5.2).
+Nanocodec H.264 encoder backend for the shared engine, and an H.264 decoder (Baseline to High 4:4:4 Predictive, 8 to 14 bits, progressive and interlaced).
 
 What the decoder passes and every valid-stream feature it does not decode yet: [FAQ: Conformance](https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance).
 

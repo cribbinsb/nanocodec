@@ -160,6 +160,19 @@ impl References {
             return;
         };
         let held = self.pocs[long_term_slot];
+        if slot != long_term_slot
+            && plan.refresh.contains(long_term_slot)
+            && u32::from(poc.wrapping_sub(held)) >= 1 << self.poc_bits
+        {
+            // A picture replacing a long-term picture one whole LSB cycle
+            // old (the engine's age limit, `nc_encoder::MAX_REFERENCE_AGE`,
+            // equals the 8-bit cycle) could name it only by its own POC
+            // LSBs: it releases it unlisted (§8.3.2 marks it unused).
+            if let Some(base) = base {
+                self.push(base, false);
+            }
+            return;
+        }
         let held_distance = distance_to(long_term_slot);
         self.names_long_term = self.long_term_refs
             && (self.long_term_poc == Some(held)

@@ -17,16 +17,18 @@
 
 use crate::BitWriter;
 
-/// Bits kept free below the output window when the encoder starts.
-const INITIAL_BITS_LEFT: i32 = 23;
-/// Output a byte once fewer than this many free bits remain.
+/// Bits kept free below the output window when the encoder starts
+/// (55 free bits in a 64-bit `low` register, holding 5–6 whole bytes
+/// before flushing).
+const INITIAL_BITS_LEFT: i32 = 55;
+/// Output pending bytes once fewer than this many free bits remain.
 const BITS_LEFT_REFILL: i32 = 12;
 /// Initial `ivlCurrRange` (HEVC §9.3.5.2, H.266 §9.3.2.5).
 const INITIAL_RANGE: u32 = 510;
 /// Renormalisation is needed while the range is below this.
 const RANGE_RENORM: u32 = 256;
 /// Bits of `low` above the output window.
-const WINDOW_TOP: i32 = 24;
+const WINDOW_TOP: i32 = 56;
 /// A completed byte that a later carry could still change.
 const CARRY_PENDING: u32 = 0xff;
 
@@ -40,7 +42,7 @@ const RENORM_SHIFT: [u8; 32] = [
 pub struct CabacEncoder {
     /// Completed bytes.
     bytes: Vec<u8>,
-    low: u32,
+    low: u64,
     range: u32,
     bits_left: i32,
     /// Completed bytes not yet written: the first is `buffered_byte`, the
@@ -97,7 +99,7 @@ impl CabacEncoder {
             self.bits_left -= 1;
         } else {
             let shift = RENORM_SHIFT[(lps >> 3) as usize];
-            self.low = (self.low + self.range) << shift;
+            self.low = (self.low + u64::from(self.range)) << shift;
             self.range = lps << shift;
             self.bits_left -= i32::from(shift);
         }
@@ -110,10 +112,13 @@ impl CabacEncoder {
     pub fn encode_bypass(&mut self, value: u32, count: u32) {
         let mut remaining = count;
         while remaining > 0 {
-            let chunk = remaining.min(8);
+            debug_assert!(self.bits_left >= BITS_LEFT_REFILL);
+            // `bits_left >= 12`, so shifting up to 11 bits keeps `bits_left >= 1`
+            // (no u64 overflow) and lets constant `count <= 11` calls drop the loop.
+            let chunk = remaining.min(11);
             remaining -= chunk;
-            let bits = (value >> remaining) & ((1 << chunk) - 1);
-            self.low = (self.low << chunk) + self.range * bits;
+            let bits = u64::from((value >> remaining) & ((1_u32 << chunk) - 1));
+            self.low = (self.low << chunk) + u64::from(self.range) * bits;
             self.bits_left -= chunk as i32;
             self.flush_if_needed();
         }
@@ -124,7 +129,7 @@ impl CabacEncoder {
     pub fn encode_terminate(&mut self, bin: bool) {
         self.range -= 2;
         if bin {
-            self.low += self.range;
+            self.low += u64::from(self.range);
             self.low <<= 7;
             self.range = 2 << 7;
             self.bits_left -= 7;
@@ -143,13 +148,17 @@ impl CabacEncoder {
     /// slice's trailing bits.
     #[must_use]
     pub fn finish(mut self) -> BitWriter {
-        if self.low >> (32 - self.bits_left) != 0 {
+        if self.bits_left < WINDOW_TOP - 8 {
+            self.write_bytes();
+        }
+        let carry_shift = (64 - self.bits_left) as u32;
+        if self.low >> carry_shift != 0 {
             self.put_byte(self.buffered_byte + 1);
             while self.num_buffered_bytes > 1 {
                 self.put_byte(0);
                 self.num_buffered_bytes -= 1;
             }
-            self.low -= 1 << (32 - self.bits_left);
+            self.low -= 1_u64 << carry_shift;
         } else {
             if self.num_buffered_bytes > 0 {
                 self.put_byte(self.buffered_byte);
@@ -162,7 +171,7 @@ impl CabacEncoder {
         let bits = (WINDOW_TOP - self.bits_left) as u32;
         let mut out = BitWriter::new();
         out.put_bytes(&self.bytes);
-        out.put_bits(self.low >> 8, bits);
+        out.put_bits((self.low >> 8) as u32, bits);
         out
     }
 
@@ -181,30 +190,58 @@ impl CabacEncoder {
     #[inline]
     fn flush_if_needed(&mut self) {
         if self.bits_left < BITS_LEFT_REFILL {
-            self.write_byte();
+            self.write_bytes();
         }
     }
 
-    /// Move the top completed byte out of `low`, resolving carries.
-    fn write_byte(&mut self) {
-        let lead = self.low >> (WINDOW_TOP - self.bits_left);
-        self.bits_left += 8;
-        self.low &= u32::MAX >> self.bits_left;
-        if lead == CARRY_PENDING {
-            self.num_buffered_bytes += 1;
-        } else if self.num_buffered_bytes > 0 {
-            let carry = lead >> 8;
-            let byte = self.buffered_byte + carry;
-            self.buffered_byte = lead & 0xff;
-            self.put_byte(byte);
+    /// Move all completed whole bytes out of `low`, resolving carries.
+    #[cold]
+    #[inline(never)]
+    fn write_bytes(&mut self) {
+        let ready_bytes = ((WINDOW_TOP - 1 - self.bits_left) >> 3) as u32;
+        let ready_bits = ready_bytes * 8;
+        let kept_bits = (64 - self.bits_left) as u32 - ready_bits;
+        let output = self.low >> kept_bits;
+        let padded = output << (64 - ready_bits);
+        let inv = !padded;
+        let has_ff = (inv.wrapping_sub(0x0101_0101_0101_0101) & !inv & 0x8080_8080_8080_8080) != 0;
+        if !has_ff && self.num_buffered_bytes > 0 {
+            let carry = (output >> ready_bits) as u32;
+            self.put_byte(self.buffered_byte + carry);
             let filler = (CARRY_PENDING + carry) & 0xff;
             while self.num_buffered_bytes > 1 {
                 self.put_byte(filler);
                 self.num_buffered_bytes -= 1;
             }
-        } else {
+            let window = padded.to_be_bytes();
+            let count = ready_bytes as usize;
+            self.bytes.extend_from_slice(&window[..count - 1]);
+            self.buffered_byte = u32::from(window[count - 1]);
             self.num_buffered_bytes = 1;
-            self.buffered_byte = lead;
+            self.bits_left += ready_bits as i32;
+            self.low &= (1_u64 << kept_bits) - 1;
+            return;
+        }
+        while self.bits_left < WINDOW_TOP - 8 {
+            let lead = (self.low >> (WINDOW_TOP - self.bits_left)) as u32;
+            self.bits_left += 8;
+            self.low &= u64::MAX >> self.bits_left;
+            if lead == CARRY_PENDING {
+                self.num_buffered_bytes += 1;
+            } else if self.num_buffered_bytes > 0 {
+                let carry = lead >> 8;
+                let byte = self.buffered_byte + carry;
+                self.buffered_byte = lead & 0xff;
+                self.put_byte(byte);
+                let filler = (CARRY_PENDING + carry) & 0xff;
+                while self.num_buffered_bytes > 1 {
+                    self.put_byte(filler);
+                    self.num_buffered_bytes -= 1;
+                }
+            } else {
+                self.num_buffered_bytes = 1;
+                self.buffered_byte = lead;
+            }
         }
     }
 

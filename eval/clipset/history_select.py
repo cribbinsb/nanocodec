@@ -20,7 +20,7 @@ unknown (no cell).
     whose value is known;
   - the rate-behaviour stratum (the spread of per-clip BD-J across the encoders in the 0.6.0
     chart data) is NOT applied: the published 0.6.0 data holds no per-clip BD-J for these
-    sets (`web/results/data/chart.json` is per family), so it would need a new computation
+    sets (the pre-BP-3 chart data was per family), so it would need a new computation
     over the sealed set's points. Stated in HISTORY_SET;
   - each pick takes, over the datasets still short of PER_DATASET, the clip covering the most
     still-uncovered cells, ties broken by SHA-256 of SEED + name;

@@ -24,6 +24,9 @@ use super::warp::{PHASE_ROUND, PHASE_SHIFT, WARPED_FILTERS};
 use super::warp_kernels::{WARP_BLOCK, WINDOW_SIDE, WINDOW_STRIDE, WarpOut, WarpPhases};
 use crate::simd::avx2::I16x8;
 
+mod byte;
+pub(super) use byte::try_tile as try_byte;
+
 const HALF_TAPS: usize = 4;
 const LOOKUP_ROWS: usize = 16;
 const EVEN_DWORDS: u16 = 0x5555;

@@ -469,7 +469,7 @@ impl<C: Collect> Scan<'_, C> {
 
 /// Whether the 8x8 above-right of the block is already coded (libaom
 /// `has_top_right` for square blocks).
-fn has_top_right(mi_row: i32, mi_col: i32, size: i32) -> bool {
+pub(crate) fn has_top_right(mi_row: i32, mi_col: i32, size: i32) -> bool {
     let mask_row = mi_row & (SB_MI - 1);
     let mask_col = mi_col & (SB_MI - 1);
     if size > SB_MI {
@@ -828,6 +828,7 @@ mod tests {
                 BlockMode::Nearest
             },
             mv: Av1Mv { row, col },
+            filter: 0,
             tx: Log2Dims::square(size_log2_mi + MI_LOG2 as u8),
         }
     }

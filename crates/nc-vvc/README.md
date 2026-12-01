@@ -1,6 +1,6 @@
 # nanocodec-vvc
 
-Nanocodec H.266/VVC encoder backend for the shared engine, and a VVC Main 10 decoder (226 of 283 official H.266.1 conformance streams; not yet: reserved NAL types and layer ids above 0 are rejected, not ignored).
+Nanocodec H.266/VVC encoder backend for the shared engine, and a single-layer VVC decoder (Main 10, Main 10 4:4:4 and the 12-bit range extensions).
 
 What the decoder passes and every valid-stream feature it does not decode yet: [FAQ: Conformance](https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance).
 

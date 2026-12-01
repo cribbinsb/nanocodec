@@ -44,6 +44,8 @@ mod sgr_words;
 mod simd128;
 pub mod superres;
 mod wiener;
+#[cfg(target_arch = "x86_64")]
+mod wiener_icl;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod wiener_stripe;
 

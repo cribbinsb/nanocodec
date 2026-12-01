@@ -168,6 +168,7 @@ pub struct Dsp {
     end_of_block: crate::end_of_block::EobFn,
     end_of_block_wide: crate::end_of_block::WideEobFn,
     last_nonzero_wide: crate::end_of_block::WideEobFn,
+    vvc_dep_quant: crate::vvc_dep_quant::DepQuantFn,
     intra_estimate: crate::intra_estimate::StatsFn,
     analysis_stats: crate::analysis_stats::StatsFn,
     copies: crate::BlockCopy,
@@ -192,6 +193,7 @@ pub struct Dsp {
     vp9_intra: crate::vp9_intra::PredictFn,
     h264_intra_4x4: crate::h264_intra::four::Kernels,
     h264_intra_8x8: crate::h264_intra::PredictFn,
+    h264_intra_8x8_satd: crate::h264_intra::satd::SatdFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
     hevc_weight: crate::hevc_weight::WeightFn,
     high_precision: crate::mc::precision::HighPrecision8Fn,
@@ -219,6 +221,12 @@ impl Default for Dsp {
         Self::new()
     }
 }
+
+/// The samples of the largest rectangular VVC intra prediction (64x64),
+/// and of the size classes below it (up to 32x8, up to 32x32).
+const RECT_PREDICTION_SAMPLES: usize = 64 * 64;
+const SMALL_RECT_SAMPLES: usize = 256;
+const MEDIUM_RECT_SAMPLES: usize = 1024;
 
 impl Dsp {
     /// Kernels for the fastest ISA this CPU and build support.
@@ -258,6 +266,7 @@ impl Dsp {
         if isa == Isa::Sve2 {
             let mut dsp = Self::with_isa(Isa::Neon)?;
             dsp.isa = isa;
+            pixel::neon::install_sve2(&mut dsp.pixel);
             diff::neon::install_sve2(&mut dsp.diff);
             txfm::neon::install_sve2(&mut dsp.txfm);
             dsp.high.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa);
@@ -326,6 +335,7 @@ impl Dsp {
             end_of_block: crate::end_of_block::kernel(isa),
             end_of_block_wide: crate::end_of_block::wide_kernel::<true>(isa),
             last_nonzero_wide: crate::end_of_block::wide_kernel::<false>(isa),
+            vvc_dep_quant: crate::vvc_dep_quant::kernel(isa),
             intra_estimate: crate::intra_estimate::kernel(isa),
             analysis_stats: crate::analysis_stats::kernel(isa),
             copies: crate::BlockCopy::with_isa(isa).expect("supported copy ISA"),
@@ -350,6 +360,7 @@ impl Dsp {
             vp9_intra: crate::vp9_intra::kernel(isa),
             h264_intra_4x4: crate::h264_intra::four::Kernels::for_isa(isa),
             h264_intra_8x8: crate::h264_intra::kernel(isa),
+            h264_intra_8x8_satd: crate::h264_intra::satd::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
             hevc_weight: crate::hevc_weight::kernel(isa),
             high_precision: crate::mc::precision::kernel(isa),
@@ -376,6 +387,7 @@ impl Dsp {
     fn avx512() -> Option<Self> {
         let mut dsp = Self::with_isa(Isa::Avx2)?;
         dsp.isa = Isa::Avx512;
+        dsp.analysis_stats = crate::analysis_stats::kernel(Isa::Avx512);
         dsp.copies = crate::BlockCopy::with_isa(Isa::Avx512)?;
         let granite = crate::cpu::granite_rapids();
         deblock::avx512::install(&mut dsp.deblock, granite);
@@ -393,12 +405,12 @@ impl Dsp {
         diff::avx512::install(&mut dsp.diff);
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
-        if granite {
-            dsp.av1_forward = crate::av1_forward_simd::avx512_granite;
+        crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
+        dsp.av1_forward = if granite {
+            crate::av1_forward_simd::avx512_granite
         } else {
-            crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
-            dsp.av1_forward = crate::av1_forward::kernel(Isa::Avx512);
-        }
+            crate::av1_forward::kernel(Isa::Avx512)
+        };
         dsp.cfl_sse = crate::cfl_sse::kernels(Isa::Avx512);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         av2_txfm::avx512::install_typed(&mut dsp.av2_typed);
@@ -413,6 +425,7 @@ impl Dsp {
         dsp.vvc_refinement = crate::vvc_refinement::kernels(Isa::Avx512);
         dsp.vvc_mts = crate::vvc_mts::kernels(Isa::Avx512);
         dsp.h264_intra_8x8 = crate::h264_intra::kernel(Isa::Avx512);
+        dsp.h264_intra_8x8_satd = crate::h264_intra::satd::kernel(Isa::Avx512);
         dsp.av1_directional = crate::av1_intra::directional(Isa::Avx512);
         dsp.av1_smooth_paeth = crate::av1_intra::smooth_paeth(Isa::Avx512);
         dsp.nn = crate::nn::kernels(Isa::Avx512);
@@ -466,6 +479,17 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.isa.has_neon()
+            && crate::av1_intra::neon_filter::try_predict(
+                (edges.above_row(), edges.left_column(), edges.corner()),
+                (edges.size(), edges.size()),
+                mode.symbol(),
+                dst,
+            )
+        {
+            return;
+        }
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx512 {
             // SAFETY: the table was built for the full Ice Lake feature set.
@@ -630,6 +654,18 @@ impl Dsp {
         mode: crate::intra_prediction::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.isa.has_neon() {
+            let (above, left, corner) = edges.edges();
+            if crate::av1_intra::neon_filter::try_predict(
+                (above, left, corner),
+                edges.shape(),
+                mode.symbol(),
+                dst,
+            ) {
+                return;
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx512 {
             let (above, left, corner) = edges.edges();
@@ -1124,6 +1160,11 @@ impl Dsp {
     ///
     /// If a luma view is smaller than 16x16 or a chroma view than 8x8.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "two calls per H.264 macroblock; out of line its view checks and argument passing cost more than the kernel's setup (callgrind 2026-11-30)"
+    )]
+    #[inline(always)]
     pub fn macroblock_sad(
         &self,
         luma: (&PlaneView<'_>, &PlaneView<'_>),
@@ -1388,6 +1429,28 @@ impl Dsp {
         unsafe { (self.pixel.ac_energy_8x8)(src.data(), src.stride(), w, h, out) }
     }
 
+    /// The transform of each 8x8 tile of `src` into `out`, in raster
+    /// order, from which the SATD of a vertical, horizontal, DC or
+    /// quadrant-DC prediction follows exactly without predicting
+    /// ([`crate::HadamardTile8x8`]; the `pixel` module docs).
+    ///
+    /// # Panics
+    ///
+    /// If an edge of `src` is not a multiple of 8, or `out` does not hold
+    /// one entry per tile.
+    pub fn hadamard_8x8_tiles(&self, src: &PlaneView<'_>, out: &mut [crate::HadamardTile8x8]) {
+        let (w, h) = (src.width(), src.height());
+        assert!(
+            w.is_multiple_of(8) && h.is_multiple_of(8),
+            "Hadamard tiles: {w}x{h} is not whole 8x8 tiles"
+        );
+        assert_eq!(out.len(), (w / 8) * (h / 8), "one transform per tile");
+        // SAFETY: the view covers `w` x `h` samples, whole 8x8 tiles, with
+        // one output per tile (checked above), and the table matches a
+        // supported ISA (checked in `with_isa`).
+        unsafe { (self.pixel.hadamard_8x8)(src.data(), src.stride(), w, h, out) }
+    }
+
     /// Four independently normalized 8x8 SATDs of a 16x16 block, ordered
     /// top-left, top-right, bottom-left, bottom-right.
     ///
@@ -1457,7 +1520,7 @@ impl Dsp {
     /// Finish the statistics and static classification of one 8x8 block row.
     /// Inputs are moments and quadrant SADs from the corresponding sample
     /// kernels, including scaled even-row statistics. With no previous-frame
-    /// changes, every output has `sad_prev: None` and is non-static.
+    /// changes, every output has no previous SAD and is non-static.
     ///
     /// # Panics
     /// If the moment/output lengths differ or a change plane is too short.
@@ -2252,6 +2315,26 @@ impl Dsp {
         }
     }
 
+    /// The levels of a block (`levels`, raster order of its coded region,
+    /// unsigned) chosen by the four-state search, and the chosen path's cost
+    /// against the all-zero block (negative: worth coding); `None` when no
+    /// level pays.
+    ///
+    /// # Panics
+    /// If the block's scan, magnitudes or levels are shorter than its first
+    /// position needs.
+    pub fn vvc_dep_quant(
+        &self,
+        block: &crate::VvcDqBlock<'_>,
+        rates: &crate::VvcDqRates,
+        scratch: &mut crate::VvcDqScratch,
+        levels: &mut [u16],
+    ) -> Option<i64> {
+        assert!(block.first < block.positions.len() && levels.len() >= block.positions.len());
+        // SAFETY: the table holds this CPU's kernel (`kernel`).
+        unsafe { (self.vvc_dep_quant)(block, rates, scratch, levels) }
+    }
+
     /// [`Self::end_of_block`] of 32-bit `levels`, with the OR of their
     /// magnitudes (which exceeds an all-ones limit exactly when one
     /// magnitude does).
@@ -2317,8 +2400,8 @@ impl Dsp {
     }
 
     /// Squared error of the `src` view (any shape in `cfl_sse::SHAPES`:
-    /// squares and 2:1 rectangles with sides 4, 8 or 16) against its AV1
-    /// chroma-from-luma (`CfL`) prediction from `ac` (row-major, each within
+    /// squares and 2:1 rectangles with sides 4, 8 or 16, and 32x32) against
+    /// its chroma-from-luma (`CfL`) prediction from `ac` (row-major, each within
     /// `cfl_sse::MAX_AC`), `dc` and `alpha` (within `cfl_sse::MAX_ALPHA`)
     /// (`cfl_sse` module docs).
     ///
@@ -2340,23 +2423,38 @@ impl Dsp {
                 .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
         );
         // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
-        // width is 4, 8 or 16 and `src` / `ac` cover `width * height`.
+        // width is 4, 8, 16 or 32 and `src` / `ac` cover `width * height`.
         unsafe { (self.cfl_sse.sse)(src.data(), src.stride(), ac, width, height, dc, alpha) }
     }
 
-    /// Fused `CfL` slope search over `0, +1, -1, ..., +MAX_ALPHA, -MAX_ALPHA`
+    /// Fused `CfL` slope search over `0, +1, -1, ..., +max_alpha, -max_alpha`
     /// returning `(dc_sse, best_sse, best_alpha)` with strict `<`
-    /// tie-breaking, matching `cfl_sse` over every slope.
+    /// tie-breaking, matching `cfl_sse` over every slope. `max_alpha` is the
+    /// codec's largest coded magnitude (AV1 16, AV2 8).
     ///
     /// # Panics
     ///
-    /// If the view's shape is not in `cfl_sse::SHAPES`, or `ac` is short.
+    /// If the view's shape is not in `cfl_sse::SHAPES`, `ac` is short, or
+    /// `max_alpha` is not a positive multiple of `cfl_sse::ALPHA_GROUP` up to
+    /// `cfl_sse::MAX_ALPHA`.
     #[must_use]
-    pub fn cfl_best_alpha(&self, src: &PlaneView<'_>, ac: &[i16], dc: u8) -> (u32, u32, i8) {
+    pub fn cfl_best_alpha(
+        &self,
+        src: &PlaneView<'_>,
+        ac: &[i16],
+        dc: u8,
+        max_alpha: i8,
+    ) -> (u32, u32, i8) {
         let (width, height) = (src.width(), src.height());
         assert!(
             crate::cfl_sse::SHAPES.contains(&(width, height)),
             "CfL shape {width}x{height} is not supported"
+        );
+        assert!(
+            max_alpha > 0
+                && max_alpha <= crate::cfl_sse::MAX_ALPHA
+                && max_alpha % crate::cfl_sse::ALPHA_GROUP == 0,
+            "CfL slope bound {max_alpha}"
         );
         assert!(ac.len() >= width * height, "CfL AC slice too short");
         debug_assert!(
@@ -2365,8 +2463,10 @@ impl Dsp {
                 .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
         );
         // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
-        // width is 4, 8 or 16 and `src` / `ac` cover `width * height`.
-        unsafe { (self.cfl_sse.best_alpha)(src.data(), src.stride(), ac, width, height, dc) }
+        // width is 4, 8, 16 or 32 and `src` / `ac` cover `width * height`.
+        unsafe {
+            (self.cfl_sse.best_alpha)(src.data(), src.stride(), ac, width, height, dc, max_alpha)
+        }
     }
 
     /// `dst = clamp(dst + residual, 0, 255)` over the whole view: the
@@ -2559,28 +2659,45 @@ impl Dsp {
     ) {
         const SIZE: usize = 4;
         assert!(matches!(sec, 0 | 1 | 2 | 4), "CDEF strength out of range");
-        assert!(
-            dst.width() >= src.width() && dst.height() >= src.height(),
-            "CDEF destination smaller than the plane"
-        );
+        if blocks.is_empty() {
+            return;
+        }
+        // Checks the destination covers the plane, and filters the blocks
+        // that do not go through `pair`, one at a time as they come.
+        let plane = CdefPlane::new(self, SIZE, src, dst);
         let reach = crate::CDEF_PADDING;
         let (width, height) = (src.width(), src.height());
         let filled_rows = src.filled_rows();
         let dst_stride = dst.stride();
         let mut by_strength: [Option<CdefArgs>; 16] = [None; 16];
-        let mut singles = Vec::new();
         let mut waiting: Option<CdefBlock> = None;
         let dst_data = dst.data_mut();
+        let filter_single =
+            |block: CdefBlock, by_strength: &mut [Option<CdefArgs>; 16], dst_data: &mut [u8]| {
+                assert!(block.pri <= 15, "CDEF strength out of range");
+                let args = by_strength[usize::from(block.pri)]
+                    .get_or_insert_with(|| CdefArgs::new(block.pri, sec, 0, damping))
+                    .with_dir(block.dir);
+                plane.filter((block.x, block.y), &args, dst_data);
+            };
         for &block in blocks {
             let (x, y) = (block.x, block.y);
-            let interior =
-                x >= reach && y >= reach && x + SIZE + reach <= width && y + SIZE + reach <= height;
+            // Overflow-checked: a block near `usize::MAX` is not interior.
+            let interior = x >= reach
+                && y >= reach
+                && crate::bounds::span_within(x, SIZE + reach, width)
+                && crate::bounds::span_within(y, SIZE + reach, height);
             if !interior {
-                singles.push(block);
+                filter_single(block, &mut by_strength, dst_data);
                 continue;
             }
             match waiting.take() {
-                Some(first) if first.pri == block.pri => {
+                // The pair kernel writes through two pointers at once, so
+                // the two blocks must not overlap (a list may repeat one).
+                Some(first)
+                    if first.pri == block.pri
+                        && (first.x.abs_diff(x) >= SIZE || first.y.abs_diff(y) >= SIZE) =>
+                {
                     assert!(block.pri <= 15, "CDEF strength out of range");
                     assert!(
                         first.y.max(y) + SIZE + reach <= filled_rows,
@@ -2594,8 +2711,9 @@ impl Dsp {
                     // tap lies inside the plane rows `src.samples()` holds
                     // (checked above, and by the kernel's window checks).
                     // Both blocks lie inside the plane `dst_data` views
-                    // (`dst` is at least the source's size) and are
-                    // distinct 4x4 blocks of the list, so the two
+                    // (`dst` is at least the source's size, checked by
+                    // `CdefPlane::new`) and are at least 4 apart in a
+                    // coordinate (the match guard), so the two
                     // destinations do not overlap and `dst_data` is not
                     // otherwise used during the call.
                     unsafe {
@@ -2614,13 +2732,16 @@ impl Dsp {
                     }
                 }
                 unpaired => {
-                    singles.extend(unpaired);
+                    if let Some(first) = unpaired {
+                        filter_single(first, &mut by_strength, dst_data);
+                    }
                     waiting = Some(block);
                 }
             }
         }
-        singles.extend(waiting);
-        self.cdef_filter_each_block(SIZE, src, &singles, sec, damping, dst);
+        if let Some(last) = waiting {
+            filter_single(last, &mut by_strength, dst_data);
+        }
     }
 
     /// [`Dsp::cdef_filter_blocks`] one block at a time.
@@ -2710,8 +2831,8 @@ impl Dsp {
         assert!(
             x >= reach
                 && y >= reach
-                && x + size + reach <= src.width()
-                && y + size + reach <= src.height(),
+                && crate::bounds::span_within(x, size + reach, src.width())
+                && crate::bounds::span_within(y, size + reach, src.height()),
             "CDEF block within {reach} samples of the plane's edge"
         );
         assert!(
@@ -3560,29 +3681,89 @@ impl Dsp {
         (x, y): (usize, usize),
         edges: &H264MbEdges,
     ) {
-        let position = |vertical: bool, offset: usize| {
-            if vertical {
-                (x + offset, y)
-            } else {
-                (x, y + offset)
-            }
-        };
-        let same_geometry =
-            (u.width(), u.height(), u.stride()) == (v.width(), v.height(), v.stride());
+        let (width, height, stride) = (u.width(), u.height(), u.stride());
+        let same_geometry = (width, height, stride) == (v.width(), v.height(), v.stride());
         if same_geometry {
-            // Planes are independent, so filtering each edge in both
-            // before the next keeps every plane's own edge order.
-            h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
-                let pos = position(vertical, offset);
-                let edge = h264_chroma_edge(u, pos, vertical, e);
-                // SAFETY: the table matches this CPU; `h264_chroma_edge`
-                // checked the edge against `u`, whose geometry `v` shares.
-                unsafe { (self.deblock.chroma_pair)(u.data_mut(), v.data_mut(), &edge) }
-            });
+            #[cfg(target_arch = "x86_64")]
+            {
+                // Standard 4:2:0 edges lie at offsets zero and four. One
+                // footprint test covers both interior edges and the marked
+                // outer edges on both planes.
+                const STANDARD_CHROMA_EDGES: u8 = 0x55;
+                let full_block = edges.mask & !STANDARD_CHROMA_EDGES == 0
+                    && x.checked_add(8).is_some_and(|end| end <= width)
+                    && y.checked_add(8).is_some_and(|end| end <= height)
+                    && (edges.mask & 0x01 == 0 || x >= 4)
+                    && (edges.mask & 0x10 == 0 || y >= 2);
+                if full_block {
+                    let base = y * stride + x;
+                    let pair = self.deblock.chroma_pair;
+                    let [vertical, horizontal] = &edges.edges;
+                    let u = u.data_mut();
+                    let v = v.data_mut();
+                    // SAFETY: the macroblock check covers every marked edge
+                    // of both planes and the selected table matches this CPU.
+                    unsafe {
+                        if edges.mask & 0x01 != 0 {
+                            filter_h264_chroma_pair(pair, u, v, (base, 1, stride), &vertical[0]);
+                        }
+                        if edges.mask & 0x04 != 0 {
+                            filter_h264_chroma_pair(
+                                pair,
+                                u,
+                                v,
+                                (base + 4, 1, stride),
+                                &vertical[2],
+                            );
+                        }
+                        if edges.mask & 0x10 != 0 {
+                            filter_h264_chroma_pair(pair, u, v, (base, stride, 1), &horizontal[0]);
+                        }
+                        if edges.mask & 0x40 != 0 {
+                            filter_h264_chroma_pair(
+                                pair,
+                                u,
+                                v,
+                                (base + 4 * stride, stride, 1),
+                                &horizontal[2],
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+            self.h264_deblock_mb_chroma_checked_pair(u, v, (x, y), edges);
             return;
         }
         self.h264_deblock_mb_chroma_plane(u, (x, y), edges);
         self.h264_deblock_mb_chroma_plane(v, (x, y), edges);
+    }
+
+    #[cfg_attr(target_arch = "x86_64", cold, inline(never))]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(clippy::inline_always, reason = "retain the existing checked dispatch"),
+        inline(always)
+    )]
+    fn h264_deblock_mb_chroma_checked_pair(
+        &self,
+        u: &mut PlaneViewMut<'_>,
+        v: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        edges: &H264MbEdges,
+    ) {
+        // Filtering both planes at each edge preserves both planes' order.
+        h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
+            let pos = if vertical {
+                (x + offset, y)
+            } else {
+                (x, y + offset)
+            };
+            let edge = h264_chroma_edge(u, pos, vertical, e);
+            // SAFETY: the table matches this CPU; the caller checked that
+            // both planes share dimensions and stride.
+            unsafe { (self.deblock.chroma_pair)(u.data_mut(), v.data_mut(), &edge) }
+        });
     }
 
     /// Filter every edge of one H.264 4:2:0 chroma macroblock (8x8 at
@@ -3870,6 +4051,11 @@ impl Dsp {
     /// # Panics
     ///
     /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    #[allow(
+        clippy::inline_always,
+        reason = "per row of the shared zero-residual test; out of line its checks and dispatch were ~60 x86 instructions a call (callgrind 2026-11-30)"
+    )]
+    #[inline(always)]
     pub fn variance_8x8_row(
         &self,
         src: &PlaneView<'_>,
@@ -4006,7 +4192,7 @@ impl Dsp {
     pub fn av1_forward_dct(&self, size: DctSize, residual: &[i16], stride: usize, out: &mut [i16]) {
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride),
+            crate::bounds::covers_rect(residual.len(), stride, n, n),
             "residual of {} values at stride {stride} does not cover {n}x{n}",
             residual.len()
         );
@@ -4045,7 +4231,8 @@ impl Dsp {
         };
         let coded = side.min(32);
         assert!(
-            square_i16_covers(side, residual.len(), stride) && out.len() >= coded * coded,
+            crate::bounds::covers_rect(residual.len(), stride, side, side)
+                && out.len() >= coded * coded,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_low[index] {
@@ -4085,7 +4272,7 @@ impl Dsp {
         };
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
+            crate::bounds::covers_rect(residual.len(), stride, n, n) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4112,7 +4299,8 @@ impl Dsp {
             _ => panic!("raster low-frequency forward of a {side}x{side} block"),
         };
         assert!(
-            square_i16_covers(side, residual.len(), stride) && out.len() >= side * side,
+            crate::bounds::covers_rect(residual.len(), stride, side, side)
+                && out.len() >= side * side,
             "AV1 forward DCT slices do not cover {side}x{side}"
         );
         if let Some(low) = self.txfm.forward_dct_raster_low[index] {
@@ -4140,7 +4328,7 @@ impl Dsp {
     ) {
         let n = size.side();
         assert!(
-            square_i16_covers(n, residual.len(), stride) && out.len() >= n * n,
+            crate::bounds::covers_rect(residual.len(), stride, n, n) && out.len() >= n * n,
             "AV1 forward DCT slices do not cover {n}x{n}"
         );
         // SAFETY: the table matches a supported ISA; the slices cover the
@@ -4435,7 +4623,7 @@ impl Dsp {
         assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
         let (width, height) = (tx.width(), tx.height());
         assert!(
-            stride >= width && residual.len() >= (height - 1) * stride + width,
+            crate::bounds::covers_rect(residual.len(), stride, width, height),
             "residual of {} values at stride {stride} does not cover {width}x{height}",
             residual.len()
         );
@@ -4466,7 +4654,7 @@ impl Dsp {
     /// than 1024.
     pub fn av1_forward_dct_64(&self, residual: &[i16], stride: usize, out: &mut [i16]) {
         assert!(
-            square_i16_covers(64, residual.len(), stride),
+            crate::bounds::covers_rect(residual.len(), stride, 64, 64),
             "residual of {} values at stride {stride} does not cover 64x64",
             residual.len()
         );
@@ -5212,7 +5400,7 @@ impl Dsp {
         let (w, h) = (4 * blocks_wide, 4 * (out.len() / blocks_wide));
         if h > 0 {
             assert!(
-                stride >= w && residual.len() >= (h - 1) * stride + w,
+                crate::bounds::covers_rect(residual.len(), stride, w, h),
                 "residual of {} values at stride {stride} does not cover {w}x{h}",
                 residual.len()
             );
@@ -5409,6 +5597,15 @@ impl Dsp {
         // SAFETY: at most 64 levels (checked above); the table matches a
         // supported ISA (checked in `with_isa`).
         unsafe { (self.codec_txfm.nonzero_mask)(levels) }
+    }
+
+    /// Bit `i` set when the coefficient at H.264 4×4 frame scan index
+    /// `i` is non-zero. The input block is in raster order.
+    #[must_use]
+    pub fn h264_scan_mask_4x4(&self, levels: &[i16; 16]) -> u16 {
+        // SAFETY: the fixed array covers the full coefficient block and
+        // the table matches the CPU's supported ISA.
+        unsafe { (self.codec_txfm.h264_scan_mask_4x4)(levels) }
     }
 
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
@@ -5903,18 +6100,9 @@ impl Dsp {
 /// Panics unless an `i16` slice of `len` covers `n` rows of `n` at `stride`.
 fn check_square_i16(n: usize, len: usize, stride: usize) {
     assert!(
-        square_i16_covers(n, len, stride),
+        crate::bounds::covers_rect(len, stride, n, n),
         "residual of {len} values at stride {stride} does not cover {n}x{n}"
     );
-}
-
-/// Whether a residual slice covers a nonempty square at the given stride.
-fn square_i16_covers(n: usize, len: usize, stride: usize) -> bool {
-    stride >= n
-        && (n - 1)
-            .checked_mul(stride)
-            .and_then(|last| last.checked_add(n))
-            .is_some_and(|span| span <= len)
 }
 
 /// Panics unless `len` holds an `n`x`n` block of coefficients.
@@ -5965,12 +6153,6 @@ fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
     );
 }
 
-/// An `i16` buffer of `len` values at `stride` must cover the block.
-#[allow(
-    clippy::inline_always,
-    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
-)]
-#[inline(always)]
 /// The taps of a mixed-family AV1 block: each direction's filter for its
 /// block edge, at its phase.
 fn av1_mixed_taps(
@@ -6023,7 +6205,7 @@ fn sample_buffers_cover(
     let covers = |len: usize, stride: usize, (w, h): (usize, usize)| {
         // The product can fit usize while adding the final row wraps it.
         // Validate the entire exclusive tail before entering raw kernels.
-        crate::block_copy::covers_rect(len, stride, w, h)
+        crate::bounds::covers_rect(len, stride, w, h)
     };
     covers(src_len, src_stride, (w + extra, h + extra))
         && covers(dst_len, dst_stride, (w, h))
@@ -6031,28 +6213,37 @@ fn sample_buffers_cover(
         && frac_y < filter.positions()
 }
 
+/// An `i16` buffer of `len` values at `stride` must cover the block.
+#[allow(
+    clippy::inline_always,
+    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
+)]
+#[inline(always)]
 pub(crate) fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
     let (w, h) = (size.width(), size.height());
     assert!(
-        crate::block_copy::covers_rect(len, stride, w, h),
+        crate::bounds::covers_rect(len, stride, w, h),
         "{what} buffer of {len} values at stride {stride} does not cover {w}x{h}"
     );
 }
 
 /// A source/reference view pair as a kernel's slices and strides.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "per-macroblock checks; out of line they measured ~87 instructions a call (callgrind 2026-11-30)"
+)]
+#[inline(always)]
 fn macroblock_pairs<'a>(
     luma: (&PlaneView<'a>, &PlaneView<'a>),
-    chroma: [(&PlaneView<'a>, &PlaneView<'a>); 2],
+    [u, v]: [(&PlaneView<'a>, &PlaneView<'a>); 2],
 ) -> (pixel::BlockPair<'a>, [pixel::BlockPair<'a>; 2]) {
     let size = BlockSize::new(16, 16).expect("16x16 is a block size");
     check_covers(size, luma.0, "source");
     check_covers(size, luma.1, "reference");
-    for (src, rf) in chroma {
-        check_covers_row(1, src, "source");
-        check_covers_row(1, rf, "reference");
+    for view in [u.0, u.1, v.0, v.1] {
+        check_covers_row(1, view, "chroma");
     }
-    (pair(luma), chroma.map(pair))
+    (pair(luma), [pair(u), pair(v)])
 }
 
 fn pair<'a>((src, rf): (&PlaneView<'a>, &PlaneView<'a>)) -> crate::pixel::BlockPair<'a> {
@@ -6165,15 +6356,7 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
     tc0: [u8; 4],
     (alpha, beta): (u8, u8),
 ) -> Edge {
-    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
-    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
-    let packed = u32::from_ne_bytes(bs);
-    // An input byte >= 8 already has a high bit. Otherwise adding three
-    // to each byte never carries and sets a high bit exactly at 5..=7.
-    assert!(
-        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
-        "bS above 4"
-    );
+    validate_h264_strengths(bs);
     // Selects and non-short-circuit tests: callers alternate vertical and
     // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
@@ -6203,6 +6386,49 @@ pub(crate) fn deblock_edge<T: nc_common::Sample>(
         beta: i16::from(beta),
         tc0: tc0.map(i16::from),
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+/// Filter one chroma edge after validating the complete macroblock footprint.
+///
+/// # Safety
+/// The caller must supply the validated footprint and a supported table.
+#[allow(
+    clippy::inline_always,
+    reason = "avoid reconstructing the plane slices per edge"
+)]
+#[inline(always)]
+unsafe fn filter_h264_chroma_pair(
+    pair: crate::deblock::ChromaPairFn,
+    u: &mut [u8],
+    v: &mut [u8],
+    (base, across, along): (usize, usize, usize),
+    e: &H264EdgeParams,
+) {
+    validate_h264_strengths(e.bs);
+    let edge = Edge {
+        base,
+        across,
+        along,
+        bs: e.bs,
+        alpha: i16::from(e.alpha),
+        beta: i16::from(e.beta),
+        tc0: e.tc0.map(i16::from),
+    };
+    // SAFETY: the caller guarantees both footprints and the table.
+    unsafe { pair(u, v, &edge) }
+}
+
+fn validate_h264_strengths(bs: [u8; 4]) {
+    const HIGH_BITS: u32 = u32::from_ne_bytes([0xf8; 4]);
+    const STRENGTH_BIAS: u32 = u32::from_ne_bytes([3; 4]);
+    let packed = u32::from_ne_bytes(bs);
+    // An input byte >= 8 already has a high bit. Otherwise adding three
+    // to each byte never carries and sets a high bit exactly at 5..=7.
+    assert!(
+        (packed | packed.wrapping_add(STRENGTH_BIAS)) & HIGH_BITS == 0,
+        "bS above 4"
+    );
 }
 
 /// `if cond { a } else { b }` by mask, with no branch: the deblocking
@@ -7087,21 +7313,23 @@ impl Dsp {
         self.h264_intra_4x4.predict(refs, mode)
     }
 
-    /// Score the vertical, horizontal and DC 4×4 predictions by SATD in
-    /// mode order. Returns `None` when the selected table has
-    /// no combined kernel or either border is unavailable.
+    /// The SATD of all nine H.264 4×4 intra predictions against the 4×4
+    /// source `src`, by `Intra4x4PredMode`: each equals [`Self::satd`] of
+    /// the mode's prediction ([`Self::h264_intra_4x4`]). One call per
+    /// block shares the border and the transform work across the modes.
+    /// Modes the neighbours do not allow get a value to ignore.
     ///
     /// # Panics
     ///
-    /// If a combined call is selected and the source is smaller than 4×4.
+    /// If `src` is smaller than 4×4.
     #[must_use]
     #[inline]
-    pub fn h264_intra_4x4_axial_satd(
+    pub fn h264_intra_4x4_satd_all(
         &self,
         src: &PlaneView<'_>,
         refs: &crate::H264Intra4x4Refs,
-    ) -> Option<[u32; 3]> {
-        crate::h264_intra::four::axial_satd(self.isa, src, refs)
+    ) -> [u32; 9] {
+        self.h264_intra_4x4.satd_all(src, refs)
     }
 
     /// Predict one H.264 4×4 intra mode from its raw border.
@@ -7128,6 +7356,30 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within the fixed-size border and output.
         unsafe { (self.h264_intra_8x8)(refs, mode, out) }
+    }
+
+    /// The 8x8 SATD ([`Self::satd`]) of each H.264 `Intra_8x8` mode's
+    /// prediction from `refs` against `src`, indexed by `Intra8x8PredMode`,
+    /// in one call: the encoder's mode ranking. Modes `refs` does not allow
+    /// ([`crate::H264Intra8x8Refs::allows`]) get unspecified values.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 8x8.
+    #[must_use]
+    pub fn h264_intra_8x8_satd(
+        &self,
+        refs: &crate::H264Intra8x8Refs,
+        src: &PlaneView<'_>,
+    ) -> [u32; 9] {
+        check_covers(
+            BlockSize::new(8, 8).expect("8x8 is a kernel size"),
+            src,
+            "source",
+        );
+        // SAFETY: the view covers 8x8 (checked above) and the table matches
+        // the checked CPU ISA.
+        unsafe { (self.h264_intra_8x8_satd)(refs, src.data().as_ptr(), src.stride()) }
     }
 
     /// HEVC angular intra lines (§8.4.4.2.6) of an `n`x`n` block: `refs[n +
@@ -7381,7 +7633,7 @@ impl Dsp {
             unsafe {
                 (self.vvc_intra)(width, mode, top, left, corner, false, out);
             }
-        } else {
+        } else if self.isa() == Isa::Scalar {
             crate::vvc_intra::rectangular::predict(
                 width,
                 height,
@@ -7392,6 +7644,42 @@ impl Dsp {
                 out,
                 BitDepth::EIGHT,
             );
+        } else {
+            // Rectangles have no 8-bit lane kernel: the 16-bit lane one
+            // predicts at 8 bits (its samples fit a byte) and is narrowed.
+            // The scalar reference cost 75 % of the extra instructions of
+            // VVC's key shape search (docs/handoff/vvc.md "Intra multi-type
+            // tree").
+            let mut rect = |wide: &mut [u16]| {
+                // SAFETY: `check_rect` validated dimensions, mode, reference
+                // range and slice bounds; the table matches the selected ISA.
+                unsafe {
+                    (self.high.vvc_recon.intra_rect)(
+                        width,
+                        height,
+                        mode,
+                        top,
+                        left,
+                        corner,
+                        wide,
+                        BitDepth::EIGHT,
+                    );
+                }
+                // The kernel clips to the 8-bit maximum: every value fits.
+                for (sample, &value) in out.iter_mut().zip(wide.iter()) {
+                    *sample = value as u8;
+                }
+            };
+            // A buffer of the block's size class: zeroing the largest one
+            // on every call cost more than the prediction (callgrind).
+            let area = width * height;
+            if area <= SMALL_RECT_SAMPLES {
+                rect(&mut [0u16; SMALL_RECT_SAMPLES][..area]);
+            } else if area <= MEDIUM_RECT_SAMPLES {
+                rect(&mut [0u16; MEDIUM_RECT_SAMPLES][..area]);
+            } else {
+                rect(&mut [0u16; RECT_PREDICTION_SAMPLES][..area]);
+            }
         }
     }
 
@@ -8207,10 +8495,12 @@ impl Dsp {
             src.width() >= w && src.height() >= h,
             "copy source too small"
         );
-        // SAFETY: both validated views cover the rectangle and the ISA was checked.
-        unsafe {
-            (self.copies.copy)(src.data(), src.stride(), dst.data_mut(), ds, w, h);
+        if w == 0 || h == 0 {
+            return;
         }
+        let kernel = self.copies.plain_kernel(w);
+        // SAFETY: both validated views cover the rectangle and the ISA was checked.
+        unsafe { kernel(src.data(), src.stride(), dst.data_mut(), ds, w, h) };
     }
 }
 

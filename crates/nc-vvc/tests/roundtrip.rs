@@ -342,11 +342,15 @@ fn large_transforms_roundtrip_and_code_smooth_pictures_in_fewer_bytes() {
     // above frequency 32 that a 64-point unit zeroes out (H.266 §7.4.11.x),
     // so the planner prices the zero-out and the streams cost about the same
     // (1720 against 1711 bytes): it must round-trip, but need not be smaller.
-    // Before 2026-11-19 a QP floor kept 64-point units off at QP 4 and 22;
-    // QP 22 now codes them and must save bytes.
-    let near_lossless = 4;
-    stream_bytes(1., 64., near_lossless);
-    for qp in [22, 37, 51] {
+    // Before 2026-11-19 a QP floor kept 64-point units off at QP 4 and 22.
+    // QP 22 codes them but, since the chroma QP offset -3 (2026-12-01), need
+    // not save bytes on this gradient either: its finer chroma makes the 64x64
+    // CU's chroma cost more than the 64-point luma unit saves (813 against
+    // 802 bytes); QP 37 and 51 still save (313 against 366, 262 against 275).
+    for qp in [4, 22] {
+        stream_bytes(1., 64., qp);
+    }
+    for qp in [37, 51] {
         assert!(
             stream_bytes(1., 64., qp) < stream_bytes(0., 64., qp),
             "qp {qp}"
@@ -458,6 +462,110 @@ fn rd_split_streams_reconstruct_exactly_and_differ() {
 }
 
 #[test]
+fn intra_multi_type_tree_streams_reconstruct_exactly() {
+    // Rectangular intra CUs (`vvc.intra_mtt`) on key pictures, chosen by the
+    // key RD search's shapes or at random, beside inter-slice shapes:
+    // every stream decodes on our own-stream path to the encoder's
+    // reconstruction (rectangular references, wide angles, chroma).
+    for ((w, h), intra_mtt, ctu) in [(66, 34), (192, 136)].into_iter().flat_map(|size| {
+        [1., 2.]
+            .into_iter()
+            .flat_map(move |mtt| [32., 64.].map(|ctu| (size, mtt, ctu)))
+    }) {
+        let mut streams = Vec::new();
+        // (seed, inter mtt, key RD search, its shapes everywhere, key-plan
+        // shape ratio, the cheap shape trials: inherited directions and the
+        // direction gate): the search's shapes, planned shapes coded as
+        // planned, planned shapes under the search, random shapes, cheap
+        // shape trials.
+        let runs: [(f32, f32, f32, f32, f32, bool); 6] = [
+            (0., 0., 1., 1., 0., false),
+            (0., 2., 0., 0., 1.2, false),
+            (0., 0., 1., 0., 1.2, false),
+            (5., 0., 1., 1., 0., false),
+            (9., 2., 1., 1., 0., false),
+            (0., 0., 1., 1., 0., true),
+        ];
+        for (seed, mtt, rd, shapes, ratio, cheap) in runs {
+            let mut c = config(w, h, 32);
+            c.intra_period = 2;
+            c.params.set("vvc.ctu_size", ctu);
+            c.block_log2 = (ctu as usize).ilog2() as u8;
+            c.params.set("vvc.intra_mtt", intra_mtt);
+            c.params.set("vvc.mtt", mtt);
+            c.params.set("planner.key_rd_split", rd);
+            c.params.set("planner.key_rd_shapes", shapes);
+            c.params.set("planner.key_shape_ratio", ratio);
+            if cheap {
+                c.params.set("vvc.shape_inherited_modes", 2.);
+                c.params.set("vvc.shape_rd_candidates", 3.);
+                c.params.set("vvc.split_inherited_modes", 2.);
+                c.params.set("planner.key_rd_shape_gradient", 1.);
+            }
+            c.params.set("debug.random_decisions", seed);
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = Decoder::new();
+            let mut stream = Vec::new();
+            for frame in 0..4 {
+                let packet = encoder.encode(&shearing_texture(w, h, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "{w}x{h} intra mtt {intra_mtt} ctu {ctu} seed {seed} mtt {mtt} rd {rd} ratio {ratio} cheap {cheap} frame {frame}"
+                );
+                stream.extend(packet.data);
+            }
+            streams.push(stream);
+        }
+        let mut c = config(w, h, 32);
+        c.intra_period = 2;
+        c.params.set("vvc.ctu_size", ctu);
+        c.block_log2 = (ctu as usize).ilog2() as u8;
+        c.params.set("planner.key_rd_split", 1.);
+        c.params.set("planner.key_rd_shapes", 1.);
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+        let quadtree: Vec<u8> = (0..4)
+            .flat_map(|frame| encoder.encode(&shearing_texture(w, h, frame)).data)
+            .collect();
+        // The runs with the key RD search, against it without shapes.
+        for index in [0, 2, 5] {
+            assert_ne!(
+                streams[index], quadtree,
+                "{w}x{h} intra mtt {intra_mtt} ctu {ctu} run {index}: no shape was coded"
+            );
+        }
+    }
+}
+
+#[test]
+fn cu_pricing_screens_rectangular_leaves_without_panicking() {
+    // The CU pricing's intra screen (`decision.cu_price_screen_ratio`) runs
+    // before the trial that rejects multi-type tree leaves: the backend's
+    // screen must decline rectangular CUs instead of measuring a square.
+    let (w, h) = (192, 136);
+    for mtt in [1., 2.] {
+        let mut c = config(w, h, 32);
+        c.intra_period = 8;
+        c.params.set("vvc.mtt", mtt);
+        c.params.set("decision.cu_price_error_lambdas", 0.01);
+        c.params.set("decision.cu_price_intra_ratio", 0.);
+        c.params.set("decision.cu_price_screen_ratio", 8.);
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+        let mut decoder = Decoder::new();
+        for frame in 0..4 {
+            let packet = encoder.encode(&shearing_texture(w, h, frame));
+            let decoded = decoder.decode(&packet.data).unwrap();
+            assert_eq!(
+                bytes(&decoded),
+                bytes(encoder.reconstruction()),
+                "mtt {mtt} frame {frame}"
+            );
+        }
+    }
+}
+
+#[test]
 fn block_qp_streams_reconstruct_exactly_and_differ() {
     let (w, h) = (192, 136);
     for (qp, intra_period) in [(4, 1), (30, 3), (49, 3)] {
@@ -483,6 +591,39 @@ fn block_qp_streams_reconstruct_exactly_and_differ() {
             sizes.push(total);
         }
         assert_ne!(sizes[0], sizes[1], "QP{qp}: AQ changed nothing");
+    }
+}
+
+/// The AMVR search (`vvc.amvr_search`, whole and four samples, with and
+/// without its gate) decodes to the reconstruction. (These small synthetic
+/// pictures rarely make a coarse vector win; real content does, which the
+/// landing conformance arm `amvr` codes and checks against `VVdeC` and ffmpeg.)
+#[test]
+fn amvr_search_streams_reconstruct_exactly() {
+    let (w, h) = (192, 136);
+    for params in [
+        &[("vvc.amvr_search", 1.0)][..],
+        &[("vvc.amvr_search", 2.0)],
+        &[("vvc.amvr_search", 2.0), ("vvc.amvr_search_min_mvd", 1.0)],
+    ] {
+        for qp in [30, 45] {
+            let mut c = config(w, h, qp);
+            c.intra_period = 8;
+            for &(name, value) in params {
+                c.params.set(name, value);
+            }
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..6 {
+                let packet = encoder.encode(&shearing_texture(w, h, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "{params:?} QP{qp} frame {frame}"
+                );
+            }
+        }
     }
 }
 

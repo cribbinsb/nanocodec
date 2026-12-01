@@ -71,18 +71,24 @@ impl TrellisQuantizer {
         // Coefficient-domain squared error to sample SSE.
         let to_sse = 1.0 / f64::from(1_u32 << (COEFFICIENT_GAIN_LOG2 - 2 * log_scale));
         model.beam_rates = None;
-        let dc_step = i64::from(matrix.map_or(quantizer.dc_step, |w| {
-            crate::transform::weighted_quant_step(quantizer, w, 0)
-        }));
-        let base_ac_step = i64::from(quantizer.ac_step);
-        let max_level = quantizer.max_level;
+        // The step at `pos` and the level its dequantisation saturates at:
+        // under a matrix each position's own weighted step, capped as the
+        // forward quantiser caps it (`quantize_coded_qm`).
+        let step_at = |pos: usize, flat: i32| {
+            matrix.map_or((i64::from(flat), quantizer.max_level), |w| {
+                let step = crate::transform::weighted_quant_step(quantizer, w, pos);
+                let max_level = crate::transform::weighted_max_level(step, log_scale);
+                (i64::from(step), max_level)
+            })
+        };
+        let (dc_step, dc_max_level) = step_at(0, quantizer.dc_step);
         self.candidates.clear();
         if let Some((&dc_p, ac_scan)) = scan.split_first() {
             let pos = usize::from(dc_p);
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
             let plain = u32::from(levels[pos].unsigned_abs());
             let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * dc_step;
-            let nearest = if past_half && (plain as i32) < max_level {
+            let nearest = if past_half && (plain as i32) < dc_max_level {
                 plain + 1
             } else {
                 plain
@@ -95,9 +101,7 @@ impl TrellisQuantizer {
             // writes without a capacity check per position.
             self.candidates.extend(ac_scan.iter().map(|&p| {
                 let pos = usize::from(p);
-                let ac_step = matrix.map_or(base_ac_step, |w| {
-                    i64::from(crate::transform::weighted_quant_step(quantizer, w, pos))
-                });
+                let (ac_step, max_level) = step_at(pos, quantizer.ac_step);
                 let magnitude = i64::from(coeffs[pos].unsigned_abs());
                 let plain = u32::from(levels[pos].unsigned_abs());
                 if plain == 0 && (magnitude << (log_scale + 1)) < ac_step {

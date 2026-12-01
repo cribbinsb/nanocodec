@@ -1,5 +1,5 @@
 /*
- * nanocodec: low-latency H.264 / HEVC / AV1 encoder and decoder, C API.
+ * nanocodec: low-latency H.264 / HEVC / AV1 / VP9 encoder and decoder, C API.
  *
  * Link with the static or shared library built from crates/nc-capi with
  * `cargo build --profile capi -p nanocodec-capi` (target/capi/libnanocodec.a
@@ -11,7 +11,7 @@
  * aborting (in the capi profile, which unwinds; a --release build aborts).
  * An encoder is not thread-safe: use one per thread.
  *
- * This header mirrors crates/nc-capi/src/ffi.rs; tools/ci/capi_check.sh
+ * This header mirrors crates/nc-capi/src/ffi.rs and ffi_rtp.rs; tools/ci/capi_check.sh
  * compiles and runs the example against it.
  */
 #ifndef NANOCODEC_H
@@ -270,7 +270,8 @@ nc_status nc_rtp_receiver_create(uint32_t codec, uint8_t dependency_descriptor_i
                                  uint8_t deliver_after_loss, nc_rtp_receiver **out);
 void nc_rtp_receiver_destroy(nc_rtp_receiver *receiver);
 
-/* One received datagram, in any order; NC_ERROR_RTP: malformed, dropped. */
+/* One received datagram, in any order (`data` may be NULL when `size` is 0);
+ * NC_ERROR_RTP: malformed, dropped. */
 nc_status nc_rtp_receiver_push(nc_rtp_receiver *receiver, const uint8_t *data, size_t size);
 
 /* End of stream: release the units held for reordering. */

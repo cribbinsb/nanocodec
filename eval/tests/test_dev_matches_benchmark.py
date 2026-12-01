@@ -76,16 +76,6 @@ def test_the_intended_differences_are_the_documented_ones():
         assert phrase in procedures, phrase
 
 
-def test_the_pre_bp3_charts_keep_the_shipped_defaults_and_their_point_identities(tmp_path):
-    """The published charts were measured at the shipped defaults: their families say so and
-    their points keep the identities they had (no conditions part)."""
-    from nceval import site
-    family = site.chart_family("nanocodec-av1")
-    assert family.own_conditions() == fairness.SHIPPED_DEFAULTS
-    argv = family.command(clip(tmp_path), 150, 300, Path("O"), None, kbps=600)
-    assert "--strict-buffer" not in argv
-
-
 def curve_points(rates, psnr, vmaf, ssim):
     return [{"kbps": r, "target_kbps": r, "psnr_yuv": a, "vmaf_v1": b, "ms_ssim": c,
              "worst_psnr_yuv": a - 2, "worst_vmaf_v1": b - 5, "flicker_psnr_y": 0.3,

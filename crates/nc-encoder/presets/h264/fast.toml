@@ -111,3 +111,15 @@ decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
+# The key frames' intra settings of medium and slower (DEFAULT_PAR1S, 2026-12-01: SATD-ranked
+# block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis
+# at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed
+# its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it
+# and medium wait for the cheaper form (monotone: on from medium to the slow end).
+key.h264.intra_rd_candidates = 5
+key.h264.intra4x4_all_modes = 1
+key.h264.intra8x8_all_modes = 0
+decision.intra_split_key_scale = 1
+key.h264.deblock_alpha_offset = 0
+key.h264.deblock_beta_offset = 0
+rate.first_key_bits_per_pixel = 0.072

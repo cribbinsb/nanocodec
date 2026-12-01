@@ -323,7 +323,8 @@ impl BrowserEncoder {
     /// cost in PSNR/VMAF/MS-SSIM.
     /// # Errors
     /// Rejects invalid codecs, presets, overrides, configurations, film
-    /// grain outside AV1, unknown colours, or dimensions above1080p.
+    /// grain outside AV1, unknown colours, a negative or non-finite `psy_rd`,
+    /// or dimensions outside 64x64 to 1920x1080.
     #[wasm_bindgen(constructor)]
     pub fn new(
         codec: &str,
@@ -341,10 +342,14 @@ impl BrowserEncoder {
         psy_rd: Option<f32>,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
-            return Err(js_error("Use dimensions between64x64 and1920x1080"));
+            return Err(js_error("Use dimensions between 64x64 and 1920x1080"));
         }
         if fps == 0 || fps > 60 || key_interval == 0 || key_interval > fps.saturating_mul(30) {
             return Err(js_error("Invalid frame rate or keyframe interval"));
+        }
+        // As the C API: 0 is off, a negative or non-finite strength an error.
+        if psy_rd.is_some_and(|strength| !strength.is_finite() || strength < 0.0) {
+            return Err(js_error("psy_rd must be a finite strength of 0 or more"));
         }
         let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
         let colour = colour.unwrap_or_else(|| "bt601".to_owned());
@@ -676,6 +681,11 @@ pub struct BrowserDecoder {
     /// Whether the most recent `decode` / `decode_frame` call produced a shown
     /// picture (`false` when the selected operating point dropped the packet).
     last_shown: bool,
+    /// The stream size the sender announced (`set_stream_size`), a floor
+    /// under what the stream itself says: over RTP a VP9 spatial stream's
+    /// layer frames arrive one by one, and a base frame can be decoded before
+    /// any full-size one says how large the stream is.
+    announced_size: Option<(usize, usize)>,
     /// The latest picture's analysis records, packed for the page
     /// (`analysis_frame`), reused across frames.
     #[cfg(feature = "analysis")]
@@ -775,6 +785,7 @@ impl BrowserDecoder {
             scaled_decoded: None,
             frames: ReceivedFrames::default(),
             last_shown: false,
+            announced_size: None,
             #[cfg(feature = "analysis")]
             analysis: Vec::new(),
             #[cfg(feature = "analysis")]
@@ -953,6 +964,13 @@ impl BrowserDecoder {
         Ok(self.scored_luma.as_ptr() as usize)
     }
 
+    /// Announce the stream's full size (the sender's configured picture
+    /// size), so a smaller layer decoded first is scored and shown against
+    /// it (`stream_width`, `psnr`) as it is once a full-size frame came.
+    pub fn set_stream_size(&mut self, width: usize, height: usize) {
+        self.announced_size = Some((width, height));
+    }
+
     /// Select the operating point (`0..=31` on AV1, `0..=2` on VP9; default `0`)
     /// before or between packets.
     /// # Errors
@@ -987,6 +1005,13 @@ impl BrowserDecoder {
     /// Sequence-header or stream maximum frame dimensions on AV1 and VP9, or
     /// the current frame dimensions on other codecs.
     fn stream_dimensions(&self) -> (usize, usize) {
+        let (width, height) = self.coded_stream_dimensions();
+        self.announced_size
+            .map_or((width, height), |(w, h)| (width.max(w), height.max(h)))
+    }
+
+    /// The stream size the stream itself gives (see `stream_dimensions`).
+    fn coded_stream_dimensions(&self) -> (usize, usize) {
         match &self.inner {
             DecoderKind::Av1(d) => d
                 .max_frame_size()
@@ -1140,6 +1165,9 @@ impl BrowserDecoder {
             DecoderKind::Av2(_) => false,
             DecoderKind::Vvc(d) => d.is_high_depth(),
         };
+        // Until a deep picture is downshifted below, the display is not the
+        // deep one: a rejected deep window must not leave a stale display.
+        self.display_is_deep = false;
         if deep {
             // A rejected display window/allocation must not advertise a frame.
             let (picture, depths) = Self::native_high_shown(&self.inner).ok_or(
@@ -1163,8 +1191,9 @@ impl BrowserDecoder {
             );
         }
         self.display_is_deep = deep;
-        self.last_shown = true;
-        Ok(true)
+        // A picture the page cannot show (not 4:2:0) counts as none shown.
+        self.last_shown = self.shown().is_some();
+        Ok(self.last_shown)
     }
 
     /// The latest decoded frame's visible samples. The page shows 4:2:0
@@ -1434,13 +1463,7 @@ mod preset_tests {
     #[test]
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
-        for (name, expected) in [
-            // AV1's one chroma value since the unification (c4567df0a).
-            ("av1.chroma_delta_q", -32.0),
-            ("av1.chroma_noise_scale", 2.0),
-            ("av1.transform_rd_skip", 2.0),
-            ("av1.pre_tx_skip", 1.0),
-        ] {
+        for (name, expected) in [("av1.transform_rd_skip", 2.0), ("av1.pre_tx_skip", 1.0)] {
             let spec = Av1Backend::PARAM_SPECS
                 .iter()
                 .flat_map(|specs| specs.iter())
@@ -1484,13 +1507,13 @@ mod preset_tests {
             Codec::Av1,
             "fast",
             1,
-            "av1.chroma_delta_q = -12",
+            "av1.pre_tx_skip_score = 60",
             false,
             false,
             None,
         )
         .unwrap();
-        assert_eq!(params.value(spec("av1.chroma_delta_q")), -12.0);
+        assert_eq!(params.value(spec("av1.pre_tx_skip_score")), 60.0);
         assert_eq!(
             params.value(spec("av1.pre_tx_skip")),
             1.0,
@@ -1573,6 +1596,17 @@ mod input_tests {
         let mut packed = Vec::new();
         pixels::pack_i420(ShownPicture::whole(source.picture()), &mut packed);
         (source, packed)
+    }
+
+    #[test]
+    fn an_announced_stream_size_is_a_floor_under_the_streams_own() {
+        let mut decoder = BrowserDecoder::new("vp9").unwrap();
+        assert_eq!(decoder.stream_dimensions(), (0, 0));
+        decoder.set_stream_size(640, 360);
+        assert_eq!(
+            (decoder.stream_width(), decoder.stream_height()),
+            (640, 360)
+        );
     }
 
     #[test]

@@ -35,8 +35,8 @@ pub(crate) struct ChromaWeight {
 }
 
 impl ChromaWeight {
-    /// The engine chroma policy's weight (`nc_encoder::chroma_policy`):
-    /// the squared luma/chroma step ratio alone.
+    /// The squared luma/chroma step ratio alone: the engine chroma policy's
+    /// weight (`nc_encoder::chroma_policy`) before its adaptive gain.
     pub(crate) const BY_STEP: Self = Self {
         scale: 1.0,
         by_step: true,

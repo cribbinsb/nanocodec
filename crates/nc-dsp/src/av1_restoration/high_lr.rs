@@ -1280,6 +1280,7 @@ mod avx512_sgr {
             on,
             around,
             blend,
+            wiener_stripe: Some(super::super::wiener_icl::stripe),
             sgr_stripe: Some(super::super::sgr_avx2::sgr_stripe_icl),
             ..base
         }

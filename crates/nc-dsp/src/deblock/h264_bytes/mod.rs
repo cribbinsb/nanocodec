@@ -39,6 +39,7 @@ pub(crate) mod neon;
 pub(crate) mod simd128;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod wide;
+pub(crate) mod words;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 
@@ -55,8 +56,8 @@ const LUMA_LINES_PER_ENTRY: usize = 4;
 const STRONG_BS: u8 = 4;
 const _: () = assert!(LUMA_LINES == LANES && 2 * PLANE_LANES == LANES);
 
-/// Sixteen unsigned byte lanes, with the few wider operations the filter
-/// needs. Masks are all-ones (true) or zero bytes.
+/// Lane arithmetic shared by the packed byte and high-depth word filters.
+/// Masks are all-ones or zero.
 pub(crate) trait H264Math: Copy {
     /// Every lane `v`.
     fn splat(v: u8) -> Self;
@@ -65,7 +66,7 @@ pub(crate) trait H264Math: Copy {
     /// Mask of `self < b`.
     fn less(self, b: Self) -> Self;
     fn and(self, b: Self) -> Self;
-    /// `self & !b`.
+    /// `self & !b`, where `b` is a mask.
     fn and_not(self, b: Self) -> Self;
     /// `mask ? a : b` per lane (`self` is the mask).
     fn select(self, a: Self, b: Self) -> Self;
@@ -81,13 +82,13 @@ pub(crate) trait H264Math: Copy {
     fn avg_floor(self, b: Self) -> Self;
     /// Whether any lane is nonzero.
     fn any(self) -> bool;
-    /// `((q0 − p0)·4 + (p1 − q1) + 4) >> 3` as signed bytes, saturated.
+    /// `((q0 − p0)·4 + (p1 − q1) + 4) >> 3`, saturated for byte lanes.
     fn normal_delta(p1: Self, p0: Self, q0: Self, q1: Self) -> Self;
-    /// `Clip3(−t, t, self)`, `self` signed, `t` at most 127.
+    /// `Clip3(−t, t, self)` with signed delta lanes.
     fn clip_signed(self, t: Self) -> Self;
-    /// `Clip1(self + delta)`, `delta` signed.
+    /// Add the signed delta, with sample clipping here or at the store.
     fn add_signed(self, delta: Self) -> Self;
-    /// `Clip1(self − delta)`, `delta` signed and above −128.
+    /// Subtract the signed delta, with sample clipping here or at the store.
     fn sub_signed(self, delta: Self) -> Self;
     /// The bS == 4 strong outputs `[x2', x1', x0']` of one side (§8.7.2.4,
     /// 8-475..8-477 for `x = p, y = q`).

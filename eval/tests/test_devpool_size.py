@@ -133,6 +133,28 @@ def test_demand_counts_only_the_live_requests_unsettled_jobs(tmp_path, monkeypat
     assert driver.demand_jobs(devpool.unrouted(home)) == 0  # routed: no demand left
 
 
+def test_a_request_whose_build_is_gone_is_refused_not_queued(tmp_path, monkeypatch):
+    """2026-11-30: an 11-29 request whose build the cache had evicted reached the c8g pool;
+    every box sent one of its jobs failed and was replaced until the slots gave up."""
+    monkeypatch.setattr(devpool, "POOL", tmp_path / "pool")
+    home = devpool.pool_dir("c8i")
+    (home / "requests").mkdir(parents=True)
+    pool = FakePool()
+    driver = devpool.Driver("c8i", pool, idle_minutes=10)
+    built = tmp_path / "nanocodec"
+    built.write_text("")
+    for name, source in (("ok", built), ("stale", tmp_path / "gone" / "nanocodec")):
+        run = tmp_path / "runs" / name
+        (run / "series" / "c8i").mkdir(parents=True)
+        jobs = [{"id": f"{name}{i}", "input": "c", "binary_source": str(source)} for i in range(3)]
+        (home / "requests" / f"{name}.json").write_text(json.dumps(
+            {"run": str(run), "jobs": jobs, "pid": os.getpid()}))
+    driver.step(0.0)
+    assert set(driver.open) == {"ok"}
+    assert driver.demand_jobs(devpool.unrouted(home)) == 3
+    assert devpool.done(tmp_path / "runs" / "stale", "c8i")
+
+
 def test_slots_over_the_target_are_not_wanted():
     pool = type("P", (), {"target": None})()
     assert fleet.Fleet.wanted(pool, 30)

@@ -16,6 +16,7 @@
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 //! With `rate.loss_aware` (default off), loss-aware CBR (`loss_rate.rs`) caps
 //! frame sizes for arrival over a lossy packet link.
+use crate::aq::FirstKeyRefine;
 use crate::layer::LayerPosition;
 use crate::loss_rate::LossRateControl;
 use crate::moving_camera::camera_motion_share;
@@ -597,7 +598,7 @@ impl Complexity {
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
-                        sum.temporal += 1. + f64::from(b.sad_prev.unwrap_or(0)).sqrt();
+                        sum.temporal += 1. + f64::from(b.sad_prev().unwrap_or(0)).sqrt();
                         sum
                     },
                 )
@@ -884,6 +885,13 @@ pub(crate) struct RateController {
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
+    /// `rate.first_key_refine_cap_ref`: the first-key cap, in mean frames,
+    /// whose key the refinement is deepened to make up for (0: off).
+    first_key_refine_cap_ref: f64,
+    /// QP units the first-key cap took from the key below a key of
+    /// `first_key_refine_cap_ref` mean frames, added to the refinement's
+    /// depth ([`Self::first_key_cut_qp`]).
+    first_key_refine_cut_qp: f64,
     startup_max_cam: f64,
     first_key_refine_from: f64,
     first_key_refine_full: f64,
@@ -953,7 +961,8 @@ pub(crate) struct RateController {
     /// scheduled key loan) not yet repaid, accumulated over the repay
     /// horizon and never negative; `None` when off ([`Self::debit`]).
     debit: Option<f64>,
-    /// `rate.debit_credit` times the buffer: most undershoot the debt keeps.
+    /// `rate.debit_credit`: most undershoot the debt keeps, in buffers (so a reconfigured
+    /// buffer scales it).
     debit_credit: f64,
     /// `rate.debit_margin` with the debit term, else 0 (`uniform_budget`).
     debit_margin: f64,
@@ -1085,6 +1094,8 @@ impl RateController {
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
+            first_key_refine_cap_ref: f64::from(params.first_key_refine_cap_ref),
+            first_key_refine_cut_qp: 0.,
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),
             first_key_refine_full: f64::from(params.first_key_refine_full),
@@ -1133,7 +1144,7 @@ impl RateController {
             last_key: false,
             last_predicted: 1.,
             debit: (params.debit >= 0.5).then_some(0.),
-            debit_credit: f64::from(params.debit_credit) * s.capacity,
+            debit_credit: f64::from(params.debit_credit),
             debit_margin: if params.debit >= 0.5 {
                 f64::from(params.debit_margin)
             } else {
@@ -1367,16 +1378,22 @@ impl RateController {
         self.key_bits_cap_with(
             self.key_cap_buffer(),
             self.first_key_cap_buffer,
-            self.stats.frames == 0,
+            self.first_frames_cap(),
         )
         .min(self.loss.budget_cap(true, self.uniform_budget()))
     }
-    fn key_bits_cap_with(
-        &self,
-        cap_buffer: f64,
-        lookahead_cap: f64,
-        apply_first_frames: bool,
-    ) -> f64 {
+    /// The first-key cap in mean frames (`rate.key_cap_frames_first`) of
+    /// the key being planned: 0 (none) after the stream's first key.
+    fn first_frames_cap(&self) -> f64 {
+        if self.stats.frames == 0 {
+            self.key_caps.first_frames
+        } else {
+            0.
+        }
+    }
+    /// Most bits a key may take within `cap_buffer` (a buffer share), the
+    /// lookahead's cap and `first_frames` mean frames (each 0: none).
+    fn key_bits_cap_with(&self, cap_buffer: f64, lookahead_cap: f64, first_frames: f64) -> f64 {
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
         // that a receiver holds before it drains anything: the loan and its
@@ -1386,11 +1403,7 @@ impl RateController {
             .initial_fullness()
             .filter(|_| self.stats.frames == 0)
             .map_or((0., 0.), |full| (1., full));
-        let first_frames = if apply_first_frames && self.key_caps.first_frames > 0. {
-            (self.key_caps.first_frames, self.uniform_budget())
-        } else {
-            (0., 0.)
-        };
+        let first_frames = (first_frames, self.uniform_budget());
         [
             (cap_buffer, self.settings.capacity),
             (lookahead_cap, self.settings.capacity),
@@ -1445,11 +1458,7 @@ impl RateController {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget()
-                .max(self.inter_budget() * MIN_BUDGET_CORRECTION)
-                * self.share.budget_scale
-                * skip_scale
-                + self.held_budget()
+            self.inter_budget() * self.share.budget_scale * skip_scale + self.held_budget()
         };
         if !key && self.share.reallocated_bits > 0. {
             scheduled += self.share.reallocated_bits;
@@ -1500,7 +1509,8 @@ impl RateController {
         let Some(integral) = self.debit else {
             return;
         };
-        let floor = self.settings.capacity / 2. + self.scheduled_debt() - self.debit_credit;
+        let floor = self.settings.capacity / 2. + self.scheduled_debt()
+            - self.debit_credit * self.settings.capacity;
         self.fullness = self.fullness.max(floor);
         let horizon = (self.key_repay_seconds * self.frame_fps).max(1.);
         let most = DEBIT_MAX_BUFFERS * self.settings.capacity;
@@ -2316,11 +2326,6 @@ impl RateController {
         self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
     }
 
-    /// The picture has `pixels` luma samples from the next frame on (a
-    /// resolution change). The models are bits per unit of the complexity
-    /// hint, which sums over the picture's cells, so they carry over as a
-    /// start, but each is replaced by its first observation at the new
-    /// size (`relearn`); the first-frame guess reads the size.
     /// Whether the start-up lookahead is wanted (`rate.first_key_lookahead`).
     pub fn wants_startup_motion(&self) -> bool {
         self.first_key_lookahead.cap > 0.
@@ -2411,6 +2416,11 @@ impl RateController {
         }
     }
 
+    /// The picture has `pixels` luma samples from the next frame on (a
+    /// resolution change). The models are bits per unit of the complexity
+    /// hint, which sums over the picture's cells, so they carry over as a
+    /// start, but each is replaced by its first observation at the new
+    /// size (`relearn`); the first-frame guess reads the size.
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
         self.relearn = [true; MODEL_CLASSES];
@@ -2621,9 +2631,12 @@ impl RateController {
         }
         if key {
             self.startup_max_cam = 0.;
+            if self.stats.frames == 0 {
+                self.first_key_refine_cut_qp = self.first_key_cut_qp();
+            }
             let base_boost = self.key_boost();
             self.loan_boost = if self.stats.frames == 0 && self.first_key_keep_loan > 0. {
-                let uncapped_cap = self.key_bits_cap_with(self.key_caps.buffer(false), 0., false);
+                let uncapped_cap = self.key_bits_cap_with(self.key_caps.buffer(false), 0., 0.);
                 let uncapped_boost = self.key_boost_for_cap(uncapped_cap).max(base_boost);
                 base_boost + (uncapped_boost - base_boost) * self.first_key_keep_loan
             } else {
@@ -2764,13 +2777,17 @@ impl RateController {
             return None;
         }
         let current_step = self.steps[self.current as usize];
-        let exponent =
-            self.coding
-                .trial
-                .map_or(self.recode.first_exponent, |(step, trial_bits)| {
-                    ((trial_bits / size).ln() / (current_step / step).ln())
-                        .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
-                });
+        // The slope measured between the last two codings, where they measure one: two codings
+        // of equal size at equal steps (a step table with repeated entries) measure none, and
+        // their 0/0 slope would send the frame to the largest quantizer.
+        let exponent = self
+            .coding
+            .trial
+            .map(|(step, trial_bits)| (trial_bits / size).ln() / (current_step / step).ln())
+            .filter(|slope| !slope.is_nan())
+            .map_or(self.recode.first_exponent, |slope| {
+                slope.clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
+            });
         let goal = self.recode.fill * room.max(1.);
         let step = current_step * (size / goal).powf(1. / exponent);
         let quantizer = self.quantizer_for(step).max(self.current + 1);
@@ -2806,16 +2823,21 @@ impl RateController {
         self.period = period;
     }
 
-    /// Time the next frame covers: the seconds since the previous frame's
-    /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
-    /// exactly that of a controller without timestamps).
     /// Untimed frames from now on are `1 / fps` apart (a camera's new
     /// nominal rate; timestamped frames follow their own intervals).
     pub fn set_nominal_rate(&mut self, fps: f64) {
         self.fps = fps;
     }
+    /// Time the next frame covers: the seconds since the previous frame's
+    /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
+    /// exactly that of a controller without timestamps).
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
+    }
+    /// The nominal frames per second untimed frames are budgeted at.
+    #[cfg(test)]
+    pub(crate) fn nominal_fps(&self) -> f64 {
+        self.fps
     }
     /// Whether the next inter frame should be skipped: frame dropping is on
     /// and, even at the maximum quantizer, the frame plus the `protected`
@@ -3091,6 +3113,7 @@ impl RateController {
         // actual size instead cost J_real +0.8% AV1 / +0.3% H.264 on the
         // TRAIN proxy: an undershooting first key no longer handed its
         // unspent budget to the frames after it.)
+        let mut reschedule = false;
         if self.last_key {
             let carried = self.scheduled_key_debt;
             self.last_key_step = Some(self.steps[self.current as usize]);
@@ -3122,13 +3145,16 @@ impl RateController {
             let extra = (bits as f64 - uniform).max(0.);
             let net_extra = (extra - std::mem::take(&mut self.first_key_loan_credit)).max(0.);
             self.scheduled_key_debt = (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
-            if net_extra > 0. {
-                self.reschedule_key_loan(uniform);
-            }
+            reschedule = net_extra > 0.;
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
         self.frames_since_key = self.frames_since_key.saturating_add(1);
+        if reschedule {
+            // Over the frames after this one (counted, as `record_loss_coded` does): this
+            // frame's own repayment is taken above.
+            self.reschedule_key_loan(uniform);
+        }
         if self.quality_capped {
             // The target is a ceiling: bits a capped frame left unspent are
             // banked only up to the correction's full response (one buffer
@@ -3197,10 +3223,31 @@ impl RateController {
         let cap = self.key_bits_cap_with(
             self.key_cap_buffer(),
             self.first_key_cap_buffer,
-            self.stats.frames == 0,
+            self.first_frames_cap(),
         );
+        Some(self.key_plan_for_cap(cap))
+    }
+    /// The bits a key is planned at within `cap` bits.
+    fn key_plan_for_cap(&self, cap: f64) -> f64 {
         let boost = self.key_boost_for_cap(cap);
-        Some((self.phase_inter_budget(boost) * boost).min(self.settings.capacity))
+        (self.phase_inter_budget(boost) * boost).min(self.settings.capacity)
+    }
+    /// QP units the first-key cap takes from the key being planned below
+    /// a key capped at `rate.first_key_refine_cap_ref` mean frames: the
+    /// octaves between the two plans' bits, one octave of bits taken as one
+    /// octave of step. 0 when the reference is off or no larger, or when
+    /// neither cap binds.
+    fn first_key_cut_qp(&self) -> f64 {
+        let frames = self.first_frames_cap();
+        if frames <= 0. || self.first_key_refine_cap_ref <= frames {
+            return 0.;
+        }
+        let cap_of = |frames| {
+            self.key_bits_cap_with(self.key_cap_buffer(), self.first_key_cap_buffer, frames)
+        };
+        let reference = self.key_plan_for_cap(cap_of(self.first_key_refine_cap_ref));
+        let capped = self.key_plan_for_cap(cap_of(frames));
+        QP_UNITS_PER_OCTAVE * (reference / capped).log2().max(0.)
     }
     /// Loss-aware CBR's view of the coded frame: refinement bits it spent
     /// from a capped key's savings join that key's loan, repaid on schedule.
@@ -3236,14 +3283,12 @@ impl RateController {
         self.stats
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "the frame planner consumes the refinement parameters together"
-    )]
-    pub(crate) fn first_key_mc_block_refine(
-        &self,
-        quantizer: u32,
-    ) -> Option<(f64, f64, f64, f64, f64, f64, f64, f64, u8)> {
+    /// The first-key refinement of the inter frame being planned at
+    /// `quantizer` (`rate.first_key_refine_*`), or `None` when this frame
+    /// does not refine. Its target is `rate.first_key_refine_qp` finer than
+    /// the key, and deeper by what the first-key cap took from the key
+    /// (`rate.first_key_refine_cap_ref`).
+    pub(crate) fn first_key_mc_block_refine(&self, quantizer: u32) -> Option<FirstKeyRefine> {
         if self.last_key || self.first_key_refine_qp <= 0. {
             return None;
         }
@@ -3264,19 +3309,20 @@ impl RateController {
         let key_step = self.last_key_step?;
         let frame_step = self.steps[quantizer as usize];
         let min_step = self.steps[self.frame_min_quantizer as usize];
-        let target_step = (key_step * step_ratio(-self.first_key_refine_qp)).max(min_step);
+        let depth = self.first_key_refine_qp + self.first_key_refine_cut_qp;
+        let target_step = (key_step * step_ratio(-depth)).max(min_step);
         let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
-        (delta_qp > 0.).then_some((
-            delta_qp,
-            self.first_key_refine_from,
-            self.first_key_refine_full,
-            self.first_key_refine_mv_shoulder,
-            self.first_key_refine_mv_scale,
-            self.first_key_refine_cam_shoulder,
-            self.first_key_refine_cam_scale,
-            self.startup_max_cam,
+        (delta_qp > 0.).then_some(FirstKeyRefine {
+            refine_qp: delta_qp,
+            from: self.first_key_refine_from,
+            full: self.first_key_refine_full,
+            mv_shoulder: self.first_key_refine_mv_shoulder,
+            mv_scale: self.first_key_refine_mv_scale,
+            cam_shoulder: self.first_key_refine_cam_shoulder,
+            cam_scale: self.first_key_refine_cam_scale,
+            camera_motion: self.startup_max_cam,
             pass,
-        ))
+        })
     }
 
     pub(crate) fn apply_first_key_mc_frame_shift(&mut self, mean_refine_qp: f64) -> u32 {
@@ -3320,7 +3366,6 @@ pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -
         .unwrap_or(bounds.1)
 }
 
-/// Where the frame being planned stands against the key schedule.
 /// The caps on a key's bits (`key_bits_cap`).
 #[derive(Debug, Clone, Copy)]
 struct KeyCaps {
@@ -3351,6 +3396,7 @@ impl KeyCaps {
     }
 }
 
+/// Where the frame being planned stands against the key schedule.
 #[derive(Debug, Clone, Copy, Default)]
 struct KeySchedule {
     /// The encoder's frames to the next scheduled key for the next frame
@@ -4091,6 +4137,30 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_first_key_cap_deepens_the_refinement_by_what_it_took() {
+        let cut = |cap: f32, reference: f32| {
+            controller_with(
+                500_000,
+                &[
+                    ("rate.key_cap_frames_first", cap),
+                    ("rate.first_key_refine_cap_ref", reference),
+                ],
+            )
+            .first_key_cut_qp()
+        };
+        // Off, or a reference no larger than the cap: no extra depth.
+        assert_eq!(cut(7., 0.), 0.);
+        assert_eq!(cut(12., 12.), 0.);
+        // Both caps bind: one QP octave per octave of the key's planned bits.
+        let deeper = cut(6., 12.);
+        assert!(
+            deeper > 0. && deeper <= QP_UNITS_PER_OCTAVE + 1e-9,
+            "{deeper}"
+        );
+        assert!(cut(9., 12.) < deeper);
+    }
+
+    #[test]
     fn first_key_cap_eases_in_with_camera_motion() {
         let settings = [
             ("rate.first_key_lookahead", 0.25),
@@ -4333,6 +4403,39 @@ mod tests {
         assert!(recoded.is_some_and(|coarser| coarser > q));
     }
     #[test]
+    fn a_second_recode_at_a_repeated_step_is_not_sent_to_the_largest_quantizer() {
+        let mut r = controller_with(
+            300_000,
+            &[
+                ("rate.recode_overflow", 1.4),
+                ("rate.recode_overflow_inter", 1.1),
+                ("rate.startup_temporal_ref", 0.),
+            ],
+        );
+        r.period = 300;
+        let capacity = r.settings.capacity;
+        // A key at 1.2 buffers; then a burst half again past the inter frame's room.
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback((1.2 * capacity) as u64);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        // Planned mid-range, so that both re-codes have coarser quantizers to go to.
+        r.current = 20;
+        let burst = (1.5 * r.strict_room(false)) as u64;
+        let first = r.recode_quantizer(burst).expect("a burst is re-coded");
+        // A step table that repeats the first re-code's step (as AV1's DC table does at low
+        // qindex), and a second coding of the same size: no slope is measured.
+        let (_, trial_bits) = r.coding.trial.expect("the first coding is the trial");
+        let repeated = r.steps[first as usize - 1];
+        for step in &mut r.steps[first as usize..=first as usize + 1] {
+            *step = repeated;
+        }
+        r.coding.trial = Some((repeated, trial_bits));
+        let second = r
+            .recode_quantizer(burst)
+            .expect("still over: re-coded again");
+        assert!(second < r.settings.max, "{second}");
+    }
+    #[test]
     fn a_burst_just_before_a_key_is_recoded_to_keep_the_keys_room() {
         let mut r = controller_with(
             300_000,
@@ -4453,6 +4556,39 @@ mod tests {
         }
         assert!(r.excess() >= -0.25 * r.settings.capacity - 1e-6);
         assert!(r.budget(false) <= r.inter_budget() * 1.25 + 1e-6);
+    }
+
+    #[test]
+    fn debit_credit_follows_a_reconfigured_buffer() {
+        let mut r = controller_with(300_000, &[("rate.debit", 1.), ("rate.debit_credit", 0.25)]);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(20_000);
+        r.reconfigure(RateControlConfig::new(100_000)).unwrap();
+        for i in 1..300 {
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+            r.feedback(50);
+        }
+        // A quarter of the new (smaller) buffer, not of the old one.
+        assert!(r.excess() >= -0.25 * r.settings.capacity - 1e-6);
+    }
+
+    #[test]
+    fn a_refined_frames_extra_is_repaid_by_the_frames_after_it() {
+        let mut r = controller_with(300_000, &[("rate.startup_temporal_ref", 0.)]);
+        r.period = 30;
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(r.uniform_budget() as u64 * 4);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.last_refine_applied = true;
+        r.feedback(r.uniform_budget() as u64 * 6);
+        // The loan left, spread evenly over the phase's frames still to code.
+        let frames = f64::from(r.repay_frames() - r.frames_since_key);
+        let repayment = r.uniform_budget() - r.loan_inter_budget();
+        assert!(
+            (repayment * frames - r.scheduled_key_debt).abs() < 1e-6 * r.scheduled_key_debt,
+            "{repayment} x {frames} against {}",
+            r.scheduled_key_debt
+        );
     }
 
     #[test]

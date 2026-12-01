@@ -112,7 +112,9 @@ pub const MAX_WINDOW_HALF_HEIGHT: i16 = 1;
 /// Largest full-resolution vector component: the HME reach plus the
 /// full-pel window. Full-resolution candidates that reach past the frame
 /// copies' border are measured on a gathered copy ([`Level::gathered`]).
-pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + MAX_WINDOW_HALF_WIDTH;
+pub const FINE_LIMIT: i16 = HME_REACH + MAX_WINDOW_HALF_WIDTH;
+/// Largest vector component the HME finds, in luma samples.
+const HME_REACH: i16 = HME_LIMIT * HME_SCALE;
 
 /// How much the search does per SB. The default is SVT M12's search;
 /// lighter settings trade vector quality for speed, for codecs that need
@@ -381,6 +383,11 @@ pub struct SbStats {
     /// The zz SAD per pixel the gates judged: the SB average, or its worst
     /// cell's ([`GateCell`]).
     pub gated_per_pixel: f32,
+    /// The one-position exit `gated_per_pixel` was judged against: the
+    /// configured exit times this superblock's zero-gate shift
+    /// (`analysis.zero_gate_shift_*`, the gate network), so that what the
+    /// exit decided can be told apart afterwards (`adapt.motion`'s band).
+    pub one_position_gate: f32,
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
     /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
     pub me_dist: [u32; 4],
@@ -708,12 +715,17 @@ impl SbSearchContext<'_, '_> {
 
     /// What the zero-gate network reads at this SB (`gate_net.rs`).
     fn gate_evidence(&self, zero_sad_per_pixel: f32) -> GateEvidence {
-        let length = |mv: &Mv| f32::from(mv.x.unsigned_abs()) + f32::from(mv.y.unsigned_abs());
-        let mean = |lengths: &[f32]| {
-            (!lengths.is_empty()).then(|| lengths.iter().sum::<f32>() / lengths.len() as f32)
+        // The mean vector length of the candidates present (`None`: none).
+        let mean_length = |candidates: &[Option<Mv>]| {
+            let (count, sum) = candidates
+                .iter()
+                .flatten()
+                .fold((0u8, 0.0f32), |(n, sum), mv| {
+                    let length = f32::from(mv.x.unsigned_abs()) + f32::from(mv.y.unsigned_abs());
+                    (n + 1, sum + length)
+                });
+            (count > 0).then(|| sum / f32::from(count))
         };
-        let neighbours: Vec<f32> = self.neighbours.iter().flatten().map(length).collect();
-        let temporal: Vec<f32> = self.temporal.iter().flatten().map(length).collect();
         let blocks = &self.inputs.pre.blocks;
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         let (c1, r1) = (
@@ -723,7 +735,7 @@ impl SbSearchContext<'_, '_> {
         let inside = (c1.saturating_sub(c0) * r1.saturating_sub(r0)) as f32;
         let still = (r0..r1)
             .flat_map(|r| (c0..c1).map(move |c| (c, r)))
-            .filter(|&(c, r)| blocks.get(c, r).is_static)
+            .filter(|&(c, r)| blocks.get(c, r).is_static())
             .count() as f32;
         let variance = self
             .inputs
@@ -734,8 +746,8 @@ impl SbSearchContext<'_, '_> {
             zero_sad_per_pixel,
             noise_sigma: self.inputs.noise_sigma,
             moving_share: self.moving_neighbour_share(),
-            neighbour_length: mean(&neighbours).unwrap_or(0.0),
-            temporal_length: mean(&temporal),
+            neighbour_length: mean_length(&self.neighbours).unwrap_or(0.0),
+            temporal_length: mean_length(&self.temporal),
             static_share: if inside > 0.0 { still / inside } else { 0.0 },
             variance_per_pixel: variance,
             visible_share: inside / (BLOCKS_PER_SB * BLOCKS_PER_SB) as f32,
@@ -758,7 +770,14 @@ impl SbSearchContext<'_, '_> {
                 .dsp
                 .sad_even_rows_at(size, &src, &self.full.reference, zero)
         };
-        let per_pixel = zz_sad as f32 / (SB * SB) as f32;
+        // Pre-analysis sums only the blocks inside the picture (a measured SAD
+        // also reads the replicated border): per pixel of those.
+        let pixels = if from_pre {
+            self.visible_blocks() * BLOCK * BLOCK
+        } else {
+            SB * SB
+        };
+        let per_pixel = zz_sad as f32 / pixels.max(1) as f32;
 
         let config = self.inputs.config;
         let gate_inputs = (config.gate_net.record_inputs || config.gate_net.network.is_some())
@@ -786,9 +805,11 @@ impl SbSearchContext<'_, '_> {
             .then(|| self.zero_grid(&src, from_pre));
         let (gated, still) = match &zero_grid {
             Some(grid) => {
+                // An SB whose blocks pre-analysis finds all static is still
+                // whatever its SADs (with `GateCell::Noise` its worst cell is
+                // then 0, so this decides only at a gate scaled to 0).
                 let worst = self.worst_cell_per_pixel(grid, gates.cell);
-                let noise_still = gates.cell != GateCell::Noise && self.all_static();
-                (worst, worst < gates.static_per_pixel || noise_still)
+                (worst, worst < gates.static_per_pixel || self.all_static())
             }
             None => (
                 per_pixel,
@@ -817,6 +838,7 @@ impl SbSearchContext<'_, '_> {
             zz_sad,
             search,
             gated_per_pixel: gated,
+            one_position_gate: gates.one_position_per_pixel,
             me_dist: best.me_dist(),
             cost_variance_8x8: best.cost_variance_8x8(),
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
@@ -850,7 +872,7 @@ impl SbSearchContext<'_, '_> {
                 let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
                 let moving = (0..AT_16).filter(|&i| {
                     let (c, r) = (c0 + i % BLOCKS_PER_SB, r0 + i / BLOCKS_PER_SB);
-                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static
+                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static()
                 });
                 per_pixel(moving.map(|i| grid.0.small[i]).max().unwrap_or(0), BLOCK)
             }
@@ -970,8 +992,17 @@ impl SbSearchContext<'_, '_> {
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         (r0..r0 + BLOCKS_PER_SB)
             .flat_map(|r| blocks.row_run(c0, r, BLOCKS_PER_SB))
-            .map(|block| u32::from(block.sad_prev.unwrap_or(0)))
+            .map(|block| u32::from(block.sad_prev().unwrap_or(0)))
             .sum()
+    }
+
+    /// The SB's 8x8 blocks inside the picture.
+    fn visible_blocks(&self) -> usize {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        let cols = blocks.cols().saturating_sub(c0).min(BLOCKS_PER_SB);
+        let rows = blocks.rows().saturating_sub(r0).min(BLOCKS_PER_SB);
+        cols * rows
     }
 
     /// The SB's zero-vector grid from pre-analysis' 8x8 SADs (blocks outside
@@ -995,7 +1026,7 @@ impl SbSearchContext<'_, '_> {
                 .iter_mut()
                 .zip(blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
             {
-                *sad = block.sad_prev.unwrap_or(0);
+                *sad = block.sad_prev().unwrap_or(0);
             }
         }
         // 16x16 (at most four 8x8 SADs: u16), 32x32 and 64x64 blocks,
@@ -1024,15 +1055,16 @@ impl SbSearchContext<'_, '_> {
         let blocks = &self.inputs.pre.blocks;
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         (r0..(r0 + BLOCKS_PER_SB).min(blocks.rows())).all(|r| {
-            (c0..(c0 + BLOCKS_PER_SB).min(blocks.cols())).all(|c| blocks.get(c, r).is_static)
+            (c0..(c0 + BLOCKS_PER_SB).min(blocks.cols())).all(|c| blocks.get(c, r).is_static())
         })
     }
 
-    /// Quarter-resolution search: the best vector (in luma samples) over
-    /// the window around the best of zero and the seed candidates.
     /// The window centre of a hierarchical SB: an external HME seed when
     /// supplied, else the previous frame's (rescaled) HME vector with
-    /// `hme_from_seed`, else a new HME search.
+    /// `hme_from_seed`, else a new HME search. A seed is held within the
+    /// HME's own reach: rescaled to a longer distance or a larger layer it
+    /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
+    /// positions onto the limit (the same one measured many times).
     fn hme_or_seed(&self, effort: &mut MotionEffort) -> Mv {
         let seed = self
             .inputs
@@ -1044,11 +1076,13 @@ impl SbSearchContext<'_, '_> {
             })
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
         match seed {
-            Some(&mv) => mv,
+            Some(&mv) => mv.clamped(HME_REACH),
             None => self.hme(effort),
         }
     }
 
+    /// Quarter-resolution search: the best vector (in luma samples) over
+    /// the window around the best of zero and the seed candidates.
     fn hme(&self, effort: &mut MotionEffort) -> Mv {
         let q = self.quarter;
         // A superblock overhanging the picture edge would match its padding
@@ -1109,9 +1143,10 @@ impl SbSearchContext<'_, '_> {
     /// after this step the full-pel window starts within a luma sample of
     /// the best vector. Returns the vector in luma samples.
     ///
-    /// SVT M12 runs level 1 only on low-variance frames; it is always on
-    /// here because without it about half of the 8x8 blocks of a synthetic
-    /// (-60, 30) translation missed their exact vector.
+    /// SVT M12 runs level 1 only on low-variance frames; it is on by default
+    /// here (`SearchConfig::hme_level1`) because without it about half of the
+    /// 8x8 blocks of a synthetic (-60, 30) translation missed their exact
+    /// vector.
     fn hme_level1(&self, quarter: Mv, effort: &mut MotionEffort) -> Mv {
         let h = self.half;
         let (x, y) = (

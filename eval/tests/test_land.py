@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py")
+SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
+           "tools/dev/land_stale_tree.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25
@@ -42,7 +43,9 @@ def toy(tmp_path):
         "    sys.exit(print('land: REFUSED: the candidate undoes 1 upstream change(s)\\n"
         "Fix: rebuild the commit on the current tree', file=sys.stderr) or 1)\n"
         "if os.path.exists('BROKEN'):\n"
-        "    raise RuntimeError('the guard itself broke')\n")
+        "    raise RuntimeError('the guard itself broke')\n"
+        "if os.path.exists('SLOW'):\n"
+        "    __import__('time').sleep(5)\n")
     env = {**os.environ, "NC_LAND_TARGET": "integ", "NC_INTEGRATION_TREE": str(repo),
            "NC_DATA_ROOT": str(tmp_path / "data"), "CARGO_TARGET_DIR": str(tmp_path / "t"),
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -95,11 +98,21 @@ def test_the_revert_guard_refuses_and_names_the_fix(toy):
     assert git(repo, "log", "-1", "--format=%s", "integ") == "base"  # nothing landed
 
 
-def test_a_guard_that_breaks_warns_and_lands_unchecked(toy):
+def test_a_guard_that_breaks_refuses(toy):
+    """Fail closed: an unchecked candidate does not land."""
     tree = branch(toy, "broken", "BROKEN")
     [result] = land(toy, [tree])
-    assert result.returncode == 0, result.stdout
-    assert "land_guard.py failed (exit 1): landing unchecked" in result.stdout
+    assert result.returncode != 0, result.stdout
+    assert "land_guard.py failed (exit 1): the candidate is unchecked" in result.stdout
+
+
+def test_a_guard_that_times_out_refuses(toy):
+    tree = branch(toy, "slow", "SLOW")
+    _, _, env = toy
+    proc = subprocess.run(["bash", "tools/dev/land.sh"], cwd=tree,
+                          env={**env, "NC_LAND_GUARD_TIMEOUT": "1"}, text=True,
+                          capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0 and "did not finish in 1s" in proc.stderr + proc.stdout
 
 
 def test_a_reset_soft_squash_onto_a_moved_head_is_refused_by_the_real_guard(toy):
@@ -126,8 +139,9 @@ def test_a_reset_soft_squash_onto_a_moved_head_is_refused_by_the_real_guard(toy)
     commit(tree, "my change, squashed")
     [result] = land(toy, [tree])
     assert result.returncode != 0, result.stdout
-    assert "shared.py: reverts" in result.stdout and "other agent: improve line 7" in result.stdout
-    assert "touches only: mine.py" in result.stdout
+    # land_stale_tree.py refuses it first: shared.py is back to its pre-image
+    assert "shared.py: undoes" in result.stdout and "other agent: improve line 7" in result.stdout
+    assert "  mine.py: undoes" not in result.stdout  # the branch's own change
     assert "improved" in (repo / "shared.py").read_text()  # the integration head is intact
     # a deliberate revert, named, lands
     sha = git(repo, "rev-parse", "--short", "integ")

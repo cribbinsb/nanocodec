@@ -587,7 +587,7 @@ mod sparse_tests {
 
     #[test]
     fn specialized_graphs_equal_full_before_pixel_clipping() {
-        type Inverse<const N: usize> = fn(&[i32; N], &mut [i32; N], &[i32; 64], u32);
+        type Inverse<const N: usize> = fn(&[i32; N], &mut [i32; N], &[i32; 64], u32, ());
         fn check<const N: usize>(full: Inverse<N>, sparse: Inverse<N>, limit: usize) {
             let values = [-32_768, -32_767, -1, 0, 1, 32_766, 32_767];
             for seed in 0..128_u32 {
@@ -610,8 +610,8 @@ mod sparse_tests {
                 }
                 let mut expected = [0x1234; N];
                 let mut actual = [0x5678; N];
-                full(&input, &mut expected, &COSPI_12, 12);
-                sparse(&input, &mut actual, &COSPI_12, 12);
+                full(&input, &mut expected, &COSPI_12, 12, ());
+                sparse(&input, &mut actual, &COSPI_12, 12, ());
                 assert_eq!(actual, expected, "N{N} low{limit} seed{seed}");
             }
         }

@@ -22,8 +22,8 @@ decision.winner_walk_min_lambdas = 0
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 key.h264.intra8x8_rd_candidates = 3
-key.h264.trellis_i8x8 = 1
-key.h264.trellis_intra_lambda_ratio = 0.4
+# Its Intra_8x8 trellis at 0.4 is every rung's from medium up since 2026-12-01 (DEFAULT_PARAMS),
+# with the rest of the key settings there; this rung keeps its three coded-cost Intra_8x8 modes.
 
 # G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.

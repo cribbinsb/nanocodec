@@ -20,9 +20,33 @@ const MAX_SIDE: usize = 64;
 /// (`134`): `(((64 - 1) * 32 + 15) >> 4) + 8`.
 const MAX_WINDOW: usize =
     (((MAX_SIDE - 1) * nc_dsp::VP9_MAX_SCALED_STEP + 15) >> 4) + nc_dsp::VP9_TAPS;
-/// Samples of one block's edge-replicated reference window (the
-/// `window` scratch of [`predict`] / [`predict_scaled`]).
-pub(crate) const WINDOW_SAMPLES: usize = MAX_WINDOW * MAX_WINDOW;
+/// Rows the scaled kernel reads around the filter footprint: three above,
+/// four below (`Dsp::vp9_convolve_scaled_into`).
+const SCALED_EXTRA_ROWS: usize = nc_dsp::VP9_TAPS - 1;
+/// Rows of those above the footprint.
+const SCALED_ROWS_ABOVE: i32 = 3;
+/// Samples of one block's edge-replicated reference window (the `window`
+/// of [`InterScratch`]), with the scaled kernel's extra rows.
+const WINDOW_SAMPLES: usize = MAX_WINDOW * (MAX_WINDOW + SCALED_EXTRA_ROWS);
+
+/// Scratch of inter prediction, reused across blocks (zeroing a fresh
+/// buffer per block cost about 4% of an encode).
+#[derive(Debug)]
+pub(crate) struct InterScratch {
+    /// The edge-replicated reference window of a block near the edges.
+    pub window: Vec<u8>,
+    /// The scaled kernel's intermediate rows (spatial layers).
+    scaled: nc_dsp::Vp9ScaledScratch,
+}
+
+impl InterScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            window: vec![0; WINDOW_SAMPLES],
+            scaled: nc_dsp::Vp9ScaledScratch::default(),
+        }
+    }
+}
 /// Samples of filter support kept around the block (`VP9_INTERP_EXTEND`).
 const INTERP_EXTEND: i32 = 4;
 /// Sub-sample bits of the 1/16-sample plane positions (`SUBPEL_BITS`).
@@ -163,16 +187,25 @@ pub(crate) fn predict_with_ref_size(
     position: &BlockPosition,
     mv: Mv,
     filter: nc_dsp::Vp9Filter,
-    window: &mut [u8],
+    scratch: &mut InterScratch,
     out: &mut [u8],
 ) {
     // A same-size reference (every single-layer frame) is not scaled: the
     // check is inlined into the callers, which then call `predict` directly.
     if ref_size == (position.width, position.height) {
-        predict(dsp, reference, plane, position, mv, filter, window, out);
+        predict(
+            dsp,
+            reference,
+            plane,
+            position,
+            mv,
+            filter,
+            &mut scratch.window,
+            out,
+        );
     } else {
         predict_scaled(
-            dsp, reference, ref_size, plane, position, mv, filter, window, out,
+            dsp, reference, ref_size, plane, position, mv, filter, scratch, out,
         );
     }
 }
@@ -186,13 +219,22 @@ fn predict_scaled(
     position: &BlockPosition,
     mv: Mv,
     filter: nc_dsp::Vp9Filter,
-    window: &mut [u8],
+    scratch: &mut InterScratch,
     out: &mut [u8],
 ) {
     let x_fp = ((ref_size.0 as i64) << REF_SCALE_SHIFT) / position.width as i64;
     let y_fp = ((ref_size.1 as i64) << REF_SCALE_SHIFT) / position.height as i64;
     if x_fp == REF_NO_SCALE && y_fp == REF_NO_SCALE {
-        predict(dsp, reference, plane, position, mv, filter, window, out);
+        predict(
+            dsp,
+            reference,
+            plane,
+            position,
+            mv,
+            filter,
+            &mut scratch.window,
+            out,
+        );
         return;
     }
     let scale_x = |val: i32| ((i64::from(val) * x_fp) >> REF_SCALE_SHIFT) as i32;
@@ -223,28 +265,28 @@ fn predict_scaled(
     let view = plane.view();
     let visible = |size: usize| ((size + subsampling as usize) >> subsampling) as i32;
     let (ref_w, ref_h) = (visible(ref_size.0), visible(ref_size.1));
-    if left >= 0 && top >= 0 && left + span_w as i32 <= ref_w && top + span_h as i32 <= ref_h {
-        let start = top as usize * view.stride() + left as usize;
-        nc_dsp::vp9_convolve_scaled(
-            filter,
-            &view.data()[start..],
-            view.stride(),
-            (x_phase, x_step),
-            (y_phase, y_step),
-            (side, side),
-            out,
-        );
-        return;
-    }
-    fill_window(&view, (ref_w, ref_h), (left, top), (span_w, span_h), window);
-    nc_dsp::vp9_convolve_scaled(
+    // The dispatched kernel reads three rows above the footprint and four
+    // below (equal output to the scalar `nc_dsp::vp9_convolve_scaled`).
+    let top = top - SCALED_ROWS_ABOVE;
+    let rows = span_h + SCALED_EXTRA_ROWS;
+    let InterScratch { window, scaled } = scratch;
+    let (samples, stride) =
+        if left >= 0 && top >= 0 && left + span_w as i32 <= ref_w && top + rows as i32 <= ref_h {
+            let start = top as usize * view.stride() + left as usize;
+            (&view.data()[start..], view.stride())
+        } else {
+            fill_window(&view, (ref_w, ref_h), (left, top), (span_w, rows), window);
+            (&window[..span_w * rows], span_w)
+        };
+    dsp.vp9_convolve_scaled_into(
         filter,
-        &window[..span_w * span_h],
-        span_w,
+        (samples, stride),
         (x_phase, x_step),
         (y_phase, y_step),
         (side, side),
-        out,
+        (out, side),
+        false,
+        scaled,
     );
 }
 

@@ -75,9 +75,10 @@ export class ClipSource {
     // Whether the decoder was flushed after the last sample, and whether that
     // flush is done (every frame it will give is out).
     this.flushed = false; this.drained = false;
+    // A decoder replaced by a restart (or closed) may still deliver: its frames are closed, its errors ignored.
     const decoder = new VideoDecoder({
-      output: frame => this.received(frame),
-      error: error => { this.error = error; this.rejectWaiters(error); },
+      output: frame => { if (decoder === this.decoder) this.received(frame); else frame.close(); },
+      error: error => { if (decoder === this.decoder) { this.error = error; this.rejectWaiters(error); } },
     });
     // A dequeue can still arrive after a restart or close() replaced or closed this decoder.
     decoder.addEventListener('dequeue', () => { if (decoder === this.decoder && decoder.state === 'configured') this.feed(); });
@@ -91,7 +92,7 @@ export class ClipSource {
     if (waiter) { this.waiters.delete(index); waiter.resolve(frame); }
     // Frames before one already taken or waited for are not asked for before a restart.
     else if (index <= this.lastTaken || [...this.waiters.keys()].some(wanted => wanted > index)) frame.close();
-    else this.ready.set(index, frame);
+    else { this.ready.get(index)?.close(); this.ready.set(index, frame); }
     this.feed();
   }
   /** Whether a frame is waited for while the decoder holds every sample fed (see the file comment). */

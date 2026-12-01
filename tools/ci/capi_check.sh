@@ -6,7 +6,8 @@
 # it with ffmpeg as a smoke test. Also
 # build and run examples/roundtrip.c (the usage site's encode and decode loop)
 # for every codec the C API has, and tests/panic_boundary.c: a panic inside
-# the library returns NC_ERROR_INTERNAL instead of aborting the caller. The
+# the library returns NC_ERROR_INTERNAL instead of aborting the caller, and
+# tests/argument_bounds.c: lengths no allocation can hold are rejected. The
 # library is built as shipped, in the `capi` profile (it unwinds), plus the
 # `panic-probe` feature that exports the deliberate panic.
 #
@@ -23,7 +24,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 cargo build --profile capi --quiet -p nanocodec-capi --features panic-probe
 cargo build --release --quiet -p nanocodec-cli
-for program in examples/encode examples/roundtrip tests/panic_boundary; do
+for program in examples/encode examples/roundtrip tests/panic_boundary tests/argument_bounds; do
   cc -std=c99 -Wall -Wextra -Werror -I crates/nc-capi/include "crates/nc-capi/$program.c" \
     "$TARGET/capi/libnanocodec.a" -lpthread -ldl -lm -o "$WORK/$(basename "$program")"
 done
@@ -94,6 +95,8 @@ for codec in h264 hevc av1 vp9; do
 done
 if result=$("$WORK/panic_boundary"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
 printf 'panic boundary  %s  %s\n' "$status" "$result"
+if result=$("$WORK/argument_bounds"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+printf 'argument bounds  %s  %s\n' "$status" "$result"
 if ((failures)); then
   echo "capi check: $failures failure(s)"
   exit 1

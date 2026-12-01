@@ -827,9 +827,15 @@ pub(super) unsafe fn weight_u16<W: I16FilterLanes, V: I16FilterLanes, H: I16Lane
     if w == 0 || h == 0 {
         return;
     }
+    // The lanes clamp in signed 16 bits: a 16-bit maximum (65535) does not
+    // fit, so the deepest samples, which only conformance streams use, take
+    // the scalar reference.
+    let Ok(max) = i16::try_from(depth.max()) else {
+        reference::weight_at::<u16>(weights, a, b, w, h, dst, dst_stride, depth);
+        return;
+    };
     let total = w * h;
     let (a, b) = (&a[..total], &b[..total]);
-    let max = depth.max() as i16;
     let max_vecs = (W::splat(max), V::splat(max), H::splat(max));
     let mode = classify(weights);
     if dst_stride == w {

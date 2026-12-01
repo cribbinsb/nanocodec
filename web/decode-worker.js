@@ -57,6 +57,7 @@ import { warmUp } from './warmup.js';
 import { errorMap, errorMapBuffers } from './error-map.js';
 import { tickAt } from './timeline.js';
 import { ViewSourceFrame } from './view-source-frame.js';
+import { PixelPool } from './pixel-pool.js';
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(MODULE_URL);
 let module, decoder, wasm;
@@ -80,7 +81,7 @@ const PENDING_MS = 5000;
 // Returned display buffers kept for reuse: one per frame the page can hold in
 // flight (MAX_FRAMES_IN_FLIGHT, pipeline.js) or on screen, so none is allocated in steady state.
 const MAX_SPARE_PIXELS = 5;
-const sparePixels = [];
+const sparePixels = new PixelPool(MAX_SPARE_PIXELS);
 /** Copy the decoder's latest frame, in `format` (RGBA in `colour`), out of WASM memory into a reused buffer. */
 function decodedPixels(format, colour) {
   const { width, height } = decoder;
@@ -88,8 +89,7 @@ function decodedPixels(format, colour) {
   // Convert first: it may grow WASM memory, which detaches older buffers.
   const offset = format === 'i420' ? decoder.i420_frame() : decoder.rgba_frame(colour);
   const view = new Uint8Array(wasm.memory.buffer, offset, length);
-  const match = sparePixels.findIndex(p => p.length === length);
-  const pixels = match >= 0 ? sparePixels.splice(match, 1)[0] : new Uint8Array(length);
+  const pixels = sparePixels.take(length);
   pixels.set(view);
   return pixels;
 }
@@ -104,8 +104,13 @@ function analysisRecords() {
   return new Int16Array(wasm.memory.buffer, offset, decoder.analysis_length).slice().buffer;
 }
 // MS-SSIM (analysis mode): the metrics worker, whether it is scoring a frame,
-// and the newest frame waiting for it ({ tick, width, height, reference, distorted }).
+// and the newest frame waiting for it ({ tick, width, height }, its lumas in `scoreLuma`).
 let metrics = null, metricsBusy = false, nextScore = null;
+// The newest shown frame's luma and its source's, copied here every frame (the decoder
+// and the source move on) into the same two buffers, which go to the metrics worker
+// once a second and come back with the score: no allocation per frame (two 0.9 MB
+// copies a 720p frame once were ~110 MB/s of garbage for two views at 30 fps).
+let scoreLuma = { reference: null, distorted: null };
 /**
  * A score starts at most this often (ms), whatever the frame rate: each costs
  * ~110 ms of CPU at 720p, which competes with the encoders and decoders on a
@@ -122,6 +127,8 @@ function startMetrics(wasmModule) {
   metrics.onmessage = ({ data }) => {
     if (data.type === 'error') { self.postMessage(data); return; }
     self.postMessage({ type: 'ms-ssim', tick: data.tick, value: data.value, ms: data.ms });
+    // The scored buffers come back for the next copies, unless a newer frame took new ones meanwhile.
+    if (!scoreLuma.reference) scoreLuma = { reference: new Uint8Array(data.reference), distorted: new Uint8Array(data.distorted) };
     metricsBusy = false;
     sendScore();
   };
@@ -133,10 +140,11 @@ function queueScore(tick, source) {
   const width = decoder.error_map_width, height = decoder.error_map_height;
   // After the frame's psnr call: the scored size is the source's. The copy may grow
   // WASM memory (detaching older views), so the view is made after it.
-  const offset = decoder.scored_luma();
-  const distorted = new Uint8Array(wasm.memory.buffer, offset, width * height).slice();
-  const reference = new Uint8Array(source, 0, width * height).slice();
-  nextScore = { tick, width, height, reference: reference.buffer, distorted: distorted.buffer };
+  const offset = decoder.scored_luma(), length = width * height;
+  if (scoreLuma.reference?.length !== length) scoreLuma = { reference: new Uint8Array(length), distorted: new Uint8Array(length) };
+  scoreLuma.distorted.set(new Uint8Array(wasm.memory.buffer, offset, length));
+  scoreLuma.reference.set(new Uint8Array(source, 0, length));
+  nextScore = { tick, width, height };
   sendScore();
 }
 /** Hand the metrics worker the waiting frame if it is free and its slot has come (SCORE_INTERVAL_MS). */
@@ -149,8 +157,8 @@ function sendScore() {
   }
   lastScoreAt = performance.now();
   metricsBusy = true;
-  const score = nextScore;
-  nextScore = null;
+  const { reference, distorted } = scoreLuma, score = { ...nextScore, reference: reference.buffer, distorted: distorted.buffer };
+  nextScore = null; scoreLuma = { reference: null, distorted: null };
   metrics.postMessage({ type: 'score', ...score }, [score.reference, score.distorted]);
 }
 /** The PSNR map of the decoder's latest frame against `result`'s source, scored last (null without analysis or a source). */
@@ -165,13 +173,16 @@ function blockErrors(result) {
  * decoder alone; `decodeStageMs` is all the time the frame held this worker.
  * A repeat (frame hold: nothing coded) shows the last decoded frame again.
  */
+/** Before decoding a key frame: take up an operating point waiting for one (a larger spatial layer). */
+function switchAtKey(key) {
+  if (!key || pendingOperatingPoint === null) return;
+  currentOperatingPoint = pendingOperatingPoint;
+  decoder.set_operating_point(pendingOperatingPoint);
+  pendingOperatingPoint = null;
+}
 function decodeFrame({ capture, packet, ...coded }) {
   const start = performance.now();
-  if (coded.key && pendingOperatingPoint !== null) {
-    currentOperatingPoint = pendingOperatingPoint;
-    decoder.set_operating_point(pendingOperatingPoint);
-    pendingOperatingPoint = null;
-  }
+  switchAtKey(coded.key);
   if (!coded.repeat) decoder.decode(packet);
   const decoded = performance.now();
   const shown = coded.repeat || !('frame_shown' in decoder) || decoder.frame_shown;
@@ -237,16 +248,21 @@ function receiveOverRtp(message) {
   }
   const now = message.coded.at(-1).timestamp;
   // Whether a picture was decoded at this capture, and the coded frame it came from (its source scores it).
-  let decodedNow = false, shown = null, refused = false;
+  let decodedNow = false, shown = null, refused = false, decodeMs = 0;
   const decodedIds = [];
-  for (const { unit, timestamp, frameIds } of link.receive(now)) {
+  for (const { unit, timestamp, key, frameIds } of link.receive(now)) {
     const coded = pending.get(timestamp);
     pending.delete(timestamp);
+    // As over the bitstream link: back up to a larger layer at the key the page asked for.
+    switchAtKey(key);
+    const decodeStart = performance.now();
     try {
       decoder.decode(unit);
     } catch {
       refused = true;
       continue;
+    } finally {
+      decodeMs += performance.now() - decodeStart;
     }
     decodedIds.push(...frameIds);
     if (!('frame_shown' in decoder) || decoder.frame_shown) { decodedNow = true; shown = coded ?? null; }
@@ -265,13 +281,18 @@ function receiveOverRtp(message) {
     if (shown?.colour) displayColour = shown.colour;
     const format = message.display === 'i420' ? 'i420' : 'rgba';
     const pixels = decodedPixels(format, displayColour);
+    // After the pixels, as decodeAndPost: the shown picture's records and PSNR map, and its MS-SSIM queued.
+    const analysis = analysisRecords(), errors = shown?.source ? blockErrors(shown) : null;
+    queueScore(tickAt(now), shown?.source);
     const result = { width: decoder.width, height: decoder.height, streamWidth: decoder.stream_width, streamHeight: decoder.stream_height,
       spatialId: decoder.spatial_id, format };
     keepPicture(result, pixels);
+    // `decodeMs`: the decoder alone, every unit decoded at this capture; the stage adds scoring and the display copy.
     self.postMessage({ type: 'frame', id: message.id, ...result, timestamp: now, key: Boolean(shown?.key), repeat: false, quantizer: shown?.quantizer ?? null,
-      encodeMs: null, psnr, decodeMs: performance.now() - start, decodeStageMs: performance.now() - start, packet: new Uint8Array(0),
+      encodeMs: null, psnr, decodeMs, decodeStageMs: decodeMs + performance.now() - start, packet: new Uint8Array(0),
       earlier: record, colour: displayColour, pixels, source: shown?.source, bufferFullness: message.bufferFullness,
-      bufferOverflows: message.bufferOverflows, analysisState, link: state(spatialLayers) }, [pixels.buffer, shown?.source, ...transfer].filter(Boolean));
+      bufferOverflows: message.bufferOverflows, analysis, analysisState, errorMap: errors, link: state(spatialLayers) },
+    [pixels.buffer, shown?.source, ...transfer, ...(analysis ? [analysis] : []), ...(errors ? errorMapBuffers(errors) : [])].filter(Boolean));
     return;
   }
   if (!lastPicture) {
@@ -306,6 +327,9 @@ self.onmessage = async ({ data: message }) => {
       // The page posts the module it compiled once (wasm.js compiledModule).
       wasm = await module.default({ module_or_path: message.wasmModule });
       decoder = new module.BrowserDecoder(message.codec);
+      // The view's picture size is the stream's: a smaller spatial layer decoded before any
+      // full-size frame (VP9 over RTP, one layer frame at a time) is scaled and scored against it.
+      decoder.set_stream_size(message.streamSize.width, message.streamSize.height);
       viewSource = new ViewSourceFrame(module, wasm);
       currentOperatingPoint = message.operatingPoint || 0;
       pendingOperatingPoint = null;
@@ -337,7 +361,7 @@ self.onmessage = async ({ data: message }) => {
       realData = true;
       decodeAndPost('replayed', message);
     } else if (message.type === 'recycle') {
-      if (sparePixels.length < MAX_SPARE_PIXELS) sparePixels.push(new Uint8Array(message.buffer));
+      sparePixels.give(message.buffer);
     }
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

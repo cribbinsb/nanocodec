@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.11.0 (2026-12-01)
+
+Builds published on crates.io carry source only; no PGO.
+
+### Results
+
+- The history page adds this release's PGO build as its 2026-12-01 point, on the 30-clip fast subset, on
+  Arm (AWS Graviton 4) and x86 (Intel Granite Rapids): https://cribbinsb.github.io/nanocodec/results/.
+- Figures below are from our development checks (the day's rotating clip draw, J = PSNR-YUV, VMAF v1
+  and MS-SSIM in equal thirds, CBR benchmark conditions), against the build before the change at the
+  same preset; negative is better. They are not the benchmark pages' results. Since this release,
+  changes to shared encoder code are adopted on a local screen (the same draw and rule, encodes timed
+  on quiet cores and cross-checked by instruction counts); SIMD and dispatch changes still use both chips.
+
+### Encoders
+
+- **H.264:** disposable (top-layer) frames run their own coarse motion search instead of reusing
+  rescaled vectors from an earlier frame (veryfast dJ -0.78 % at CPU +1.2 %, faster -1.33 % at +1.2 %);
+  a cheaper key frame at veryfast (dJ -0.77 %); the zero-residual bound at veryfast and the key-frame
+  setup at medium to slower brought in line with the other codecs.
+- **AV2:** tools and settings brought to parity with our AV1 where the two codecs share them
+  (faster dJ -1.0 %, medium -1.4 %, slower -2.1 %); the shared energy zero bound at every rung.
+  Chroma-from-luma is available (`av2.cfl`) but off: it did not pass at medium.
+- **AV1:** switchable interpolation filters at medium to slower; a chroma mode policy change.
+- **VVC:** AMVR on every rung, a chroma QP offset, the shared zero bounds. Intra multi-type tree
+  (`vvc.intra_mtt`) and a rebuilt dependent quantisation are available but off.
+- **Exact speed-ups (identical streams):** the engine's luma statistics of a block's prediction are
+  reused instead of measured again in VP9 (faster -1.1 % instructions) and AV2 (-0.8 %); the shared
+  zero-residual test is answered from statistics the caller already has (AV1 -0.2 to -0.3 %); several
+  AV1 and VVC kernels.
+- **In-loop filtering per superblock row:** the engine filters each superblock row as soon as coding
+  is far enough ahead, so the reconstruction is filtered while still in cache; H.264 first (identical
+  streams), the other codecs keep their whole-frame filter for now.
+- **Temporal layers:** the adaptive structure can code two-layer mini-GOPs inside a three-layer stream
+  (`layers.adaptive_deep_max_camera_motion`), off by default.
+- **Correctness:** fixes from a full code review (rate control, AQ, planning, analysis; AV2 TCQ with
+  quantiser matrices and skip mode at picture edges; VVC LFNST conformance and long-term pictures;
+  bit reader edge cases).
+
+### Build and code
+
+- PGO now trains on the benchmark's conditions with a new public-domain training set (NASA/NOAA cuts).
+- The AV1 backend and the shared mode decision are split into smaller modules (pure moves); a CI check
+  now limits source files to 1,500 non-test lines.
+- Research options are hidden from `help` (`help --developer` lists them).
+
+### Known issues
+
+- Two browser demo page tests failed at release time (a warm-up interrupt test and a 2.7 px label shift
+  at phone width); the codecs' own tests and stream conformance passed.
+
 ## 0.10.0 (2026-11-30)
 
 Builds published on crates.io carry source only; no PGO.

@@ -186,8 +186,10 @@ pub const REPEAT_BLOCK_SHARE: f32 = 0.98;
 /// stalled capture) shows almost every block's sum and spread unchanged.
 #[must_use]
 pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
+    let shape = |p: &PreAnalysis| (p.blocks.cols(), p.blocks.rows());
     let (a, b) = (cur.blocks.cells(), prev.blocks.cells());
-    if a.len() != b.len() || a.is_empty() {
+    // A resized picture repeats nothing, even one of the same area.
+    if shape(cur) != shape(prev) || a.is_empty() {
         return false;
     }
     let same = a
@@ -444,10 +446,12 @@ fn chroma_strip_sads(
 
 #[cfg(test)]
 mod tests {
+    use super::BlockStats;
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{StatRows, analyze, repeats};
+    use super::{PreAnalysis, StatRows, analyze, repeats};
+    use crate::grid::Grid;
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -481,16 +485,16 @@ mod tests {
                 .blocks
                 .cells()
                 .iter()
-                .all(|s| s.sad_prev.is_none() && !s.is_static)
+                .all(|s| s.sad_prev().is_none() && !s.is_static())
         );
 
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
     }
 
     #[test]
@@ -506,14 +510,14 @@ mod tests {
             }
         }
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         // An odd number of chroma strips (the last has no partner).
         let odd = textured(64, 40, 0);
         let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
-        assert!(odd_same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(odd_same.blocks.cells().iter().all(BlockStats::is_static));
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
         // A vertically constant picture has the same moments either way.
         let mut flat_rows = a.clone();
         {
@@ -560,5 +564,16 @@ mod tests {
         let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
+    }
+
+    #[test]
+    fn a_picture_resized_to_the_same_area_does_not_repeat() {
+        let flat = |cols, rows| PreAnalysis {
+            blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
+            static_fraction: 1.,
+            mean_luma: 0.,
+        };
+        assert!(repeats(&flat(4, 2), &flat(4, 2)));
+        assert!(!repeats(&flat(2, 4), &flat(4, 2)));
     }
 }

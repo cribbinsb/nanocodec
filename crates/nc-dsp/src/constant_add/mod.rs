@@ -103,7 +103,7 @@ pub(crate) unsafe fn add<B: ByteLanes>(
     stride: usize,
 ) {
     assert!(vector_width(width));
-    assert!(height == 0 || (stride >= width && dst.len() >= (height - 1) * stride + width));
+    assert!(height == 0 || crate::bounds::covers_rect(dst.len(), stride, width, height));
     let (up, down) = B::residual_magnitudes(residual);
     // One loop per width, so each row is straight-line code with the
     // vector size fixed (a runtime width cost a loop and a size branch per

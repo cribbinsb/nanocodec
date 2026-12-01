@@ -45,6 +45,13 @@ def specs():
         ('y_mode', [3], 8, 'default_y_mode_idx_cdf[a]'),
         ('y_mode_offset', [3], 6, 'default_y_mode_idx_offset_cdf[a]'),
         ('uv_mode', [2], 8, 'default_uv_mode_cdf[a]'),
+        # Chroma from luma: whether a chroma block uses it (context: CfL
+        # neighbours above and left), explicit or implicit, the joint sign
+        # and each scale's magnitude (read_cfl_alphas).
+        ('cfl', [3], 2, 'default_cfl_cdf[a]'),
+        ('cfl_type', [], 2, 'default_cfl_index_cdf'),
+        ('cfl_sign', [], 8, 'default_cfl_sign_cdf'),
+        ('cfl_alpha', [6], 8, 'default_cfl_alpha_cdf[a]'),
         ('dpcm_y', [], 2, 'default_dpcm_cdf'),
         ('dpcm_uv', [], 2, 'default_dpcm_uv_cdf'),
         # Screen-content frames: whether a DC block uses a palette.

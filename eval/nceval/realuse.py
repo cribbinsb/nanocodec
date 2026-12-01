@@ -143,7 +143,7 @@ class Runner:
         `cached_only`: measure nothing but the families in `may_measure`, raising
         MissingPoints with every other point not in the store (a chart render), or with
         `skip_missing` leaving those points out of the curves (counted in `skipped`; a
-        report over stored points, nceval.buffer_use)."""
+        report over stored points)."""
         self.cached_only, self.may_measure = cached_only, may_measure
         self.skip_missing, self.skipped = skip_missing, 0
         self.paths, self.policy = paths, policy
@@ -428,7 +428,7 @@ def rate_valid(result: dict, window_seconds: float) -> bool:
 def key_buffer_terms(result: dict) -> dict:
     """The first key frame's size in buffers at the target (the 1 s buffer, BUFFER_MS) and
     the worst one-second window over the target (cbr_stats.replay_buffer), as every
-    encoder's buffer facts report them (nceval.buffer_use); empty without a target."""
+    encoder's buffer facts report them; empty without a target."""
     if not result.get("target_kbps"):
         return {}
     key = result["frame_key"].index(True) if True in result.get("frame_key", []) else 0
@@ -445,7 +445,7 @@ def point_terms(result: dict, window_seconds: float) -> dict:
     if result.get("frame_psnr_y"):  # sequence PSNR-Y, the per-frame mean (metrics.psnr_measurement)
         terms["psnr_y"] = statistics.fmean(result["frame_psnr_y"])
     terms["rate_valid"] = rate_valid(result, window_seconds)
-    if result.get("frame_bits"):  # the buffer at the point's own rate (nceval.buffer_use)
+    if result.get("frame_bits"):  # the buffer at the point's own rate
         terms["own_rate_fullness"] = own_rate_fullness(
             result["frame_bits"], len(result["frame_bits"]) / window_seconds, BUFFER_MS)
         terms.update(key_buffer_terms(result))

@@ -82,34 +82,38 @@ impl BitWriter {
     /// Unsigned exp-Golomb `ue(v)` (H.264 §9.1, HEVC §9.2): `len - 1` zeros,
     /// then the `len` bits of `value + 1`.
     pub fn put_ue(&mut self, value: u32) {
-        let code = u64::from(value) + 1;
+        self.put_code_num(u64::from(value));
+    }
+
+    /// The exp-Golomb code of `code_num` up to 2^32 (`se(v)` of `i32::MIN`).
+    fn put_code_num(&mut self, code_num: u64) {
+        let code = code_num + 1;
         let len = 64 - code.leading_zeros(); // bits in `code`
         self.put_bits(0, len - 1);
         if len <= 32 {
             self.put_bits(code as u32, len);
         } else {
-            // Only `u32::MAX` itself: a leading one, then 32 zero bits.
+            // 2^32 <= code < 2^33: a leading one, then the 32 bits below it.
             self.put_bit(true);
-            self.put_bits(0, 32);
+            self.put_bits(code as u32, 32);
         }
     }
 
     /// The number of bits [`Self::put_ue`] writes for `value`.
     #[must_use]
     pub fn ue_len(value: u32) -> u32 {
-        let code = u64::from(value) + 1;
-        2 * (64 - code.leading_zeros()) - 1
+        code_num_len(u64::from(value))
     }
 
     /// The number of bits [`Self::put_se`] writes for `value`.
     #[must_use]
     pub fn se_len(value: i32) -> u32 {
-        Self::ue_len(se_code_num(value))
+        code_num_len(se_code_num(value))
     }
 
     /// Signed exp-Golomb `se(v)`: 0, 1, −1, 2, −2, … map to 0, 1, 2, 3, 4, ….
     pub fn put_se(&mut self, value: i32) {
-        self.put_ue(se_code_num(value));
+        self.put_code_num(se_code_num(value));
     }
 
     /// AV1 `uvlc()` (AV1 §4.10.3): `leadingZeros` zero bits, a one, then the
@@ -147,13 +151,20 @@ impl BitWriter {
     }
 }
 
-/// The `codeNum` of signed exp-Golomb `value` (H.264 Table 9-3).
-fn se_code_num(value: i32) -> u32 {
+/// The `codeNum` of signed exp-Golomb `value` (H.264 Table 9-3): up to
+/// 2^32, for `i32::MIN`, past `u32`.
+fn se_code_num(value: i32) -> u64 {
+    let magnitude = u64::from(value.unsigned_abs());
     if value > 0 {
-        (value as u32) * 2 - 1
+        magnitude * 2 - 1
     } else {
-        value.unsigned_abs() * 2
+        magnitude * 2
     }
+}
+
+/// The length of the exp-Golomb code of `code_num`.
+fn code_num_len(code_num: u64) -> u32 {
+    2 * (64 - (code_num + 1).leading_zeros()) - 1
 }
 
 /// Encode `value` as AV1 `leb128()` (AV1 §4.10.5): little-endian base-128,
@@ -175,6 +186,24 @@ pub fn leb128(mut value: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode::BitReader;
+
+    /// `se(v)` of `i32::MIN` has codeNum 2^32, past `u32`: it used to
+    /// overflow (a panic in debug builds) in the codeNum mapping.
+    #[test]
+    fn signed_exp_golomb_extremes_round_trip() {
+        let mut w = BitWriter::new();
+        for value in [i32::MIN, i32::MAX] {
+            w.put_se(value);
+        }
+        assert_eq!(BitWriter::se_len(i32::MIN), 65);
+        assert_eq!(BitWriter::se_len(i32::MAX), 63);
+        w.trailing_bits();
+        let bytes = w.into_bytes();
+        let mut r = BitReader::new(&bytes);
+        assert_eq!(r.read_se().unwrap(), i32::MIN);
+        assert_eq!(r.read_se().unwrap(), i32::MAX);
+    }
 
     #[test]
     fn fixed_fields_are_msb_first() {

@@ -40,7 +40,12 @@ decision.nonbase_disposable_only = 1
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
-nonbase.analysis.hme_from_seed = 1
+# Disposable frames run their own HME (was 1: the parent's vectors rescaled, which missed
+# motion changes and cost 0.04-0.13 dB on layered streams). nceval.quick --local 2026-12-01
+# (k 0.349, 60 clips): veryfast IMPROVES THE FRONT, dJ -0.78 %, dCPU +1.18 %, score -0.36
+# [upper -0.03]; faster (k 0.285) IMPROVES, dJ -1.33 %, dCPU +1.19 %, score -0.99 [upper -0.41].
+# Fast already pins 0, so the ladder is uniform (off everywhere).
+nonbase.analysis.hme_from_seed = 0
 nonbase.h264.deblock_inter = 0
 nonbase.h264.inter_zero_luma_scale = 3
 # The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
@@ -118,3 +123,15 @@ decision.subpel_seed_shift_zero_mv = 0
 h264.split_gate_lambda = 1.8
 decision.nonbase_min_quantizer = 0.5
 
+# The key frames' intra settings of medium and slower (DEFAULT_PAR0S, 2026-12-01: SATD-ranked
+# block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis
+# at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed
+# its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it
+# and medium wait for the cheaper form (monotone: on from medium to the slow end).
+key.h264.intra_rd_candidates = 5
+key.h264.intra4x4_all_modes = 0
+key.h264.intra8x8_all_modes = 0
+decision.intra_split_key_scale = 1
+key.h264.deblock_alpha_offset = 0
+key.h264.deblock_beta_offset = 0
+rate.first_key_bits_per_pixel = 0.072

@@ -127,6 +127,12 @@ pub(crate) const MIN_REGULAR_BUDGET: usize = 4;
 /// A group hides its first level's sign when its last and first nonzero
 /// scan positions are more than this apart (§7.3.11.11 `signHidden`).
 pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
+
+/// `CoeffMinY` and `CoeffMaxY` without extended precision (§7.4.11.11):
+/// `TransCoeffLevel` is a 16-bit value, so a level's magnitude reaches
+/// 32768 only when negative.
+const COEFF_MIN: i32 = i16::MIN as i32;
+const COEFF_MAX: i32 = i16::MAX as i32;
 /// The contexts (indices into `last_x` / `last_y`) of the bins of a
 /// last-position prefix of a transform block `side` samples along that
 /// coordinate (§9.3.4.2.4: luma `offsetY[log2 − 1]`, 64-point sides too),
@@ -202,6 +208,36 @@ pub(crate) fn last_coordinate_bits(
     let suffix = if target > 3 { (target - 2) >> 1 } else { 0 };
     prefix + stop + suffix as f32
 }
+/// [`last_coordinate_bits`] of every coordinate of a side of `side` (its
+/// coded part) into `bits`, each prefix's bins summed once.
+pub(crate) fn last_coordinate_table(
+    contexts: &[Context],
+    side: usize,
+    ch: usize,
+    bits: &mut [f32],
+) {
+    let coded = coded_side(side);
+    let largest = position_group(coded - 1);
+    let prefix_contexts = LastPrefixContexts::new(side, ch);
+    let mut by_group = [0f32; GROUP_START.len()];
+    let mut prefix = 0.;
+    for (group, slot) in by_group.iter_mut().enumerate().take(largest + 1) {
+        let stop = if group < largest {
+            contexts[prefix_contexts.context(group)].bits(false)
+        } else {
+            0.
+        };
+        let suffix = if group > 3 { (group - 2) >> 1 } else { 0 };
+        *slot = prefix + stop + suffix as f32;
+        if group < largest {
+            prefix += contexts[prefix_contexts.context(group)].bits(true);
+        }
+    }
+    for (value, slot) in bits[..coded].iter_mut().enumerate() {
+        *slot = by_group[position_group(value)];
+    }
+}
+
 fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> {
     Ok(GROUP_START[group]
         + if group > 3 {
@@ -620,7 +656,7 @@ fn signs<B: Bins, V: LevelValues>(
     for (i, &sp) in nonzero.iter().enumerate() {
         let p = scan[usize::from(sp)];
         let magnitude = values.get(p);
-        if magnitude > 32767 {
+        if magnitude > -COEFF_MIN {
             return Err(DecodeError::Malformed("VVC coefficient range"));
         }
         sum += magnitude.unsigned_abs();
@@ -631,6 +667,8 @@ fn signs<B: Bins, V: LevelValues>(
         };
         if negative {
             values.set(p, -magnitude);
+        } else if magnitude > COEFF_MAX {
+            return Err(DecodeError::Malformed("VVC coefficient range"));
         }
     }
     Ok(())
@@ -638,7 +676,7 @@ fn signs<B: Bins, V: LevelValues>(
 
 /// Read the levels of a `side`-square block of channel `ch` (§7.3.11.11)
 /// into the result (`source` is unused by a reader); writers and pricers
-/// code through [`emit`].
+/// code through [`emit_rect`].
 #[cfg(test)]
 pub(crate) fn code(
     io: &mut impl Bins,
@@ -666,7 +704,9 @@ pub(crate) fn code_rect(
 }
 
 /// [`code`] of an encoder's own levels, without collecting them: writing
-/// them, or pricing them (`BitCost`) in the RD searches.
+/// them, or pricing them (`BitCost`) in the RD searches (square blocks, in
+/// the tests; the coders use [`emit_rect`]).
+#[cfg(test)]
 pub(crate) fn emit(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -678,7 +718,8 @@ pub(crate) fn emit(
     emit_rect(io, c, dsp, levels, (side, side), ch);
 }
 
-/// [`emit`] of a `width` x `height` block.
+/// Code an encoder's own levels of a `width` x `height` block, without
+/// collecting them: writing them, or pricing them (`BitCost`).
 pub(crate) fn emit_rect(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -1095,6 +1136,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Code `source` (a 4x4 block's levels) and read it back.
+    fn read_back(source: &[i32]) -> Result<Vec<i32>> {
+        let mut writer = CabacWriter::new();
+        let mut contexts = CoeffContexts::new(37, true);
+        emit(&mut writer, &mut contexts, &Dsp::new(), source, 4, 0);
+        writer.encode_terminate(true);
+        let mut bits = writer.finish();
+        bits.trailing_bits();
+        let bytes = bits.into_bytes();
+        let mut reader = Reader::new(&bytes).unwrap();
+        let mut contexts = CoeffContexts::new(37, true);
+        code(&mut reader, &mut contexts, &[0; 16], 4, 0)
+    }
+
+    #[test]
+    fn levels_span_coeff_min_to_coeff_max() {
+        // TransCoeffLevel lies in CoeffMinY..=CoeffMaxY, −32768..=32767
+        // (H.266 §7.4.11.11): the magnitude 32768 is legal only negative.
+        let mut source = vec![0; 16];
+        source[0] = -32768;
+        assert_eq!(read_back(&source).unwrap(), source);
+        source[0] = 32768;
+        assert!(read_back(&source).is_err());
     }
 
     #[test]

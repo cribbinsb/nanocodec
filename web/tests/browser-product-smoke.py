@@ -69,7 +69,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 # the running encoder (encode-worker.js 'loss-rate').
 RTP_CODECS = ('h264', 'hevc', 'vvc', 'av1', 'vp9')
 # [codec, temporal layers, spatial layers]: layered loss, enhancement layers only.
-RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2))
+RTP_LAYERED = (('h264', 2, 1), ('av1', 3, 1), ('vp9', 2, 1), ('av1', 1, 2), ('vp9', 1, 2))
 # Loss (%) on every packet, and on enhancement packets only: there only the
 # few small enhancement packets draw losses.
 LOSS_PERCENT = {'all': '5', 'enhancement': '20'}
@@ -254,7 +254,9 @@ try:
         assert summary.startswith('Comparing x264 medium, pre-encoded H.264') and 'nanocodec H.264 Medium, encoding live (854×480, 30 fps, 400 kbps)' in summary, summary
         # The top bar has the source, the clip and one Pause button; nothing to start or stop.
         assert page.locator('#start').count() == 0 and page.locator('#original').count() == 0
-        assert page.locator('#step').is_hidden() and page.locator('#keyframe').is_hidden()
+        # Step buttons and Keys sit beside Pause; key frames are in the More menu.
+        assert page.locator('#step').is_visible() and page.locator('#step-back').is_visible() and page.locator('#keys').is_visible()
+        assert page.locator('#keyframe').is_hidden()
         # A sample clip is decoded frame by frame for the comparison (exact-source.js), not played.
         assert page.evaluate("document.querySelector('#input-video').paused")
         # Live H.264 under CBR holds frame 0 back for the start-up lookahead, then
@@ -273,7 +275,7 @@ try:
         # below real time (web/tests/exact-source.py checks nothing is skipped then);
         # its tooltip names the busiest worker.
         page.wait_for_function(r"/^\d+ frames compared · [0-9.]+ fps( · running at [0-9.]+× real time, so no frame is skipped)?$/.test(document.querySelector('#session-stats').textContent)"
-                               r" && /^(Keeping up · slowest|Limited by) (encode|decode) [AB] \(\d+ ms\)$/.test(document.querySelector('#session-stats').title)", timeout=10000)
+                               r" && /^(Keeping up · slowest|Limited by) (encode|decode) [AB] \(\d+ ms\)$/.test(document.querySelector('#session-stats').title.split('\n').at(-1))", timeout=10000)
         autostart_configs = page.evaluate('window.workerConfigs')
         # matched to the opening stream: the benchmark key interval, 150 frames (5 s at 30 fps)
         assert [(c['codec'], c['width'], c['fps'], c['targetKbps'], c['peakKbps'], c['keyInterval'], c['preset']) for c in autostart_configs] == [('h264', 854, 30, 400, 800, 150, 'medium')], autostart_configs
@@ -353,9 +355,9 @@ try:
         overrides.fill('nope.nothing=1')
         overrides.dispatch_event('change')
         page.wait_for_function("document.querySelectorAll('.param-errors')[1].textContent.includes('Line 1: unknown parameter')")
-        overrides.fill('av1.chroma_delta_q = -12')
+        overrides.fill('av1.pre_tx_skip_score = 60')
         overrides.dispatch_event('change')
-        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain && c.overrides === 'av1.chroma_delta_q=-12')", timeout=10000)
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain && c.overrides === 'av1.pre_tx_skip_score=60')", timeout=10000)
         assert page.evaluate("document.querySelectorAll('.param-errors')[1].textContent") == ''
         page.wait_for_function(f'window.workerFrames.length >= {before} + 8', timeout=60000)
         assert not any(c['filmGrain'] or c['overrides'] for c in page.evaluate('window.workerConfigs') if c['codec'] != 'av1')
@@ -364,10 +366,10 @@ try:
         search.dispatch_event('input')
         assert 'range 0 to 3' in page.locator('.param-doc').nth(1).inner_text()
         # The equivalent CLI command, always shown under the view; the effective settings under Advanced.
-        assert 'av1.chroma_delta_q=-12' in page.locator('.advanced .effective').nth(1).inner_text()
+        assert 'av1.pre_tx_skip_score=60' in page.locator('.advanced .effective').nth(1).inner_text()
         page.wait_for_function("document.querySelectorAll('.reproduce .cli')[1].textContent.startsWith('nanocodec encode')")
         command = page.locator('.reproduce .cli').nth(1).inner_text()
-        for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.chroma_delta_q=-12', '--film-grain', '--output stream.ivf'):
+        for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.pre_tx_skip_score=60', '--film-grain', '--output stream.ivf'):
             assert part in command, command
         assert not errors, errors
         # A pre-encoded reference stream in B (reference.js) against live A at another
@@ -414,11 +416,11 @@ try:
         page.wait_for_timeout(300)
         paused_ticks = page.evaluate(badge_ticks)
         assert paused_ticks[0] == paused_ticks[1] and paused_ticks[0] % 2 == 0, paused_ticks
-        # Step is in the More menu.
-        page.locator('details.more > summary').click()
+        # Step › beside Pause moves both views on; ‹ moves them back (an exact source).
         page.locator('#step').click()
         page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0] + 2})", timeout=30000)
-        assert not page.locator('details.more').evaluate('d => d.open'), 'a menu item closes the menu'
+        page.locator('#step-back').click()
+        page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0]})", timeout=60000)
         page.locator('#pause').click()
         page.locator('.view-source [data-view-source="live"]').nth(1).click()
         # B restarts live (its frames resume) before the webcam run is configured.

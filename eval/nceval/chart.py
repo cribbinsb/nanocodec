@@ -71,7 +71,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import buildinfo, fairness, jreal, plotted
-from . import buffer_note
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import (METRIC_TUNES, PROFILE_SEPARATOR, Family, anchor_families, clip_targets,
                   rate_scale)
@@ -326,7 +325,7 @@ def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
     # a family on its recorded build (`presets_for`, a chart's record) is the one its points
     # were measured as: its name in that build's own preset files (a rung renamed since,
     # e.g. 0.5.0's `slow`, is today's `slower`; nanocodec.recorded_values)
-    # the pre-BP-3 charts coded ours at its shipped defaults (site.CHART_CONDITIONS)
+    # the pre-BP-3 charts coded ours at its shipped defaults
     ours = {name: replace(own_family(name, binaries.get(name, binary),
                                      presets_for.get(name, presets),
                                      recorded=name in presets_for),
@@ -1934,7 +1933,6 @@ def render(args: argparse.Namespace) -> None:
                  if zero != ANCHOR else [])
     page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", *zero_note, *speed_note,
             f"![bitrate vs speed]({stem.name}.svg)\n",
-            f"**{buffer_note.HEADING}.** {buffer_note.statement()}\n",
             *([f"The same on x86 ({x86_platform(x86_timing).core}):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),

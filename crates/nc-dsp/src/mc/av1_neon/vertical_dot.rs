@@ -43,11 +43,34 @@ unsafe fn load<const W: usize>(src: *const u8) -> uint8x16_t {
     }
 }
 
-/// Eight signed-byte coefficients sum to 64. Pixel high-bit flipping adds
-/// a constant -8192 to their dot product; the initial accumulator restores it.
+/// Load and transpose four rows, shifting the pixel origin only for SDOT.
+#[inline(always)]
+unsafe fn read_four_rows<const W: usize, const I8MM: bool>(
+    src: *const u8,
+    ss: usize,
+) -> [uint8x16_t; 4] {
+    // SAFETY: the caller validated four rows of W pixels and enables NEON.
+    unsafe {
+        let rows = [
+            load::<W>(src),
+            load::<W>(src.add(ss)),
+            load::<W>(src.add(2 * ss)),
+            load::<W>(src.add(3 * ss)),
+        ];
+        if I8MM {
+            transpose_four_rows::<false>(rows)
+        } else {
+            transpose_four_rows::<true>(rows)
+        }
+    }
+}
+
+/// Eight signed-byte coefficients sum to 64. The SDOT entry restores the
+/// shifted pixel origin in its initial accumulator. USDOT uses the source
+/// bytes directly as in libaom v3.15.3's `av1_convolve_y_sr_neon_i8mm`.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-pub(super) unsafe fn filter<const W: usize, O: Output>(
+pub(super) unsafe fn filter<const W: usize, O: Output, const I8MM: bool>(
     src: *const u8,
     ss: usize,
     h: usize,
@@ -59,9 +82,11 @@ pub(super) unsafe fn filter<const W: usize, O: Output>(
     }
     let groups = W.min(16) / 4;
     // SAFETY: the parent validated h+7 source rows and every output row.
-    // The coefficient table contains eight signed-byte values.
+    // The coefficients fit signed bytes and the caller checked I8MM
+    // whenever that form is selected.
     unsafe {
         let coefficients = vmovn_s16(vld1q_s16(taps.as_ptr()));
+        let bias = vdupq_n_s32(if I8MM { 0 } else { DOT_PIXEL_BIAS });
         let shift = vld1q_u8(SHIFT.as_ptr());
         let mut append = [shift; 4];
         for g in 0..groups {
@@ -69,23 +94,18 @@ pub(super) unsafe fn filter<const W: usize, O: Output>(
         }
         for col in (0..W).step_by(W.min(16)) {
             let origin = src.add(TAP_CENTRE + col);
-            let mut first = transpose_four_rows::<true>([
-                load::<W>(origin),
-                load::<W>(origin.add(ss)),
-                load::<W>(origin.add(2 * ss)),
-                load::<W>(origin.add(3 * ss)),
-            ]);
-            let mut last = transpose_four_rows::<true>([
-                load::<W>(origin.add(4 * ss)),
-                load::<W>(origin.add(5 * ss)),
-                load::<W>(origin.add(6 * ss)),
-                load::<W>(origin.add(7 * ss)),
-            ]);
+            let mut first = read_four_rows::<W, I8MM>(origin, ss);
+            let mut last = read_four_rows::<W, I8MM>(origin.add(4 * ss), ss);
             for row in 0..h {
-                let mut sums = [vdupq_n_s32(DOT_PIXEL_BIAS); 4];
+                let mut sums = [bias; 4];
                 for g in 0..groups {
-                    sums[g] = dot_lane::<0>(sums[g], vreinterpretq_s8_u8(first[g]), coefficients);
-                    sums[g] = dot_lane::<1>(sums[g], vreinterpretq_s8_u8(last[g]), coefficients);
+                    sums[g] = if I8MM {
+                        let low = unsigned_dot_lane::<0>(bias, first[g], coefficients);
+                        unsigned_dot_lane::<1>(low, last[g], coefficients)
+                    } else {
+                        let low = dot_lane::<0>(bias, vreinterpretq_s8_u8(first[g]), coefficients);
+                        dot_lane::<1>(low, vreinterpretq_s8_u8(last[g]), coefficients)
+                    };
                 }
                 let low = vuzp1q_s16(
                     vreinterpretq_s16_s32(sums[0]),
@@ -101,7 +121,12 @@ pub(super) unsafe fn filter<const W: usize, O: Output>(
                 }
                 // Avoid dav1d's padded-read assumption at the final row.
                 if row + 1 < h {
-                    let next = veorq_u8(load::<W>(origin.add((row + 8) * ss)), vdupq_n_u8(128));
+                    let next = load::<W>(origin.add((row + 8) * ss));
+                    let next = if I8MM {
+                        next
+                    } else {
+                        veorq_u8(next, vdupq_n_u8(128))
+                    };
                     for g in 0..groups {
                         first[g] = vqtbl2q_u8(uint8x16x2_t(first[g], last[g]), shift);
                         last[g] = vqtbl2q_u8(uint8x16x2_t(last[g], next), append[g]);
@@ -115,19 +140,7 @@ pub(super) unsafe fn filter<const W: usize, O: Output>(
 #[inline(always)]
 unsafe fn transposed_4x4<const I8MM: bool>(origin: *const u8, ss: usize) -> uint8x16_t {
     // SAFETY: the caller validated four input rows and enables NEON.
-    unsafe {
-        let rows = [
-            load::<4>(origin),
-            load::<4>(origin.add(ss)),
-            load::<4>(origin.add(2 * ss)),
-            load::<4>(origin.add(3 * ss)),
-        ];
-        if I8MM {
-            transpose_four_rows::<false>(rows)[0]
-        } else {
-            transpose_four_rows::<true>(rows)[0]
-        }
-    }
+    unsafe { read_four_rows::<4, I8MM>(origin, ss)[0] }
 }
 
 #[inline(always)]

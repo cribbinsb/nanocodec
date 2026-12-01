@@ -67,7 +67,7 @@ impl ForcedFrame {
         };
         let allowed = crate::coding_tree::Allowed::of(
             &node,
-            headers::Partitioning::QUADTREE,
+            headers::Partitioning::QUADTREE.slice(false),
             (GEOMETRY.coded_width, GEOMETRY.coded_height),
         );
         let tree_split = if split {
@@ -135,6 +135,9 @@ impl ForcedFrame {
                     shave_gap: 0,
                     forward: nc_dsp::HevcForwardMode::EXACT,
                     transform: crate::mts::Selection::Dct2,
+                    secondary: None,
+                    lfnst_zero_out: false,
+                    decide_dependent: None,
                 },
                 None,
                 &mut scratch,
@@ -151,6 +154,7 @@ impl ForcedFrame {
                     qp: self.qp,
                     dependent: false,
                     transform: crate::mts::Selection::Dct2,
+                    secondary: None,
                 },
             );
             levels[plane as usize] = coeff;
@@ -177,6 +181,7 @@ impl ForcedFrame {
                 isp: None,
                 qp_delta: None,
                 mts: 0,
+                lfnst: 0,
             },
         );
         self.grid.record(&block, None, 0, false, selected, &units);

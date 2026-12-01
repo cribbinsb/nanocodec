@@ -221,6 +221,12 @@ impl Decoder {
         self.decode_ref(packet).cloned()
     }
 
+    /// Whether the most recently decoded frame took the subset (fast) path.
+    #[cfg(test)]
+    pub(crate) fn used_subset(&self) -> bool {
+        with_core!(&self.instance, core => core.used_subset())
+    }
+
     /// Diagnosis: output general-path frames before their loop filters
     /// (dav2d `--inloopfilters none`), which are then not applied.
     pub fn skip_loop_filters(&mut self) {

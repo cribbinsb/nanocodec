@@ -179,7 +179,9 @@ impl ReferenceGrid {
     }
 
     fn derive_skip_candidates(&self, x: usize, y: usize, size: usize) -> Result<SkipCandidates> {
-        self.check_block(x, y, size)?;
+        // Like a single-reference list, a skip-mode block may cross the
+        // picture's right or bottom edge (other encoders' streams).
+        self.check_origin(x, y, size)?;
         let (px, py) = (x as i32, y as i32);
         let spatial = self.scan(x, y, size)?;
         let limit = self.config.entries();

@@ -32,13 +32,13 @@ use crate::params::{ParamOverrides, QuantParams};
 
 /// Estimated bits of a trailing level of one: its sign plus its
 /// last-position or significance symbol (one is the likeliest level).
-pub const LEVEL_ONE_BITS: f64 = 2.0;
+const LEVEL_ONE_BITS: f64 = 2.0;
 /// Estimated bits of one zero level between a trailing level and the
 /// previous nonzero one (high-frequency zeros are cheap).
-pub const ZERO_BITS: f64 = 0.3;
+const ZERO_BITS: f64 = 0.3;
 /// Estimated bits an all-zero block saves beyond its last level: the end of
 /// block or last-position class, against a cheaper all-zero flag.
-pub const EMPTY_BITS: f64 = 2.0;
+const EMPTY_BITS: f64 = 2.0;
 /// Estimated extra bits per doubling of a level above one (its greater-than
 /// flags and remainder), for the whole-block rule.
 const LEVEL_DOUBLING_BITS: f64 = 2.0;
@@ -161,7 +161,7 @@ where
     };
     loop {
         let pos: usize = scan[last].into();
-        if levels[pos].into().abs() != 1 {
+        if levels[pos].into().unsigned_abs() != 1 {
             return last + 1;
         }
         let previous = scan[..last]
@@ -217,7 +217,7 @@ where
         let span = (scan.len().max(2) - 1) as f64;
         for (i, &p) in scan[..eob - 1].iter().enumerate() {
             let pos: usize = p.into();
-            if levels[pos].into().abs() != 1 {
+            if levels[pos].into().unsigned_abs() != 1 {
                 continue;
             }
             let bits = low + (high - low) * (i as f64 / span);
@@ -237,17 +237,23 @@ where
                 continue;
             }
             let zeros = i - previous.map_or(0, |q: usize| q + 1);
-            bits += LEVEL_ONE_BITS
-                + ZERO_BITS * zeros as f64
-                + LEVEL_DOUBLING_BITS * f64::from(magnitude).log2();
-            distortion += added(pos, magnitude);
+            bits += LEVEL_ONE_BITS + ZERO_BITS * zeros as f64;
+            if magnitude > 1 {
+                bits += LEVEL_DOUBLING_BITS * f64::from(magnitude).log2();
+            }
+            distortion += added(pos, magnitude) * weight(i);
             previous = Some(i);
             if distortion >= lambda * bits {
-                // Early out: the levels already remove more than they could cost.
+                // A heuristic, not a bound: a block whose leading levels
+                // are worth their bits is kept, though the levels after
+                // them may cost more than they remove (the trailing and
+                // interior rules weigh those).
                 break;
             }
         }
         if distortion < lambda * bits {
+            // `levels` holds exactly the block (every caller): all of it
+            // is the block's.
             levels.fill(L::default());
             return 0;
         }
@@ -352,5 +358,43 @@ mod tests {
             4
         );
         assert_eq!(levels[3], 4);
+    }
+
+    #[test]
+    fn block_rule_weighs_distortion_by_the_csf_tilt() {
+        // One level at a high-frequency position, worth its bits unweighted;
+        // the tilt weighs its distortion down, as the other rules do.
+        let scan: Vec<usize> = (0..64).collect();
+        let mut values = [0.0; 64];
+        values[40] = 2.2;
+        let weight = f64::from(csf_weight(2.0, 40));
+        assert!(weight < 1.0);
+        let bits = EMPTY_BITS
+            + eob_offset_bits(41)
+            + LEVEL_ONE_BITS
+            + ZERO_BITS * 40.0
+            + LEVEL_DOUBLING_BITS;
+        // λ between the weighted and the unweighted distortion per bit.
+        let added = added_for(&values)(40, 2);
+        let lambda = added * (1.0 + weight) / 2.0 / bits;
+        let trim = |csf_tilt| RateTrim {
+            trailing: false,
+            block: true,
+            csf_tilt,
+            ..settings()
+        };
+        for (tilt, kept) in [(0.0, 2), (2.0, 0)] {
+            let mut levels = [0i32; 64];
+            levels[40] = 2;
+            trim_levels(
+                &trim(tilt),
+                &mut levels,
+                &scan,
+                41,
+                lambda,
+                added_for(&values),
+            );
+            assert_eq!(levels[40], kept, "tilt {tilt}");
+        }
     }
 }

@@ -27,7 +27,7 @@ where
 {
     let mut nonzero = 0;
     for level in levels.iter_mut() {
-        if (*level).into().abs() < min_level {
+        if (*level).into().unsigned_abs() < min_level.unsigned_abs() {
             *level = L::default();
         }
         nonzero += usize::from(*level != L::default());

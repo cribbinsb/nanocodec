@@ -211,6 +211,8 @@ pub(crate) struct CuContexts {
     pub intra_ctx: usize,
     pub affine_ctx: usize,
     pub mpm: [u8; 6],
+    /// `intra_mip_flag` context (`mip::flag_context`).
+    pub mip_ctx: usize,
 }
 
 /// A regular merge list (§8.5.2.2) of `MaxNumMergeCand` entries, in
@@ -307,6 +309,7 @@ pub(crate) struct Predictors {
     /// left and above CUs (§9.3.4.2.2).
     pub affine_ctx: usize,
     pub mpm: [u8; 6],
+    pub mip_ctx: usize,
 }
 /// The adaptive motion vector resolution of an AMVP CU's predictors and
 /// difference (§7.4.11.5 `AmvrShift`; the half-sample precision, which
@@ -329,12 +332,23 @@ impl Predictors {
             intra_ctx: self.intra_ctx,
             affine_ctx: self.affine_ctx,
             mpm: self.mpm,
+            mip_ctx: self.mip_ctx,
         }
     }
 }
 
 impl Amvr {
     pub(crate) const ALL: [Self; 3] = [Self::Quarter, Self::Integer, Self::FourSamples];
+
+    /// The coarse precisions `vvc.amvr_search` searches: none (0), whole
+    /// samples (1), whole and four samples (2).
+    pub(crate) fn searched(setting: u8) -> &'static [Self] {
+        match setting {
+            0 => &[],
+            1 => &[Self::Integer],
+            _ => &[Self::Integer, Self::FourSamples],
+        }
+    }
 
     /// `AmvrShift`: log2 of the precision in sixteenth samples.
     pub(crate) fn shift(self) -> u32 {
@@ -346,7 +360,7 @@ impl Amvr {
     }
 
     /// `v` rounded to the precision (§8.5.2.14, ties towards zero).
-    fn round(self, v: Mv16) -> Mv16 {
+    pub(crate) fn round(self, v: Mv16) -> Mv16 {
         v.round(self.shift())
     }
 
@@ -568,7 +582,7 @@ impl MotionGrid {
         }
     }
     /// The coded cell covering luma sample `(x, y)`, if any. A reference:
-    /// a cell is about 140 bytes, and every neighbour lookup (predictors,
+    /// a cell is up to 40 bytes, and every neighbour lookup (predictors,
     /// contexts, the deblocking walk) reads only a field or two of it.
     fn get(&self, x: isize, y: isize) -> Option<&Cell> {
         if x < 0 || y < 0 {
@@ -687,9 +701,12 @@ impl MotionGrid {
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
+        // A MIP neighbour counts as planar (§8.4.2).
         let mode = |c: Option<&Cell>| {
             c.filter(|c| c.mv.is_none())
-                .map_or(crate::intra::PLANAR, |c| c.intra_mode)
+                .map_or(crate::intra::PLANAR, |c| {
+                    crate::mip::as_direction(c.intra_mode)
+                })
         };
         let left = mode(self.get(x - 1, y + h - 1));
         // §8.4.2: the above candidate is not taken from the CTU row above.
@@ -700,6 +717,16 @@ impl MotionGrid {
         };
         crate::intra::mpm(left, above)
     }
+    /// The `intra_mip_flag` context of `block` (§9.3.4.2.2): its left and
+    /// above neighbours (of its top-left sample) that are MIP CUs.
+    pub(crate) fn mip_flag_context(&self, block: &Block) -> usize {
+        let (x, y) = (block.x as isize, block.y as isize);
+        let mip = |c: Option<&Cell>| {
+            c.is_some_and(|c| c.mv.is_none() && crate::mip::Mip::of(c.intra_mode).is_some())
+        };
+        crate::mip::flag_context(block, [mip(self.get(x - 1, y)), mip(self.get(x, y - 1))])
+    }
+
     /// The transform unit covering luma sample `(x, y)`, if coded
     /// (deblocking edges are TU edges, §8.8.3).
     pub(crate) fn transform_unit(&self, x: usize, y: usize) -> Option<Block> {
@@ -918,6 +945,7 @@ impl MotionGrid {
             ),
             affine_ctx: usize::from(self.is_affine(x - 1, y))
                 + usize::from(self.is_affine(x, y - 1)),
+            mip_ctx: self.mip_flag_context(block),
         }
     }
     /// The collocated vector of `block` (§8.5.2.11) for reference

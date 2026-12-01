@@ -27,6 +27,12 @@ use crate::simd::I32Lanes;
 pub(super) const NARROW_INVERSE_L1_LIMIT: u16 = 23_000;
 
 pub(crate) trait InverseLanes: Copy {
+    /// What a graph call carries for the stage clamp: `()` where the lane
+    /// type fixes it (the 16-bit range of 8-bit depth, or a wrapping
+    /// policy), the bounds where it is a runtime depth's
+    /// (`av1_inverse::generic::RangeClamped`). One graph instantiation per
+    /// lane type then serves every bit depth.
+    type Range: Copy;
     fn splat(value: i32) -> Self;
     fn add(self, other: Self) -> Self;
     fn sub(self, other: Self) -> Self;
@@ -38,11 +44,18 @@ pub(crate) trait InverseLanes: Copy {
     /// Full 32-point graph; lane implementations may choose an exact schedule.
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    fn idct32(input: &[Self; 32], output: &mut [Self; 32], cospi: &[i32; 64], bit: u32) {
-        super::dct::idct32(input, output, cospi, bit);
+    fn idct32(
+        input: &[Self; 32],
+        output: &mut [Self; 32],
+        cospi: &[i32; 64],
+        bit: u32,
+        range: Self::Range,
+    ) {
+        super::dct::idct32(input, output, cospi, bit, range);
     }
-    /// Clamp to the 8-bit stage range (16 bits).
-    fn clamp16(self) -> Self;
+    /// The add/sub stage clamp (libaom `clamp_value(x, stage_range)`): 16
+    /// bits at 8-bit depth.
+    fn clamp_stage(self, range: Self::Range) -> Self;
 }
 
 // Plain `#[inline]`: in unoptimised builds every `inline(always)` wrapper
@@ -50,6 +63,7 @@ pub(crate) trait InverseLanes: Copy {
 // (the scalar 64-point inverse frame grew from 12 KiB to 45 KiB). Optimised
 // builds inline these one-instruction forwards anyway.
 impl<V: I32Lanes> InverseLanes for V {
+    type Range = ();
     #[inline]
     fn splat(value: i32) -> Self {
         V::splat(value)
@@ -71,7 +85,7 @@ impl<V: I32Lanes> InverseLanes for V {
         a.mul_scalar(w).round_shift(bit)
     }
     #[inline]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         I32Lanes::clamp16(self)
     }
 }
@@ -92,7 +106,7 @@ mod tests {
                 (state & 65535) as i32 - 32768
             });
             let mut output = [0; 8];
-            crate::txfm::dct::idct8(&input, &mut output, &crate::txfm::COSPI_12, 12);
+            crate::txfm::dct::idct8(&input, &mut output, &crate::txfm::COSPI_12, 12, ());
             for value in output {
                 for byte in value.to_le_bytes() {
                     hash = nc_common::fnv1a_step(hash, u64::from(byte));

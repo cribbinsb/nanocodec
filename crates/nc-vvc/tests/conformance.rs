@@ -411,6 +411,66 @@ fn multi_type_tree_matches_standard_decoders() {
 
 #[test]
 #[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn intra_multi_type_tree_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Rectangular intra CUs (`vvc.intra_mtt` binary, then binary and
+    // ternary) on key pictures every other frame: chosen by the key RD
+    // search's shapes (seed 0), and at random (with inter-slice shapes).
+    for ((intra_mtt, ctu), (seed, mtt)) in [1, 2]
+        .into_iter()
+        .flat_map(|mode| CTU_SIZES.map(|ctu| (mode, ctu)))
+        .flat_map(|case| [(0, 0), (7, 2), (11, 0)].map(|run| (case, run)))
+    {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for qp in [22, 37] {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.intra_period = 2;
+                c.params.set("vvc.intra_mtt", intra_mtt as f32);
+                c.params.set("vvc.mtt", mtt as f32);
+                c.params.set("planner.key_rd_split", 1.0);
+                c.params.set("planner.key_rd_shapes", 1.0);
+                if seed > 0 {
+                    c.params.set("debug.random_decisions", seed as f32);
+                }
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..4 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            // Oblique stripes whose slope changes every 16
+                            // rows and columns: rectangles follow them.
+                            let slope = 1 + (y / 16 + frame) % 3;
+                            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                let band = (x * slope + y + 8 * (x / 16)) / 6 % 2;
+                                *p = (40 + 150 * band + plane as usize * 13 + (x ^ y) % 7) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(
+                        a == b,
+                        "{width}x{height} intra mtt{intra_mtt} ctu{ctu} seed{seed} mtt{mtt} qp{qp} frame{frame}"
+                    );
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn intra_sub_partitions_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Sharp oblique edges, which sub-partitions predict well, beside
@@ -452,6 +512,86 @@ fn intra_sub_partitions_match_standard_decoders() {
             }
         }
     }
+}
+
+/// Intra tools that land off (`params`): directional texture in every intra
+/// direction class with coloured edges, at fine and coarse QPs, with and
+/// without dependent quantisation; P pictures code intra CUs too.
+fn intra_tool_matches_standard_decoders(params: &[(&str, f32)]) {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    for ctu in CTU_SIZES {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for qp in [17, 32, 42] {
+                for dep_quant in [0., 1.] {
+                    let mut c = config_ctu(width, height, qp, ctu);
+                    for &(name, value) in params {
+                        c.params.set(name, value);
+                    }
+                    c.params.set("vvc.dep_quant", dep_quant);
+                    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                    let mut decoder = nc_vvc::Decoder::new();
+                    let mut stream = Vec::new();
+                    let mut expected = Vec::new();
+                    for frame in 0..3 {
+                        let mut source = Picture::new(width, height, 0).unwrap();
+                        for plane in PlaneIndex::ALL {
+                            let mut v = source.plane_mut(plane).view_mut();
+                            for y in 0..v.height() {
+                                for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                    // Stripes whose direction turns across
+                                    // the picture, shifted per plane, plus
+                                    // a little noise.
+                                    let u = x + frame * 5 + plane as usize * 3;
+                                    let slope = 1 + u / 24 % 4;
+                                    let stripe = (u * slope + y * (5 - slope)) / 3 % 7;
+                                    *p = (30 + stripe * 28 + (u * 7 + y * 3) % 11) as u8;
+                                }
+                            }
+                        }
+                        let packet = encoder.encode(&source).data;
+                        let own = decoder.decode(&packet).unwrap();
+                        let mut a = Vec::new();
+                        let mut b = Vec::new();
+                        yuv::write_frame(&mut a, &own).unwrap();
+                        yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                        assert!(
+                            a == b,
+                            "{params:?} {width}x{height} ctu{ctu} qp{qp} dq{dep_quant} frame{frame}"
+                        );
+                        stream.extend(packet);
+                        expected.extend(b);
+                    }
+                    check_external(&vvdec, &stream, &expected, width, height, qp);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn lfnst_matches_standard_decoders() {
+    intra_tool_matches_standard_decoders(&[("vvc.lfnst", 1.), ("vvc.lfnst_min_levels", 1.)]);
+}
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn mip_matches_standard_decoders() {
+    // With LFNST and CCLM too: MIP CUs' kernel set, size rule and planar
+    // derived chroma.
+    intra_tool_matches_standard_decoders(&[
+        ("vvc.mip", 1.),
+        ("vvc.mip_rd_candidates", 4.),
+        ("vvc.lfnst", 1.),
+        ("vvc.lfnst_min_levels", 1.),
+        ("vvc.cclm", 1.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn cclm_matches_standard_decoders() {
+    intra_tool_matches_standard_decoders(&[("vvc.cclm", 1.)]);
 }
 
 #[test]

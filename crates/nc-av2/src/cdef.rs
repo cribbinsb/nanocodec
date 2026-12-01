@@ -908,6 +908,12 @@ pub(crate) fn choose_and_filter(
         indices,
         true,
     );
+    // A frame with nothing to filter (every block skipped) codes CDEF off:
+    // the reconstruction is the same, without the probe's plane copies
+    // and the strength set's header bits (as [`search_and_filter`]).
+    if units.is_empty() {
+        return CdefParams::OFF;
+    }
     let sampled = probe_units(&units, check_row_period);
     // The least sampled error among `candidates` (the first on ties).
     let mut best = |planes: &[PlaneIndex], candidates: &[(u8, u8)]| {

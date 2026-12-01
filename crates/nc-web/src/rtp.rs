@@ -223,11 +223,12 @@ impl RtpReceiver {
         self.timestamp = unit.timestamp;
         self.key = unit.key;
         self.frame_ids = unit.frame_ids;
-        Some(match unit.frames.as_slice() {
-            [single] => single.clone(),
-            frames => {
-                nc_vp9::pack_superframe(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>())
-            }
+        // One frame is the unit as is (moved, not copied); several are the
+        // VP9 frames of one superframe.
+        let mut frames = unit.frames;
+        Some(match frames.len() {
+            1 => frames.swap_remove(0),
+            _ => nc_vp9::pack_superframe(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>()),
         })
     }
 

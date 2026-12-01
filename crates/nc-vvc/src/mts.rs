@@ -9,8 +9,9 @@
 //! - implicitly (DST-VII on sides 4 to 16, DCT-II otherwise) for intra
 //!   sub-partitions, and for every intra CU when explicit intra MTS is off.
 //!
-//! Chroma always uses the DCT-II; we code no SBT, LFNST, MIP or transform
-//! skip, which would change these rules. Binarisation and contexts follow
+//! Chroma always uses the DCT-II; we code no SBT, MIP or transform skip,
+//! which would change these rules; a CU with `lfnst_idx` codes no
+//! `mts_idx` and uses the DCT-II (`lfnst.rs`). Binarisation and contexts follow
 //! `VVenC` `CABACWriter::mts_idx` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::{
     coeff::{Bins, BitCost},
@@ -355,12 +356,38 @@ fn cost(
     index: u8,
     scratch: &mut recon::QuantScratch,
 ) -> Option<f32> {
-    let cu = block.cu;
-    let (width, height) = (cu.width(), cu.height());
     let quant = recon::Quant {
         transform: luma(tool, block.intra, false, index),
         ..block.quant
     };
+    luma_cost(dsp, block, quant, contexts, scratch, |levels| {
+        let present = signalled(tool, block.intra, block.cu, levels);
+        if levels.is_empty() || (index > 0 && !present) {
+            return None;
+        }
+        let mut bits = BitCost::default();
+        if present {
+            let mut mts = contexts.mts_idx;
+            code(&mut bits, &mut mts, index).expect("valid mts_idx");
+        }
+        Some(bits.0)
+    })
+}
+
+/// The exact RD cost of `block`'s luma at `quant` (plain quantiser): its
+/// squared error plus λ times its coefficient bins and the CU syntax bins
+/// `syntax` prices from its levels (`None`: the levels cannot code it).
+/// Shared by the transform choices (`mts_idx`, `lfnst_idx`).
+pub(crate) fn luma_cost(
+    dsp: &Dsp,
+    block: &Candidate<'_>,
+    quant: recon::Quant,
+    contexts: &Contexts,
+    scratch: &mut recon::QuantScratch,
+    syntax: impl FnOnce(&[i32]) -> Option<f32>,
+) -> Option<f32> {
+    let cu = block.cu;
+    let (width, height) = (cu.width(), cu.height());
     let levels = recon::quantize_rect(
         dsp,
         block.source,
@@ -371,16 +398,10 @@ fn cost(
         None,
         scratch,
     );
-    let present = signalled(tool, block.intra, cu, levels);
-    if levels.is_empty() || (index > 0 && !present) {
-        return None;
-    }
-    let mut coeff = contexts.coeff.clone();
-    let mut bits = BitCost::default();
-    crate::coeff::emit_rect(&mut bits, &mut coeff, dsp, levels, (width, height), 0);
-    if present {
-        let mut mts = contexts.mts_idx;
-        code(&mut bits, &mut mts, index).expect("valid mts_idx");
+    let mut bits = BitCost(syntax(levels)?);
+    if !levels.is_empty() {
+        let mut coeff = contexts.coeff.clone();
+        crate::coeff::emit_rect(&mut bits, &mut coeff, dsp, levels, (width, height), 0);
     }
     let mut samples = [0u8; crate::transform_tree::MAX_TB_SAMPLES];
     let reconstructed = &mut samples[..width * height];

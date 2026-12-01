@@ -18,10 +18,11 @@ use core::arch::x86_64::{
     _mm_loadu_si128, _mm_max_epi8, _mm_max_epu8, _mm_min_epi8, _mm_min_epu8, _mm_movemask_epi8,
     _mm_or_si128, _mm_packs_epi16, _mm_packus_epi16, _mm_set_epi64x, _mm_set1_epi8, _mm_set1_epi16,
     _mm_set1_epi64x, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi16,
-    _mm_srai_epi16, _mm_srli_epi16, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128,
-    _mm_sub_epi8, _mm_sub_epi16, _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm_xor_si128,
+    _mm_srli_epi16, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi8, _mm_subs_epu8,
+    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm_xor_si128,
+    _mm256_add_epi16, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_maddubs_epi16,
+    _mm256_mulhrs_epi16, _mm256_set_m128i, _mm256_set1_epi16,
 };
 
 /// Sixteen byte lanes in one SSE register.
@@ -115,14 +116,24 @@ impl H264Math for B {
     }
     #[inline(always)]
     fn normal_delta(p1: Self, p0: Self, q0: Self, q1: Self) -> Self {
-        // SAFETY: register-only; `packs` saturates to i8.
+        // SAFETY: the x86 H.264 entry enables AVX2. The two byte
+        // dots are within signed words and rounding preserves their sum.
         unsafe {
+            let pair = |a, b| _mm256_set_m128i(_mm_unpackhi_epi8(a, b), _mm_unpacklo_epi8(a, b));
+            let inner_taps = _mm256_set1_epi16(i16::from_le_bytes([4, 252]));
+            let outer_taps = _mm256_set1_epi16(i16::from_le_bytes([1, 255]));
+            let inner = _mm256_maddubs_epi16(pair(q0.0, p0.0), inner_taps);
+            let outer = _mm256_maddubs_epi16(pair(p1.0, q1.0), outer_taps);
+            // Rounded multiplication by 1/8 gives (sum + 4) >> 3.
+            let delta =
+                _mm256_mulhrs_epi16(_mm256_add_epi16(inner, outer), _mm256_set1_epi16(4096));
             Self(_mm_packs_epi16(
-                delta_half::<true>(p1.0, p0.0, q0.0, q1.0),
-                delta_half::<false>(p1.0, p0.0, q0.0, q1.0),
+                _mm256_castsi256_si128(delta),
+                _mm256_extracti128_si256::<1>(delta),
             ))
         }
     }
+
     #[inline(always)]
     fn clip_signed(self, t: Self) -> Self {
         // SAFETY: register-only.
@@ -362,18 +373,6 @@ fn widen<const LOW: bool>(v: __m128i) -> __m128i {
         } else {
             _mm_unpackhi_epi8(v, _mm_setzero_si128())
         }
-    }
-}
-
-/// `((q0 − p0)·4 + (p1 − q1) + 4) >> 3` of eight lines as words (exact:
-/// |x| ≤ 255 for each difference, so the sum fits i16).
-#[inline(always)]
-fn delta_half<const LOW: bool>(p1: __m128i, p0: __m128i, q0: __m128i, q1: __m128i) -> __m128i {
-    // SAFETY: register-only.
-    unsafe {
-        let d = _mm_slli_epi16::<2>(_mm_sub_epi16(widen::<LOW>(q0), widen::<LOW>(p0)));
-        let e = _mm_sub_epi16(widen::<LOW>(p1), widen::<LOW>(q1));
-        _mm_srai_epi16::<3>(_mm_add_epi16(_mm_add_epi16(d, e), _mm_set1_epi16(4)))
     }
 }
 

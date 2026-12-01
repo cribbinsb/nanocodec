@@ -80,10 +80,12 @@ pub(super) fn parse(r: &mut Reader<'_>, sps: &Sps, pps: &Pps, sp: bool) -> Resul
         ));
     }
     let for_switch = sp && r.flag()?;
-    let qs = pps.pic_init_qs + r.se()?;
-    if !(0..=MAX_QS).contains(&qs) {
-        return Err(DecodeError::Malformed("slice QS"));
-    }
+    // Checked: an `se(v)` near ±2^31 must not overflow before the range test.
+    let qs = pps
+        .pic_init_qs
+        .checked_add(r.se()?)
+        .filter(|qs| (0..=MAX_QS).contains(qs))
+        .ok_or(DecodeError::Malformed("slice QS"))?;
     Ok(Switching {
         qs,
         requantise: if sp && !for_switch {

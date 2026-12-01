@@ -365,13 +365,9 @@ pub unsafe extern "C" fn nc_encoder_create(
         else {
             return NcStatus::InvalidArgument;
         };
-        let params = if param_count == 0 {
-            &[][..]
-        } else if params.is_null() {
+        // SAFETY: the caller guarantees `param_count` entries at a non-null `params`.
+        let Some(params) = (unsafe { slice(params, param_count) }) else {
             return NcStatus::InvalidArgument;
-        } else {
-            // SAFETY: non-null, and the caller guarantees `param_count` entries.
-            unsafe { std::slice::from_raw_parts(params, param_count) }
         };
         let Some(session_config) = session_config(config, params) else {
             return NcStatus::InvalidArgument;
@@ -546,20 +542,31 @@ pub unsafe extern "C" fn nc_decoder_spatial_id(
     })
 }
 
-/// `count` elements at `data` (null allowed when `count` is 0).
+/// `count` elements at `data` (null allowed when `count` is 0). `None` for a
+/// null `data` with elements, or a `count` no allocation can hold (more than
+/// `isize::MAX` bytes, `std::slice::from_raw_parts`'s precondition): a C
+/// caller passing `(size_t)-1` gets an error, not undefined behaviour.
 ///
 /// # Safety
 ///
 /// A non-null `data` must cover `count` elements.
-unsafe fn slice<'a, T>(data: *const T, count: usize) -> Option<&'a [T]> {
+pub(crate) unsafe fn slice<'a, T>(data: *const T, count: usize) -> Option<&'a [T]> {
     if count == 0 {
         return Some(&[]);
     }
-    if data.is_null() {
+    if data.is_null() || !fits_allocation::<T>(count) {
         return None;
     }
-    // SAFETY: non-null and covering `count` elements (caller guarantee).
+    // SAFETY: non-null, at most `isize::MAX` bytes (checked above) and
+    // covering `count` elements (caller guarantee).
     Some(unsafe { std::slice::from_raw_parts(data, count) })
+}
+
+/// Whether `count` elements of `T` fit in one allocation (`isize::MAX` bytes).
+fn fits_allocation<T>(count: usize) -> bool {
+    count
+        .checked_mul(std::mem::size_of::<T>())
+        .is_some_and(|bytes| isize::try_from(bytes).is_ok())
 }
 
 /// Destroy an encoder (null is ignored).
@@ -758,7 +765,9 @@ pub unsafe extern "C" fn nc_encoder_look_ahead(
 
 /// Flush: the encoder holds no frames (the start-up lookahead only reads
 /// one ahead of time), so there is
-/// never anything left; `*packet` is set to an empty packet. Provided so
+/// never anything left; `*packet` is set to an empty packet, and a
+/// following [`crate::ffi_rtp::nc_rtp_sender_packetize`] gives no packets
+/// (the last frame is not sent twice). Provided so
 /// callers written for buffering encoders work unchanged.
 ///
 /// # Safety
@@ -774,6 +783,7 @@ pub unsafe extern "C" fn nc_encoder_flush(
     else {
         return NcStatus::InvalidArgument;
     };
+    encoder.session.flush();
     encoder.layers.clear();
     encoder.references.clear();
     *packet = NcPacket {
@@ -1078,7 +1088,7 @@ unsafe fn plane<'a>(
         .checked_mul(height.checked_sub(1)?)?
         .checked_add(width)?;
     // SAFETY: non-null and covering `len` bytes (caller guarantee).
-    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let bytes = unsafe { slice(data, len) }?;
     PlaneView::new(bytes, stride, width, height)
 }
 
@@ -1121,6 +1131,23 @@ mod tests {
     #[test]
     fn a_panic_inside_the_guard_is_an_internal_error() {
         assert_eq!(guarded(|| panic!("deliberate")), NcStatus::Internal);
+    }
+
+    /// Lengths no allocation can hold are refused before any slice is built;
+    /// empty buffers may be null.
+    #[test]
+    fn slices_refuse_lengths_past_isize_max() {
+        let byte = 0u8;
+        let word = 0u64;
+        // SAFETY: every call either refuses its arguments or covers `byte` / `word`.
+        unsafe {
+            assert!(slice(&raw const byte, usize::MAX).is_none());
+            assert!(slice(&raw const word, usize::MAX / 8 + 1).is_none());
+            assert_eq!(slice(&raw const byte, 1), Some(&[0u8][..]));
+            assert_eq!(slice::<u8>(std::ptr::null(), 0), Some(&[][..]));
+            assert!(slice::<u8>(std::ptr::null(), 1).is_none());
+            assert!(plane(&raw const byte, isize::MAX as usize, 1, 2).is_none());
+        }
     }
 
     /// One packet through `nc_decoder_decode`.

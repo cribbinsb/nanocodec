@@ -1,14 +1,13 @@
 //! One block-parallel arithmetic graph; ISA modules only load/deinterleave
-//! existing row statistics and supply the small vector operations.
+//! existing row statistics, supply vector operations and store complete records.
 
 #![allow(
     clippy::inline_always,
     reason = "ISA primitives and the shared graph must inline into their target-feature wrapper"
 )]
 
-use super::{AnalysisBlock, AnalysisChanges, AnalysisSummary, Moments, scalar};
+use super::{AnalysisBlock, AnalysisChanges, AnalysisSummary, Moments, SAD_PRESENT, scalar};
 
-pub(super) const MAX_LANES: usize = 16;
 const MEAN_ROUND: i32 = (Moments::SAMPLES_8X8 / 2) as i32;
 const SQUARE_ROUND: i32 = (Moments::SAMPLES_8X8 - 1) as i32;
 const MAX_BLOCK_SAD: u32 = Moments::SAMPLES_8X8 * u8::MAX as u32;
@@ -25,7 +24,11 @@ pub(super) trait Lanes: Copy {
     fn mul(self, other: Self) -> Self;
     fn max(self, other: Self) -> Self;
     fn shr6(self) -> Self;
-    fn store(self, out: &mut [i32; MAX_LANES]);
+    fn shl16(self) -> Self;
+    fn shl31(self) -> Self;
+    fn sign_bit(self) -> Self;
+    fn sum(self) -> u32;
+    unsafe fn store_records(header: Self, spread: Self, out: *mut AnalysisBlock);
     unsafe fn moments(src: *const Moments) -> (Self, Self);
     unsafe fn changes(c: AnalysisChanges<'_>, start: usize) -> (Self, Self);
 }
@@ -61,52 +64,38 @@ unsafe fn batches<V: Lanes, const CHANGED: bool>(
     out: &mut [AnalysisBlock],
 ) -> AnalysisSummary {
     let full = out.len() / V::LANES * V::LANES;
-    let mut total = AnalysisSummary::default();
-    let mut sums = [0; MAX_LANES];
-    let mut means = [0; MAX_LANES];
-    let mut variance = [0; MAX_LANES];
-    let mut sads = [0; MAX_LANES];
-    let mut busy = [0; MAX_LANES];
+    let mut mean_sum = V::splat(0);
+    let mut static_blocks = V::splat(0);
     // Inputs are bounded 8x8/4x4 statistics, so a larger limit accepts all.
     let block_limit = V::splat(c.block_limit.min(MAX_BLOCK_SAD) as i32);
     let quarter_limit = V::splat(c.quarter_limit.min(MAX_QUARTER_SAD) as i32);
     for start in (0..full).step_by(V::LANES) {
         // SAFETY: a complete batch fits the validated moments slice.
         let (sum, squares) = unsafe { V::moments(moments.as_ptr().add(start)) };
-        let mean = sum.add(V::splat(MEAN_ROUND)).shr6();
+        mean_sum = mean_sum.add(sum.add(V::splat(MEAN_ROUND)).shr6());
         let spread = squares.sub(sum.mul(sum).add(V::splat(SQUARE_ROUND)).shr6());
-        sum.store(&mut sums);
-        mean.store(&mut means);
-        spread.store(&mut variance);
-        if CHANGED {
+        let header = if CHANGED {
             // SAFETY: all change slices cover this complete batch.
             let (sad, busiest) = unsafe { V::changes(c, start) };
-            sad.store(&mut sads);
-            // Signed distances are within +/-16320. A positive result fails
-            // an inclusive limit; no lane-dependent branch is needed.
-            sad.sub(block_limit)
-                .max(busiest.sub(quarter_limit))
-                .store(&mut busy);
-        }
-        for (i, dst) in out[start..start + V::LANES].iter_mut().enumerate() {
-            let is_static = CHANGED && busy[i] <= 0;
-            *dst = AnalysisBlock {
-                mean: means[i] as u8,
-                sum: sums[i] as u16,
-                sum_sq_dev: variance[i] as u32,
-                sad_prev: CHANGED.then_some(sads[i] as u16),
-                is_static,
-            };
-            total.mean_sum += u64::from(dst.mean);
-            total.static_blocks += usize::from(is_static);
-        }
+            // The sign bit of distance - 1 implements the inclusive limits.
+            let distance = sad.sub(block_limit).max(busiest.sub(quarter_limit));
+            let still = distance.sub(V::splat(1)).sign_bit();
+            static_blocks = static_blocks.add(still);
+            sum.add(sad.add(V::splat(i32::from(SAD_PRESENT))).shl16())
+                .add(still.shl31())
+        } else {
+            sum
+        };
+        // SAFETY: the complete output batch is inside the checked row.
+        unsafe { V::store_records(header, spread, out.as_mut_ptr().add(start)) };
     }
     let tail = scalar(
         &moments[full..],
         CHANGED.then(|| c.tail(full)),
         &mut out[full..],
     );
-    total.mean_sum += tail.mean_sum;
-    total.static_blocks += tail.static_blocks;
-    total
+    AnalysisSummary {
+        mean_sum: tail.mean_sum + u64::from(mean_sum.sum()),
+        static_blocks: tail.static_blocks + static_blocks.sum() as usize,
+    }
 }

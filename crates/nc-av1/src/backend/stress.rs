@@ -15,17 +15,22 @@
 //!   `GLOBALMV` or `NEWMV` from any reachable list position, whichever
 //!   denote the engine's vector;
 //! - inter transform trees (`TX_MODE_SELECT` in every inter frame);
+//! - switchable interpolation filters on half the inter frames, each
+//!   single-reference block taking a random regular, smooth or sharp filter;
 //! - residual dropped per plane (all planes: `skip`).
 //!
 //! Real encodes never construct [`RandomSyntax`].
 
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, DebugRng};
 
-use super::{
-    Av1Backend, CompoundInterMode, DELTA_Q_MAX, DELTA_Q_MIN, InterMode, MAX_NEAR_INDEX,
-    PlaneResidual, Prediction, uv_mode_alphabet,
-};
+use super::mode_syntax::CompoundInterMode;
+use super::mode_syntax::InterMode;
+use super::mode_syntax::uv_mode_alphabet;
+use super::prediction::Prediction;
+use super::residual::PlaneResidual;
+use super::{Av1Backend, DELTA_Q_MAX, DELTA_Q_MIN, MAX_NEAR_INDEX};
 use crate::cdef::{self, CdefParams};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::{LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed};
@@ -35,7 +40,7 @@ use crate::mvcoding::codable;
 use crate::mvref::{CompoundMvStack, MvStack};
 use crate::predict::{FilterIntraMode, IntraMode};
 use crate::tables::CFL_ALLOWED;
-use crate::txsize::TxSplit;
+use crate::tx_partition::TxSplit;
 
 /// Largest `RefMvIdx` a `NEWMV` block can name (two `drl_mode` symbols).
 const MAX_NEW_INDEX: usize = 2;
@@ -58,6 +63,10 @@ const CDEF_ALTERNATE_CHANCE: u64 = 128;
 const TX_SPLIT_CHANCE: u64 = 112;
 /// Chance (in 1/256) of an intra block that allows `CfL` using it.
 const CFL_CHANCE: u64 = 128;
+/// Chance (in 1/256) of an inter frame switching filters per block.
+const SWITCHABLE_FILTER_CHANCE: u64 = 128;
+/// The filters a random switchable block picks from.
+const RANDOM_FILTERS: [Av1Filter; 3] = [Av1Filter::Regular, Av1Filter::Smooth, Av1Filter::Sharp];
 /// Chance (in 1/256) of all of a block's residual being dropped (`skip`),
 /// and otherwise of one plane's.
 const DROP_ALL_CHANCE: u64 = 40;
@@ -120,6 +129,16 @@ impl RandomSyntax {
             luma.filter = Some(filters[self.rng.below(filters.len() as u64) as usize]);
         }
         luma
+    }
+
+    /// Whether an inter frame codes per-block filters.
+    pub(super) fn filter_switchable(&mut self) -> bool {
+        self.rng.chance(SWITCHABLE_FILTER_CHANCE)
+    }
+
+    /// A single-reference block's filter in a switchable frame.
+    pub(super) fn interp_filter(&mut self) -> Av1Filter {
+        RANDOM_FILTERS[self.rng.below(RANDOM_FILTERS.len() as u64) as usize]
     }
 
     /// A random one of the inter modes that denote `mv` with `stack`.

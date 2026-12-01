@@ -1,7 +1,8 @@
 //! AVX-512 AV2 forward transforms at 16, 32 and 64 points: the paired
 //! 16-bit butterflies of [`super::paired`] (as AVX2) on 16 lanes, so each
 //! pass covers sixteen lines per vector instead of eight. The arithmetic is
-//! the AVX2 kernel's (`vpmaddwd` on word pairs), so results are identical.
+//! shared with AVX2. The two widest entries fuse bounded word products in
+//! independent dword accumulators.
 
 use core::arch::x86_64::{
     _mm512_add_epi16, _mm512_loadu_si512, _mm512_packus_epi16, _mm512_setzero_si512,
@@ -17,7 +18,11 @@ use crate::simd::avx512::I32x16;
 
 /// Overrides the forward transforms of 16 points and more.
 pub(crate) fn install(table: &mut Av2TxfmFns) {
-    table.forward[2..].copy_from_slice(&[forward::<16, 16>, forward::<32, 32>, forward::<64, 32>]);
+    table.forward[2..].copy_from_slice(&[
+        forward::<16, 16>,
+        forward_vnni::<32, 32>,
+        forward_vnni::<64, 32>,
+    ]);
 }
 
 pub(crate) fn install_typed(table: &mut Av2TypedFns) {
@@ -55,6 +60,27 @@ unsafe fn forward<const N: usize, const C: usize>(
     let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: AVX-512F/BW/VL are enabled for this function; 16 lanes <= C.
     unsafe { paired::forward::<I32x16, N, C>(residual, stride, shifts, out) }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn forward_vnni<const N: usize, const C: usize>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
+    let shifts = const { size_of_side(N) }.forward_shifts();
+    // SAFETY: the caller checked the full typed block. A highest odd
+    // level has at most 32 signed word terms with |weight| <= 90, so
+    // the independent dword chains cannot reach saturation.
+    unsafe {
+        paired::forward_with_dots::<I32x16, N, C, true>(
+            residual,
+            stride,
+            shifts,
+            out,
+            |acc, pairs, weight| pairs.add_dot_sat_vnni(acc, weight),
+        );
+    }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]

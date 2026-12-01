@@ -13,8 +13,8 @@
 //! The encoders' streams are standard-conformant: 8-bit 4:2:0, forward
 //! prediction only, one slice or tile per frame. The decoders also decode
 //! other encoders' streams of the main profiles, but none decodes every
-//! valid stream yet (e.g. interlaced H.264, some AV1 tools, AV2 10-bit and
-//! tiles); the suites passed and every gap are listed in the FAQ
+//! valid stream yet (e.g. 16-bit VVC, AV1 large-scale tiles, AV2 4:2:2 and
+//! 4:4:4); the suites passed and every gap are listed in the FAQ
 //! (`docs/FAQ.md#conformance`).
 //!
 //! # Example

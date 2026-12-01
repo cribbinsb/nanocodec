@@ -19,10 +19,9 @@
 # instructions 1.55x / 1.36x (cycles 1.44x / 1.31x); x86 1.51x / 1.50x
 # (static 1.60x). Default / Fast 1.45x / 1.58x (Jetson).
 #
-# AV1 Fast's search breadth where the quality cost is small: no cheap-
-# vector refinement (+0.5% for -6.0%) and AV1 Default's exact-rank margin
-# 1.1 (+0.1% for -2.5%).
-decision.refine_cheap_vector = 0
+# AV1 Default's exact-rank margin 1.1 (+0.1% for -2.5%). The cheap-vector
+# refinement, cut here on 2026-11-10 (+0.5% for -6.0%), is AV1 fast's and
+# back since the AV1 parity bundle (below).
 light.decision.exact_rank_margin = 1.1
 # AV1 Fast's sub-pel gates (seed 0.1 lambdas, move biases 1.1) on non-base
 # frames only: on every frame they lost pan quality (proxy-6 vs AV1 Fast:
@@ -123,7 +122,6 @@ av2.lambda_per_step_squared = 0.125
 av2.parity_hiding = 1
 av2.pre_tx_skip = 0
 av2.skip_estimate = 4
-av2.zero_test_texture_scale = 4
 decision.exact_rank_margin = 0
 planner.depth_removal_th_16_8 = 0
 planner.depth_removal_th_32_16 = 0
@@ -184,9 +182,10 @@ planner.key_rd_split = 0
 rate.key_level_finer = 0
 quant.trellis_key = 0
 
-# The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
-# default 0 since the 2026-11-22 bundle): not screened on this rung.
-analysis.zero_gate_cell = 64
+# The zero-vector gates judge each superblock's worst 16x16 cell, as AV1 fast and faster (AV1
+# parity, docs/analysis/av2-av1-parity-2026-12-01.md; 64, the superblock average, before): free
+# windows on top of the parity bundle J -0.82 [-0.84] against the bundle's -0.57 [-0.61].
+analysis.zero_gate_cell = 32
 # Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
 # start-up cadence; 2026-11-22): screened on medium, slow and slower only.
 rate.cadence_period = 4
@@ -199,3 +198,15 @@ rate.cadence_startup_period = 8
 # Timed front gate 2026-11-29 on the accepted fast state, c8i / c8g: dJ +0.35 %, dCPU -0.89 /
 # -0.97 %, score +0.19 / +0.17 (the key-frame exception, at most +0.3).
 rate.key_cap_buffer = 0.6
+
+# AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): AV1 fast's cheap-vector refinement
+# with its seed gate, the cadence's odd-position penalty 2 and in-frame rate steering come from
+# the Default. The Default's cadence depth and 8x8 inter floor are not AV1 fast's: pinned off.
+# Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head): J -0.82 [-0.84], callgrind instructions x1.049 (3 clips).
+# Between faster and medium, which both passed the adoption screen (monotone ladder): unscreened.
+structure.depth_max = 1
+structure.depth_deep_max_noise = 1.5
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

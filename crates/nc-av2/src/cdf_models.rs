@@ -110,6 +110,14 @@ pub struct TileCdfs {
     pub y_mode_offset: [Cdf<6>; 3],
     /// AVM `default_uv_mode_cdf[a]` (q selected at construction; a/b are array axes).
     pub uv_mode: [Cdf<8>; 2],
+    /// AVM `default_cfl_cdf[a]` (q selected at construction; a/b are array axes).
+    pub cfl: [Cdf<2>; 3],
+    /// AVM `default_cfl_index_cdf` (q selected at construction; a/b are array axes).
+    pub cfl_type: Cdf<2>,
+    /// AVM `default_cfl_sign_cdf` (q selected at construction; a/b are array axes).
+    pub cfl_sign: Cdf<8>,
+    /// AVM `default_cfl_alpha_cdf[a]` (q selected at construction; a/b are array axes).
+    pub cfl_alpha: [Cdf<8>; 6],
     /// AVM `default_dpcm_cdf` (q selected at construction; a/b are array axes).
     pub dpcm_y: Cdf<2>,
     /// AVM `default_dpcm_uv_cdf` (q selected at construction; a/b are array axes).
@@ -248,6 +256,10 @@ impl TileCdfs {
             y_mode: defaults::Y_MODE.map(Initial::build),
             y_mode_offset: defaults::Y_MODE_OFFSET.map(Initial::build),
             uv_mode: defaults::UV_MODE.map(Initial::build),
+            cfl: defaults::CFL.map(Initial::build),
+            cfl_type: defaults::CFL_TYPE.build(),
+            cfl_sign: defaults::CFL_SIGN.build(),
+            cfl_alpha: defaults::CFL_ALPHA.map(Initial::build),
             dpcm_y: defaults::DPCM_Y.build(),
             dpcm_uv: defaults::DPCM_UV.build(),
             palette_y: defaults::PALETTE_Y.build(),
@@ -429,6 +441,14 @@ impl TileCdfs {
         for v0 in &mut self.uv_mode {
             v0.restart_adaptation();
         }
+        for v0 in &mut self.cfl {
+            v0.restart_adaptation();
+        }
+        self.cfl_type.restart_adaptation();
+        self.cfl_sign.restart_adaptation();
+        for v0 in &mut self.cfl_alpha {
+            v0.restart_adaptation();
+        }
         self.dpcm_y.restart_adaptation();
         self.dpcm_uv.restart_adaptation();
         self.palette_y.restart_adaptation();
@@ -503,17 +523,15 @@ impl TileCdfs {
     }
 }
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::entropy::Writer;
-    /// Codes a fixed symbol walk through `cdf`, folding its adapted
-    /// state after each symbol into `hash` (the AVM update traces).
-    pub(crate) fn trace<const N: usize>(cdf: &mut Cdf<N>, hash: &mut u64) {
+    fn trace<const N: usize>(cdf: &mut Cdf<N>, hash: &mut u64) {
         let mut writer = Writer::new();
         for step in 0..65 {
             writer.symbol((step * 7 + step / 3) % N, cdf).unwrap();
             for &value in cdf.inverse() {
-                *hash = nc_common::fnv1a_step(*hash, u64::from(value));
+                *hash = (*hash ^ u64::from(value)).wrapping_mul(1_099_511_628_211);
             }
         }
     }
@@ -523,7 +541,7 @@ pub(crate) mod tests {
         for (q, expected) in [0, 91, 141, 191].into_iter().zip(defaults::TRACE_HASHES) {
             let mut models = TileCdfs::new(q);
             let snapshot = models.clone();
-            let mut hash = nc_common::FNV1A_OFFSET;
+            let mut hash = 14_695_981_039_346_656_037;
             for v0 in &mut models.skip {
                 for v1 in v0 {
                     for v2 in v1 {
@@ -652,6 +670,14 @@ pub(crate) mod tests {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.uv_mode {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.cfl {
+                trace(v0, &mut hash);
+            }
+            trace(&mut models.cfl_type, &mut hash);
+            trace(&mut models.cfl_sign, &mut hash);
+            for v0 in &mut models.cfl_alpha {
                 trace(v0, &mut hash);
             }
             trace(&mut models.dpcm_y, &mut hash);

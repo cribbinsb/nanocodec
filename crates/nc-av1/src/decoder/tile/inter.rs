@@ -20,12 +20,15 @@ use super::{BlockPos, FrameDecoder, MI_SIZE};
 use crate::backend::{Av1Mv, PlaneIndex};
 use crate::decoder_range::SymbolReader;
 use crate::mvcoding::MvPrecision;
+pub(super) use crate::warp_samples::WarpModel;
+use crate::warp_samples::{
+    WarpBlock, WarpSamples, find_warp_samples, has_overlappable_neighbour, warp_model,
+};
 use nc_common::decode::DecodeError;
 use nc_dsp::Pixel;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
 use nc_dsp::av1_mc::mask::{AV1_WEDGE_SIZES, AV1_WEDGE_TYPES, Av1InterIntraMode};
 use nc_dsp::av1_mc::scale::Av1ScaleSizes;
-use nc_dsp::av1_mc::warp::{Av1Shear, Av1WarpSample, av1_setup_shear, av1_warp_estimation};
 
 /// Reference names (§6.10.24).
 const LAST_FRAME: i8 = 1;
@@ -73,12 +76,6 @@ const MOTION_MODES: usize = 3;
 /// `MiSize` range that may use inter-intra (`BLOCK_8X8` ..= `BLOCK_32X32`
 /// in size order, which leaves out 8x32 and 32x8).
 const INTERINTRA_SIZES: std::ops::RangeInclusive<usize> = 3..=9;
-/// `LEAST_SQUARES_SAMPLES_MAX`: warp samples kept.
-const LEAST_SQUARES_SAMPLES_MAX: usize = 8;
-/// Sample selection threshold range (`av1_selectSamples`), in 1/8 samples.
-const SAMPLE_THRESHOLD: (usize, usize) = (16, 112);
-/// Eighths per sample.
-const SUBPEL_PER_SAMPLE: i32 = 8;
 /// `max_neighbor_obmc` by `Mi_Width_Log2` (or height): OBMC neighbours
 /// used per edge.
 pub(super) const MAX_NEIGHBOR_OBMC: [usize; 6] = [0, 1, 2, 3, 4, 4];
@@ -87,13 +84,6 @@ pub(super) const OBMC_MAX_STEP: usize = 16;
 /// Smallest side of blocks that may use OBMC and warped motion
 /// (`is_motion_variation_allowed_bsize`), 4x4 units.
 const MOTION_VARIATION_MIN_MI: usize = 2;
-
-/// A local warp model that passed the shear test (§7.11.3.6).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct WarpModel {
-    pub params: [i32; 6],
-    pub shear: Av1Shear,
-}
 
 /// `motion_mode` (§6.10.26).
 #[derive(Debug, Clone, Copy)]
@@ -639,8 +629,9 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         }
         let index = block.size.index();
         let samples = self.warp_samples(block, modes.refs[0]);
-        let warp_allowed =
-            samples.len >= 1 && self.inter_tools.allow_warped_motion && !self.scaled(modes.refs[0]);
+        let warp_allowed = !samples.is_empty()
+            && self.inter_tools.allow_warped_motion
+            && !self.scaled(modes.refs[0]);
         if !warp_allowed || self.header.force_integer_mv {
             let obmc = r.boolean(&mut self.cdfs.obmc[index]);
             return if obmc {
@@ -662,7 +653,12 @@ impl<T: Pixel> FrameDecoder<'_, T> {
     /// `read_motion_mode` found (the block's own units do not count).
     pub(super) fn local_warp(&self, block: BlockPos, modes: &InterModes) -> Option<WarpModel> {
         let samples = self.warp_samples(block, modes.refs[0]);
-        warp_model(samples.as_slice(), block, modes.mv[0])
+        warp_model(
+            samples.as_slice(),
+            (block.mi_row, block.mi_col),
+            (block.size.width(), block.size.height()),
+            modes.mv[0],
+        )
     }
 
     /// A `GLOBALMV` block of at least 8x8 whose reference has a
@@ -693,12 +689,8 @@ impl<T: Pixel> FrameDecoder<'_, T> {
     /// Whether an inter block borders an inter block above or to the left
     /// (libaom `av1_count_overlappable_neighbors`).
     fn has_overlappable_neighbour(&self, block: BlockPos) -> bool {
-        let mut found = false;
-        self.overlappable_above(block, usize::MAX, |_, _, _| found = true);
-        if !found {
-            self.overlappable_left(block, usize::MAX, |_, _, _| found = true);
-        }
-        found
+        let grid = &self.maps.motion;
+        has_overlappable_neighbour(&self.warp_block(block), |row, col| grid.at(row, col))
     }
 
     /// Visit up to `limit` inter blocks along the row above `block` (libaom
@@ -768,69 +760,35 @@ impl<T: Pixel> FrameDecoder<'_, T> {
     /// warped block fits its model to (libaom `av1_findSamples`), for
     /// blocks that may use warped motion.
     fn warp_samples(&self, block: BlockPos, reference: i8) -> WarpSamples {
-        let mut samples = WarpSamples::default();
-        let (w4, h4) = block.units();
         let grid = &self.maps.motion;
-        let (mi_cols, mi_rows) = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
-        let matches = |cell: &MotionCell| cell.refs == [reference, NONE_FRAME];
-        let mut push = |cell: &MotionCell, (row, col): (isize, isize), (sign_r, sign_c)| {
-            if matches(cell) {
-                samples.push(sample(cell, (row, col), (sign_r, sign_c)));
-            }
-        };
+        find_warp_samples(
+            &self.warp_block(block),
+            |row, col| grid.at(row, col),
+            |cell: &MotionCell| cell.refs == [reference, NONE_FRAME],
+        )
+    }
+
+    /// `block` and which of its luma neighbours are decoded, for the scans
+    /// of [`crate::warp_samples`].
+    fn warp_block(&self, block: BlockPos) -> WarpBlock {
+        let (w4, h4) = block.units();
         let (above, left) = block.available(PlaneIndex::Y);
-        let (mut do_top_left, mut do_top_right) = (true, true);
-        if above {
-            let first = grid.at(block.mi_row - 1, block.mi_col);
-            let width = first.width_mi();
-            if w4 <= width {
-                let col_offset = -((block.mi_col % width) as isize);
-                do_top_left &= col_offset == 0;
-                do_top_right &= col_offset + width as isize <= w4 as isize;
-                push(first, (0, col_offset), (-1, 1));
-            } else {
-                let mut i = 0;
-                while i < w4.min(mi_cols - block.mi_col) {
-                    let cell = grid.at(block.mi_row - 1, block.mi_col + i);
-                    push(cell, (0, i as isize), (-1, 1));
-                    i += cell.width_mi();
-                }
-            }
-        }
-        if left {
-            let first = grid.at(block.mi_row, block.mi_col - 1);
-            let height = first.height_mi();
-            if h4 <= height {
-                let row_offset = -((block.mi_row % height) as isize);
-                do_top_left &= row_offset == 0;
-                push(first, (row_offset, 0), (1, -1));
-            } else {
-                let mut i = 0;
-                while i < h4.min(mi_rows - block.mi_row) {
-                    let cell = grid.at(block.mi_row + i, block.mi_col - 1);
-                    push(cell, (i as isize, 0), (1, -1));
-                    i += cell.height_mi();
-                }
-            }
-        }
-        if do_top_left && above && left {
-            let cell = grid.at(block.mi_row - 1, block.mi_col - 1);
-            push(cell, (0, 0), (-1, -1));
-        }
         let right = block.mi_col + w4;
-        let top_right_decoded = self
-            .decoded
-            .luma_decoded(block.mi_row as isize - 1, right as isize);
-        if do_top_right
-            && w4.max(h4) <= OBMC_MAX_STEP
-            && top_right_decoded
-            && right < self.tile.col_end
-            && above
-        {
-            let cell = grid.at(block.mi_row - 1, right);
-            push(cell, (0, w4 as isize), (-1, 1));
+        let top_right = right < self.tile.col_end
+            && self
+                .decoded
+                .luma_decoded(block.mi_row as isize - 1, right as isize);
+        WarpBlock {
+            mi_row: block.mi_row,
+            mi_col: block.mi_col,
+            w4,
+            h4,
+            above,
+            left,
+            top_right,
+            mi_cols: self.header.width / MI_SIZE,
+            mi_rows: self.header.height / MI_SIZE,
         }
-        samples
     }
 
     /// `read_interp_filter` (§5.11.30, libaom `read_mb_interp_filter`):
@@ -925,73 +883,4 @@ impl<T: Pixel> FrameDecoder<'_, T> {
             + usize::from(compound) * INTER_FILTER_COMP_OFFSET
             + neighbours
     }
-}
-
-/// Up to [`LEAST_SQUARES_SAMPLES_MAX`] warp samples (`NumSamples`).
-#[derive(Debug, Default)]
-struct WarpSamples {
-    samples: [Av1WarpSample; LEAST_SQUARES_SAMPLES_MAX],
-    len: usize,
-}
-
-impl WarpSamples {
-    /// Add a sample unless the list is full.
-    fn push(&mut self, sample: Av1WarpSample) {
-        if self.len < LEAST_SQUARES_SAMPLES_MAX {
-            self.samples[self.len] = sample;
-            self.len += 1;
-        }
-    }
-    fn as_slice(&self) -> &[Av1WarpSample] {
-        &self.samples[..self.len]
-    }
-}
-
-/// One warp sample from neighbour `cell` at 4x4 offset (`row`, `col`)
-/// from the block (libaom `record_samples`): the neighbour's centre and
-/// where its vector moves it, in 1/8 samples.
-fn sample(
-    cell: &MotionCell,
-    (row, col): (isize, isize),
-    (sign_r, sign_c): (isize, isize),
-) -> Av1WarpSample {
-    let half_w = (cell.width_mi() * MI_SIZE / 2) as isize;
-    let half_h = (cell.height_mi() * MI_SIZE / 2) as isize;
-    let x = (col * MI_SIZE as isize + sign_c * half_w - 1) as i32 * SUBPEL_PER_SAMPLE;
-    let y = (row * MI_SIZE as isize + sign_r * half_h - 1) as i32 * SUBPEL_PER_SAMPLE;
-    let mv = cell.mv[0];
-    Av1WarpSample {
-        source: (x, y),
-        destination: (x + i32::from(mv.col), y + i32::from(mv.row)),
-    }
-}
-
-/// The local warp model of a `WARPED_CAUSAL` block with vector `mv`
-/// (§7.11.3.8): samples whose motion differs much from the block's are
-/// dropped first (libaom `av1_selectSamples`, keeping at least one).
-fn warp_model(samples: &[Av1WarpSample], block: BlockPos, mv: Av1Mv) -> Option<WarpModel> {
-    let (w, h) = (block.size.width(), block.size.height());
-    let threshold = w.max(h).clamp(SAMPLE_THRESHOLD.0, SAMPLE_THRESHOLD.1) as i32;
-    let mut kept = WarpSamples::default();
-    for s in samples {
-        let dx = s.destination.0 - s.source.0 - i32::from(mv.col);
-        let dy = s.destination.1 - s.source.1 - i32::from(mv.row);
-        if samples.len() == 1 || dx.abs() + dy.abs() <= threshold {
-            kept.push(*s);
-        }
-    }
-    if kept.len == 0 {
-        kept.push(samples[0]);
-    }
-    let params = av1_warp_estimation(
-        kept.as_slice(),
-        (i32::from(mv.row), i32::from(mv.col)),
-        (
-            (block.mi_col * MI_SIZE) as u32,
-            (block.mi_row * MI_SIZE) as u32,
-        ),
-        (w as u32, h as u32),
-    )?;
-    let shear = av1_setup_shear(&params)?;
-    Some(WarpModel { params, shear })
 }

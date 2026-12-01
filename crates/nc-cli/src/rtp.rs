@@ -341,7 +341,10 @@ pub(crate) fn run_packetize(args: &[String]) -> Result<(), String> {
                     header.bytes[20..24].try_into().expect("4 bytes"),
                 ));
                 let pts = u64::from_le_bytes(frame.header[4..12].try_into().expect("8 bytes"));
-                send(frame.packet, pts * scale * MICROS / rate)
+                // u128: a 90 kHz pts times a large scale overflows u64.
+                let us = u128::from(pts) * u128::from(scale) * u128::from(MICROS)
+                    / u128::from(rate.max(1));
+                send(frame.packet, u64::try_from(us).unwrap_or(u64::MAX))
             })?;
         }
         codec => {

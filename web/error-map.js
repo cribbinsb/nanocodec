@@ -94,25 +94,34 @@ export function formatPsnr(value) {
 
 /** The RGBA colour of `value` dB on PSNR_SCALE (clamped at both ends). */
 export function psnrColour(value) {
-  const t = Math.max(0, Math.min(1, (value - PSNR_SCALE.low) / (PSNR_SCALE.high - PSNR_SCALE.low)));
-  return [...hslToRgb(RED_TO_BLUE_DEGREES * t, SATURATION, LIGHTNESS), MAP_ALPHA];
+  const rgba = new Uint8ClampedArray(4);
+  writePsnrColour(value, rgba, 0);
+  return [...rgba];
 }
 
-/** HSL (hue in degrees, saturation and lightness 0..1) as 8-bit RGB (CSS Color 4 `hsl()`). */
-function hslToRgb(hue, saturation, lightness) {
-  const a = saturation * Math.min(lightness, 1 - lightness);
-  const channel = n => {
-    const k = (n + hue / 30) % 12;
-    return Math.round(255 * (lightness - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
-  };
-  return [channel(0), channel(8), channel(4)];
+/**
+ * Write `value`'s colour (psnrColour) into `out` at `offset`: the PSNR map's
+ * image is filled block by block with no array or closure per block (a 1080p
+ * fine grid is 32 400 blocks a frame).
+ */
+function writePsnrColour(value, out, offset) {
+  const t = Math.max(0, Math.min(1, (value - PSNR_SCALE.low) / (PSNR_SCALE.high - PSNR_SCALE.low)));
+  const hue = RED_TO_BLUE_DEGREES * t;
+  out[offset] = hslChannel(0, hue); out[offset + 1] = hslChannel(8, hue); out[offset + 2] = hslChannel(4, hue);
+  out[offset + 3] = MAP_ALPHA;
+}
+
+/** One 8-bit channel (`n` 0 red, 8 green, 4 blue) of the hue at SATURATION and LIGHTNESS (CSS Color 4 `hsl()`). */
+function hslChannel(n, hue) {
+  const a = SATURATION * Math.min(LIGHTNESS, 1 - LIGHTNESS), k = (n + hue / 30) % 12;
+  return Math.round(255 * (LIGHTNESS - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
 }
 
 /** One grid of `map` (the fine one, or the coarse one) as RGBA, one pixel per block, for `plane` (0 Y, 1 Cb, 2 Cr). */
 export function errorPixels(map, fine, plane) {
   const grid = fine ? map.fine : map.coarse, values = grid.planes[plane];
   const rgba = new Uint8ClampedArray(values.length * 4);
-  values.forEach((value, i) => rgba.set(psnrColour(value), i * 4));
+  for (let i = 0; i < values.length; i++) writePsnrColour(values[i], rgba, i * 4);
   return { rgba, columns: grid.columns, rows: grid.rows, block: grid.block };
 }
 

@@ -290,7 +290,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 /// along with the decode: it shares the one decode path rather than
 /// pre-splitting packets on a second one.
 fn bench(args: &DecodeArgs, passes: u32) -> Result<(), String> {
-    let stream = std::fs::read(&args.input).map_err(|error| error.to_string())?;
+    let stream = stdio::read_all(&args.input)?;
     for repeat in 0..passes {
         let start = Instant::now();
         let frames = decode_stream_with_op(
@@ -780,12 +780,18 @@ fn decode_stream_with_op<R: BufRead>(
         .map_err(|e| e.to_string())?;
     let mut shown = 0;
     match codec {
-        Codec::Av2 if !starts_with_ivf_signature(input)? => {
-            decode_av2_obu_stream(&mut decoder, input, &mut shown, output)?;
+        Codec::Av2 => {
+            let (head, ivf) = read_signature(input)?;
+            let mut input = std::io::Cursor::new(head).chain(input);
+            if ivf {
+                decode_ivf_stream(&mut decoder, codec, options, &mut input, &mut shown, output)?;
+            } else {
+                decode_av2_obu_stream(&mut decoder, &mut input, &mut shown, output)?;
+            }
             decoder.finish();
             write_more(&mut decoder, &mut shown, output)?;
         }
-        Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
+        Codec::Av1 | Codec::Vp9 => {
             decode_ivf_stream(&mut decoder, codec, options, input, &mut shown, output)?;
             decoder.finish();
             write_more(&mut decoder, &mut shown, output)?;
@@ -868,10 +874,19 @@ fn decode_stream_with_op<R: BufRead>(
 /// The four bytes that open an IVF file.
 const IVF_SIGNATURE: &[u8] = b"DKIF";
 
-/// Whether `input` begins with the IVF signature (nothing is consumed).
-fn starts_with_ivf_signature<R: BufRead>(input: &mut R) -> Result<bool, String> {
-    let head = input.fill_buf().map_err(|e| e.to_string())?;
-    Ok(head.starts_with(IVF_SIGNATURE))
+/// The first bytes of `input`, as many as the IVF signature has (fewer only
+/// at its end), and whether they are that signature. They are read until
+/// there are enough, since a pipe may deliver fewer in one read; the caller
+/// replays them ahead of the rest.
+fn read_signature<R: Read>(input: &mut R) -> Result<(Vec<u8>, bool), String> {
+    let mut head = Vec::with_capacity(IVF_SIGNATURE.len());
+    input
+        .by_ref()
+        .take(IVF_SIGNATURE.len() as u64)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    let ivf = head == IVF_SIGNATURE;
+    Ok((head, ivf))
 }
 
 /// Decode a raw AV2 OBU stream (size-prefixed OBUs back to back, AVM's
@@ -963,6 +978,33 @@ fn decode_ivf_stream<R: BufRead>(
 
 #[cfg(test)]
 mod tests {
+    use super::read_signature;
+
+    /// A reader that delivers one byte per read, as a slow pipe may.
+    struct OneByte<'a>(&'a [u8]);
+    impl std::io::Read for OneByte<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some((&first, rest)) = self.0.split_first() else {
+                return Ok(0);
+            };
+            buf[0] = first;
+            self.0 = rest;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn ivf_signature_is_found_across_short_reads() {
+        assert_eq!(
+            read_signature(&mut OneByte(b"DKIF\0\0")).unwrap(),
+            (b"DKIF".to_vec(), true)
+        );
+        assert_eq!(
+            read_signature(&mut OneByte(b"\x12\0")).unwrap(),
+            (b"\x12\0".to_vec(), false)
+        );
+    }
+
     use super::*;
     use crate::framing::MAX_PACKET_BYTES;
     use nc_common::yuv;

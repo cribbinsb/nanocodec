@@ -4,15 +4,18 @@
 //! (see `nc_encoder::CodecBackend` for the call order).
 //!
 //! Coding tools: 64x64 superblocks with square partitions down to 8x8,
-//! the largest transform of each block (`ALLOW_32X32`), DC intra, single
-//! reference inter prediction (NEAREST/NEAR/ZERO/NEW, 8-tap regular), skip,
-//! deadzone quantization and the deblocking filter with a quantizer-derived
-//! level. Frames are error resilient with default probabilities.
+//! per-block transform sizes (`TX_MODE_SELECT`), the ten intra modes, inter
+//! prediction from one of two references per block (NEAREST/NEAR/ZERO/NEW,
+//! no compound), a frame or switchable interpolation filter, optional 1/8
+//! vectors, skip, segmentation, deadzone quantization and the deblocking
+//! filter. Frames adapt probabilities backward into context 0 unless they
+//! are error resilient (spatial layers, temporal layers above the base).
 //!
 //! The real-time shortcuts `vp9.nonrd_skip_scale` and
 //! `vp9.residual_bits_per_level` reimplement libvpx's `vp9_pickmode.c`
 //! (BSD-3-Clause; copyright notice and licence in `THIRD_PARTY.md`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
@@ -406,6 +409,10 @@ struct Scratch {
     coefficients: Vec<i16>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
+    /// The luma statistics of `prediction` against the source, when the
+    /// engine or the filter search already measured that exact prediction,
+    /// keyed by the block's origin and side.
+    prediction_luma: Option<((usize, usize, usize), nc_dsp::Variance)>,
     /// One block's luma prediction while choosing its filter, and the best
     /// one so far.
     filter_trial: Vec<u8>,
@@ -721,6 +728,13 @@ pub struct Vp9Backend {
     /// reference (`(row, col, log2_size, secondary_ref)`).
     refs: Option<BlockRefs>,
     ranked_luma: Option<RankedLuma>,
+    /// The luma statistics of `ranked_luma_samples` against the source, as
+    /// the engine measured them.
+    ranked_luma_stats: nc_dsp::Variance,
+    /// The partition planner's luma statistics of a whole-sample primary
+    /// prediction (`CodecBackend::reuse_planned_luma_stats`): the block's
+    /// origin and side, its VP9 vector and the statistics.
+    planned_luma: Option<((usize, usize, usize), Mv, nc_dsp::Variance)>,
     /// The next leaf's choices, from a replayed coding.
     replay_choices: Option<Vp9LeafChoices>,
     /// The choices of the leaf coded last.
@@ -729,7 +743,7 @@ pub struct Vp9Backend {
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
     /// Inter prediction scratch.
-    inter: recon::InterScratch,
+    inter: inter_pred::InterScratch,
     /// Kernel dispatch (forward transforms).
     dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
@@ -861,7 +875,11 @@ impl CodecBackend for Vp9Backend {
 
     /// `begin_frame` continues from committed state only (probability
     /// context, segment map and features, previous grid, last key);
-    /// `commit_frame` adapts and advances it.
+    /// `commit_frame` adapts and advances it. The exception is a key or
+    /// error-resilient frame, whose `begin_frame` resets the probability
+    /// context and the segment map as its decoder does
+    /// (`setup_past_independence`, VP9 §7.2): the same frame begun again
+    /// (a recode) resets them again, so recoding stays exact.
     /// A vector component lies strictly within ±2048 samples (libvpx
     /// `is_mv_valid`: `MV_LOW` < component < `MV_UPP`, 14 bits of eighths; a
     /// decoder marks the frame corrupt otherwise).
@@ -1209,6 +1227,8 @@ impl CodecBackend for Vp9Backend {
             writer: TileRecorder::default(),
             refs: None,
             ranked_luma: None,
+            ranked_luma_stats: nc_dsp::Variance::default(),
+            planned_luma: None,
             replay_choices: None,
             coded_choices: None,
             ranked_luma_samples: Vec::new(),
@@ -1218,6 +1238,7 @@ impl CodecBackend for Vp9Backend {
                 residual: vec![0; MAX_TX_AREA],
                 coefficients: vec![0; MAX_TX_AREA],
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
+                prediction_luma: None,
                 best_recon: vec![0; MAX_BLOCK_SAMPLES],
                 filter_trial: vec![0; MAX_BLOCK_AREA],
                 filter_best: vec![0; MAX_BLOCK_AREA],
@@ -1233,7 +1254,7 @@ impl CodecBackend for Vp9Backend {
             trellis: Vp9Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
-            inter: recon::InterScratch::new(),
+            inter: inter_pred::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_block_skipped: false,
@@ -1400,7 +1421,7 @@ impl CodecBackend for Vp9Backend {
         mv: EngineMv,
         filter: nc_dsp::Filter,
         prediction: &[u8],
-        _stats: nc_dsp::Variance,
+        stats: nc_dsp::Variance,
     ) {
         // Spatial references can be resampled proxies, and near the edge
         // the engine and the bitstream predictor may extend different crops.
@@ -1433,6 +1454,13 @@ impl CodecBackend for Vp9Backend {
         ));
         self.ranked_luma_samples.clear();
         self.ranked_luma_samples.extend_from_slice(prediction);
+        self.ranked_luma_stats = stats;
+    }
+
+    const REUSE_PLANNED_LUMA_STATS: bool = true;
+
+    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: EngineMv, stats: nc_dsp::Variance) {
+        self.planned_luma = Some(((block.x, block.y, block.size()), to_vp9_mv(mv), stats));
     }
 
     /// At the current block's quantizer inside `encode_block` (the engine
@@ -1850,15 +1878,21 @@ impl CodecBackend for Vp9Backend {
             }
         }
         self.grids.contexts.reset_frame();
-        self.writer = TileRecorder::default();
+        self.writer.clear();
         self.refs = None;
+        // Per-block state of the last frame: a repeat decision belongs to
+        // one block of the frame that made it.
+        self.final_scratch.begin_frame();
+        self.repeat_block = None;
         self.ranked_luma = None;
+        self.planned_luma = None;
+        self.scratch.prediction_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         if past_independent {
             // `vp9_setup_past_independence` resets every context.
             self.context = FrameContext::default();
         }
-        self.mode_costs = ModeCosts::new(&self.context);
+        self.mode_costs.refresh(&self.context);
         self.block_qp =
             (self.block_qp_enabled && plan.block_qp).then(|| SegmentQuantizers::new(qindex));
         self.segment_state = segment_state;
@@ -2038,6 +2072,7 @@ impl CodecBackend for Vp9Backend {
             skip && info.inter.is_some_and(|(mode, _)| mode != InterMode::New);
         self.refs = None;
         self.ranked_luma = None;
+        self.planned_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         self.coding_q_idx = self.header.base_q_idx;
     }
@@ -2093,18 +2128,6 @@ impl CodecBackend for Vp9Backend {
         }
     }
 
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        loopfilter::apply(
-            &self.dsp,
-            recon,
-            &self.grids.grid,
-            (self.header.filter_level, self.header.sharpness),
-            self.header
-                .segmentation
-                .active_filter_levels(self.header.filter_level),
-        );
-    }
-
     fn end_frame(&mut self) -> Vec<u8> {
         self.finish_segment_quantizers();
         // Forward updates of this frame's coefficient models, chosen on
@@ -2143,7 +2166,7 @@ impl CodecBackend for Vp9Backend {
         if self.own_segment_tree_probs() {
             self.header.segmentation.tree_probs = self.writer.segment_tree_probs();
         }
-        let tile = std::mem::take(&mut self.writer).finish_with_modes(
+        let tile = self.writer.finish_with_modes(
             &updates.coef,
             self.header
                 .segmentation
@@ -2194,6 +2217,18 @@ impl CodecBackend for Vp9Backend {
 }
 
 impl Vp9Backend {
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        loopfilter::apply(
+            &self.dsp,
+            recon,
+            &self.grids.grid,
+            (self.header.filter_level, self.header.sharpness),
+            self.header
+                .segmentation
+                .active_filter_levels(self.header.filter_level),
+        );
+    }
+
     /// Normative reference picture (when held in `self.store` for a lower
     /// spatial layer's slot referenced by an upper layer) and
     /// `(RefFrameWidth, RefFrameHeight)` for the active reference (`LAST_FRAME`
@@ -2553,7 +2588,7 @@ impl Vp9Backend {
                 position,
                 candidate,
                 nc_dsp::Vp9Filter::Regular,
-                &mut backend.inter.window,
+                &mut backend.inter,
                 prediction,
             );
             let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
@@ -2584,10 +2619,6 @@ impl Vp9Backend {
         best.1
     }
 
-    /// The block's interpolation filter: the frame's, or with switchable
-    /// filters the one whose luma prediction costs least (SSE plus
-    /// lambda-weighted filter bits). A whole-sample vector predicts the same
-    /// with every filter, so it takes the cheapest symbol.
     /// The largest transform the block's residual search starts from.
     fn largest_tx(&self, block: &Block, decision: &BlockDecision) -> TxSize {
         if self.lossless {
@@ -2602,18 +2633,24 @@ impl Vp9Backend {
         }
     }
 
+    /// The block's interpolation filter: the frame's, or with switchable
+    /// filters the one whose luma prediction costs least (SSE plus
+    /// lambda-weighted filter bits). A whole-sample vector predicts the same
+    /// with every filter, so it takes the cheapest symbol. With a search, the
+    /// winner's luma prediction is left in `scratch.filter_best` and its
+    /// statistics are returned.
     fn choose_filter(
         &mut self,
         source: &Picture,
         (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         mv: Mv,
-    ) -> (nc_dsp::Vp9Filter, bool) {
+    ) -> (nc_dsp::Vp9Filter, Option<nc_dsp::Variance>) {
         if let Some(filter) = self.header.interp_filter {
-            return (filter, false);
+            return (filter, None);
         }
         if let Some(random) = &mut self.random {
-            return (random.block_filter(), false);
+            return (random.block_filter(), None);
         }
         let ctx = contexts::switchable_interp(&self.grids.grid, position.row, position.col);
         let bits = self.mode_costs.switchable[ctx];
@@ -2622,10 +2659,8 @@ impl Vp9Backend {
         let whole_sample =
             unscaled && mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
         if whole_sample {
-            let cheapest = (0..SWITCHABLE_FILTERS)
-                .min_by(|&a, &b| bits[a].total_cmp(&bits[b]))
-                .expect("three filters");
-            return (contexts::symbol_filter(cheapest), false);
+            let cheapest = nc_encoder::cheapest_filter_symbol(&bits);
+            return (contexts::symbol_filter(cheapest), None);
         }
         let side = position.size * MI_SIZE;
         let (x, y) = (
@@ -2637,18 +2672,28 @@ impl Vp9Backend {
             .region(x, y, side, side)
             .expect("block inside the source");
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
-        // The best trial's luma prediction stays in `filter_best`, so the
-        // block's prediction does not filter it again.
-        let mut best = (f32::INFINITY, nc_dsp::Vp9Filter::Regular);
         // Speed heuristic (`vp9.filter_search_rt`, libvpx `vp9_pickmode.c`
         // real-time filter search, which tries only EIGHTTAP and
         // EIGHTTAP_SMOOTH): the sharp filter is not tried. Measured in
         // docs/handoff/vp9-faster.md.
         let skip_sharp = self.params.filter_search_rt >= 0.5;
+        let max_gain = f64::from(self.gates.interp_search_max_gain);
+        let regular_symbol = contexts::filter_symbol(nc_dsp::Vp9Filter::Regular);
+        // The best trial's luma prediction stays in `filter_best`, so the
+        // block's prediction does not filter it again. Regular (symbol 0)
+        // is predicted first and starts the shared search.
+        let mut search: Option<(nc_encoder::InterpFilterSearch<nc_dsp::Vp9Filter>, f32)> = None;
+        let mut best_stats = nc_dsp::Variance::default();
         for (symbol, &symbol_bits) in bits.iter().enumerate() {
             let filter = contexts::symbol_filter(symbol);
             if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
                 continue;
+            }
+            if let Some((search, regular_rate)) = &search {
+                let extra_rate = f64::from(lambda * symbol_bits) - f64::from(*regular_rate);
+                if !search.worth_trying(extra_rate) {
+                    continue;
+                }
             }
             let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
             let cached = unscaled && self.ranked_luma == Some(key);
@@ -2664,15 +2709,37 @@ impl Vp9Backend {
                     position,
                     mv,
                     filter,
-                    &mut self.inter.window,
+                    &mut self.inter,
                     trial,
                 );
                 trial
             };
-            let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
-            let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * symbol_bits;
-            if cost < best.0 {
-                best = (cost, filter);
+            // The engine measured its cached prediction already.
+            let stats = if cached {
+                self.ranked_luma_stats
+            } else {
+                let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+                self.dsp.variance(size, &src, &pred)
+            };
+            let sse = stats.sse as f32;
+            let cost = sse + lambda * symbol_bits;
+            let better = if let Some((search, _)) = &mut search {
+                search.offer(filter, f64::from(cost))
+            } else {
+                debug_assert_eq!(symbol, regular_symbol, "regular is the first symbol");
+                search = Some((
+                    nc_encoder::InterpFilterSearch::new(
+                        filter,
+                        f64::from(cost),
+                        f64::from(sse),
+                        max_gain,
+                    ),
+                    lambda * symbol_bits,
+                ));
+                true
+            };
+            if better {
+                best_stats = stats;
                 if cached {
                     self.scratch.filter_best[..side * side].copy_from_slice(prediction);
                 } else {
@@ -2683,7 +2750,8 @@ impl Vp9Backend {
                 }
             }
         }
-        (best.1, true)
+        let (search, _) = search.expect("regular is always tried");
+        (search.best(), Some(best_stats))
     }
 
     /// Chroma rounding for a block quantized with `block`
@@ -2767,66 +2835,49 @@ impl Vp9Backend {
             (recon::IntraMetric::Sse, self.lambda())
         };
         let search = IntraSearch::of(self.params.intra_mode_search);
-        let rank =
-            |plane: PlaneIndex, plane_tx: TxSize, costs: &[f32; INTRA_MODES], keep: usize| {
-                // Speed heuristic (`vp9.intra_mode_search` 2, libvpx real-time
-                // speeds' intra masks): chroma takes DC unsearched and luma
-                // chooses among DC, V and H. Measured in
-                // docs/handoff/vp9-faster.md.
-                if search == IntraSearch::RealTime && plane != PlaneIndex::Y {
-                    return vec![(IntraMode::Dc, 0.0)];
-                }
-                let estimate_tx = if whole_block {
-                    let side_log2 = block.log2_size() - u8::from(plane != PlaneIndex::Y);
-                    TxSize::from_log2(side_log2.clamp(TxSize::Tx4.log2(), TxSize::Tx32.log2()))
-                } else {
-                    plane_tx
-                };
-                let first = recon::tx_blocks(plane, block.x, block.y, block.size(), estimate_tx)
-                    .next()
-                    .expect("a block has transform blocks");
-                let side = first.tx.side();
-                let neighbours = crate::intra_pred::gather(
-                    &recon.plane(first.plane).view(),
-                    first.x,
-                    first.y,
-                    side,
-                    first.edges(row > 0, col > 0),
-                );
-                let src = source
-                    .plane(first.plane)
-                    .region(first.x as isize, first.y as isize, side, side)
-                    .expect("transform block inside the source");
-                let cost = |mode: IntraMode| {
-                    let distortion = recon::intra_prediction_cost_with_edges(
-                        &self.dsp,
-                        &neighbours,
-                        &src,
-                        side,
-                        (mode, metric),
-                    );
-                    distortion as f32 + bit_weight * costs[mode as usize]
-                };
-                // The engine's shared ranking keeps the cheapest.
-                let ranked = |modes: &[IntraMode], keep: usize| {
-                    nc_encoder::rank_intra(modes.iter().copied(), keep, &cost)
-                };
-
-                match search {
-                    IntraSearch::All => return ranked(&CODED_INTRA_MODES, keep),
-                    IntraSearch::RealTime => return ranked(&REAL_TIME_LUMA_MODES, keep),
-                    IntraSearch::Pruned => {}
-                }
-                // Speed heuristic (`vp9.intra_mode_search`): the four
-                // non-directional modes, then the two directions beside the
-                // winner's. Measured in the commit message.
-                let mut base = ranked(&BASE_INTRA_MODES, keep);
-                let refined = ranked(&directions_beside(base[0].0), keep);
-                base.extend(refined);
-                base.sort_by(|a, b| a.1.total_cmp(&b.1));
-                base.truncate(keep);
-                base
+        // Speed heuristic (`vp9.intra_mode_search` 2, libvpx real-time
+        // speeds' intra masks): chroma takes DC unsearched and luma chooses
+        // among DC, V and H. Measured in docs/handoff/vp9-faster.md.
+        let chroma_searched = search != IntraSearch::RealTime;
+        // The prediction error of `mode` on a probe; `cache` keeps each
+        // mode's error once measured (chroma's does not depend on the luma
+        // mode it is ranked for, only its bits do).
+        let distortion = |(neighbours, src, side): &(_, PlaneView<'_>, usize),
+                          cache: &[Cell<Option<f32>>; INTRA_MODES],
+                          mode: IntraMode| {
+            let slot = &cache[mode as usize];
+            slot.get().unwrap_or_else(|| {
+                let distortion = recon::intra_prediction_cost_with_edges(
+                    &self.dsp,
+                    neighbours,
+                    src,
+                    *side,
+                    (mode, metric),
+                ) as f32;
+                slot.set(Some(distortion));
+                distortion
+            })
+        };
+        let rank = |cost: &dyn Fn(IntraMode) -> f32, keep: usize| {
+            // The engine's shared ranking keeps the cheapest.
+            let ranked = |modes: &[IntraMode], keep: usize| {
+                nc_encoder::rank_intra(modes.iter().copied(), keep, cost)
             };
+            match search {
+                IntraSearch::All => return ranked(&CODED_INTRA_MODES, keep),
+                IntraSearch::RealTime => return ranked(&REAL_TIME_LUMA_MODES, keep),
+                IntraSearch::Pruned => {}
+            }
+            // Speed heuristic (`vp9.intra_mode_search`): the four
+            // non-directional modes, then the two directions beside the
+            // winner's. Measured in the commit message.
+            let mut base = ranked(&BASE_INTRA_MODES, keep);
+            let refined = ranked(&directions_beside(base[0].0), keep);
+            base.extend(refined);
+            base.sort_by(|a, b| a.1.total_cmp(&b.1));
+            base.truncate(keep);
+            base
+        };
         let costs = &self.mode_costs;
         let (y_costs, uv_costs) = if self.header.key {
             let (above, left) = contexts::key_frame_modes(&self.grids.grid, row, col);
@@ -2839,7 +2890,15 @@ impl Vp9Backend {
         } else {
             uv_tx_size(block.log2_size(), tx)
         };
-        let lumas = rank(PlaneIndex::Y, tx, y_costs, keep);
+        let luma_probe =
+            Self::intra_probe(block, (PlaneIndex::Y, tx), whole_block, (source, recon));
+        let luma_cache = std::array::from_fn(|_| Cell::new(None));
+        let lumas = rank(
+            &|mode| {
+                distortion(&luma_probe, &luma_cache, mode) + bit_weight * y_costs[mode as usize]
+            },
+            keep,
+        );
         // The staged cut's survivors only get a chroma mode.
         let cut = self.intra_stage.cut(self.header.key);
         let lumas = if cut.is_active() {
@@ -2847,15 +2906,62 @@ impl Vp9Backend {
         } else {
             lumas
         };
+        let chroma_probe = chroma_searched.then(|| {
+            Self::intra_probe(block, (PlaneIndex::U, uv_tx), whole_block, (source, recon))
+        });
+        let chroma_cache = std::array::from_fn(|_| Cell::new(None));
         lumas
             .into_iter()
             .map(|(y, cost)| {
-                (
-                    (y, rank(PlaneIndex::U, uv_tx, &uv_costs[y as usize], 1)[0].0),
-                    cost,
-                )
+                let uv = chroma_probe.as_ref().map_or(IntraMode::Dc, |chroma| {
+                    let uv_costs = &uv_costs[y as usize];
+                    rank(
+                        &|mode| {
+                            distortion(chroma, &chroma_cache, mode)
+                                + bit_weight * uv_costs[mode as usize]
+                        },
+                        1,
+                    )[0]
+                    .0
+                });
+                ((y, uv), cost)
             })
             .collect()
+    }
+
+    /// The first transform block of `plane` in `block` at the intra mode
+    /// estimate's size (the whole block's side with `whole_block`, else
+    /// `plane_tx`): its edges in `recon`, its source and its side, measured
+    /// for every mode tried.
+    fn intra_probe<'s>(
+        block: &Block,
+        (plane, plane_tx): (PlaneIndex, TxSize),
+        whole_block: bool,
+        (source, recon): (&'s Picture, &Picture),
+    ) -> (nc_dsp::Vp9IntraEdges, PlaneView<'s>, usize) {
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let estimate_tx = if whole_block {
+            let side_log2 = block.log2_size() - u8::from(plane != PlaneIndex::Y);
+            TxSize::from_log2(side_log2.clamp(TxSize::Tx4.log2(), TxSize::Tx32.log2()))
+        } else {
+            plane_tx
+        };
+        let first = recon::tx_blocks(plane, block.x, block.y, block.size(), estimate_tx)
+            .next()
+            .expect("a block has transform blocks");
+        let side = first.tx.side();
+        let neighbours = crate::intra_pred::gather(
+            &recon.plane(first.plane).view(),
+            first.x,
+            first.y,
+            side,
+            first.edges(row > 0, col > 0),
+        );
+        let src = source
+            .plane(first.plane)
+            .region(first.x as isize, first.y as isize, side, side)
+            .expect("transform block inside the source");
+        (neighbours, src, side)
     }
 
     /// The modes of an intra block: random syntax, the RD choice among
@@ -3088,8 +3194,12 @@ impl Vp9Backend {
 
     /// Whether a chroma control reads the luma/chroma error ratio.
     fn measures_chroma_error_ratio(&self) -> bool {
-        self.chroma_policy.is_none()
-            && (self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0)
+        match self.chroma_policy {
+            Some(policy) => policy.reads_error_ratio(),
+            None => {
+                self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0
+            }
+        }
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
@@ -3114,7 +3224,13 @@ impl Vp9Backend {
             offset += n * n;
             let weight = self.distortion_weight(plane);
             coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
-            predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
+            let known = (plane == PlaneIndex::Y)
+                .then(|| self.prediction_luma_stats(block))
+                .flatten();
+            let predicted_stats =
+                known.unwrap_or_else(|| self.dsp.variance(size, &src, &predicted));
+            debug_assert_eq!(predicted_stats, self.dsp.variance(size, &src, &predicted));
+            predicted_total += weight * predicted_stats.sse as f32;
         }
         (coded_total, predicted_total)
     }
@@ -3125,18 +3241,29 @@ impl Vp9Backend {
     fn distortion_weight(&self, plane: PlaneIndex) -> f32 {
         match (plane, self.chroma_policy) {
             (PlaneIndex::Y, _) => 1.0,
-            (_, Some(_)) => {
+            (_, Some(policy)) => {
                 let (luma, chroma) = (
                     self.header.steps_at(self.header.base_q_idx, PlaneIndex::Y),
                     self.header.steps_at(self.header.base_q_idx, plane),
                 );
-                nc_encoder::chroma_policy::distortion_weight(
+                policy.chroma_weight(
                     f64::from(luma.ac),
                     f64::from(chroma.ac),
+                    self.grids.chroma_error_ratio,
                 ) as f32
             }
             (_, None) => self.own_chroma_weight(),
         }
+    }
+
+    /// The luma statistics of the inter prediction of `block` in
+    /// `scratch.prediction` against the source, when already measured
+    /// (exact: the same samples, see `predict_inter_block`).
+    fn prediction_luma_stats(&self, block: &Block) -> Option<nc_dsp::Variance> {
+        self.scratch
+            .prediction_luma
+            .filter(|(key, _)| *key == (block.x, block.y, block.size()))
+            .map(|(_, stats)| stats)
     }
 
     /// Put the saved inter prediction of `planes` back into `recon`.
@@ -3161,7 +3288,11 @@ impl Vp9Backend {
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
             .expect("block inside the source");
-        let sse = self.dsp.variance(size, &src, &pred).sse as f32;
+        let stats = self
+            .prediction_luma_stats(block)
+            .unwrap_or_else(|| self.dsp.variance(size, &src, &pred));
+        debug_assert_eq!(stats, self.dsp.variance(size, &src, &pred));
+        let sse = stats.sse as f32;
         ENERGY_SCALE * sse < energy * (n * n) as f32 * f32::from(self.coding_q_idx)
     }
 
@@ -3353,10 +3484,6 @@ impl Vp9Backend {
         segmentation.update_data |= segmentation.features != self.segment_state;
     }
 
-    /// The transform size of an inter block: from the largest down by up to
-    /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
-    /// (SSE + lambda * token bits); leaves the block coded with it and
-    /// returns its token bits when the search priced them.
     /// The residual of a replayed leaf at its recorded transform size,
     /// without the transform-depth searches (`decision_replay.rs`); an
     /// inter leaf's luma drop is quantizer-dependent, so tested again.
@@ -3385,6 +3512,10 @@ impl Vp9Backend {
         (tx, None)
     }
 
+    /// The transform size of an inter block: from the largest down by up to
+    /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
+    /// (SSE + lambda * token bits); leaves the block coded with it and
+    /// returns its token bits when the search priced them.
     fn code_inter_residuals(
         &mut self,
         block: &Block,
@@ -3639,7 +3770,10 @@ impl Vp9Backend {
             segmentation: Segmentation::disabled(segment_state),
             chroma_delta_q: match (self.lossless, self.chroma_policy) {
                 (true, _) => 0,
-                (false, Some(policy)) => policy_chroma_delta(policy, qindex),
+                (false, Some(policy)) => policy_chroma_delta(
+                    policy.after_error_ratio(self.grids.chroma_error_ratio),
+                    qindex,
+                ),
                 (false, None) => self.own_chroma_delta(qindex),
             },
             colour: self.colour,
@@ -3683,6 +3817,41 @@ impl Vp9Backend {
             .unwrap_or(plain)
     }
 
+    /// The planner's luma statistics of `block` predicted with the
+    /// whole-sample `mv`, when the block's prediction is the plain copy of
+    /// the engine's primary reference that the planner measured: no held or
+    /// resampled reference, and the referenced block inside the picture
+    /// (outside it, the engine's border and VP9's edge extension may differ).
+    fn planned_luma_stats(
+        &self,
+        block: &Block,
+        position: &BlockPosition,
+        mv: Mv,
+        (held, ref_size): (bool, (usize, usize)),
+    ) -> Option<nc_dsp::Variance> {
+        let (key, vector, stats) = self.planned_luma?;
+        let side = block.size();
+        if key != (block.x, block.y, side)
+            || vector != mv
+            || held
+            || self.spatial.is_some()
+            || self.random.is_some()
+            || self.active_ref != ReferenceChoice::Primary
+            || ref_size != (position.width, position.height)
+            || mv.row % MV_UNITS_PER_SAMPLE != 0
+            || mv.col % MV_UNITS_PER_SAMPLE != 0
+        {
+            return None;
+        }
+        let x = block.x as isize + (mv.col / MV_UNITS_PER_SAMPLE) as isize;
+        let y = block.y as isize + (mv.row / MV_UNITS_PER_SAMPLE) as isize;
+        let inside = x >= 0
+            && y >= 0
+            && x + side as isize <= self.grids.width as isize
+            && y + side as isize <= self.grids.height as isize;
+        inside.then_some(stats)
+    }
+
     fn predict_inter_block(
         &mut self,
         block: &Block,
@@ -3717,21 +3886,26 @@ impl Vp9Backend {
         } else {
             (mode, mv)
         };
-        let (filter, luma_ready) = if let Some((_, filter)) = replayed {
-            (filter, false)
+        let (filter, searched) = if let Some((_, filter)) = replayed {
+            (filter, None)
         } else {
             self.choose_filter(source, (ref_pic, ref_size), position, mv)
         };
         let side = block.size();
+        let planned = self.planned_luma_stats(block, position, mv, (held_pic.is_some(), ref_size));
         let scratch = &mut self.scratch;
         let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
-        let luma = if luma_ready {
-            Some(&scratch.filter_best[..side * side])
+        let (luma, luma_stats) = if let Some(stats) = searched {
+            (Some(&scratch.filter_best[..side * side]), Some(stats))
         } else if ref_size == (position.width, position.height) && self.ranked_luma == Some(key) {
-            Some(&self.ranked_luma_samples[..side * side])
+            (
+                Some(&self.ranked_luma_samples[..side * side]),
+                Some(self.ranked_luma_stats),
+            )
         } else {
-            None
+            (None, planned)
         };
+        scratch.prediction_luma = luma_stats.map(|stats| ((block.x, block.y, side), stats));
         recon::predict_inter(
             &self.dsp,
             &mut self.inter,
@@ -3786,7 +3960,12 @@ impl Vp9Backend {
             let rd_trim = self.rd_trim_lambda(plane);
             let plane_tx = self.plane_tx(block, tx, plane);
             let skip_plane = dropped.includes(plane)
-                || self.plane_skip(block, (plane, plane_tx), &shortcuts, (source, recon));
+                || self.plane_skip(
+                    block,
+                    (plane, plane_tx, intra.is_none()),
+                    &shortcuts,
+                    (source, recon),
+                );
             let quads = if quad_planes && !skip_plane {
                 self.quad_sads(block, (plane, plane_tx), (source, recon))
             } else {
@@ -4027,7 +4206,7 @@ impl Vp9Backend {
     fn plane_skip(
         &self,
         block: &Block,
-        (plane, tx): (PlaneIndex, TxSize),
+        (plane, tx, inter): (PlaneIndex, TxSize, bool),
         shortcuts: &ResidualShortcuts,
         (source, recon): (&Picture, &Picture),
     ) -> bool {
@@ -4049,7 +4228,13 @@ impl Vp9Backend {
             rec.expect("block inside the picture"),
         );
         let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
-        let whole = self.dsp.variance(size, &src, &rec);
+        // An inter block's `recon` holds its prediction here, whose luma the
+        // engine or the filter search may have measured already.
+        let known = (inter && plane == PlaneIndex::Y)
+            .then(|| self.prediction_luma_stats(block))
+            .flatten();
+        let whole = known.unwrap_or_else(|| self.dsp.variance(size, &src, &rec));
+        debug_assert_eq!(whole, self.dsp.variance(size, &src, &rec));
         // libvpx averages the block's sums over its transform blocks.
         let blocks = ((n / tx.side()) * (n / tx.side())) as i64;
         let average = nc_dsp::Variance {
@@ -4227,8 +4412,6 @@ const CHROMA_DELTA_LIMIT: i32 = 15;
 /// VP9 8-bit steps over the H.264-normalised sample step (as AV1's).
 const VP9_STEP_SCALE: f64 = 8.0;
 
-/// The `delta_q_uv` (DC and AC) that puts chroma's AC step at frame qindex
-/// `qindex` nearest the engine chroma policy's (`nc_encoder::chroma_policy`).
 /// The inexact residual shortcuts of one block
 /// ([`Vp9Backend::residual_shortcuts`]).
 struct ResidualShortcuts {
@@ -4292,6 +4475,8 @@ const DCT_DC_SCALE: i64 = 8;
 /// ... and the 32x32 DC is the residual sum / 8 (`vpx_fdct32x32_1`).
 const DC_SUM_DIVISOR_32: i32 = 8;
 
+/// The `delta_q_uv` (DC and AC) that puts chroma's AC step at frame qindex
+/// `qindex` nearest the engine chroma policy's (`nc_encoder::chroma_policy`).
 fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, qindex: u8) -> i8 {
     let ac = |d: i32| f64::from(transform::Steps::new(qindex, 0, d as i8).ac);
     policy.closest_step_delta(-CHROMA_DELTA_LIMIT..=CHROMA_DELTA_LIMIT, VP9_STEP_SCALE, ac) as i8
@@ -4322,8 +4507,6 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
         .max(1)
 }
 
-/// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
-/// vector difference for NEWMV).
 /// Whether NEWMV can code `mv` for a block with reference vectors `refs`
 /// (VP9 §6.4.19): without 1/8 precision (`allow_hp` and a small nearest
 /// vector) an odd difference cannot be coded, nor one past `MV_CLASS_10`
@@ -4346,6 +4529,8 @@ fn new_mv_codable(refs: &MvRefs, mv: Mv, allow_hp: bool) -> bool {
         && valid(mv.col)
 }
 
+/// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
+/// vector difference for NEWMV).
 fn cheapest_inter_mode(
     costs: &ModeCosts,
     refs: &MvRefs,
@@ -4613,33 +4798,75 @@ struct ModeCosts {
     leaf: f32,
 }
 
+/// The costs [`ModeCosts`] derives from a frame's probability context (all
+/// but the key-frame intra tables, which are constant).
+type ContextCosts = (
+    [[f32; INTER_MODES]; INTER_MODE_CONTEXTS],
+    motion::MvCosts,
+    [[f32; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
+    [[f32; INTRA_MODES]; SIZE_GROUPS],
+    [[f32; INTRA_MODES]; INTRA_MODES],
+    f32,
+);
+
 impl ModeCosts {
     fn new(context: &FrameContext) -> Box<Self> {
-        fn symbols<const N: usize>(tree: &tree::Tree, probs: &[u8]) -> [f32; N] {
-            std::array::from_fn(|value| tree::cost(tree, probs, value))
-        }
-        let intra = |probs: &[u8; 9]| symbols::<INTRA_MODES>(tree::INTRA_MODE, probs);
+        let (inter, mv, switchable, y, uv, leaf) = Self::of_context(context);
+        Box::new(Self {
+            inter,
+            mv,
+            switchable,
+            y,
+            uv,
+            kf_y: tables::KF_Y_MODE.map(|row| row.map(|probs| intra_costs(&probs))),
+            kf_uv: tables::KF_UV_MODE.map(|probs| intra_costs(&probs)),
+            leaf,
+        })
+    }
+
+    /// Recompute the costs of `context` in place: once a frame, keeping the
+    /// allocation and the constant key-frame tables (1,100 tree costs).
+    fn refresh(&mut self, context: &FrameContext) {
+        (
+            self.inter,
+            self.mv,
+            self.switchable,
+            self.y,
+            self.uv,
+            self.leaf,
+        ) = Self::of_context(context);
+    }
+
+    fn of_context(context: &FrameContext) -> ContextCosts {
         let mean = |costs: &[f32]| costs.iter().sum::<f32>() / costs.len() as f32;
         let inter = context
             .inter_mode
-            .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs));
+            .map(|probs| symbol_costs::<INTER_MODES>(tree::INTER_MODE, &probs));
         let leaf = mean(&context.skip.map(|p| tree::bit_cost(true, p)))
             + mean(&context.intra_inter.map(|p| tree::bit_cost(true, p)))
             + mean(&context.single_ref.map(|p| tree::bit_cost(false, p[0])))
             + mean(&inter.map(|modes| modes.into_iter().fold(f32::INFINITY, f32::min)));
-        Box::new(Self {
-            mv: motion::MvCosts::new(context),
+        (
             inter,
-            switchable: context
+            motion::MvCosts::new(context),
+            context
                 .switchable_interp
-                .map(|probs| symbols::<SWITCHABLE_FILTERS>(tree::SWITCHABLE_INTERP, &probs)),
-            y: context.y_mode.map(|probs| intra(&probs)),
-            uv: context.uv_mode.map(|probs| intra(&probs)),
-            kf_y: tables::KF_Y_MODE.map(|row| row.map(|probs| intra(&probs))),
-            kf_uv: tables::KF_UV_MODE.map(|probs| intra(&probs)),
+                .map(|probs| symbol_costs::<SWITCHABLE_FILTERS>(tree::SWITCHABLE_INTERP, &probs)),
+            context.y_mode.map(|probs| intra_costs(&probs)),
+            context.uv_mode.map(|probs| intra_costs(&probs)),
             leaf,
-        })
+        )
     }
+}
+
+/// The cost of every symbol of `tree` at `probs`.
+fn symbol_costs<const N: usize>(tree: &tree::Tree, probs: &[u8]) -> [f32; N] {
+    std::array::from_fn(|value| tree::cost(tree, probs, value))
+}
+
+/// The cost of every intra mode at `probs`.
+fn intra_costs(probs: &[u8; 9]) -> [f32; INTRA_MODES] {
+    symbol_costs::<INTRA_MODES>(tree::INTRA_MODE, probs)
 }
 
 #[cfg(test)]

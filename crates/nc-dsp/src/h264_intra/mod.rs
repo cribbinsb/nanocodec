@@ -36,6 +36,17 @@ mod avx2;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon;
+#[allow(unsafe_code)]
+pub(crate) mod satd;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod satd_neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod satd_simd128;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod satd_x86;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 mod simd128;

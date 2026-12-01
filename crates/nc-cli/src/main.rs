@@ -210,7 +210,11 @@ fn main() -> ExitCode {
         args.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        print!("{}", help::text());
+        if args.get(1).map(String::as_str) == Some("--developer") {
+            print!("{}", help::developer_text());
+        } else {
+            print!("{}", help::text());
+        }
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) == Some("params") {
@@ -650,12 +654,21 @@ fn default_intra_period(rate: FrameRate) -> u32 {
 fn parse_fps(text: &str) -> Result<FrameRate, String> {
     let bad = || format!("bad --fps {text}");
     if let Some((num, den)) = text.split_once('/') {
-        return Ok(FrameRate {
+        let rate = FrameRate {
             num: num.parse().map_err(|_| bad())?,
             den: den.parse().map_err(|_| bad())?,
-        });
+        };
+        return if rate.num == 0 || rate.den == 0 {
+            Err(bad())
+        } else {
+            Ok(rate)
+        };
     }
     let fps: f64 = text.parse().map_err(|_| bad())?;
+    // A rate that rounds to 0 fps or past u32::MAX, and a NaN one, is refused.
+    if !(fps.is_finite() && fps >= 0.5 && fps <= f64::from(u32::MAX)) {
+        return Err(bad());
+    }
     let ntsc = fps * 1001.0 / 1000.0;
     if (ntsc - ntsc.round()).abs() < 1e-3 && (fps - fps.round()).abs() > 1e-3 {
         return Ok(FrameRate {
@@ -958,6 +971,9 @@ impl ReconOutputs {
         lost: bool,
     ) -> Result<(), String> {
         let coded = self.coded.as_mut().filter(|_| coded);
+        if lost && let Some(sse) = self.sse.as_mut() {
+            sse.skip(index, (encoder.config().width, encoder.config().height))?;
+        }
         let display = !lost && (self.shown.is_some() || self.sse.is_some());
         if coded.is_none() && !display {
             return Ok(());
@@ -1251,7 +1267,9 @@ fn write_filter_stats(path: &Path, stats: &nc_encoder::FilterOutcomeStats) -> Re
             )
         })
         .collect();
-    std::fs::write(path, format!("[{}]\n", rows.join(",")))
+    let mut out = stdio::create(path)?;
+    writeln!(out, "[{}]", rows.join(","))
+        .and_then(|()| out.flush())
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 

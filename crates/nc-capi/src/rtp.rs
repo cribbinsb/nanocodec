@@ -43,6 +43,7 @@ pub struct SenderConfig {
 /// Packetizes a session's packets.
 #[derive(Debug)]
 pub struct Sender {
+    codec: Codec,
     packetizer: Packetizer,
     packets: Vec<Vec<u8>>,
 }
@@ -63,6 +64,7 @@ impl Sender {
         }
         rtp.dependency_descriptor_id = config.dependency_descriptor_id;
         Ok(Self {
+            codec: config.codec,
             packetizer: Packetizer::new(rtp)?,
             packets: Vec::new(),
         })
@@ -72,8 +74,14 @@ impl Sender {
     /// (0 for a dropped or held frame).
     ///
     /// # Errors
-    /// Layer information that does not fit the payload format.
+    /// A session of another codec than the sender's, or layer information
+    /// that does not fit the payload format.
     pub fn packetize(&mut self, session: &Session) -> Result<usize, RtpError> {
+        if session.codec() != self.codec {
+            return Err(RtpError::Unsupported(
+                "the encoder's codec differs from the sender's",
+            ));
+        }
         let (structure, frames) = session.rtp_layers();
         let coded = session.packet();
         self.packets = if frames.is_empty() {
@@ -154,11 +162,12 @@ impl Receiver {
     /// The next unit (borrowed until the next call), if one is ready.
     pub fn pop(&mut self) -> Option<&ReadyUnit> {
         let unit = self.depacketizer.pop()?;
-        let data = match unit.frames.as_slice() {
-            [single] => single.clone(),
-            frames => {
-                nc_vp9::pack_superframe(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>())
-            }
+        // One frame is the unit as is (moved, not copied); several are the
+        // VP9 frames of one superframe.
+        let mut frames = unit.frames;
+        let data = match frames.len() {
+            1 => frames.swap_remove(0),
+            _ => nc_vp9::pack_superframe(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>()),
         };
         self.current = Some(ReadyUnit {
             data,

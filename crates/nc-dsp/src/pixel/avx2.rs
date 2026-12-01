@@ -17,25 +17,26 @@ use core::arch::x86_64::{
     _mm_packs_epi16, _mm_packus_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
     _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_ps, _mm_srli_si128, _mm_storeu_si128,
     _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
-    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_add_epi16, _mm256_add_epi64,
-    _mm256_blendv_epi8, _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi128_si256,
-    _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32,
-    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
-    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8,
-    _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_or_si256,
-    _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
-    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setr_epi64x,
-    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_ps, _mm256_slli_epi64,
-    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32,
-    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8, _mm256_broadcastsi128_si256,
+    _mm256_castps_si256, _mm256_castsi128_si256, _mm256_castsi256_ps, _mm256_castsi256_si128,
+    _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
+    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8, _mm256_min_epu8,
+    _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_or_si256, _mm256_packus_epi32,
+    _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
+    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8,
+    _mm256_setr_epi32, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_zextsi128_si256,
 };
 
 use crate::simd::avx2::{I16x8, I16x16};
 
 use super::{
-    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
-    ac_energy_8x8, normalise_satd_8x8,
+    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, HadamardTile8x8, MacroblockSad, PairwiseU16,
+    PixelFns, ac_energy_8x8, normalise_satd_8x8,
 };
 
 /// The AVX2 kernel table.
@@ -65,6 +66,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
+        hadamard_8x8: hadamard_8x8_tiles,
     }
 }
 
@@ -1075,6 +1077,86 @@ unsafe fn ac_energy_8x8_tile(src: *const u8, stride: usize) -> u32 {
     let half = super::satd_x86::satd_half(rows.map(I16x8)).0;
     let sum = sum_i32_lanes(_mm_madd_epi16(half, _mm_set1_epi16(2)));
     ac_energy_8x8(sum, dc)
+}
+
+/// The transform of each 8x8 tile (`hadamard_tile`): pairs of horizontally
+/// adjacent tiles share a 256-bit register, one per 128-bit lane, as in
+/// [`satd_8x8_tiles`]; an odd last column takes one 128-bit tile.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn hadamard_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    out: &mut [HadamardTile8x8],
+) {
+    let columns = w / 8;
+    for ty in 0..h / 8 {
+        let origin = ty * 8 * stride;
+        let row = &mut out[ty * columns..(ty + 1) * columns];
+        let (pairs, last) = row.as_chunks_mut::<2>();
+        for (pair, tiles) in pairs.iter_mut().enumerate() {
+            // SAFETY: the 16x8 region at (16 pair, 8 ty) is inside the block.
+            unsafe { hadamard_8x8_pair(src.as_ptr().add(origin + pair * 16), stride, tiles) };
+        }
+        if let [tile] = last {
+            // SAFETY: the last 8x8 tile of the row is inside the block.
+            unsafe {
+                hadamard_8x8_tile(src.as_ptr().add(origin + (columns - 1) * 8), stride, tile);
+            }
+        }
+    }
+}
+
+/// The transforms of two horizontally adjacent 8x8 tiles.
+///
+/// # Safety
+///
+/// Eight rows of sixteen bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn hadamard_8x8_pair(src: *const u8, stride: usize, out: &mut [HadamardTile8x8; 2]) {
+    let mut rows = [I16x16(_mm256_setzero_si256()); 8];
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of both tiles is readable (caller contract).
+        *row = I16x16(_mm256_cvtepu8_epi16(unsafe {
+            _mm_loadu_si128(src.add(y * stride).cast())
+        }));
+    }
+    let transformed = super::hadamard_tile::lanes::transform_groups(rows);
+    let columns = transformed.map(|c| c.0);
+    // Two magnitudes of at most 64 * 255 still fit a signed word.
+    let pair = |a: __m256i, b: __m256i| {
+        _mm256_madd_epi16(
+            _mm256_add_epi16(_mm256_abs_epi16(a), _mm256_abs_epi16(b)),
+            _mm256_set1_epi16(1),
+        )
+    };
+    let sum = _mm256_add_epi32(
+        _mm256_add_epi32(pair(columns[0], columns[1]), pair(columns[2], columns[3])),
+        _mm256_add_epi32(pair(columns[4], columns[5]), pair(columns[6], columns[7])),
+    );
+    out[0].abs_sum = sum_i32_lanes(_mm256_castsi256_si128(sum));
+    out[1].abs_sum = sum_i32_lanes(_mm256_extracti128_si256::<1>(sum));
+    super::hadamard_tile::lanes::store_lines(&transformed, out);
+}
+
+/// The transform of one 8x8 tile.
+///
+/// # Safety
+///
+/// Eight rows of eight bytes must be readable at `src`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn hadamard_8x8_tile(src: *const u8, stride: usize, out: &mut HadamardTile8x8) {
+    let mut rows = [I16x8(_mm_setzero_si128()); 8];
+    for (y, row) in rows.iter_mut().enumerate() {
+        // SAFETY: row y of the tile is readable (caller contract).
+        *row = I16x8(_mm_cvtepu8_epi16(unsafe {
+            _mm_loadl_epi64(src.add(y * stride).cast())
+        }));
+    }
+    super::hadamard_tile::lanes::single_tile(rows, out);
 }
 
 /// Normalised Hadamard absolute sum of one 4x4 difference tile.

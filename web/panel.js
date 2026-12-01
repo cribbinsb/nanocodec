@@ -14,6 +14,8 @@ import { trace } from './trace.js';
 import { CHART_PRESETS, resultsQuery } from './deep-link.js';
 import { BITRATE_FORMULA, PSNR_FORMULA, shownNumbers } from './debug-report.js';
 import { BUFFER_CHOICES_MS, DEFAULT_FPS, DEFAULT_RESOLUTION, GOP_SECONDS, KEY_AT_CLIP_START, PEAK_TO_TARGET, RATE_LIMITS_KBPS, RESOLUTIONS, clipStartKeys, overSourceShare } from './view-settings.js';
+import { escapeHtml, options } from './html.js';
+import { comparable, metricDeltas } from './deltas.js';
 
 // Statistics cover this many recent coded frames.
 const HISTORY_FRAMES = 90;
@@ -41,12 +43,16 @@ const PSY_RD_TIP = 'Psychovisual RD (--psy-rd, off by default): mode decision ke
 // The psychovisual RD strengths offered (`psy.rd_strength`; 0 = off, the default).
 const PSY_RD_LEVELS = [[0, 'Off'], [1, 'Light (1)'], [2, 'Medium (2)'], [4, 'Strong (4)']];
 const onOff = on => (on ? 'on' : 'off');
+// How long the Copy button says whether it copied.
+const COPIED_MS = 1500;
 const bufferLabel = ms => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
 // Spatial layers (SVC) are a mode beside the speed preset: one layer, or a full-size
 // layer over a half-size one (and a quarter-size one), each an operating point.
 const SPATIAL_LAYERS = [[1, '1 · full size only'], [2, '2 · full + half size'], [3, '3 · full, half and quarter size']];
 const presetLabel = preset => PRESETS.find(([value]) => value === preset)[1].replace(' (default)', '');
 const ORIGINAL_STATUS = 'Uncompressed source · nothing is coded';
+// The badge fields with a fixed width (styles.css), by their text: the frame type, the count and the source time.
+const BADGE_FIELDS = [[/^(KEY|INTER|REPEAT|FROZEN)$/, 'badge-type'], [/^#\d+$/, 'badge-count'], [/^\d+\.\d\d s$/, 'badge-time']];
 // Why a control does not apply (it stays in place, disabled: both views keep one layout).
 const RATE_ONLY_TIP = 'For target bitrate rate control (Advanced, Rate control)';
 const QUANTIZER_ONLY_TIP = 'For fixed quantizer rate control (Advanced, Rate control)';
@@ -56,8 +62,6 @@ function inapplicable(box, controls, off, why) {
   box.classList.toggle('inapplicable', off);
   box.title = off ? why : '';
 }
-const escapeHtml = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const options = (items, selected) => items.map(([value, label]) => `<option value="${value}"${String(value) === String(selected) ? ' selected' : ''}>${label}</option>`).join('');
 const rateInput = (name, value) => `<input class="${name}" type="number" required min="${RATE_LIMITS_KBPS.min}" max="${RATE_LIMITS_KBPS.max}" step="${RATE_LIMITS_KBPS.step}" value="${value}">`;
 
 export class Panel {
@@ -80,8 +84,8 @@ export class Panel {
       <div class="version-top"><span class="version-letter">${letter}</span><h2>Version ${letter}</h2><div class="segmented view-source" role="group" aria-label="What version ${letter} shows"><button type="button" data-view-source="${SOURCES.live}" aria-pressed="true" title="Encoded and decoded live in your browser by nanocodec">nanocodec live</button><button type="button" data-view-source="${SOURCES.reference}" aria-pressed="false" title="A stream coded offline by another encoder, decoded here">Pre-encoded reference</button><button type="button" data-view-source="${SOURCES.original}" aria-pressed="false" title="The source pictures before any compression">Original (uncompressed)</button></div></div>
       <p class="source-unavailable" hidden>Pre-encoded reference streams exist for the sample clips only.</p>
       <div class="viewport"><canvas aria-label="Version ${letter} picture"></canvas><div class="empty-overlay"><div class="empty-symbol">◉</div><strong>The picture appears here</strong><span>Starting the comparison…</span></div><span class="frame-badge">STARTING</span></div>
-      <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p></div></div>
-      <div class="picture-options"><label class="compact-control live-only">Codec<select class="codec-picker" aria-label="Version ${letter} codec">${Object.entries(CODECS).map(([value, { label }]) => `<option value="${value}">${label}</option>`).join('')}</select></label><label class="compact-control live-only">Preset<select class="preset">${options(PRESETS, DEFAULT_PRESET)}</select></label><label class="compact-control live-only spatial-layers-control">Spatial layers<select class="spatial-layers">${options(SPATIAL_LAYERS, 1)}</select></label><label class="compact-control">Resolution<select class="resolution">${options(RESOLUTIONS.map(([w, h]) => [`${w}x${h}`, `${w} × ${h}`]), DEFAULT_RESOLUTION.join('x'))}</select></label><label class="compact-control">Frame rate<select class="fps">${options(FRAME_RATES.map(fps => [fps, `${fps} fps`]), DEFAULT_FPS)}</select></label><label class="compact-control live-only target-option">Bitrate (kbps)${rateInput('target-rate', DEFAULT_TARGET_KBPS)}</label><div class="quality-option live-only"><label class="quality-label" for="qp-${letter}">Fixed quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div></div>
+      <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p><span class="delta" data-delta="bitrate"></span></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p><span class="delta" data-delta="encode"></span></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p><span class="delta" data-delta="decode"></span></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p><span class="delta" data-delta="psnr"></span></div></div>
+      <div class="picture-options"><label class="compact-control live-only">Codec<select class="codec-picker" aria-label="Version ${letter} codec">${Object.entries(CODECS).map(([value, { label }]) => `<option value="${value}">${label}</option>`).join('')}</select></label><label class="compact-control live-only">Preset<select class="preset">${options(PRESETS, DEFAULT_PRESET)}</select></label><label class="compact-control live-only spatial-layers-control">Spatial layers<select class="spatial-layers">${options(SPATIAL_LAYERS, 1)}</select></label><label class="compact-control">Resolution<select class="resolution">${options(RESOLUTIONS.map(([w, h]) => [`${w}x${h}`, `${h}p · ${w} × ${h}`]), DEFAULT_RESOLUTION.join('x'))}</select></label><label class="compact-control">Frame rate<select class="fps">${options(FRAME_RATES.map(fps => [fps, `${fps} fps`]), DEFAULT_FPS)}</select></label><label class="compact-control live-only target-option">Bitrate (kbps)${rateInput('target-rate', DEFAULT_TARGET_KBPS)}</label><div class="quality-option live-only"><label class="quality-label" for="qp-${letter}">Fixed quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div></div>
       <p class="compare-link live-only"><a href="results/">How does this preset compare?</a></p>
       <div class="reference-options" hidden><label class="compact-control">Stream (encoder · codec · size · rate · bitrate)<select class="stream-picker"></select></label><p class="reference-hint" hidden>This clip has no reference streams: the list shows other sample clips’ streams, and choosing one switches the page to that clip.</p><p class="reference-status" role="status"></p><button type="button" class="match">Match nanocodec to this stream</button><p class="match-note">Sets the other version to live nanocodec at this stream’s codec, size, frame rate and bitrate.</p><details class="reference-about"><summary>About this stream</summary><p class="reference-label"></p><dl class="reference-facts"></dl><p class="reference-version"></p></details></div>
       <p class="original-note" hidden>The source pictures at this size and frame rate, uncompressed: exactly what the encoders are given. Nothing is coded, so there is no bitrate or quality to show.</p>
@@ -155,9 +159,23 @@ export class Panel {
     this.markSource();
     for (const button of this.sourceButtons) button.addEventListener('click', () => { if (button.dataset.viewSource !== this.sourceChoice) this.setSource(button.dataset.viewSource); });
     this.streamPicker.addEventListener('change', () => { this.choose(this.streams.find(s => s.id === this.streamPicker.value)); changed('reference'); });
-    $('.copy-command').addEventListener('click', () => navigator.clipboard?.writeText(this.reproduce.querySelector('.cli').textContent));
+    $('.copy-command').addEventListener('click', event => this.copyCommand(event.currentTarget));
     $('.match').addEventListener('click', () => { if (this.reference) onMatch(this.reference); });
     this.downloadButton.addEventListener('click', () => this.save());
+  }
+  /**
+   * Copy the command line, saying on `button` whether it worked: the clipboard needs a
+   * secure page and the visitor's permission (otherwise the command is selected to copy by hand).
+   */
+  async copyCommand(button) {
+    const code = this.reproduce.querySelector('.cli');
+    let copied = false;
+    try { await navigator.clipboard.writeText(code.textContent); copied = true; } catch {
+      getSelection().selectAllChildren(code);
+    }
+    button.textContent = copied ? 'Copied' : 'Selected';
+    clearTimeout(this.copiedTimer);
+    this.copiedTimer = setTimeout(() => { button.textContent = 'Copy'; }, COPIED_MS);
   }
   /** Draw with `preferred` (renderer.js), falling back to the CPU path if GL set-up fails. */
   useRenderer(preferred) {
@@ -235,6 +253,8 @@ export class Panel {
     this.showSource();
     if (!this.preEncoded) { this.changed(); return; }
     try { await this.loadStreams(); } catch (error) { this.status(error.message, true); return; }
+    // Switched away while the list loaded: that switch has already restarted the comparison.
+    if (!this.preEncoded) return;
     this.choose(this.reference ?? this.streams.find(s => s.clip === this.clip) ?? this.streams[0]);
     this.changed('reference');
   }
@@ -323,16 +343,19 @@ export class Panel {
     // A restart while the file is still arriving waits for that same fetch.
     if (!this.fetches.has(entry.id)) {
       this.status(`Fetching ${entry.file}…`);
-      this.fetches.set(entry.id, fetchStream(entry, fraction => this.status(`Fetching ${entry.file} · ${(fraction * 100).toFixed(0)}%`))
+      // A fetch outlives a restart onto another stream: only the stream this view still wants reports.
+      const report = text => { if (this.current?.entry?.id === entry.id) this.status(text); };
+      this.fetches.set(entry.id, fetchStream(entry, fraction => report(`Fetching ${entry.file} · ${(fraction * 100).toFixed(0)}%`))
         .then(bytes => referenceStream(entry, bytes)));
     }
+    const wanted = () => this.current?.entry?.id === entry.id;
     try {
       this.loaded.set(entry.id, await this.fetches.get(entry.id));
-      this.status('');
+      if (wanted()) this.status('');
       trace('fetched', this.letter, entry.id);
     } catch (error) {
       this.fetches.delete(entry.id);
-      this.status(error.message, true);
+      if (wanted()) this.status(error.message, true);
       throw new Error(`Version ${this.letter}: ${error.message}`);
     }
   }
@@ -372,14 +395,28 @@ export class Panel {
       this.showRateMode();
     }
   }
+  /** Code `count` spatial layers (1: none), where the codec and preset offer them (a showcase). */
+  useSpatialLayers(count) {
+    const option = this.spatialLayers.querySelector(`option[value="${count}"]`);
+    if (option && !option.disabled) { this.spatialLayers.value = String(count); this.updateChoices(); }
+  }
+  /** Send this live view's packets over `mode` (link-panel.js LINK_MODES; a showcase), where the codec allows it. */
+  useLinkMode(mode) {
+    const button = this.link.element.querySelector(`[data-link="${mode}"]`);
+    if (!button || button.disabled || this.link.mode === mode) return;
+    this.link.setMode(mode); this.updateLink();
+  }
   /** The link to this codec and preset on the results overview (spatial layers: the overview itself). */
   updateCompareLink() {
     const preset = this.preset.value;
     this.compareLink.href = +this.spatialLayers.value === 1 && CHART_PRESETS.includes(preset)
       ? `results/${resultsQuery({ codec: this.codec.value, preset })}` : 'results/index.html';
   }
-  /** Show the original source in this view (a demo link's view A). */
-  showOriginal() { this.sourceChoice = SOURCES.original; this.showSource(); }
+  /** Show the original source in this view (a demo link's view A), at `size` ({ width, height, fps }) if given. */
+  showOriginal(size = null) {
+    this.sourceChoice = SOURCES.original; this.showSource();
+    if (size) { this.resolution.value = `${size.width}x${size.height}`; this.fps.value = String(size.fps); }
+  }
   /**
    * The bitrate target (with peak and buffer) or the fixed quantizer's slider, by the rate
    * control chosen under Advanced: the other stays in place, disabled, saying why.
@@ -480,6 +517,8 @@ export class Panel {
   }
   reset(config) {
     this.current = config; this.frames = []; this.history = []; this.bytes = 0; this.full = false; this.count = 0;
+    // The numbers the other view's deltas compare with (showDeltas), from this run's first metrics on.
+    this.metricValues = null;
     // Over RTP: the receiver's decoded pictures ({ psnr, decode }), which the PSNR and decode time average.
     this.received = [];
     this.monitor.reset(config.link);
@@ -573,6 +612,8 @@ export class Panel {
     for (const [key, value] of Object.entries(values)) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value === null ? 'n/a' : value.toFixed(key === 'bitrate' ? 0 : 1);
     }
+    this.metricValues = values;
+    this.showDeltas();
     this.element.querySelector('.frame-count').textContent = original ? `${this.count} source frames shown${this.skipNote()}`
       : this.current.entry ? `${this.count} stream frames decoded · stream ${(this.current.entry.bytes / 1024).toFixed(0)} KiB`
         : `${this.count} frames · ${(this.bytes / 1024).toFixed(0)} KiB saved${this.full ? ' · buffer full' : ''}${this.skipNote()}`;
@@ -581,21 +622,57 @@ export class Panel {
     this.monitor.draw();
     this.describeSettings();
   }
+  /**
+   * Under each metric, this view against the view it is compared with (`compareTo`, set
+   * by the page for view B; deltas.js), when the two code the same size and rate. The
+   * line keeps its height when empty, so the metrics never move.
+   */
+  showDeltas() {
+    const other = this.compareTo, ok = comparable(other?.current, this.current) && other.metricValues && this.metricValues;
+    const deltas = ok ? metricDeltas(other.metricValues, this.metricValues) : {};
+    for (const element of this.element.querySelectorAll('[data-delta]')) {
+      const delta = deltas[element.dataset.delta];
+      const text = delta ? `vs ${other.letter}: ${delta.text}` : '';
+      if (element.textContent !== text) element.textContent = text;
+      element.classList.toggle('better', Boolean(delta?.better));
+      element.classList.toggle('worse', Boolean(delta) && !delta.better);
+    }
+    this.element.querySelector('.metrics').title = this.compareTo && !ok && this.current && other?.current
+      ? `No comparison with ${other.letter}: the views differ in size or frame rate, or one shows the original` : '';
+  }
   /** The badge: what is shown, the frame type, its number in this view and its source time. */
   label(result) {
     const sw = result.streamWidth ?? result.width, sh = result.streamHeight ?? result.height;
-    const scaled = result.width !== sw || result.height !== sh ? ` · ${result.width}×${result.height}` : '';
-    const seconds = (tickMs(+this.badge.dataset.tick) / 1000).toFixed(2);
-    if (this.current.source === SOURCES.original) { this.badge.textContent = `ORIGINAL · UNCOMPRESSED · #${this.count} · ${seconds} s`; return; }
-    if (result.link) { this.badge.textContent = `${this.linkBadge(result)}${scaled} · ${seconds} s`; return; }
+    const scaled = result.width !== sw || result.height !== sh ? [`${result.width}×${result.height}`] : [];
+    const seconds = `${(tickMs(+this.badge.dataset.tick) / 1000).toFixed(2)} s`;
+    if (this.current.source === SOURCES.original) { this.showBadge(['ORIGINAL · UNCOMPRESSED', `#${this.count}`, seconds]); return; }
+    if (result.link) { this.showBadge([...this.linkBadge(result), ...scaled, seconds]); return; }
     const what = this.current.entry ? 'PRE-ENCODED · WASM DECODED' : 'WASM DECODED';
-    this.badge.textContent = `${what} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'}${scaled} · #${this.count} · ${seconds} s`;
+    this.showBadge([what, result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER', ...scaled, `#${this.count}`, seconds]);
   }
-  /** The badge over RTP: the receiver's state and the layer on screen. */
+  /**
+   * Show the badge's fields, joined by " · ". Each is a span of its own and the
+   * badge is monospace, so styles.css gives the frame type, count and time a
+   * fixed width: the badge keeps its size as they change. Spans are reused
+   * while the badge has the same fields.
+   */
+  showBadge(fields) {
+    let spans = this.badgeSpans;
+    if (spans?.length !== fields.length || !spans[0].isConnected) {
+      spans = this.badgeSpans = fields.map(() => document.createElement('span'));
+      this.badge.replaceChildren(...spans.flatMap((span, i) => (i ? [' · ', span] : [span])));
+    }
+    fields.forEach((text, i) => {
+      const span = spans[i];
+      if (span.textContent !== text) span.textContent = text;
+      span.className = BADGE_FIELDS.find(([pattern]) => pattern.test(text))?.[1] ?? '';
+    });
+  }
+  /** The badge's state fields over RTP: the receiver's state and the layer on screen. */
   linkBadge(result) {
-    const layers = this.current.spatialLayers, base = layers > 1 && result.spatialId < layers - 1 ? ` · BASE LAYER S${result.spatialId}` : '';
-    const state = result.link.frozen ? 'FROZEN · WAITING FOR REPAIR' : result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER';
-    return `RTP · RECEIVED · ${state}${base}`;
+    const layers = this.current.spatialLayers, base = layers > 1 && result.spatialId < layers - 1 ? [`BASE LAYER S${result.spatialId}`] : [];
+    const state = result.link.frozen ? 'FROZEN' : result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER';
+    return ['RTP · RECEIVED', state, ...base];
   }
   rateStatus(result) {
     if (this.current.source === SOURCES.original) return ORIGINAL_STATUS;

@@ -951,7 +951,7 @@ impl Pps {
         }
         // The lower limit depends on the SPS's depth (`−(26 + QpBdOffsetY)`,
         // §7.4.3.3.1): checked against it in each slice's QP.
-        let init_qp = 26 + r.read_se()?;
+        let init_qp = r.read_se()?.saturating_add(26);
         if !(-MAX_QP_BD_OFFSET..=MAX_QP).contains(&init_qp) {
             return Err(DecodeError::Malformed("init_qp_minus26"));
         }
@@ -1163,6 +1163,27 @@ mod tests {
         assert_eq!(extensions(&mut BitReader::new(&pps_multilayer)), Ok(false));
         let pps_range = [0b1100_0000, 0];
         assert_eq!(extensions(&mut BitReader::new(&pps_range)), Ok(true));
+    }
+
+    /// `init_qp_minus26` of `i32::MAX` overflowed `26 + …` (a panic in
+    /// debug builds) before its range check.
+    #[test]
+    fn init_qp_is_bounded_before_arithmetic() {
+        let mut w = nc_common::BitWriter::new();
+        w.put_ue(0); // pps_pic_parameter_set_id
+        w.put_ue(0); // pps_seq_parameter_set_id
+        w.put_bits(0, 7); // dependent slices, output flag, extra bits, sign hiding, cabac_init
+        w.put_ue(0); // num_ref_idx_l0_default_active_minus1
+        w.put_ue(0); // num_ref_idx_l1_default_active_minus1
+        w.put_ue(u32::MAX - 2); // init_qp_minus26 = i32::MAX (se(v), §9.2.2)
+        w.put_bits(0, 32);
+        while !w.is_byte_aligned() {
+            w.put_bit(false);
+        }
+        assert_eq!(
+            Pps::parse(&w.into_bytes()).err(),
+            Some(DecodeError::Malformed("init_qp_minus26"))
+        );
     }
 
     /// Values near `u32::MAX` used to wrap in `+ 4` and in the window sums

@@ -59,7 +59,9 @@ pub(crate) struct Finalists {
     pub winner: InterFinalist,
     /// The codec's skip vector, when it differs from the winner.
     pub skip: Option<InterFinalist>,
-    /// The source block's AC energy (squared deviation from its mean).
+    /// The source block's AC energy (squared deviation from its mean); 0
+    /// where nothing reads it (the intra gate is closed, or
+    /// `decision.final_intra_energy_ratio` is off).
     pub source_energy: f32,
     /// The ranking-unit cost intra is reported with when it wins.
     pub intra_rank_cost: f32,
@@ -153,10 +155,11 @@ pub(crate) fn decide<B: CodecBackend>(
     }
 }
 
-/// The candidate of the lowest cost (the first on ties: the winner).
+/// The candidate of the lowest cost (the first on ties: the winner; a
+/// cost that is not a number never replaces one that is).
 fn cheapest(list: impl Iterator<Item = Screened>) -> FinalCandidate {
     list.fold(None::<Screened>, |best, s| match best {
-        Some(b) if b.cost <= s.cost => Some(b),
+        Some(b) if s.cost.is_nan() || b.cost <= s.cost => Some(b),
         _ => Some(s),
     })
     .expect("the winner is always screened")
@@ -165,7 +168,8 @@ fn cheapest(list: impl Iterator<Item = Screened>) -> FinalCandidate {
 
 /// The cheapest by the codec's coded cost of the `close` screened
 /// candidates, those with less error than `uncoded` at their screen cost;
-/// the winner (the first) if the codec prices none of them.
+/// the winner (the first) if the codec cannot price it. An alternative the
+/// codec cannot price is left out: the priced ones still compare.
 fn price_close<B: CodecBackend>(
     backend: &mut B,
     (source, reference): (&Picture, &Picture),
@@ -174,7 +178,7 @@ fn price_close<B: CodecBackend>(
     (close, uncoded): (impl Fn(&Screened) -> bool, f32),
 ) -> FinalCandidate {
     let mut priced = [None::<Screened>; MAX_CANDIDATES];
-    for (slot, s) in priced.iter_mut().zip(screened) {
+    for (index, (slot, s)) in priced.iter_mut().zip(screened).enumerate() {
         let Some(s) = s.filter(|s| close(s)) else {
             continue;
         };
@@ -184,11 +188,8 @@ fn price_close<B: CodecBackend>(
         }
         match backend.final_coded_cost(source, reference, block, s.candidate) {
             Some(cost) => *slot = Some(Screened { cost, ..s }),
-            None => {
-                return screened[0]
-                    .expect("the winner is always screened")
-                    .candidate;
-            }
+            None if index == 0 => return s.candidate,
+            None => {}
         }
     }
     cheapest(priced.iter().flatten().copied())
@@ -358,5 +359,38 @@ mod tests {
         let mut f = finalists(100.0, 0.0);
         f.skip = None;
         assert_eq!(decide_with(&mut backend, 0.1, f), DecidedMode::INTRA);
+    }
+
+    #[test]
+    fn an_unpriced_alternative_leaves_the_priced_ones_compared() {
+        // Winner and skip priced, intra screened close but not priced: the
+        // cheaper priced skip still wins.
+        let mut backend = Priced {
+            prices: vec![
+                (FinalCandidate::Inter(WINNER), 900.0),
+                (FinalCandidate::Inter(SKIP), 500.0),
+            ],
+            intra: Some((101.0, 0.0)),
+            calls: Cell::new(0),
+        };
+        assert_eq!(
+            decide_with(&mut backend, 0.1, finalists(100.0, 110.0)),
+            DecidedMode::inter(SKIP)
+        );
+        assert_eq!(backend.calls.get(), 3);
+    }
+
+    #[test]
+    fn a_cost_that_is_not_a_number_never_wins() {
+        let screened = |candidate, cost| Screened {
+            candidate,
+            sse: 0.0,
+            cost,
+        };
+        let list = [
+            screened(FinalCandidate::Inter(WINNER), 10.0),
+            screened(FinalCandidate::Intra, f32::NAN),
+        ];
+        assert_eq!(cheapest(list.into_iter()), FinalCandidate::Inter(WINNER));
     }
 }

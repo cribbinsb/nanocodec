@@ -209,6 +209,30 @@ SVC_RATE_BPP = {
     "s1loss": MID_BPP,
     "s2loss": MID_BPP,
 }
+# Default-off coding tools that no shipped preset switches on yet, each coded at
+# the medium preset, fixed QP with a key every KEY_PERIOD frames:
+# - VVC's intra multi-type tree (`vvc.intra_mtt`): rectangles chosen by the key RD
+#   search, and planned by the key plan's estimate and coded as planned
+#   (docs/handoff/vvc.md "Intra multi-type tree");
+# - VVC's intra tools LFNST, CCLM and MIP together, and dependent quantisation
+#   with its decisions' beam (docs/handoff/vvc.md "Intra tools");
+# - AV1's switchable interpolation filters (`av1.interp_switchable`), every
+#   candidate searched, and with the cheap gate (docs/handoff/av1.md
+#   "Switchable interpolation filters");
+# - VVC's AMVR search (`vvc.amvr_search`), whole- and four-sample vectors
+#   (docs/handoff/vvc.md "AMVR search").
+OFF_TOOL_ARMS = {
+    "intramtt": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_rd_split=1",
+                             "planner.key_rd_shapes=1")),
+    "intramttplan": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_shape_ratio=1.1")),
+    "intratools": (Codec.VVC, ("vvc.lfnst=1", "vvc.lfnst_min_levels=1", "vvc.cclm=1",
+                               "vvc.mip=1")),
+    "depquant": (Codec.VVC, ("vvc.dep_quant=1", "vvc.dep_quant_key_scale=1",
+                             "vvc.dep_quant_decide=1")),
+    "interp": (Codec.AV1, ("av1.interp_switchable=2",)),
+    "interpgate": (Codec.AV1, ("av1.interp_switchable=1", "gate.interp_search_max_gain=0.05")),
+    "amvr": (Codec.VVC, ("vvc.amvr_search=2",)),
+}
 # Codecs without intra refresh (docs/handoff/vp9-av2.md).
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
 # Codecs with adaptive resolution (scaled references; docs/handoff/adaptive-resolution.md).
@@ -248,7 +272,7 @@ class Case:
     @property
     def rate_controlled(self) -> bool:
         """Every case codes in CBR but the fixed-QP one (`--qp`, no rate log)."""
-        return self.kind not in ("fixedqp", "stillqp", "farqp", "widefarqp")
+        return self.kind not in ("fixedqp", "stillqp", "farqp", "widefarqp", *OFF_TOOL_ARMS)
 
     @property
     def is_spatial(self) -> bool:
@@ -315,6 +339,9 @@ class Case:
                       *STILL_PARAMS],
             "stillqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
                         "--intra-period", str(STILL_KEY_PERIOD), *STILL_PARAMS],
+            **{kind: ["--qp", str(FIXED_QP["qp"]), "--intra-period", str(KEY_PERIOD),
+                      *(arg for pair in params for arg in ("--param", pair))]
+               for kind, (_, params) in OFF_TOOL_ARMS.items()},
         }[self.kind]
         return [*preset_cli_args(self.codec, self.preset), *flags]
 
@@ -355,6 +382,8 @@ def cases(codecs: list[Codec]) -> list[Case]:
             for kind in kinds
             if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
     base += [Case(codec, MEDIUM, "timed") for codec in codecs]
+    base += [Case(codec, MEDIUM, kind) for kind, (codec, _) in OFF_TOOL_ARMS.items()
+             if codec in codecs]
     base += [Case(codec, preset, "switch") for codec in codecs
              if codec in ADAPTIVE_RESOLUTION_CODECS
              for preset in shipped_presets(codec) if spatial_layers(codec, preset) == 1]

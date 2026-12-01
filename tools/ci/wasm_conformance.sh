@@ -38,7 +38,12 @@ for suite in "${SUITES[@]}"; do
         status=1
     fi
 done
-for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed" "$REPO/web/pkg/scalar"; do
+# The three builds side by side where the machine has twice their JOBS decodes in cores:
+# one after another they took ~13 of the verifier's 19-minute browser step (2026-12-01).
+PKGS=("$REPO/web/pkg" "$REPO/web/pkg/relaxed" "$REPO/web/pkg/scalar")
+parallel=$(( $(nproc) >= 2 * ${#PKGS[@]} * ${JOBS:-8} ))
+run_build() {  # run_build PKG: every intact corpus through one build
+    local pkg=$1 suite codec manifest extra json build_status=0
     for suite in "${SUITES[@]}"; do
         read -r codec _ manifest extra <<< "$suite"
         [[ -n ${intact[$codec]:-} ]] || continue
@@ -49,7 +54,25 @@ for pkg in "$REPO/web/pkg" "$REPO/web/pkg/relaxed" "$REPO/web/pkg/scalar"; do
         # shellcheck disable=SC2086  # $extra is a flag and its value
         node --no-warnings "$RUNNER" --pkg "$pkg" --codec "$codec" \
             --manifest "$REPO/tools/ci/$manifest" --streams "$DATA/$codec/streams" \
-            --jobs "${JOBS:-8}" $extra "${json[@]}" "$@" || status=1
+            --jobs "${JOBS:-8}" $extra "${json[@]}" "${RUNNER_ARGS[@]}" || build_status=1
     done
+    return $build_status
+}
+RUNNER_ARGS=("$@")
+logs=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-wasm-conformance-XXXXXX")
+declare -a pids=()
+for i in "${!PKGS[@]}"; do
+    if ((parallel)); then
+        run_build "${PKGS[$i]}" >"$logs/$i" 2>&1 &
+        pids[$i]=$!
+    else
+        run_build "${PKGS[$i]}" >"$logs/$i" 2>&1 || status=1
+    fi
 done
+for i in "${!PKGS[@]}"; do
+    [[ -z ${pids[$i]:-} ]] || wait "${pids[$i]}" || status=1
+    cat -- "$logs/$i"
+    rm -- "$logs/$i"
+done
+rmdir -- "$logs"
 exit $status

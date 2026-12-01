@@ -62,6 +62,19 @@ impl IntraGate {
         if available { self } else { Self::Closed }
     }
 
+    /// This gate with its λ multiple times `scale`: a key frame's gate
+    /// (`decision.intra_split_key_scale`). A key is one frame in many and
+    /// the frames after it inherit its blocks, so it can afford to try the
+    /// finer sizes on more of them. The fixed form has no multiple and
+    /// stays as it is.
+    #[must_use]
+    pub fn scaled(self, scale: f32) -> Self {
+        match self {
+            Self::Lambdas(multiple) => Self::Lambdas(multiple * scale),
+            other => other,
+        }
+    }
+
     /// Whether the candidate may be tried at all.
     #[must_use]
     pub fn is_open(self) -> bool {
@@ -103,6 +116,13 @@ mod tests {
     fn a_positive_multiple_replaces_the_fixed_threshold() {
         assert_eq!(IntraGate::new(0.5, 16.0), IntraGate::Lambdas(0.5));
         assert_eq!(IntraGate::new(0.0, 16.0), IntraGate::Fixed(16.0));
+    }
+
+    #[test]
+    fn scaling_moves_only_the_lambda_form() {
+        assert_eq!(IntraGate::Lambdas(0.6).scaled(0.5), IntraGate::Lambdas(0.3));
+        assert_eq!(IntraGate::Fixed(16.0).scaled(0.5), IntraGate::Fixed(16.0));
+        assert_eq!(IntraGate::Closed.scaled(0.5), IntraGate::Closed);
     }
 
     #[test]

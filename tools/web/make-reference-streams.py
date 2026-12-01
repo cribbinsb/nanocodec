@@ -84,6 +84,9 @@ SOURCE_FPS = 30
 # a view of height h reads the smallest at least h tall (clips.js clipUrl, `clip_file`).
 VARIANT_HEIGHTS = tuple(int(h) for h in re.search(r"const VARIANT_HEIGHTS = \[([\d, ]+)\]",
                                                   (WEB / "clips.js").read_text()).group(1).split(","))
+# The extra rendition of clips from masters of 1080p or more (clips.js FULL_HD_HEIGHTS),
+# where the clip ships it.
+FULL_HD_HEIGHT = 1080
 # The benchmark's key interval is KEY_INTERVAL frames (tools/bench/plan.py: 150, whatever
 # the frame rate). A stream is one loop of its clip (8-11 s) and the page replays it from
 # its first frame, so a pre-encoded view also shows a key at every loop start (web/reference.js
@@ -116,13 +119,28 @@ class Encoder:
 ENCODERS = {e.key: e for e in [
     Encoder("x264-medium", "x264 medium", "x264-medium", "X264"),
     Encoder("x264-veryfast", "x264 veryfast", "x264-veryfast", "X264"),
+    Encoder("x264-ultrafast", "x264 ultrafast", "x264-ultrafast", "X264"),
+    Encoder("x264-superfast", "x264 superfast", "x264-superfast", "X264"),
+    Encoder("x264-faster", "x264 faster", "x264-faster", "X264"),
+    Encoder("x264-fast", "x264 fast", "x264-fast", "X264"),
     Encoder("openh264", "openh264 (real-time, medium complexity)", "openh264-baseline", "OPENH264"),
     Encoder("x265-medium", "x265 medium", "x265-medium", "X265"),
     Encoder("x265-superfast", "x265 superfast", "x265-superfast", "X265"),
+    Encoder("x265-ultrafast", "x265 ultrafast", "x265-ultrafast", "X265"),
+    Encoder("x265-veryfast", "x265 veryfast", "x265-veryfast", "X265"),
+    Encoder("x265-faster", "x265 faster", "x265-faster", "X265"),
+    Encoder("x265-fast", "x265 fast", "x265-fast", "X265"),
     Encoder("kvazaar-superfast", "Kvazaar superfast", "kvazaar-superfast", "KVAZAAR"),
+    Encoder("kvazaar-ultrafast", "Kvazaar ultrafast", "kvazaar-ultrafast", "KVAZAAR"),
+    Encoder("kvazaar-veryfast", "Kvazaar veryfast", "kvazaar-veryfast", "KVAZAAR"),
     Encoder("svtav1-m12", "SVT-AV1 M12 --rtc", "svtav1-m12", "SVTAV1"),
     Encoder("svtav1-m8", "SVT-AV1 M8 --rtc", "svtav1-m8", "SVTAV1"),
+    Encoder("svtav1-m9", "SVT-AV1 M9 --rtc", "svtav1-m9", "SVTAV1"),
+    Encoder("svtav1-m10", "SVT-AV1 M10 --rtc", "svtav1-m10", "SVTAV1"),
+    Encoder("svtav1-m11", "SVT-AV1 M11 --rtc", "svtav1-m11", "SVTAV1"),
+    Encoder("svtav1-m13", "SVT-AV1 M13 --rtc", "svtav1-m13", "SVTAV1"),
     Encoder("aom-rt8", "libaom AV1 realtime cpu-used 8", "libaom-av1-cpu8", "LIBAOM"),
+    Encoder("aom-rt10", "libaom AV1 realtime cpu-used 10", "libaom-av1-cpu10", "LIBAOM"),
     Encoder("vpx-rt7", "libvpx VP9 realtime cpu-used 7", "libvpx-vp9-cpu7", "LIBVPX"),
     Encoder("vpx-rt9", "libvpx VP9 realtime cpu-used 9", "libvpx-vp9-cpu9", "LIBVPX"),
 ]}
@@ -163,6 +181,12 @@ GRID = [
     Entry("xiph-four-people", "x265-medium", 854, 480, 30, 400),
     Entry("xiph-four-people", "vpx-rt7", 854, 480, 30, 400),
     Entry("xiph-four-people", "svtav1-m12", 854, 480, 30, 400),
+    # The same, along each family's preset ladder that the results pages chart (2026-12-01):
+    # every x264, x265 and SVT-AV1 preset of the benchmark on one clip, size, rate.
+    *[Entry("xiph-four-people", preset, 854, 480, 30, 400) for preset in (
+        "x264-ultrafast", "x264-superfast", "x264-faster", "x264-fast",
+        "x265-ultrafast", "x265-veryfast", "x265-faster", "x265-fast",
+        "svtav1-m9", "svtav1-m10", "svtav1-m11", "svtav1-m13")],
     # KristenAndSara 720p30 600 kbps across H.264, AV1 and VP9; openh264 starved.
     Entry("xiph-kristen-sara", "svtav1-m12", 1280, 720, 30, 600),
     Entry("xiph-kristen-sara", "x264-veryfast", 1280, 720, 30, 600),
@@ -177,6 +201,7 @@ GRID = [
     Entry("xiph-vidyo3", "x264-medium", 1280, 720, 15, 250),
     Entry("xiph-vidyo3", "openh264", 1280, 720, 15, 250),
     Entry("xiph-vidyo3", "aom-rt8", 1280, 720, 15, 250),
+    Entry("xiph-vidyo3", "aom-rt10", 1280, 720, 15, 250),
     # Tears of Steel canal: 720p30 1200 kbps (AV1, HEVC, VP9), 360p10 150 kbps (AV1, H.264).
     Entry("tos-canal", "svtav1-m8", 1280, 720, 30, 1200),
     Entry("tos-canal", "x265-superfast", 1280, 720, 30, 1200),
@@ -194,9 +219,22 @@ GRID = [
     Entry("svt-smoke-sauna", "vpx-rt9", 640, 360, 15, 200),
     # Midnight sun 360p30 400 kbps: HEVC (Kvazaar, x265), VP9; openh264 216p15 100 kbps.
     Entry("svt-midnight-sun", "kvazaar-superfast", 640, 360, 30, 400),
+    Entry("svt-midnight-sun", "kvazaar-ultrafast", 640, 360, 30, 400),
+    Entry("svt-midnight-sun", "kvazaar-veryfast", 640, 360, 30, 400),
     Entry("svt-midnight-sun", "x265-medium", 640, 360, 30, 400),
     Entry("svt-midnight-sun", "vpx-rt7", 640, 360, 30, 400),
     Entry("svt-midnight-sun", "openh264", 384, 216, 15, 100),
+    # NASA 1080p clips (2026-12-01): 1080p30 across H.264, AV1 and VP9, HEVC and openh264;
+    # and the 540p rung, between 480p and 720p.
+    Entry("nasa-x59-taxi", "x264-medium", 1920, 1080, 30, 2000),
+    Entry("nasa-x59-taxi", "svtav1-m12", 1920, 1080, 30, 2000),
+    Entry("nasa-x59-taxi", "vpx-rt7", 1920, 1080, 30, 2000),
+    Entry("nasa-sls-rollout", "x265-medium", 1920, 1080, 30, 1500),
+    Entry("nasa-sls-rollout", "openh264", 1920, 1080, 30, 1500),
+    Entry("nasa-sls-rollout", "svtav1-m12", 1920, 1080, 30, 1500),
+    Entry("nasa-lc49-scrub", "x264-medium", 960, 540, 30, 800),
+    Entry("nasa-lc49-scrub", "svtav1-m12", 960, 540, 30, 800),
+    Entry("nasa-lc49-scrub", "vpx-rt7", 960, 540, 30, 800),
     # Big Buck Bunny tree: 216p15 100 kbps (AV1), 480p30 500 kbps (openh264, x264, VP9).
     Entry("bbb-tree", "svtav1-m12", 384, 216, 15, 100),
     Entry("bbb-tree", "openh264", 854, 480, 30, 500),
@@ -252,7 +290,10 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 def clip_file(clip: str, height: int) -> Path:
-    variant = next((h for h in VARIANT_HEIGHTS if h >= height), VARIANT_HEIGHTS[-1])
+    """The file a view of `height` reads (web/clips.js clipUrl): of the clip's renditions
+    (VARIANT_HEIGHTS, and 1080p where the clip ships it), the smallest at least that tall."""
+    heights = [h for h in (*VARIANT_HEIGHTS, FULL_HD_HEIGHT) if (WEB / "clips" / f"{clip}-{h}p.mp4").exists()]
+    variant = next((h for h in heights if h >= height), heights[-1])
     return WEB / "clips" / f"{clip}-{variant}p.mp4"
 
 

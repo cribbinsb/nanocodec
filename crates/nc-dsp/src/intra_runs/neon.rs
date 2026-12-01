@@ -213,12 +213,44 @@ fn combine<const OUTER_NEGATIVE: bool>(inner: uint16x8_t, outer: uint16x8_t) -> 
 
 /// Eight `run4` sums from the four tap vectors `s` and tap magnitudes `t`.
 #[inline(always)]
-fn sum8<const OUTER_NEGATIVE: bool>(s: [uint8x8_t; 4], t: [uint8x8_t; 4]) -> uint16x8_t {
+pub(crate) fn sum8<const OUTER_NEGATIVE: bool>(s: [uint8x8_t; 4], t: [uint8x8_t; 4]) -> uint16x8_t {
     // SAFETY: NEON is enabled (callers' target feature); register only.
     unsafe {
         let inner = vmlal_u8(vmull_u8(s[1], t[1]), s[2], t[2]);
         let outer = vmlal_u8(vmull_u8(s[0], t[0]), s[3], t[3]);
         combine::<OUTER_NEGATIVE>(inner, outer)
+    }
+}
+
+/// Sixteen four-tap byte outputs from four loaded vectors, with the
+/// codec's rounding width and the outer taps' sign fixed.
+///
+/// # Safety
+///
+/// The caller enables NEON and the tap product sums fit u16.
+#[inline(always)]
+pub(crate) unsafe fn four_tap_16<const BITS: i32, const OUTER_NEGATIVE: bool>(
+    [a, b, c, d]: [uint8x16_t; 4],
+    [outer0, inner1, inner2, outer3]: [uint8x16_t; 4],
+    narrow_taps: [uint8x8_t; 4],
+) -> uint8x16_t {
+    // SAFETY: NEON is enabled under the caller's target feature.
+    unsafe {
+        let low = sum8::<OUTER_NEGATIVE>(
+            [
+                vget_low_u8(a),
+                vget_low_u8(b),
+                vget_low_u8(c),
+                vget_low_u8(d),
+            ],
+            narrow_taps,
+        );
+        let positive = vmlal_high_u8(vmull_high_u8(b, inner1), c, inner2);
+        let negative = vmlal_high_u8(vmull_high_u8(a, outer0), d, outer3);
+        vqrshrn_high_n_u16::<BITS>(
+            vqrshrn_n_u16::<BITS>(low),
+            combine::<OUTER_NEGATIVE>(positive, negative),
+        )
     }
 }
 
@@ -248,14 +280,7 @@ unsafe fn run4_signed<const OUTER_NEGATIVE: bool>(
                 vld1q_u8(w[2..][..STEP].as_ptr()),
                 vld1q_u8(w[3..][..STEP].as_ptr()),
             ];
-            let inner_high = vmlal_high_u8(vmull_high_u8(s[1], t_q[1]), s[2], t_q[2]);
-            let outer_high = vmlal_high_u8(vmull_high_u8(s[0], t_q[0]), s[3], t_q[3]);
-            let low = sum8::<OUTER_NEGATIVE>(s.map(|v| vget_low_u8(v)), t_d);
-            let high = combine::<OUTER_NEGATIVE>(inner_high, outer_high);
-            let packed = vqrshrn_high_n_u16::<{ FOUR_TAP_BITS as i32 }>(
-                vqrshrn_n_u16::<{ FOUR_TAP_BITS as i32 }>(low),
-                high,
-            );
+            let packed = four_tap_16::<{ FOUR_TAP_BITS as i32 }, OUTER_NEGATIVE>(s, t_q, t_d);
             vst1q_u8(out[done..][..STEP].as_mut_ptr(), packed);
             done += STEP;
         }

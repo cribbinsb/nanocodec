@@ -80,6 +80,7 @@ impl Products for Wide16 {
 }
 
 impl InverseLanes for Words16 {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: AVX-512F/BW/VL enabled.
@@ -117,7 +118,7 @@ impl InverseLanes for Words16 {
     }
 
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -149,6 +150,7 @@ impl WideLanes for Words16 {
 struct Words32(__m512i);
 
 impl InverseLanes for Words32 {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: AVX-512F/BW enabled.
@@ -204,7 +206,7 @@ impl InverseLanes for Words32 {
     }
 
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -277,7 +279,7 @@ unsafe fn pass32(block: &mut [__m512i; SIDE32]) {
         *w = Words32(v);
     }
     let mut output = input;
-    dct::idct32(&input, &mut output, &COSINE, COS_BITS);
+    dct::idct32(&input, &mut output, &COSINE, COS_BITS, ());
     for (v, w) in block.iter_mut().zip(output) {
         *v = w.0;
     }

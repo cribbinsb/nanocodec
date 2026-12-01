@@ -670,7 +670,9 @@ pub struct HevcBackend {
     inter_slice: SliceKind,
     /// When inter pictures fall back to P slices (`hevc.b_slice_*`).
     b_schedule: BSchedule,
-    /// List 1's AMVP list of the block last priced for bi-prediction.
+    /// List 1's AMVP list of the block last priced for bi-prediction,
+    /// dropped whenever the coded grid changes (`record_cu`,
+    /// `restore_coded`): the list derives from the neighbours' motion.
     l1_amvp: Option<L1Amvp>,
     /// List 0's centred 14-bit prediction of a bi-predicted CU (reused).
     bi_first: Vec<i16>,
@@ -930,6 +932,9 @@ struct CodingTools {
     /// `PART_NxN`'s gate on the 2Nx2N CU's cost (`decision.intra_split_lambdas`
     /// λ per sample), closed with `hevc.intra_nxn` 0.
     intra_nxn: IntraGate,
+    /// The key frames' multiple of that gate
+    /// (`decision.intra_split_key_scale`).
+    intra_nxn_key_scale: f32,
     /// `hevc.intra_tu_split_spread` and `_min_cost` (the depth is in the
     /// SPS).
     intra_tu_split_spread: f32,
@@ -949,6 +954,7 @@ impl CodingTools {
             intra_leaf_cost: params.intra_leaf_cost >= 0.5,
             intra_nxn: IntraGate::new(decision.intra_split_lambdas, 0.0)
                 .open_if(params.intra_nxn >= 0.5),
+            intra_nxn_key_scale: decision.intra_split_key_scale,
             intra_tu_split_spread: params.intra_tu_split_spread,
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
@@ -2391,6 +2397,9 @@ impl CodecBackend for HevcBackend {
         self.current.clear();
         self.l1_amvp = None;
         self.early_merge = None;
+        // Per-CU hand-offs of the last picture, never meant to outlive it.
+        self.still_skipped = None;
+        self.key_luma_ranking = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
         } else if !self.deblock_inter {
@@ -2482,7 +2491,7 @@ impl CodecBackend for HevcBackend {
                 beta_offset_div2,
                 tc_offset_div2,
             };
-            deblock(recon, &self.grid, &strength);
+            deblock(&self.dsp, recon, &self.grid, &strength);
         }
         if self.random.is_some() {
             self.random_sao(recon);
@@ -2514,6 +2523,7 @@ impl CodecBackend for HevcBackend {
         );
         let lambda = f64::from(self.lambda());
         let decision = sao::decide(
+            &self.dsp,
             (source, recon),
             [lambda, lambda * self.chroma_lambda_ratio()],
             self.sao_components,
@@ -2543,7 +2553,7 @@ impl CodecBackend for HevcBackend {
             |types| types.iter().any(Option::is_some),
             |ctb| skip_shares[ctb],
         );
-        sao::apply(recon, &decision);
+        sao::apply(&self.dsp, recon, &decision);
         self.sao = Some(decision);
     }
 
@@ -3744,6 +3754,8 @@ impl HevcBackend {
         cell.cu = self.next_cu;
         self.next_cu += 1;
         self.grid.fill(block.x, block.y, block.size(), cell);
+        // List 1's AMVP list derives from the neighbours just changed.
+        self.l1_amvp = None;
         for tu in tus {
             self.grid
                 .set_transform(tu.x, tu.y, 1 << tu.log2, self.next_tu, tu.luma.coded);
@@ -4421,7 +4433,7 @@ mod mixed_transform_tests {
 
 #[cfg(test)]
 mod exact_prediction_cache_tests {
-    use super::{HevcBackend, predict_cu};
+    use super::{AMVP_CANDIDATES, Cell, HevcBackend, L1Amvp, predict_cu};
     use nc_common::{Picture, PlaneIndex};
     use nc_dsp::{Filter, Variance};
     use nc_encoder::{
@@ -4457,6 +4469,31 @@ mod exact_prediction_cache_tests {
             }
         }
         picture
+    }
+
+    /// List 1's cached AMVP list derives from the coded neighbours: a CU
+    /// recorded beside the block, or an RD rollback, drops it, or the
+    /// block's `mvp_l1_flag` and MVD would be coded against a stale list.
+    #[test]
+    fn l1_amvp_cache_drops_on_grid_changes() {
+        let stale = || {
+            Some(L1Amvp {
+                key: (8, 0, 3, 0),
+                list: [Mv { x: 12, y: -4 }; AMVP_CANDIDATES],
+            })
+        };
+        let mut backend = backend();
+        let recon = reference();
+        let neighbour = Block::square(0, 0, 3);
+        let mut snapshot = super::coded_snapshot::CodedSnapshot::default();
+        backend.save_coded(&neighbour, &recon, &mut snapshot);
+        backend.l1_amvp = stale();
+        backend.record_cu(&neighbour, Cell::default(), &[]);
+        assert!(backend.l1_amvp.is_none());
+        backend.l1_amvp = stale();
+        let mut recon = recon;
+        backend.restore_coded(&mut recon, &snapshot);
+        assert!(backend.l1_amvp.is_none());
     }
 
     #[test]

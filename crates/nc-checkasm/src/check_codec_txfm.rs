@@ -54,6 +54,12 @@ fn check_nonzero_mask(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     record(report, candidate.isa(), got == want, || {
         format!("nonzero_mask len {len}: got {got:#x}, want {want:#x} ({levels:?})")
     });
+    let block = core::array::from_fn(|index| levels.get(index).copied().unwrap_or(0));
+    let got = candidate.h264_scan_mask_4x4(&block);
+    let want = reference.h264_scan_mask_4x4(&block);
+    record(report, candidate.isa(), got == want, || {
+        format!("h264_scan_mask_4x4: got {got:#06x}, want {want:#06x} ({block:?})")
+    });
 }
 
 /// Compare both the retained levels and the coded pattern, including blocks

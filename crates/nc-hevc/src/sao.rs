@@ -99,6 +99,7 @@ impl SaoContexts for SaoModels {
 /// contexts. CTBs marked in `skipped` (all CUs skipped) get SAO off.
 #[must_use]
 pub fn decide(
+    dsp: &Dsp,
     (source, deblocked): (&Picture, &Picture),
     lambdas: [f64; 2],
     components: Components,
@@ -114,7 +115,7 @@ pub fn decide(
         band: components.search.band,
     };
     nc_encoder::sao::decide(
-        &Dsp::new(),
+        dsp,
         (source, deblocked),
         &settings,
         candidates,
@@ -132,8 +133,7 @@ pub fn decide(
 /// row needs it). A band (a CTB row) stays in cache, where a copy of the
 /// whole plane did not. Rows with only band offsets (or none) read only the
 /// sample itself and run in place without a copy.
-pub fn apply(recon: &mut Picture, sao: &PictureSao) {
-    let dsp = Dsp::new();
+pub fn apply(dsp: &Dsp, recon: &mut Picture, sao: &PictureSao) {
     let mut band = Vec::new();
     let mut above = Vec::new();
     for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
@@ -157,7 +157,7 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
                     .expect("the CTB row of the plane");
                 for (col, (params, _)) in ctbs.iter().enumerate() {
                     if let Some((positions, offsets)) = band_params(params, plane) {
-                        apply_band(&dsp, positions, offsets, &mut out, (col * side, 0, side));
+                        apply_band(dsp, positions, offsets, &mut out, (col * side, 0, side));
                     }
                 }
                 continue;
@@ -192,7 +192,7 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
                         dsp.sao_edge_apply(class, offsets, &input, &mut out, rect);
                     }
                     SaoKind::Band(positions) => {
-                        apply_band(&dsp, positions[cr], offsets, &mut out, origin);
+                        apply_band(dsp, positions[cr], offsets, &mut out, origin);
                     }
                 }
             }

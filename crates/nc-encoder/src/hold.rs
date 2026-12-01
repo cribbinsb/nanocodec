@@ -280,7 +280,7 @@ impl FrameHold {
             let limit = (self.change * step).min(self.max_block_sad);
             blocks
                 .iter()
-                .all(|b| b.sad_prev.is_some_and(|sad| f64::from(sad) <= limit))
+                .all(|b| b.sad_prev().is_some_and(|sad| f64::from(sad) <= limit))
         } else {
             blocks.len() == before.len()
                 && blocks
@@ -326,11 +326,7 @@ mod tests {
     fn pre(blocks: &[(u16, u16)]) -> PreAnalysis {
         let cells = blocks
             .iter()
-            .map(|&(sad, sum)| BlockStats {
-                sad_prev: Some(sad),
-                sum,
-                ..BlockStats::default()
-            })
+            .map(|&(sad, sum)| BlockStats::new(sum, 0, Some(sad), false))
             .collect();
         PreAnalysis {
             blocks: Grid::from_cells(blocks.len(), 1, cells),

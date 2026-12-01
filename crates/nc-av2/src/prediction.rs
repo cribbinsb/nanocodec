@@ -370,13 +370,14 @@ pub fn predict_compound_into(
     destination: &mut PlaneViewMut<'_>,
 ) -> Result<()> {
     let side = destination.width();
+    // As for [`predict_into`], the block starts inside the picture and may
+    // cross its right or bottom edge (other encoders' streams); windows
+    // reaching outside repeat the edge samples.
     if BlockSize::new(side, side).is_none()
         || destination.height() != side
         || subsample > 1
-        || x > reference.width().saturating_sub(side)
-        || y > reference.height().saturating_sub(side)
-        || reference.width() < side
-        || reference.height() < side
+        || x >= reference.width()
+        || y >= reference.height()
         || motions
             .iter()
             .flat_map(|&(row, col)| [row, col])

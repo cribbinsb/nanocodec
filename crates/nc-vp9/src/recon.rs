@@ -8,7 +8,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 
-use crate::inter_pred::{self, BlockPosition};
+use crate::inter_pred::{self, BlockPosition, InterScratch};
 use crate::intra_pred::{self, Edges};
 use crate::transform::{self, Steps, TxSize, TxType};
 use crate::types::{IntraMode, MI_SIZE, Mv};
@@ -143,21 +143,6 @@ pub(crate) fn intra_prediction_cost_with_edges(
     })
 }
 
-/// Scratch of inter prediction, reused across blocks (zeroing a fresh
-/// buffer per block cost about 4% of an encode).
-#[derive(Debug)]
-pub(crate) struct InterScratch {
-    pub window: Vec<u8>,
-}
-
-impl InterScratch {
-    pub(crate) fn new() -> Self {
-        Self {
-            window: vec![0; inter_pred::WINDOW_SAMPLES],
-        }
-    }
-}
-
 /// Inter prediction of every plane of a block into `packed`, plane after
 /// plane at the block's size (the layout of the encoder's saved
 /// prediction, which it then copies into the reconstruction once).
@@ -182,15 +167,7 @@ pub(crate) fn predict_inter(
             continue;
         }
         inter_pred::predict_with_ref_size(
-            dsp,
-            reference,
-            ref_size,
-            plane,
-            position,
-            mv,
-            filter,
-            &mut scratch.window,
-            out,
+            dsp, reference, ref_size, plane, position, mv, filter, scratch, out,
         );
     }
 }

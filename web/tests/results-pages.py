@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Every figure the results pages (web/results/) show comes from their data.
+"""Every figure the results pages (web/results/) show comes from their data (web/results/data,
+tools/bench/preview.py).
 
 Each page is loaded in Chromium at desktop and phone width, with every option
 of every segmented control clicked in turn; after each render, every number in
@@ -24,11 +25,9 @@ from playwright.sync_api import sync_playwright
 
 WEB = Path(__file__).resolve().parents[1]
 # Each page and the data files it renders: its figures may come only from those.
-PAGES = {"index.html": ("chart",), "codecs.html": ("chart",),
-         "speed.html": ("chart", "wasm", "decoders", "wasm-yardstick", "hardware"), "rate-control.html": ("rc-cost",),
-         "fixed-qp.html": ("fixed-qp-lens", "chart"), "clips.html": ("clips",),
-         "svc.html": ("svc",), "method.html": ("chart", "window"), "yardsticks.html": (),
-         "history.html": ("history",), "buffer.html": ("buffer",)}
+PAGES = {"index.html": ("bp3",), "codecs.html": ("bp3",), "compliance.html": ("bp3",),
+         "method.html": ("bp3",), "clips.html": ("clips", "bp3"), "svc.html": ("svc",),
+         "history.html": ("history",), "decoders.html": ("decoders",)}
 VIEWPORTS = {"desktop": (1280, 900), "phone": (400, 860)}
 # Numbers that the pages' prose uses as names or setup facts, not results:
 # resolutions and formats (720p, 4:2:0, 8-bit, 10-bit), product names
@@ -41,7 +40,7 @@ NUMBER = re.compile(r"(?<![\w.])[−+-]?\d[\d,]*(?:\.\d+)?")
 # Product and format names whose digits are not figures.
 NAMES = re.compile(r"Ryzen 9 5950X|Cortex-A78AE|RTX 5090|H\.26[45]|x26[45]|AV[12]|VP9|"
                    r"4:2:0|\d+-bit|L\dT\d(?:_KEY)?|\d{3,4}p|ffmpeg\.wasm|dav[12]d|M\d+|rt \d+|"
-                   r"p[47]|libvpx v[\d.]+|v\d+\.\d+\.\d+|\b[0-9a-f]{8}\b|SIMD128|NEON|AVX(?:2|-512)|"
+                   r"p[47]|libvpx v[\d.]+|v\d+\.\d+\.\d+|SHA-256|\b[0-9a-f]{8,64}\b|SIMD128|NEON|AVX(?:2|-512)|"
                    r"\d{4}-\d{2}-\d{2}|[\w-]+\.(?:csv|json|py|md)|svc\d?")
 
 
@@ -73,9 +72,6 @@ def allowed_values(names: tuple[str, ...]) -> set[str]:
 
     data = {name: json.loads((WEB / "results" / "data" / f"{name}.json").read_text()) for name in names}
     add(list(data.values()))
-    # Ratios the speed page derives from two data values (native / WASM time).
-    for row in data.get("wasm", {}).get("rows", []):
-        values.add(f"{row['native_fps'] / row['wasm_fps']:.2f}")
     return values
 
 
@@ -107,15 +103,16 @@ def check_page(page, url: str, allowed: set[str], problems: list[str], label: st
     scan("default")
     if page.locator("footer .page-views-note").count() != 1:
         problems.append(f"{label}: no page-view notice in the footer (page-views.js)")
-    # The fixed-QP page's rate-mode switch links back to the overview: each page is
-    # checked on its own (the overview's own Fixed QP mode is an in-page chart).
-    groups = [g for g in page.query_selector_all("main .segmented")
-              if not g.evaluate("g => Boolean(g.closest('.mode-switch'))")]
-    for g, group in enumerate(groups):
-        for b, button in enumerate(group.query_selector_all("button")):
-            if button.is_disabled():
+    # Every option of every control, the timing machine picker included; a click may
+    # rebuild the controls, so each button is found again by its position.
+    groups = page.locator(".segmented")
+    for g in range(groups.count()):
+        for b in range(groups.nth(g).locator("button").count()):
+            button = page.locator(".segmented").nth(g).locator("button").nth(b)
+            if not button.count() or button.is_disabled():
                 continue
             button.click()
+            page.wait_for_load_state("networkidle")
             scan(f"control {g} option {b}")
     if page.query_selector("main .hit"):
         # by keyboard: two points may sit close enough that one's target covers the other

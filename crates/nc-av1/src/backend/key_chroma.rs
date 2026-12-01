@@ -22,7 +22,9 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, CodecBackend};
 
-use super::{Av1Backend, FrameKind, Prediction, uv_mode_alphabet};
+use super::mode_syntax::uv_mode_alphabet;
+use super::prediction::Prediction;
+use super::{Av1Backend, FrameKind};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::LumaIntra;
 use crate::predict::IntraMode;
@@ -45,14 +47,6 @@ const EDGE_ONLY_MODES: [IntraMode; 6] = [
     IntraMode::Paeth,
 ];
 
-/// How an intra block's chroma is predicted.
-pub(super) enum ChromaChoice {
-    /// A plain `UVMode` with its angle delta (no filter intra).
-    Mode(LumaIntra),
-    /// Chroma from luma with its slopes.
-    Cfl(Box<ChromaFromLuma>),
-}
-
 impl Av1Backend {
     /// Whether this block's chroma is chosen by [`Self::choose_key_chroma`].
     pub(super) fn chooses_key_chroma(&self) -> bool {
@@ -62,52 +56,50 @@ impl Av1Backend {
     }
 
     /// The cheapest chroma of key-frame intra block `block`, whose luma
-    /// (predicted with `luma`) is already reconstructed in `recon`.
+    /// (predicted with `luma`) is already reconstructed in `recon`: `CfL`'s
+    /// slopes, or `None` with the plain `UVMode` (and its angle delta; no
+    /// filter intra) in `scratch.uv_mode`.
     pub(super) fn choose_key_chroma(
         &mut self,
         block: &Block,
         luma: LumaIntra,
         source: &Picture,
         recon: &mut Picture,
-    ) -> ChromaChoice {
+    ) -> Option<ChromaFromLuma> {
         let mut best = (
             self.chroma_mode_cost(block, luma, LumaIntra::DC, source, recon),
-            ChromaChoice::Mode(LumaIntra::DC),
+            LumaIntra::DC,
         );
-        for uv in self.chroma_candidates(luma) {
+        for uv in self.chroma_candidates(luma).into_iter().flatten() {
             let cost = self.chroma_mode_cost(block, luma, uv, source, recon);
             if cost < best.0 {
-                best = (cost, ChromaChoice::Mode(uv));
+                best = (cost, uv);
             }
         }
-        if let Some(cfl) = self.key_cfl_candidate(block, source, recon) {
-            let bits = f64::from(self.cfl_bits(luma.mode, &cfl));
-            let prediction = Prediction::ChromaFromLuma(&cfl);
+        let cfl = self.key_cfl_candidate(block, source, recon).filter(|cfl| {
+            let bits = f64::from(self.cfl_bits(luma.mode, cfl));
+            let prediction = Prediction::ChromaFromLuma(cfl);
             let cost = self.chroma_cost(block, &prediction, IntraMode::Dc, source, recon)
                 + f64::from(self.lambda()) * bits;
-            if cost < best.0 {
-                best = (cost, ChromaChoice::Cfl(Box::new(cfl)));
-            }
-        }
-        self.scratch.uv_mode = LumaIntra::DC;
-        best.1
+            cost < best.0
+        });
+        // `chroma_mode_cost` left its last candidate there.
+        self.scratch.uv_mode = if cfl.is_some() { LumaIntra::DC } else { best.1 };
+        cfl
     }
 
     /// The chroma modes besides DC that `block`'s luma mode `luma` offers.
-    fn chroma_candidates(&self, luma: LumaIntra) -> Vec<LumaIntra> {
+    fn chroma_candidates(&self, luma: LumaIntra) -> [Option<LumaIntra>; 2] {
         let all = self.params.keyframe_chroma_modes >= ALL_LUMA_MODES;
         if luma.mode == IntraMode::Dc || !(all || EDGE_ONLY_MODES.contains(&luma.mode)) {
-            return Vec::new();
+            return [None; 2];
         }
         let plain = LumaIntra::plain(luma.mode);
-        let mut candidates = vec![plain];
-        if all && luma.angle_delta != 0 {
-            candidates.push(LumaIntra {
-                angle_delta: luma.angle_delta,
-                ..plain
-            });
-        }
-        candidates
+        let delta = (all && luma.angle_delta != 0).then_some(LumaIntra {
+            angle_delta: luma.angle_delta,
+            ..plain
+        });
+        [Some(plain), delta]
     }
 
     /// `CfL`'s slopes for `block` where the key frame allows the tool and the

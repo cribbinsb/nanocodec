@@ -35,7 +35,7 @@ use core::arch::x86_64::{
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, Inverse, NarrowCoefficient, NarrowLanes, NarrowPixel};
-use crate::av1_inverse::Kernel1d;
+use crate::av1_inverse::{Av1TxSize, Kernel1d};
 use crate::simd::avx2::I32x8;
 
 /// `pmulhrsw` computes `(a * b + 2^14) >> 15`; a weight scaled by
@@ -63,6 +63,7 @@ fn round_narrow<const VNNI: bool>(low: __m128i, high: __m128i) -> Narrow<VNNI> {
 }
 
 impl<const VNNI: bool> InverseLanes for Narrow<VNNI> {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: AVX2 entry points only; the graphs splat only zero.
@@ -139,7 +140,7 @@ impl<const VNNI: bool> InverseLanes for Narrow<VNNI> {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -243,29 +244,27 @@ impl<const VNNI: bool> NarrowLanes for Narrow<VNNI> {
     }
 
     #[inline(always)]
-    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
         inverse: Inverse,
         coeffs: &[C],
         r0: usize,
+        size: Av1TxSize,
     ) -> [Self; W] {
         // SAFETY: AVX2 entry points only.
-        unsafe { wide_rows::<Self, C, S, W, H>(inverse, coeffs, r0) }
+        unsafe { wide_rows::<Self, C, S, W>(inverse, coeffs, r0, size) }
     }
 
     #[inline(always)]
-    fn wide_columns<S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_columns<S: NarrowPixel, const H: usize>(
         vertical: Kernel1d,
-        rows: &[i16],
+        rows: (&[i16], usize),
         live_rows: usize,
         c0: usize,
-        dst: &mut [S],
-        stride: usize,
+        dst: (&mut [S], usize),
         max_val: i32,
     ) {
         // SAFETY: AVX2 entry points only.
-        unsafe {
-            wide_columns::<Self, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
-        }
+        unsafe { wide_columns::<Self, S, H>(vertical, rows, live_rows, c0, dst, max_val) }
     }
 }
 
@@ -325,11 +324,12 @@ fn round_narrow16<const VNNI: bool>(low: __m256i, high: __m256i) -> Narrow16<VNN
 }
 
 impl<const VNNI: bool> InverseLanes for Narrow16<VNNI> {
+    type Range = ();
     /// Complete the independent odd/even halves separately to shorten live
     /// ranges. Existing row/column guards and wide fallbacks are unchanged.
     #[inline(always)]
-    fn idct32(input: &[Self; 32], output: &mut [Self; 32], cospi: &[i32; 64], bit: u32) {
-        super::dct::idct32_half_scheduled(input, output, cospi, bit);
+    fn idct32(input: &[Self; 32], output: &mut [Self; 32], cospi: &[i32; 64], bit: u32, range: ()) {
+        super::dct::idct32_half_scheduled(input, output, cospi, bit, range);
     }
 
     #[inline(always)]
@@ -403,7 +403,7 @@ impl<const VNNI: bool> InverseLanes for Narrow16<VNNI> {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -527,29 +527,27 @@ impl<const VNNI: bool> NarrowLanes for Narrow16<VNNI> {
     }
 
     #[inline(always)]
-    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
         inverse: Inverse,
         coeffs: &[C],
         r0: usize,
+        size: Av1TxSize,
     ) -> [Self; W] {
         // SAFETY: AVX2 entry points only.
-        unsafe { wide_rows::<Self, C, S, W, H>(inverse, coeffs, r0) }
+        unsafe { wide_rows::<Self, C, S, W>(inverse, coeffs, r0, size) }
     }
 
     #[inline(always)]
-    fn wide_columns<S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_columns<S: NarrowPixel, const H: usize>(
         vertical: Kernel1d,
-        rows: &[i16],
+        rows: (&[i16], usize),
         live_rows: usize,
         c0: usize,
-        dst: &mut [S],
-        stride: usize,
+        dst: (&mut [S], usize),
         max_val: i32,
     ) {
         // SAFETY: AVX2 entry points only.
-        unsafe {
-            wide_columns::<Self, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
-        }
+        unsafe { wide_columns::<Self, S, H>(vertical, rows, live_rows, c0, dst, max_val) }
     }
 }
 
@@ -594,18 +592,13 @@ fn transpose8x2(rows: [__m256i; GROUP]) -> [__m256i; GROUP] {
 /// The CPU must support AVX2.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-unsafe fn wide_rows<
-    V: NarrowLanes,
-    C: NarrowCoefficient,
-    S: NarrowPixel,
-    const W: usize,
-    const H: usize,
->(
+unsafe fn wide_rows<V: NarrowLanes, C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
     inverse: Inverse,
     coeffs: &[C],
     r0: usize,
+    size: Av1TxSize,
 ) -> [V; W] {
-    narrow_inverse::wide_row_batch::<V, C, S, W, H>(inverse, coeffs, r0)
+    narrow_inverse::wide_row_batch::<V, C, S, W>(inverse, coeffs, r0, size)
 }
 
 /// [`NarrowLanes::wide_columns`] compiled for AVX2; as [`wide_rows`].
@@ -615,18 +608,15 @@ unsafe fn wide_rows<
 /// The CPU must support AVX2.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-unsafe fn wide_columns<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
+unsafe fn wide_columns<V: NarrowLanes, S: NarrowPixel, const H: usize>(
     vertical: Kernel1d,
-    rows: &[i16],
+    rows: (&[i16], usize),
     live_rows: usize,
     c0: usize,
-    dst: &mut [S],
-    stride: usize,
+    dst: (&mut [S], usize),
     max_val: i32,
 ) {
-    narrow_inverse::wide_column_batch::<V, S, W, H>(
-        vertical, rows, live_rows, c0, dst, stride, max_val,
-    );
+    narrow_inverse::wide_column_batch::<V, S, H>(vertical, rows, live_rows, c0, dst, max_val);
 }
 
 #[target_feature(enable = "avx2")]
@@ -670,9 +660,9 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut first = rows;
     if LOW4 {
-        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT);
+        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
-        narrow_inverse::transform(horizontal, &rows, &mut first, GROUP);
+        narrow_inverse::transform(horizontal, &rows, &mut first, GROUP, ());
     }
     let columns =
         Words::transpose(first.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_1 }>));
@@ -681,9 +671,9 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut second = columns;
     if LOW4 {
-        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT);
+        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
-        narrow_inverse::transform(vertical, &columns, &mut second, GROUP);
+        narrow_inverse::transform(vertical, &columns, &mut second, GROUP, ());
     }
     let span = (GROUP - 1)
         .checked_mul(stride)
@@ -792,7 +782,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut rows = initial;
-    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT);
+    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT, ());
     let shifted = rows.map(Rows::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
     let left = Rows::transpose(core::array::from_fn(|i| shifted[i]));
     let right = Rows::transpose(core::array::from_fn(|i| shifted[i + GROUP]));
@@ -804,7 +794,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut output = columns;
-    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT);
+    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT, ());
     let dst = &mut dst[..(SIDE - 1) * stride + SIDE];
     for (row, value) in output.into_iter().enumerate() {
         // SAFETY: the checked destination span covers sixteen writable
@@ -937,7 +927,7 @@ pub(crate) unsafe fn try_av1_inverse16_icl<C: NarrowCoefficient, const DCT: bool
         return false;
     }
     let mut rows = first;
-    narrow_inverse::transform(kind, &first, &mut rows, SIDE);
+    narrow_inverse::transform(kind, &first, &mut rows, SIDE, ());
     if !DCT && horizontal_flip {
         rows.reverse();
     }
@@ -952,7 +942,7 @@ pub(crate) unsafe fn try_av1_inverse16_icl<C: NarrowCoefficient, const DCT: bool
         return false;
     }
     let mut result = columns;
-    narrow_inverse::transform(kind, &columns, &mut result, SIDE);
+    narrow_inverse::transform(kind, &columns, &mut result, SIDE, ());
     let span = (SIDE - 1)
         .checked_mul(stride)
         .and_then(|last| last.checked_add(SIDE))

@@ -94,6 +94,9 @@ Used in `crates/nc-dsp`:
 - `src/diff/neon_dotprod.rs`: exact two-row packing for eight-wide ordinary
   variance and vector combination before horizontal reduction, following
   `aom_dsp/arm/variance_neon_dotprod.c` (libaom v3.15.3).
+- `src/av1_intra/neon_filter.rs`: I8MM coefficient groups and direct
+  filter-intra row pairs from `av1/common/arm/reconintra_neon_i8mm.c`
+  (libaom v3.15.3).
 - `src/av1_mc/`: AV1 inter prediction: the `BILINEAR` and 4-tap filter
   selection (`av1/common/filter.h`), the wedge master masks, codebooks,
   smooth inter-intra weights and OBMC masks (`av1/common/reconinter.c`,
@@ -398,6 +401,8 @@ BSD-3-Clause-Clear text below, the BSD-2-Clause text and the patent licence in
 Used as an algorithm guide and reimplemented in:
 
 - `crates/nc-analysis`: real-time pre-analysis and hierarchical motion search.
+- `crates/nc-dsp/src/pixel/neon.rs`: the SVE2 8x8 SATD row schedule from
+  `Source/Lib/ASM_SVE2/hadamard_path_sve2.h` (BSD-2-Clause).
 - `crates/nc-dsp`: EOB-derived sparse inverse dispatch (algorithm guide:
   `ASM_AVX2/av1_inv_txfm_avx2.c` low8/16/32 tables); butterfly arithmetic is
   generated from the libaom normative reference credited above.
@@ -573,7 +578,10 @@ widening sums, `sgr_box5_vert_neon`'s saturating `z` and table lookup of
 `x` in place of a division).
 The Ice Lake variant (`sgr_avx2/icl.rs`) follows
 `src/x86/looprestoration_avx512.asm` for VBMI factor lookup, VNNI
-sum-of-squares accumulation and sixteen-lane projection.
+sum-of-squares accumulation and sixteen-lane projection. The 8-bit Wiener stripe
+(`wiener_icl.rs`) follows the same file's byte and word VNNI convolution
+for `wiener_filter7_8bpc`, with shared stripe validation and a register
+window for the intermediate rows.
 
 The AV1 Ice Lake inverse DCTs (`crates/nc-dsp/src/txfm/avx2_inverse.rs`,
 `avx512_inverse32.rs` and `avx512_inverse64.rs`) follow the packed row
@@ -753,7 +761,10 @@ kernel (`av1_mc/warp_neon.rs`) follows `warp_filter_horz_neon` and
 reductions, a rolling row window and transposed coefficients for vertical
 widening multiply-adds. BSD-2-Clause; Copyright 2018 VideoLAN/dav1d authors,
 Janne Grunau and Martin Storsjo. Our kernel restores the horizontal centering
-bias before the vertical pass and retains variable-shift i32 outputs.
+bias before the vertical pass and retains variable-shift i32 outputs. The
+NEON high-depth kernel follows dav1d 1.5.4 `warp_affine_8x8_16bpc_neon`
+(`src/arm/64/mc16.S`, BSD-2-Clause), with overlapping word windows in
+the horizontal pass and the same rolling vertical schedule as the byte kernel.
 The high-depth Ice Lake kernel (`av1_mc/warp_icl.rs`) follows the lane-wise
 filter gathers, packed tap shuffles and four rolling word-dot pairs of
 dav1d 1.5.4 `warp_affine_8x8_16bpc_avx512icl`

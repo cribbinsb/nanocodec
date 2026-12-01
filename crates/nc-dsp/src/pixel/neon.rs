@@ -60,9 +60,10 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_grid_best_x4: None,
         sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
-        satd_8x8: satd_8x8_tiles,
+        satd_8x8: satd_8x8_tiles::<false>,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
+        hadamard_8x8: hadamard_8x8_tiles,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
@@ -76,6 +77,12 @@ pub(crate) fn pixel_fns() -> PixelFns {
             [dot::sad_grid_best_64x64::<1>, dot::sad_grid_best_64x64::<2>];
     }
     functions
+}
+
+/// Install the shared SVE2 SATD tile schedule.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_sve2(table: &mut PixelFns) {
+    table.satd_8x8 = satd_8x8_tiles::<true>;
 }
 
 // ---------------------------------------------------------------- loads ----
@@ -645,7 +652,7 @@ unsafe fn satd_4x4_tiles(
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn satd_8x8_tiles(
+unsafe fn satd_8x8_tiles<const SVE2: bool>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -658,7 +665,7 @@ unsafe fn satd_8x8_tiles(
         for tx in (0..w).step_by(8) {
             // SAFETY: the 8x8 tile at (tx, ty) is inside the block.
             let sum = unsafe {
-                hadamard_8x8_abs_sum(
+                hadamard_8x8_abs_sum::<SVE2>(
                     src.as_ptr().add(ty * src_stride + tx),
                     src_stride,
                     rf.as_ptr().add(ty * ref_stride + tx),
@@ -712,7 +719,7 @@ unsafe fn hadamard_4x4_abs_sum(
 /// Eight rows of eight bytes must be readable at `src` and `rf`.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn hadamard_8x8_abs_sum(
+unsafe fn hadamard_8x8_abs_sum<const SVE2: bool>(
     src: *const u8,
     src_stride: usize,
     rf: *const u8,
@@ -729,7 +736,45 @@ unsafe fn hadamard_8x8_abs_sum(
         };
         *row = vreinterpretq_s16_u16(vsubl_u8(a, b));
     }
+    #[cfg(target_os = "linux")]
+    if SVE2 {
+        // SAFETY: the table only enables this graph after SVE2 detection.
+        return unsafe { hadamard_8x8_rows_abs_sum_sve2(d) };
+    }
     hadamard_8x8_rows_abs_sum(d)
+}
+
+/// SVE2 row butterflies from SVT-AV1 v4.3.0 (BSD-2-Clause,
+/// `Source/Lib/ASM_SVE2/hadamard_path_sve2.h`). The last vertical stage
+/// uses the same absolute pair-maximum identity as the NEON graph.
+///
+/// # Safety
+/// SVE2 must be available. The differences are of byte samples.
+#[cfg(target_os = "linux")]
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn hadamard_8x8_rows_abs_sum_sve2(mut rows: [int16x8_t; 8]) -> u32 {
+    use crate::simd::sve2::{hadamard_pairs, hadamard_pairs_ordered};
+    use core::arch::aarch64::{vabdq_s16, vmaxq_s16};
+
+    const INDEX: [u16; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
+    // SAFETY: INDEX is a full vector and the selector has checked SVE2.
+    unsafe {
+        let index = vld1q_u16(INDEX.as_ptr());
+        for row in &mut rows {
+            *row = hadamard_pairs(hadamard_pairs_ordered(
+                hadamard_pairs_ordered(*row, index),
+                index,
+            ));
+        }
+    }
+    butterflies(&mut rows, 1);
+    let sum = |i| vabsq_s16(vaddq_s16(rows[i], rows[i + 2]));
+    let diff = |i| vabdq_s16(rows[i], rows[i + 2]);
+    let plus = vaddq_s16(vmaxq_s16(sum(0), sum(4)), vmaxq_s16(sum(1), sum(5)));
+    let minus = vaddq_s16(vmaxq_s16(diff(0), diff(4)), vmaxq_s16(diff(1), diff(5)));
+    // Four absolute pair maxima of at most 8160 each still fit one word.
+    2 * vaddlvq_u16(vreinterpretq_u16_s16(vaddq_s16(plus, minus)))
 }
 
 /// AC energy of each 8x8 tile (`ac_energy_8x8`): the Hadamard graph of
@@ -757,7 +802,7 @@ unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, ou
 /// of words (differences or samples, each within ±255).
 #[inline]
 #[target_feature(enable = "neon")]
-fn hadamard_8x8_rows_abs_sum(mut d: [int16x8_t; 8]) -> u32 {
+pub(crate) fn hadamard_8x8_rows_abs_sum(mut d: [int16x8_t; 8]) -> u32 {
     butterflies(&mut d, 1);
     butterflies(&mut d, 2);
     butterflies(&mut d, 4);
@@ -894,4 +939,22 @@ unsafe fn chroma_skip((src, ss, pred, ps): BlockPair<'_>, ac_limit: u32, dc_limi
     // SAFETY: the wrapper forwards one validated 8x8 plane.
     let sad = unsafe { chroma_sad_lanes(src, ss, pred, ps) };
     u32::from(vmaxv_u16(sad)) <= ac_limit && u32::from(vaddv_u16(sad)) <= dc_limit
+}
+
+/// The transform of each 8x8 tile (`hadamard_tile`), one tile per set of
+/// eight vectors.
+#[target_feature(enable = "neon")]
+unsafe fn hadamard_8x8_tiles(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    _h: usize,
+    out: &mut [super::HadamardTile8x8],
+) {
+    // SAFETY: the kernel contract holds and this function enables the ISA.
+    unsafe {
+        super::hadamard_tile::lanes::tiles_one_at_a_time::<crate::simd::neon::I16x8>(
+            src, stride, w, out,
+        );
+    }
 }

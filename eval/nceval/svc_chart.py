@@ -70,7 +70,7 @@ peak at the target), so the results site's SVC page matches the benchmark's rate
 writes the timing plan (x264 medium's benchmark CBR command, our single-layer Default, every
 non-simulcast point, at the 600 kbps rung) that tools/dev/svc_timing.py times on a rented spot
 box per architecture; `site` writes the results site's record (SITE_FILE, rendered by
-tools/bench/pages/svc.html).
+web/results/svc.html).
 
 Encodes rented, scoring here (VP9 points of ours): `encode-plan` lists the encodes not yet
 cached as shell commands, tools/dev/aws_svc_encodes.py runs them on a spot box and brings

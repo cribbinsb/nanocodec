@@ -118,9 +118,7 @@ impl MotionAnalysis {
             (zero - best) as f32 / zero as f32
         }
     }
-}
 
-impl MotionAnalysis {
     /// Mean best-match SAD per luma sample over the 8x8 field: the frame
     /// difference that motion compensation leaves (temporal noise in a
     /// still scene). Hierarchical-P structure choice reads it.

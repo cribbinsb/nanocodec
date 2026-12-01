@@ -64,6 +64,14 @@ pub(super) struct FinalScratch {
     screened: Option<ScreenedIntra>,
 }
 
+impl FinalScratch {
+    /// Forget the last frame's intra screen (start of a frame): it belongs
+    /// to one block of the frame that made it.
+    pub(super) fn begin_frame(&mut self) {
+        self.screened = None;
+    }
+}
+
 impl Vp9Backend {
     /// See `nc_encoder::CodecBackend::skip_vector`: `NEARESTMV`.
     pub(super) fn nearest_vector(&mut self, block: &Block) -> EngineMv {
@@ -176,7 +184,7 @@ impl Vp9Backend {
         let model = Model::of(PlaneIndex::Y, tx, ty, intra.is_none());
         let probs =
             &self.context.coef[tx as usize][model.plane as usize][usize::from(intra.is_none())];
-        let src = source.plane(PlaneIndex::Y).view();
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
         let (mut sse, mut token_bits, mut coded) = (0u64, 0.0, false);
         let mut psy_penalty = 0.0;
         for (tx_block, pred) in recon::tx_blocks(PlaneIndex::Y, block.x, block.y, block.size(), tx)
@@ -184,20 +192,18 @@ impl Vp9Backend {
         {
             let scratch = &mut self.scratch;
             let residual = &mut scratch.residual[..area];
-            for ((line, pred), dy) in residual
-                .chunks_exact_mut(side)
-                .zip(pred.chunks_exact(side))
-                .zip(0..)
-            {
-                let row = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
-                for ((r, &s), &p) in line.iter_mut().zip(row).zip(pred) {
-                    *r = i16::from(s) - i16::from(p);
-                }
-            }
+            let src = source
+                .plane(PlaneIndex::Y)
+                .region(tx_block.x as isize, tx_block.y as isize, side, side)
+                .expect("transform block inside the source");
+            let pred = PlaneView::new(pred, side, side, side).expect("prediction covers it");
+            self.dsp.residual(size, &src, &pred, residual, side);
             let coefficients = &mut scratch.coefficients[..area];
             transform::forward(&self.dsp, tx, ty, self.lossless, residual, coefficients);
             let levels = &mut scratch.levels[..area];
-            let nonzero = transform::quantize(
+            // Past qindex 255 the coder zeroes levels below the planned
+            // step's minimum (`apply_planned_dead_zone`): priced the same.
+            let nonzero = transform::quantize_planned(
                 &self.dsp,
                 tx,
                 self.lossless,
@@ -282,20 +288,29 @@ impl Vp9Backend {
             .header
             .interp_filter
             .unwrap_or(nc_dsp::Vp9Filter::Regular);
+        let position = self.position(block);
+        out.resize(n * n, 0);
+        let mut predict = |into: &mut [u8]| {
+            inter_pred::predict_with_ref_size(
+                &self.dsp,
+                reference,
+                ref_size,
+                PlaneIndex::Y,
+                &position,
+                vp9_mv,
+                filter,
+                &mut self.inter,
+                into,
+            );
+        };
+        // One transform block: its layout is the block's.
+        if tx.side() == n {
+            predict(out);
+            return;
+        }
         let mut whole = std::mem::take(&mut self.final_scratch.block_prediction);
         whole.resize(n * n, 0);
-        inter_pred::predict_with_ref_size(
-            &self.dsp,
-            reference,
-            ref_size,
-            PlaneIndex::Y,
-            &self.position(block),
-            vp9_mv,
-            filter,
-            &mut self.inter.window,
-            &mut whole,
-        );
-        out.resize(n * n, 0);
+        predict(&mut whole);
         let (side, area) = (tx.side(), tx.area());
         for (tile, offset) in out.chunks_exact_mut(area).zip(
             recon::tx_blocks(PlaneIndex::Y, block.x, block.y, n, tx)

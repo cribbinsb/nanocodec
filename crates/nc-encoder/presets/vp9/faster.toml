@@ -206,3 +206,14 @@ rate.cadence_period = 4
 rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 
+
+# The engine's uniform first key (63684dafb, docs/handoff/key-frame-size.md) was screened at medium
+# only. Its stage-1 end-rung check (2026-12-01, --key-size, 16 clips, c8i / c8g, the uniform setup
+# against these values on c12fbec31) scored +0.38 / +0.37 (dJ +0.29 %, dCPU +0.32 / +0.31 %), over the +0.3 key-size allowance (the 12-01 fast front had flagged this rung at dJ +1.41 %). This rung keeps its earlier first key: no frame
+# cap, no refinement, no keep-loan or cold damping, the earlier prior. Fast to slower keep the
+# uniform setup.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0
+rate.first_key_refine_qp = 0
+rate.first_key_bits_per_pixel = 0.03

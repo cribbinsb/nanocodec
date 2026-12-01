@@ -106,7 +106,11 @@ pub struct StreamParams {
 
 /// The motion vectors a level allows, in quarter luma samples: Table A-1
 /// `MaxVmvR` vertically, and horizontally [-2048, 2047.75] samples up to
-/// level 5.2, [-8192, 8191.75] from level 6 (§A.3.1, §A.3.2). No sub-8x8
+/// level 5.2 (§A.3.1, §A.3.2). From level 6 the table allows [-8192,
+/// 8191.75] samples; this encoder keeps to [-4096, 4095.75], so that a
+/// vector difference stays within the `mvd` range (§7.4.5.1: [-8192,
+/// 8191.75] samples) and the vectors' `i16` quarter-sample arithmetic
+/// (`mv - mvp`, partition offsets) cannot overflow. No sub-8x8
 /// partitions are coded, so `MaxMvsPer2Mb` (16 from level 3.1) always
 /// holds: at most four vectors a macroblock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +123,10 @@ pub struct MvRange {
 
 /// Quarter samples per luma sample of an H.264 vector (§8.4.2.2).
 const QUARTERS: i32 = 4;
+/// The largest vector component, in luma samples, coded from level 6
+/// ([`MvRange`]): half the `mvd` range, so differences of two such
+/// vectors stay in it.
+const MAX_LEVEL6_VECTOR: i32 = 4096;
 
 impl MvRange {
     /// The range of `level_idc` (Table A-1).
@@ -128,7 +136,7 @@ impl MvRange {
             11..=20 => (2048, 128),
             21..=30 => (2048, 256),
             31..=52 => (2048, 512),
-            _ => (8192, 8192),
+            _ => (MAX_LEVEL6_VECTOR, MAX_LEVEL6_VECTOR),
         };
         Self {
             horizontal: horizontal * QUARTERS,
@@ -368,8 +376,9 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
     w.put_ue(max_num_ref_frames); // max_dec_frame_buffering
 }
 
-/// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
-/// scaling matrices, deblocking control in the slice header. Both chroma
+/// `pic_parameter_set_rbsp()` (§7.3.2.2): the stream's entropy coder, the
+/// 8x8 transform allowed, no PPS scaling matrices, deblocking control in
+/// the slice header. Both chroma
 /// components use `chroma_qp_offset` (§7.4.2.2).
 pub fn picture_parameter_set(
     pic_parameter_set_id: u32,
@@ -545,6 +554,15 @@ mod tests {
     use super::*;
 
     const FPS30: FrameRate = FrameRate { num: 30, den: 1 };
+
+    #[test]
+    fn level6_vectors_and_their_differences_fit_i16() {
+        let range = MvRange::of_level(60);
+        let (low, high) = (i32::from(i16::MIN) / 2, i32::from(i16::MAX) / 2);
+        assert!(range.contains(low, high) && !range.contains(low - 1, 0));
+        assert!(!range.contains(0, high + 1));
+        assert!(high - low <= i32::from(i16::MAX));
+    }
 
     #[test]
     fn levels_for_common_sizes() {

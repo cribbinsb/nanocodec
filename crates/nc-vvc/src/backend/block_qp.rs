@@ -50,8 +50,8 @@ impl VvcBackend {
     }
 
     /// The quantization group's state (with block QP), for a coding trial
-    /// to put back (`cu_trial.rs`); the QP map needs none, as every coding
-    /// of a CU rewrites its entries.
+    /// to put back (`cu_trial.rs`); the QP map's cells are saved with the
+    /// coded state (`coded_snapshot.rs`).
     pub(super) fn quant_group(&self) -> Option<QuantGroup> {
         self.block_qp.as_ref().map(|b| b.group)
     }

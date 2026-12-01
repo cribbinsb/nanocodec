@@ -314,6 +314,13 @@ impl Decoder {
         self.reference_border_ready = false;
     }
 
+    /// Test hook: how many reference pictures the fast path holds (the
+    /// latest and the retained long-term ones).
+    #[cfg(test)]
+    pub(crate) fn held_references(&self) -> usize {
+        usize::from(self.reference.is_some()) + self.retained.len()
+    }
+
     /// Decode one Annex-B access unit: one picture, with all its slices.
     /// # Errors
     /// Rejects truncated/malformed data and syntax outside the emitted subset.
@@ -438,6 +445,9 @@ impl Decoder {
                 self.general_sequences = Default::default();
                 self.pps_rbsp.clear();
                 self.instance = Instance::default();
+                // The general path kept the APSs it read: the own banks
+                // predate them.
+                self.alf_banks = Default::default();
             }
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
@@ -447,8 +457,7 @@ impl Decoder {
             self.tools = info.tools;
             if changed_profile || self.geometry != Some(info.geometry) {
                 self.motion = None;
-                self.reference = None;
-                self.latest_poc = None;
+                self.release_references();
             }
             self.geometry = Some(info.geometry);
         } else {
@@ -730,15 +739,23 @@ impl Decoder {
         self.pps = None;
         self.geometry = None;
         self.motion = None;
+        self.release_references();
+        self.alf_banks = Default::default();
+        self.shown = false;
+    }
+
+    /// Release the fast path's reference pictures, the latest and those
+    /// kept for long-term entries: a new sequence or path lists none of
+    /// them, and their size may no longer match.
+    fn release_references(&mut self) {
         if let Some(picture) = self.reference.take() {
             self.pictures.give(picture);
         }
         for (_, picture) in std::mem::take(&mut self.retained) {
             self.pictures.give(picture);
         }
-        self.alf_banks = Default::default();
+        self.reference_border_ready = false;
         self.latest_poc = None;
-        self.shown = false;
     }
 
     fn decode_units_once(&mut self, units: &[&[u8]]) -> Result<bool> {
@@ -850,36 +867,13 @@ impl Decoder {
     }
 }
 
-/// The inter slices' coding-tree constraints of an SPS whose fields before
-/// them are those of `geometry` (§7.3.2.4); only our configurations
-/// (`Partitioning::of_mode`) are accepted.
+/// The coding-tree constraints of an SPS whose fields before them are
+/// those of `geometry` (§7.3.2.4); only our configurations
+/// (`Partitioning::of_modes`) are accepted.
 fn parse_partitioning(bytes: &[u8], geometry: &headers::Geometry) -> Result<headers::Partitioning> {
-    // Each configuration fixes the fields before its multi-type tree fields
-    // (`MinCbSizeY` among them); the caller compares the whole SPS.
-    for mode in 0..=coding_tree::MAX_MODE {
-        let candidate = headers::Partitioning::of_mode(mode, geometry.ctu_log2);
-        let mut r = BitReader::new(bytes);
-        r.skip_bits(headers::sps_bits_before_partitioning(
-            &geometry.with_partitioning(candidate),
-        ))?;
-        let mtt_depth = r.read_ue()?;
-        let (bt_diff, tt_diff) = if mtt_depth > 0 {
-            (r.read_ue()?, r.read_ue()?)
-        } else {
-            (0, 0)
-        };
-        let fields = |p: headers::Partitioning| {
-            (
-                u32::from(p.mtt_depth),
-                u32::from(p.bt_diff),
-                u32::from(p.tt_diff),
-            )
-        };
-        if fields(candidate) == (mtt_depth, bt_diff, tt_diff) {
-            return Ok(candidate);
-        }
-    }
-    Err(DecodeError::Unsupported("VVC SPS partition constraints"))
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(headers::sps_bits_before_partitioning(geometry))?;
+    headers::read_partitioning(&mut r, geometry.ctu_log2)
 }
 
 /// Bits of our PPS before `pps_init_qp_minus26` that follow the coded size:
@@ -1419,7 +1413,7 @@ struct SliceDecoder<'a, 'b> {
     dsp: &'a Dsp,
     /// Luma and chroma QP.
     qp: [u32; 2],
-    /// The inter slices' coding-tree constraints.
+    /// The coding-tree constraints of both slice types.
     partitioning: coding_tree::Partitioning,
     /// The SPS's optional tools.
     tools: headers::Tools,
@@ -1442,11 +1436,7 @@ impl SliceDecoder<'_, '_> {
         if block.x >= width || block.y >= height {
             return Ok(());
         }
-        let limits = if self.inter_frame {
-            self.partitioning
-        } else {
-            self.partitioning.intra()
-        };
+        let limits = self.partitioning.slice(self.inter_frame);
         let allowed = coding_tree::Allowed::of(&node, limits, (width, height));
         let contexts = self.motion.split_contexts(&node, allowed);
         let split = coding_tree::code(
@@ -1569,6 +1559,7 @@ impl SliceDecoder<'_, '_> {
                     qp: self.qp[0],
                     dependent: self.tools.dep_quant,
                     transform: crate::mts::luma(self.tools.mts, true, true, 0),
+                    secondary: None,
                 },
             );
         }
@@ -1591,6 +1582,8 @@ impl SliceDecoder<'_, '_> {
             } else {
                 crate::mts::Selection::Dct2
             },
+            // Our own streams with `lfnst_idx` take the general path.
+            secondary: None,
         };
         let levels = &coding.levels[plane as usize];
         let units = crate::transform_tree::units(cu, self.tools.max_tb_log2());

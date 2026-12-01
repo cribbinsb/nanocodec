@@ -32,6 +32,8 @@
 //!   stripe edges (§7.17.6) and the filter's intermediate rounding are
 //!   ignored (a few rows per 64, a fraction of a level).
 
+use std::borrow::Cow;
+
 use crate::cdf::Cdf;
 use crate::range_coder::SymbolSink;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
@@ -56,6 +58,14 @@ const UNIT_OFFSET: usize = 8;
 /// chroma's is one less (5 taps).
 pub(crate) const MAX_LUMA_REACH: usize = 3;
 const MAX_CHROMA_REACH: usize = 2;
+/// Taps of one direction by distance from the centre (index 0 the centre).
+const MAX_TAPS: usize = MAX_LUMA_REACH + 1;
+/// Columns of the largest folded window (features and error).
+const MAX_COLUMNS: usize = MAX_TAPS * MAX_TAPS;
+/// Features of the largest folded window.
+const MAX_FEATURES: usize = MAX_COLUMNS - 1;
+/// Gram terms of the largest folded window.
+const MAX_TERMS: usize = gram_terms(MAX_COLUMNS);
 /// Wiener taps coded per direction: the outer three (`[outer, middle,
 /// inner]`, the centre is derived).
 const WIENER_COEFFS: usize = 3;
@@ -384,33 +394,47 @@ impl Window {
 }
 
 /// Gram matrices of the folded features and error, summed over the
-/// sampled rows of one cell or unit.
-#[derive(Debug, Clone)]
+/// sampled rows of one cell or unit (fixed-size: units are many and small).
+#[derive(Debug, Clone, Copy)]
 struct Stats {
-    terms: Vec<i64>,
+    terms: [i64; MAX_TERMS],
+    /// Terms of the window's Gram matrix (the rest stay 0).
+    len: usize,
 }
 
 impl Stats {
     fn new(window: Window) -> Self {
         Self {
-            terms: vec![0; gram_terms(window.columns())],
+            terms: [0; MAX_TERMS],
+            len: gram_terms(window.columns()),
         }
     }
 
+    fn terms_mut(&mut self) -> &mut [i64] {
+        &mut self.terms[..self.len]
+    }
+
     fn add(&mut self, other: &Self) {
-        for (sum, term) in self.terms.iter_mut().zip(&other.terms) {
+        for (sum, term) in self.terms_mut().iter_mut().zip(&other.terms) {
             *sum += term;
         }
+    }
+
+    /// The squared error without restoration (the error's own term).
+    fn energy(&self, window: Window) -> f64 {
+        let error = window.error();
+        self.terms[gram_index(window.columns(), error, error)] as f64
     }
 }
 
 /// The Gram matrix of a unit as `f64`, with its error terms split out.
 struct Normal {
     window: Window,
-    /// Feature autocorrelation, `features` x `features`.
-    gram: Vec<f64>,
-    /// Feature-error cross-correlation.
-    cross: Vec<f64>,
+    /// Feature autocorrelation, `features` x `features` (row-major, the
+    /// first `features²` entries).
+    gram: [f64; MAX_FEATURES * MAX_FEATURES],
+    /// Feature-error cross-correlation (the first `features` entries).
+    cross: [f64; MAX_FEATURES],
     /// Squared error without restoration.
     energy: f64,
 }
@@ -420,42 +444,55 @@ impl Normal {
         let n = window.columns();
         let features = n - 1;
         let term = |i: usize, j: usize| stats.terms[gram_index(n, i.min(j), i.max(j))] as f64;
-        let mut gram = vec![0.0; features * features];
+        let mut gram = [0.0; MAX_FEATURES * MAX_FEATURES];
         for i in 0..features {
             for j in 0..features {
                 gram[i * features + j] = term(i, j);
             }
         }
+        let mut cross = [0.0; MAX_FEATURES];
+        for (i, c) in cross.iter_mut().enumerate().take(features) {
+            *c = term(i, window.error());
+        }
         Self {
             window,
             gram,
-            cross: (0..features).map(|i| term(i, window.error())).collect(),
-            energy: term(window.error(), window.error()),
+            cross,
+            energy: stats.energy(window),
         }
     }
 
     fn features(&self) -> usize {
-        self.cross.len()
+        self.window.error()
+    }
+
+    /// Row `i` of the feature autocorrelation.
+    fn gram_row(&self, i: usize) -> &[f64] {
+        let n = self.features();
+        &self.gram[i * n..(i + 1) * n]
+    }
+
+    /// The feature-error cross-correlation.
+    fn cross(&self) -> &[f64] {
+        &self.cross[..self.features()]
     }
 
     /// Squared error after filtering with feature weights `w`:
     /// `E - 2 w·c + wᵀ G w`.
     fn error(&self, w: &[f64]) -> f64 {
-        let n = self.features();
         let mut sse = self.energy;
-        for i in 0..n {
-            let row = &self.gram[i * n..(i + 1) * n];
-            let gw: f64 = row.iter().zip(w).map(|(g, w)| g * w).sum();
-            sse += w[i] * (gw - 2.0 * self.cross[i]);
+        for (i, &c) in self.cross().iter().enumerate() {
+            let gw: f64 = self.gram_row(i).iter().zip(w).map(|(g, w)| g * w).sum();
+            sse += w[i] * (gw - 2.0 * c);
         }
         sse
     }
 
     /// The feature weights of separable taps: vertical `v` and horizontal
     /// `u` by distance from the centre (index 0 the centre).
-    fn weights(&self, v: &[f64], u: &[f64]) -> Vec<f64> {
+    fn weights(&self, v: &[f64], u: &[f64]) -> [f64; MAX_FEATURES] {
         let reach = self.window.reach;
-        let mut w = vec![0.0; self.features()];
+        let mut w = [0.0; MAX_FEATURES];
         for dr in 0..=reach {
             for dc in 0..=reach {
                 if dr + dc > 0 {
@@ -470,11 +507,11 @@ impl Normal {
     /// `1..=reach`) given the other direction's taps `other` (centre
     /// first; `vertical`: which one is solved), with the centre tap
     /// `1 - 2 Σ` (libaom `update_a_sep_sym` / `update_b_sep_sym`).
-    fn solve_direction(&self, other: &[f64], vertical: bool) -> Option<Vec<f64>> {
+    fn solve_direction(&self, other: &[f64], vertical: bool) -> Option<[f64; MAX_LUMA_REACH]> {
         let (reach, features) = (self.window.reach, self.features());
         // w = w0 + J t over the unknown taps t.
-        let mut w0 = vec![0.0; features];
-        let mut jacobian = vec![0.0; features * reach];
+        let mut w0 = [0.0; MAX_FEATURES];
+        let mut jacobian = [0.0; MAX_FEATURES * MAX_LUMA_REACH];
         for a in 0..=reach {
             for (b, &weight) in other.iter().enumerate().take(reach + 1) {
                 if a + b == 0 {
@@ -493,14 +530,12 @@ impl Normal {
             }
         }
         // (Jᵀ G J) t = Jᵀ (c − G w0).
-        let gw0: Vec<f64> = (0..features)
-            .map(|i| {
-                let row = &self.gram[i * features..(i + 1) * features];
-                row.iter().zip(&w0).map(|(g, w)| g * w).sum()
-            })
-            .collect();
-        let residual: Vec<f64> = self.cross.iter().zip(&gw0).map(|(c, g)| c - g).collect();
-        let mut gj = vec![0.0; features * reach];
+        let mut residual = [0.0; MAX_FEATURES];
+        for (i, (r, &c)) in residual.iter_mut().zip(self.cross()).enumerate() {
+            let gw0: f64 = self.gram_row(i).iter().zip(&w0).map(|(g, w)| g * w).sum();
+            *r = c - gw0;
+        }
+        let mut gj = [0.0; MAX_FEATURES * MAX_LUMA_REACH];
         for i in 0..features {
             for t in 0..reach {
                 gj[i * reach + t] = (0..features)
@@ -508,8 +543,8 @@ impl Normal {
                     .sum();
             }
         }
-        let mut a = vec![0.0; reach * reach];
-        let mut rhs = vec![0.0; reach];
+        let mut a = [0.0; MAX_LUMA_REACH * MAX_LUMA_REACH];
+        let mut rhs = [0.0; MAX_LUMA_REACH];
         for s in 0..reach {
             for t in 0..reach {
                 a[s * reach + t] = (0..features)
@@ -520,13 +555,14 @@ impl Normal {
                 .map(|k| jacobian[k * reach + s] * residual[k])
                 .sum();
         }
-        solve(&mut a, &mut rhs, reach)
+        solve(&mut a[..reach * reach], &mut rhs[..reach], reach)
     }
 }
 
 /// Solve the `n`x`n` system `a x = b` in place by Gaussian elimination
-/// with partial pivoting; `None` when it is singular.
-fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<Vec<f64>> {
+/// with partial pivoting; `None` when it is singular. `x` fills the first
+/// `n` entries.
+fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<[f64; MAX_LUMA_REACH]> {
     let scale = a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     if scale == 0.0 {
         return None;
@@ -549,7 +585,7 @@ fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<Vec<f64>> {
             b[row] -= factor * b[col];
         }
     }
-    let mut x = vec![0.0; n];
+    let mut x = [0.0; MAX_LUMA_REACH];
     for row in (0..n).rev() {
         let tail: f64 = (row + 1..n).map(|k| a[row * n + k] * x[k]).sum();
         x[row] = (b[row] - tail) / a[row * n + row];
@@ -559,12 +595,12 @@ fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<Vec<f64>> {
 
 /// Quantized taps of one direction by distance (index 0 unused: the
 /// centre is derived), and their real weights with the centre.
-fn real_taps(quantized: &[i32]) -> Vec<f64> {
+fn real_taps(quantized: &[i32]) -> [f64; MAX_TAPS] {
     let outer: i32 = quantized[1..].iter().sum();
-    let mut taps: Vec<f64> = quantized
-        .iter()
-        .map(|&q| f64::from(q) / WIENER_SCALE)
-        .collect();
+    let mut taps = [0.0; MAX_TAPS];
+    for (tap, &q) in taps.iter_mut().zip(quantized) {
+        *tap = f64::from(q) / WIENER_SCALE;
+    }
     taps[0] = 1.0 - 2.0 * f64::from(outer) / WIENER_SCALE;
     taps
 }
@@ -581,23 +617,25 @@ fn fit_wiener(normal: &Normal, refine_passes: usize) -> Option<(Av1Wiener, f64)>
     let reach = normal.window.reach;
     // libaom starts both directions from the mid taps.
     let mid = |d: usize| f64::from(WIENER_TAPS_MID[WIENER_COEFFS - d]) / WIENER_SCALE;
+    // Taps by distance, centre first (the first `reach + 1` entries).
     let centred = |outer: &[f64]| {
-        let mut taps = vec![1.0 - 2.0 * outer.iter().sum::<f64>()];
-        taps.extend_from_slice(outer);
+        let mut taps = [0.0; MAX_TAPS];
+        taps[0] = 1.0 - 2.0 * outer.iter().sum::<f64>();
+        taps[1..=reach].copy_from_slice(outer);
         taps
     };
-    let mut v = centred(&(1..=reach).map(mid).collect::<Vec<_>>());
-    let mut u = v.clone();
+    let mut v = centred(&std::array::from_fn::<f64, MAX_LUMA_REACH, _>(|i| mid(i + 1))[..reach]);
+    let mut u = v;
     for _ in 0..DECOMPOSE_ITERATIONS {
-        if let Some(outer) = normal.solve_direction(&u, true) {
-            v = centred(&outer);
+        if let Some(outer) = normal.solve_direction(&u[..=reach], true) {
+            v = centred(&outer[..reach]);
         }
-        if let Some(outer) = normal.solve_direction(&v, false) {
-            u = centred(&outer);
+        if let Some(outer) = normal.solve_direction(&v[..=reach], false) {
+            u = centred(&outer[..reach]);
         }
     }
-    let quantize = |taps: &[f64]| -> Vec<i32> {
-        let mut q = vec![0; reach + 1];
+    let quantize = |taps: &[f64; MAX_TAPS]| -> [i32; MAX_TAPS] {
+        let mut q = [0; MAX_TAPS];
         for d in 1..=reach {
             let (min, max) = tap_range(d);
             q[d] = ((taps[d] * WIENER_SCALE).round() as i32).clamp(min, max);
@@ -605,8 +643,9 @@ fn fit_wiener(normal: &Normal, refine_passes: usize) -> Option<(Av1Wiener, f64)>
         q
     };
     let mut q = [quantize(&v), quantize(&u)];
-    let error =
-        |q: &[Vec<i32>; 2]| normal.error(&normal.weights(&real_taps(&q[0]), &real_taps(&q[1])));
+    let error = |q: &[[i32; MAX_TAPS]; 2]| {
+        normal.error(&normal.weights(&real_taps(&q[0][..=reach]), &real_taps(&q[1][..=reach])))
+    };
     let mut best = error(&q);
     if !best.is_finite() {
         return None;
@@ -622,7 +661,7 @@ fn fit_wiener(normal: &Normal, refine_passes: usize) -> Option<(Av1Wiener, f64)>
                     if !(min..=max).contains(&tap) {
                         continue;
                     }
-                    let mut trial = q.clone();
+                    let mut trial = q;
                     trial[direction][d] = tap;
                     let e = error(&trial);
                     if e < best {
@@ -636,8 +675,8 @@ fn fit_wiener(normal: &Normal, refine_passes: usize) -> Option<(Av1Wiener, f64)>
             break;
         }
     }
-    let coded = |q: &[i32]| -> [i8; WIENER_COEFFS] {
-        std::array::from_fn(|j| q.get(WIENER_COEFFS - j).map_or(0, |&t| t as i8))
+    let coded = |q: &[i32; MAX_TAPS]| -> [i8; WIENER_COEFFS] {
+        std::array::from_fn(|j| q[WIENER_COEFFS - j] as i8)
     };
     Some((
         Av1Wiener {
@@ -755,7 +794,7 @@ fn plane_stats(
             }
             dsp.gram_rows(
                 &slices[..features.len()],
-                &mut cells[cell_row * columns + column].terms,
+                cells[cell_row * columns + column].terms_mut(),
             );
         }
     }
@@ -771,19 +810,24 @@ fn plane_stats(
 
 impl PlaneStats {
     /// The statistics of each unit of `unit_size` samples (raster order),
-    /// and the grid's columns and rows.
+    /// and the grid's columns and rows: the cells themselves for units of
+    /// their size.
     fn units(
         &self,
         unit_size: usize,
         sub: bool,
         (width, height): (usize, usize),
-    ) -> (usize, usize, Vec<Stats>) {
+    ) -> (usize, usize, Cow<'_, [Stats]>) {
         let cell = self.cell;
         let offset = UNIT_OFFSET >> u32::from(sub);
         let (columns, rows) = (
             av1_lr_unit_count(unit_size, width),
             av1_lr_unit_count(unit_size, height),
         );
+        if unit_size == cell {
+            debug_assert_eq!((columns, rows), (self.columns, self.rows));
+            return (columns, rows, Cow::Borrowed(&self.cells));
+        }
         let mut units = vec![Stats::new(self.window); columns * rows];
         for cell_row in 0..self.rows {
             let top = (cell_row * cell).saturating_sub(offset);
@@ -794,7 +838,7 @@ impl PlaneStats {
                     .add(&self.cells[cell_row * self.columns + cell_column]);
             }
         }
-        (columns, rows, units)
+        (columns, rows, Cow::Owned(units))
     }
 }
 
@@ -816,29 +860,25 @@ fn choose_plane(
     let mut references = WienerReferences::default();
     let mut filters = Vec::with_capacity(units.len());
     let mut cost = 0.0;
-    let bits = |references: &WienerReferences, filter: Av1LrFilter| {
+    // The bits of a unit coded with `filter`, and the references after it.
+    let bits = |references: WienerReferences, filter: Av1LrFilter| {
         let mut counter = BitCounter::default();
         let mut cdf = *use_wiener;
-        references
-            .clone()
-            .write_unit(&mut counter, &mut cdf, index, filter);
-        f64::from(counter.bits())
+        let mut after = references;
+        after.write_unit(&mut counter, &mut cdf, index, filter);
+        (f64::from(counter.bits()), after)
     };
-    for unit in &units {
+    for unit in units.iter() {
         let normal = Normal::new(stats.window, unit);
-        let none = normal.energy * scale + settings.lambda * bits(&references, Av1LrFilter::None);
+        let none = normal.energy * scale + settings.lambda * bits(references, Av1LrFilter::None).0;
         let wiener = fit_wiener(&normal, settings.refine_passes).map(|(taps, sse)| {
             let filter = Av1LrFilter::Wiener(taps);
-            (
-                filter,
-                sse * scale + settings.lambda * bits(&references, filter),
-            )
+            let (filter_bits, after) = bits(references, filter);
+            (filter, sse * scale + settings.lambda * filter_bits, after)
         });
         match wiener {
-            Some((filter, wiener_cost)) if wiener_cost < none => {
-                let mut sink = BitCounter::default();
-                let mut cdf = *use_wiener;
-                references.write_unit(&mut sink, &mut cdf, index, filter);
+            Some((filter, wiener_cost, after)) if wiener_cost < none => {
+                references = after;
                 filters.push(filter);
                 cost += wiener_cost;
             }
@@ -898,7 +938,7 @@ pub(crate) fn search(
             let energy: f64 = stats
                 .cells
                 .iter()
-                .map(|cell| Normal::new(stats.window, cell).energy)
+                .map(|cell| cell.energy(stats.window))
                 .sum::<f64>()
                 * stats.row_step as f64;
             (index, stats, energy)

@@ -1,9 +1,27 @@
-//! H.264 4×4 intra samples and the packed adjacent averages from libavc.
+//! H.264 4×4 intra samples and the packed adjacent averages from libavc,
+//! and the encoder's mode ranking: the SATD of all nine predictions of a
+//! block in one call ([`Kernels::satd_all`]).
+//!
+//! The vector kernels score the eight modes other than DC side by side, one
+//! mode per 16-bit lane and one register per sample position, so every
+//! Hadamard butterfly is a plain add or subtract between registers and the
+//! eight costs come out in one register with no per-mode reduction. Each
+//! prediction sample is a byte of the 48-byte source `[line, pairs,
+//! triples]` (the raw border and the prepared averages, [`LANE_SOURCES`]),
+//! gathered by table lookups. DC, a constant, is scored on its own. The last
+//! butterfly stage is never formed: `|a + b| + |a − b| = 2 max(|a|, |b|)`,
+//! so the sum of the maxima is the normalised 4×4 SATD (`(sum + 1) >> 1` of
+//! an even sum) exactly.
 
-#[cfg(target_arch = "x86_64")]
-mod axial_avx2;
 #[cfg(target_arch = "aarch64")]
-mod axial_neon;
+#[path = "four/satd_neon.rs"]
+mod satd_neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[path = "four/satd_wasm.rs"]
+mod satd_wasm;
+#[cfg(target_arch = "x86_64")]
+#[path = "four/satd_x86.rs"]
+mod satd_x86;
 
 use crate::Isa;
 
@@ -125,12 +143,7 @@ impl H264Intra4x4Edges {
 
     #[inline]
     fn plain(&self, mode: u8) -> [u8; 16] {
-        let line = &self.line;
-        match mode {
-            VERTICAL => core::array::from_fn(|i| line[TOP + i % 4]),
-            HORIZONTAL => core::array::from_fn(|i| line[LEFT - i / 4]),
-            _ => [self.dc(); 16],
-        }
+        plain_from(&self.line, mode, || self.dc())
     }
 
     fn dc(&self) -> u8 {
@@ -154,59 +167,31 @@ pub struct H264Intra4x4Refs {
     table: [u8; 32],
 }
 
-/// Try the three basic modes from one transformed source. The selected
-/// implementation requires both borders and leaves other blocks to the
-/// regular per-mode predictor.
-#[inline]
-pub(crate) fn axial_satd(
-    isa: Isa,
-    src: &nc_common::PlaneView<'_>,
-    refs: &H264Intra4x4Refs,
-) -> Option<[u32; 3]> {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    {
-        let kernel: unsafe fn(*const u8, usize, [u8; 4], [u8; 4]) -> [u32; 3] = match isa {
-            #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 | Isa::Avx512 => axial_avx2::axis_satd,
-            #[cfg(target_arch = "aarch64")]
-            isa if isa.has_neon() => axial_neon::axis_satd,
-            _ => return None,
-        };
-        let edges = &refs.edges;
-        if !(edges.has_top && edges.has_left) {
-            return None;
-        }
-        let block = crate::BlockSize::new(4, 4).expect("4x4 is a kernel size");
-        crate::dispatch::check_covers(block, src, "source");
-        let top = core::array::from_fn(|i| edges.line[TOP + i]);
-        let left = core::array::from_fn(|i| edges.line[LEFT - i]);
-        // SAFETY: the kernel matches the checked ISA and the source view
-        // covers four rows of four bytes.
-        Some(unsafe { kernel(src.data().as_ptr(), src.stride(), top, left) })
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        let _ = (isa, src, refs);
-        None
-    }
-}
-
 type PrepareFn = unsafe fn(&[u8; 16]) -> [u8; 32];
 type SelectFn = unsafe fn(&[u8; 32], usize) -> [u8; 16];
 type SingleFn = unsafe fn(&[u8; 16], usize) -> [u8; 16];
+/// The SATD of every mode's prediction against the 4×4 source (raster):
+/// `(source, line, table, dc)`.
+type SatdAllFn = unsafe fn(&[u8; 16], &[u8; 16], &[u8; 32], u8) -> [u32; COUNT as usize];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kernels {
     prepare: PrepareFn,
     select: SelectFn,
     single: SingleFn,
+    satd_all: SatdAllFn,
 }
 
 impl Kernels {
     pub(crate) fn for_isa(isa: Isa) -> Self {
         match isa {
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 | Isa::Avx512 => x86::KERNELS,
+            Isa::Avx2 => x86::KERNELS,
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx512 => Self {
+                satd_all: satd_x86::satd_all_icl,
+                ..x86::KERNELS
+            },
             #[cfg(target_arch = "aarch64")]
             isa if isa.has_neon() => neon::KERNELS,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -215,6 +200,7 @@ impl Kernels {
                 prepare: prepare_scalar,
                 select: select_scalar,
                 single: single_scalar,
+                satd_all: satd_all_scalar,
             },
         }
     }
@@ -244,12 +230,45 @@ impl Kernels {
         unsafe { (self.single)(&edges.line, usize::from(mode)) }
     }
 
+    /// The SATD of each mode's prediction (`dsp.satd` of a 4×4 block, by
+    /// `Intra4x4PredMode`) against the source block `src`. Modes the
+    /// neighbours do not allow get a value the caller must ignore.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 4×4.
+    #[inline]
+    pub(crate) fn satd_all(
+        &self,
+        src: &nc_common::PlaneView<'_>,
+        refs: &H264Intra4x4Refs,
+    ) -> [u32; COUNT as usize] {
+        let mut block = [0; 16];
+        for (y, row) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            row.copy_from_slice(&src.row(y)[..4]);
+        }
+        // SAFETY: the kernel belongs to the checked ISA and reads only its
+        // fixed-size arguments.
+        unsafe { (self.satd_all)(&block, &refs.edges.line, &refs.table, refs.edges.dc()) }
+    }
+
     #[inline]
     fn directional(&self, table: &[u8; 32], mode: u8) -> [u8; 16] {
         assert!(mode < COUNT, "invalid H.264 intra4 mode");
         // SAFETY: the mode and ISA are valid, and the prepared values occupy
         // exactly 32 bytes.
         unsafe { (self.select)(table, usize::from(mode)) }
+    }
+}
+
+/// The vertical, horizontal or (any other mode) DC prediction from the raw
+/// border `line`, the DC value from `dc`.
+#[inline]
+fn plain_from(line: &[u8; 16], mode: u8, dc: impl FnOnce() -> u8) -> [u8; 16] {
+    match mode {
+        VERTICAL => core::array::from_fn(|i| line[TOP + i % 4]),
+        HORIZONTAL => core::array::from_fn(|i| line[LEFT - i / 4]),
+        _ => [dc(); 16],
     }
 }
 
@@ -270,6 +289,148 @@ fn select_scalar(table: &[u8; 32], mode: usize) -> [u8; 16] {
 
 fn single_scalar(line: &[u8; 16], mode: usize) -> [u8; 16] {
     select_scalar(&prepare_scalar(line), mode)
+}
+
+/// The reference: each mode predicted and scored as `dsp.satd` scores it.
+fn satd_all_scalar(
+    src: &[u8; 16],
+    line: &[u8; 16],
+    table: &[u8; 32],
+    dc: u8,
+) -> [u32; COUNT as usize] {
+    core::array::from_fn(|mode| {
+        let mode = mode as u8;
+        let pred = if mode <= DC {
+            plain_from(line, mode, || dc)
+        } else {
+            select_scalar(table, usize::from(mode))
+        };
+        crate::pixel::scalar::satd_tiled::<4>(src, 4, &pred, 4, 4, 4)
+    })
+}
+
+/// The modes the vector kernels score side by side, by lane: all but DC.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const LANE_MODES: [u8; 8] = [
+    VERTICAL,
+    HORIZONTAL,
+    DIAGONAL_DOWN_LEFT,
+    DIAGONAL_DOWN_RIGHT,
+    VERTICAL_RIGHT,
+    HORIZONTAL_DOWN,
+    VERTICAL_LEFT,
+    HORIZONTAL_UP,
+];
+
+/// Lanes of the vector kernels: one per mode of [`LANE_MODES`].
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const LANES: usize = LANE_MODES.len();
+
+/// For each lane and raster sample position, the byte of the 48-byte source
+/// `[line, pairs, triples]` the lane mode's prediction takes there.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const LANE_SOURCES: [[u8; 16]; LANES] = {
+    let mut table = [[0; 16]; LANES];
+    let mut lane = 0;
+    while lane < LANES {
+        let mode = LANE_MODES[lane];
+        let mut i = 0;
+        while i < 16 {
+            table[lane][i] = match mode {
+                VERTICAL => (TOP + i % 4) as u8,
+                HORIZONTAL => (LEFT - i / 4) as u8,
+                _ => 16 + DIRECTIONAL[mode as usize][i],
+            };
+            i += 1;
+        }
+        lane += 1;
+    }
+    table
+};
+
+/// A register of 16-bit lanes, one per lane mode, of one sample position.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+trait PositionLanes: Copy {
+    /// Lane-wise wrapping add.
+    fn add(self, other: Self) -> Self;
+    /// Lane-wise wrapping subtract.
+    fn sub(self, other: Self) -> Self;
+}
+
+/// One Hadamard butterfly: the sum and the difference.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(clippy::inline_always, reason = "as `hadamard_two_rows`")]
+#[inline(always)]
+fn butterfly<V: PositionLanes>(a: V, b: V) -> (V, V) {
+    (a.add(b), a.sub(b))
+}
+
+/// The Hadamard butterflies of the eight positions `k = 4y + x` of two
+/// rows: over x (`k ^ 1`, `k ^ 2`), then y (`k ^ 4`). Written out, so the
+/// three stages are register adds and subtracts with no loop or index.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into the target-feature kernels, whose ISA the lane methods need"
+)]
+#[inline(always)]
+fn hadamard_two_rows<V: PositionLanes>(r: [V; 8]) -> [V; 8] {
+    let [p0, p1, p2, p3, p4, p5, p6, p7] = r;
+    let ((p0, p1), (p2, p3), (p4, p5), (p6, p7)) = (
+        butterfly(p0, p1),
+        butterfly(p2, p3),
+        butterfly(p4, p5),
+        butterfly(p6, p7),
+    );
+    let ((p0, p2), (p1, p3), (p4, p6), (p5, p7)) = (
+        butterfly(p0, p2),
+        butterfly(p1, p3),
+        butterfly(p4, p6),
+        butterfly(p5, p7),
+    );
+    let ((p0, p4), (p1, p5), (p2, p6), (p3, p7)) = (
+        butterfly(p0, p4),
+        butterfly(p1, p5),
+        butterfly(p2, p6),
+        butterfly(p3, p7),
+    );
+    [p0, p1, p2, p3, p4, p5, p6, p7]
+}
+
+/// The nine costs in mode order from the eight lane costs and DC's.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline]
+fn mode_order(lanes: [u32; LANES], dc: u32) -> [u32; COUNT as usize] {
+    let [v, h, ddl, ddr, vr, hd, vl, hu] = lanes;
+    [v, h, dc, ddl, ddr, vr, hd, vl, hu]
 }
 
 #[cfg(any(

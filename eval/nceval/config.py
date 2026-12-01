@@ -81,7 +81,7 @@ def find_tool(name: str, paths: Paths | None = None) -> Path:
 #: The reference-encoder builds the speed charts time, per timing machine, relative to
 #: the data root: tools/anchors/build_anchors.sh --opt installs (each encoder with the
 #: LTO and PGO its own build offers; docs/PROCEDURES.md "Reference builds"). This is the
-#: one place that switches every timing tool (aws_timing.py, fixedqp_timing.py,
+#: one place that switches every timing tool (aws_timing.py,
 #: release.py) to another build. The Jetson keeps the board's own build (its gcc
 #: predates x265's SVE2 kernels, which its Cortex-A78AE lacks anyway). Quality encodes
 #: (on x86) run QUALITY_MACHINE's build too (cbr.anchor_tool, `openh264_harness`), so a

@@ -38,6 +38,8 @@ import { Panel } from './panel.js';
 import { Comparison } from './pipeline.js';
 import { ViewZoom } from './view-zoom.js';
 import { Layout } from './layout.js';
+import { PictureMirror } from './mirror.js';
+import { OPENING_STREAM, SHOWCASES } from './showcases.js';
 import { AnalysisController } from './analysis-view.js';
 import { FrameSource } from './capture.js';
 import { ViewSources } from './exact-source.js';
@@ -50,19 +52,26 @@ import { parseDemoQuery, parseSceneQuery } from './deep-link.js';
 import { trace, traceTail } from './trace.js';
 import { buildReport, clipSeconds, formatReport, sha256 } from './debug-report.js';
 import { download } from './streams.js';
-import { BUILD, SIMD128 } from './wasm.js';
+import { BUILD, SIMD128, compiledModule } from './wasm.js';
 import { SpeedHint } from './speed-hint.js';
 
+// The codec module (the largest download) starts downloading and compiling now,
+// beside the stream list, the clip and the stream, not after them (wasm.js keeps
+// the one compile; a failure is retried at the start, which reports it).
+compiledModule().catch(() => {});
 const $ = selector => document.querySelector(selector);
-const pauseButton = $('#pause'), stepButton = $('#step');
+const pauseButton = $('#pause'), stepButton = $('#step'), stepBackButton = $('#step-back'), keysButton = $('#keys');
+/** Enable or disable the step buttons; a step back only on an exact source (a live one cannot rewind). */
+function setStepDisabled(disabled) {
+  stepButton.disabled = disabled;
+  stepBackButton.disabled = disabled || !exact;
+}
 const video = $('#input-video'), notice = $('#notice');
 // The scalar module (wasm.js) works everywhere but is much slower: say why the page is slow.
 $('#build-note').hidden = SIMD128;
 // A change restarts the comparison this long after the last change of a burst.
 const RESTART_DELAY_MS = 300;
-// The opening comparison: a pre-encoded x264 stream in A, and B matched to it
-// live (nanocodec H.264 Default at its size, frame rate and bitrate).
-const OPENING_STREAM = 'xiph-four-people-x264-medium-854x480-30fps-400k';
+// The opening comparison: x264 medium in A, B matched to it live (showcases.js OPENING_STREAM).
 // `?views=live` opens instead on two live views at the panels' defaults (H.264
 // and AV1, 854x480, 15 fps, 300 kbps) on DEFAULT_CLIP: the page tests that
 // measure live encoders start there.
@@ -119,10 +128,41 @@ const panels = ['A', 'B'].map((letter, i) => {
   }, display);
   return panel;
 });
+// B's metrics say how it compares with A's (deltas.js).
+panels[1].compareTo = panels[0];
 const speedHint = new SpeedHint($('#speed-hint'), applyLighter);
 // Zoom and pan shared by both views (view-zoom.js); the analysis layers draw through it.
 const zoom = new ViewZoom(panels, { onChange: () => analysis.zoomChanged(), onTap: (panel, event) => analysis.tapped(panel, event) });
-const layout = new Layout($('#layout'), $('#versions'), () => zoom.show());
+// Each view can show the other's picture over its own (mirror.js): the A/B flip and the wipe.
+const mirrors = panels.map(panel => new PictureMirror(panel));
+// The A/B flip: null, or the letter both views show ('A' or 'B'); `flipKey`: the key held and when it went down.
+let flip = null, flipKey = null;
+/** A key press shorter than this (ms) keeps the flip on until the next tap; a longer one is a hold. */
+const FLIP_TAP_MS = 250;
+/** Show the flip, else the wipe (B over A right of the divider), else each view's own picture. */
+function showMirrors() {
+  const [a, b] = panels, [onA, onB] = mirrors;
+  if (flip === 'A') { onB.show(a, { label: 'Showing A' }); onA.hide(); return; }
+  if (flip === 'B') { onA.show(b, { label: 'Showing B' }); onB.hide(); return; }
+  onB.hide();
+  // The layout's class, not `layout`: the Layout calls this while it is being made.
+  if ($('#versions').classList.contains('layout-wipe')) onA.show(b, { wipe: true, label: 'B' }); else onA.hide();
+}
+/** A 1 or 2 key went down: flip to that letter (a second tap of a kept flip ends it). */
+function flipDown(letter, event) {
+  if (event.repeat) return;
+  flipKey = { letter, at: performance.now(), kept: flip === letter };
+  flip = letter; showMirrors();
+}
+/** The flip key came up: a hold ends; a tap keeps the flip, or ends one already kept. */
+function flipUp(event) {
+  const letter = { 1: 'A', 2: 'B' }[event.key];
+  if (!flipKey || letter !== flipKey.letter) return;
+  const tap = performance.now() - flipKey.at < FLIP_TAP_MS;
+  if (!tap || flipKey.kept) flip = null;
+  flipKey = null; showMirrors();
+}
+const layout = new Layout($('#layout'), $('#versions'), () => { zoom.show(); showMirrors(); });
 // Coding-tool overlays and statistics (analysis-view.js); off until switched on.
 const analysis = new AnalysisController($('#analysis-toggle'), $('#analysis'), $('#versions'), panels, {
   onEnabled: () => analysisSwitched(), zoom,
@@ -160,7 +200,7 @@ async function sourceState(loopLength) {
   const base = { kind, path: kind === 'camera' ? 'webcam, sampled live' : exact ? 'exact: decoded frame by frame' : 'sampled while the video plays',
     loopLength: Number.isFinite(loopLength) ? loopLength : null };
   if (kind === 'clip') {
-    const files = [...new Set(panels.map(panel => panel.current.rendition))];
+    const files = [...new Set(panels.map(panel => panel.current?.rendition).filter(Boolean))];
     const renditions = await Promise.all(files.map(async name => {
       const decoded = exact?.entries.find(entry => entry.url.endsWith(`/${name}`))?.source.clip;
       const bytes = decoded?.bytes ?? new Uint8Array(await (await fetch(`clips/${name}`)).arrayBuffer());
@@ -220,8 +260,10 @@ function stop(keepSource = false) {
   ++generation; clearTimeout(timer);
   switchWanted = false; switchBusy = false;
   comparison?.terminate(); comparison = null; speedHint.clear();
+  // The staged video pictures are released; a restart on a sampled source stages new ones.
+  frames.release();
   running = false; preparing = false; paused = false; pausing = false; ended = false; seekTo = null;
-  pauseButton.disabled = true; setPauseButton('Pause', false); stepButton.disabled = true;
+  pauseButton.disabled = true; setPauseButton('Pause', false); setStepDisabled(true);
   $("#keyframe").disabled = true;
   document.body.classList.remove('running');
   $('#runtime-label').textContent = 'WASM encode + decode';
@@ -240,7 +282,7 @@ function enterPause() {
   pausing = false; paused = true; seekTo = null; pausedAt = performance.now(); clearTimeout(timer);
   if (!exact && kind !== 'scene') video.pause();
   showPlayback();
-  stepButton.disabled = !exact && !frames.canStep;
+  setStepDisabled(!exact && !frames.canStep);
 }
 /** Play on: from the paused instant, or from where a seek has got to (a step back still to start is dropped). */
 async function resume() {
@@ -248,7 +290,7 @@ async function resume() {
   pendingSeek = null;
   if (seekTo !== null) { seekTo = null; showPlayback(); return; }
   if (!paused) return;
-  pauseButton.disabled = true; stepButton.disabled = true;
+  pauseButton.disabled = true; setStepDisabled(true);
   await play(pausedAt);
 }
 /** Play on from the instant on screen, held since `heldAt` (performance.now()). */
@@ -262,7 +304,7 @@ async function play(heldAt) {
     // Wall-clock sources continue from the instant on screen.
     frames.started = now - tickMs(lastTick + 1);
     paused = false; nextDeadline = now;
-    pauseButton.disabled = false; showPlayback();
+    pauseButton.disabled = false; setStepDisabled(false); showPlayback();
     scheduleFrame(token);
   } catch (error) { if (token === generation) fail(error); }
 }
@@ -277,7 +319,7 @@ function analysisSwitched() {
   if (!comparison.canSwitchDecoders) { trace('analysis switch restarts: a view is past its re-decode limit'); settingsChanged('analysis'); return; }
   trace('analysis switch', analysis.enabled ? 'on' : 'off', paused ? 'paused' : 'playing');
   switchWanted = true;
-  pauseButton.disabled = true; stepButton.disabled = true;
+  pauseButton.disabled = true; setStepDisabled(true);
   $('#runtime-label').textContent = 'Switching decoders…';
   switchDecodersWhenIdle();
 }
@@ -302,7 +344,7 @@ async function switchDecodersWhenIdle() {
   switchWanted = comparison.decodersStale;
   if (switchWanted) { switchDecodersWhenIdle(); return; }
   if (playing) { await play(heldAt); return; }
-  pauseButton.disabled = false; stepButton.disabled = !exact && !frames.canStep;
+  pauseButton.disabled = false; setStepDisabled(!exact && !frames.canStep);
   $('#runtime-label').textContent = 'Paused';
 }
 /**
@@ -344,7 +386,7 @@ function nextCodedTick(after) {
   return tick;
 }
 /** Release pictures that will not be sent. */
-function closeShots(shots) { for (const shot of shots) shot.picture.close?.(); }
+function closeShots(shots) { for (const shot of shots) Promise.resolve(shot.picture).then(picture => picture.close(), () => {}); }
 /** The largest view size, at which the scene is drawn. */
 function largestView() {
   const largest = panels.map(p => p.current).reduce((a, b) => (b.width > a.width ? b : a));
@@ -384,13 +426,13 @@ function seek(target) {
 async function stepLive(target) {
   if (!paused || stepping || comparison.full || !frames.canStep) return;
   const token = generation;
-  stepping = true; stepButton.disabled = true;
+  stepping = true; setStepDisabled(true);
   try {
     const shown = await frames.advanceTo(target);
     if (token === generation) capture(shown);
   } catch (error) { if (token === generation) fail(error); }
   stepping = false;
-  if (token === generation && paused && !switchWanted) stepButton.disabled = false;
+  if (token === generation && paused && !switchWanted) setStepDisabled(false);
   switchDecodersWhenIdle();
 }
 /** Back to the source's start (paused: its first instant every view shows), else playing from it. */
@@ -400,6 +442,8 @@ function home() {
 }
 /** Space, K or the Pause button: play, pause, or start again once ended. */
 function togglePlayback() {
+  // While the decoders switch (analysis), as the Pause button is disabled meanwhile.
+  if (switchWanted || switchBusy) return;
   if (ended) start(); else if (heldTick() !== null && !pausing) resume(); else pause();
 }
 function fail(error) {
@@ -503,12 +547,14 @@ function viewSourceUrls() {
   return panels.map(panel => (kind === 'clip' ? clipUrl(clip, panel.current.height) : kind === 'file' ? fileUrl : kind === 'scene' ? `scene:${sceneId}` : kind));
 }
 /** The exact sources for the current clip, file or scene, reused while they are the same (null: none). */
-async function openExact() {
+async function openExact(token) {
   const urls = viewSourceUrls(), identity = urls.join(' ');
   if (exactFor === identity) return exact;
-  exact?.close();
-  exact = kind === 'camera' ? null : await ViewSources.open(kind, urls, { fps: kind === 'clip' ? clip.fps : null, loops: kind === 'clip', scene: sceneId });
-  exactFor = identity;
+  exact?.close(); exact = null; exactFor = null;
+  const opened = kind === 'camera' ? null : await ViewSources.open(kind, urls, { fps: kind === 'clip' ? clip.fps : null, loops: kind === 'clip', scene: sceneId });
+  // A newer start opened (or is opening) its own: this one's decoders are closed, not kept.
+  if (token !== generation) { opened?.close(); return null; }
+  exact = opened; exactFor = identity;
   return exact;
 }
 async function prepareSource(token) {
@@ -516,7 +562,8 @@ async function prepareSource(token) {
     if (fileUrl) URL.revokeObjectURL(fileUrl);
     fileUrl = URL.createObjectURL(file); loadedSource = null;
   }
-  if (await openExact()) { video.pause(); return; }
+  if (await openExact(token)) { video.pause(); return; }
+  if (token !== generation) return;
   if (kind === 'scene') return;
   if (kind === 'camera') {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires HTTPS or localhost and a browser with camera support. You can still use the test scene or a video file.');
@@ -575,9 +622,8 @@ async function start() {
   for (const panel of panels) { panel.reset(panel.config()); panel.analysis.reset(); }
   describeViews();
   try {
-    await prepareSource(token);
-    if (token !== generation) return;
-    await Promise.all(panels.map(panel => panel.prepare()));
+    // The source (a clip's file) and the pre-encoded streams load side by side.
+    await Promise.all([prepareSource(token), ...panels.map(panel => panel.prepare())]);
     if (token !== generation) return;
     if (!exact) frames.reset(kind, kind === 'clip' ? clip.fps : SOURCE_FPS, sceneId);
     const loopLength = (exact ?? frames).loopLength;
@@ -604,7 +650,8 @@ async function start() {
     await comparison.start();
     if (token !== generation) return;
     pendingRateChange = false;
-    $("#keyframe").disabled = false; pauseButton.disabled = false;
+    // The step buttons work while playing too: the first press pauses (as → does).
+    $("#keyframe").disabled = false; pauseButton.disabled = false; setStepDisabled(false);
     running = true; preparing = false; delivered = 0; firstDeliveredAt = 0; lastTick = -1; nextDeadline = clockOrigin = performance.now();
     if (seekTo !== null) { seekTo = seekTarget(seekTo); trace('seek', seekTo, 'after restart'); }
     document.body.classList.add('running'); showPlayback();
@@ -682,7 +729,8 @@ function finishFrame(token, results, originals, tick) {
   const session = $('#session-stats');
   session.textContent = `${delivered} frames compared · ${deliveryRate.toFixed(1)} fps${exact ? pace(deliveryRate) : limit(deliveryRate)}${
     exact || kind === 'camera' ? '' : ` · ${APPROXIMATE}`}`;
-  if (deliveryRate) session.title = stageLine(deliveryRate);
+  // The full line too: a wide screen shows it on one line, cut short where it is long (styles.css).
+  session.title = deliveryRate ? `${session.textContent}\n${stageLine(deliveryRate)}` : session.textContent;
   speedHint.update(panels.map(panel => ({ letter: panel.letter, config: panel.current, encodeMs: panel.stageTimes().encode, frames: panel.count })),
     Boolean(exact));
   scheduleFrame(token);
@@ -729,8 +777,11 @@ function pipelineState() {
   const deliveryRate = delivered > 1 ? (delivered - 1) * 1000 / Math.max(now - firstDeliveredAt, 1) : 0;
   return { deliveredFps: deliveryRate, targetFps: targetFps(), stages: stages(), summary: deliveryRate ? stageLine(deliveryRate) : null };
 }
-/** The source changed (or the clip): stop at once, and restart on it (a video file once one is chosen). */
-function sourceChanged(next) {
+/**
+ * The source changed (or the clip): stop at once, and restart on it (a video file once one is
+ * chosen). `now`: start at once instead of after RESTART_DELAY_MS (the page's opening: no burst to wait out).
+ */
+function sourceChanged(next, now = false) {
   // A held comparison stays paused, on the new source's first frame.
   const held = heldTick() !== null;
   stop(); kind = next; message();
@@ -743,7 +794,7 @@ function sourceChanged(next) {
   const speed = clip.speed ? ` · plays ${clip.speed.toFixed(2)}× real time (retimed to 30 fps)` : '';
   const scene = sceneById(sceneId);
   const names = { clip: `${clip.film} · ${clip.title}${speed}`, scene: `${scene.name} · ${scene.tip}`, camera: 'Webcam', file: file?.name || 'Choose a local video file' };
-  $('#source-name').textContent = names[kind];
+  $('#source-name').textContent = names[kind]; $('#source-name').title = names[kind];
   // Only the chosen source's picker shows; each keeps its choice while hidden, and keeps its
   // space (styles.css .clip-choice), so the views do not move.
   for (const [element, shown] of [[clipPicker, kind === 'clip'], [scenePicker, kind === 'scene'], [clipCredit, kind === 'clip']]) {
@@ -753,9 +804,15 @@ function sourceChanged(next) {
   clipCredit.textContent = clip.credit; clipCredit.title = clip.notice ?? '';
   $('#session-stats').textContent = 'Starting…';
   describeViews();
-  scheduleRestart(`source ${kind}`);
+  if (now) start(); else scheduleRestart(`source ${kind}`);
 }
-for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => { sourceChanged(button.dataset.source); if (kind === 'file') $('#file').click(); });
+// Video file: the comparison changes only once a file is chosen (cancelling the picker keeps the
+// current one), unless a file was chosen before, which plays again while the picker is open.
+for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => {
+  if (button.dataset.source !== 'file') { sourceChanged(button.dataset.source); return; }
+  if (file && kind !== 'file') sourceChanged('file');
+  $('#file').click();
+});
 const clipPicker = $('#clip'), clipCredit = $('#clip-credit');
 for (const group of CLIP_GROUPS) {
   const optgroup = document.createElement('optgroup'); optgroup.label = group;
@@ -768,6 +825,21 @@ const scenePicker = $('#scene');
 for (const { id, name, tip } of SCENES) { const option = new Option(name, id, false, id === sceneId); option.title = tip; scenePicker.append(option); }
 scenePicker.addEventListener('change', () => { sceneId = sceneById(scenePicker.value).id; sourceChanged('scene'); });
 $('#file').addEventListener('change', event => { const selected = event.target.files[0]; if (selected) { file = selected; sourceChanged('file'); } });
+// A video file dropped anywhere on the page becomes the source, as the file chooser's.
+const droppedVideo = event => [...(event.dataTransfer?.items ?? [])].some(item => item.kind === 'file' && item.type.startsWith('video/'));
+document.addEventListener('dragover', event => {
+  if (!droppedVideo(event)) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', event => { if (!event.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', event => {
+  document.body.classList.remove('dropping');
+  const dropped = [...(event.dataTransfer?.files ?? [])].find(f => f.type.startsWith('video/'));
+  if (!dropped) return;
+  event.preventDefault();
+  file = dropped; sourceChanged('file');
+});
 $('#keyframe').addEventListener('click', () => {
   if (!running) return;
   comparison.requestKeyframes();
@@ -776,8 +848,11 @@ $('#keyframe').addEventListener('click', () => {
 // Debug report: a dialog asks whether to embed the coded streams, then the report downloads.
 const debugDialog = $('#debug-dialog');
 $('#debug-report').addEventListener('click', () => debugDialog.showModal());
-// A choice in the More menu closes it.
-for (const item of document.querySelectorAll('.more-menu button')) item.addEventListener('click', () => { $('details.more').open = false; });
+// A choice in the More menu closes it, and so do a click elsewhere and Escape.
+const moreMenu = $('details.more');
+for (const item of document.querySelectorAll('.more-menu button')) item.addEventListener('click', () => { moreMenu.open = false; });
+document.addEventListener('pointerdown', event => { if (moreMenu.open && !moreMenu.contains(event.target)) moreMenu.open = false; });
+moreMenu.addEventListener('keydown', event => { if (event.key === 'Escape' && moreMenu.open) { moreMenu.open = false; moreMenu.querySelector('summary').focus(); } });
 debugDialog.addEventListener('close', () => {
   if (debugDialog.returnValue !== 'download') return;
   downloadReport($('#debug-streams').checked).catch(error => message(`Debug report failed: ${error.message}`));
@@ -787,6 +862,7 @@ window.addEventListener('error', event => trace('page error', event.message));
 window.addEventListener('unhandledrejection', event => trace('unhandled rejection', event.reason?.message ?? String(event.reason)));
 pauseButton.addEventListener('click', togglePlayback);
 stepButton.addEventListener('click', () => stepBy(1));
+stepBackButton.addEventListener('click', () => stepBy(-1));
 // Keyboard shortcuts (shortcuts.js), listed by `?` and in the Pause button's tooltip.
 const keysHelp = $('#keys-help');
 keysHelp.innerHTML = SHORTCUTS.map(({ keys, help }) => `<span>${keys.map(key => `<kbd>${key}</kbd>`).join(' ')} ${help}</span>`).join('');
@@ -803,14 +879,19 @@ const SHORTCUT_ACTIONS = {
     layoutPicker.dispatchEvent(new Event('change'));
   },
   analysis: () => $('#analysis-toggle').click(),
-  help: () => { keysHelp.hidden = !keysHelp.hidden; },
+  flipA: event => flipDown('A', event), flipB: event => flipDown('B', event),
+  help: () => { keysHelp.hidden = !keysHelp.hidden; keysButton.setAttribute('aria-expanded', String(!keysHelp.hidden)); },
 };
+keysButton.addEventListener('click', () => SHORTCUT_ACTIONS.help());
 document.addEventListener('keydown', event => {
   const action = document.querySelector('dialog[open]') ? null : shortcutFor(event);
   if (!action) return;
   event.preventDefault();
-  SHORTCUT_ACTIONS[action]();
+  SHORTCUT_ACTIONS[action](event);
 });
+document.addEventListener('keyup', flipUp);
+// A flip held while the page loses focus never sees its key come up: it ends.
+window.addEventListener('blur', () => { if (flipKey) { flip = null; flipKey = null; showMirrors(); } });
 video.addEventListener('error', () => { if (running) fail('The input video could not be read.'); });
 window.addEventListener('pagehide', () => { stop(); if (fileUrl) URL.revokeObjectURL(fileUrl); });
 // A hidden tab stops the comparison (and the camera); it restarts when shown again.
@@ -841,9 +922,42 @@ async function openLink() {
       trace('linked stream unavailable', error.message);
     }
   }
-  if (!shown) panels[0].showOriginal();
   panels[1].applyLink(link);
+  // Without a stream, A shows the original at B's linked size and rate, so the two compare directly.
+  if (!shown) panels[0].showOriginal(panels[1].config());
   return true;
+}
+/**
+ * Set up showcase `showcase` (showcases.js): both views, analysis and its layers, on a
+ * sample clip (a stream's own); then the comparison restarts on it, as any change does.
+ */
+async function applyShowcase(showcase) {
+  trace('showcase', showcase.id);
+  for (const [i, view] of showcase.views.entries()) {
+    const panel = panels[i];
+    if (view.stream) {
+      await panel.showStream(view.stream);
+      clip = clipById(panel.reference.clip); clipPicker.value = clip.id;
+    } else if (view.original) panel.showOriginal();
+    else if (view.live) {
+      panel.applyLink(view.live);
+      panel.useSpatialLayers(view.live.spatialLayers ?? 1);
+      panel.useLinkMode(view.live.link ?? 'bitstream');
+    }
+  }
+  showcase.views.forEach((view, i) => { if (view.match) panels[i].match(matchingSettings(panels[1 - i].reference)); });
+  const layers = showcase.analysis ?? [];
+  if (layers.length) analysis.showLayers(layers);
+  if (analysis.enabled !== Boolean(layers.length)) analysis.setEnabled(Boolean(layers.length));
+  // On a sample clip: the one of a stream shown, else the clip picked.
+  sourceChanged('clip');
+}
+const showcaseBar = $('#showcases');
+for (const showcase of SHOWCASES) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = 'showcase'; button.textContent = showcase.label; button.title = showcase.tip;
+  button.addEventListener('click', () => applyShowcase(showcase).catch(error => message(`Showcase: ${error.message}`)));
+  showcaseBar.append(button);
 }
 /** The opening comparison (a results link, else OPENING_STREAM), then the first start. */
 async function openPage() {
@@ -851,7 +965,7 @@ async function openPage() {
   const linkedScene = SCENES.find(scene => scene.id === parseSceneQuery(location.search));
   if (linkedScene) { sceneId = linkedScene.id; scenePicker.value = sceneId; }
   const opening = linkedScene ? 'scene' : 'clip';
-  if (await openLink()) { sourceChanged(opening); return; }
+  if (await openLink()) { sourceChanged(opening, true); return; }
   if (!LIVE_VIEWS && !linkedScene) {
     try {
       await panels[0].showStream(OPENING_STREAM);
@@ -862,6 +976,6 @@ async function openPage() {
       panels[0].goLive();
     }
   }
-  sourceChanged(opening);
+  sourceChanged(opening, true);
 }
 openPage();

@@ -64,6 +64,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import shlex
@@ -256,6 +257,16 @@ class Layout:
 
     def log(self, name: str) -> str:
         return f"{self.root}/{name}.log"
+
+
+#: Jobs started by this process so far: two in the same second (rebaseline.py's dry run
+#: plans several) would otherwise share a stage directory (FileExistsError, 2026-12-01).
+_JOB_SEQUENCE = itertools.count()
+
+
+def job_stamp() -> str:
+    """A job's unique name, `YYYYMMDD-HHMMSS-SEQ-PID` (the pid last: sweep_staging reads it)."""
+    return f"{time.strftime('%Y%m%d-%H%M%S')}-{next(_JOB_SEQUENCE)}-{os.getpid()}"
 
 
 def warm_layout(job: str) -> Layout:
@@ -924,7 +935,7 @@ def prune_cloud_points_due(now: float | None = None) -> int:
 
 
 def sweep_staging(root: Path = None) -> int:
-    """Remove the staging and download directories (`stage-STAMP-PID`, `back-STAMP-PID`)
+    """Remove the staging and download directories (`stage-STAMP-PID`, `back-STAMP-PID`; STAMP from job_stamp)
     of jobs whose process is gone (killed before its cleanup); returns bytes freed."""
     root = root or STAGE_ROOT
     freed = 0
@@ -1335,7 +1346,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                              f"written); the rest: " + gpuscore.refusal("; ".join(left)))
         return done[0] if not batch else {"results": done}
     warm = session_factory is None and not getattr(args, "cold", False)
-    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    stamp = job_stamp()
     layout = warm_layout(stamp) if warm else Layout()
     runs = [plan(Command.parse(c), i if batch else None, layout)
             for i, c in enumerate(commands)]
@@ -1491,7 +1502,7 @@ def encode_rounds(args: argparse.Namespace, requests: list[dict],
     boxes for a 26-screen batch): the commands encode-only side by side on one warm box,
     each one's streams pulled into its own prebuilt directory as they finish. Returns the
     session's facts, also appended to `args.rounds_log`."""
-    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    stamp = job_stamp()
     layout = warm_layout(stamp)
     runs = [plan(Command.parse(r["command"]), i, layout) for i, r in enumerate(requests)]
     for run in runs:

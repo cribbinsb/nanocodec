@@ -982,6 +982,65 @@ mod tests {
         }
     }
 
+    /// The compressed header's mode flags with and without updates are one
+    /// walk of the slots: a switchable inter frame with 1/8 vectors carries
+    /// the four 1/8-bit flags last, and the decoder reads an update of the
+    /// very last one (before 2026-12-01 the no-update path left those four
+    /// flags out, decoding only because the writer's zero padding reads as
+    /// "no update").
+    #[test]
+    fn high_precision_flags_end_the_compressed_header() {
+        use crate::recorder::MODE_SLOTS;
+        let written = crate::header::FrameHeader {
+            key: false,
+            error_resilient: true,
+            context_index: 0,
+            refresh_context: false,
+            width: 64,
+            height: 48,
+            ref_slots: [0; 3],
+            size_from_ref: Some(0),
+            refresh: 0b1,
+            filter_level: 0,
+            sharpness: 0,
+            interp_filter: None,
+            allow_hp: true,
+            base_q_idx: 99,
+            segmentation: WrittenSegmentation::disabled(SegmentFeatures::default()),
+            chroma_delta_q: 0,
+            colour: crate::header::ColourSpace::default(),
+        };
+        let coef = crate::tables::COEFFICIENTS;
+        let updates = CoefUpdates {
+            coef,
+            sent: [false; 4],
+        };
+        let old = crate::recorder::mode_slot_probs(&FrameContext::default());
+        let mut new = old;
+        new[MODE_SLOTS - 1] = 201;
+        let compressed = written.write_compressed_with_modes(&coef, &updates, Some((&old, &new)));
+        let packet = written.write(compressed.len());
+        let mut state = HeaderState {
+            slot_sizes: [None; SLOTS],
+            loop_filter: LoopFilter::default(),
+            segmentation: Segmentation::default(),
+        };
+        state.slot_sizes[0] = Some((64, 48));
+        let parsed = FrameHeader::parse(&packet, &state).unwrap();
+        assert!(parsed.allow_hp && parsed.filter.is_none());
+        let mut fc = FrameContext::default();
+        read_compressed(&compressed, &parsed, &mut fc).unwrap();
+        assert_eq!(fc.mv[1].hp, 201);
+        let mut expected = FrameContext::default();
+        expected.mv[1].hp = 201;
+        assert_eq!(fc, expected);
+        let unchanged = written.write_compressed(&coef, &updates);
+        assert_eq!(
+            unchanged,
+            written.write_compressed_with_modes(&coef, &updates, Some((&old, &old)))
+        );
+    }
+
     #[test]
     fn tile_columns_follow_the_superblock_count() {
         // 1920 wide: 30 superblocks allow up to 4 tile columns (log2 2).

@@ -324,6 +324,18 @@ impl ReuseTerm {
         }
     }
 
+    /// A fresh term with this one's settings (block quantizers, pricing,
+    /// key cells), for a new picture size: the per-cell history is laid out
+    /// for the old one.
+    #[must_use]
+    pub fn restarted(&self) -> Self {
+        Self {
+            price_base: self.price_base,
+            keys: self.keys,
+            ..Self::new(self.per_block)
+        }
+    }
+
     /// This term pricing refinements against the inter level on every
     /// frame (`persist.reuse_level_price`), or against the frame's own
     /// quantizer.
@@ -500,7 +512,7 @@ impl ReuseTerm {
             cells: std::mem::take(&mut self.offset_cells),
         };
         for &cell in &candidates {
-            let change = source_change(pre[cell].sad_prev);
+            let change = source_change(pre[cell].sad_prev());
             if frame.key {
                 let Some(price) = price(cell, change) else {
                     continue;
@@ -766,7 +778,7 @@ impl ReuseTerm {
                 self.error[cell] = f64::from(sse) / CELL_SAMPLES;
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
-                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev));
+                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev()));
                 self.follow(cell, before, change);
                 self.refresh(cell);
             }
@@ -888,7 +900,7 @@ impl ReuseTerm {
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
-        self.follow(cell, before, source_change(pre[cell].sad_prev));
+        self.follow(cell, before, source_change(pre[cell].sad_prev()));
         self.refresh(cell);
     }
 
@@ -1021,11 +1033,7 @@ mod tests {
     fn pre(sad_prev: &[u16]) -> PreAnalysis {
         let cells = sad_prev
             .iter()
-            .map(|&sad| BlockStats {
-                sad_prev: Some(sad),
-                is_static: true,
-                ..BlockStats::default()
-            })
+            .map(|&sad| BlockStats::new(0, 0, Some(sad), true))
             .collect();
         PreAnalysis {
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),
@@ -1059,6 +1067,13 @@ mod tests {
             restore,
             ..ReuseTerm::new(true)
         }
+    }
+
+    #[test]
+    fn a_restarted_term_keeps_its_settings() {
+        let term = ReuseTerm::new(true).level_priced(true).key_cells(2.0);
+        let restarted = term.restarted();
+        assert!(restarted.wants_key_bound() && restarted.prices_at_level());
     }
 
     #[test]

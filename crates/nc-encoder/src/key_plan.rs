@@ -17,6 +17,17 @@
 //!
 //! Bottom-up decision: the parent stays unless `intra_bias` · parent >
 //! 1000 · (children + split bits).
+//!
+//! Shapes (`planner.key_shape_ratio`): a planned leaf whose backend declares
+//! rectangular shapes for it (VVC's intra multi-type tree) becomes the
+//! cheapest shape whose estimate (its parts' leaf costs plus λ · its shape
+//! bits) is below the ratio times the leaf's. Why: the leaf cost sees where
+//! a block holds two textures or levels, which a rectangle separates at
+//! fewer partition bits than a quad split; the estimate costs a transform
+//! per part, against the full mode decision of a coded trial. With the key
+//! RD search (`planner.key_rd_split`) the planned shape is then coded
+//! against the leaf, so the ratio is the gate on which nodes get a shape
+//! trial: lower is fewer trials (a continuous threshold, as the margins).
 
 use nc_common::Picture;
 use nc_dsp::Dsp;
@@ -26,6 +37,7 @@ use crate::decision::source_variance;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{NodeMargins, Partition};
+use crate::shape::PartitionShape;
 
 /// Area (an 8x8 block) `planner.intra_flat_stop` is counted per.
 const FLAT_STOP_UNIT_AREA: usize = 64;
@@ -125,8 +137,13 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
         // superblock looked as cheap as a flat one and stayed 64x64 (AV1
         // low-light key frame: −6.5 dB for −24% bytes).
         let leaf_cost = may_be_leaf.then(|| self.leaf_cost(&node, margins));
-        if !can_split || leaf_cost.is_some_and(|cost| self.is_flat(&node, cost)) {
+        if leaf_cost.is_some_and(|cost| self.is_flat(&node, cost)) {
             return (leaf_cost.unwrap_or(0.0), Partition::Leaf(None));
+        }
+        if !can_split {
+            return leaf_cost.map_or((0.0, Partition::Leaf(None)), |cost| {
+                self.leaf_or_shape(&node, cost)
+            });
         }
         let mut split_cost = self.lambda()
             * self.params.split_rate_factor
@@ -141,7 +158,7 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
                 && self.params.intra_bias * cost <= 1000.0 * split_cost
             {
                 margins.note(&node, self.params.intra_bias * cost, 1000.0 * split_cost);
-                return (cost, Partition::Leaf(None));
+                return self.leaf_or_shape(&node, cost);
             }
             if child.x >= self.width || child.y >= self.height {
                 continue;
@@ -156,11 +173,49 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
         let (leaf, split) = (self.params.intra_bias * cost, 1000.0 * split_cost);
         if leaf <= split {
             margins.note(&node, leaf, split);
-            (cost, Partition::Leaf(None))
+            self.leaf_or_shape(&node, cost)
         } else {
             margins.note(&node, split, leaf);
             (split_cost, Partition::Split(Box::new(children)))
         }
+    }
+}
+
+impl<B: CodecBackend> KeyPlanner<'_, B> {
+    /// Planned leaf `node` (costing `leaf_cost`), or the backend's cheapest
+    /// rectangular shape of it where `planner.key_shape_ratio` takes one
+    /// (module doc "Shapes"). Only transform planning estimates shapes.
+    fn leaf_or_shape(&mut self, node: &Block, leaf_cost: f32) -> (f32, Partition) {
+        let ratio = self.params.key_shape_ratio;
+        if ratio <= 0.0 || self.mode != KeyPlanMode::Transform {
+            return (leaf_cost, Partition::Leaf(None));
+        }
+        let best = crate::backend::legal_shapes(&*self.backend, node)
+            .iter()
+            .map(|shape| (shape, self.shape_cost(node, shape)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match best {
+            Some((shape, cost)) if cost < ratio * leaf_cost => (
+                cost,
+                Partition::Shaped(shape, Box::new(std::array::from_fn(|_| None))),
+            ),
+            _ => (leaf_cost, Partition::Leaf(None)),
+        }
+    }
+
+    /// The estimated cost of coding `node` as `shape`: its parts' leaf
+    /// costs (each with its own partition bits, none for a shape's parts)
+    /// and λ times the shape's bits.
+    fn shape_cost(&mut self, node: &Block, shape: PartitionShape) -> f32 {
+        let parts = shape.parts(node);
+        let mut cost = self.lambda() * self.backend.shape_bits(node, shape);
+        for part in &parts[..shape.part_count()] {
+            cost += self
+                .backend
+                .intra_leaf_cost(self.source, part)
+                .expect("transform planning is resolved only for supporting backends");
+        }
+        cost
     }
 }
 

@@ -15,7 +15,7 @@
 // any format), so the receiver knows each frame's number and the frames it
 // predicts from, and drops what it cannot decode instead of handing it to the
 // decoder: what the view shows is what the decoder really outputs.
-import { NetworkEmulator, PERFECT_NETWORK, feedbackDelayMs, playoutDelayMs, roundTripMs } from './network.js';
+import { NetworkEmulator, PERFECT_NETWORK, UDP_IP_OVERHEAD_BYTES, feedbackDelayMs, playoutDelayMs, roundTripMs } from './network.js';
 
 /** The RFC 8285 extension id of the Dependency Descriptor, sender and receiver alike. */
 export const DEPENDENCY_DESCRIPTOR_ID = 1;
@@ -30,6 +30,8 @@ const WIRE_WINDOW_MS = 1000;
  * and the top-layer frame that predicts from it (two).
  */
 const FREEZE_FRAMES = 3;
+/** The recovery times kept for the strip's mean (the most recent). */
+const RECOVERIES_KEPT = 20;
 /** The timeline's lanes, top to bottom (link-panel.js draws them). */
 export const TIMELINE_LANES = {
   network: { label: 'Packet lost', colour: '#b45a4f' },
@@ -126,6 +128,7 @@ export class RtpLink {
       this.counts.framesDecoded += 1;
       if (this.freezeStart !== null) {
         this.recoveries.push(now - this.freezeStart);
+        if (this.recoveries.length > RECOVERIES_KEPT) this.recoveries.shift();
         this.event('receiver', this.freezeStart, { until: now });
         this.freezeStart = null;
       }
@@ -180,12 +183,12 @@ export class RtpLink {
   state(shownLayer) {
     const since = this.now - WIRE_WINDOW_MS;
     this.wire = this.wire.filter(w => w.at > since);
-    const wireBytes = this.wire.reduce((sum, w) => sum + w.bytes + 28, 0);
+    const wireBytes = this.wire.reduce((sum, w) => sum + w.bytes + UDP_IP_OVERHEAD_BYTES, 0);
     const n = this.network.stats;
     const events = this.events; this.events = [];
     if (this.freezeStart !== null) events.push({ lane: 'receiver', at: this.freezeStart, until: this.now });
     return { now: this.now, packetsSent: n.sent, packetsLost: n.lost + n.overflowed, packetsLate: this.receiver.late_packets,
       layerLoss: n.layers, wireKbps: wireBytes * 8 / WIRE_WINDOW_MS, frozen: this.freezeStart !== null, shownLayer,
-      recoveries: this.recoveries.slice(-20), ...this.counts, events };
+      recoveries: [...this.recoveries], ...this.counts, events };
   }
 }

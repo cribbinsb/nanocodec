@@ -112,6 +112,23 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
     }
 }
 
+/// The bits of luma mode `selected` of a `size` CU with MPM list
+/// `candidates`, without sub-partitions: a MIP prediction's flag and mode,
+/// or a direction's [`mode_bits`] after a zero `intra_mip_flag` when the
+/// SPS enables MIP (`mip_ctx`, its context).
+pub(crate) fn luma_mode_bits(
+    c: &Contexts,
+    (candidates, mip_ctx): ([u8; 6], Option<usize>),
+    selected: u8,
+    size: (usize, usize),
+) -> f32 {
+    let flag = |mip: bool| mip_ctx.map_or(0., |ctx| c.mip[ctx].bits(mip));
+    match crate::mip::Mip::of(selected) {
+        Some(mip) => flag(true) + crate::mip::mode_bins(size, mip.mode),
+        None => flag(false) + mode_bits(c, candidates, selected),
+    }
+}
+
 /// Exact bit cost of [`mode`] into `bits` without cloning all of [`Contexts`].
 #[inline]
 pub(crate) fn price_mode(
@@ -173,6 +190,11 @@ const SUBSTITUTE: i32 = 128;
 const fn chain_len(edge: usize) -> usize {
     2 * edge + 1
 }
+/// The samples of a `w` x `h` block's reference chain.
+const fn chain_len_of((w, h): (usize, usize)) -> usize {
+    2 * w + 2 * h + 1
+}
+
 /// Availability runs of a reference chain with edges of `edge` samples: a
 /// cell's worth of samples on each edge (at most `edge` / chroma cell, a
 /// chroma cell being half a luma one) and the corner.
@@ -188,23 +210,35 @@ struct Edges<const EDGE: usize> {
 }
 
 impl<const EDGE: usize> Edges<EDGE> {
-    /// The edges of an `n`-sample block from its reference `chain`
-    /// (bottom-left to top-right); past 2n each edge repeats its last
-    /// sample.
-    fn of(chain: &[i32], n: usize) -> Self {
+    /// The edges of a `w` x `h` block from its reference `chain` (bottom-left
+    /// to top-right: `2h` left samples, the corner, `2w` top samples); past
+    /// twice its side each edge repeats its last sample.
+    fn of(chain: &[i32], (w, h): (usize, usize)) -> Self {
+        let corner = 2 * h;
         let mut top = [0; EDGE];
-        top[..2 * n].copy_from_slice(&chain[2 * n + 1..=4 * n]);
-        top[2 * n..].fill(chain[4 * n]);
+        top[..2 * w].copy_from_slice(&chain[corner + 1..=corner + 2 * w]);
+        top[2 * w..].fill(chain[corner + 2 * w]);
         let mut left = [0; EDGE];
-        for (sample, &value) in left.iter_mut().zip(chain[..2 * n].iter().rev()) {
+        for (sample, &value) in left.iter_mut().zip(chain[..corner].iter().rev()) {
             *sample = value;
         }
-        left[2 * n..].fill(chain[0]);
+        left[corner..].fill(chain[0]);
         Self {
             top,
             left,
-            corner: chain[2 * n],
+            corner: chain[corner],
         }
+    }
+
+    /// The edges of `chain` after the [1, 2, 1] filter (§8.4.5.2.8); the
+    /// chain's ends stay.
+    fn smoothed<const CHAIN: usize>(chain: &[i32; CHAIN], (w, h): (usize, usize)) -> Self {
+        let mut filtered = *chain;
+        let len = chain_len_of((w, h));
+        for i in 1..len - 1 {
+            filtered[i] = (chain[i - 1] + 2 * chain[i] + chain[i + 1] + 2) >> 2;
+        }
+        Self::of(&filtered, (w, h))
     }
 }
 
@@ -213,9 +247,11 @@ impl<const EDGE: usize> Edges<EDGE> {
 /// [`Self::new`] ([`chain_len`], [`runs_len`] of `EDGE`).
 pub(crate) struct EdgeReferences<const EDGE: usize, const CHAIN: usize, const RUNS: usize> {
     raw: Edges<EDGE>,
-    /// The [1, 2, 1]-filtered edges (§8.4.5.2.8), for luma from 8x8.
+    /// The [1, 2, 1]-filtered edges (§8.4.5.2.8), for luma blocks of more
+    /// than 32 samples.
     smooth: Option<Edges<EDGE>>,
-    side: usize,
+    /// The block's width and height in this plane's samples.
+    size: (usize, usize),
     luma: bool,
 }
 
@@ -225,12 +261,28 @@ pub(crate) type References =
 /// The references of a 64x64 block (`vvc.tx64`).
 type LargeReferences = EdgeReferences<MAX_EDGE, { chain_len(MAX_EDGE) }, { runs_len(MAX_EDGE) }>;
 
-/// Whether `selected` on an `n`x`n` `luma` block uses the [1, 2, 1]-filtered
-/// reference edges (§8.4.5.2.8).
+/// Whether `selected` on a `w` x `h` `luma` block uses the [1, 2,
+/// 1]-filtered reference edges (§8.4.5.2.8). A square block from 8x8 filters
+/// for planar and the three integer diagonals; a rectangle's wide angles
+/// and size threshold take the general rule.
 #[inline]
-const fn needs_filtered_edges(luma: bool, n: usize, selected: u8) -> bool {
-    luma && n >= 8 && matches!(selected, PLANAR | 2 | 34 | 66)
+fn needs_filtered_edges(luma: bool, (w, h): (usize, usize), selected: u8) -> bool {
+    luma && if w == h {
+        w >= 8 && matches!(selected, PLANAR | 2 | 34 | 66)
+    } else {
+        nc_dsp::vvc_intra_filter_references((w, h), selected)
+    }
 }
+
+/// Whether a `w` x `h` luma block filters any of its references: blocks of
+/// more than 32 samples (planar), §8.4.5.2.8.
+const fn filters_any((w, h): (usize, usize)) -> bool {
+    w * h > FILTER_MIN_AREA
+}
+
+/// The largest luma block whose references are never filtered (§8.4.5.2.8:
+/// planar filters above 32 samples, and so do the directions that filter).
+const FILTER_MIN_AREA: usize = 32;
 
 /// The DSP mode of direction `selected` on a `luma` or chroma block.
 #[inline]
@@ -247,17 +299,19 @@ const fn dsp_mode(selected: u8, luma: bool) -> nc_dsp::VvcIntraMode {
     }
 }
 
-/// Gather and substitute the reference chain (bottom-left to top-right,
-/// `4n + 1` samples) of transform unit `tu` of `cu` in `plane`.
+/// Gather and substitute the reference chain (bottom-left to top-right:
+/// `2h` left samples, the corner, `2w` top samples) of transform unit `tu`
+/// of `cu` in `plane`, and the unit's size in that plane.
 fn gather_chain<const CHAIN: usize>(
     picture: &Picture,
     grid: Option<&MotionGrid>,
     plane: PlaneIndex,
     tu: &Block,
     cu: &Block,
-) -> ([i32; CHAIN], usize) {
+) -> ([i32; CHAIN], (usize, usize)) {
     let shift = usize::from(plane != PlaneIndex::Y);
-    let (x, y, n) = (tu.x >> shift, tu.y >> shift, tu.size() >> shift);
+    let (x, y) = (tu.x >> shift, tu.y >> shift);
+    let (block_w, block_h) = (tu.width() >> shift, tu.height() >> shift);
     let view = picture.plane(plane).view();
     let (width, height) = (view.width(), view.height());
     let data = view.data();
@@ -265,14 +319,15 @@ fn gather_chain<const CHAIN: usize>(
     let unit = crate::motion::GRID_SIZE >> shift;
     debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
     let mut chain = [0; CHAIN];
-    let corner = 2 * n;
-    let side_runs = corner / unit;
+    let corner = 2 * block_h;
+    let left_runs = corner / unit;
+    let top_runs = 2 * block_w / unit;
     let mut known = 0u128;
 
     if x > 0 {
         let col = x - 1;
         let luma_x = col << shift;
-        for r in 0..side_runs {
+        for r in 0..left_runs {
             let start = r * unit;
             let bottom = y + corner - 1 - start;
             let avail = bottom < height
@@ -298,7 +353,7 @@ fn gather_chain<const CHAIN: usize>(
             });
             if avail {
                 chain[corner] = i32::from(data[(y - 1) * stride + col]);
-                known |= 1u128 << side_runs;
+                known |= 1u128 << left_runs;
             }
         }
     }
@@ -306,7 +361,7 @@ fn gather_chain<const CHAIN: usize>(
     if y > 0 {
         let top_row = view.row(y - 1);
         let luma_y = (y - 1) << shift;
-        for r in 0..side_runs {
+        for r in 0..top_runs {
             let left = x + r * unit;
             let avail = left < width
                 && grid.is_none_or(|g| {
@@ -322,24 +377,24 @@ fn gather_chain<const CHAIN: usize>(
                 {
                     *sample = i32::from(value);
                 }
-                known |= 1u128 << (side_runs + 1 + r);
+                known |= 1u128 << (left_runs + 1 + r);
             }
         }
     }
 
-    let total_runs = 2 * side_runs + 1;
+    let total_runs = left_runs + 1 + top_runs;
     let all_known = (1u128 << total_runs) - 1;
     if known == all_known {
-        return (chain, n);
+        return (chain, (block_w, block_h));
     }
     if known == 0 {
-        chain[..=(4 * n)].fill(SUBSTITUTE);
-        return (chain, n);
+        chain[..=corner + 2 * block_w].fill(SUBSTITUTE);
+        return (chain, (block_w, block_h));
     }
-    let run_span = |r: usize| match r.cmp(&side_runs) {
+    let run_span = |r: usize| match r.cmp(&left_runs) {
         std::cmp::Ordering::Less => (r * unit, unit),
         std::cmp::Ordering::Equal => (corner, 1),
-        std::cmp::Ordering::Greater => (corner + 1 + (r - side_runs - 1) * unit, unit),
+        std::cmp::Ordering::Greater => (corner + 1 + (r - left_runs - 1) * unit, unit),
     };
     let first_start = run_span(known.trailing_zeros() as usize).0;
     let first_val = chain[first_start];
@@ -355,7 +410,7 @@ fn gather_chain<const CHAIN: usize>(
         };
         chain[start..start + len].fill(fill);
     }
-    (chain, n)
+    (chain, (block_w, block_h))
 }
 
 impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<EDGE, CHAIN, RUNS> {
@@ -371,23 +426,20 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         cu: &Block,
     ) -> Self {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let n = tu.size() >> shift;
+        let longest = tu.width().max(tu.height()) >> shift;
         debug_assert!(CHAIN == chain_len(EDGE) && RUNS == runs_len(EDGE));
-        assert!(2 * n <= EDGE, "a {n}-sample block needs longer edges");
-        let (chain, n) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
-        let raw = Edges::of(&chain, n);
+        assert!(
+            2 * longest <= EDGE,
+            "a {longest}-sample side needs longer edges"
+        );
+        let (chain, size) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
+        let raw = Edges::of(&chain, size);
         let luma = plane == PlaneIndex::Y;
-        let smooth = (luma && n >= 8).then(|| {
-            let mut filtered = chain;
-            for i in 1..4 * n {
-                filtered[i] = (chain[i - 1] + 2 * chain[i] + chain[i + 1] + 2) >> 2;
-            }
-            Edges::of(&filtered, n)
-        });
+        let smooth = (luma && filters_any(size)).then(|| Edges::smoothed(&chain, size));
         Self {
             raw,
             smooth,
-            side: n,
+            size,
             luma,
         }
     }
@@ -398,28 +450,63 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
     }
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
-        let (mode, edges) = self.mode(selected);
-        // Only large references hold blocks past the square kernel's sides
-        // (decided at compile time for the others).
-        if EDGE > SMALL_EDGE && self.side > SQUARE_KERNEL_MAX_SIDE {
-            let size = (self.side, self.side);
-            dsp.vvc_intra_predict_rect(size, mode, &edges.top, &edges.left, edges.corner, out);
-        } else {
-            dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+        if let Some(mip) = crate::mip::Mip::of(selected) {
+            predict_mip(dsp, self.size, mip, &self.raw, out);
+            return;
         }
+        let (mode, edges) = self.mode(selected);
+        predict_edges::<EDGE>(dsp, self.size, mode, edges, out);
     }
 
     /// The DSP mode of direction `selected` and the references it reads.
     fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges<EDGE>) {
-        // Square-block integer diagonals exceed the normative filter threshold
-        // from 8x8 upward. Fractional luma interpolation is handled by DSP.
-        let filtered = needs_filtered_edges(self.luma, self.side, selected);
+        // Fractional luma interpolation is handled by DSP.
+        let filtered = needs_filtered_edges(self.luma, self.size, selected);
         let edges = match &self.smooth {
             Some(smooth) if filtered => smooth,
             _ => &self.raw,
         };
         (dsp_mode(selected, self.luma), edges)
     }
+}
+
+/// Predict a `size` block in DSP `mode` from `edges` into `out`: square
+/// blocks up to 32x32 take the dispatched square predictor, larger and
+/// rectangular ones the general one.
+#[inline]
+fn predict_edges<const EDGE: usize>(
+    dsp: &Dsp,
+    (w, h): (usize, usize),
+    mode: nc_dsp::VvcIntraMode,
+    edges: &Edges<EDGE>,
+    out: &mut [u8],
+) {
+    // Only large references hold blocks past the square kernel's sides
+    // (decided at compile time for the others).
+    if w != h || (EDGE > SMALL_EDGE && w > SQUARE_KERNEL_MAX_SIDE) {
+        dsp.vvc_intra_predict_rect((w, h), mode, &edges.top, &edges.left, edges.corner, out);
+    } else {
+        dsp.vvc_intra_predict(w, mode, &edges.top, &edges.left, edges.corner, out);
+    }
+}
+
+/// The MIP prediction `mip` of a `w` x `h` block from its unfiltered,
+/// substituted `edges` (§8.4.5.2.2), through the shared kernel.
+fn predict_mip<const EDGE: usize>(
+    dsp: &Dsp,
+    (w, h): (usize, usize),
+    mip: crate::mip::Mip,
+    edges: &Edges<EDGE>,
+    out: &mut [u8],
+) {
+    dsp.vvc_mip_predict(
+        (w, h),
+        mip.mode,
+        mip.transposed,
+        &edges.top[..w],
+        &edges.left[..h],
+        out,
+    );
 }
 
 /// Predict one `tu` of `cu` into `out` using only the single edge set
@@ -434,27 +521,22 @@ fn predict_single<const EDGE: usize, const CHAIN: usize>(
     out: &mut [u8],
 ) {
     let luma = plane == PlaneIndex::Y;
-    let (chain, n) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
-    let edges = if needs_filtered_edges(luma, n, selected) {
-        let mut filtered = chain;
-        for i in 1..4 * n {
-            filtered[i] = (chain[i - 1] + 2 * chain[i] + chain[i + 1] + 2) >> 2;
-        }
-        Edges::<EDGE>::of(&filtered, n)
-    } else {
-        Edges::<EDGE>::of(&chain, n)
-    };
-    let mode = dsp_mode(selected, luma);
-    if EDGE > SMALL_EDGE && n > SQUARE_KERNEL_MAX_SIDE {
-        dsp.vvc_intra_predict_rect((n, n), mode, &edges.top, &edges.left, edges.corner, out);
-    } else {
-        dsp.vvc_intra_predict(n, mode, &edges.top, &edges.left, edges.corner, out);
+    let (chain, size) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
+    if let Some(mip) = crate::mip::Mip::of(selected) {
+        predict_mip(dsp, size, mip, &Edges::<EDGE>::of(&chain, size), out);
+        return;
     }
+    let edges = if needs_filtered_edges(luma, size, selected) {
+        Edges::<EDGE>::smoothed(&chain, size)
+    } else {
+        Edges::<EDGE>::of(&chain, size)
+    };
+    predict_edges::<EDGE>(dsp, size, dsp_mode(selected, luma), &edges, out);
 }
 
 /// The prediction of transform unit `tu` of `cu` (§8.4.5.1: intra
 /// prediction runs per transform block), written into `out` (resized to
-/// `side * side`).
+/// the unit's samples in `plane`).
 pub(crate) fn prediction_into(
     dsp: &Dsp,
     picture: &Picture,
@@ -464,9 +546,10 @@ pub(crate) fn prediction_into(
     mode: u8,
     out: &mut Vec<u8>,
 ) {
-    let side = tu.size() >> usize::from(plane != PlaneIndex::Y);
-    out.resize(side * side, 0);
-    if side > SQUARE_KERNEL_MAX_SIDE {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (w, h) = (tu.width() >> shift, tu.height() >> shift);
+    out.resize(w * h, 0);
+    if w.max(h) > SQUARE_KERNEL_MAX_SIDE {
         predict_single::<MAX_EDGE, { chain_len(MAX_EDGE) }>(
             dsp,
             picture,
@@ -516,11 +599,11 @@ pub(crate) fn predictions_into(
     modes: &[u8],
     out: &mut [Vec<u8>],
 ) {
-    let side = tu.size();
+    let (w, h) = (tu.width(), tu.height());
     for buffer in out.iter_mut() {
-        buffer.resize(side * side, 0);
+        buffer.resize(w * h, 0);
     }
-    if side > SQUARE_KERNEL_MAX_SIDE {
+    if w.max(h) > SQUARE_KERNEL_MAX_SIDE {
         let references = LargeReferences::new(picture, grid, PlaneIndex::Y, tu, cu);
         for (&mode, buffer) in modes.iter().zip(out) {
             references.predict(dsp, mode, buffer);
@@ -564,6 +647,48 @@ pub(crate) enum DirectionSearch {
     /// DC alone, the mode the engine's intra test priced, without RD: HEVC's
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
+    /// A key shape's part (`vvc.shape_inherited_modes`): planar, DC, the
+    /// part's MPMs and the best `modes` of the square leaf it splits,
+    /// without the angular sweep; with a non-zero `rd_candidates`, only that
+    /// many of them, the cheapest by the SATD proxy, get full RD.
+    Inherited {
+        modes: InheritedModes,
+        rd_candidates: usize,
+    },
+}
+
+/// The most directions a key leaf hands to the parts of its shapes.
+pub(crate) const MAX_INHERITED: usize = 4;
+
+/// A key leaf's best directions, cheapest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct InheritedModes {
+    modes: [u8; MAX_INHERITED],
+    len: u8,
+}
+
+impl InheritedModes {
+    /// The first `count` (at most [`MAX_INHERITED`]) of `choice`'s ranked
+    /// directions.
+    pub(crate) fn of(choice: &LumaChoice, count: usize) -> Self {
+        let len = count.min(usize::from(choice.ranked.len));
+        Self {
+            modes: choice.ranked.modes,
+            len: len as u8,
+        }
+    }
+
+    /// The first `count` of these directions.
+    pub(crate) fn first(self, count: usize) -> Self {
+        Self {
+            len: self.len.min(count as u8),
+            ..self
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.modes[..usize::from(self.len)]
+    }
 }
 
 /// First angular direction (2) and the number of intra modes (67).
@@ -670,7 +795,7 @@ pub(crate) fn leaf_cost(
                 &mut coeff_snapshot,
                 &mut *scratch,
             );
-            if tu.size() > SQUARE_KERNEL_MAX_SIDE {
+            if tu.width().max(tu.height()) > SQUARE_KERNEL_MAX_SIDE {
                 let references = LargeReferences::new(source, None, PlaneIndex::Y, &tu, block);
                 luma_cost(dsp, source, &references, &tu, pricing).0
             } else {
@@ -700,33 +825,42 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
         &mut recon::QuantScratch,
     ),
 ) -> (u64, bool) {
-    let (x, y, n) = (block.x, block.y, block.size());
+    let (x, y, w, h) = (block.x, block.y, block.width(), block.height());
     // A 64x64 block (the key-frame planner's leaf cost with `vvc.tx64`)
     // takes a heap buffer; searched blocks a stack one.
     let mut buffer = [0u8; SEARCH_SAMPLES];
     let mut large = Vec::new();
-    let pred = if n * n <= SEARCH_SAMPLES {
-        &mut buffer[..n * n]
+    let pred = if w * h <= SEARCH_SAMPLES {
+        &mut buffer[..w * h]
     } else {
-        large.resize(n * n, 0);
+        large.resize(w * h, 0);
         &mut large[..]
     };
     references.predict(dsp, selected, pred);
-    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None, scratch);
-    let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
+    let levels = recon::quantize_rect(
+        dsp,
+        source,
+        PlaneIndex::Y,
+        (x, y, w),
+        pred,
+        quant,
+        None,
+        scratch,
+    );
+    let mut predicted = PlaneViewMut::new(pred, w, w, h).unwrap();
     recon::add(dsp, &mut predicted, levels, quant.scaling());
     let source = source
         .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, n, n)
+        .region(x as isize, y as isize, w, h)
         .unwrap();
     let coded = levels.iter().any(|&v| v != 0);
     if coded {
         let coeff = coeff_snapshot.get_or_insert_with(|| coeff_base.clone());
-        crate::coeff::emit(bits, coeff, dsp, levels, n, 0);
+        crate::coeff::emit_rect(bits, coeff, dsp, levels, (w, h), 0);
     }
     let sse = dsp
         .variance(
-            nc_dsp::BlockSize::new(n, n).unwrap(),
+            nc_dsp::BlockSize::new(w, h).unwrap(),
             &source,
             &predicted.as_view(),
         )
@@ -738,15 +872,25 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
 /// SATD against the source plus √λ times the direction's bits.
 struct DirectionProxy<'a> {
     dsp: &'a Dsp,
-    raw: nc_dsp::VvcIntraRefs<'a>,
-    smooth: Option<nc_dsp::VvcIntraRefs<'a>>,
+    references: &'a References,
+    /// A square block's edges borrowed for the dispatched predictor, which
+    /// may write horizontal directions transposed (`None` for a rectangle).
+    square: Option<SquareEdges<'a>>,
     source: &'a nc_common::PlaneView<'a>,
-    /// The source transposed: SATD is transpose invariant, so horizontal
-    /// directions are ranked in the kernel's transposed layout without
-    /// transposing each prediction.
+    /// A square source transposed: SATD is transpose invariant, so
+    /// horizontal directions are ranked in the kernel's transposed layout
+    /// without transposing each prediction.
     transposed: [u8; SEARCH_SAMPLES],
     prediction: [u8; SEARCH_SAMPLES],
     sqrt_lambda: f32,
+    /// The `intra_mip_flag` context when the SPS enables MIP.
+    mip_ctx: Option<usize>,
+}
+
+/// The raw and (luma from 8x8) smoothed edges of a square block.
+struct SquareEdges<'a> {
+    raw: nc_dsp::VvcIntraRefs<'a>,
+    smooth: Option<nc_dsp::VvcIntraRefs<'a>>,
 }
 
 impl<'a> DirectionProxy<'a> {
@@ -756,45 +900,116 @@ impl<'a> DirectionProxy<'a> {
         source: &'a nc_common::PlaneView<'a>,
         lambda: f32,
     ) -> Self {
+        let (w, h) = references.size;
         let mut transposed = [0u8; SEARCH_SAMPLES];
-        nc_dsp::transpose_square(source, &mut transposed);
-        let borrow_edges = |edges: &'a Edges<SMALL_EDGE>| {
-            nc_dsp::VvcIntraRefs::new(references.side, &edges.top, &edges.left, edges.corner)
-        };
+        let square = (w == h).then(|| {
+            nc_dsp::transpose_square(source, &mut transposed);
+            let borrow_edges = |edges: &'a Edges<SMALL_EDGE>| {
+                nc_dsp::VvcIntraRefs::new(w, &edges.top, &edges.left, edges.corner)
+            };
+            SquareEdges {
+                raw: borrow_edges(&references.raw),
+                smooth: references.smooth.as_ref().map(borrow_edges),
+            }
+        });
         Self {
             dsp,
-            raw: borrow_edges(&references.raw),
-            smooth: references.smooth.as_ref().map(borrow_edges),
+            references,
+            square,
             source,
             transposed,
             prediction: [0; SEARCH_SAMPLES],
             sqrt_lambda: lambda.sqrt(),
+            mip_ctx: None,
         }
     }
 
     /// The proxy cost of direction `m` with MPM list `candidates`.
     fn cost(&mut self, m: u8, contexts: &Contexts, candidates: [u8; 6]) -> f32 {
-        let n = self.source.width();
-        let edges = match self.smooth {
-            Some(smooth) if needs_filtered_edges(true, n, m) => smooth,
-            _ => self.raw,
+        let (w, h) = self.references.size;
+        let mip = crate::mip::Mip::of(m);
+        let transposed = if let Some(square) = self.square.as_ref().filter(|_| mip.is_none()) {
+            let edges = match square.smooth {
+                Some(smooth) if needs_filtered_edges(true, (w, h), m) => smooth,
+                _ => square.raw,
+            };
+            self.dsp.vvc_intra_predict_oriented_with_refs(
+                dsp_mode(m, true),
+                edges,
+                &mut self.prediction[..w * h],
+            )
+        } else {
+            self.references
+                .predict(self.dsp, m, &mut self.prediction[..w * h]);
+            false
         };
-        let transposed = self.dsp.vvc_intra_predict_oriented_with_refs(
-            dsp_mode(m, true),
-            edges,
-            &mut self.prediction[..n * n],
-        );
-        let predicted = nc_common::PlaneView::new(&self.prediction, n, n, n).unwrap();
-        let source_transposed = nc_common::PlaneView::new(&self.transposed, n, n, n).unwrap();
+        let predicted = nc_common::PlaneView::new(&self.prediction, w, w, h).unwrap();
+        let source_transposed = nc_common::PlaneView::new(&self.transposed, w, w, h).unwrap();
         let source = if transposed {
             &source_transposed
         } else {
             self.source
         };
         self.dsp
-            .satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
-            + self.sqrt_lambda * mode_bits(contexts, candidates, m)
+            .satd(nc_dsp::BlockSize::new(w, h).unwrap(), source, &predicted) as f32
+            + self.sqrt_lambda * luma_mode_bits(contexts, (candidates, self.mip_ctx), m, (w, h))
     }
+}
+
+/// The directions [`choose`] prices in full under `search`, for `block`
+/// with MPM list `candidates` and `references`.
+fn rd_directions(
+    dsp: &Dsp,
+    (references, source_luma): (&References, &nc_common::PlaneView<'_>),
+    contexts: &Contexts,
+    candidates: [u8; 6],
+    lambda: f32,
+    search: DirectionSearch,
+) -> Vec<u8> {
+    let (modes, rd_candidates) = match search {
+        DirectionSearch::DcOnly => return vec![DC],
+        DirectionSearch::Ranked {
+            angular_candidates,
+            coarse_step,
+            rd_candidates,
+            rd_margin_permille,
+        } => {
+            let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
+            return shortlist_directions(
+                angular_candidates,
+                coarse_step,
+                (rd_candidates, rd_margin_permille),
+                |m| proxy.cost(m, contexts, candidates),
+            );
+        }
+        DirectionSearch::Inherited {
+            modes: inherited,
+            rd_candidates,
+        } => {
+            let mut modes = vec![PLANAR, DC];
+            for &m in inherited.as_slice().iter().chain(&candidates) {
+                if !modes.contains(&m) {
+                    modes.push(m);
+                }
+            }
+            (modes, rd_candidates)
+        }
+        DirectionSearch::CoreAndMpm { rd_candidates } => {
+            let mut modes = CORE_MODES.to_vec();
+            modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
+            (modes, rd_candidates)
+        }
+    };
+    if rd_candidates == 0 || modes.len() <= rd_candidates {
+        return modes;
+    }
+    let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
+    nc_encoder::rank_intra(modes, rd_candidates, |m| {
+        proxy.cost(m, contexts, candidates)
+    })
+    .into_iter()
+    .map(|(m, _)| m)
+    .collect()
 }
 
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
@@ -822,58 +1037,60 @@ pub(crate) fn choose(
     contexts: &Contexts,
     quantizers: &recon::Quantizers,
     lambda: f32,
-    search: DirectionSearch,
+    (search, mip): (DirectionSearch, Option<crate::mip::Search>),
     scratch: &mut recon::QuantScratch,
 ) -> LumaChoice {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
+    // MIP is searched on CUs of one transform unit (`mip::Search::tries`).
+    let mip = mip.filter(|m| m.tries(block));
     let cu = block;
     let block = &transform_tree::units(cu, transform_tree::MAX_TB_LOG2)
         .next()
         .expect("a CU has a transform unit");
     let references = References::new(recon, grid, PlaneIndex::Y, block, cu);
-    let n = block.size();
     let source_luma = source
         .plane(PlaneIndex::Y)
-        .region(block.x as isize, block.y as isize, n, n)
+        .region(
+            block.x as isize,
+            block.y as isize,
+            block.width(),
+            block.height(),
+        )
         .unwrap();
-    let selected = match search {
-        DirectionSearch::DcOnly => vec![DC],
-        DirectionSearch::CoreAndMpm { rd_candidates } => {
-            let mut modes = CORE_MODES.to_vec();
-            modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
-            if rd_candidates == 0 || modes.len() <= rd_candidates {
-                modes
-            } else {
-                let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
-                nc_encoder::rank_intra(modes, rd_candidates, |m| {
-                    proxy.cost(m, contexts, candidates)
-                })
-                .into_iter()
-                .map(|(m, _)| m)
-                .collect()
-            }
-        }
-        DirectionSearch::Ranked {
-            angular_candidates,
-            coarse_step,
-            rd_candidates,
-            rd_margin_permille,
-        } => {
-            let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
-            shortlist_directions(
-                angular_candidates,
-                coarse_step,
-                (rd_candidates, rd_margin_permille),
-                |m| proxy.cost(m, contexts, candidates),
-            )
-        }
-    };
+    let mut selected = rd_directions(
+        dsp,
+        (&references, &source_luma),
+        contexts,
+        candidates,
+        lambda,
+        search,
+    );
+    if let Some(mip) = mip {
+        let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
+        proxy.mip_ctx = Some(mip.ctx);
+        let modes =
+            crate::mip::Mip::all((block.width(), block.height())).map(crate::mip::Mip::direction);
+        let ranked = nc_encoder::rank_intra(modes, mip.rd_candidates, |m: u8| {
+            proxy.cost(m, contexts, candidates)
+        });
+        selected.extend(ranked.into_iter().map(|(m, _)| m));
+    }
+    let size = (block.width(), block.height());
     let mut costs: Vec<(u8, f32, bool)> = selected
         .into_iter()
         .map(|selected| {
             let mut coeff_snapshot = None;
             let mut bits = BitCost::default();
-            price_mode(&mut bits, contexts, candidates, selected, false);
+            match (mip, crate::mip::Mip::of(selected)) {
+                (Some(m), Some(_)) => {
+                    bits.0 += luma_mode_bits(contexts, (candidates, Some(m.ctx)), selected, size);
+                }
+                (Some(m), None) => {
+                    price_mode(&mut bits, contexts, candidates, selected, false);
+                    bits.0 += contexts.mip[m.ctx].bits(false);
+                }
+                (None, _) => price_mode(&mut bits, contexts, candidates, selected, false),
+            }
             let quant = quantizers.plane(PlaneIndex::Y, true);
             let pricing = (
                 selected,
@@ -889,11 +1106,17 @@ pub(crate) fn choose(
         .collect();
     costs.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (mode, cost, residual) = costs[0];
+    let mut ranked = InheritedModes::default();
+    for (slot, &(m, ..)) in ranked.modes.iter_mut().zip(&costs) {
+        *slot = m;
+        ranked.len += 1;
+    }
     LumaChoice {
         mode,
         cost,
         residual,
         runner_up: costs.get(1).map(|&(m, ..)| m),
+        ranked,
     }
 }
 
@@ -908,6 +1131,9 @@ pub(crate) struct LumaChoice {
     pub(crate) residual: bool,
     /// The second cheapest direction, if any was priced.
     pub(crate) runner_up: Option<u8>,
+    /// The cheapest priced directions, cheapest first (a key leaf's, for
+    /// its shapes' parts: [`DirectionSearch::Inherited`]).
+    pub(crate) ranked: InheritedModes,
 }
 
 #[cfg(test)]
@@ -961,12 +1187,15 @@ mod tests {
                 &contexts,
                 &recon::Quantizers::defaults(22),
                 5.7,
-                DirectionSearch::Ranked {
-                    angular_candidates: budget,
-                    coarse_step: 2,
-                    rd_candidates: 0,
-                    rd_margin_permille: 0,
-                },
+                (
+                    DirectionSearch::Ranked {
+                        angular_candidates: budget,
+                        coarse_step: 2,
+                        rd_candidates: 0,
+                        rd_margin_permille: 0,
+                    },
+                    None,
+                ),
                 &mut recon::QuantScratch::default(),
             )
         };

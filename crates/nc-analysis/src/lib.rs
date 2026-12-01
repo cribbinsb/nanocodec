@@ -7,7 +7,7 @@
 //! - [`motion`]: SVT-AV1-style motion search per 64x64 superblock
 //!   (zero-vector gates, quarter-resolution HME, full-pel window), giving
 //!   the best vector of every square block from 8x8 to 64x64.
-//! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
+//! - [`global`]: camera motion (translation + zoom) fitted to the 64x64 field.
 //! - [`noise`]: sensor-noise level from flat blocks' best matches.
 //! - [`grain`]: film grain noise model (AR filter, strength per intensity)
 //!   of the texture coding removed.

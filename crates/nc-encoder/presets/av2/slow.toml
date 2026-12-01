@@ -39,3 +39,9 @@ rate.key_cap_buffer_still = 0
 # 62 clips, c8i and c8g timed): -0.41, upper bound +0.08.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+
+# AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the Default's parity bundle plus AV1
+# slow's three key-frame RD candidates. Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs
+# head): J -2.77 [-2.50], callgrind instructions x1.066 (3 clips).
+# Between medium and slower, which both passed the adoption screen (monotone ladder): unscreened.
+av2.intra_rd_candidates = 3

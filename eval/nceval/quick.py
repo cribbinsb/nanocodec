@@ -4,6 +4,7 @@
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
+        [--local [--timing-cpus 14,15] [--instruction-workers 4]]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one adoption path for a stream-changing change (owner, 2026-11-28: a dev screen IS a
@@ -28,6 +29,13 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     confirmation of a bundle, or of a day's net progress, against the winner's curse.
   - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
     for ranking ideas only, never an adoption.
+  - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
+    chips) runs the same draw, plan, scoring and rule with one series, `pc`: every encode timed
+    on this PC's reserved timing cores, scored on its GPU, and a matched subset's callgrind
+    instruction counts checking the times (`tools/bench/localscreen.py`); a gap between the two
+    gives "NO VERDICT (paid screen required)". It costs nothing. SIMD kernels, ISA dispatch,
+    memory-bound changes and milestone confirmations stay on the paid chips
+    (docs/PROCEDURES.md "Local screen").
 
 `--resume` takes up screens already submitted whose calling process is gone (a crash, a timeout,
 a closed session): it waits for their pool requests to be routed into the named runs (names or
@@ -35,7 +43,8 @@ directories under ~/nanocodec-data/bench/devscreen/runs, either chip's), then ju
 them as the screen would (`devscreen.py judge`; an adoption screen goes on to its stage 2).
 
 Each arm is one lever-ledger row (quality and both chips' CPU; level "devscreen" for an
-adoption screen, "devscreen-fastloop" for a ranking). The packed, untimed screen this replaced
+adoption screen, "devscreen-fastloop" for a ranking; "devscreen-local" and
+"devscreen-local-fastloop" with the PC's CPU for --local). The packed, untimed screen this replaced
 and its opt-in CPU step (--cpu-plan, --cpu-summary) are retired: their options are refused
 with this pointer.
 """
@@ -54,13 +63,21 @@ from .config import load_paths
 REPO = Path(__file__).resolve().parents[2]
 DEVSCREEN = REPO / "tools" / "bench" / "devscreen.py"
 LEVEL, FAST_LOOP_LEVEL = "devscreen", "devscreen-fastloop"
+#: A local screen's rows (one series, this PC): adoption and ranking.
+LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL = "devscreen-local", "devscreen-local-fastloop"
 #: The screen's verdicts (nceval.adoption's).
 IMPROVES, DOES_NOT, NO_VERDICT = adoption.IMPROVES, adoption.DOES_NOT, adoption.NO_VERDICT
 #: How each chip's CPU change is recorded in the ledger.
 CPU_HOW = {"c8i": "dev screen: paired timed encodes on c8i.2xlarge (CPU-s, same encodes as J)",
-           "c8g": "dev screen: paired timed encodes on c8g.2xlarge (CPU-s, same encodes as J)"}
-#: The ledger's CPU fields: x86 for Granite Rapids, the Arm field for Graviton 4.
-CPU_FIELDS = {"c8i": ("x86_pct", "x86_how"), "c8g": ("jetson_pct", "jetson_how")}
+           "c8g": "dev screen: paired timed encodes on c8g.2xlarge (CPU-s, same encodes as J)",
+           "pc": "local screen: paired timed encodes on the PC's timing cores (5950X, CPU-s, "
+                 "same encodes as J)"}
+#: The ledger's CPU fields: x86 for Granite Rapids (or the PC), the Arm field for Graviton 4.
+CPU_FIELDS = {"c8i": ("x86_pct", "x86_how"), "c8g": ("jetson_pct", "jetson_how"),
+              "pc": ("x86_pct", "x86_how")}
+#: A local row's Arm field: why it has no Arm figure.
+LOCAL_ARM_HOW = ("not measured: local screen (owner, 2026-12-01: a shared, non-SIMD change is "
+                 "timed on one representative machine; streams are identical across ISAs)")
 #: Options of the retired packed screen, refused with what replaced them.
 RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--cpu-summary": "CPU now comes from the screen's own timed encodes",
@@ -68,8 +85,8 @@ RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--binary": "give --commit: both chips' release builds of a commit are timed",
            "--key-shares": "the DEV set codes the benchmark's windows (150, and 600 with a key "
                            "every 150)",
-           "--rotation": "the draw rotates daily (--draw SEED)", "--local": "the screen runs on rented "
-           "timing boxes and this PC's GPU", "--workers": "the boxes time one encode at a time",
+           "--rotation": "the draw rotates daily (--draw SEED)",
+           "--workers": "the boxes time one encode at a time (--local: --instruction-workers)",
            "--over-budget": "the screen's size is the adoption rule's (nceval.adoption)"}
 
 
@@ -110,11 +127,17 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
         for series, chip in chips.items():
             pct_field, how_field = CPU_FIELDS[series]
             cpu.update({pct_field: chip["dcpu_pct"], how_field: CPU_HOW[series]})
+        local = "pc" in chips
+        if local:
+            check = arm.get("local_cpu") or {}
+            cpu["x86_how"] += f"; instruction check: {check.get('reason', 'none')}"
+            cpu["jetson_how"] = LOCAL_ARM_HOW
+        levels = (LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL) if local else (LEVEL, FAST_LOOP_LEVEL)
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),
             overrides=levers.pairs_to_dict(arm["params"]), rate="cbr",
-            level=LEVEL if draw else FAST_LOOP_LEVEL,
+            level=levels[0] if draw else levels[1],
             draw=f"adoption:{draw['seed']}" if draw else "dev-screen", n=quality["clips"],
             j=quality["dj_pct"],
             guards=[f"look: {f['clip']} dJ {f['dj_pct']:+.1f} %" for f in flags] if draw

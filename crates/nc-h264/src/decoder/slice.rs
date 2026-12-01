@@ -215,12 +215,14 @@ pub(super) fn parse(
     let colour_plane = parse_colour_plane(r, sps)?;
     let frame_num = r.bits(sps.log2_max_frame_num)?;
     let structure = parse_structure(r, sps)?;
-    // MbaffFrameFlag (eq. 7-25): first_mb_in_slice counts pairs.
+    // MbaffFrameFlag (eq. 7-25): first_mb_in_slice counts pairs. The
+    // check is on the doubled address without wrapping: on 32-bit targets
+    // (WASM) a shifted `ue(v)` above 2^31 would wrap into the picture.
     let mbaff = structure == Structure::Frame && sps.mbaff;
-    let first_mb = first_mb << usize::from(mbaff);
-    if first_mb >= sps.picture_mbs(structure) {
-        return Err(DecodeError::Malformed("first_mb_in_slice"));
-    }
+    let first_mb = first_mb
+        .checked_mul(1 << usize::from(mbaff))
+        .filter(|&mb| mb < sps.picture_mbs(structure))
+        .ok_or(DecodeError::Malformed("first_mb_in_slice"))?;
     if mbaff {
         check_mbaff(sps, pps)?;
     }
@@ -248,12 +250,14 @@ pub(super) fn parse(
     } else {
         0
     };
-    // SliceQPY lies in −QpBdOffsetY..=51 (§7.4.3).
-    let qp = pps.pic_init_qp + r.se()?;
+    // SliceQPY lies in −QpBdOffsetY..=51 (§7.4.3); an `se(v)` near
+    // ±2^31 must not overflow on the way to that check.
     let qp_bd_offset = 6 * sps.depths.luma.above_eight() as i32;
-    if !(-qp_bd_offset..=51).contains(&qp) {
-        return Err(DecodeError::Malformed("slice QP"));
-    }
+    let qp = pps
+        .pic_init_qp
+        .checked_add(r.se()?)
+        .filter(|qp| (-qp_bd_offset..=51).contains(qp))
+        .ok_or(DecodeError::Malformed("slice QP"))?;
     let sp = coded_type == SLICE_TYPE_SP;
     let switching = (sp || slice_type == SliceType::Si)
         .then(|| switching::parse(r, sps, pps, sp))

@@ -9,7 +9,7 @@
     reason = "the C ABI: raw pointers from the caller (CLAUDE.md allows unsafe in nc-capi)"
 )]
 
-use crate::ffi::{NcEncoder, NcStatus, codec_from, guarded};
+use crate::ffi::{NcEncoder, NcStatus, codec_from, guarded, slice};
 use crate::rtp::{Receiver, Sender, SenderConfig};
 
 /// RFC 8285 one-byte extension ids are 1-14; 0 means "not negotiated".
@@ -208,7 +208,8 @@ pub unsafe extern "C" fn nc_rtp_receiver_destroy(receiver: *mut NcRtpReceiver) {
 ///
 /// # Safety
 ///
-/// `receiver` must be valid and `data` must cover `size` bytes.
+/// `receiver` must be valid and a non-null `data` must cover `size` bytes
+/// (null is allowed when `size` is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nc_rtp_receiver_push(
     receiver: *mut NcRtpReceiver,
@@ -220,11 +221,10 @@ pub unsafe extern "C" fn nc_rtp_receiver_push(
         let Some(receiver) = (unsafe { receiver.as_mut() }) else {
             return NcStatus::InvalidArgument;
         };
-        if data.is_null() {
+        // SAFETY: the caller guarantees a non-null `data` covers `size` bytes.
+        let Some(datagram) = (unsafe { slice(data, size) }) else {
             return NcStatus::InvalidArgument;
-        }
-        // SAFETY: the caller guarantees `data` covers `size` bytes.
-        let datagram = unsafe { std::slice::from_raw_parts(data, size) };
+        };
         match receiver.receiver.push(datagram) {
             Ok(()) => NcStatus::Ok,
             Err(_) => NcStatus::Rtp,

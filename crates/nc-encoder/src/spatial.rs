@@ -971,8 +971,6 @@ pub struct SpatialStructure {
     next_picture_index: u64,
     coded_counts: [u64; MAX_SPATIAL_LAYERS],
     slot_picture: [Option<u64>; MAX_REFERENCE_SLOTS],
-    repaired_from: u64,
-    non_reference: VecDeque<u64>,
     layer_repaired_from_tu: [u64; MAX_SPATIAL_LAYERS],
     layer_non_reference_tus: [VecDeque<u64>; MAX_SPATIAL_LAYERS],
     repair_layers: [bool; MAX_SPATIAL_LAYERS - 1],
@@ -1019,8 +1017,6 @@ impl SpatialStructure {
             next_picture_index: 0,
             coded_counts: [0; MAX_SPATIAL_LAYERS],
             slot_picture: [None; MAX_REFERENCE_SLOTS],
-            repaired_from: 0,
-            non_reference: VecDeque::with_capacity(NON_REFERENCE_MEMORY),
             layer_repaired_from_tu: [0; MAX_SPATIAL_LAYERS],
             layer_non_reference_tus: std::array::from_fn(|_| {
                 VecDeque::with_capacity(NON_REFERENCE_MEMORY)
@@ -1051,14 +1047,6 @@ impl SpatialStructure {
     #[must_use]
     pub fn reads_repeats(&self) -> bool {
         self.temporal[0].reads_repeats()
-    }
-
-    /// Whether losing `picture_index` breaks a later temporal unit's references.
-    #[must_use]
-    pub fn needs_repair(&self, picture_index: u64) -> bool {
-        picture_index >= self.repaired_from
-            && picture_index < self.next_picture_index
-            && !self.non_reference.contains(&picture_index)
     }
 
     /// Whether losing `spatial_id` (`0..num_layers`) on `tu_index` breaks future
@@ -1533,7 +1521,6 @@ impl SpatialStructure {
     ) {
         let n = usize::from(self.num_layers);
         if key {
-            self.repaired_from = base.picture_index;
             self.layer_repaired_from_tu[..n].fill(current_tu);
         } else {
             for s in 1..n {
@@ -1563,17 +1550,6 @@ impl SpatialStructure {
         {
             if !is_ref {
                 push_bounded(non_ref, current_tu);
-            }
-        }
-        let inter_layer_tu = self.inter_layer.active_in_unit(key);
-        let mut pic_ref = [false; MAX_SPATIAL_LAYERS];
-        for s in (0..n).rev() {
-            pic_ref[s] = plans[s].is_some()
-                && (layer_ref[s] || (inter_layer_tu && s + 1 < n && pic_ref[s + 1]));
-        }
-        for (&plan, &is_pic_ref) in plans.iter().zip(pic_ref.iter()).take(n) {
-            if let (Some(p), false) = (plan, is_pic_ref) {
-                push_bounded(&mut self.non_reference, p.picture_index);
             }
         }
     }
@@ -1809,6 +1785,11 @@ const RELIANCE_LEAD: f64 = 12.0;
 /// ...and at the deepest low-rate guard.
 const LOW_RATE_LEAD: f64 = 6.0;
 
+/// One frame interval of `frame_rate`, in seconds.
+fn nominal_dt(frame_rate: FrameRate) -> f64 {
+    f64::from(frame_rate.den.max(1)) / f64::from(frame_rate.num.max(1))
+}
+
 /// Combined temporal-unit CBR bucket (`S0 + S1 [+ S2]` together) drained at the
 /// total target bitrate, enforcing stream-level buffer compliance, tracking peak
 /// temporal-unit size, and deciding the single-place upward `S0 -> S1 [-> S2]`
@@ -1842,7 +1823,6 @@ impl CombinedCbrBuffer {
     ) -> Self {
         let capacity_bits =
             (config.target_bps as f64 * f64::from(config.buffer_ms) / 1000.0).max(1.0);
-        let nominal_dt = f64::from(frame_rate.den.max(1)) / f64::from(frame_rate.num.max(1));
         let mut layer_share_caps = [0.0; MAX_SPATIAL_LAYERS];
         layer_share_caps[..shares.len()].copy_from_slice(shares);
         Self {
@@ -1850,7 +1830,7 @@ impl CombinedCbrBuffer {
             target_bps: config.target_bps,
             capacity_bits,
             occupancy_bits: 0.0,
-            nominal_dt,
+            nominal_dt: nominal_dt(frame_rate),
             layer_share_caps,
             inter_layer_hit_rates: [INITIAL_INTER_LAYER_HIT_RATE; MAX_SPATIAL_LAYERS - 1],
             elapsed: 0.0,
@@ -1870,6 +1850,12 @@ impl CombinedCbrBuffer {
             self.inter_layer_hit_rates = [0.0; MAX_SPATIAL_LAYERS - 1];
         }
         self
+    }
+
+    /// Untimed temporal units from now on are one frame of `frame_rate`
+    /// apart (`Encoder::set_frame_rate`): the drain per unit follows.
+    pub fn set_frame_rate(&mut self, frame_rate: FrameRate) {
+        self.nominal_dt = nominal_dt(frame_rate);
     }
 
     /// Reconfigure target bitrate and buffer duration mid-stream.
@@ -2903,6 +2889,21 @@ mod tests {
         assert_eq!(cbr.buffer_overflows(), 0);
         assert_eq!(cbr.peak_tu_bits(), 66_666);
         assert!((cbr.actual_bps() - 500_000.0).abs() < 100.0);
+    }
+
+    #[test]
+    fn combined_buffer_drains_untimed_units_at_the_changed_frame_rate() {
+        let mut cbr = CombinedCbrBuffer::with_share_caps(
+            RateControlConfig::new(500_000),
+            FrameRate { num: 30, den: 1 },
+            &[0.35, 0.65],
+        );
+        cbr.set_frame_rate(FrameRate { num: 15, den: 1 });
+        for _ in 0..15 {
+            cbr.observe_tu(10_000, None, true);
+        }
+        // 15 units of 1/15 s: one second, 150 kbit.
+        assert!((cbr.actual_bps() - 150_000.0).abs() < 1.0);
     }
 
     #[test]

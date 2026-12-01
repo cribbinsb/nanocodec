@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.90"
 license = "BSD-3-Clause"
@@ -35,17 +35,17 @@ categories = ["multimedia::video", "multimedia::encoding"]
 # Published as `nanocodec-*` (crates.io), used as `nc_*` in Rust: each key is
 # the directory and library name. The version is what a published crate
 # resolves; the path is what the workspace builds.
-nc-common = { package = "nanocodec-common", version = "0.10.0", path = "crates/nc-common" }
-nc-rtp = { package = "nanocodec-rtp", version = "0.10.0", path = "crates/nc-rtp" }
-nc-dsp = { package = "nanocodec-dsp", version = "0.10.0", path = "crates/nc-dsp" }
-nc-analysis = { package = "nanocodec-analysis", version = "0.10.0", path = "crates/nc-analysis" }
-nc-encoder = { package = "nanocodec-encoder", version = "0.10.0", path = "crates/nc-encoder" }
-nc-av1 = { package = "nanocodec-av1", version = "0.10.0", path = "crates/nc-av1" }
-nc-av2 = { package = "nanocodec-av2", version = "0.10.0", path = "crates/nc-av2" }
-nc-vp9 = { package = "nanocodec-vp9", version = "0.10.0", path = "crates/nc-vp9" }
-nc-h264 = { package = "nanocodec-h264", version = "0.10.0", path = "crates/nc-h264" }
-nc-hevc = { package = "nanocodec-hevc", version = "0.10.0", path = "crates/nc-hevc" }
-nc-vvc = { package = "nanocodec-vvc", version = "0.10.0", path = "crates/nc-vvc" }
+nc-common = { package = "nanocodec-common", version = "0.11.0", path = "crates/nc-common" }
+nc-rtp = { package = "nanocodec-rtp", version = "0.11.0", path = "crates/nc-rtp" }
+nc-dsp = { package = "nanocodec-dsp", version = "0.11.0", path = "crates/nc-dsp" }
+nc-analysis = { package = "nanocodec-analysis", version = "0.11.0", path = "crates/nc-analysis" }
+nc-encoder = { package = "nanocodec-encoder", version = "0.11.0", path = "crates/nc-encoder" }
+nc-av1 = { package = "nanocodec-av1", version = "0.11.0", path = "crates/nc-av1" }
+nc-av2 = { package = "nanocodec-av2", version = "0.11.0", path = "crates/nc-av2" }
+nc-vp9 = { package = "nanocodec-vp9", version = "0.11.0", path = "crates/nc-vp9" }
+nc-h264 = { package = "nanocodec-h264", version = "0.11.0", path = "crates/nc-h264" }
+nc-hevc = { package = "nanocodec-hevc", version = "0.11.0", path = "crates/nc-hevc" }
+nc-vvc = { package = "nanocodec-vvc", version = "0.11.0", path = "crates/nc-vvc" }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`, so that nc-dsp can allow it on its kernel modules
@@ -74,6 +74,18 @@ missing_panics_doc = "allow"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# nc-dsp in 16 codegen units (every profile inherits it: web, capi, profiling, PGO).
+# Its one-unit code generation was the longest serial step of every cold build (nc-dsp
+# is ~40 % of the workspace's code; whole-program LTO still runs over all of it).
+# Measured 2026-12-01: cold `release` nanocodec-cli on the build box, -j8, 869 s -> 617 s
+# (nc-dsp 563 s -> 226 s); the three web modules side by side 408 s -> 177 s. Streams
+# identical (preset_identity 387/387); native callgrind instructions -0.2 % to +0.5 % per codec (30 frames 720p,
+# encode and decode), native wall time (150 frames, best of 5, core 14) encode -3.0 %
+# to +0.6 %, decode -0.5 % to +1.6 %; WASM decode -4.0 % geomean (HEVC +0.5 %, the rest
+# 3-6 % faster; tools/web/bench.py, 720p, two interleaved rounds); module +1.6 %.
+[profile.release.package.nanocodec-dsp]
+codegen-units = 16
 
 # The C library (nanocodec-capi): release code that unwinds on a panic, so
 # the guard around every `extern "C"` call (`catch_unwind` in
@@ -111,10 +123,16 @@ incremental = true
 # The workspace tests (tools/ci/check.sh): the gate profile's optimised code with
 # debug assertions and overflow checks on, which catch a wrapped narrow (i16/u16)
 # coefficient or SAD. Its own profile, so the gate builds are not rebuilt.
+# `panic = "unwind"`: test harnesses always unwind, so with the inherited abort cargo
+# built every library twice in one `cargo test` (unwind for the test binaries, abort
+# for the CLI the integration tests run): nc-dsp and each codec crate twice. One
+# strategy builds each once: cold `cargo test --workspace --no-run`, -j8, PC,
+# 560 s -> 372 s wall, 4,114 -> 2,727 CPU-s (2026-12-01).
 [profile.gate-test]
 inherits = "gate"
 debug-assertions = true
 overflow-checks = true
+panic = "unwind"
 
 # Benchmarks and checkasm want release code generation with debug info for
 # profiling.

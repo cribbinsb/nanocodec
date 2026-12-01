@@ -248,7 +248,10 @@ def sweep_tool_caches(apply: bool) -> int:
         return retention.sweep(apply=False, say=say)
     import aws_cpu_ab
     import aws_measure
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import localscreen
     freed = aws_measure.sweep_staging() + aws_measure.prune_cloud_points()
+    freed += localscreen.sweep()  # the local screens' clips and scratch no live process holds
     gone = aws_measure.prune_prebuilt()
     freed += aws_cpu_ab.prune()
     say(f"tool caches: {freed / GB:.2f} GB and {gone} kept GPU stream homes")

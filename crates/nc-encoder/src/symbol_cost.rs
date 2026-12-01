@@ -53,26 +53,26 @@ const fn bucket(p: u32) -> (usize, usize) {
     };
     let shift = p.leading_zeros() - (u32::BITS - (NORMALISED_BITS + 1));
     let normalised = p << shift;
-    let index = (normalised >> (NORMALISED_BITS - MANTISSA_BITS)) as usize - MANTISSA_COST.len();
+    // `normalised` is in [2^14, 2^15): its top bits are 1 then the index,
+    // so masking off the leading one is the index (and bounds-check free).
+    let index =
+        (normalised >> (NORMALISED_BITS - MANTISSA_BITS)) as usize & (MANTISSA_COST.len() - 1);
     (shift as usize, index)
 }
 
-/// [`probability_cost_q9`] for every (shift, mantissa index) of [`bucket`],
-/// computed at compile time with the same `f32` arithmetic as
-/// [`probability_bits`], so the lookup equals the float formula exactly
-/// (rate estimates call it for every priced symbol, where the `f32`
-/// rounding was a large share of their cost).
-const COST_Q9: [[u16; 1 << MANTISSA_BITS]; NORMALISED_BITS as usize + 1] = {
-    let mut table = [[0; 1 << MANTISSA_BITS]; NORMALISED_BITS as usize + 1];
-    let mut shift = 0;
-    while shift < table.len() {
-        let mut index = 0;
-        while index < MANTISSA_COST.len() {
-            let bits = shift as f32 + MANTISSA_COST[index];
-            table[shift][index] = (bits * COST_UNITS_PER_BIT as f32).round() as u16;
-            index += 1;
-        }
-        shift += 1;
+/// [`MANTISSA_COST`] in 1/512 bit, rounded, computed at compile time with
+/// the same `f32` arithmetic as [`probability_bits`]. A whole bit is exactly
+/// [`COST_UNITS_PER_BIT`] units, so `shift` bits plus this equals the
+/// rounded float formula for every (shift, mantissa index) of [`bucket`]
+/// (tested over every probability): rate estimates call it for every priced
+/// symbol, where the `f32` rounding was a large share of their cost, and
+/// one 256-byte row stays in cache where a table per shift took 3.75 KiB.
+const MANTISSA_COST_Q9: [u16; 1 << MANTISSA_BITS] = {
+    let mut table = [0; 1 << MANTISSA_BITS];
+    let mut index = 0;
+    while index < MANTISSA_COST.len() {
+        table[index] = (MANTISSA_COST[index] * COST_UNITS_PER_BIT as f32).round() as u16;
+        index += 1;
     }
     table
 };
@@ -91,7 +91,7 @@ pub const fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
 #[must_use]
 pub const fn probability_cost_q9(p: u32) -> u32 {
     let (shift, index) = bucket(p);
-    COST_Q9[shift][index] as u32
+    shift as u32 * COST_UNITS_PER_BIT + MANTISSA_COST_Q9[index] as u32
 }
 
 /// [`symbol_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded: read

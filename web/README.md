@@ -2,11 +2,12 @@
 
 The page is static HTML/CSS/ES modules. `nc-web` supplies Rust encoders and
 independent Rust decoders compiled to `wasm32-unknown-unknown` with SIMD128.
-There is no upload endpoint, analytics, server-side encoding, or runtime CDN.
+There is no upload endpoint, server-side encoding, or runtime CDN; the only
+third-party request is the page-view count below.
 
 The results pages (`web/results/`, linked from the demo's masthead) are static
 too: plain SVG charts and tables drawn from `web/results/data/*.json`, which
-`python3 -m nceval.site` (run from `eval/`) generates from `docs/results`; never
+`python3 tools/bench/preview.py` writes from the benchmark reports; never
 edit the JSON by hand. `web/tests/results-pages.py` checks every figure they
 show against that data.
 
@@ -36,11 +37,14 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory web
 The build requires Rust's `wasm32-unknown-unknown` target and wasm-bindgen CLI
 **0.2.105**, matching the crate version in Cargo.lock. `WASM_BINDGEN` can name an
 existing executable; `CARGO_TARGET_DIR` selects the build cache, and `BUILD_JOBS`
-defaults to2. The build reserves8MiB of WASM stack for codec transform kernels.
+defaults to 3 (shared by the three side-by-side builds). The build reserves 8 MiB
+of WASM stack for codec transform kernels.
 Generated assets are placed in `web/pkg/` and can be hosted by any static server.
-The build makes two modules: `web/pkg/` (SIMD128) and `web/pkg/relaxed/` (SIMD128
-plus relaxed SIMD). Each worker loads the relaxed one when
-`WebAssembly.validate` accepts a relaxed-SIMD probe; both decode bit-identically,
+The build makes three modules: `web/pkg/` (SIMD128), `web/pkg/relaxed/` (SIMD128
+plus relaxed SIMD) and `web/pkg/scalar/` (no SIMD, for engines without SIMD128).
+Each worker loads the relaxed one when `WebAssembly.validate` accepts a
+relaxed-SIMD probe, else the SIMD128 one where it accepts a SIMD128 probe, else
+the scalar one; all decode bit-identically,
 because nc-dsp only uses relaxed operations whose results are fully specified for
 its inputs. Speed numbers and the benchmark (`tools/web/bench.py`) are in
 our internal notes (not published).
@@ -62,11 +66,14 @@ are needed: each worker has its own ordinary WASM memory.
   camera, and showing it again restarts. When a comparison stops by itself (a local
   file's end, a failure), the Pause button becomes Play again / Restart.
 - **Top bar:** the source (Sample clip / Test scene / Webcam / Video file), the clip,
-  Pause, and **More**: Step one frame, Request keyframes, Debug report…. Choosing
-  the webcam asks for the camera at once; Video file opens the file chooser and
-  starts on the chosen file. Sample clips loop; local files stop at their end and
-  must be playable by the browser (if one refuses to autoplay, the notice says to
-  press Restart). The input is fitted into each version's resolution with letterboxing.
+  ‹ Pause › (step back, play/pause, step on), Keys (the shortcut panel) and **More**:
+  Request keyframes, Debug report…. Choosing the webcam asks for the camera at once;
+  Video file opens the file chooser and starts on the chosen file (a file can also
+  be dropped on the page). Sample clips loop; local files stop at their end and must
+  be playable by the browser (if one refuses to autoplay, the notice says to press
+  Restart). An MP4 file in H.264, HEVC, AV1 or VP9 is read frame by frame (mp4.js),
+  so it steps exactly as the sample clips do, wherever the browser decodes the codec
+  (`web/tests/mp4-formats.py`); otherwise it is sampled while it plays. The input is fitted into each version's resolution with letterboxing.
 - **Status line:** frames compared and delivered fps, plus "running at 0.6× real
   time, so no frame is skipped" (a clip, slowed) or "below 30 fps: frames are
   skipped" (a webcam) only when it applies. Its tooltip, and the debug report
@@ -80,14 +87,16 @@ are needed: each worker has its own ordinary WASM memory.
   Multi Format set (its own terms; its PDF ships alongside), SVT's 2022 Natural
   Complexity suite (CC BY 4.0), Tears of Steel / Big Buck Bunny (CC BY 3.0) and
   MOTChallenge MOT17-11, MOT17-04 and MOT20-05 (crowds; CC BY-NC-SA 3.0, made from the
-  original JPEGs by `tools/web/make-mot-clips.py`). Every clip plays each source frame
+  original JPEGs by `tools/web/make-mot-clips.py`), and three NASA b-roll shots (public
+  domain; UHD originals, none used to tune or measure the encoder). Every clip plays each source frame
   once on the page's 30 Hz timeline: 24 and 25 fps sources are **retimed to 30 fps**
   (1.25x / 1.2x real time, timestamps only, `tools/web/retime-clips.py`; the source line
   says so), since repeated frames would judder and be nearly free to code
   (`tests/clip-cadence.py` checks one distinct frame per tick). They are loaded by relative URL, listed in `clips.js` and credited next to the
   picker; a clip's file is fetched only when it is selected. Each clip has a 360p
-  file (used at 384×216 and 640×360) and a 720p file (854×480, the default, and
-  1280×720); each version codes, and is scored against, the file for its own size
+  file (used at 384×216 and 640×360) and a 720p file (854×480, the default, 960×540 and
+  1280×720); the NASA clips also a 1080p file (1920×1080; other clips' 1080p views
+  scale their 720p file up, `web/tests/full-hd.py` checks a 1080p comparison); each version codes, and is scored against, the file for its own size
   (the rendition the pre-encoded streams of that size were made from; two files are
   decoded when the versions straddle 360p, `exact-source.js` `ViewSources`), and the
   analysis statistics name it. Without WebCodecs the one playing video is the larger
@@ -97,7 +106,8 @@ are needed: each worker has its own ordinary WASM memory.
 - **Two versions:** each shows **nanocodec live** (H.264, HEVC, AV1, VVC, VP9 or AV2,
   independently), a **Pre-encoded reference** stream (below), or the **Original
   (uncompressed)** source. A live version shows only Codec, Preset, Resolution
-  (384×216 to 1280×720), Frame rate (30, 15, 10, 6 or 5 fps) and Bitrate (kbps);
+  (384×216 to 1920×1080: 216p, 360p, 480p, 540p, 720p, 1080p; the source is scaled
+  to it before encoding), Frame rate (30, 15, 10, 6 or 5 fps) and Bitrate (kbps);
   everything else is under its collapsed Advanced section. Both are shown at the
   same on-screen size, so the views and their zoom line up.
 - **Original (uncompressed)** (`original-worker.js`, pipeline.js `OriginalView`): the
@@ -137,8 +147,10 @@ are needed: each worker has its own ordinary WASM memory.
   PSNR is against the same captured source frames as a live version's. **Match nanocodec to
   this stream** sets the other version live to the stream's size, frame rate,
   target (peak 2×), 1 s buffer and key interval, starting with the same codec (the
-  preset is yours). The 53 streams (every clip has 3 or more, several at one size and rate
-  across encoders; Xiph, Blender, SVT 2022 and MOTChallenge clips, the MOT streams under
+  preset is yours). The 77 streams (every clip has 3 or more, several at one size and rate
+  across encoders; every preset of the benchmark's x264, x265 and SVT-AV1 ladders on
+  Four People at 480p30 400 kbps; 1080p and 540p on the NASA clips; Xiph, Blender, SVT
+  2022, NASA and MOTChallenge clips, the MOT streams under
   CC BY-NC-SA 3.0 with that notice in their panel; none from Netflix clips) and their commands are listed in
   [`docs/results/reference-streams.md`](../docs/results/reference-streams.md);
   `tools/web/make-reference-streams.py` regenerates them all and that table.
@@ -180,10 +192,10 @@ are needed: each worker has its own ordinary WASM memory.
 - **Fixed quantizer** (Advanced, Rate control; the Bitrate field becomes a quality slider): native fixed QP (0–51 for H.264/HEVC, 0–63 for VVC, 1–255 AV1
   qindex; 0–255 VP9/AV2 qindex, where 0 is lossless). Lower values usually preserve more detail at a larger bitrate.
   QP numbers are not comparable between codecs. Lower QP generally means more data.
-- **Fast / Faster:** uses the checked-in `h264-fast`, `hevc-fast`, `av1-fast` or
-  `vvc-fast` preset, and for H.264 also `h264-faster` (the same files as the
-  CLI's `--preset`). These are explicit speed/quality tradeoffs. The page offers
-  no Fast for VP9 and AV2.
+- **Preset:** the codec's speed ladder, the same presets as the CLI's `--preset`
+  (`codecs.js` lists which rungs each codec has, as `nanocodec params --codec C`
+  does). These are explicit speed/quality tradeoffs; layered (spatial SVC) streams
+  are coded at Medium and Fast only.
 - **Advanced** (per live version, collapsed by default): rate control, peak rate,
   rate buffer, keyframe interval, the SVC preset's shown layer, **Still-camera noise
   handling** (on by default; its tooltip explains it: nc-encoder `still_camera_params`,
@@ -226,13 +238,24 @@ are needed: each worker has its own ordinary WASM memory.
   and the arrow keys pan. Both views share one state in normalised picture
   coordinates, so they always show the same region, and once a picture pixel covers
   more than one screen pixel it is drawn nearest-neighbour, so blocking and ringing
-  stay visible. While zoomed each view shows a "2.4× · Reset" chip; the chip, a
-  double-click or Escape returns to the whole picture. At fit, scrolling down and
+  stay visible. Each view has − / + / fullscreen buttons in its top right corner,
+  and while zoomed a "2.4× · Reset" chip; the chip, a double-click or Escape returns
+  to the whole picture. At fit, scrolling down and
   touch drags scroll the page. (This replaces the magnifier, whose side-by-side
   panes of A, B and the original are now the views themselves, with Original as a
   version choice; its "pin" kept the magnified region fixed while the pointer moved,
   which the zoom does by itself.)
-- **Layout (`layout.js`):** side by side, stacked, A large or B large, with or
+- **Showcases (`showcases.js`):** beside the title, one click sets up both views (and
+  analysis) for one thing the demo does: x264 against nanocodec, packet loss with
+  long-term-reference repair, AV1 spatial SVC, and the block and PSNR maps.
+- **Comparing in one place (`mirror.js`, `deltas.js`):** hold 1 and both views show
+  A, hold 2 and both show B (a quick tap keeps it until the next tap): flick to see
+  what changes. Under B's metrics, how B compares with A ("vs A: −12 %", "1.4×
+  faster", "+0.80 dB"; green better, red worse), when both code the same size and
+  frame rate. A video file dropped on the page becomes the source.
+  `web/tests/compare-tools.py` checks these, the wipe and the view buttons.
+- **Layout (`layout.js`):** side by side, stacked, A large, B large, or the wipe (one
+  large picture, A left and B right of a divider you drag, at any zoom), with or
   without analysis; remembered per viewer in localStorage (the page works the same
   where storage is refused); without a remembered choice a narrow screen opens
   stacked. `web/tests/view-layout.py` checks each layout, with and without analysis,
@@ -244,7 +267,14 @@ are needed: each worker has its own ordinary WASM memory.
   (intra, inter, skip, merge, with partitions), transform blocks (coded ones
   brighter), motion vectors, intra directions (P = planar, DC), and a QP or
   bits-per-pixel heat map on fixed scales so the two views compare. Each view gets
-  a statistics table (this frame and the mean since analysis started, by area).
+  a statistics table (this frame and the mean since analysis started, by area;
+  each share row lists the same categories in both columns, every share is four
+  characters wide, and the columns and rows keep their size, so the numbers never
+  move the page). The page holds still as its numbers change: digits are all one
+  width, the frame badge and link chips have fixed fields, and
+  `web/tests/layout-stability.py` plays several comparisons (analysis on, an RTP
+  link, a phone width, four codecs) and fails if any live element moves by more
+  than 1 px.
   ⛶ puts a view fullscreen. The overlays draw through the views' zoom, so they stay
   sharp and line up at any zoom (`web/tests/analysis-smoke.py` checks the hovered
   block contains the picture point under the pointer, zoomed and panned). Hovering a
@@ -415,9 +445,11 @@ packetized by nanocodec-rtp with nc-web `RtpSender`, depacketized by
 an in-page network emulator (network.js: random or Gilbert-Elliott burst loss,
 optionally on base or enhancement layers only, delay, jitter, reordering,
 duplication, a bandwidth cap with a queue that drops on overflow; seeded, on the
-source timeline, so a run repeats exactly). AV2 has no RTP payload format and
-VP9 spatial layers are not carried over RTP: those buttons are disabled with the
-reason.
+source timeline, so a run repeats exactly). AV2 has no RTP payload format: its
+buttons are disabled with the reason. Every other codec sends its spatial and
+temporal layers over RTP (VP9 spatial SVC as RFC 9628 since 2026-11-27), and the
+layer shown switches over the link as over the bitstream: down at once, back up
+at the next key frame (`web/tests/rtp-layer-switch.py`, VP9 and AV1).
 
 - Every codec's packets carry the AV1 **Dependency Descriptor** (nc-rtp writes it
   for any format): the receiver knows each frame's number and its references, so

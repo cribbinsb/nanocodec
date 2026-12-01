@@ -607,6 +607,9 @@ impl SpatialSession {
     pub(super) fn set_frame_rate(&mut self, active: &mut LayerState, rate: FrameRate) {
         let fps = f64::from(rate.num) / f64::from(rate.den);
         self.nominal_tu_dt = 1.0 / fps;
+        if let Some(cbr) = self.combined_cbr.as_mut() {
+            cbr.set_frame_rate(rate);
+        }
         let enhancement_interval = self.config.enhancement_interval.max(1);
         for sid in 0..self.config.layers {
             let layer_fps = if sid == 1 && self.config.layers == 2 {
@@ -748,7 +751,7 @@ impl<B: CodecBackend> Encoder<B> {
         let budgets = split_rate_control(
             config,
             &spatial.config.layer_rate_shares,
-            self.config.frame_rate,
+            self.nominal_rate,
             self.config.intra_period,
             spatial.config.enhancement_interval,
             spatial.config.inter_layer,
@@ -791,7 +794,7 @@ impl<B: CodecBackend> Encoder<B> {
             spatial.combined_cbr = Some(
                 CombinedCbrBuffer::with_share_caps(
                     config,
-                    self.config.frame_rate,
+                    self.nominal_rate,
                     &spatial.config.layer_rate_shares,
                 )
                 .with_inter_layer(spatial.config.inter_layer),
@@ -1090,6 +1093,11 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(scene) = self.scene.as_mut() {
                 scene.reset();
             }
+        }
+        if cut {
+            // A scene-cut key restarts the periodic schedule, as for a single
+            // layer (`key_clock.rs`); spatial units count frames, untimed.
+            self.key_clock.restart(tu_index, None);
         }
         if let (true, Some(a)) = (cut, s0_analyzer.as_mut()) {
             a.refresh_current(nc_analysis::link::SlotMask::ALL);
@@ -1750,7 +1758,7 @@ impl<B: CodecBackend> Encoder<B> {
         drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
-        pool.finish(layer_plan.references.refresh);
+        pool.finish(layer_plan.references.refresh, self.backend.row_filter());
         copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;
@@ -1813,11 +1821,18 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon: &mut *recon,
         };
+        // Each coding counts its blocks' reference choices: a re-code counts
+        // the kept coding's alone, as the inter-layer hit rate and
+        // `--spatial-stats` read them.
+        let ref_stats = self.spatial.as_ref().map(|s| s.step_ref_stats);
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
         let mut data = self.code_whole_picture(&first, pictures, inter, planner_params);
         let mut codings = 1;
         while let Some(recode) = self.spatial_recode_plan(plan, bit_count(&data), codings) {
+            if let (Some(spatial), Some(stats)) = (self.spatial.as_mut(), ref_stats) {
+                spatial.step_ref_stats = stats;
+            }
             codings += 1;
             plan = recode;
             self.frame_quantizer = plan.quantizer;

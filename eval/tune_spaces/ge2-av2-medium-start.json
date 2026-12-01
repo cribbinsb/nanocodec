@@ -34,7 +34,7 @@
  {
   "decision.intra_gate_variance": 70.82766736538767,
   "analysis.skip_hme_sad_per_pixel": 2.86441417687497,
-  "av2.interp_search_max_gain": 0.22215039470241385,
+  "gate.interp_search_max_gain": 0.22215039470241385,
   "av2.zero_test_texture_scale": 4.382115552687579,
   "av2.inter_tx_types": 1,
   "av2.interp_switchable": 1,

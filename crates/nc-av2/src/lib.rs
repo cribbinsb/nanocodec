@@ -1,7 +1,7 @@
 //! The AV2 backend of the shared engine ([`Av2Backend`], the only encode
 //! path) and the AV2 decoder ([`Decoder`]).
 //!
-//! The encoder codes 8-bit 4:2:0 I/P pictures: every intra mode except
+//! The encoder codes 8-bit 4:2:0 I/P pictures: every intra mode including
 //! chroma-from-luma, lossless/lossy residuals, skip and quarter-pel motion.
 //! The decoder ([`general`]) decodes other encoders' 8-, 10- and 12-bit
 //! 4:2:0 and monochrome AV2 streams as AVM v1.0.0 writes them, of any tile
@@ -36,6 +36,7 @@ pub mod partition;
 mod backend;
 mod block_coder;
 mod block_state;
+mod cfl;
 mod chroma_weight;
 mod level;
 mod packet;

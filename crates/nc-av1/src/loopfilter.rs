@@ -3,12 +3,12 @@
 //! (`loop_filter_params()`, §5.9.11). The filters are nc-dsp's
 //! [`Dsp::av1_loop_filter_runs`], one call per plane and direction.
 //!
-//! In our subset every transform covers its whole block (`TX_MODE_LARGEST`,
-//! square blocks of 8x8 and up), so every transform edge is a block edge
-//! and the "both sides skipped" exemption (which applies only inside a
-//! block) never fires. There are no segments, no `delta_lf` and
-//! `loop_filter_delta_enabled = 0`, so a plane/direction has one level for
-//! the whole frame. The filter runs on the reconstruction before CDEF; for
+//! Transform edges inside a block come only from an inter block's transform
+//! tree, which a skipped block never codes (§5.11.15: its transform is the
+//! whole block), so the "both sides skipped" exemption (which applies only
+//! inside a block) never fires. Segments carry only `SEG_LVL_ALT_Q`, there
+//! is no `delta_lf` and `loop_filter_delta_enabled = 0`, so a
+//! plane/direction has one level for the whole frame. The filter runs on the reconstruction before CDEF; for
 //! each plane all vertical edges are filtered first, then all horizontal
 //! ones (§7.14.1).
 //!
@@ -125,10 +125,12 @@ pub fn level_from_q(ac_q: i32, key: bool) -> u8 {
     level.clamp(0, i64::from(MAX_LOOP_FILTER)) as u8
 }
 
-/// The loop filter's buffers, kept between frames: one pass's edge runs
-/// and the lane kernels' table.
+/// The loop filter's buffers, kept between frames: transform starts, one
+/// pass's edge runs and the lane kernels' table.
 #[derive(Debug, Default)]
 pub struct FilterScratch {
+    luma_starts: Vec<TransformStart>,
+    chroma_starts: Vec<TransformStart>,
     runs: Vec<EdgeRun<Av1EdgeFilter>>,
     lanes: LoopFilterLanes,
 }
@@ -148,17 +150,16 @@ pub fn apply(
     }
     // The transforms' positions depend only on the subsampling: found once
     // for luma and once for both chroma planes, and used by both passes.
-    let mut chroma = None;
-    let luma = transform_starts(grid, 0, (width, height));
+    fill_transform_starts(grid, 0, (width, height), &mut scratch.luma_starts);
+    let mut chroma_ready = false;
     for plane in PlaneIndex::ALL {
         if plane != PlaneIndex::Y && params.plane_level(plane, true) == 0 {
             continue;
         }
-        let starts = if plane == PlaneIndex::Y {
-            &luma
-        } else {
-            chroma.get_or_insert_with(|| transform_starts(grid, 1, (width, height)))
-        };
+        if plane != PlaneIndex::Y && !chroma_ready {
+            fill_transform_starts(grid, 1, (width, height), &mut scratch.chroma_starts);
+            chroma_ready = true;
+        }
         for vertical in [true, false] {
             filter_plane_edges(
                 dsp,
@@ -167,7 +168,6 @@ pub fn apply(
                 params,
                 plane,
                 vertical,
-                starts,
                 (width, height),
                 scratch,
             );
@@ -175,44 +175,51 @@ pub fn apply(
     }
 }
 
-/// The top-left sample and side of every transform of a plane with
-/// subsampling `ss`, in the filtering order: 4-line stripes from the top,
-/// left to right, each transform at the stripe holding its top row.
+/// Fill `starts` with the top-left sample and side of every transform of a
+/// plane with subsampling `ss`, in the filtering order: 4-line stripes from
+/// the top, left to right, each transform at the stripe holding its top row.
 /// Transforms tile the plane and are aligned to their size, so the walk
 /// meets each one once at its top-left stripe.
-fn transform_starts(
+fn fill_transform_starts(
     grid: &ModeInfoGrid,
     ss: usize,
     (width, height): (usize, usize),
-) -> Vec<TransformStart> {
+    starts: &mut Vec<TransformStart>,
+) {
+    starts.clear();
     let (plane_width, plane_height) = ((width + ss) >> ss, (height + ss) >> ss);
-    let mut starts = Vec::new();
     for y in (0..plane_height).step_by(EDGE_STEP) {
         let mut x = 0;
         while x < plane_width {
             let (w, h) = transform_dims(block_at(grid, x, y, ss), ss);
-            if y % h == 0 {
-                starts.push(TransformStart { x, y, w, h });
+            debug_assert!(h.is_power_of_two());
+            if y & (h - 1) == 0 {
+                starts.push(TransformStart {
+                    x: x as u16,
+                    y: y as u16,
+                    w: w as u8,
+                    h: h as u8,
+                });
             }
             x += w;
         }
     }
-    starts
 }
 
 /// A transform of a plane: its top-left sample and its width and height.
 #[derive(Debug, Clone, Copy)]
 struct TransformStart {
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
+    x: u16,
+    y: u16,
+    w: u8,
+    h: u8,
 }
 
 /// One pass (all vertical or all horizontal edges) over one plane: the
 /// left (top) side of every transform in `starts`, in runs of equal filter
 /// length, filtered together (edges of one pass do not interact, §7.14.1)
 /// so the kernel shares vectors between them.
+#[allow(clippy::too_many_arguments)]
 fn filter_plane_edges(
     dsp: &Dsp,
     recon: &mut Picture,
@@ -220,7 +227,6 @@ fn filter_plane_edges(
     params: LoopFilterParams,
     plane: PlaneIndex,
     vertical: bool,
-    starts: &[TransformStart],
     (width, height): (usize, usize),
     scratch: &mut FilterScratch,
 ) {
@@ -230,9 +236,27 @@ fn filter_plane_edges(
     if level == 0 {
         return;
     }
+    let base_filter = params.thresholds(level, Av1FilterLength::Four);
     let mut view = recon.plane_mut(plane).view_mut_to_end();
-    scratch.runs.clear();
+    let FilterScratch {
+        luma_starts,
+        chroma_starts,
+        runs,
+        lanes,
+    } = scratch;
+    let starts = if plane == PlaneIndex::Y {
+        luma_starts.as_slice()
+    } else {
+        chroma_starts.as_slice()
+    };
+    runs.clear();
     for &TransformStart { x, y, w, h } in starts {
+        let (x, y, w, h) = (
+            usize::from(x),
+            usize::from(y),
+            usize::from(w),
+            usize::from(h),
+        );
         let on_edge = if vertical { x > 0 } else { y > 0 };
         if !on_edge {
             continue;
@@ -264,24 +288,27 @@ fn filter_plane_edges(
                 x: origin.0,
                 y: origin.1,
                 lines: (run_end - run_start).next_multiple_of(EDGE_STEP),
-                filter: params.thresholds(level, length),
+                filter: Av1EdgeFilter {
+                    length,
+                    ..base_filter
+                },
             };
             // Starts in a horizontal stripe already arrive in x order.
             // Merge equal neighbors so dispatch validates their combined span.
             if !vertical
-                && let Some(previous) = scratch.runs.last_mut()
+                && let Some(previous) = runs.last_mut()
                 && previous.y == run.y
                 && previous.x + previous.lines == run.x
                 && previous.filter == run.filter
             {
                 previous.lines += run.lines;
             } else {
-                scratch.runs.push(run);
+                runs.push(run);
             }
         };
         for_each_run(start..end, across, plane, neighbour, &mut filter_run);
     }
-    dsp.av1_loop_filter_runs(&mut view, vertical, &scratch.runs, &mut scratch.lanes);
+    dsp.av1_loop_filter_runs(&mut view, vertical, runs, lanes);
 }
 
 /// Call `filter_run(start, end, length)` for each run of equal filter
@@ -301,8 +328,9 @@ fn for_each_run(
     let (mut run_start, mut run_length) = (span.start, length_of(previous));
     let mut along = span.start;
     loop {
+        debug_assert!(extent.is_power_of_two());
         // The end of the neighbouring transform covering `along`.
-        let next = ((along / extent + 1) * extent).min(span.end);
+        let next = ((along & !(extent - 1)) + extent).min(span.end);
         if next == span.end {
             filter_run(run_start, span.end, run_length);
             return;

@@ -9,6 +9,7 @@
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use nc_common::Picture;
 
+use crate::RowFilter;
 use crate::source_scale::scale_picture;
 
 /// Reconstructed pictures by reference slot.
@@ -84,14 +85,16 @@ impl ReferencePool {
         )
     }
 
-    /// Finish the current picture: extend its borders for prediction, make
-    /// it the reference of every slot in `refresh`, and pick a free picture
+    /// Finish the current picture: extend its borders for prediction
+    /// (unless a `row_filter` extended them in the coding pass,
+    /// `row_filter.rs`), make it
+    /// the reference of every slot in `refresh`, and pick a free picture
     /// for the next frame. A picture no slot takes (an unreferenced
     /// upper-layer frame) is never predicted from, so its borders are left
     /// as they are: [`Self::last`] then holds its visible area only, which
     /// is all its readers copy.
-    pub(crate) fn finish(&mut self, refresh: SlotMask) {
-        if !refresh.is_empty() {
+    pub(crate) fn finish(&mut self, refresh: SlotMask, row_filter: Option<RowFilter>) {
+        if !refresh.is_empty() && row_filter.is_none() {
             self.pictures[self.current].extend_borders();
         }
         for slot in 0..self.slot_count {
@@ -190,14 +193,14 @@ mod tests {
     fn non_reference_frames_keep_slots_and_become_last() {
         let mut pool = ReferencePool::new(16, 16, 0, 2).unwrap();
         mark(&mut pool, 0, 10);
-        pool.finish(SlotMask::ALL);
+        pool.finish(SlotMask::ALL, None);
         mark(&mut pool, 0, 20);
-        pool.finish(SlotMask::NONE);
+        pool.finish(SlotMask::NONE, None);
         assert_eq!(first_sample(pool.last()), 20);
         assert_eq!(first_sample(pool.frames(0, None).0), 10);
         assert_eq!(first_sample(pool.frames(1, None).0), 10);
         mark(&mut pool, 0, 30);
-        pool.finish(SlotMask::only(1));
+        pool.finish(SlotMask::only(1), None);
         assert_eq!(first_sample(pool.frames(0, None).0), 10);
         assert_eq!(first_sample(pool.frames(1, None).0), 30);
     }

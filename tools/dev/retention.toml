@@ -488,8 +488,8 @@ cap_gb = 4  # a few retries' streams (~0.5 GB each); prune_prebuilt (owner, 2026
 [[keep]]
 path = "work/history-anim"
 class = "cache"
-reader = "tools/dev/history_chart.py WORK"
-regen = "re-measured by history_chart.py"
+reader = "nothing since 2026-12-01 (the pre-BP-3 history page's tool, history_chart.py, is retired)"
+regen = "not needed"
 cap_gb = 2
 evicted_by = ["nceval.sweep"]
 
@@ -502,7 +502,7 @@ regen = "impossible: the mirror and public-publish scripts exist only here (not 
 [[keep]]
 path = "work/ctc-improve/src"
 class = "tool"
-reader = "tools/dev/fixedqp_timing.py DEFAULT_SOURCES"
+reader = "the CTC sources of nceval.ctc (the fixed-QP lens)"
 regen = "re-fetch the CTC sources"
 
 [[keep]]
@@ -535,7 +535,7 @@ release = true
 [[keep]]
 path = "charts/history-remeasure"
 class = "durable"
-reader = "tools/dev/history_remeasure.py: each history frame's every-encode timing plan, timing sessions (aws_timing --out), merged timing record and the report the history page is rebuilt from"
+reader = "nothing since 2026-12-01 (tools/dev/history_remeasure.py is retired); was: each history frame's every-encode timing plan, timing sessions (aws_timing --out), merged timing record and the report the history page is rebuilt from"
 regen = "re-plan on the build box and re-time every frame on rented c8a.large sessions: ~1 h wall, a few USD"
 
 [[keep]]
@@ -594,7 +594,7 @@ regen = "compress release/pgo-clips"
 [[keep]]
 path = "release/pgo-clips-2026-11-23"
 class = "tool"
-reader = "release.py TRAINING_SET / TRAIN_DIR (our PGO profiles) and build_anchors.sh --opt PGO_CLIPS (every reference's PGO profile): BP-3.1 task T5, eval/clipset/pgo_training_2026-11-23.json"
+reader = "build_anchors.sh --opt PGO_CLIPS (every reference's PGO profile), history_build.sh, and our releases to 2026-12-01: BP-3.1 task T5, eval/clipset/pgo_training_2026-11-23.json"
 regen = "release.py prepare_training_clips cuts them from /mldata sources (a minute), SHA-256 checked"
 release = true
 
@@ -603,6 +603,19 @@ path = "release/pgo-clips-2026-11-23-zst"
 class = "tool"
 reader = "release.py TRAIN_ZST_DIR and aws_reference_builds.py PGO_CLIPS_ZST (uploaded to build boxes)"
 regen = "release.py prepare_training_clips compresses release/pgo-clips-2026-11-23"
+
+[[keep]]
+path = "release/pgo-clips-2026-12-01"
+class = "tool"
+reader = "release.py TRAINING_SET / TRAIN_DIR (our PGO profiles since 2026-12-01): eval/clipset/pgo_training_2026-12-01.json"
+regen = "release.py prepare_training_clips cuts them from /mldata sources (a minute), SHA-256 checked"
+release = true
+
+[[keep]]
+path = "release/pgo-clips-2026-12-01-zst"
+class = "tool"
+reader = "release.py TRAIN_ZST_DIR (uploaded to the build box)"
+regen = "release.py prepare_training_clips compresses release/pgo-clips-2026-12-01"
 
 [[keep]]
 path = "anchors/x86_64-opt-bp3"
@@ -729,6 +742,11 @@ regen = "a cold WASM build"
 marker = false  # cargo owns the directory
 
 # --- the nn dataset (learned encoder models) ---------------------------------------------
+
+[[regenerable]]
+path = "work/localscreen"
+reader = "tools/bench/localscreen.py: raw clips leased by running local screens (clips/) and per-process scratch (scratch/<pid>-*); localscreen.sweep (each screen's start, the janitor) removes what no live process holds"
+regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
 
 [[regenerable]]
 path = "clips/nn-excerpts"
