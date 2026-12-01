@@ -5000,16 +5000,26 @@ impl Av1Backend {
         let candidates: Vec<LumaIntra> = ranked.iter().take(keep).map(|&(_, luma)| luma).collect();
         let mut ranking = self.rect_rd_ranking(block, source, recon, &candidates);
         if ranking[0].1.mode.nominal_angle().is_some() {
-            // The best direction's angle deltas (`av1.keyframe_angle_deltas`).
-            let reach = self.params.keyframe_angle_deltas.round() as i8;
-            let best = ranking[0].1;
-            let deltas: Vec<LumaIntra> = (-reach..=reach)
-                .map(|angle_delta| LumaIntra {
-                    angle_delta,
-                    ..best
-                })
-                .collect();
-            ranking[0] = self.rect_rd_ranking(block, source, recon, &deltas)[0];
+            // The best direction's angle deltas, searched as the squares'
+            // (`av1.keyframe_angle_deltas` names the search, not a reach).
+            let nominal = ranking[0];
+            let mut best = nominal;
+            AngleDeltaSearch::from_param(self.params.keyframe_angle_deltas).run(
+                nominal.0,
+                MAX_ANGLE_DELTA,
+                |angle_delta| {
+                    let luma = LumaIntra {
+                        angle_delta,
+                        ..nominal.1
+                    };
+                    let tried = self.rect_rd_ranking(block, source, recon, &[luma])[0];
+                    if tried.0 < best.0 {
+                        best = tried;
+                    }
+                    tried.0
+                },
+            );
+            ranking[0] = best;
         }
         ranking
     }
