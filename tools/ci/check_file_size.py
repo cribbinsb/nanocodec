@@ -60,7 +60,6 @@ ALLOWLIST = {
     "crates/nc-av2/src/backend.rs": 2116,
     "crates/nc-hevc/src/dec/ctu.rs": 2008,
     "crates/nc-dsp/src/high_depth/mod.rs": 1833,
-    "crates/nc-encoder/src/rd_split.rs": 1783,
     "crates/nc-dsp/src/high_depth/av1.rs": 1719,
     "crates/nc-av2/src/general/block/inter_syntax.rs": 1713,
     "crates/nc-vvc/src/decoder.rs": 1665,
