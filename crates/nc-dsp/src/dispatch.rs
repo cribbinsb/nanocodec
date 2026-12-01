@@ -377,6 +377,7 @@ impl Dsp {
     fn avx512() -> Option<Self> {
         let mut dsp = Self::with_isa(Isa::Avx2)?;
         dsp.isa = Isa::Avx512;
+        dsp.analysis_stats = crate::analysis_stats::kernel(Isa::Avx512);
         dsp.copies = crate::BlockCopy::with_isa(Isa::Avx512)?;
         let granite = crate::cpu::granite_rapids();
         deblock::avx512::install(&mut dsp.deblock, granite);
@@ -1486,7 +1487,7 @@ impl Dsp {
     /// Finish the statistics and static classification of one 8x8 block row.
     /// Inputs are moments and quadrant SADs from the corresponding sample
     /// kernels, including scaled even-row statistics. With no previous-frame
-    /// changes, every output has `sad_prev: None` and is non-static.
+    /// changes, every output has no previous SAD and is non-static.
     ///
     /// # Panics
     /// If the moment/output lengths differ or a change plane is too short.

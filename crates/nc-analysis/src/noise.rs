@@ -161,10 +161,7 @@ mod tests {
     use crate::preanalysis::BlockStats;
 
     fn stats(sum_sq_dev: u32) -> BlockStats {
-        BlockStats {
-            sum_sq_dev,
-            ..BlockStats::default()
-        }
+        BlockStats::new(0, sum_sq_dev, None, false)
     }
 
     fn matched(sad: u32) -> MotionBlock {

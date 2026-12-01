@@ -500,7 +500,7 @@ impl ReuseTerm {
             cells: std::mem::take(&mut self.offset_cells),
         };
         for &cell in &candidates {
-            let change = source_change(pre[cell].sad_prev);
+            let change = source_change(pre[cell].sad_prev());
             if frame.key {
                 let Some(price) = price(cell, change) else {
                     continue;
@@ -766,7 +766,7 @@ impl ReuseTerm {
                 self.error[cell] = f64::from(sse) / CELL_SAMPLES;
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
-                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev));
+                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev()));
                 self.follow(cell, before, change);
                 self.refresh(cell);
             }
@@ -888,7 +888,7 @@ impl ReuseTerm {
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
-        self.follow(cell, before, source_change(pre[cell].sad_prev));
+        self.follow(cell, before, source_change(pre[cell].sad_prev()));
         self.refresh(cell);
     }
 
@@ -1021,11 +1021,7 @@ mod tests {
     fn pre(sad_prev: &[u16]) -> PreAnalysis {
         let cells = sad_prev
             .iter()
-            .map(|&sad| BlockStats {
-                sad_prev: Some(sad),
-                is_static: true,
-                ..BlockStats::default()
-            })
+            .map(|&sad| BlockStats::new(0, 0, Some(sad), true))
             .collect();
         PreAnalysis {
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),

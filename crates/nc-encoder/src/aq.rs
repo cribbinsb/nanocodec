@@ -556,7 +556,7 @@ impl BlockAq {
             return;
         }
         // Require temporal sad_prev to be present (not frame 0).
-        if pre_cells[0].sad_prev.is_none() {
+        if pre_cells[0].sad_prev().is_none() {
             return;
         }
         let cam_decay = (-(last_camera_motion - 1.0).max(0.) / 2.0).exp();
@@ -581,7 +581,7 @@ impl BlockAq {
         for i in 0..n {
             let b = &pre_cells[i];
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mae = f64::from(b.sad_prev.unwrap_or(0)) / 64.0;
+            let mae = f64::from(b.sad_prev().unwrap_or(0)) / 64.0;
             let good = if sigma < 4.0 {
                 if mae <= 1.0 { 1.0 } else { 0.0 }
             } else {
@@ -743,7 +743,7 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
 /// Expected share of the frame's bits of a cell: its residual activity,
 /// temporal where the pre-analysis has a previous frame, spatial otherwise.
 fn bit_weight(block: &BlockStats) -> f32 {
-    1. + (block.sad_prev.map_or(block.sum_sq_dev, u32::from) as f32).sqrt()
+    1. + (block.sad_prev().map_or(block.sum_sq_dev, u32::from) as f32).sqrt()
 }
 
 /// `(width, height)` of `block` in cells (at least one each).
@@ -773,7 +773,7 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
 /// analysis has one, else its sum of squared deviations.
 #[inline]
 pub(crate) fn cell_activity(b: &BlockStats) -> f32 {
-    b.sad_prev.map_or(b.sum_sq_dev, u32::from) as f32
+    b.sad_prev().map_or(b.sum_sq_dev, u32::from) as f32
 }
 
 /// The expected-bits weight of a cell of `activity` ([`cell_activity`]):
@@ -805,10 +805,7 @@ mod tests {
         let mut aq = BlockAq::new(&o, 0, usize::MAX).unwrap();
         // Left half flat (variance 4), right half busy (variance 256).
         let cells = (0..4)
-            .map(|i| BlockStats {
-                sum_sq_dev: if i % 2 == 0 { 4 * 64 } else { 256 * 64 },
-                ..BlockStats::default()
-            })
+            .map(|i| BlockStats::new(0, if i % 2 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
             &PreAnalysis {
@@ -838,10 +835,7 @@ mod tests {
         // Seven offsets (VP9's segments): three a side of zero, 8/3 apart.
         let mut aq = BlockAq::new(&o, 0, 7).unwrap();
         let cells = (0..16)
-            .map(|i| BlockStats {
-                sum_sq_dev: (1u32 << i) * 64,
-                ..BlockStats::default()
-            })
+            .map(|i| BlockStats::new(0, (1u32 << i) * 64, None, false))
             .collect();
         aq.plan(
             &PreAnalysis {
@@ -871,10 +865,7 @@ mod tests {
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         // One 16x16 square: a flat and a busy column; a busy square beside it.
         let cells = (0..8)
-            .map(|i| BlockStats {
-                sum_sq_dev: if i % 4 == 0 { 4 * 64 } else { 256 * 64 },
-                ..BlockStats::default()
-            })
+            .map(|i| BlockStats::new(0, if i % 4 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
             &PreAnalysis {
@@ -904,14 +895,8 @@ mod tests {
                 2,
                 1,
                 vec![
-                    BlockStats {
-                        sum_sq_dev: 100 * 64,
-                        ..BlockStats::default()
-                    },
-                    BlockStats {
-                        sum_sq_dev: 100 * 64,
-                        ..BlockStats::default()
-                    },
+                    BlockStats::new(0, 100 * 64, None, false),
+                    BlockStats::new(0, 100 * 64, None, false),
                 ],
             ),
             static_fraction: 1.,

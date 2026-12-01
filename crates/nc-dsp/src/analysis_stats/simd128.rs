@@ -6,11 +6,12 @@
     reason = "ISA primitives and the shared graph must inline into their target-feature wrapper"
 )]
 
-use super::generic::{self, Lanes, MAX_LANES};
+use super::generic::{self, Lanes};
 use super::{AnalysisBlock, AnalysisChanges, AnalysisSummary, Moments};
 use core::arch::wasm32::{
-    i8x16_shuffle, i16x8_splat, i32x4_add, i32x4_dot_i16x8, i32x4_max, i32x4_mul, i32x4_shuffle,
-    i32x4_splat, i32x4_sub, u16x8_max, u32x4_shr, u64x2_shr, v128, v128_and, v128_load, v128_store,
+    i8x16_shuffle, i16x8_splat, i32x4_add, i32x4_dot_i16x8, i32x4_max, i32x4_mul, i32x4_shl,
+    i32x4_shuffle, i32x4_splat, i32x4_sub, u16x8_max, u32x4_extract_lane, u32x4_shr, u64x2_shr,
+    v128, v128_and, v128_load, v128_store,
 };
 
 #[derive(Clone, Copy)]
@@ -43,9 +44,32 @@ impl Lanes for Wasm {
         Self(u32x4_shr(self.0, 6))
     }
     #[inline(always)]
-    fn store(self, out: &mut [i32; MAX_LANES]) {
-        // SAFETY: a full four-lane output fits the fixed array.
-        unsafe { v128_store(out.as_mut_ptr().cast(), self.0) }
+    fn shl16(self) -> Self {
+        Self(i32x4_shl(self.0, 16))
+    }
+    #[inline(always)]
+    fn shl31(self) -> Self {
+        Self(i32x4_shl(self.0, 31))
+    }
+    #[inline(always)]
+    fn sign_bit(self) -> Self {
+        Self(u32x4_shr(self.0, 31))
+    }
+    #[inline(always)]
+    fn sum(self) -> u32 {
+        let pairs = i32x4_add(self.0, i32x4_shuffle::<2, 3, 0, 1>(self.0, self.0));
+        u32x4_extract_lane::<0>(pairs) + u32x4_extract_lane::<1>(pairs)
+    }
+    #[inline(always)]
+    unsafe fn store_records(header: Self, spread: Self, out: *mut AnalysisBlock) {
+        // SAFETY: each store covers two complete eight-byte records.
+        unsafe {
+            v128_store(out.cast(), i32x4_shuffle::<0, 4, 1, 5>(header.0, spread.0));
+            v128_store(
+                out.add(2).cast(),
+                i32x4_shuffle::<2, 6, 3, 7>(header.0, spread.0),
+            );
+        }
     }
     #[inline(always)]
     unsafe fn moments(src: *const Moments) -> (Self, Self) {

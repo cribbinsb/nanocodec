@@ -481,16 +481,16 @@ mod tests {
                 .blocks
                 .cells()
                 .iter()
-                .all(|s| s.sad_prev.is_none() && !s.is_static)
+                .all(|s| s.sad_prev().is_none() && !s.is_static())
         );
 
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(|s| s.is_static()));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
     }
 
     #[test]
@@ -506,14 +506,14 @@ mod tests {
             }
         }
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(|s| s.is_static()));
         // An odd number of chroma strips (the last has no partner).
         let odd = textured(64, 40, 0);
         let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
-        assert!(odd_same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(odd_same.blocks.cells().iter().all(|s| s.is_static()));
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
         // A vertically constant picture has the same moments either way.
         let mut flat_rows = a.clone();
         {

@@ -272,7 +272,7 @@ const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// are never static.
 #[inline]
 pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
-    covers_all::<B, _>(&pre.blocks, block, |b| b.is_static)
+    covers_all::<B, _>(&pre.blocks, block, |b| b.is_static())
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several

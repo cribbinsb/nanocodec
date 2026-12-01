@@ -598,7 +598,7 @@ impl Complexity {
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
-                        sum.temporal += 1. + f64::from(b.sad_prev.unwrap_or(0)).sqrt();
+                        sum.temporal += 1. + f64::from(b.sad_prev().unwrap_or(0)).sqrt();
                         sum
                     },
                 )

@@ -19,24 +19,58 @@ mod simd128;
 #[allow(unsafe_code)]
 mod x86;
 
+// The previous SAD is at most 16,320, leaving two flag bits in its word.
+const SAD_PRESENT: u16 = 1 << 14;
+const STATIC: u16 = 1 << 15;
+
 /// Statistics of one 8x8 luma block.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AnalysisBlock {
-    /// Mean sample value.
-    pub mean: u8,
-    /// Sum of the block's samples, exact (`mean` is rounded). With
-    /// `sum_sq_dev` it gives the block's exact moments ([`Self::sum_sq`]).
+    /// Sum of the block's samples.
     pub sum: u16,
+    sad_and_flags: u16,
     /// Sum of squared deviations from the mean (64 x the variance).
     pub sum_sq_dev: u32,
-    /// SAD against the co-located block of the previous frame (`None` for
-    /// the first frame); an 8x8 SAD, at most `64 * 255`.
-    pub sad_prev: Option<u16>,
-    /// Unchanged since the previous frame (see module docs).
-    pub is_static: bool,
 }
 
 impl AnalysisBlock {
+    /// Create a block from its exact source statistics and previous-frame change.
+    ///
+    /// # Panics
+    /// If the previous SAD exceeds the 8x8 byte-block maximum of 16,320.
+    #[must_use]
+    pub const fn new(sum: u16, sum_sq_dev: u32, sad_prev: Option<u16>, is_static: bool) -> Self {
+        let mut sad_and_flags = if is_static { STATIC } else { 0 };
+        if let Some(sad) = sad_prev {
+            assert!(sad <= 64 * u8::MAX as u16);
+            sad_and_flags |= sad | SAD_PRESENT;
+        }
+        Self {
+            sum,
+            sad_and_flags,
+            sum_sq_dev,
+        }
+    }
+
+    /// Mean sample value rounded to nearest.
+    #[must_use]
+    pub const fn mean(&self) -> u8 {
+        ((self.sum as u32 + 32) >> 6) as u8
+    }
+
+    /// SAD against the co-located block of the previous frame, when available.
+    #[must_use]
+    pub fn sad_prev(&self) -> Option<u16> {
+        (self.sad_and_flags & SAD_PRESENT != 0).then_some(self.sad_and_flags & (SAD_PRESENT - 1))
+    }
+
+    /// Whether the block is unchanged since the previous frame.
+    #[must_use]
+    pub const fn is_static(&self) -> bool {
+        self.sad_and_flags & STATIC != 0
+    }
+
     /// Sum of the block's squared samples. `sum_sq_dev` is
     /// `floor((64 * sum_sq - sum^2) / 64)`, which is `sum_sq - ceil(sum^2 / 64)`
     /// since `64 * sum_sq` is a multiple of 64, so this inverts it exactly.
@@ -104,14 +138,8 @@ pub(crate) fn scalar(
                 (sad <= c.block_limit) && (busiest <= c.quarter_limit),
             )
         });
-        *out = AnalysisBlock {
-            mean: m.mean_8x8(),
-            sum: m.sum as u16,
-            sum_sq_dev: m.sum_sq_dev_8x8(),
-            sad_prev,
-            is_static,
-        };
-        total.mean_sum += u64::from(out.mean);
+        *out = AnalysisBlock::new(m.sum as u16, m.sum_sq_dev_8x8(), sad_prev, is_static);
+        total.mean_sum += u64::from(m.mean_8x8());
         total.static_blocks += usize::from(is_static);
     }
     total

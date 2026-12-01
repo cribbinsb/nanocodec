@@ -160,7 +160,7 @@ impl NoiseMap {
             let pre_row = blocks.row_run(0, row, blocks.cols());
             self.still
                 .extend(pre_row.iter().enumerate().map(|(col, block)| {
-                    let zero = u32::from(block.sad_prev?);
+                    let zero = u32::from(block.sad_prev()?);
                     let best = fine.try_get(col as isize, row as isize)?;
                     zero_explains(zero, best.sad).then_some(zero)
                 }));
@@ -331,13 +331,7 @@ mod tests {
     use nc_analysis::preanalysis::BlockStats;
 
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
-        let stats = BlockStats {
-            mean: 128,
-            sum: 128 * 64,
-            sum_sq_dev: 0,
-            sad_prev: Some(zero),
-            is_static: false,
-        };
+        let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
@@ -377,9 +371,16 @@ mod tests {
     #[test]
     fn one_cell_cannot_learn_more_than_the_cap_nor_less_than_rounding() {
         let (mut pre, mut fine) = frame(4, 4, 64, 64);
-        pre.blocks.get_mut(2, 2).sad_prev = Some(64 * 64);
+        let moving = pre.blocks.get_mut(2, 2);
+        *moving = BlockStats::new(
+            moving.sum,
+            moving.sum_sq_dev,
+            Some(64 * 64),
+            moving.is_static(),
+        );
         fine.get_mut(2, 2).sad = 64 * 64;
-        pre.blocks.get_mut(3, 3).sad_prev = Some(0);
+        let quiet = pre.blocks.get_mut(3, 3);
+        *quiet = BlockStats::new(quiet.sum, quiet.sum_sq_dev, Some(0), quiet.is_static());
         let mut map = NoiseMap::new();
         map.update(&pre, &fine, true);
         let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;

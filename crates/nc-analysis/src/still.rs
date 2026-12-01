@@ -106,7 +106,7 @@ impl StillTracker {
         // vectorises): the first version, with per-block window slices and
         // grid lookups, cost 2.5% of an HEVC Fast P frame.
         for ((run, moving), block) in self.runs.iter_mut().zip(&mut self.moving).zip(cells) {
-            let is_static = u8::from(block.is_static);
+            let is_static = u8::from(block.is_static());
             *run = run.saturating_add(1) * is_static;
             *moving = 1 - is_static;
         }
@@ -167,16 +167,9 @@ mod tests {
     use crate::preanalysis::BlockStats;
 
     fn pre_with(cols: usize, rows: usize, moving: &[(usize, usize)]) -> PreAnalysis {
-        let mut blocks = Grid::filled(
-            cols,
-            rows,
-            BlockStats {
-                is_static: true,
-                ..BlockStats::default()
-            },
-        );
+        let mut blocks = Grid::filled(cols, rows, BlockStats::new(0, 0, None, true));
         for &(c, r) in moving {
-            blocks.get_mut(c, r).is_static = false;
+            *blocks.get_mut(c, r) = BlockStats::default();
         }
         PreAnalysis {
             blocks,

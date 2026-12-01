@@ -723,7 +723,7 @@ impl SbSearchContext<'_, '_> {
         let inside = (c1.saturating_sub(c0) * r1.saturating_sub(r0)) as f32;
         let still = (r0..r1)
             .flat_map(|r| (c0..c1).map(move |c| (c, r)))
-            .filter(|&(c, r)| blocks.get(c, r).is_static)
+            .filter(|&(c, r)| blocks.get(c, r).is_static())
             .count() as f32;
         let variance = self
             .inputs
@@ -850,7 +850,7 @@ impl SbSearchContext<'_, '_> {
                 let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
                 let moving = (0..AT_16).filter(|&i| {
                     let (c, r) = (c0 + i % BLOCKS_PER_SB, r0 + i / BLOCKS_PER_SB);
-                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static
+                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static()
                 });
                 per_pixel(moving.map(|i| grid.0.small[i]).max().unwrap_or(0), BLOCK)
             }
@@ -970,7 +970,7 @@ impl SbSearchContext<'_, '_> {
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         (r0..r0 + BLOCKS_PER_SB)
             .flat_map(|r| blocks.row_run(c0, r, BLOCKS_PER_SB))
-            .map(|block| u32::from(block.sad_prev.unwrap_or(0)))
+            .map(|block| u32::from(block.sad_prev().unwrap_or(0)))
             .sum()
     }
 
@@ -995,7 +995,7 @@ impl SbSearchContext<'_, '_> {
                 .iter_mut()
                 .zip(blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
             {
-                *sad = block.sad_prev.unwrap_or(0);
+                *sad = block.sad_prev().unwrap_or(0);
             }
         }
         // 16x16 (at most four 8x8 SADs: u16), 32x32 and 64x64 blocks,
@@ -1024,7 +1024,7 @@ impl SbSearchContext<'_, '_> {
         let blocks = &self.inputs.pre.blocks;
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         (r0..(r0 + BLOCKS_PER_SB).min(blocks.rows())).all(|r| {
-            (c0..(c0 + BLOCKS_PER_SB).min(blocks.cols())).all(|c| blocks.get(c, r).is_static)
+            (c0..(c0 + BLOCKS_PER_SB).min(blocks.cols())).all(|c| blocks.get(c, r).is_static())
         })
     }
 

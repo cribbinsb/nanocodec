@@ -1141,7 +1141,7 @@ impl<B: CodecBackend> Encoder<B> {
                         p.blocks
                             .cells()
                             .first()
-                            .is_some_and(|b| b.sad_prev.is_some())
+                            .is_some_and(|b| b.sad_prev().is_some())
                     });
                     aq.set_total_weight(if previous {
                         hint.temporal
@@ -3559,7 +3559,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             cells
                 .iter()
-                .filter(|cell| cell.mean < DARK_CELL_MEAN)
+                .filter(|cell| cell.mean() < DARK_CELL_MEAN)
                 .count() as f64
                 / cells.len() as f64
         };
