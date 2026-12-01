@@ -35,7 +35,7 @@ use core::arch::x86_64::{
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, Inverse, NarrowCoefficient, NarrowLanes, NarrowPixel};
-use crate::av1_inverse::Kernel1d;
+use crate::av1_inverse::{Av1TxSize, Kernel1d};
 use crate::simd::avx2::I32x8;
 
 /// `pmulhrsw` computes `(a * b + 2^14) >> 15`; a weight scaled by
@@ -244,29 +244,27 @@ impl<const VNNI: bool> NarrowLanes for Narrow<VNNI> {
     }
 
     #[inline(always)]
-    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
         inverse: Inverse,
         coeffs: &[C],
         r0: usize,
+        size: Av1TxSize,
     ) -> [Self; W] {
         // SAFETY: AVX2 entry points only.
-        unsafe { wide_rows::<Self, C, S, W, H>(inverse, coeffs, r0) }
+        unsafe { wide_rows::<Self, C, S, W>(inverse, coeffs, r0, size) }
     }
 
     #[inline(always)]
-    fn wide_columns<S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_columns<S: NarrowPixel, const H: usize>(
         vertical: Kernel1d,
-        rows: &[i16],
+        rows: (&[i16], usize),
         live_rows: usize,
         c0: usize,
-        dst: &mut [S],
-        stride: usize,
+        dst: (&mut [S], usize),
         max_val: i32,
     ) {
         // SAFETY: AVX2 entry points only.
-        unsafe {
-            wide_columns::<Self, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
-        }
+        unsafe { wide_columns::<Self, S, H>(vertical, rows, live_rows, c0, dst, max_val) }
     }
 }
 
@@ -529,29 +527,27 @@ impl<const VNNI: bool> NarrowLanes for Narrow16<VNNI> {
     }
 
     #[inline(always)]
-    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
         inverse: Inverse,
         coeffs: &[C],
         r0: usize,
+        size: Av1TxSize,
     ) -> [Self; W] {
         // SAFETY: AVX2 entry points only.
-        unsafe { wide_rows::<Self, C, S, W, H>(inverse, coeffs, r0) }
+        unsafe { wide_rows::<Self, C, S, W>(inverse, coeffs, r0, size) }
     }
 
     #[inline(always)]
-    fn wide_columns<S: NarrowPixel, const W: usize, const H: usize>(
+    fn wide_columns<S: NarrowPixel, const H: usize>(
         vertical: Kernel1d,
-        rows: &[i16],
+        rows: (&[i16], usize),
         live_rows: usize,
         c0: usize,
-        dst: &mut [S],
-        stride: usize,
+        dst: (&mut [S], usize),
         max_val: i32,
     ) {
         // SAFETY: AVX2 entry points only.
-        unsafe {
-            wide_columns::<Self, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
-        }
+        unsafe { wide_columns::<Self, S, H>(vertical, rows, live_rows, c0, dst, max_val) }
     }
 }
 
@@ -596,18 +592,13 @@ fn transpose8x2(rows: [__m256i; GROUP]) -> [__m256i; GROUP] {
 /// The CPU must support AVX2.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-unsafe fn wide_rows<
-    V: NarrowLanes,
-    C: NarrowCoefficient,
-    S: NarrowPixel,
-    const W: usize,
-    const H: usize,
->(
+unsafe fn wide_rows<V: NarrowLanes, C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
     inverse: Inverse,
     coeffs: &[C],
     r0: usize,
+    size: Av1TxSize,
 ) -> [V; W] {
-    narrow_inverse::wide_row_batch::<V, C, S, W, H>(inverse, coeffs, r0)
+    narrow_inverse::wide_row_batch::<V, C, S, W>(inverse, coeffs, r0, size)
 }
 
 /// [`NarrowLanes::wide_columns`] compiled for AVX2; as [`wide_rows`].
@@ -617,18 +608,15 @@ unsafe fn wide_rows<
 /// The CPU must support AVX2.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-unsafe fn wide_columns<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
+unsafe fn wide_columns<V: NarrowLanes, S: NarrowPixel, const H: usize>(
     vertical: Kernel1d,
-    rows: &[i16],
+    rows: (&[i16], usize),
     live_rows: usize,
     c0: usize,
-    dst: &mut [S],
-    stride: usize,
+    dst: (&mut [S], usize),
     max_val: i32,
 ) {
-    narrow_inverse::wide_column_batch::<V, S, W, H>(
-        vertical, rows, live_rows, c0, dst, stride, max_val,
-    );
+    narrow_inverse::wide_column_batch::<V, S, H>(vertical, rows, live_rows, c0, dst, max_val);
 }
 
 #[target_feature(enable = "avx2")]
