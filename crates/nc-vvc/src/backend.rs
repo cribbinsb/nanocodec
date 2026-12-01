@@ -24,6 +24,7 @@ mod block_qp;
 mod coded_snapshot;
 mod cu_trial;
 mod final_cost;
+mod in_loop;
 mod motion_choice;
 mod node_trial;
 mod sao_search;
@@ -446,6 +447,8 @@ pub struct VvcBackend {
     /// (`CodecBackend::coded_bits`), priced once each.
     item_pricing: Option<ItemPricing>,
     sao: nc_encoder::sao::PictureSao,
+    /// The in-loop filters' progress through the picture being coded.
+    in_loop: in_loop::InLoopRows,
     /// The SPS's optional tools (`vvc.alf`).
     tools: headers::Tools,
     /// This picture's luma ALF decision.
@@ -1315,6 +1318,7 @@ impl CodecBackend for VvcBackend {
             items: Vec::new(),
             item_pricing: None,
             sao: nc_encoder::sao::PictureSao::default(),
+            in_loop: in_loop::InLoopRows::default(),
             tools,
             alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&AlfSearchParams::from_overrides(&config.params)),
@@ -1906,39 +1910,11 @@ impl CodecBackend for VvcBackend {
         // The next CU's decision starts from the previous picture.
         self.active_ref = PRIMARY_REF_IDX;
     }
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        self.loop_filter_frame(recon);
-        self.decide_sao(source, recon);
-        let params: Vec<crate::sao::CtbSao> = self.sao.ctbs.iter().map(|(p, _)| *p).collect();
-        crate::sao::apply(&self.dsp, recon, &params, self.geometry.ctu_size());
-        self.alf = crate::alf::Decision::default();
-        if self.tools.alf {
-            let ctu = self.geometry.ctu_size();
-            // All-skip P-frame CTBs copy samples their reference already
-            // filtered (`vvc.alf_skip_unchanged`).
-            let own = match self.alf_search.skip_unchanged {
-                _ if !self.inter => None,
-                AlfSkip::None => None,
-                AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
-                AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
-            };
-            let skip_shares = self.motion.skip_shares_ctus();
-            let usage = self
-                .filter_usage
-                .filter(|_| self.inter)
-                .map(|gate| self.alf_search.usage_skips(&gate, &skip_shares));
-            let skipped = nc_encoder::merge_skips(own, usage);
-            self.alf = self.alf_search.filter(
-                &self.dsp,
-                (source, recon),
-                ctu,
-                self.inter,
-                skipped.as_deref(),
-                &skip_shares,
-                self.lambda,
-                &self.contexts,
-            );
-        }
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        Some(self.in_loop_row_filter())
+    }
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        self.filter_ctu_row(source, recon, row);
     }
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference
@@ -2126,14 +2102,6 @@ impl Rounding {
 }
 
 impl VvcBackend {
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        let qp = crate::filter::DeblockQp {
-            frame: self.quantizers().qp,
-            blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
-            offsets: self.deblock_offsets,
-        };
-        crate::filter::apply(&self.dsp, recon, &self.motion, &qp);
-    }
     /// Record coded CU `block` (its `levels` and directions) for the slice
     /// data and in the neighbour grid.
     fn push_leaf(
@@ -2837,73 +2805,6 @@ impl VvcBackend {
             quantizers.decide_dependent = Some(self.dep_quant_lambdas(lambdas));
         }
         quantizers
-    }
-
-    /// This picture's SAO parameters (`self.sao`): classes searched on key
-    /// pictures and every `vvc.sao_search_interval`-th P picture, reused in
-    /// between.
-    fn decide_sao(&mut self, source: &Picture, recon: &Picture) {
-        let searched = !self.inter
-            || self.sao_search.interval <= 1
-            || self.poc.is_multiple_of(u16::from(self.sao_search.interval))
-            || self.sao_search.classes.is_empty();
-        let skip_shares = self.motion.skip_shares_ctus();
-        let usage = self.filter_usage.filter(|_| self.inter).map(|gate| {
-            self.sao_outcome
-                .usage_skips(&gate, skip_shares.len(), |ctb| skip_shares[ctb])
-        });
-        let skipped = nc_encoder::merge_skips(
-            (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus()),
-            usage,
-        );
-        let candidates = if searched {
-            nc_encoder::sao::Candidates::Search
-        } else {
-            nc_encoder::sao::Candidates::Reuse(&self.sao_search.classes)
-        };
-        let settings = nc_encoder::sao::Settings {
-            channels: [true, true],
-            lambdas: [
-                f64::from(self.lambda * self.sao_search.luma_lambda_scale),
-                f64::from(self.quantizers().chroma_lambda(self.lambda)),
-            ],
-            ctb: self.geometry.ctu_size(),
-            row_step: self.sao_search.row_step,
-            band: self.sao_search.band,
-        };
-        self.sao = nc_encoder::sao::decide(
-            &self.dsp,
-            (source, recon),
-            &settings,
-            candidates,
-            skipped.as_deref(),
-            crate::sao::SaoModels::of(&Contexts::new(self.qp, self.inter)),
-        );
-        self.sao_outcome.observe(
-            nc_encoder::sao::types(&self.sao),
-            |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
-            |types| types.iter().any(Option::is_some),
-            |ctb| skip_shares[ctb],
-        );
-        if searched && self.sao_search.interval > 1 {
-            // A skipped CTU's "off" says nothing about its classes: it keeps
-            // the last search's until it is coded again.
-            let mut classes = nc_encoder::sao::types(&self.sao);
-            if let Some(skipped) = &skipped
-                && classes.len() == self.sao_search.classes.len()
-            {
-                for ((class, old), &skip) in classes
-                    .iter_mut()
-                    .zip(&self.sao_search.classes)
-                    .zip(skipped)
-                {
-                    if skip {
-                        *class = *old;
-                    }
-                }
-            }
-            self.sao_search.pending = Some(classes);
-        }
     }
 
     /// The prediction of leaf `block` the engine decided as `decision`

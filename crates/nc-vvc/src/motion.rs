@@ -14,6 +14,7 @@
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::temporal::MotionField;
 use nc_encoder::Block;
+use std::ops::Range;
 pub(crate) const GRID_SIZE: usize = 8;
 /// Motion is stored per 4x4 sub-block (§8.5.5.9: the affine sub-block).
 pub(crate) const SUB_BLOCK: usize = 4;
@@ -650,53 +651,87 @@ impl MotionGrid {
     /// For each CTU in raster order, whether every CU coded in it is a skip
     /// CU (merge, no residual: `vvc.sao_skip_unchanged`).
     pub(crate) fn skipped_ctus(&self) -> Vec<bool> {
-        self.ctus_where(|c| c.skip)
+        self.ctus_where(self.all_ctus(), |c| c.skip)
+    }
+
+    /// [`Self::skipped_ctus`] of the CTUs of CTU row `row`.
+    pub(crate) fn skipped_ctus_in_row(&self, row: usize) -> Vec<bool> {
+        self.ctus_where(self.ctu_row(row), |c| c.skip)
     }
 
     /// For each CTU in raster order, whether every CU coded in it is an inter
     /// CU without luma residual (`vvc.alf_skip_unchanged` 2).
     pub(crate) fn luma_predicted_ctus(&self) -> Vec<bool> {
-        self.ctus_where(|c| c.mv.is_some() && !c.nonzero[0])
+        self.ctus_where(self.all_ctus(), |c| c.mv.is_some() && !c.nonzero[0])
     }
 
     /// The share of each CTU's coded area that is skipped (merge, no
     /// residual), CTUs in raster order.
     pub(crate) fn skip_shares_ctus(&self) -> Vec<f32> {
-        self.ctu_counts(|c| c.skip)
+        self.skip_shares(self.all_ctus())
+    }
+
+    /// [`Self::skip_shares_ctus`] of the CTUs of CTU row `row`.
+    pub(crate) fn skip_shares_in_row(&self, row: usize) -> Vec<f32> {
+        self.skip_shares(self.ctu_row(row))
+    }
+
+    fn skip_shares(&self, ctus: Range<usize>) -> Vec<f32> {
+        self.ctu_counts(ctus, |c| c.skip)
             .into_iter()
             .map(|(meeting, coded)| meeting as f32 / coded.max(1) as f32)
             .collect()
     }
 
-    /// For each CTU in raster order, whether every coded cell in it meets
-    /// `test`.
-    fn ctus_where(&self, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
-        self.ctu_counts(test)
+    /// For each of the CTUs `ctus` (raster indices), whether every coded
+    /// cell in it meets `test`.
+    fn ctus_where(&self, ctus: Range<usize>, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
+        self.ctu_counts(ctus, test)
             .into_iter()
             .map(|(meeting, coded)| meeting == coded)
             .collect()
     }
 
-    /// Each CTU's (coded cells meeting `test`, coded cells), CTUs in raster
-    /// order.
-    fn ctu_counts(&self, test: impl Fn(&Cell) -> bool) -> Vec<(usize, usize)> {
+    /// The CTU columns of the grid, and its cell rows.
+    fn ctu_layout(&self) -> (usize, usize) {
         let side = self.ctu_size() / GRID_SIZE;
-        let rows = self.cells.len() / self.cols;
-        let ctu_cols = self.cols.div_ceil(side);
-        (0..rows.div_ceil(side) * ctu_cols)
-            .map(|index| {
-                let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
-                (row0..(row0 + side).min(rows)).fold((0, 0), |(meeting, coded), row| {
-                    let start = row * self.cols + col0;
-                    let end = row * self.cols + (col0 + side).min(self.cols);
-                    let cells = self.cells[start..end].iter().flatten();
-                    (
-                        meeting + cells.clone().filter(|c| test(c)).count(),
-                        coded + cells.count(),
-                    )
-                })
+        (self.cols.div_ceil(side), self.cells.len() / self.cols)
+    }
+
+    /// The number of CTUs.
+    pub(crate) fn ctu_count(&self) -> usize {
+        self.all_ctus().len()
+    }
+
+    /// The raster indices of every CTU.
+    fn all_ctus(&self) -> Range<usize> {
+        let (ctu_cols, rows) = self.ctu_layout();
+        0..rows.div_ceil(self.ctu_size() / GRID_SIZE) * ctu_cols
+    }
+
+    /// The raster indices of the CTUs of CTU row `row`.
+    fn ctu_row(&self, row: usize) -> Range<usize> {
+        let (ctu_cols, _) = self.ctu_layout();
+        row * ctu_cols..(row + 1) * ctu_cols
+    }
+
+    /// Each of the CTUs `ctus`' (coded cells meeting `test`, coded cells).
+    fn ctu_counts(&self, ctus: Range<usize>, test: impl Fn(&Cell) -> bool) -> Vec<(usize, usize)> {
+        let side = self.ctu_size() / GRID_SIZE;
+        let (ctu_cols, rows) = self.ctu_layout();
+        ctus.map(|index| {
+            let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
+            (row0..(row0 + side).min(rows)).fold((0, 0), |(meeting, coded), row| {
+                let start = row * self.cols + col0;
+                let end = row * self.cols + (col0 + side).min(self.cols);
+                let cells = self.cells[start..end].iter().flatten();
+                (
+                    meeting + cells.clone().filter(|c| test(c)).count(),
+                    coded + cells.count(),
+                )
             })
-            .collect()
+        })
+        .collect()
     }
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
         let (x, y) = (block.x as isize, block.y as isize);

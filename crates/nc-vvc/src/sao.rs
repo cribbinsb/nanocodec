@@ -101,27 +101,61 @@ impl SaoContexts for SaoModels {
     }
 }
 
-/// Apply `params`, one per `ctu`-sample CTU in raster order: edge offsets
-/// (classified from the deblocked samples), then band offsets, which read
-/// only the sample itself and run in place.
+/// Apply `params`, one per `ctu`-sample CTU in raster order, CTU row by
+/// CTU row ([`SaoRows`]).
 pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtbSao], ctu: usize) {
-    let kernels = dsp.at(BitDepth::EIGHT);
-    let edges: Vec<CtuSao> = params.iter().map(CtuSao::edges_of).collect();
-    if edges.iter().any(|e| e.classes.iter().any(Option::is_some)) {
-        apply_limited(kernels, picture, &edges, ctu, &Limits::default());
+    let columns = picture.width().div_ceil(ctu);
+    let mut rows = SaoRows::default();
+    for (row, ctbs) in params.chunks(columns).enumerate() {
+        rows.apply(dsp, picture, ctbs, row, ctu);
     }
-    for (index, ctb) in params.iter().enumerate() {
-        for (channel, component) in [ctb.luma, ctb.chroma].into_iter().enumerate() {
-            let Some(ComponentSao {
-                kind: SaoKind::Band(positions),
-                offsets,
-            }) = component
-            else {
-                continue;
-            };
-            for (i, &plane) in channel_planes(channel).iter().enumerate() {
-                let offsets = offsets[i].map(i16::from);
-                apply_band(kernels, picture, (plane, index, ctu), positions[i], offsets);
+}
+
+/// SAO applied CTU row by CTU row, each row once the line below it is
+/// deblocked (the encoder runs it inside the coding pass,
+/// `backend/in_loop.rs`). Edge offsets classify from the deblocked
+/// samples, so each row's are copied (with the line below) into a band
+/// buffer before it is filtered, and each plane keeps the deblocked last
+/// line of the row before (its line buffer): no copy of the whole picture,
+/// and only that line for rows whose CTUs leave the plane alone.
+#[derive(Debug, Default)]
+pub(crate) struct SaoRows<T> {
+    /// The row's lines with the one above and the one below it.
+    band: Vec<T>,
+    /// Per plane, the deblocked last line of the row before.
+    above: [Vec<T>; 3],
+}
+
+impl SaoRows<u8> {
+    /// Apply `ctbs`, the parameters of CTU row `row` of `ctu`-sample CTUs:
+    /// edge offsets, then band offsets, which read only the sample itself
+    /// and run in place. The rows above are applied, the row below is not.
+    pub(crate) fn apply(
+        &mut self,
+        dsp: &Dsp,
+        picture: &mut Picture,
+        ctbs: &[CtbSao],
+        row: usize,
+        ctu: usize,
+    ) {
+        let kernels = dsp.at(BitDepth::EIGHT);
+        let edges: Vec<CtuSao> = ctbs.iter().map(CtuSao::edges_of).collect();
+        self.edges(kernels, picture, &edges, row, ctu, &Limits::default());
+        let columns = picture.width().div_ceil(ctu);
+        for (column, ctb) in ctbs.iter().enumerate() {
+            for (channel, component) in [ctb.luma, ctb.chroma].into_iter().enumerate() {
+                let Some(ComponentSao {
+                    kind: SaoKind::Band(positions),
+                    offsets,
+                }) = component
+                else {
+                    continue;
+                };
+                let index = row * columns + column;
+                for (i, &plane) in channel_planes(channel).iter().enumerate() {
+                    let offsets = offsets[i].map(i16::from);
+                    apply_band(kernels, picture, (plane, index, ctu), positions[i], offsets);
+                }
             }
         }
     }
@@ -173,9 +207,9 @@ pub(crate) struct Limits {
     pub cuts: [Vec<usize>; 2],
 }
 
-/// [`apply`] within `limits`, to samples of any depth (the general
-/// decoder's): up to 10 bits `SaoOffsetVal` is the coded offset (H.266
-/// §7.4.9.3.2: its shift `BitDepth − Min(BitDepth, 10)` is zero).
+/// [`apply`]'s edge offsets within `limits`, to samples of any depth (the
+/// general decoder's): up to 10 bits `SaoOffsetVal` is the coded offset
+/// (H.266 §7.4.9.3.2: its shift `BitDepth − Min(BitDepth, 10)` is zero).
 pub(crate) fn apply_limited<T: Pixel>(
     dsp: DepthKernels<'_>,
     picture: &mut Picture<T>,
@@ -183,60 +217,74 @@ pub(crate) fn apply_limited<T: Pixel>(
     ctu: usize,
     limits: &Limits,
 ) {
-    for plane in PlaneIndex::ALL {
-        apply_plane(dsp, picture, plane, params, ctu, limits);
+    let columns = picture.width().div_ceil(ctu);
+    let mut rows = SaoRows::default();
+    for (row, ctus) in params.chunks(columns).enumerate() {
+        rows.edges(dsp, picture, ctus, row, ctu, limits);
     }
 }
 
-/// [`apply`] to one plane, CTU row by CTU row. Edge offsets classify from
-/// the deblocked samples, so each row's are copied (with the row below)
-/// into a band buffer before it is filtered, and the row above comes from
-/// the band before: no copy of the whole picture, and none at all for rows
-/// whose CTUs leave the plane alone.
-fn apply_plane<T: Pixel>(
-    dsp: DepthKernels<'_>,
-    picture: &mut Picture<T>,
-    plane: PlaneIndex,
-    params: &[CtuSao],
-    ctu: usize,
-    limits: &Limits,
-) {
-    let channel = usize::from(plane != PlaneIndex::Y);
-    let (sx, sy) = picture.chroma_format().plane_subsampling(plane);
-    let [cuts_x, cuts_y] = &limits.cuts;
-    let cuts = [
-        cuts_x.iter().map(|&p| p >> sx).collect::<Vec<_>>(),
-        cuts_y.iter().map(|&p| p >> sy).collect::<Vec<_>>(),
-    ];
-    let (width, height) = plane_size(picture, plane);
-    let band_rows = ctu >> sy;
-    let columns = picture.width().div_ceil(ctu);
-    // The band's rows with the one above and the one below it.
-    let mut band = vec![T::default(); width * (band_rows + 2)];
-    // The deblocked last row of the band before, if that band was filtered.
-    let mut above = vec![T::default(); width];
-    let mut above_filtered = false;
-    for (row, ctus) in params.chunks(columns).enumerate() {
-        if ctus.iter().all(|sao| sao.classes[channel].is_none()) {
-            above_filtered = false;
-            continue;
+impl<T: Pixel> SaoRows<T> {
+    /// The edge offsets `ctus` of CTU row `row`, every plane.
+    fn edges(
+        &mut self,
+        dsp: DepthKernels<'_>,
+        picture: &mut Picture<T>,
+        ctus: &[CtuSao],
+        row: usize,
+        ctu: usize,
+        limits: &Limits,
+    ) {
+        for plane in PlaneIndex::ALL {
+            self.edge_plane(dsp, picture, plane, (ctus, row), ctu, limits);
         }
+    }
+
+    /// The edge offsets `ctus` of CTU row `row` in one plane.
+    fn edge_plane(
+        &mut self,
+        dsp: DepthKernels<'_>,
+        picture: &mut Picture<T>,
+        plane: PlaneIndex,
+        (ctus, row): (&[CtuSao], usize),
+        ctu: usize,
+        limits: &Limits,
+    ) {
+        let channel = usize::from(plane != PlaneIndex::Y);
+        let (sx, sy) = picture.chroma_format().plane_subsampling(plane);
+        let (width, height) = plane_size(picture, plane);
+        let band_rows = ctu >> sy;
+        let columns = picture.width().div_ceil(ctu);
         let top = row * band_rows;
         let bottom = (top + band_rows).min(height);
+        let Self { band, above } = self;
+        let above = &mut above[plane as usize];
+        let source = picture.plane(plane).view();
+        if ctus.iter().all(|sao| sao.classes[channel].is_none()) {
+            // The row below classifies across this row's last line.
+            above.clear();
+            above.extend_from_slice(source.row(bottom - 1));
+            return;
+        }
+        let [cuts_x, cuts_y] = &limits.cuts;
+        let cuts = [
+            cuts_x.iter().map(|&p| p >> sx).collect::<Vec<_>>(),
+            cuts_y.iter().map(|&p| p >> sy).collect::<Vec<_>>(),
+        ];
         let (first, last) = (top.saturating_sub(1), (bottom + 1).min(height));
         let rows = last - first;
-        let source = picture.plane(plane).view();
+        band.resize(width * (band_rows + 2), T::default());
         for (y, line) in (first..last).zip(band.chunks_exact_mut(width)) {
-            let deblocked = if y + 1 == top && above_filtered {
+            let deblocked = if y + 1 == top {
                 &above[..]
             } else {
                 source.row(y)
             };
             line.copy_from_slice(deblocked);
         }
-        above.copy_from_slice(source.row(bottom - 1));
-        above_filtered = true;
-        let input = PlaneView::new(&band, width, width, rows).expect("the band holds its rows");
+        above.clear();
+        above.extend_from_slice(source.row(bottom - 1));
+        let input = PlaneView::new(&band[..], width, width, rows).expect("the band holds its rows");
         let mut output = picture
             .plane_mut(plane)
             .region_mut(0, first as isize, width, rows)
