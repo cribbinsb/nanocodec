@@ -314,6 +314,13 @@ impl Decoder {
         self.reference_border_ready = false;
     }
 
+    /// Test hook: how many reference pictures the fast path holds (the
+    /// latest and the retained long-term ones).
+    #[cfg(test)]
+    pub(crate) fn held_references(&self) -> usize {
+        usize::from(self.reference.is_some()) + self.retained.len()
+    }
+
     /// Decode one Annex-B access unit: one picture, with all its slices.
     /// # Errors
     /// Rejects truncated/malformed data and syntax outside the emitted subset.
@@ -438,6 +445,9 @@ impl Decoder {
                 self.general_sequences = Default::default();
                 self.pps_rbsp.clear();
                 self.instance = Instance::default();
+                // The general path kept the APSs it read: the own banks
+                // predate them.
+                self.alf_banks = Default::default();
             }
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
@@ -447,8 +457,7 @@ impl Decoder {
             self.tools = info.tools;
             if changed_profile || self.geometry != Some(info.geometry) {
                 self.motion = None;
-                self.reference = None;
-                self.latest_poc = None;
+                self.release_references();
             }
             self.geometry = Some(info.geometry);
         } else {
@@ -730,15 +739,23 @@ impl Decoder {
         self.pps = None;
         self.geometry = None;
         self.motion = None;
+        self.release_references();
+        self.alf_banks = Default::default();
+        self.shown = false;
+    }
+
+    /// Release the fast path's reference pictures, the latest and those
+    /// kept for long-term entries: a new sequence or path lists none of
+    /// them, and their size may no longer match.
+    fn release_references(&mut self) {
         if let Some(picture) = self.reference.take() {
             self.pictures.give(picture);
         }
         for (_, picture) in std::mem::take(&mut self.retained) {
             self.pictures.give(picture);
         }
-        self.alf_banks = Default::default();
+        self.reference_border_ready = false;
         self.latest_poc = None;
-        self.shown = false;
     }
 
     fn decode_units_once(&mut self, units: &[&[u8]]) -> Result<bool> {
