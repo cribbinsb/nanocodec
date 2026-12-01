@@ -75,6 +75,18 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# nc-dsp in 16 codegen units (every profile inherits it: web, capi, profiling, PGO).
+# Its one-unit code generation was the longest serial step of every cold build (nc-dsp
+# is ~40 % of the workspace's code; whole-program LTO still runs over all of it).
+# Measured 2026-12-01: cold `release` nanocodec-cli on the build box, -j8, 869 s -> 617 s
+# (nc-dsp 563 s -> 226 s); the three web modules side by side 408 s -> 177 s. Streams
+# identical (preset_identity 387/387); native callgrind instructions -0.2 % to +0.5 % per codec (30 frames 720p,
+# encode and decode), native wall time (150 frames, best of 5, core 14) encode -3.0 %
+# to +0.6 %, decode -0.5 % to +1.6 %; WASM decode -4.0 % geomean (HEVC +0.5 %, the rest
+# 3-6 % faster; tools/web/bench.py, 720p, two interleaved rounds); module +1.6 %.
+[profile.release.package.nanocodec-dsp]
+codegen-units = 16
+
 # The C library (nanocodec-capi): release code that unwinds on a panic, so
 # the guard around every `extern "C"` call (`catch_unwind` in
 # crates/nc-capi/src/ffi.rs) can turn a panic into NC_ERROR_INTERNAL instead
