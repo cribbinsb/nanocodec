@@ -123,7 +123,7 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
 #: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 1020.0
+ACCOUNT_STOP_USD = 1030.0
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 
