@@ -801,7 +801,7 @@ unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, ou
 /// of words (differences or samples, each within ±255).
 #[inline]
 #[target_feature(enable = "neon")]
-fn hadamard_8x8_rows_abs_sum(mut d: [int16x8_t; 8]) -> u32 {
+pub(crate) fn hadamard_8x8_rows_abs_sum(mut d: [int16x8_t; 8]) -> u32 {
     butterflies(&mut d, 1);
     butterflies(&mut d, 2);
     butterflies(&mut d, 4);

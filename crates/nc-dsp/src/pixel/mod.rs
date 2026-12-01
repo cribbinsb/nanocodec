@@ -62,7 +62,7 @@ const PAIRED_SAD_ROW_LIMIT: usize = 2560 / 8;
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
 #[cfg(target_arch = "x86_64")]
-mod satd_x86;
+pub(crate) mod satd_x86;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

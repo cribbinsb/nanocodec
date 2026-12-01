@@ -694,7 +694,7 @@ unsafe fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, ou
 /// rows of words (differences or samples, each within ±255).
 #[target_feature(enable = "simd128")]
 #[inline]
-fn rows_abs_sum<const N: usize>(mut d: [v128; 8]) -> u32 {
+pub(crate) fn rows_abs_sum<const N: usize>(mut d: [v128; 8]) -> u32 {
     let mut half = 1;
     while half < N {
         butterflies(&mut d, N, half);

@@ -87,6 +87,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                 }
             }
             let refs = edges.filtered();
+            check_satd_8x8(candidate, reference, &refs, (flags, pattern), rng, report);
             for mode in (0..h264_intra_8x8_mode::COUNT).filter(|&m| refs.allows(m)) {
                 let run = |dsp: &Dsp| {
                     let mut out = [0u8; 64];
@@ -116,6 +117,44 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     check_plane::<u16, 16, 16>(BitDepth::new(14).unwrap(), rng, report);
     check_horizontal_16::<u8>(BitDepth::EIGHT, rng, report);
     check_horizontal_16::<u16>(BitDepth::TEN, rng, report);
+}
+
+/// The fused `Intra_8x8` mode ranking against the reference's prediction
+/// and 8x8 SATD of each allowed mode, on random, flat and extreme sources
+/// at a packed and a wide stride.
+fn check_satd_8x8(
+    candidate: &Dsp,
+    reference: &Dsp,
+    refs: &nc_dsp::H264Intra8x8Refs,
+    (flags, pattern): (u8, usize),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const WIDE: usize = 37;
+    for (source, stride) in [(0, 8), (1, WIDE), (2, WIDE), (3, 8)] {
+        let mut pixels = [0u8; 8 * WIDE];
+        match source {
+            0 | 1 => pixels.fill_with(|| rng.byte()),
+            2 => pixels.fill(u8::MAX),
+            _ => pixels.fill(0),
+        }
+        let src = PlaneView::new(&pixels, stride, 8, 8).unwrap();
+        let costs = candidate.h264_intra_8x8_satd(refs, &src);
+        for mode in (0..h264_intra_8x8_mode::COUNT).filter(|&m| refs.allows(m)) {
+            let mut pred = [0u8; 64];
+            reference.h264_intra_8x8(refs, mode, &mut pred);
+            let pred = PlaneView::new(&pred, 8, 8, 8).unwrap();
+            let expected = reference.satd(BlockSize::new(8, 8).unwrap(), &src, &pred);
+            report.cases += 1;
+            if costs[usize::from(mode)] != expected {
+                report.failures.push(format!(
+                    "{} h264_intra_8x8_satd mode={mode} flags={flags:#06b} pattern={pattern} source={source}: {} != {expected}",
+                    candidate.isa(),
+                    costs[usize::from(mode)]
+                ));
+            }
+        }
+    }
 }
 
 /// Both edge orders must produce the same 16×16 block without touching

@@ -16,12 +16,10 @@
 use core::cmp::Ordering;
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Intra8x8Edges, H264Intra8x8Refs, H264Quantizer};
+use nc_dsp::{Dsp, H264Intra8x8Edges, H264Intra8x8Refs, H264Quantizer};
 
 use crate::cabac::BitCounter;
-use crate::intra_nxn::{
-    Choice, DC, MODE_COUNT, best_of_all_modes, best_of_shortlist, cheapest, mode_bits,
-};
+use crate::intra_nxn::{DC, MODE_COUNT, best_of_all_modes, best_of_shortlist, cheapest, mode_bits};
 use crate::macroblock::{all_zero, scale_8x8};
 use crate::residual::trellis::{RateModel, TrellisBlock, TrellisQuantizer};
 use crate::residual::write_luma_8x8_block;
@@ -32,9 +30,6 @@ use crate::tables::ZIGZAG_8X8;
 const SIDE: usize = 8;
 /// Samples per block.
 const AREA: usize = SIDE * SIDE;
-
-/// A block's chosen mode, its prediction and its cost.
-pub(crate) type ModeChoice = Choice<[u8; AREA]>;
 
 /// The modes and quantised levels of the luma of one `I_NxN` macroblock
 /// coded with 8x8 transforms.
@@ -212,11 +207,15 @@ impl Intra8x8Rdo<'_, '_> {
             // ties of cost: the modes are coded in mode order and SATD is
             // measured for tied ones alone, as `Intra_4x4` does
             // (`intra4x4::Intra4x4Rdo::best_mode`). Exact.
-            let satd_cost = |m| evaluate_mode(dsp, src, refs, (predicted, satd_lambda), m).2;
+            let satd_cost = |m| {
+                mode_cost(
+                    &dsp.h264_intra_8x8_satd(refs, src),
+                    (predicted, satd_lambda),
+                    m,
+                )
+            };
             for m in allowed {
-                let mut pred = [0u8; AREA];
-                dsp.h264_intra_8x8(refs, m, &mut pred);
-                let (cost, coded) = price(self, m, &pred);
+                let (cost, coded) = price(self, m, &predict(dsp, refs, m));
                 let wins = best
                     .as_ref()
                     .is_none_or(|&(b, c, _)| match cost.total_cmp(&c) {
@@ -230,23 +229,25 @@ impl Intra8x8Rdo<'_, '_> {
             }
             return best.expect("DC is always allowed");
         }
-        let mut ranked = [(DC, [0; AREA], f32::INFINITY); MODE_COUNT as usize];
+        // Every mode's SATD in one call; only the coded modes are predicted.
+        let satds = dsp.h264_intra_8x8_satd(refs, src);
+        let mut ranked = [(DC, (), f32::INFINITY); MODE_COUNT as usize];
         let mut count = 0;
         for m in allowed {
-            ranked[count] = evaluate_mode(dsp, src, refs, (predicted, satd_lambda), m);
+            ranked[count] = (m, (), mode_cost(&satds, (predicted, satd_lambda), m));
             count += 1;
         }
         let ranked = &mut ranked[..count];
         if candidates <= 1 {
-            let (m, pred, _) = &ranked[cheapest(ranked)];
-            let (cost, coded) = price(self, *m, pred);
-            return (*m, cost, coded);
+            let m = ranked[cheapest(ranked)].0;
+            let (cost, coded) = price(self, m, &predict(dsp, refs, m));
+            return (m, cost, coded);
         }
         ranked.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for (m, pred, _) in ranked.iter().take(candidates) {
-            let (cost, coded) = price(self, *m, pred);
+        for &(m, (), _) in ranked.iter().take(candidates) {
+            let (cost, coded) = price(self, m, &predict(dsp, refs, m));
             if best.as_ref().is_none_or(|&(_, c, _)| cost < c) {
-                best = Some((*m, cost, coded));
+                best = Some((m, cost, coded));
             }
         }
         best.expect("DC is always allowed")
@@ -270,21 +271,17 @@ fn block_sse(dsp: &Dsp, src: &PlaneView<'_>, recon: &[u8; AREA]) -> f32 {
     dsp.sse(src, &recon) as f32
 }
 
-/// The prediction of one block in mode `m`, and its SATD plus `lambda`
+/// The SATD of mode `m` (from the block's `satds`, by mode) plus `lambda`
 /// times its signalling bits.
-fn evaluate_mode(
-    dsp: &Dsp,
-    src: &PlaneView<'_>,
-    refs: &H264Intra8x8Refs,
-    (predicted, lambda): (u8, f32),
-    m: u8,
-) -> ModeChoice {
-    let size = BlockSize::new(SIDE, SIDE).expect("8x8 is a kernel size");
+fn mode_cost(satds: &[u32; MODE_COUNT as usize], (predicted, lambda): (u8, f32), m: u8) -> f32 {
+    satds[usize::from(m)] as f32 + lambda * mode_bits(m, predicted)
+}
+
+/// The prediction of one block in mode `m`.
+fn predict(dsp: &Dsp, refs: &H264Intra8x8Refs, m: u8) -> [u8; AREA] {
     let mut pred = [0u8; AREA];
     dsp.h264_intra_8x8(refs, m, &mut pred);
-    let view = PlaneView::new(&pred, SIDE, SIDE, SIDE).expect("prediction covers the block");
-    let cost = dsp.satd(size, src, &view) as f32 + lambda * mode_bits(m, predicted);
-    (m, pred, cost)
+    pred
 }
 
 /// Code the luma of the macroblock at `(x, y)` as `Intra_8x8`, writing its
@@ -324,13 +321,16 @@ pub fn code_intra_8x8(
             {
                 return r.best_mode(dsp, src, refs, (predicted, lambda), quantizer, rd);
             }
-            let evaluate = |m| evaluate_mode(dsp, src, refs, (predicted, lambda), m);
+            // Every mode's SATD in one call; only the winner is predicted.
+            let satds = dsp.h264_intra_8x8_satd(refs, src);
+            let evaluate = |m| (m, (), mode_cost(&satds, (predicted, lambda), m));
             let allows = |m| refs.allows(m);
-            let (mode, pred, cost) = if all_modes {
+            let (mode, (), cost) = if all_modes {
                 best_of_all_modes(allows, evaluate)
             } else {
                 best_of_shortlist(predicted, allows, evaluate)
             };
+            let pred = predict(dsp, refs, mode);
             let coded = match rdo.as_mut() {
                 Some(r) => r.code(dsp, src, &pred, quantizer),
                 None => code_block(dsp, src, &pred, quantizer, |_, _| {}),

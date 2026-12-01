@@ -224,7 +224,7 @@ fn ac_energy_8x8_tiles(src: &[u8], stride: usize, w: usize, _h: usize, out: &mut
 
 /// Sum of absolute values of the 2-D Walsh-Hadamard transform of the
 /// `N` x `N` difference block (`NN` = `N * N`).
-fn hadamard_abs_sum<const N: usize, const NN: usize>(
+pub(crate) fn hadamard_abs_sum<const N: usize, const NN: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],

@@ -192,6 +192,7 @@ pub struct Dsp {
     vp9_intra: crate::vp9_intra::PredictFn,
     h264_intra_4x4: crate::h264_intra::four::Kernels,
     h264_intra_8x8: crate::h264_intra::PredictFn,
+    h264_intra_8x8_satd: crate::h264_intra::satd::SatdFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
     hevc_weight: crate::hevc_weight::WeightFn,
     high_precision: crate::mc::precision::HighPrecision8Fn,
@@ -351,6 +352,7 @@ impl Dsp {
             vp9_intra: crate::vp9_intra::kernel(isa),
             h264_intra_4x4: crate::h264_intra::four::Kernels::for_isa(isa),
             h264_intra_8x8: crate::h264_intra::kernel(isa),
+            h264_intra_8x8_satd: crate::h264_intra::satd::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
             hevc_weight: crate::hevc_weight::kernel(isa),
             high_precision: crate::mc::precision::kernel(isa),
@@ -415,6 +417,7 @@ impl Dsp {
         dsp.vvc_refinement = crate::vvc_refinement::kernels(Isa::Avx512);
         dsp.vvc_mts = crate::vvc_mts::kernels(Isa::Avx512);
         dsp.h264_intra_8x8 = crate::h264_intra::kernel(Isa::Avx512);
+        dsp.h264_intra_8x8_satd = crate::h264_intra::satd::kernel(Isa::Avx512);
         dsp.av1_directional = crate::av1_intra::directional(Isa::Avx512);
         dsp.av1_smooth_paeth = crate::av1_intra::smooth_paeth(Isa::Avx512);
         dsp.nn = crate::nn::kernels(Isa::Avx512);
@@ -7284,6 +7287,30 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within the fixed-size border and output.
         unsafe { (self.h264_intra_8x8)(refs, mode, out) }
+    }
+
+    /// The 8x8 SATD ([`Self::satd`]) of each H.264 `Intra_8x8` mode's
+    /// prediction from `refs` against `src`, indexed by `Intra8x8PredMode`,
+    /// in one call: the encoder's mode ranking. Modes `refs` does not allow
+    /// ([`crate::H264Intra8x8Refs::allows`]) get unspecified values.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 8x8.
+    #[must_use]
+    pub fn h264_intra_8x8_satd(
+        &self,
+        refs: &crate::H264Intra8x8Refs,
+        src: &PlaneView<'_>,
+    ) -> [u32; 9] {
+        check_covers(
+            BlockSize::new(8, 8).expect("8x8 is a kernel size"),
+            src,
+            "source",
+        );
+        // SAFETY: the view covers 8x8 (checked above) and the table matches
+        // the checked CPU ISA.
+        unsafe { (self.h264_intra_8x8_satd)(refs, src.data().as_ptr(), src.stride()) }
     }
 
     /// HEVC angular intra lines (§8.4.4.2.6) of an `n`x`n` block: `refs[n +
