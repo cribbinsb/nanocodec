@@ -58,9 +58,7 @@ pub struct SequenceHeader {
     /// [`crate::ccso::UNIT`], not matched to superblocks).
     pub ccso: bool,
     /// Intra chroma may be predicted from luma (`enable_cfl_intra`, with the
-    /// 2x2 mean downsampling filter). The subset tile decoder has no chroma
-    /// from luma, so its parse rejects it and such streams take the general
-    /// decoder ([`crate::general`]).
+    /// 2x2 mean downsampling filter).
     pub chroma_from_luma: bool,
     /// Fields our encoder writes one value of and other encoders vary.
     pub variants: Variants,
@@ -594,8 +592,7 @@ fn partition(s: &mut Syntax<'_>) -> Result<()> {
     s.fixed(0, 1, "AV2 partition aspect ratio above 2")
 }
 
-/// The intra tool group; returns `enable_cfl_intra`, which our encoder may
-/// write but the subset parse rejects.
+/// The intra tool group; returns `enable_cfl_intra` (2x2 mean filter only).
 fn intra(s: &mut Syntax<'_>, chroma_from_luma: bool) -> Result<bool> {
     for name in [
         "AV2 intra DIP",
@@ -605,9 +602,6 @@ fn intra(s: &mut Syntax<'_>, chroma_from_luma: bool) -> Result<bool> {
         s.off(name)?;
     }
     let chroma_from_luma = s.field(u32::from(chroma_from_luma), 1)? != 0;
-    if chroma_from_luma && matches!(s, Syntax::Read(_)) {
-        return Err(DecodeError::Unsupported("AV2 chroma from luma"));
-    }
     // `cfl_ds_filter_index` 0: the 2x2 mean, which our encoder predicts with.
     s.fixed(0, 2, "AV2 alternate CfL downsample filter")?;
     s.off("AV2 multi-hypothesis chroma prediction")?;
@@ -922,6 +916,31 @@ mod tests {
             }
         }
         assert_eq!(Layering::FLAT.temporal_layers, 1);
+    }
+
+    #[test]
+    fn chroma_from_luma_sequence_round_trips() {
+        for single_picture in [false, true] {
+            let h = SequenceHeader {
+                id: 0,
+                max_width: 640,
+                max_height: 360,
+                level: 31,
+                single_picture,
+                order_hint_bits: if single_picture { 0 } else { 8 },
+                crop: CropWindow::NONE,
+                layering: Layering::FLAT,
+                chroma_delta_q: false,
+                dc_delta_q: false,
+                parity_hiding: false,
+                tcq: TcqFrames::Off,
+                ccso: false,
+                chroma_from_luma: true,
+                variants: Variants::OURS,
+                reference_lists: crate::mv_refs::ListConfig::BASIC,
+            };
+            assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
+        }
     }
 
     #[test]

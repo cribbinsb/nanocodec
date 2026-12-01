@@ -992,6 +992,13 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
   Gemini's commit after this one: CfL streams decode in -0.06..+0.62 % of the instructions of
   the same content without it.
 - **Status:** default off until a screen; the windows are re-run without the decoder penalty.
+- **Fast-path decoder (2026-12-01):** subset parse (`sequence.rs`, `general/subset.rs`,
+  `intra_modes.rs`, `tile_decoder.rs`) now accepts `enable_cfl_intra = 1` (2x2 mean) and decodes
+  explicit and implicit CfL via `nc_dsp::av2_dec::ipred::cfl_pred_420`. Landing conformance:
+  46/46 bit-exact in avmdec, dav2d, and ours for both `av2.cfl=1` and `av2.cfl=2`. Decode
+  instructions (60 f, 2 clips, callgrind): `ho_caltech_set08_v005` −0.01% (`cfl=1`) / −0.06%
+  (`cfl=2`), `ho_epic_kitchens_p03_111` +0.52% (`cfl=1`) / +0.62% (`cfl=2`) vs `cfl=0` (down from
+  ×1.6 on the general path). Fuzz seeds in `~/nanocodec-data/fuzz/av2-cfl/seeds` (43 seeds).
 
 **Leads noted (coordinator, 12-01):**
 - AV2 faster spends 8.9 % of its instructions in the CDEF search.

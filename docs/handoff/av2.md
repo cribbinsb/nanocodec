@@ -13,6 +13,11 @@ The earlier standalone picture encoder and its evidence are in
 kernels (`crates/nc-av2/src/cfl.rs`, `BlockCoder::choose_cfl`). The fast (subset) decoder
 path decodes CfL streams (explicit and implicit, 2x2 mean filter). Numbers and status:
 [key-frame-size.md](key-frame-size.md), "Chroma from luma on AV2".
+kernels (`crates/nc-av2/src/cfl.rs`, `BlockCoder::choose_cfl`). The subset (fast-path) decoder
+accepts `enable_cfl_intra = 1` (2x2 mean filter) and predicts CfL with
+`nc_dsp::av2_dec::ipred::cfl_pred_420` (both explicit and implicit, including edge-crossing
+blocks), bringing CfL decode instructions to −0.06%..+0.62% vs non-CfL (down from ×1.6 on the
+general path). Numbers and status: [key-frame-size.md](key-frame-size.md), "Chroma from luma on AV2".
 
 ## RD partition search: node trials (2026-11-21, `rd-av2`)
 

@@ -21,7 +21,7 @@ use crate::delta_q::SuperblockQindex;
 use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
-use crate::intra_modes::{self, Mode, ModeContext};
+use crate::intra_modes::{self, Cfl, Mode, ModeContext};
 use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::transform::{Dequantizer, PlaneQindex, QuantDeltas};
@@ -31,6 +31,10 @@ use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{BitDepth, Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut, Sample};
+use nc_dsp::av2_dec::ipred::{
+    CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_FLT_TYPE_UNIFORM,
+    CFL_HAS_LEFT, CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE, CflChroma, SampleRef, cfl_pred_420,
+};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 
@@ -43,6 +47,7 @@ const MAX_PLANE_AREA: usize = 64 * 64;
 
 /// Frame-level parameters of one tile.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools, reason = "the frame's flags")]
 pub(crate) struct TileParams {
     pub qindex: u8,
     /// The frame's quantizer offsets.
@@ -68,6 +73,8 @@ pub(crate) struct TileParams {
     pub levels: LevelCoding,
     /// Superblock quantizer deltas: `log2(delta_q_res)` when coded.
     pub delta_q: Option<u8>,
+    /// Intra chroma may be predicted from luma (`enable_cfl_intra`, 2x2 mean).
+    pub chroma_from_luma: bool,
 }
 
 /// Where a block's predictions come from.
@@ -115,6 +122,7 @@ struct TileDecoder<'r> {
     tx_set: TxSetMode,
     tx_select: bool,
     screen_content: bool,
+    chroma_from_luma: bool,
     level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -292,6 +300,7 @@ pub(crate) fn decode(
         tx_set: params.tx_set,
         tx_select: params.tx_select,
         screen_content: params.screen_content,
+        chroma_from_luma: params.chroma_from_luma,
         level_coding: params.levels,
         reference,
         filter_symbols: FilterSymbols::new(),
@@ -464,6 +473,9 @@ impl TileDecoder<'_> {
     ) -> Result<()> {
         let block_log2 = size.ilog2();
         let (above, left) = self.state.mode_neighbours(x, y, size);
+        let cfl_context = (self.chroma_from_luma
+            && intra_modes::cfl_allowed(block_log2, self.lossless()))
+        .then(|| self.state.cfl_context(x, y));
         let (luma, chroma) = intra_modes::read_block(
             reader,
             self.lossless(),
@@ -472,6 +484,7 @@ impl TileDecoder<'_> {
                 left,
                 block_log2,
             },
+            cfl_context,
         )?;
         // `read_palette_mode_info`: every block of the subset (8×8 to
         // 64×64) may use a palette when its luma mode is DC.
@@ -512,7 +525,7 @@ impl TileDecoder<'_> {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
-                chroma_from_luma: false,
+                chroma_from_luma: matches!(chroma, Mode::ChromaFromLuma(_)),
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -705,13 +718,28 @@ impl TileDecoder<'_> {
             let area = tx.width() * tx.width();
             let whole = (tx.width(), tx.width());
             let edge = CROSSING.then(|| PictureEdge::of(&self.recon, plane, layout));
+            let cfl = if let Source::Intra {
+                chroma: Mode::ChromaFromLuma(cfl),
+                ..
+            } = source
+            {
+                Some(cfl)
+            } else {
+                None
+            };
+            if plane == 1
+                && let Some(cfl) = cfl
+            {
+                self.predict_cfl::<CROSSING>(cfl, (x, y), tx.width());
+            }
+            let in_recon = matches!(source, Source::Inter) || (plane != 0 && cfl.is_some());
             for position in layout.positions(plane, (x, y)) {
                 let inside = edge.as_ref().map_or(Some(whole), |e| e.visible(position));
                 let Some(visible) = inside else { continue };
                 let predicted = &mut self.tx_prediction[..area];
-                if let Source::Intra { luma, chroma } = source {
-                    // Inter prediction is loaded below, only when a
-                    // residual is added to it.
+                if !in_recon && let Source::Intra { luma, chroma } = source {
+                    // Inter and CfL predictions are already in `self.recon` and
+                    // loaded below only when a residual is added to them.
                     let target = IntraTarget {
                         plane,
                         block: (x, y),
@@ -750,7 +778,7 @@ impl TileDecoder<'_> {
                 )?;
                 let coded = block.eob > 0;
                 if coded {
-                    if matches!(source, Source::Inter) {
+                    if in_recon {
                         load(
                             &self.dsp,
                             &self.recon,
@@ -794,7 +822,7 @@ impl TileDecoder<'_> {
                             whole,
                         );
                     }
-                } else if let Source::Intra { .. } = source {
+                } else if !in_recon {
                     // No coefficients: the reconstruction is the prediction
                     // (a zero residual added and clipped changes nothing).
                     store_part(
@@ -814,6 +842,88 @@ impl TileDecoder<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Predict both chroma planes of the block at luma `(x, y)` (chroma side
+    /// `side`) from its reconstructed luma via [`cfl_pred_420`], writing the
+    /// prediction into `self.recon` for the U and V transform passes.
+    fn predict_cfl<const CROSSING: bool>(&mut self, cfl: Cfl, (x, y): (usize, usize), side: usize) {
+        let (cx, cy) = (x / 2, y / 2);
+        let has_top = y > 0;
+        let has_left = x > 0;
+        let top_edge = y.is_multiple_of(SUPERBLOCK);
+        let (implicit, alphas) = match cfl {
+            Cfl::Explicit(alphas) => (false, alphas),
+            Cfl::Implicit => (true, [0; 2]),
+        };
+        let flag = |set: bool, value: u32| if set { value } else { 0 };
+        let alpha_bits = |value: i8, shift: u32, mask: u32| ((value as u32) << shift) & mask;
+        let flags = CFL_FLT_TYPE_UNIFORM
+            | flag(has_top, CFL_HAS_TOP)
+            | flag(has_left, CFL_HAS_LEFT)
+            | flag(top_edge, CFL_IS_TOP_SB_EDGE)
+            | alpha_bits(alphas[0], CFL_ALPHA_U_SHIFT, CFL_ALPHA_U_MASK)
+            | alpha_bits(alphas[1], CFL_ALPHA_V_SHIFT, CFL_ALPHA_V_MASK);
+        let [luma_plane, u_plane, v_plane] = self.recon.planes_mut();
+        let luma = luma_plane.view();
+        let luma_stride = luma.stride();
+        let luma_offset = y * luma_stride + x;
+        let luma_top = if has_top {
+            if top_edge {
+                luma_offset - luma_stride
+            } else {
+                luma_offset - 2 * luma_stride
+            }
+        } else {
+            0
+        };
+        let (cw, ch) = (u_plane.width(), u_plane.height());
+        let visible_w = if CROSSING { (cw - cx).min(side) } else { side };
+        let visible_h = if CROSSING { (ch - cy).min(side) } else { side };
+        let (wpad, hpad) = ((side - visible_w) / 4, (side - visible_h) / 4);
+        if !CROSSING || (wpad == 0 && hpad == 0) {
+            let mut u = u_plane.view_mut();
+            let mut v = v_plane.view_mut();
+            let chroma_stride = u.stride();
+            debug_assert_eq!(chroma_stride, v.stride());
+            let chroma_offset = cy * chroma_stride + cx;
+            cfl_pred_420(
+                implicit,
+                SampleRef::new(luma.data(), luma_top),
+                SampleRef::new(luma.data(), luma_offset),
+                luma_stride,
+                CflChroma {
+                    buf: u.data_mut(),
+                    offset: chroma_offset,
+                    top_sb_edge: None,
+                },
+                CflChroma {
+                    buf: v.data_mut(),
+                    offset: chroma_offset,
+                    top_sb_edge: None,
+                },
+                chroma_stride,
+                0,
+                0,
+                side,
+                side,
+                flags,
+                BitDepth::EIGHT,
+            );
+            return;
+        }
+        // Edge-crossing block: `cfl_pred_420` writes the full `side` x `side`
+        // (including padded units past the picture edge), so run it in small
+        // scratch buffers and store only the visible part into `recon`.
+        predict_cfl_crossing(
+            implicit,
+            (luma.data(), luma_top, luma_offset, luma_stride),
+            [u_plane, v_plane],
+            (cx, cy),
+            (visible_w, visible_h),
+            (wpad, hpad, side),
+            (has_top, has_left, flags),
+        );
     }
 
     /// Read the block's reference rank (AVM `read_single_ref`): for each
@@ -1025,6 +1135,66 @@ impl Motion {
                 compound,
                 destination,
             ),
+        }
+    }
+}
+
+/// Edge-crossing `CfL` prediction: runs [`cfl_pred_420`] in small stack scratch
+/// buffers (since it writes the full `side` x `side`, including padded units
+/// past the picture edge) and stores only the visible region into `chroma`.
+fn predict_cfl_crossing(
+    implicit: bool,
+    (luma_data, luma_top, luma_offset, luma_stride): (&[u8], usize, usize, usize),
+    chroma: [&mut nc_common::Plane<u8>; 2],
+    (cx, cy): (usize, usize),
+    (visible_w, visible_h): (usize, usize),
+    (wpad, hpad, side): (usize, usize, usize),
+    (has_top, has_left, flags): (bool, bool, u32),
+) {
+    const SCRATCH_STRIDE: usize = 32 + 1;
+    let mut scratch = [[0_u8; SCRATCH_STRIDE * SCRATCH_STRIDE]; 2];
+    let origin = SCRATCH_STRIDE + 1;
+    for (buf, plane) in scratch.iter_mut().zip([&*chroma[0], &*chroma[1]]) {
+        let view = plane.view();
+        if has_top {
+            buf[1..=visible_w].copy_from_slice(&view.row(cy - 1)[cx..cx + visible_w]);
+        }
+        if has_left {
+            for row in 0..visible_h {
+                buf[(row + 1) * SCRATCH_STRIDE] = view.row(cy + row)[cx - 1];
+            }
+        }
+    }
+    let (u_buf, v_buf) = scratch.split_at_mut(1);
+    cfl_pred_420(
+        implicit,
+        SampleRef::new(luma_data, luma_top),
+        SampleRef::new(luma_data, luma_offset),
+        luma_stride,
+        CflChroma {
+            buf: &mut u_buf[0],
+            offset: origin,
+            top_sb_edge: None,
+        },
+        CflChroma {
+            buf: &mut v_buf[0],
+            offset: origin,
+            top_sb_edge: None,
+        },
+        SCRATCH_STRIDE,
+        wpad,
+        hpad,
+        side,
+        side,
+        flags,
+        BitDepth::EIGHT,
+    );
+    for (buf, plane) in scratch.iter().zip(chroma) {
+        let mut view = plane.view_mut();
+        for row in 0..visible_h {
+            let start = origin + row * SCRATCH_STRIDE;
+            view.row_mut(cy + row)[cx..cx + visible_w]
+                .copy_from_slice(&buf[start..start + visible_w]);
         }
     }
 }

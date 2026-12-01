@@ -45,7 +45,7 @@ nc_encoder::param_group! {
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         deblock_delta: 0.0, [-2.0, 1.0], "with av2.deblock, the qindex offset of every filtered channel's thresholds in DF_DELTA_SCALE (8) units, rounded (the frame header's two-bit deltas, AV2 setup_loopfilter): higher filters more edges and corrects them more",
         deblock_chroma: 1.0, [0.0, 1.0], "with av2.deblock, also deblock the chroma planes (1) or luma only (0; apply_deblocking_filter_u/v off). AV2 Fast takes 0: the chroma channels' edge walk and filters are 2.8% of its x86 instructions (bodycam / lowlight / crowd 720p CBR 600) and 2.7% of its Jetson time, for PSNR-YUV +2.0% but VMAF v1 -1.4%, MS-SSIM 0.0% (pool L2); J_real k 0.6 L2+L3 -1.14% BETTER, no guard",
-        cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off (the sequence disables it, our subset decoder path); 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block and sends the stream down the general decoder path (crate::cfl)",
+        cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off; 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block (crate::cfl)",
         cfl_trial_gate: 0.0, [0.0, 4.0], "with av2.cfl, a chroma block codes its chroma-from-luma trial only where the prediction improves on the flat edge DC by more than this many times λ x its bits (AV1 keyframe_cfl's rule at 1); 0 codes a trial wherever a candidate exists",
         ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), one strength set probed per plane type among off, the quantiser model's and a short shared ladder on sampled rows (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
@@ -2775,6 +2775,63 @@ mod tests {
                     assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
                     if quantizer == 0 {
                         assert_eq!(bytes(decoded), bytes(&source));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Explicit (`av2.cfl=1`) and implicit (`av2.cfl=2`) chroma-from-luma
+    /// streams decode bit-exactly on the subset (fast) path, across superblock
+    /// boundaries, non-64-aligned cropped dimensions, and lossless coding.
+    #[test]
+    fn cfl_streams_decode_on_the_subset_path() {
+        for cfl_mode in [1.0, 2.0] {
+            for (width, height, quantizer) in [(128, 96, 140), (66, 34, 150), (72, 40, 0)] {
+                let mut config = config();
+                config.width = width;
+                config.height = height;
+                config.quantizer = quantizer;
+                config.params.set("av2.cfl", cfl_mode);
+                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+                let mut decoder = crate::Decoder::default();
+                let mut source = Picture::new(width, height, 0).unwrap();
+                for frame in 0..3 {
+                    // Correlate chroma with luma so CfL is picked frequently.
+                    {
+                        let mut y_view = source.plane_mut(PlaneIndex::Y).view_mut();
+                        for y in 0..height {
+                            for (x, p) in y_view.row_mut(y).iter_mut().enumerate() {
+                                *p = ((x * 5 + y * 3 + frame * 17) as u8).wrapping_add(40);
+                            }
+                        }
+                    }
+                    let ch = height / 2;
+                    for (plane_idx, sign) in [(PlaneIndex::U, 1_i32), (PlaneIndex::V, -1_i32)] {
+                        let mut c_view = source.plane_mut(plane_idx).view_mut();
+                        for cy in 0..ch {
+                            for (cx, p) in c_view.row_mut(cy).iter_mut().enumerate() {
+                                let l = ((cx * 10 + cy * 6 + frame * 17) as u8).wrapping_add(40);
+                                let v = 128 + sign * ((i32::from(l) - 128) / 2);
+                                *p = v.clamp(16, 240) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!((decoded.width(), decoded.height()), (width, height));
+                    let decoded_bytes = bytes(decoded);
+                    assert!(
+                        decoder.used_subset(),
+                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame} fell back to general path"
+                    );
+                    assert_eq!(
+                        decoded_bytes,
+                        bytes(encoder.reconstruction()),
+                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame}"
+                    );
+                    if quantizer == 0 {
+                        assert_eq!(decoded_bytes, bytes(&source));
                     }
                 }
             }

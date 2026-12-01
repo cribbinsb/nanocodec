@@ -664,12 +664,15 @@ fn write_cfl(writer: &mut Writer, cfl: Cfl) -> Result<()> {
 }
 
 /// Read the luma and chroma modes of a block.
+/// `cfl_context` is the chroma-from-luma flag's context where the sequence
+/// enables it and the block allows it ([`cfl_allowed`]), else `None`.
 /// # Errors
 /// Rejects DPCM, an out-of-range chroma index and truncated syntax.
 pub fn read_block(
     reader: &mut Reader<'_>,
     lossless: bool,
     context: ModeContext,
+    cfl_context: Option<usize>,
 ) -> Result<(Mode, Mode)> {
     if lossless && reader.model(&DPCM, |m| &mut m.dpcm_y)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra DPCM"));
@@ -695,6 +698,11 @@ pub fn read_block(
     if lossless && reader.model(&DPCM, |m| &mut m.dpcm_uv)? != 0 {
         return Err(DecodeError::Unsupported("AV2 chroma DPCM"));
     }
+    if let Some(cfl_context) = cfl_context
+        && reader.model(&CFL[cfl_context], |m| &mut m.cfl[cfl_context])? != 0
+    {
+        return Ok((luma, Mode::ChromaFromLuma(read_cfl(reader)?)));
+    }
     let uv_context = usize::from(luma.directional());
     let mut chroma_index = reader.model(&UV_MODE[uv_context], |m| &mut m.uv_mode[uv_context])?;
     if chroma_index == CHROMA_FIRST_SYMBOLS {
@@ -704,6 +712,25 @@ pub fn read_block(
         .get(chroma_index)
         .ok_or(DecodeError::Malformed("AV2 chroma intra mode index"))?;
     Ok((luma, chroma))
+}
+
+/// Read chroma from luma's type and slopes (AVM `read_cfl_alphas`).
+fn read_cfl(reader: &mut Reader<'_>) -> Result<Cfl> {
+    if reader.model(&CFL_TYPE, |m| &mut m.cfl_type)? != 0 {
+        return Ok(Cfl::Implicit);
+    }
+    let sign = reader.model(&CFL_SIGN, |m| &mut m.cfl_sign)? + 1;
+    let (sign_u, sign_v) = (sign / CFL_SIGNS, sign % CFL_SIGNS);
+    let mut alphas = [0_i8; 2];
+    for (plane, (own, other)) in [(sign_u, sign_v), (sign_v, sign_u)].into_iter().enumerate() {
+        if own == 0 {
+            continue;
+        }
+        let context = usize::from(own == 2) * CFL_SIGNS + other;
+        let magnitude = reader.model(&CFL_ALPHA[context], |m| &mut m.cfl_alpha[context])? as i8 + 1;
+        alphas[plane] = if own == 1 { -magnitude } else { magnitude };
+    }
+    Ok(Cfl::Explicit(alphas))
 }
 
 #[cfg(test)]
@@ -859,7 +886,56 @@ mod tests {
             }
             for &(context, lossless, luma, chroma) in &pairs {
                 assert_eq!(
-                    read_block(&mut reader, lossless, context).unwrap(),
+                    read_block(&mut reader, lossless, context, None).unwrap(),
+                    (luma, chroma)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cfl_modes_roundtrip_fixed_and_adaptive() {
+        let context = ModeContext {
+            above: Some(Mode::VERTICAL),
+            left: Some(Mode::Dc),
+            block_log2: 4,
+        };
+        let mut cases = vec![
+            (0, Mode::Dc, Mode::Dc),
+            (1, Mode::VERTICAL, Mode::ChromaFromLuma(Cfl::Implicit)),
+            (2, Mode::Paeth, Mode::ChromaFromLuma(Cfl::Explicit([8, 0]))),
+            (
+                0,
+                Mode::Smooth,
+                Mode::ChromaFromLuma(Cfl::Explicit([0, -8])),
+            ),
+            (
+                1,
+                Mode::HORIZONTAL,
+                Mode::ChromaFromLuma(Cfl::Explicit([-3, 5])),
+            ),
+            (2, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([1, -1]))),
+            (1, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([-8, -8]))),
+            (2, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([8, 8]))),
+        ];
+        // Also cover a lossless 8x8 block.
+        cases.push((0, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([2, -4]))));
+        for adaptive in [false, true] {
+            let mut writer = Writer::new();
+            if adaptive {
+                writer.enable_adaptation(100);
+            }
+            for &(cfl_ctx, luma, chroma) in &cases {
+                write_block(&mut writer, false, context, luma, (chroma, Some(cfl_ctx))).unwrap();
+            }
+            let packet = writer.finish();
+            let mut reader = Reader::new(&packet).unwrap();
+            if adaptive {
+                reader.enable_adaptation(100);
+            }
+            for &(cfl_ctx, luma, chroma) in &cases {
+                assert_eq!(
+                    read_block(&mut reader, false, context, Some(cfl_ctx)).unwrap(),
                     (luma, chroma)
                 );
             }
