@@ -111,10 +111,16 @@ incremental = true
 # The workspace tests (tools/ci/check.sh): the gate profile's optimised code with
 # debug assertions and overflow checks on, which catch a wrapped narrow (i16/u16)
 # coefficient or SAD. Its own profile, so the gate builds are not rebuilt.
+# `panic = "unwind"`: test harnesses always unwind, so with the inherited abort cargo
+# built every library twice in one `cargo test` (unwind for the test binaries, abort
+# for the CLI the integration tests run): nc-dsp and each codec crate twice. One
+# strategy builds each once: cold `cargo test --workspace --no-run`, -j8, PC,
+# 560 s -> 372 s wall, 4,114 -> 2,727 CPU-s (2026-12-01).
 [profile.gate-test]
 inherits = "gate"
 debug-assertions = true
 overflow-checks = true
+panic = "unwind"
 
 # Benchmarks and checkasm want release code generation with debug info for
 # profiling.
