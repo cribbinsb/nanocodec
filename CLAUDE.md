@@ -90,6 +90,8 @@ tools/  eval/  docs/
   SIMD dispatch table belongs to each encoder/decoder instance.
 - **Small modules and functions** with one job each. Every file starts with a
   `//!` doc comment saying what it does and where it fits.
+  `tools/ci/check_file_size.py` caps a file at 1,500 non-test lines (its
+  allowlist of older offenders only shrinks).
 - **Comments explain why, not what.** Bitstream code cites the spec section
   (e.g. `H.264 §7.3.4`, `HEVC §7.3.8.5`, `AV1 §5.11.5`).
 - **Every SIMD kernel has a scalar reference** and a bit-exactness
