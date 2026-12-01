@@ -225,7 +225,7 @@ export class LinkMonitor {
   reset(link) {
     this.element.hidden = !link || link.mode === LINK_MODES.bitstream;
     this.events = []; this.now = 0; this.state = null;
-    this.stats.innerHTML = '';
+    this.stats.innerHTML = ''; this.chips = null;
     this.canvas.getContext('2d').clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
   /** A decode result's link state (rtp-link.js `RtpLink.state`): keep its new events. */
@@ -239,11 +239,11 @@ export class LinkMonitor {
   draw() {
     const s = this.state;
     if (!s || this.element.hidden) return;
-    const chip = (label, value, title, warn = false) => `<span class="link-stat${warn ? ' warn' : ''}" title="${escapeHtml(title)}"><small>${label}</small><b>${value}</b></span>`;
+    const chip = (label, value, title, warn = false) => ({ label, value, title, warn });
     const recover = s.recoveries.length ? `${Math.round(s.recoveries.at(-1))} ms` : '—';
     const meanRecover = s.recoveries.length ? `mean ${Math.round(s.recoveries.reduce((a, b) => a + b, 0) / s.recoveries.length)} ms over ${s.recoveries.length}` : 'no freeze yet';
     const layers = Object.entries(s.layerLoss).map(([layer, { sent, lost }]) => `${layer} ${lost}/${sent}`).join(' · ');
-    this.stats.innerHTML = [
+    this.showChips([
       chip('Packets', `${s.packetsSent}`, 'RTP packets sent by the encoder\'s side'),
       chip('Lost', `${s.packetsLost}${s.packetsSent ? ` (${(100 * s.packetsLost / s.packetsSent).toFixed(1)} %)` : ''}`, `Lost by the network or its queue, per layer (lost/sent): ${layers || 'none'}${s.sfuDropped ? `; ${s.sfuDropped} more dropped by the SFU on purpose` : ''}`, s.packetsLost > 0),
       chip('Late', `${s.packetsLate}`, 'Packets that arrived after the jitter buffer had given them up'),
@@ -255,8 +255,26 @@ export class LinkMonitor {
       chip('Loss reports', `${s.lossReports}`, 'Lost frames the receiver reported to the encoder'),
       chip('Wire', `${Math.round(s.wireKbps)} kbps`, 'Bitrate on the wire over the last second, with RTP, UDP and IP headers'),
       chip('On screen', s.frozen ? 'frozen' : s.shownLayer, 'Which layer the picture on screen is decoded from'),
-    ].join('');
+    ]);
     this.drawTimeline();
+  }
+  /**
+   * Show the statistics chips: made once, then only their value, tooltip and
+   * warning change (rewriting the strip every METRICS interval reflowed it and
+   * dropped an open tooltip). They sit on a grid of fixed cells (styles.css), so
+   * a value's width never moves its neighbours.
+   */
+  showChips(chips) {
+    if (this.chips?.length !== chips.length) {
+      this.stats.innerHTML = chips.map(({ label }) => `<span class="link-stat"><small>${label}</small><b></b></span>`).join('');
+      this.chips = [...this.stats.children].map(element => ({ element, value: element.querySelector('b') }));
+    }
+    chips.forEach(({ value, title, warn }, i) => {
+      const { element, value: shown } = this.chips[i];
+      if (shown.textContent !== value) shown.textContent = value;
+      if (element.title !== title) element.title = title;
+      element.classList.toggle('warn', warn);
+    });
   }
   drawTimeline() {
     const ctx = this.canvas.getContext('2d'), { width, height } = this.canvas;

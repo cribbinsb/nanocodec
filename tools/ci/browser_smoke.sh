@@ -23,7 +23,8 @@
 # frame and its report replaying (web/tests/original-view.py), the comparison restarting by itself
 # on every option and once per burst of changes under load (web/tests/auto-restart.py), and the
 # layout control with the shared zoom and pan in each layout, with and without analysis
-# (web/tests/view-layout.py), and the usage pages with their browser example
+# (web/tests/view-layout.py), no live element moving as its text changes over a playback
+# (web/tests/layout-stability.py), and the usage pages with their browser example
 # (web/tests/docs-pages.py). nc-web embeds the encoder and every codec crate, so
 # a change there can break the page (frame hold once stopped it: the
 # workers expected a packet per input). Called by check.sh (every run, --quick included, so

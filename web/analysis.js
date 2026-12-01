@@ -25,7 +25,8 @@ export const FIELD = {
 export const KIND = { coding: 0, prediction: 1, transform: 2, filter: 3 };
 export const PRED = { intra: 0, inter: 1, skip: 2, merge: 3 };
 const PRED_NAMES = ['intra', 'inter', 'skip', 'merge'];
-const SHAPE_NAMES = ['2Nx2N', '2NxN', 'Nx2N', 'NxN', '2NxnU', '2NxnD', 'nLx2N', 'nRx2N', '4x4 (16)', 'PCM'];
+export const SHAPE_NAMES = ['2Nx2N', '2NxN', 'Nx2N', 'NxN', '2NxnU', '2NxnD', 'nLx2N', 'nRx2N', '4x4 (16)', 'PCM'];
+const H264_INTRA_4X4 = SHAPE_NAMES[8];
 const INTRA_CLASS = { planar: 0, dc: 1, angular: 2 };
 const FLAG = { codedY: 1, codedCb: 2, codedCr: 4, transformSkip: 8, qpDeltaCoded: 16, bi: 32 };
 /** Each codec's record conventions: motion vector units per luma sample, and
@@ -171,9 +172,24 @@ export function summarise(records, codec = 'hevc') {
   };
 }
 
-/** 0 integer, 1 half, 2 quarter sample. */
-const PRECISION_NAMES = ['integer', 'half', 'quarter', 'eighth'];
-/** 0 integer, 1 half, 2 quarter, 3 eighth sample, for vectors of `per` units per sample. */
+/** Motion vector precisions by `precision` level: 0 integer, 1 half, 2 quarter, 3 eighth, 4 sixteenth sample (VVC). */
+export const PRECISION_NAMES = ['integer', 'half', 'quarter', 'eighth', 'sixteenth'];
+/**
+ * The share categories a codec's statistics always list (analysis-view.js), so a
+ * category that first turns up mid-stream does not lengthen the line: the
+ * prediction types every codec codes, the four partition shapes every codec
+ * has (whole, halved either way, split; H.264 also Intra 4x4's sixteen), the intra classes (H.264 has no planar
+ * class) and every motion vector precision its units can express.
+ */
+export function shareCategories(codec) {
+  return {
+    pred: ['intra', 'inter', 'skip'],
+    shape: codec === 'h264' ? [...SHAPE_NAMES.slice(0, 4), H264_INTRA_4X4] : SHAPE_NAMES.slice(0, 4),
+    intraClass: codec === 'h264' ? ['DC', 'angular'] : ['planar', 'DC', 'angular'],
+    mvPrecision: PRECISION_NAMES.slice(0, Math.log2(units(codec).mv) + 1),
+  };
+}
+/** 0 integer, 1 half, 2 quarter, 3 eighth, 4 sixteenth sample, for vectors of `per` units per sample. */
 function precision(v, per) {
   const fraction = ((v % per) + per) % per;
   if (fraction === 0) return 0;
@@ -212,30 +228,38 @@ export function differenceSummary(a, b, [codecA, codecB], labels = ['A', 'B']) {
   ].join(' · ')}`;
 }
 
-/** Averages of `summarise` results over the frames seen since `reset`. */
+/**
+ * Averages of `summarise` results over the frames seen since `reset`. Each
+ * value is averaged over the frames that have it: a share map over the frames
+ * where it has any entry (an intra frame has no motion vector shares), a number
+ * over the frames where it is one (a frame without inter blocks has no zero-MV
+ * share), so the mean shares of a map still sum to 100%.
+ */
 export class RunningSummary {
   constructor() { this.reset(); }
-  reset() { this.frames = 0; this.sums = {}; this.scalars = {}; }
+  reset() { this.frames = 0; this.sums = {}; this.scalars = {}; this.counts = {}; }
   add(summary) {
     if (!summary) return;
     this.frames++;
     for (const [key, value] of Object.entries(summary)) {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
+        if (!Object.keys(value).length) continue;
         const target = this.sums[key] ??= {};
         for (const [k, v] of Object.entries(value)) target[k] = (target[k] ?? 0) + v;
       } else if (typeof value === 'number') {
         this.scalars[key] = (this.scalars[key] ?? 0) + value;
-      }
+      } else continue;
+      this.counts[key] = (this.counts[key] ?? 0) + 1;
     }
   }
-  /** The mean summary (shares averaged per frame), or null before the first frame. */
+  /** The mean summary, or null before the first frame. */
   mean() {
     if (!this.frames) return null;
     const result = {};
     for (const [key, map] of Object.entries(this.sums)) {
-      result[key] = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v / this.frames]));
+      result[key] = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v / this.counts[key]]));
     }
-    for (const [key, value] of Object.entries(this.scalars)) result[key] = value / this.frames;
+    for (const [key, value] of Object.entries(this.scalars)) result[key] = value / this.counts[key];
     return result;
   }
 }

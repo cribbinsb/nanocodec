@@ -244,7 +244,14 @@ are needed: each worker has its own ordinary WASM memory.
   (intra, inter, skip, merge, with partitions), transform blocks (coded ones
   brighter), motion vectors, intra directions (P = planar, DC), and a QP or
   bits-per-pixel heat map on fixed scales so the two views compare. Each view gets
-  a statistics table (this frame and the mean since analysis started, by area).
+  a statistics table (this frame and the mean since analysis started, by area;
+  each share row lists the same categories in both columns, every share is four
+  characters wide, and the columns and rows keep their size, so the numbers never
+  move the page). The page holds still as its numbers change: digits are all one
+  width, the frame badge and link chips have fixed fields, and
+  `web/tests/layout-stability.py` plays several comparisons (analysis on, an RTP
+  link, a phone width, four codecs) and fails if any live element moves by more
+  than 1 px.
   ⛶ puts a view fullscreen. The overlays draw through the views' zoom, so they stay
   sharp and line up at any zoom (`web/tests/analysis-smoke.py` checks the hovered
   block contains the picture point under the pointer, zoomed and panned). Hovering a
