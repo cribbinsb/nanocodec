@@ -201,7 +201,9 @@ impl Vp9Backend {
             let coefficients = &mut scratch.coefficients[..area];
             transform::forward(&self.dsp, tx, ty, self.lossless, residual, coefficients);
             let levels = &mut scratch.levels[..area];
-            let nonzero = transform::quantize(
+            // Past qindex 255 the coder zeroes levels below the planned
+            // step's minimum (`apply_planned_dead_zone`): priced the same.
+            let nonzero = transform::quantize_planned(
                 &self.dsp,
                 tx,
                 self.lossless,
