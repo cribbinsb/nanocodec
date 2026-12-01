@@ -39,6 +39,10 @@ export const CLIP_GROUPS = ['People', 'Motion', 'Hard texture', 'Animation'];
 // 720p downscale to 480p is sharper than a 360p upscale and the file is small
 // (1.3 MB for the default clip).
 const VARIANT_HEIGHTS = [360, 720];
+// Clips from masters of 1080p or more also ship a 1080p file (`heights`), which
+// 1920x1080 views read; other clips' 1080p views scale their 720p file up
+// (tools/web/recut-clips.py FULL_HD_HEIGHTS).
+const FULL_HD_HEIGHTS = [360, 720, 1080];
 
 // Each file's own frame rate (`fps`), which maps its frames onto the page's
 // 30 Hz source timeline (timeline.js). Sources shot at 24 or 25 fps are retimed to
@@ -54,6 +58,12 @@ const blender = (id, title, group, film) => ({ id, title, group, film, credit: B
 const mot = (id, title, group, set, authors, speed) =>
   ({ id, title, group, film: `${MOT_SET} ${set}`, credit: motCredit(set, authors), notice: motNotice(set, authors), fps: RETIMED_FPS, speed });
 const MOT17_AUTHORS = 'Milan et al.', MOT20_AUTHORS = 'Dendorfer et al.', MOT20_SPEED = 30 / 25;
+// NASA's Image and Video Library: U.S. Government works, not under copyright in the United
+// States (NASA media guidelines; credit NASA, no endorsement implied). 59.94 and 29.97 fps
+// originals keep one frame per 30 Hz tick, so they play at real time to within 0.1 %.
+const NASA_CREDIT = 'NASA · public domain (U.S. Government work)';
+const NASA_FPS = 30;
+const nasa = (id, title, group, film) => ({ id, title, group, film: `NASA · ${film}`, credit: NASA_CREDIT, fps: NASA_FPS, heights: FULL_HD_HEIGHTS });
 
 export const CLIPS = [
   xiph('xiph-johnny', 'Talking head'),
@@ -69,6 +79,8 @@ export const CLIPS = [
   blender('tos-bridge', 'Bridge talk · static', 'People', 'Tears of Steel'),
   blender('tos-canal', 'Canal walk · motion', 'Motion', 'Tears of Steel'),
   mot('mot17-mall-walk', 'Mall walk · moving camera', 'Motion', 'MOT17-11', MOT17_AUTHORS),
+  nasa('nasa-x59-taxi', 'Aircraft taxiing · 1080p', 'Motion', 'X-59 second flight'),
+  nasa('nasa-sls-rollout', 'Rocket rollout · clouds · 1080p', 'Motion', 'Artemis II rollout to Pad 39B'),
   netflix('netflix-crosswalk', 'Crosswalk · street crowd', 'Motion', 'El Fuente'),
   netflix('netflix-tango', 'Tango · dance hall crowd', 'Motion', 'El Fuente'),
   netflix('netflix-boxing-practice', 'Boxing practice · fast moves', 'Motion', 'El Fuente'),
@@ -79,6 +91,7 @@ export const CLIPS = [
   svt('svt-waterfall', 'Waterfall · fast detail'),
   svt('svt-midnight-sun', 'Midnight sun · wind and glitter'),
   svt('svt-smoke-sauna', 'Smoke sauna · smoke and fire'),
+  nasa('nasa-lc49-scrub', 'Scrubland pan · fine texture · 1080p', 'Hard texture', 'Launch Complex 49'),
   mot('mot20-dense-crowd', 'Dense crowd · ~200 people, dark', 'Hard texture', 'MOT20-05', MOT20_AUTHORS, MOT20_SPEED),
   svtMultiFormat('svt-crowd-run', 'Crowd run · many runners', 'Hard texture'),
   svtMultiFormat('svt-park-joy', 'Park joy · pan past trees', 'Hard texture'),
@@ -93,12 +106,15 @@ export function clipById(id) {
   return CLIPS.find(clip => clip.id === id) ?? DEFAULT_CLIP;
 }
 
+/** The heights `clip` ships at (FULL_HD_HEIGHTS for a 1080p clip). */
+export const clipHeights = clip => clip.heights ?? VARIANT_HEIGHTS;
+
 // The smallest variant at least `height` tall (the largest when none is), so the
-// canvas only ever scales the clip down. Each view codes the variant for its own
+// canvas only ever scales the clip down where it can. Each view codes the variant for its own
 // height (exact-source.js ViewSources); tools/web/make-reference-streams.py
 // `clip_file` applies this rule to VARIANT_HEIGHTS read from this file, so the
 // pre-encoded streams code the same pixels as a live view of their size.
 export function clipUrl(clip, height) {
-  const variant = VARIANT_HEIGHTS.find(h => h >= height) ?? VARIANT_HEIGHTS.at(-1);
+  const heights = clipHeights(clip), variant = heights.find(h => h >= height) ?? heights.at(-1);
   return `clips/${clip.id}-${variant}p.mp4`;
 }

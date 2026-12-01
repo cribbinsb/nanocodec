@@ -12,9 +12,9 @@ import { tickStep } from '../timeline.js';
 const directory = new URL('../streams-ref/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', directory)));
 // Clips whose terms allow shipping re-encodes (web/clips/ATTRIBUTION.md): no
-// Netflix (CC BY-NC-ND: no derivatives) and no SVT Multi Format. MOTChallenge
+// Netflix (CC BY-NC-ND: no derivatives) and no SVT Multi Format; NASA is public domain. MOTChallenge
 // (CC BY-NC-SA) streams must carry their licence notice.
-const SHIPPABLE = /^(xiph-|tos-|bbb-|mot(17|20)-|svt-(waterfall|midnight-sun|smoke-sauna)$)/;
+const SHIPPABLE = /^(xiph-|tos-|bbb-|nasa-|mot(17|20)-|svt-(waterfall|midnight-sun|smoke-sauna)$)/;
 // GitHub Pages refuses files over 100 MB; the whole set stays far below it.
 const MAX_SET_BYTES = 100 * 1024 * 1024;
 
