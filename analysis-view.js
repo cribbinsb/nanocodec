@@ -15,13 +15,12 @@
 //   blocks or, zoomed in to FINE_GRID_ZOOM and beyond, 8x8 (fixed blocks rather
 //   than each codec's partition, so the two views compare block for block); the
 //   statistics show the frame's PSNR of each plane and the hover record the block's.
-import { ANALYSIS_CODECS, FIELD, HEAT_LAYERS, LAYERS, LAYER_LABELS, PRED_COLOURS, RunningSummary, describeBlock, differenceSummary, drawOverlay, recordsAt, summarise } from './analysis.js';
+import { ANALYSIS_CODECS, FIELD, PRECISION_NAMES, SHAPE_NAMES, HEAT_LAYERS, LAYERS, LAYER_LABELS, PRED_COLOURS, RunningSummary, describeBlock, shareCategories, differenceSummary, drawOverlay, recordsAt, summarise } from './analysis.js';
 import { PLANES, PSNR_SCALE, YUV_WEIGHTS, describeError, errorPixels, formatPsnr, psnrColour, yuvPsnr } from './error-map.js';
 import { tickMs } from './timeline.js';
 
 // The statistics text is rewritten at most this often (as panel.js metrics).
 const STATS_INTERVAL_MS = 250;
-const PRECISIONS = ['integer', 'half', 'quarter', 'eighth'];
 const DEFAULT_LAYERS = ['blocks', 'vectors'];
 // The PSNR map shows 8x8 blocks from this shared zoom on (16x16 below it).
 const FINE_GRID_ZOOM = 4;
@@ -35,10 +34,38 @@ const framePsnr = errors => ({ ...Object.fromEntries(PLANES.map((plane, i) => [p
 const UNSUPPORTED = 'Analysis is not available for this codec.';
 const ORIGINAL = 'The original is uncompressed: it has no coding tools to show.';
 
+// Four characters for every share (0.0% .. 9.9%, 10% .. 100%), so with tabular
+// digits (styles.css) a share's width never changes with its value.
 const percent = value => `${(100 * value).toFixed(value < 0.1 ? 1 : 0)}%`;
-const shareText = (map, order) => Object.entries(map ?? {})
-  .sort(([a], [b]) => (order ? order.indexOf(a) - order.indexOf(b) : (parseInt(b) || 0) - (parseInt(a) || 0)))
-  .filter(([, v]) => v >= 0.001).map(([k, v]) => `${k} ${percent(v)}`).join(' · ') || '—';
+const PRED_ORDER = ['intra', 'inter', 'merge', 'skip'];
+const INTRA_ORDER = ['planar', 'DC', 'angular', 'other'];
+/** A category is listed once its mean share reaches this (0.5%), and stays listed: rare ones do not lengthen the line. */
+const LISTED_SHARE = 0.005;
+/**
+ * A share row's two texts, this frame and the mean, over `listed` (a Set of the
+ * row's categories, kept by the caller for the session): the `always` ones
+ * (analysis.js `shareCategories`) and every one whose mean share has reached
+ * LISTED_SHARE, this frame's absent ones at 0.0%. Both cells list the same
+ * categories in the same order and every share is four characters, so the two
+ * cells and successive frames have the same text widths and wrap alike: a
+ * category dropping in or out of one frame no longer reflows the table.
+ */
+function shareTexts(frame, mean, order, always, listed) {
+  for (const key of always) listed.add(key);
+  for (const [key, share] of Object.entries(mean ?? {})) if (share >= LISTED_SHARE) listed.add(key);
+  const keys = [...listed].sort((a, b) => (order ? order.indexOf(a) - order.indexOf(b) : (parseInt(b) || 0) - (parseInt(a) || 0) || a.localeCompare(b)));
+  const text = map => keys.map(key => `${key} ${percent(map?.[key] ?? 0)}`).join(' · ') || '—';
+  return [text(frame), text(mean)];
+}
+/** Set an element's text only when it changed (no needless layout or text-selection loss). */
+function setText(element, text) { if (element.textContent !== text) element.textContent = text; }
+/** The statistics rows: key and label. */
+const STATS_ROWS = [
+  ['psnr', 'PSNR vs source (dB)'], ['msSsim', 'MS-SSIM (luma, as the evaluation)'], ['tick', 'Source frame compared'],
+  ['rendition', 'Source rendition'], ['pred', 'Prediction'], ['cbSize', 'Block size'], ['shape', 'Partition'], ['tbSize', 'Transform'],
+  ['coded', 'Coded residual'], ['mvPrecision', 'MV precision'], ['zeroMv', 'Zero MV'], ['intraClass', 'Intra modes'], ['qp', 'QP'],
+  ['qpDeltas', 'QP changes (blocks)'], ['bitsPerPixel', 'Bits / pixel'],
+];
 
 /** The PSNR map's colour scale as a CSS gradient, low to high, opaque. */
 function scaleGradient() {
@@ -130,6 +157,8 @@ class AnalysisView {
     this.panel = panel; this.controller = controller;
     panel.analysis = this;
     this.records = null; this.state = 'off'; this.running = new RunningSummary(); this.summary = null;
+    // Each share row's listed categories this session (shareTexts).
+    this.listed = {};
     // The latest PSNR map (error-map.js `errorMap`), its image at the drawn grid
     // and plane (made when first drawn), and the mean PSNR of each plane.
     this.errors = null; this.errorImage = null; this.errorImageKey = ''; this.psnr = new RunningSummary();
@@ -162,12 +191,12 @@ class AnalysisView {
     for (const element of [this.layer, this.stats, this.fullscreen]) element.hidden = !on;
     this.panel.viewport.classList.toggle('analysing', on);
     if (!on) { this.records = null; this.errors = null; this.hideTip(); }
-    this.running.reset(); this.psnr.reset(); this.msSsim = null; this.msSsimScores = []; this.summary = null; this.state = on ? 'waiting' : 'off';
+    this.running.reset(); this.psnr.reset(); this.msSsim = null; this.msSsimScores = []; this.summary = null; this.listed = {}; this.state = on ? 'waiting' : 'off';
     this.place(); this.showStats();
   }
   /** A new comparison started: forget the previous stream's statistics. */
   reset() {
-    this.running.reset(); this.psnr.reset(); this.summary = null; this.records = null; this.errors = null; this.msSsim = null; this.msSsimScores = [];
+    this.running.reset(); this.psnr.reset(); this.summary = null; this.records = null; this.errors = null; this.msSsim = null; this.msSsimScores = []; this.listed = {};
     this.state = this.enabled ? 'waiting' : 'off';
     if (this.built) this.showStats();
   }
@@ -209,7 +238,13 @@ class AnalysisView {
   /** The picture's mapping onto the viewport at the views' zoom (view-zoom.js). */
   mapping() { return this.controller.zoom.mapping(this.panel); }
   /** The zoom, layout or size changed: redraw the layer. */
-  place() { if (this.built) this.requestDraw(); }
+  place() {
+    if (!this.built) return;
+    this.requestDraw();
+    const width = this.panel.viewport.clientWidth;
+    if (width !== this.placedWidth && this.statsCells) for (const row of this.statsCells.rows) row.style.height = '';
+    this.placedWidth = width;
+  }
   requestDraw() {
     if (this.drawRequested) return;
     this.drawRequested = true;
@@ -319,30 +354,59 @@ class AnalysisView {
   showStats() {
     this.statsShownAt = performance.now();
     this.controller.showDifference();
-    if (!this.enabled) { this.stats.textContent = ''; return; }
-    if (this.state === 'unsupported') { this.stats.textContent = this.panel.current?.source === 'original' ? ORIGINAL : UNSUPPORTED; return; }
+    if (!this.enabled) { this.statsMessage(''); return; }
+    if (this.state === 'unsupported') { this.statsMessage(this.panel.current?.source === 'original' ? ORIGINAL : UNSUPPORTED); return; }
     const now = this.summary, mean = this.running.mean(), psnrMean = this.psnr.mean();
-    if (!now) { this.stats.textContent = 'Analysis: loading the analysis decoder…'; return; }
-    const row = (label, value, average) => `<tr><th>${label}</th><td>${value}</td><td>${average}</td></tr>`;
+    if (!now) { this.statsMessage('Analysis: loading the analysis decoder…'); return; }
+    const cells = this.statsCells ??= this.buildStatsTable();
     const qp = s => s?.qp == null ? '—' : `${s.qp.toFixed(1)}${s.qpRange ? ` [${s.qpRange[0]}–${s.qpRange[1]}]` : ''}`;
-    this.stats.innerHTML = `<p class="analysis-note">Analysis on: decode timing is not representative (the decoder records every block).</p><table><thead><tr><th>By area</th><td>This frame</td><td>Mean of ${this.running.frames}</td></tr></thead><tbody>${[
-      row(`PSNR vs source (dB) · ${this.errors ? `${this.errors.width}×${this.errors.height}` : '—'}`, psnrText(this.errors && framePsnr(this.errors)),
-        psnrText(psnrMean?.psnr)),
-      row('MS-SSIM (luma, as the evaluation)', this.msSsim ? `${this.msSsim.value === null ? 'too small' : this.msSsim.value.toFixed(5)} · tick ${this.msSsim.tick}` : '—',
-        this.msSsimScores.length ? `${(this.msSsimScores.reduce((a, b) => a + b, 0) / this.msSsimScores.length).toFixed(5)} over ${this.msSsimScores.length} scored` : '—'),
-      row('Source frame compared', Number.isFinite(this.tick) ? `tick ${this.tick} · ${(tickMs(this.tick) / 1000).toFixed(3)} s` : '—', ''),
-      row('Source rendition', this.panel.current?.rendition ?? 'not a sample clip', ''),
-      row('Prediction', shareText(now.pred, ['intra', 'inter', 'merge', 'skip']), shareText(mean.pred, ['intra', 'inter', 'merge', 'skip'])),
-      row('Block size', shareText(now.cbSize), shareText(mean.cbSize)),
-      row('Partition', shareText(now.shape), shareText(mean.shape)),
-      row('Transform', shareText(now.tbSize), shareText(mean.tbSize)),
-      row('Coded residual', percent(now.coded), percent(mean.coded ?? 0)),
-      row('MV precision', shareText(now.mvPrecision, PRECISIONS), shareText(mean.mvPrecision, PRECISIONS)),
-      row('Zero MV', now.zeroMv == null ? '—' : percent(now.zeroMv), mean.zeroMv == null ? '—' : percent(mean.zeroMv)),
-      row('Intra modes', shareText(now.intraClass, ['planar', 'DC', 'angular']), shareText(mean.intraClass, ['planar', 'DC', 'angular'])),
-      row('QP', qp(now), mean.qp == null ? '—' : mean.qp.toFixed(1)),
-      row('QP changes (blocks)', String(now.qpDeltas), mean.qpDeltas?.toFixed(0) ?? '—'),
-      row('Bits / pixel', now.bitsPerPixel.toFixed(3), (mean.bitsPerPixel ?? 0).toFixed(3)),
-    ].join('')}</tbody></table><p class="analysis-note">PSNR: per plane against the source frame this view coded, at its own size, on the source timeline's tick shown (30 ticks a second; views showing the same tick were scored against the same instant); PSNR-YUV weights the planes ${YUV_WEIGHTS.join(':')}, as the PSNR-YUV above. MS-SSIM (~0.1 s a 720p frame) is scored in its own worker on the newest frame at most once a second, so not every frame; a paused frame is always scored.</p>`;
+    const always = shareCategories(this.panel.current?.codec);
+    const shares = (key, order) => shareTexts(now[key], mean[key], order, always[key] ?? [], this.listed[key] ??= new Set());
+    const values = {
+      psnr: [psnrText(this.errors && framePsnr(this.errors)), psnrText(psnrMean?.psnr)],
+      msSsim: [this.msSsim ? `${this.msSsim.value === null ? 'too small' : this.msSsim.value.toFixed(5)} · tick ${this.msSsim.tick}` : '—',
+        this.msSsimScores.length ? `${(this.msSsimScores.reduce((a, b) => a + b, 0) / this.msSsimScores.length).toFixed(5)} over ${this.msSsimScores.length} scored` : '—'],
+      tick: [Number.isFinite(this.tick) ? `tick ${this.tick} · ${(tickMs(this.tick) / 1000).toFixed(3)} s` : '—', ''],
+      rendition: [this.panel.current?.rendition ?? 'not a sample clip', ''],
+      pred: shares('pred', PRED_ORDER), cbSize: shares('cbSize'), shape: shares('shape', SHAPE_NAMES), tbSize: shares('tbSize'),
+      coded: [percent(now.coded), percent(mean.coded ?? 0)],
+      mvPrecision: shares('mvPrecision', PRECISION_NAMES),
+      zeroMv: [now.zeroMv == null ? '—' : percent(now.zeroMv), mean.zeroMv == null ? '—' : percent(mean.zeroMv)],
+      intraClass: shares('intraClass', INTRA_ORDER),
+      qp: [qp(now), mean.qp == null ? '—' : mean.qp.toFixed(1)],
+      qpDeltas: [String(now.qpDeltas), mean.qpDeltas?.toFixed(0) ?? '—'],
+      bitsPerPixel: [now.bitsPerPixel.toFixed(3), (mean.bitsPerPixel ?? 0).toFixed(3)],
+    };
+    cells.psnrLabel.textContent = `PSNR vs source (dB) · ${this.errors ? `${this.errors.width}×${this.errors.height}` : '—'}`;
+    cells.meanLabel.textContent = `Mean of ${this.running.frames}`;
+    for (const [key, texts] of Object.entries(values)) texts.forEach((text, i) => setText(cells[key][i], text));
+    this.holdRowHeights(cells.rows);
+  }
+  /**
+   * Rows never shrink while the view keeps its width: a line that wraps for one
+   * frame's numbers and not the next's would otherwise move everything below.
+   * A resize (`place`) lets them fit again.
+   */
+  holdRowHeights(rows) {
+    for (const row of rows) {
+      const height = row.getBoundingClientRect().height;
+      if (height > (parseFloat(row.style.height) || 0)) row.style.height = `${height}px`;
+    }
+  }
+  /** The statistics as one line of text instead of the table (off, unsupported, loading). */
+  statsMessage(text) {
+    if (this.statsCells || this.stats.textContent !== text) this.stats.textContent = text;
+    this.statsCells = null;
+  }
+  /**
+   * The statistics table, made once per view and then only its cells' text
+   * changes (no innerHTML rebuild every STATS_INTERVAL_MS): its columns have
+   * fixed widths (styles.css), so the numbers never move the layout.
+   */
+  buildStatsTable() {
+    this.stats.innerHTML = `<p class="analysis-note">Analysis on: decode timing is not representative (the decoder records every block).</p><table><colgroup><col class="stats-label"><col><col></colgroup><thead><tr><th>By area</th><td>This frame</td><td class="mean-label"></td></tr></thead><tbody>${
+      STATS_ROWS.map(([key, label]) => `<tr data-row="${key}"><th>${label}</th><td></td><td></td></tr>`).join('')}</tbody></table><p class="analysis-note">PSNR: per plane against the source frame this view coded, at its own size, on the source timeline's tick shown (30 ticks a second; views showing the same tick were scored against the same instant); PSNR-YUV weights the planes ${YUV_WEIGHTS.join(':')}, as the PSNR-YUV above. MS-SSIM (~0.1 s a 720p frame) is scored in its own worker on the newest frame at most once a second, so not every frame; a paused frame is always scored.</p>`;
+    const cells = Object.fromEntries(STATS_ROWS.map(([key]) => [key, [...this.stats.querySelectorAll(`[data-row="${key}"] td`)]]));
+    return { ...cells, rows: [...this.stats.querySelectorAll('tr')], psnrLabel: this.stats.querySelector('[data-row="psnr"] th'), meanLabel: this.stats.querySelector('.mean-label') };
   }
 }

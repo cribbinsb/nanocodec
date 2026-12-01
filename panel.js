@@ -47,6 +47,8 @@ const bufferLabel = ms => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`);
 const SPATIAL_LAYERS = [[1, '1 · full size only'], [2, '2 · full + half size'], [3, '3 · full, half and quarter size']];
 const presetLabel = preset => PRESETS.find(([value]) => value === preset)[1].replace(' (default)', '');
 const ORIGINAL_STATUS = 'Uncompressed source · nothing is coded';
+// The badge fields with a fixed width (styles.css), by their text: the frame type, the count and the source time.
+const BADGE_FIELDS = [[/^(KEY|INTER|REPEAT|FROZEN)$/, 'badge-type'], [/^#\d+$/, 'badge-count'], [/^\d+\.\d\d s$/, 'badge-time']];
 // Why a control does not apply (it stays in place, disabled: both views keep one layout).
 const RATE_ONLY_TIP = 'For target bitrate rate control (Advanced, Rate control)';
 const QUANTIZER_ONLY_TIP = 'For fixed quantizer rate control (Advanced, Rate control)';
@@ -584,18 +586,36 @@ export class Panel {
   /** The badge: what is shown, the frame type, its number in this view and its source time. */
   label(result) {
     const sw = result.streamWidth ?? result.width, sh = result.streamHeight ?? result.height;
-    const scaled = result.width !== sw || result.height !== sh ? ` · ${result.width}×${result.height}` : '';
-    const seconds = (tickMs(+this.badge.dataset.tick) / 1000).toFixed(2);
-    if (this.current.source === SOURCES.original) { this.badge.textContent = `ORIGINAL · UNCOMPRESSED · #${this.count} · ${seconds} s`; return; }
-    if (result.link) { this.badge.textContent = `${this.linkBadge(result)}${scaled} · ${seconds} s`; return; }
+    const scaled = result.width !== sw || result.height !== sh ? [`${result.width}×${result.height}`] : [];
+    const seconds = `${(tickMs(+this.badge.dataset.tick) / 1000).toFixed(2)} s`;
+    if (this.current.source === SOURCES.original) { this.showBadge(['ORIGINAL · UNCOMPRESSED', `#${this.count}`, seconds]); return; }
+    if (result.link) { this.showBadge([...this.linkBadge(result), ...scaled, seconds]); return; }
     const what = this.current.entry ? 'PRE-ENCODED · WASM DECODED' : 'WASM DECODED';
-    this.badge.textContent = `${what} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'}${scaled} · #${this.count} · ${seconds} s`;
+    this.showBadge([what, result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER', ...scaled, `#${this.count}`, seconds]);
   }
-  /** The badge over RTP: the receiver's state and the layer on screen. */
+  /**
+   * Show the badge's fields, joined by " · ". Each is a span of its own and the
+   * badge is monospace, so styles.css gives the frame type, count and time a
+   * fixed width: the badge keeps its size as they change. Spans are reused
+   * while the badge has the same fields.
+   */
+  showBadge(fields) {
+    let spans = this.badgeSpans;
+    if (spans?.length !== fields.length || !spans[0].isConnected) {
+      spans = this.badgeSpans = fields.map(() => document.createElement('span'));
+      this.badge.replaceChildren(...spans.flatMap((span, i) => (i ? [' · ', span] : [span])));
+    }
+    fields.forEach((text, i) => {
+      const span = spans[i];
+      if (span.textContent !== text) span.textContent = text;
+      span.className = BADGE_FIELDS.find(([pattern]) => pattern.test(text))?.[1] ?? '';
+    });
+  }
+  /** The badge's state fields over RTP: the receiver's state and the layer on screen. */
   linkBadge(result) {
-    const layers = this.current.spatialLayers, base = layers > 1 && result.spatialId < layers - 1 ? ` · BASE LAYER S${result.spatialId}` : '';
-    const state = result.link.frozen ? 'FROZEN · WAITING FOR REPAIR' : result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER';
-    return `RTP · RECEIVED · ${state}${base}`;
+    const layers = this.current.spatialLayers, base = layers > 1 && result.spatialId < layers - 1 ? [`BASE LAYER S${result.spatialId}`] : [];
+    const state = result.link.frozen ? 'FROZEN' : result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER';
+    return ['RTP · RECEIVED', state, ...base];
   }
   rateStatus(result) {
     if (this.current.source === SOURCES.original) return ORIGINAL_STATUS;

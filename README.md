@@ -2,11 +2,12 @@
 
 The page is static HTML/CSS/ES modules. `nc-web` supplies Rust encoders and
 independent Rust decoders compiled to `wasm32-unknown-unknown` with SIMD128.
-There is no upload endpoint, analytics, server-side encoding, or runtime CDN.
+There is no upload endpoint, server-side encoding, or runtime CDN; the only
+third-party request is the page-view count below.
 
 The results pages (`web/results/`, linked from the demo's masthead) are static
 too: plain SVG charts and tables drawn from `web/results/data/*.json`, which
-`python3 -m nceval.site` (run from `eval/`) generates from `docs/results`; never
+`python3 tools/bench/preview.py` writes from the benchmark reports; never
 edit the JSON by hand. `web/tests/results-pages.py` checks every figure they
 show against that data.
 
@@ -36,11 +37,14 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory web
 The build requires Rust's `wasm32-unknown-unknown` target and wasm-bindgen CLI
 **0.2.105**, matching the crate version in Cargo.lock. `WASM_BINDGEN` can name an
 existing executable; `CARGO_TARGET_DIR` selects the build cache, and `BUILD_JOBS`
-defaults to2. The build reserves8MiB of WASM stack for codec transform kernels.
+defaults to 3 (shared by the three side-by-side builds). The build reserves 8 MiB
+of WASM stack for codec transform kernels.
 Generated assets are placed in `web/pkg/` and can be hosted by any static server.
-The build makes two modules: `web/pkg/` (SIMD128) and `web/pkg/relaxed/` (SIMD128
-plus relaxed SIMD). Each worker loads the relaxed one when
-`WebAssembly.validate` accepts a relaxed-SIMD probe; both decode bit-identically,
+The build makes three modules: `web/pkg/` (SIMD128), `web/pkg/relaxed/` (SIMD128
+plus relaxed SIMD) and `web/pkg/scalar/` (no SIMD, for engines without SIMD128).
+Each worker loads the relaxed one when `WebAssembly.validate` accepts a
+relaxed-SIMD probe, else the SIMD128 one where it accepts a SIMD128 probe, else
+the scalar one; all decode bit-identically,
 because nc-dsp only uses relaxed operations whose results are fully specified for
 its inputs. Speed numbers and the benchmark (`tools/web/bench.py`) are in
 our internal notes (not published).
@@ -180,10 +184,10 @@ are needed: each worker has its own ordinary WASM memory.
 - **Fixed quantizer** (Advanced, Rate control; the Bitrate field becomes a quality slider): native fixed QP (0–51 for H.264/HEVC, 0–63 for VVC, 1–255 AV1
   qindex; 0–255 VP9/AV2 qindex, where 0 is lossless). Lower values usually preserve more detail at a larger bitrate.
   QP numbers are not comparable between codecs. Lower QP generally means more data.
-- **Fast / Faster:** uses the checked-in `h264-fast`, `hevc-fast`, `av1-fast` or
-  `vvc-fast` preset, and for H.264 also `h264-faster` (the same files as the
-  CLI's `--preset`). These are explicit speed/quality tradeoffs. The page offers
-  no Fast for VP9 and AV2.
+- **Preset:** the codec's speed ladder, the same presets as the CLI's `--preset`
+  (`codecs.js` lists which rungs each codec has, as `nanocodec params --codec C`
+  does). These are explicit speed/quality tradeoffs; layered (spatial SVC) streams
+  are coded at Medium and Fast only.
 - **Advanced** (per live version, collapsed by default): rate control, peak rate,
   rate buffer, keyframe interval, the SVC preset's shown layer, **Still-camera noise
   handling** (on by default; its tooltip explains it: nc-encoder `still_camera_params`,
@@ -244,7 +248,14 @@ are needed: each worker has its own ordinary WASM memory.
   (intra, inter, skip, merge, with partitions), transform blocks (coded ones
   brighter), motion vectors, intra directions (P = planar, DC), and a QP or
   bits-per-pixel heat map on fixed scales so the two views compare. Each view gets
-  a statistics table (this frame and the mean since analysis started, by area).
+  a statistics table (this frame and the mean since analysis started, by area;
+  each share row lists the same categories in both columns, every share is four
+  characters wide, and the columns and rows keep their size, so the numbers never
+  move the page). The page holds still as its numbers change: digits are all one
+  width, the frame badge and link chips have fixed fields, and
+  `web/tests/layout-stability.py` plays several comparisons (analysis on, an RTP
+  link, a phone width, four codecs) and fails if any live element moves by more
+  than 1 px.
   ⛶ puts a view fullscreen. The overlays draw through the views' zoom, so they stay
   sharp and line up at any zoom (`web/tests/analysis-smoke.py` checks the hovered
   block contains the picture point under the pointer, zoomed and panned). Hovering a
@@ -415,9 +426,9 @@ packetized by nanocodec-rtp with nc-web `RtpSender`, depacketized by
 an in-page network emulator (network.js: random or Gilbert-Elliott burst loss,
 optionally on base or enhancement layers only, delay, jitter, reordering,
 duplication, a bandwidth cap with a queue that drops on overflow; seeded, on the
-source timeline, so a run repeats exactly). AV2 has no RTP payload format and
-VP9 spatial layers are not carried over RTP: those buttons are disabled with the
-reason.
+source timeline, so a run repeats exactly). AV2 has no RTP payload format, and
+the demo does not send VP9 spatial layers over RTP yet (nanocodec-rtp carries
+them since 2026-11-27): those buttons are disabled with the reason.
 
 - Every codec's packets carry the AV1 **Dependency Descriptor** (nc-rtp writes it
   for any format): the receiver knows each frame's number and its references, so

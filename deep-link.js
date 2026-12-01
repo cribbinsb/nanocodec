@@ -91,7 +91,7 @@ export function parseResultsQuery(search) {
   return { codec, preset };
 }
 
-/** The chart family of our encoder at a codec and preset (nceval names: Medium is the bare codec). */
+/** The results' family name of our encoder at a codec and preset (the benchmark reports'). */
 export function chartFamily({ codec, preset }) {
-  return preset === DEFAULT_PRESET ? `nanocodec-${codec}` : `nanocodec-${codec}@${preset}`;
+  return `nanocodec-${codec}@${preset}`;
 }

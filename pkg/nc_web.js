@@ -1024,7 +1024,8 @@ export class BrowserEncoder {
      * cost in PSNR/VMAF/MS-SSIM.
      * # Errors
      * Rejects invalid codecs, presets, overrides, configurations, film
-     * grain outside AV1, unknown colours, or dimensions above1080p.
+     * grain outside AV1, unknown colours, a negative or non-finite `psy_rd`,
+     * or dimensions outside 64x64 to 1920x1080.
      * @param {string} codec
      * @param {number} width
      * @param {number} height
