@@ -3,6 +3,8 @@ the PGO training set of 2026-11-23 shares nothing with any dataset."""
 import json
 from pathlib import Path
 
+import pytest
+
 from nceval.content_id import (collection, collection_overlaps, content_id, overlaps, shoot,
                                source_overlaps)
 
@@ -63,8 +65,9 @@ def _clips(relative: str) -> list[dict]:
     return json.loads((REPO / relative).read_text())["clips"]
 
 
-def test_pgo_training_set_is_disjoint_from_every_dataset():
-    training = _clips("eval/clipset/pgo_training_2026-11-23.json")
+@pytest.mark.parametrize("training_set", ["pgo_training_2026-11-23", "pgo_training_2026-12-01"])
+def test_pgo_training_set_is_disjoint_from_every_dataset(training_set):
+    training = _clips(f"eval/clipset/{training_set}.json")
     # the benchmark's datasets and the tuning pool and sets
     datasets = [clip for manifest in ("heldout_2026-11-23b.manifest", "vc1k", "pool", "main",
                                       "independent", "quick", "long")

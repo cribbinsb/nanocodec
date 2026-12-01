@@ -246,17 +246,20 @@ SPEED_NOTE = (
 
 # --- PGO ----------------------------------------------------------------------------------
 
-#: The PGO training cuts (BP-3.1 task T5, 2026-11-23): public-domain camera footage (NASA,
-#: NOAA) from collections no dataset, tuning set or CTC class uses, so the timed content
-#: never shaped the profile (eval/tests/test_content_id.py checks it). The set's manifest
-#: names each source, start and SHA-256; the cuts are kept on this PC, the build box and
-#: the Jetson only, never redistributed.
-TRAINING_SET = REPO / "eval/clipset/pgo_training_2026-11-23.json"
+#: The PGO training cuts: public-domain camera footage (NASA, NOAA) from collections no
+#: dataset, tuning set or CTC class uses, so the timed content never shaped the profile
+#: (eval/tests/test_content_id.py checks it). Since 2026-12-01 (owner question "do we use
+#: the right training for PGO?"): eight 150-frame cuts at the benchmark's sizes (1080p, 720p,
+#: 360p), each coded by every shipped preset with the benchmark record's CBR command at its
+#: ladder rung (tools/anchors/pgo_train.py --set), in place of four 720p cuts of which 20
+#: frames were coded at 600 kbps without the record's flags; measured on held-out clips (PC,
+#: 5950X): -0.72 % CPU [-1.18, -0.25] over 12 rungs, streams identical (docs/PROCEDURES.md
+#: "PGO training"). The set's manifest names each source, start, size, rung and SHA-256; the
+#: cuts are kept on this PC, the build box and the Jetson only, never redistributed.
+TRAINING_SET = REPO / "eval/clipset/pgo_training_2026-12-01.json"
 TRAINING = json.loads(TRAINING_SET.read_text())
 TRAINING_CLIPS = tuple(clip["name"] for clip in TRAINING["clips"])
-TRAIN_WIDTH, TRAIN_HEIGHT, TRAIN_FRAMES = TRAINING["width"], TRAINING["height"], TRAINING["frames"]
-#: The frames pgo_build.sh encodes of each cut.
-PGO_FRAMES = 20
+TRAIN_FRAMES = TRAINING["frames"]
 #: The pipe-clean trains on one codec's presets (the build covers every codec still).
 PIPE_CLEAN_CODECS = "av1"
 TRAIN_DIR = RELEASE_ROOT / TRAINING["name"].replace("pgo_training_", "pgo-clips-")
@@ -271,11 +274,16 @@ JETSON_TARGETS = "nanocodec-data/targets/release"
 JETSON_JOBS = 4
 JETSON_IDENTITY_CLIPS = "~/nanocodec-data/clips/quick"
 JETSON_BUILD = "~/nanocodec-data/jetson-build.sh"
+#: tomli for the board's Python 3.10, which has no tomllib (nceval.fairness reads the record
+#: for the PGO training): `pip3 install --target ~/nanocodec-data/tools/pylib tomli`, once.
+JETSON_PYTHONPATH = "~/nanocodec-data/tools/pylib"
 JETSON_TIMED = "~/nanocodec-data/jetson-timed.sh"
 #: The sources an aarch64 build and its checks need (the presets live in crates/).
 JETSON_SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
-                  "eval/nceval", "tools/dev/pgo_build.sh", "tools/dev/preset_identity.py",
-                  "tools/dev/jperf.py")
+                  "docs/benchmark-fairness.toml", "eval/nceval",
+                  str(TRAINING_SET.relative_to(REPO)),
+                  "tools/anchors/pgo_train.py", "tools/dev/pgo_build.sh",
+                  "tools/dev/preset_identity.py", "tools/dev/jperf.py")
 #: JETSON_SOURCES taken from this checkout, not the release commit: the release tools and
 #: the evaluation library they import (both tooling; no binary is built from them).
 LAUNCH_TREE_SOURCES = ("tools/", "eval/")
@@ -741,9 +749,10 @@ class Release:
         return results
 
     def training_env(self) -> str:
-        clips = " ".join(f"$HOME/{(TRAIN_DIR / c).relative_to(Path.home())}.yuv" for c in TRAINING_CLIPS)
+        """pgo_build.sh's training variables, run from the source tree (which holds the set)."""
         codecs = f" PGO_CODECS={PIPE_CLEAN_CODECS}" if self.pipe_clean else ""
-        return f'PGO_CAPI=1 PGO_FRAMES={PGO_FRAMES} PGO_CLIPS="{clips}"{codecs}'
+        return (f"PGO_CAPI=1 PGO_TRAINING_SET={TRAINING_SET.relative_to(REPO)} "
+                f"PGO_CLIP_DIR=$HOME/{TRAIN_DIR.relative_to(Path.home())}{codecs}")
 
     def build_x86(self) -> dict:
         """The x86_64 PGO and plain builds on the remote box (cached), then the
@@ -867,7 +876,8 @@ class Release:
             f"cd ~/{remote}/src && ~/.cargo/bin/rustup component add llvm-tools >/dev/null && "
             f"mkdir -p ~/{remote}/pgo ~/{remote}/plain && "
             f"{JETSON_BUILD} nice -n 19 env JOBS={JETSON_JOBS} NC_BUILD_COMMIT={self.commit} "
-            f"{self.training_env()} bash tools/dev/pgo_build.sh . ~/{JETSON_TARGETS}/pgo "
+            f"PYTHONPATH={JETSON_PYTHONPATH} {self.training_env()} "
+            f"bash tools/dev/pgo_build.sh . ~/{JETSON_TARGETS}/pgo "
             f"~/{remote}/pgo/nanocodec && "
             f"{JETSON_BUILD} nice -n 19 env NC_BUILD_COMMIT={self.commit} "
             f"~/.cargo/bin/cargo build -q --release -j{JETSON_JOBS} --bin nanocodec "
@@ -1775,17 +1785,17 @@ def prepare_training_clips() -> None:
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.clipframes import clip_decoder, decoder_environment
     TRAIN_DIR.mkdir(parents=True, exist_ok=True)
-    frame_bytes = TRAIN_WIDTH * TRAIN_HEIGHT * 3 // 2
     for clip in TRAINING["clips"]:
         raw = TRAIN_DIR / f"{clip['name']}.yuv"
+        width, height = clip["width"], clip["height"]
         if not (raw.is_file() and sha256(raw) == clip["sha256"]):
             subprocess.run([str(clip_decoder()), "-nostdin", "-v", "error", "-y",
                             "-ss", str(clip["start"]), "-i", clip["source"],
                             "-frames:v", str(TRAIN_FRAMES), "-an",
-                            "-vf", f"scale={TRAIN_WIDTH}:{TRAIN_HEIGHT}", "-pix_fmt", "yuv420p",
+                            "-vf", f"scale={width}:{height}", "-pix_fmt", "yuv420p",
                             "-f", "rawvideo", str(raw)], check=True, env=decoder_environment())
-            if raw.stat().st_size != TRAIN_FRAMES * frame_bytes:
-                sys.exit(f"{raw}: not {TRAIN_FRAMES} frames of {TRAIN_WIDTH}x{TRAIN_HEIGHT}")
+            if raw.stat().st_size != TRAIN_FRAMES * width * height * 3 // 2:
+                sys.exit(f"{raw}: not {TRAIN_FRAMES} frames of {width}x{height}")
             if sha256(raw) != clip["sha256"]:
                 sys.exit(f"{raw}: SHA-256 {sha256(raw)}, the set records {clip['sha256']!r}")
             say(f"training clip {clip['name']}: {TRAIN_FRAMES} frames")

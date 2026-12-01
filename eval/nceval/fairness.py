@@ -16,7 +16,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (the Jetson's): the same parser as a package
+    import tomli as tomllib
 from pathlib import Path
 
 RECORD = Path(__file__).resolve().parents[2] / "docs" / "benchmark-fairness.toml"

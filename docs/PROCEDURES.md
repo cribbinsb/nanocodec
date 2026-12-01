@@ -491,7 +491,8 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
 
 **Profile-guided release build (PGO):** `tools/dev/pgo_build.sh TREE
 TARGET_DIR OUT_BINARY` builds an instrumented release, encodes and decodes
-20 frames of four non-chart clips with every shipped preset of every codec,
+the training clips with every shipped preset of every codec (a release: the
+PGO training set, "PGO training" below; otherwise 20 frames of four non-chart clips),
 merges the profiles (`rustup component add llvm-tools` provides
 `llvm-profdata`) and builds the release with them (~10 min). Streams are
 byte-identical to the plain release. Paired x86 CPU time (2026-11-11, chart
@@ -619,8 +620,9 @@ the current procedure come from `tools/bench` on c8i.2xlarge and c8g.2xlarge spo
 Owner decisions (2026-11-17): at a release, the CBR chart timing may upload
 the three private chart-timing clips to the rented timing machines (c8a, c6a,
 c8g), as chart refreshes already do; PGO trains on four local cuts (never
-redistributed: Xiph derf until 2026-11-23, now the NASA/NOAA training set of
-`eval/clipset/pgo_training_2026-11-23.json`); the GitHub tag goes on its own public
+redistributed: Xiph derf until 2026-11-23, then the NASA/NOAA training set of
+`eval/clipset/pgo_training_2026-11-23.json`, since 2026-12-01 eight cuts of
+`eval/clipset/pgo_training_2026-12-01.json`); the GitHub tag goes on its own public
 commit (the released tree without internal docs), not on public `main`; the
 next version is 0.3.0. Crate publish and GitHub uploads still need the
 owner's explicit yes for each release.
@@ -716,10 +718,10 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    the Jetson (its own toolchain, under `jetson-build.sh`), each the CLI and,
    with the same profile, the C API's `libnanocodec.a` / `.so`
    (`PGO_CAPI=1`), beside a plain release build of the same commit. Training
-   uses the PGO training set (`TRAINING_SET`, eval/clipset/pgo_training_2026-11-23.json:
-   four 30-frame 1280x720 cuts of public-domain NASA and NOAA camera footage, cut
-   locally by the pinned ffmpeg 8.0.1 and SHA-256 checked, in
-   `release/pgo-clips-2026-11-23`), from collections no dataset, tuning set or CTC
+   uses the PGO training set (`TRAINING_SET`, eval/clipset/pgo_training_2026-12-01.json:
+   eight 150-frame cuts at 1920x1080, 1280x720 and 640x360 of public-domain NASA and
+   NOAA camera footage, cut locally by the pinned ffmpeg 8.0.1 and SHA-256 checked, in
+   `release/pgo-clips-2026-12-01`; "PGO training" below), from collections no dataset, tuning set or CTC
    class uses (BP-3.1 task T5; eval/tests/test_content_id.py), so the profile never
    saw the timed content; the box never gets private clips. Until 2026-11-23 it was
    four Xiph derf cuts, which share a shoot with AOM CTC A2 and A4. Then every
@@ -902,7 +904,50 @@ nc-checkasm at 0.2.0. Its retag c7cf9cd8 changes only Cargo.lock, so it ships b3
 binaries, which the charts timed (`reuse_binaries`: never a rebuild for a lockfile or
 docs-only change; the release notes name the binaries' commit).
 
-**BOLT (trialled 2026-11-23, not adopted).** Releases use PGO only. Trial on
+**PGO training (2026-12-01, owner question "do we use the right training?").** The
+training until then (four 720p cuts, 20 frames each at 600 kbps, the CLI's own flags)
+did not look like the benchmark: a profile dominated by the key frame and start-up, one
+size and one rate, and none of the record's flags (strict-buffer re-codes, peak = target,
+hold with all-skip output), while the references' PGO already trained on the record's
+commands (tools/anchors/pgo_train.py). Since then a release trains on
+`eval/clipset/pgo_training_2026-12-01.json`: eight 150-frame cuts (one benchmark key
+interval) of the same two public collections at 1080p (3), 720p (4) and 360p (1),
+people walking, people in water, a pan, people at desks, low light, a static camera,
+forward motion and a dark drift, each at a rung of the CBR ladder (each rung twice,
+scaled as the benchmark scales it). Every shipped preset codes every cut with the
+record's CBR command (`pgo_train.py --set`, `nceval.fairness.command`, the SVC presets
+without the flat `--temporal-layers`), our decoder decodes each stream, and the 344
+encodes run JOBS at a time. Dev-pool clips cannot be used: the training set must be
+disjoint from every dataset and tuning set (eval/tests/test_content_id.py). Measured on
+held-out clips (none in either set), streams identical, H.264 veryfast/medium, HEVC
+fast/medium, AV1 faster/medium, VP9 faster/medium, VVC fast/medium, AV2 fast/medium at
+the record's flags, 150 frames, the 500 rung:
+- x86 (5950X, cores 14/15, crowd_mot17_09, lowlight_pp22_004, bodycam_airport,
+  static_chirla_s000c3 at 720p and crowd_pp22_189 at 1080p, 5 shuffled rounds, 1,200
+  encodes, CPU time): -0.72 % [-1.18, -0.25]; 9 of 12 rungs faster (VVC fast -2.5 %,
+  H.264 veryfast -1.7 %, VP9 faster -1.7 %), none significantly slower (H.264 medium
+  +1.9 % [-0.7, +4.5]).
+- aarch64 (Jetson, core 3, crowd_mot17_09 and lowlight_pp22_004, min of 3 rounds,
+  jperf): instructions -1.0 % mean (-2.5 % H.264 medium; 23 of 24 lower), cycles -0.75 %
+  mean (-0.2 to -2.1 %; one +0.21 %, within the 0.5 % round spread).
+Build time: x86 build box 22 min with the BOLT trial stage included (parallel training;
+the old serial training took 31 min the same way); Jetson ~29 min, as before. The
+references' PGO still trains on the 2026-11-23 set (tools/anchors/build_anchors.sh); a
+rebuild of the anchor stores may move them to this set (`pgo_train.py --set` takes any
+tool's record command). history_build.sh keeps the old set: its days' trees predate the
+record's flags.
+
+**BOLT (trialled 2026-11-23 and 2026-12-01, not adopted).** Releases use PGO only.
+2026-12-01 re-trial on our own hardware (pgo_build.sh with a BOLT stage, not landed:
+`-Wl,--emit-relocs`, llvm-bolt 22 (x86, Ubuntu bolt-22) / 23.1.6 (aarch64, LLVM's
+release tarball) in instrumentation mode on the 2026-12-01 training, the options below;
+streams identical): on x86 (the PC, as the PGO training above) PGO+BOLT against PGO is
+-0.01 % [-0.53, +0.50] overall, VVC/AV2 medium about -1.2 % but VP9 slower (faster
++3.1 % [+1.2, +5.1], medium +1.9 % [+0.1, +3.8]); it adds a second training run and
+6 MB to the binary. On aarch64 llvm-bolt refuses the binary: the linker's Cortex-A53
+erratum 843419 veneers can only be dropped (`--drop-cortex-a53-843419-veneers`) if the
+binary never runs on an A53, which a generic aarch64 release cannot promise; it also
+skipped a NEON kernel for invalid padding. Earlier trial: Trial on
 bf6de9198: plain release, `pgo_build.sh` (release training set: the four derf
 clips, 20 frames, every shipped preset) linked with `-Wl,--emit-relocs`, and
 that PGO binary through `llvm-bolt-22` in instrumentation mode, profiled on the

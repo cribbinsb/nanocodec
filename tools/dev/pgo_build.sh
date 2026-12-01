@@ -4,10 +4,15 @@
 #
 # 1. An instrumented release build of TREE (`-Cprofile-generate`) in
 #    TARGET_DIR/pgo-generate.
-# 2. Training: every shipped preset of every codec encodes the first
-#    PGO_FRAMES frames of each PGO_CLIPS clip in CBR (600 kbps, 1 s buffer),
-#    and our decoder decodes each stream. The clips are not the chart's
-#    timing clips (lowlight_city_night, crowd_mot17_09, bodycam_bc1).
+# 2. Training: every shipped preset of every codec codes the training clips,
+#    and our decoder decodes each stream. With PGO_TRAINING_SET (a manifest,
+#    eval/clipset/pgo_training_*.json, its cuts in PGO_CLIP_DIR; a release),
+#    tools/anchors/pgo_train.py runs the benchmark record's CBR command on each
+#    cut at its own size and ladder rung, JOBS at a time. Otherwise (the
+#    history page's old trees, dev builds) the first PGO_FRAMES frames of each
+#    PGO_CLIPS clip in CBR (600 kbps, 1 s buffer), one at a time. The clips are
+#    not the chart's timing clips (lowlight_city_night, crowd_mot17_09,
+#    bodycam_bc1).
 # 3. llvm-profdata from the toolchain (`rustup component add llvm-tools`)
 #    merges the profiles, and the release build (`-Cprofile-use`) goes to
 #    TARGET_DIR, its binary copied to OUT_BINARY; with PGO_CAPI=1 the C API's
@@ -19,18 +24,20 @@
 # byte-identical to the plain release build (chart_refresh checks every
 # timed stream against the scan's bytes; a release checks every shipped
 # preset with preset_identity.py). Extra RUSTFLAGS and NC_BUILD_COMMIT
-# pass through (RUSTFLAGS joined to the workspace's .cargo/config.toml flags). Env: PGO_CLIPS (paths of 1280x720 I420 clips; default four
-# clips of ~/nanocodec-data/clips/main; a release trains on public clips,
-# tools/release/release.py), PGO_FRAMES (default 20), PGO_CODECS (default
+# pass through (RUSTFLAGS joined to the workspace's .cargo/config.toml flags). Env:
+# PGO_TRAINING_SET and PGO_CLIP_DIR (above; tools/release/release.py), else
+# PGO_CLIPS (paths of 1280x720 I420 clips; default four clips of
+# ~/nanocodec-data/clips/main), PGO_FRAMES (default 20), PGO_CODECS (default
 # every codec; fewer only for a pipe-clean), PGO_CAPI, JOBS (cargo -j,
 # default 8). PGO_CODEC_LAYOUT=1 selects aligned codec text groups for the
 # Linux CLI final link.
 set -euo pipefail
 if [ $# -ne 3 ]; then
-  sed -n "2,27p" "$0"; exit 2
+  sed -n "2,32p" "$0"; exit 2
 fi
 tree=$(realpath "$1"); target=$(realpath -m "$2"); out=$(realpath -m "$3")
 root=$(realpath "$(dirname "$0")/../..")  # this script's checkout: its eval/ lists the presets
+[ -z "${PGO_TRAINING_SET:-}" ] || PGO_TRAINING_SET=$(realpath "$PGO_TRAINING_SET")
 clips_dir=$HOME/nanocodec-data/clips/main
 read -r -a clips <<< "${PGO_CLIPS:-$clips_dir/crowd_mot20_02.yuv $clips_dir/lowlight_bdd_00c497ae.yuv $clips_dir/pan_jaad_0117.yuv $clips_dir/bodycam_airport.yuv}"
 frames=${PGO_FRAMES:-20}
@@ -46,7 +53,7 @@ profdata=$sysroot/lib/rustlib/$host/bin/llvm-profdata
 work=$target/pgo-work
 mkdir -p "$target"
 [ ! -e "$work" ] || rm -r -- "$target/pgo-work"
-mkdir -p "$work/profiles" "$work/streams"
+mkdir -p "$work/profiles"
 
 # The profile flags go in through `cargo --config`, which joins them to the
 # workspace's own (.cargo/config.toml: target-cpu on x86_64); RUSTFLAGS would
@@ -89,25 +96,45 @@ for codec in sys.argv[3:]:
   done
 }
 shipped_presets > "$work/presets.txt"
-# a build from before the decoder had a CLI (the history page's early frames) trains on
-# its encoder alone
-can_decode=1
-"$instrumented" decode --help > /dev/null 2>&1 || can_decode=0
-# a build from before CBR (2026-11-06, the history page's first day) trains at a fixed QP
-rate_args=(--bitrate 600 --buffer-ms 1000)
-"$instrumented" encode --help 2>&1 | grep -q -- --bitrate || rate_args=(--qp 30)
-while read -r codec preset preset_args; do
-  read -r -a preset_args <<< "$preset_args"
-  case $codec in h264) ext=264 ;; hevc) ext=hevc ;; vvc) ext=vvc ;; *) ext=ivf ;; esac
-  for clip in "${clips[@]}"; do
-    stream=$work/streams/$codec-$preset-$(basename "$clip" .yuv).$ext
-    "$instrumented" encode --codec "$codec" --input "$clip" --width 1280 --height 720 \
-      --fps 30 --frames "$frames" --intra-period 300 "${rate_args[@]}" \
-      "${preset_args[@]}" --output "$stream" > /dev/null
-    [ "$can_decode" = 0 ] ||
-      "$instrumented" decode --codec "$codec" --input "$stream" --frame-md5 /dev/null > /dev/null
-  done
-done < "$work/presets.txt"
+# train BINARY STREAMS: the training run of BINARY (an instrumented build), its streams
+# into STREAMS.
+train() {
+  local binary=$1 streams=$2
+  mkdir -p "$streams"
+  if [ -n "${PGO_TRAINING_SET:-}" ]; then
+    # pgo_train.py runs the record's command, which names the binary {BIN}/nanocodec
+    [ "$(basename "$binary")" = nanocodec ] || { echo "pgo_build: $binary is not named nanocodec" >&2; exit 1; }
+    python3 "$root/tools/anchors/pgo_train.py" --tool nanocodec --bin "$(dirname "$binary")" \
+      --work "$streams" --set "$PGO_TRAINING_SET" --clip-dir "$PGO_CLIP_DIR" \
+      --presets "$work/presets.txt" --jobs "$jobs"
+  else
+    train_clips "$binary" "$streams"
+  fi
+}
+# The PGO_CLIPS training, one encode at a time (no training set given).
+train_clips() {
+  local instrumented=$1 streams=$2
+  # a build from before the decoder had a CLI (the history page's early frames) trains on
+  # its encoder alone
+  can_decode=1
+  "$instrumented" decode --help > /dev/null 2>&1 || can_decode=0
+  # a build from before CBR (2026-11-06, the history page's first day) trains at a fixed QP
+  rate_args=(--bitrate 600 --buffer-ms 1000)
+  "$instrumented" encode --help 2>&1 | grep -q -- --bitrate || rate_args=(--qp 30)
+  while read -r codec preset preset_args; do
+    read -r -a preset_args <<< "$preset_args"
+    case $codec in h264) ext=264 ;; hevc) ext=hevc ;; vvc) ext=vvc ;; *) ext=ivf ;; esac
+    for clip in "${clips[@]}"; do
+      stream=$streams/$codec-$preset-$(basename "$clip" .yuv).$ext
+      "$instrumented" encode --codec "$codec" --input "$clip" --width 1280 --height 720 \
+        --fps 30 --frames "$frames" --intra-period 300 "${rate_args[@]}" \
+        "${preset_args[@]}" --output "$stream" > /dev/null
+      [ "$can_decode" = 0 ] ||
+        "$instrumented" decode --codec "$codec" --input "$stream" --frame-md5 /dev/null > /dev/null
+    done
+  done < "$work/presets.txt"
+}
+train "$instrumented" "$work/streams"
 
 "$profdata" merge -o "$work/merged.profdata" "$work/profiles"
 profile_use="-Cprofile-use=$work/merged.profdata"
