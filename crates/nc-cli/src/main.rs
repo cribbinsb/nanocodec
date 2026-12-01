@@ -210,7 +210,11 @@ fn main() -> ExitCode {
         args.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        print!("{}", help::text());
+        if args.get(1).map(String::as_str) == Some("--developer") {
+            print!("{}", help::developer_text());
+        } else {
+            print!("{}", help::text());
+        }
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) == Some("params") {

@@ -123,6 +123,13 @@ Install from crates.io: `cargo install nanocodec-cli`.
 - Repository: <https://github.com/cribbinsb/nanocodec>
 - Documentation and results: <https://cribbinsb.github.io/nanocodec/>
 
+## Developer options
+
+`nanocodec help` lists the documented options. The project's own research tools also use
+options that are kept working but are not part of that interface (decision labels for
+learned models, oracle replays, analysis dumps): `nanocodec help --developer` lists them
+with what each does.
+
 ## Licence and patents
 
 BSD-3-Clause (`LICENSE`). Code reimplemented from other permissively
