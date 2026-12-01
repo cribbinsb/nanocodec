@@ -116,7 +116,7 @@ pub fn orientation_histogram(block: &PlaneView<'_>) -> [u64; ORIENTATIONS] {
     let (w, h) = (block.width(), block.height());
     for y in 1..h.saturating_sub(1) {
         let (above, row, below) = (block.row(y - 1), block.row(y), block.row(y + 1));
-        for x in 1..w - 1 {
+        for x in 1..w.saturating_sub(1) {
             let gx = i32::from(row[x + 1]) - i32::from(row[x - 1]);
             // y up, so that angles count as AV1's prediction angles do.
             let gy = i32::from(above[x]) - i32::from(below[x]);
@@ -325,16 +325,35 @@ pub fn rank_intra<T: Copy + PartialEq>(
     keep: usize,
     mut cost: impl FnMut(T) -> f32,
 ) -> Vec<(T, f32)> {
-    let mut ranked: Vec<(T, f32)> = Vec::new();
+    let candidates = candidates.into_iter();
+    let mut ranked: Vec<(T, f32)> = Vec::with_capacity(candidates.size_hint().0);
     for mode in candidates {
         if !ranked.iter().any(|&(m, _)| m == mode) {
             ranked.push((mode, cost(mode)));
         }
     }
+    if keep <= 1 {
+        // The first cheapest, as the stable sort would put first.
+        let best = (1..ranked.len()).fold(0, |best, i| {
+            if ranked[i].1.total_cmp(&ranked[best].1).is_lt() {
+                i
+            } else {
+                best
+            }
+        });
+        if !ranked.is_empty() {
+            ranked.swap(0, best);
+        }
+        ranked.truncate(1);
+        return ranked;
+    }
     ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
-    ranked.truncate(keep.max(1));
+    ranked.truncate(keep);
     ranked
 }
+
+/// The first deltas [`AngleDeltaSearch::CoarseToFine`] tries either way.
+const COARSE_DELTA: i8 = 2;
 
 /// How the angle deltas of the best-ranked direction are searched (AV1,
 /// AV2: `angle_delta` around a nominal direction).
@@ -343,7 +362,8 @@ pub enum AngleDeltaSearch {
     /// Zero deltas only.
     Off,
     /// ±2 first, then ±1 and ±3 beside the better of −2, 0, +2: delta costs
-    /// are roughly convex.
+    /// are roughly convex. Never past the search's largest delta (below
+    /// ±2: every delta).
     CoarseToFine,
     /// Every nonzero delta.
     Exhaustive,
@@ -371,8 +391,11 @@ impl AngleDeltaSearch {
     ) {
         match self {
             Self::Off => {}
+            Self::CoarseToFine if max_delta < COARSE_DELTA => {
+                Self::Exhaustive.run(nominal, max_delta, try_delta);
+            }
             Self::CoarseToFine => {
-                let (lower, upper) = (try_delta(-2), try_delta(2));
+                let (lower, upper) = (try_delta(-COARSE_DELTA), try_delta(COARSE_DELTA));
                 let refine: [i8; 2] = if lower < nominal && lower <= upper {
                     [-1, -3]
                 } else if upper < nominal {
@@ -380,7 +403,7 @@ impl AngleDeltaSearch {
                 } else {
                     [-1, 1]
                 };
-                for delta in refine {
+                for delta in refine.into_iter().filter(|d| d.abs() <= max_delta) {
                     try_delta(delta);
                 }
             }
@@ -557,5 +580,21 @@ mod tests {
     #[test]
     fn neighbours_extend_the_set_once_each() {
         assert_eq!(with_neighbours([1, 2], [2, 5, 5, 7]), vec![1, 2, 5, 7]);
+    }
+
+    #[test]
+    fn coarse_to_fine_stays_within_the_largest_delta() {
+        let tried = |max_delta: i8| {
+            let mut tried = Vec::new();
+            // Costs falling to the right: the search refines towards +3.
+            AngleDeltaSearch::CoarseToFine.run(0, max_delta, |delta| {
+                tried.push(delta);
+                -i32::from(delta)
+            });
+            tried
+        };
+        assert_eq!(tried(3), [-2, 2, 1, 3]);
+        assert_eq!(tried(2), [-2, 2, 1]);
+        assert_eq!(tried(1), [-1, 1]);
     }
 }

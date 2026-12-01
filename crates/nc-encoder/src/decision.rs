@@ -306,7 +306,7 @@ fn covers_all<B: CodecBackend, T>(
     })
 }
 
-/// The mode mode decision found for one block on an inter frame: the
+/// The mode decision found for one block on an inter frame: the
 /// codec-facing [`PredictionMode`] and, for intra that won only through the
 /// directional estimate, the inter vector it beat
 /// ([`crate::BlockDecision::intra_fallback`]). Packed as a vector and a kind
@@ -742,7 +742,6 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             _ if mv == search_mv => Some(search_stats),
             _ => known_stats(mv),
         };
-        let stats_of = |mv| known_stats(mv).unwrap_or_else(|| measurer.measure(mv));
         // Whole-sample vectors the ranking measures itself also take the
         // reference block's AC energy from that pass where the psy term
         // will need it.
@@ -762,58 +761,18 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             known: bilinear,
             band: rank_band.as_ref(),
         };
-        let psy = Psy::of(params, &measurer);
-        let ((inter_cost, inter_distortion, inter_mv), inter_stats) = if B::CACHE_EXACT_LUMA {
-            rank_cached_exact::<B, GATHER>(
-                backend,
-                block,
-                (&measurer, psy, params.rank_dc_weight),
-                candidates,
-                (cheap, filter, lambda, new_rate_scale),
-                &prune,
-                stats_and_energy,
-            )
-        } else {
-            let mode_bits = backend.inter_mode_pricer(block);
-            let mut best_cost: Option<f32> = None;
-            rank_with_stats(candidates, |i, mv| {
-                let bits = mode_bits(backend, block, mv);
-                let scale = if i < cheap { 1.0 } else { new_rate_scale };
-                let rate = lambda * scale * bits;
-                // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
-                // (zero BD-rate change).
-                // Integer prediction is identical under every codec filter. Reuse
-                // the planner's search/zero statistics instead of measuring those
-                // same samples again during exact candidate ranking.
-                let exact = !mv.is_full_pel();
-                if exact && prune.skips(mv, rate, best_cost) {
-                    return PRUNED;
-                }
-                let mut score = |stats, pixels: Option<&[u8]>| {
-                    let distortion = ranking_distortion::<B>(stats, block, params.rank_dc_weight);
-                    let cost = distortion + rate;
-                    if exact {
-                        prune.observe(mv, rate, best_cost, cost);
-                    }
-                    if best_cost.is_none_or(|best| cost < best) {
-                        best_cost = Some(cost);
-                        if let Some(pixels) = pixels {
-                            backend.cache_exact_luma(block, mv, filter, pixels, stats);
-                        }
-                    }
-                    (cost, distortion, stats)
-                };
-                if !exact {
-                    score(stats_of(mv), None)
-                } else if B::CACHE_UNWEIGHTED_LUMA && measurer.allows(mv) {
-                    measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
-                        score(stats, Some(pixels))
-                    })
-                } else {
-                    score(measurer.measure_exact(mv, filter), None)
-                }
-            })
-        };
+        // The unweighted ranking (`CodecBackend::CACHE_UNWEIGHTED_LUMA`)
+        // leaves the psy term out.
+        let psy = Psy::of(params, &measurer).filter(|_| B::CACHE_EXACT_LUMA);
+        let ((inter_cost, inter_distortion, inter_mv), inter_stats) = rank_cached_exact::<B, GATHER>(
+            backend,
+            block,
+            (&measurer, psy, params.rank_dc_weight),
+            candidates,
+            (cheap, filter, lambda, new_rate_scale),
+            &prune,
+            stats_and_energy,
+        );
         // Neither the codec's skip vector (`decision.winner_walk_keeps_skip`)
         // nor a static block is walked: on a still camera, moving them to a
         // sub-sample neighbour blurs the scene over the GOP (skip vector:
@@ -829,13 +788,21 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                     >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
         });
         let ((inter_cost, inter_distortion, inter_mv), inter_stats) = match walk {
-            Some(walk) => walk_winner(
-                backend,
-                block,
-                (&measurer, filter, params.rank_dc_weight),
-                (lambda * new_rate_scale, walk),
-                ((inter_cost, inter_distortion, inter_mv), inter_stats),
-            ),
+            Some(walk) => {
+                // The ranking priced the start as a cheap vector or a new one.
+                let start_rate_scale = if holds(&candidates[..cheap], inter_mv) {
+                    1.0
+                } else {
+                    new_rate_scale
+                };
+                walk_winner(
+                    backend,
+                    block,
+                    (&measurer, filter, params.rank_dc_weight),
+                    (lambda * start_rate_scale, lambda * new_rate_scale, walk),
+                    ((inter_cost, inter_distortion, inter_mv), inter_stats),
+                )
+            }
             None => ((inter_cost, inter_distortion, inter_mv), inter_stats),
         };
         if let Some(gates) = gates {
@@ -1051,6 +1018,16 @@ impl Finish<'_> {
                         + lambda * bits,
                 }
             });
+        // Below the gate the inter residual is too small for intra to
+        // pay (and the screen to be worth its predictions).
+        let intra_gate_open = params.final_intra_candidate >= 0.5
+            && final_intra_gate(params).admits_above(
+                inter.distortion + inter.dc,
+                leaf_area::<B>(block) as f32,
+                lambda,
+            );
+        // Read only by the energy test of an open intra gate.
+        let energy_read = intra_gate_open && params.final_intra_energy_ratio > 0.0;
         let finalists = Finalists {
             winner: InterFinalist {
                 mv: inter.mv,
@@ -1058,16 +1035,13 @@ impl Finish<'_> {
                 rank_cost: inter.cost,
             },
             skip,
-            source_energy: measurer.source_energy() as f32,
+            source_energy: if energy_read {
+                measurer.source_energy() as f32
+            } else {
+                0.0
+            },
             intra_rank_cost: inter.cost + inter.dc,
-            // Below the gate the inter residual is too small for intra to
-            // pay (and the screen to be worth its predictions).
-            intra_gate_open: params.final_intra_candidate >= 0.5
-                && final_intra_gate(params).admits_above(
-                    inter.distortion + inter.dc,
-                    leaf_area::<B>(block) as f32,
-                    lambda,
-                ),
+            intra_gate_open,
         };
         let choice = final_stage::decide(
             backend,
@@ -1182,18 +1156,25 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
             PresetQuarter,
         );
         if refined != mv {
-            let stats = match backend.luma_filter() {
-                Some(filter) => measurer.measure_exact(refined, filter),
-                None => measurer.measure(refined),
+            // Costed as the ranking costs a new vector: with the codec's
+            // filter, `consider_exact`'s terms (the DC weight, the scaled
+            // rate, the exact prediction's energy); without, the bilinear
+            // ranking's above.
+            let bits = backend.mode_bits(block, &PredictionMode::Inter(refined));
+            let (stats, refined_cost) = if let Some(filter) = backend.luma_filter() {
+                let (stats, energy) = exact_stats_and_energy(&measurer, refined, filter, psy);
+                let cost = ranking_distortion::<B>(stats, block, params.rank_dc_weight)
+                    + lambda * params.new_rate_scale * bits
+                    + psy.zip(energy).map_or(0.0, |(psy, e)| psy.penalty(e));
+                (stats, cost)
+            } else {
+                let stats = measurer.measure(refined);
+                let penalty = psy.map_or(0.0, |psy| {
+                    psy.penalty(measurer.prediction_energy(refined, None))
+                });
+                let cost = n_variance::<B>(stats, block) as f32 + lambda * bits + penalty;
+                (stats, cost)
             };
-            let penalty = psy.map_or(0.0, |psy| {
-                psy.penalty(measurer.prediction_energy(refined, None))
-            });
-            let refined_cost = n_variance::<B>(stats, block) as f32
-                + lambda
-                    * params.new_rate_scale
-                    * backend.mode_bits(block, &PredictionMode::Inter(refined))
-                + penalty;
             if refined_cost < cost {
                 (cost, mv, winner_stats) = (refined_cost, refined, stats);
             }
@@ -1206,6 +1187,26 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         mode: DecidedMode::inter(mv),
         cost,
         pricing: PricingHint::NONE,
+    })
+}
+
+/// The residual statistics of `mv` under the codec's `filter` and, while
+/// `psy` is on, its prediction's AC energy (exact for a sub-sample vector,
+/// a copy's for a whole-sample one).
+fn exact_stats_and_energy(
+    measurer: &Measurer<'_>,
+    mv: Mv,
+    filter: Filter,
+    psy: Option<Psy>,
+) -> (Variance, Option<u64>) {
+    if mv.is_full_pel() || !measurer.allows(mv) {
+        let stats = measurer.measure_exact(mv, filter);
+        return (stats, psy.map(|_| measurer.prediction_energy(mv, None)));
+    }
+    measurer.with_exact_prediction(mv, filter, |stats, pixels, energy| {
+        let energy =
+            psy.map(|_| energy.unwrap_or_else(|| measurer.prediction_energy(mv, Some(pixels))));
+        (stats, energy)
     })
 }
 
@@ -1472,10 +1473,6 @@ fn predicted_vector(
     })
 }
 
-/// Whether `list` holds `mv`. Candidate lists are a few vectors long and
-/// where (or whether) a vector repeats depends on the content, so an
-/// early-exit search mispredicts its exit about once per call; this scans
-/// the whole list without branches.
 /// The cheap vector (`cheap_vectors`, then the codec's refinement-only
 /// `seeds`) of least bilinear distortion other than `search_mv`, as
 /// `(distortion, vector)`; every distinct vector is measured once and noted
@@ -1534,6 +1531,10 @@ impl SeedGate {
     }
 }
 
+/// Whether `list` holds `mv`. Candidate lists are a few vectors long and
+/// where (or whether) a vector repeats depends on the content, so an
+/// early-exit search mispredicts its exit about once per call; this scans
+/// the whole list without branches.
 fn holds(list: &[Mv], mv: Mv) -> bool {
     list.iter().fold(false, |found, candidate| {
         found | (candidate.bits() == mv.bits())
@@ -1819,7 +1820,9 @@ fn winner_walk(params: &DecisionParams) -> Option<RdWalk> {
 
 /// The ranking's winner `start` (with its statistics) walked to the best of
 /// its quarter-sample neighbours by distortion + `rate_lambda` · bits on the
-/// codec's exact prediction (`decision.winner_walk_*`).
+/// codec's exact prediction (`decision.winner_walk_*`); the start's own rate
+/// is `start_lambda` · bits, as the ranking priced it (a cheap vector's
+/// unscaled).
 ///
 /// Why: the seeds (the search vector and the best cheap vector) are refined
 /// before the ranking, on bilinear distortion alone, under the seed gates and
@@ -1836,10 +1839,10 @@ fn walk_winner<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
     (measurer, filter, dc_weight): (&Measurer<'_>, Filter, f32),
-    (rate_lambda, walk): (f32, RdWalk),
+    (start_lambda, rate_lambda, walk): (f32, f32, RdWalk),
     (start, start_stats): ((f32, f32, Mv), Variance),
 ) -> ((f32, f32, Mv), Variance) {
-    let start_rate = rate_lambda * backend.mode_bits(block, &PredictionMode::Inter(start.2));
+    let start_rate = start_lambda * backend.mode_bits(block, &PredictionMode::Inter(start.2));
     let start_walk_cost = start.1 + start_rate;
     // The start's psy penalty (0 without the term).
     let psy_penalty = start.0 - start_walk_cost;
@@ -2111,16 +2114,57 @@ fn directional_sub_blocks<B: CodecBackend>(block: &Block, log2: u8) -> f32 {
 /// −8.4% vs openh264 but +6 M instructions/frame on crowd, so H.264 keeps
 /// the exit. AV1 +10 M instructions/frame on crowd.
 fn refine_subpel(
+    start: (f32, f32, Mv),
+    skip_below: f32,
+    biases: (f32, f32, f32),
+    stages: (QuarterStage, QuarterPredict),
+    cost: impl RefineCost,
+) -> (f32, f32, Mv) {
+    walk_subpel(start, skip_below, biases, stages, cost, &mut ()).0
+}
+
+/// Where the sub-sample walk ([`walk_subpel`]) notes every vector it
+/// measures, by its bilinear key: nowhere ([`refine_subpel`]), or the
+/// finalists of the exact re-ranking ([`refine_subpel_finalists`]).
+trait WalkSink {
+    fn note(&mut self, key: f32, mv: Mv);
+}
+
+impl WalkSink for () {
+    #[inline]
+    fn note(&mut self, _: f32, _: Mv) {}
+}
+
+impl WalkSink for FinalistList {
+    #[inline]
+    fn note(&mut self, key: f32, mv: Mv) {
+        self.push(key, mv);
+    }
+}
+
+/// [`refine_subpel`]'s walk, noting each measured vector in `sink`;
+/// returns the best and whether the walk ran (the start was at or above
+/// `skip_below`).
+// Always inlined: each caller had its own copy of this walk before the
+// two were shared (hot: every refined winner), and stays so.
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "each caller keeps the inlined walk it had as a copy"
+)]
+fn walk_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
     (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
     (quarter, predict): (QuarterStage, QuarterPredict),
     mut cost: impl RefineCost,
-) -> (f32, f32, Mv) {
+    sink: &mut impl WalkSink,
+) -> ((f32, f32, Mv), bool) {
     let mut best = (start_cost, start_distortion, start);
     if start_distortion < skip_below {
-        return best;
+        return (best, false);
     }
+    sink.note(start_cost, start);
     for step in SUBPEL_STEPS {
         let centre = best.2;
         if step == 1 && quarter.skips(centre, start) {
@@ -2147,6 +2191,11 @@ fn refine_subpel(
             if c * move_bias < best.0 {
                 best = (c, d, mv);
             }
+            // Even when bilinear `c` was pruned by `move_bias`, the
+            // finalists keep the best distortion candidates, so the exact
+            // re-ranking can recover a sharp half/quarter-pel match that
+            // bilinear blurred.
+            sink.note(if c.is_finite() { c } else { d * move_bias }, mv);
         }
         // A half stage that did not move, before a quarter stage that will
         // not run: its costs predict the quarter step
@@ -2156,10 +2205,12 @@ fn refine_subpel(
             && best.2 == centre
             && quarter.skips(centre, start)
         {
-            return predicted_quarter(best, (costs, move_bias), predict, &mut cost);
+            best = predicted_quarter(best, (costs, move_bias), predict, &mut cost);
+            sink.note(best.0, best.2);
+            return (best, true);
         }
     }
-    best
+    (best, true)
 }
 
 /// The half-stage winner `best` (unmoved) after the quarter step its
@@ -2270,6 +2321,7 @@ impl FinalistList {
                 self.mvs[self.len - 1] = winner;
                 self.scores[self.len - 1] = winner_cost;
             }
+            self.sift_up(self.len - 1);
         }
     }
 
@@ -2284,56 +2336,19 @@ impl FinalistList {
 /// when `start_distortion < skip_below`.
 #[inline(never)]
 fn refine_subpel_finalists(
-    (start_cost, start_distortion, start): (f32, f32, Mv),
+    start: (f32, f32, Mv),
     skip_below: f32,
-    (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
-    (quarter, predict): (QuarterStage, QuarterPredict),
+    biases: (f32, f32, f32),
+    stages: (QuarterStage, QuarterPredict),
     cap: usize,
-    mut cost: impl RefineCost,
+    cost: impl RefineCost,
 ) -> ((f32, f32, Mv), FinalistList, bool) {
-    let mut best = (start_cost, start_distortion, start);
     let mut finalists = FinalistList::new(cap);
-    if start_distortion < skip_below {
-        return (best, finalists, false);
+    let (best, searched) = walk_subpel(start, skip_below, biases, stages, cost, &mut finalists);
+    if searched {
+        finalists.ensure_winner(best.2, best.0);
     }
-    finalists.push(start_cost, start);
-    for step in SUBPEL_STEPS {
-        let centre = best.2;
-        if step == 1 && quarter.skips(centre, start) {
-            break;
-        }
-        let move_bias = if centre == Mv::ZERO {
-            zero_bias
-        } else if centre.is_full_pel() {
-            nonzero_bias
-        } else {
-            fractional_bias
-        };
-        let mvs = cross_around(centre, step, CROSS);
-        let costs = cost.cost_four_below(mvs, (best.0, move_bias));
-        for (mv, (c, d)) in mvs.into_iter().zip(costs) {
-            if c * move_bias < best.0 {
-                best = (c, d, mv);
-            }
-            // Even when bilinear `c` was pruned by `move_bias`, keep the best
-            // distortion candidates so exact-filter re-ranking can recover a
-            // sharp half/quarter-pel match that bilinear blurred.
-            let key = if c.is_finite() { c } else { d * move_bias };
-            finalists.push(key, mv);
-        }
-        if predict != QuarterPredict::Off
-            && step != 1
-            && best.2 == centre
-            && quarter.skips(centre, start)
-        {
-            best = predicted_quarter(best, (costs, move_bias), predict, &mut cost);
-            finalists.push(best.0, best.2);
-            finalists.ensure_winner(best.2, best.0);
-            return (best, finalists, true);
-        }
-    }
-    finalists.ensure_winner(best.2, best.0);
-    (best, finalists, true)
+    (best, finalists, searched)
 }
 
 /// Maximum bilinear cost ratio (`score / best_bilinear_cost`) for a fractional
@@ -2761,7 +2776,10 @@ impl<'a> Measurer<'a> {
                 .expect("window covers its samples");
             predict(&window, &mut dst);
         }
-        if self.energy {
+        // Even-row distortion has no fused form, as for whole-sample
+        // vectors (`measure_with_energy`): the energy is measured later
+        // from the pixels where it is needed.
+        if self.energy && self.even_rows.is_none() {
             let (stats, energy) = self.stats_and_energy(&dst.as_view());
             (stats, Some(energy))
         } else {
@@ -2791,8 +2809,11 @@ impl<'a> Measurer<'a> {
     // `code_leaf` and cost H.264 Fast +0.6% Jetson cycles (bodycam) for
     // AV1's 0.03% host instructions.
     fn measure_with_energy(&self, mv: Mv) -> (Variance, Option<u64>) {
+        if !self.allows(mv) {
+            return (FORBIDDEN_STATS, None);
+        }
         debug_assert!(mv.is_full_pel());
-        if !self.energy || self.even_rows.is_some() || !self.allows(mv) {
+        if !self.energy || self.even_rows.is_some() {
             return (self.measure(mv), None);
         }
         self.count_positions(1);
@@ -3035,13 +3056,9 @@ fn clamped_window(plane: &Plane, x0: isize, y0: isize, width: usize, height: usi
     out
 }
 
-/// A block of zero samples: the "prediction" whose residual variance is the
-/// source's own variance.
-static ZEROS: [u8; 64 * 64] = [0; 64 * 64];
-
 /// `n · variance` of the source luma of `block`: the residual variance of a
-/// flat (DC) prediction, used as intra's distortion when ranking. The
-/// variance kernel against a zero block gives the plain sums of the source.
+/// flat (DC) prediction, used as intra's distortion when ranking (the
+/// block's AC energy, [`crate::psy::ac_energy`]).
 pub(crate) fn source_variance<B: CodecBackend>(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
     let (w, h) = leaf_extent::<B>(block);
     let size = BlockSize::new(w, h).expect("partition blocks are kernel sizes");
@@ -3049,13 +3066,25 @@ pub(crate) fn source_variance<B: CodecBackend>(dsp: &Dsp, source: &Picture, bloc
         .plane(PlaneIndex::Y)
         .region(block.x as isize, block.y as isize, w, h)
         .expect("block inside the picture");
-    let zeros = PlaneView::new(&ZEROS, 64, w, h).expect("64x64 covers every block");
-    n_variance::<B>(dsp.variance(size, &src, &zeros), block)
+    ac_energy(dsp, size, &src)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_winner_keeps_the_finalists_sorted() {
+        let mv = |x| Mv { x, y: 0 };
+        let mut list = FinalistList::new(3);
+        for (score, x) in [(10.0, 1), (20.0, 2), (30.0, 3)] {
+            list.push(score, mv(x));
+        }
+        list.ensure_winner(mv(4), 15.0);
+        let (scores, mvs) = list.entries();
+        assert_eq!(scores, [10.0, 15.0, 20.0]);
+        assert_eq!(mvs, [mv(1), mv(4), mv(2)]);
+    }
 
     fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
         n_variance::<RankingCacheBackend>(

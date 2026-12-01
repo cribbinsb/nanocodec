@@ -107,6 +107,8 @@ use rd_split::LeafTally;
 
 #[path = "decision_replay.rs"]
 mod decision_replay;
+#[path = "engine_trial.rs"]
+mod engine_trial;
 #[path = "leaf_rd.rs"]
 mod leaf_rd;
 #[path = "rd_split.rs"]
@@ -356,9 +358,13 @@ pub struct Encoder<B: CodecBackend> {
     /// The coded leaf sizes the RD partition search's context gate reads
     /// (`depth_context.rs`).
     depths: DepthContext,
-    /// Leaves the RD partition search coded and how many were skips, for
+    /// Leaves the RD partition search coded and kept (a discarded trial's
+    /// are undone, `engine_trial.rs`) and how many were skips, for
     /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
     rd_leaf_tally: LeafTally,
+    /// Finished nodes' kept-state buffers, reused by the next nodes
+    /// (`engine_trial.rs`): one per search depth once warm.
+    kept_pool: Vec<engine_trial::EngineKept<B::LeafChoices>>,
     /// The label dump (`labels.rs`), while on.
     labels: Option<Box<Labeller>>,
     /// Whether key leaves are searched as they are coded (`leaf_rd.rs`).
@@ -367,6 +373,10 @@ pub struct Encoder<B: CodecBackend> {
     filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
+    /// The split override of the superblock being coded (its frame's,
+    /// light class's planner parameters), for the leaves it opens to the
+    /// backend's own partition search (`override_opens_leaf`).
+    leaf_split_override: Option<SplitOverride>,
     /// Tunable mode-decision parameters.
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
@@ -591,18 +601,15 @@ impl<B: CodecBackend> Encoder<B> {
                 .level_priced(persist.reuse_level_price >= 0.5)
                 .key_cells(f64::from(persist.reuse_keys))
         });
-        let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
-        let lookahead = StartupLookahead::new(&RateParams::from_overrides(&config.params));
-        let moving_camera = MovingCamera::new(
-            &RateParams::from_overrides(&config.params),
-            config.key_qp_offset.is_some(),
-        );
-        let fixed_qp_key_per_ln =
-            f64::from(RateParams::from_overrides(&config.params).fixed_qp_key_ln_interval);
+        let rate_params = RateParams::from_overrides(&config.params);
+        let cadence_fixed_qp = rate_params.cadence_fixed_qp >= 0.5;
+        let lookahead = StartupLookahead::new(&rate_params);
+        let moving_camera = MovingCamera::new(&rate_params, config.key_qp_offset.is_some());
+        let fixed_qp_key_per_ln = f64::from(rate_params.fixed_qp_key_ln_interval);
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         let use_aq = aq.is_some();
         let still = StillPlan::new(
-            &RateParams::from_overrides(&config.params),
+            &rate_params,
             f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den),
             spatial_cfg.is_none() && use_aq && reuse.is_some(),
         );
@@ -642,8 +649,8 @@ impl<B: CodecBackend> Encoder<B> {
                 aq,
                 reuse,
                 reuse_last_frame: None,
-                base_mc_aq_qp: f64::from(RateParams::from_overrides(&config.params).base_mc_aq_qp),
-                key_aq_qp: f64::from(RateParams::from_overrides(&config.params).key_aq_qp),
+                base_mc_aq_qp: f64::from(rate_params.base_mc_aq_qp),
+                key_aq_qp: f64::from(rate_params.key_aq_qp),
                 last_camera_motion: 0.,
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
                 rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
@@ -684,7 +691,6 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             StopRule::InFrame
         };
-        let rate_params = RateParams::from_overrides(&config.params);
         let recode_replay = rate_params.recode_replay >= 0.5;
         let replay_max_octaves = f64::from(rate_params.recode_replay_max_octaves);
         let replay_record_room = f64::from(rate_params.recode_replay_record_room);
@@ -752,9 +758,11 @@ impl<B: CodecBackend> Encoder<B> {
             plan_margins: None,
             depths: DepthContext::default(),
             rd_leaf_tally: LeafTally::default(),
+            kept_pool: Vec::new(),
             labels: None,
             leaf_search: LeafSearch::default(),
             filter_outcomes: FilterOutcomeStats::default(),
+            leaf_split_override: None,
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -2498,6 +2506,9 @@ impl<B: CodecBackend> Encoder<B> {
         let inter_frame = frame_type == FrameType::Inter;
         if self.repeating {
             self.backend.set_filter_effort(FilterEffort::REPEAT);
+            // A repeat frame is not the first key's refinement frame, even
+            // when it follows one.
+            self.backend.set_first_key_refine(false);
         } else {
             self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
             let r1_active = inter_frame
@@ -2565,6 +2576,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         };
+        self.leaf_split_override = SplitOverride::of(&planner_params);
         let data = if self.repeating {
             self.code_repeat_picture(&plan, pictures, inter.as_ref())
         } else {
@@ -3062,11 +3074,16 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .filter(|_| plan.frame_type == FrameType::Inter);
         let role = self.frame_role(plan.index, &plan.references, false);
-        // A replayed coding makes none of the decisions the evidence
-        // counts: it keeps the coding's it replays.
+        // A replayed coding makes none of the decisions the evidence, the
+        // noise-skipped area and the leaf-size map count: it keeps the
+        // coding's it replays. Any other coding starts them empty (a
+        // discarded coding's, or the map's frame before last, would
+        // otherwise leak into this one).
         if replays {
             return;
         }
+        self.layer.noise_skipped_area = 0;
+        self.depths.clear_current();
         let wanted = self
             .threshold_control
             .iter()
@@ -3123,6 +3140,15 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
+        // Inter frames choose their partition per superblock first
+        // (VLPD0); key frames code the configured fixed size, or with
+        // `planner.intra_plan` a planned one (`key_plan`). A superblock that
+        // cannot be split (H.264 macroblocks) has nothing to plan.
+        let splittable = sb_log2 > self.backend.min_block_log2();
+        // Intra refresh constrains leaves by region; rectangular shapes stay
+        // out of it (`CodecBackend::partition_shapes`).
+        let shapes = self.window.is_none();
+        let row_watch = watches_rows(sb_log2);
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
         // The fine-floor gate's frame features (`fine_floor.rs`).
@@ -3171,22 +3197,14 @@ impl<B: CodecBackend> Encoder<B> {
                         }
                         _ => planner_params,
                     };
-                // Inter frames choose their partition per superblock first
-                // (VLPD0); key frames code the configured fixed size, or
-                // with `planner.intra_plan` a planned one (`key_plan`). A
-                // superblock that cannot be split (H.264 macroblocks) has
-                // nothing to plan.
-                let splittable = sb_log2 > self.backend.min_block_log2();
-                // Intra refresh constrains leaves by region; rectangular
-                // shapes stay out of it (`CodecBackend::partition_shapes`).
-                let shapes = self.window.is_none();
+                self.leaf_split_override = SplitOverride::of(planner_params);
                 let decision = &self.frame_decision_params;
                 let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
                     .then_some(NoiseTest {
                         map: &self.layer.noise_map,
                         scale: decision.noise_skip,
                         chroma_ratio: decision.noise_skip_chroma_ratio,
-                        step: self.sample_step(self.frame_quantizer) as f32,
+                        step,
                     });
                 let planner = |motion, pre| Planner {
                     dsp: &self.dsp,
@@ -3210,7 +3228,7 @@ impl<B: CodecBackend> Encoder<B> {
                         || (planner_params.rd_split >= 0.5
                             && rd_split::stop_reads_inputs(planner_params)),
                     selector_terms: crate::split_selector::selector_terms(planner_params),
-                    split_override: SplitOverride::of(planner_params),
+                    split_override: self.leaf_split_override,
                     owed: None,
                     survey: Cell::new(None),
                 };
@@ -3249,11 +3267,11 @@ impl<B: CodecBackend> Encoder<B> {
                 // A superblock in-frame rate control may wind back is coded
                 // inside a node trial it can undo.
                 let undoable = inter.is_some()
-                    && !watches_rows(sb_log2)
+                    && !row_watch
                     && self.rd_split_applies()
                     && sb.is_inside(self.layer.coded_width, self.layer.coded_height)
                     && self.in_frame.as_ref().is_some_and(InFrameRate::winds_back);
-                let offsets = (self.block_offsets.len(), self.in_frame_offsets.len());
+                let mark = undoable.then(|| self.engine_mark());
                 if undoable {
                     self.backend.begin_node_trial(&sb, recon);
                 }
@@ -3272,7 +3290,6 @@ impl<B: CodecBackend> Encoder<B> {
                     inter,
                     (planner_params, light),
                 );
-                let row_watch = watches_rows(sb_log2);
                 let unit = if row_watch {
                     y >> sb_log2
                 } else {
@@ -3284,12 +3301,12 @@ impl<B: CodecBackend> Encoder<B> {
                 } else {
                     self.end_in_frame_superblock(unit, undoable)
                 };
-                if verdict == Verdict::WindBack {
+                if let (Verdict::WindBack, Some(mark)) = (verdict, mark.as_ref()) {
                     // Coded again from where it began, at the raised offset,
-                    // with the same planned partition.
+                    // with the same planned partition: nothing of the first
+                    // coding stays (`engine_trial.rs`).
                     self.backend.undo_node_trial(recon);
-                    self.block_offsets.truncate(offsets.0);
-                    self.in_frame_offsets.truncate(offsets.1);
+                    self.undo_engine(mark);
                     if let (Some(control), Some(bits)) =
                         (self.in_frame.as_mut(), self.backend.coded_bits())
                     {
@@ -3982,7 +3999,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// `node`, for the backend's own partition search
     /// ([`CodecBackend::sub_block_motion`]).
     fn override_opens_leaf(&self, frame: &FrameInputs<'_>, node: &Block) -> bool {
-        SplitOverride::of(&self.planner_params).is_some_and(|split| {
+        self.leaf_split_override.is_some_and(|split| {
             let step = self.sample_step(self.frame_quantizer) as f32;
             let square = (node.x, node.y, node.log2_size());
             let survey = split.survey(frame.motion, square, step);
@@ -5398,6 +5415,18 @@ struct FramePictures<'a> {
     secondary: Option<&'a Picture>,
     /// The reconstruction being written.
     recon: &'a mut Picture,
+}
+
+impl FramePictures<'_> {
+    /// The same pictures for one call, the reconstruction reborrowed.
+    fn reborrow(&mut self) -> FramePictures<'_> {
+        FramePictures {
+            source: self.source,
+            reference: self.reference,
+            secondary: self.secondary,
+            recon: &mut *self.recon,
+        }
+    }
 }
 
 /// Refuse temporal layers a backend cannot code.
