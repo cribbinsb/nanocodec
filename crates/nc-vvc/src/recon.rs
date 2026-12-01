@@ -43,6 +43,11 @@ pub(crate) struct Quant {
     pub(crate) transform: crate::mts::Selection,
     /// The luma secondary transform (`lfnst.rs`), after a DCT-II.
     pub(crate) secondary: Option<nc_dsp::VvcLfnst>,
+    /// A chroma block of an LFNST CU in a single tree: its coefficients
+    /// past the coded positions are zero before the levels are chosen
+    /// (`lfnst::zero_out`), so the choice (sign hiding's parity, dependent
+    /// quantisation's states) sees the levels the CU codes.
+    pub(crate) lfnst_zero_out: bool,
     /// With `vvc.dep_quant_decide`, the channel and λ with which the
     /// decisions' blocks (no explicit [`LevelSearch`]) choose their levels
     /// by dependent quantisation's search, reconstructed as such: the
@@ -157,6 +162,7 @@ impl Quantizers {
                 crate::mts::Selection::Dct2
             },
             secondary: None,
+            lfnst_zero_out: false,
             decide_dependent: self
                 .decide_dependent
                 .map(|lambdas| (chroma, lambdas[chroma])),
@@ -584,7 +590,17 @@ fn forward(
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
-    if let Some(lfnst) = quant.secondary {
+    if quant.lfnst_zero_out {
+        forward_selected(
+            dsp,
+            crate::mts::Selection::Dct2,
+            (width, height),
+            residual,
+            coefficients,
+        );
+        crate::lfnst::zero_out(coefficients, (width, height));
+        true
+    } else if let Some(lfnst) = quant.secondary {
         forward_selected(
             dsp,
             crate::mts::Selection::Dct2,
@@ -1354,6 +1370,66 @@ mod tests {
                             "{n}x{n} qp {qp} dependent {dependent} level {level}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// The chroma block of an LFNST CU codes no level past the coded
+    /// positions, and its sign-hiding groups keep the parity the decoder
+    /// infers their first sign from. (Dropping levels after the choice broke
+    /// that parity: P-frame recon mismatches in landing conformance,
+    /// 2026-12-01.)
+    #[test]
+    fn lfnst_chroma_levels_are_codable_and_keep_hidden_signs() {
+        use crate::{coeff::SIGN_HIDING_THRESHOLD, scan::GROUP_SIZE};
+        let dsp = nc_dsp::Dsp::new();
+        let scan = crate::scan::rect_positions(8, 8);
+        let mut scratch = super::QuantScratch::default();
+        for seed in 0..400usize {
+            let mut source = nc_common::Picture::new(16, 16, 0).unwrap();
+            let mut view = source.plane_mut(nc_common::PlaneIndex::U).view_mut();
+            for y in 0..8 {
+                for (x, p) in view.row_mut(y).iter_mut().enumerate() {
+                    *p = (128 + (x * 37 + y * 11 + seed * 13) % (16 + seed % 97)) as u8;
+                }
+            }
+            let quant = super::Quant {
+                qp: 22 + (seed % 20) as u32,
+                rounding_512ths: 171,
+                zero_bound_percent: super::EXACT_ZERO_BOUND_PERCENT,
+                zero_texture_percent: 0,
+                shave_gap: 0,
+                forward: nc_dsp::HevcForwardMode::EXACT,
+                transform: crate::mts::Selection::Dct2,
+                secondary: None,
+                lfnst_zero_out: true,
+                decide_dependent: None,
+            };
+            let prediction = [128u8; 64];
+            let levels = super::quantize_rect(
+                &dsp,
+                &source,
+                nc_common::PlaneIndex::U,
+                (0, 0, 8),
+                &prediction,
+                quant,
+                None,
+                &mut scratch,
+            );
+            if levels.is_empty() {
+                continue;
+            }
+            assert!(scan[8..].iter().all(|&p| levels[p] == 0), "seed {seed}");
+            for span in scan.as_chunks::<GROUP_SIZE>().0 {
+                let nonzero: Vec<usize> =
+                    (0..GROUP_SIZE).filter(|&n| levels[span[n]] != 0).collect();
+                let (Some(&first), Some(&last)) = (nonzero.first(), nonzero.last()) else {
+                    continue;
+                };
+                if last - first > SIGN_HIDING_THRESHOLD {
+                    let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+                    assert_eq!(sum % 2 == 1, levels[span[first]] < 0, "seed {seed}");
                 }
             }
         }

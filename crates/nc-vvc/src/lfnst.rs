@@ -118,24 +118,23 @@ pub(crate) fn signalled(
     ac
 }
 
-/// Drop the levels of a chroma transform block of `size` past an LFNST
-/// CU's coded positions (`signalled`); returns whether any were.
-pub(crate) fn clip_chroma(levels: &mut [i32], size: (usize, usize)) -> bool {
-    if size.0 < MIN_SIDE || size.1 < MIN_SIDE || levels.is_empty() {
-        return false;
+/// Zero the transform coefficients of a chroma block of `size` (raster
+/// order) past an LFNST CU's coded positions (`signalled`), before its
+/// levels are chosen: dropping levels after the choice would break the
+/// sign-hiding parity or the dependent-quantisation states it made.
+pub(crate) fn zero_out(coefficients: &mut [i16], size: (usize, usize)) {
+    if size.0 < MIN_SIDE || size.1 < MIN_SIDE {
+        return;
     }
     let scan = crate::scan::rect_positions(size.0, size.1);
-    let mut clipped = false;
     for &p in &scan[coded_positions(size)..] {
-        clipped |= levels[p] != 0;
-        levels[p] = 0;
+        coefficients[p] = 0;
     }
-    clipped
 }
 
 /// Whether the luma levels of a CU of `size` code `lfnst_idx` by
 /// themselves (`signalled` with every chroma level within its coded
-/// positions, as `clip_chroma` leaves them): a level past the DC, none
+/// positions, as `zero_out` leaves them): a level past the DC, none
 /// past the coded positions.
 pub(crate) fn codes_alone(levels: &[i32], size: (usize, usize)) -> bool {
     !levels.is_empty()
@@ -183,7 +182,7 @@ pub(crate) fn code(
 /// The `lfnst_idx` of intra CU `block` predicted in `direction`: 0, or the
 /// index whose exact luma RD cost (plain quantiser, its `lfnst_idx` bins
 /// included) beats every other's. Only luma is weighed; chroma keeps the
-/// DCT-II and only loses levels past its coded positions (`clip_chroma`).
+/// DCT-II and only loses coefficients past its coded positions (`zero_out`).
 pub(crate) fn choose(
     dsp: &Dsp,
     block: &Candidate<'_>,
@@ -204,7 +203,7 @@ pub(crate) fn choose(
         };
         crate::mts::luma_cost(dsp, block, quant, contexts, scratch, |levels| {
             // The luma alone must code `lfnst_idx` for the CU to: chroma
-            // levels may still be dropped (`clip_chroma`), not relied on.
+            // coefficients may still be zeroed (`zero_out`), not relied on.
             let present = codes_alone(levels, size);
             if index > 0 && !present {
                 return None;
@@ -273,7 +272,11 @@ mod tests {
         let mut chroma = vec![0; 16];
         chroma[crate::scan::rect_positions(4, 4)[9]] = 1;
         assert!(!signalled(&[at(3), chroma.clone(), Vec::new()]));
-        assert!(clip_chroma(&mut chroma, (4, 4)));
+        let mut coefficients = vec![0i16; 16];
+        coefficients[crate::scan::rect_positions(4, 4)[9]] = 1;
+        coefficients[crate::scan::rect_positions(4, 4)[7]] = 1;
+        zero_out(&mut coefficients, (4, 4));
+        let chroma: Vec<i32> = coefficients.iter().map(|&c| i32::from(c)).collect();
         assert!(signalled(&[at(3), chroma, Vec::new()]));
         let large = Block::square(0, 0, 6);
         let levels = [at(3), Vec::new(), Vec::new()];

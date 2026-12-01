@@ -1849,6 +1849,7 @@ impl CodecBackend for VvcBackend {
                 &buffer
             });
             let mut quant = quantizers.plane(plane, motion.is_none());
+            quant.lfnst_zero_out = plane != PlaneIndex::Y && lfnst != 0;
             // Implicit MTS leaves a MIP CU the DCT-II (§8.7.4.1).
             if crate::mip::Mip::of(intra_mode).is_some() && motion.is_none() {
                 quant.transform = crate::mts::Selection::Dct2;
@@ -1876,7 +1877,7 @@ impl CodecBackend for VvcBackend {
                     }
                 };
                 let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
-                let (mut level, unit_mts, unit_lfnst) = self.code_unit(
+                let (level, unit_mts, unit_lfnst) = self.code_unit(
                     (source, reconstruction),
                     (block, plane, intra_direction, searched.then_some(search)),
                     (unit, prediction),
@@ -1884,9 +1885,6 @@ impl CodecBackend for VvcBackend {
                 );
                 mts = mts.max(unit_mts);
                 lfnst = lfnst.max(unit_lfnst);
-                if plane != PlaneIndex::Y && lfnst != 0 {
-                    self.clip_lfnst_chroma(reconstruction, plane, (unit, prediction), &mut level);
-                }
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
             self.inter_predictions[plane as usize] = buffer;
@@ -2537,38 +2535,6 @@ impl VvcBackend {
             }
         }
         best.0
-    }
-
-    /// Keep an LFNST CU's chroma transform unit `unit` of `plane` (the
-    /// CU's only one: `lfnst::tries`) codable with `lfnst_idx`: drop its
-    /// levels past the coded positions and reconstruct it again from
-    /// `prediction` when any were.
-    fn clip_lfnst_chroma(
-        &self,
-        reconstruction: &mut Picture,
-        plane: PlaneIndex,
-        (unit, prediction): ((usize, usize, usize), &[u8]),
-        levels: &mut [i32],
-    ) {
-        let width = unit.2;
-        if !crate::lfnst::clip_chroma(levels, (width, prediction.len() / width)) {
-            return;
-        }
-        let scaling = recon::Scaling {
-            qp: self.quantizers().plane(plane, true).qp,
-            dependent: self.tools.dep_quant,
-            transform: crate::mts::Selection::Dct2,
-            secondary: None,
-        };
-        recon::store(
-            &self.dsp,
-            reconstruction,
-            plane,
-            unit,
-            prediction,
-            levels,
-            scaling,
-        );
     }
 
     /// A repeat CU's transform unit `unit` of `plane`: its prediction as

@@ -136,6 +136,7 @@ impl ForcedFrame {
                     forward: nc_dsp::HevcForwardMode::EXACT,
                     transform: crate::mts::Selection::Dct2,
                     secondary: None,
+                    lfnst_zero_out: false,
                     decide_dependent: None,
                 },
                 None,

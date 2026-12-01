@@ -117,7 +117,6 @@ pub(super) struct Candidates {
     odd: [Candidate; 2],
 }
 
-
 /// The candidates of a coefficient `magnitude` steps large: the two
 /// reconstruction indices of each quantiser around it (§8.7.3: index `2k`
 /// in Q0, `2k − 1` in Q1, each half a step), or near zero their level 1.
