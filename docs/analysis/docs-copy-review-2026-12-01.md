@@ -1,8 +1,12 @@
 # Docs and copy review (Gemini, 2026-12-01): triage
 
 Gemini's editorial and factual review of the README, the usage docs and the results pages, each claim
-checked against the code, the data files and the provenance records. "Fixed" items landed on `main`;
-"Proposed" items are drafted on the branch `docs/copy-rewrite-1201` for the owner's approval.
+checked against the code, the data files and the provenance records. "Fixed" items landed on `main`
+(ecf1ad4d7). The proposals were approved by the owner on 2026-12-01 and landed after the results-site
+consolidation (one site in web/results, one generator, tools/bench/preview.py): the README opening and
+conformance table, the demo notice, the computed headline strip, install-first Getting started, the
+README's figures generated from the site data (tools/bench/readme_chart.py --readme, checked by
+eval/tests/test_readme_figures.py) and the research CLI flags moved to `nanocodec help --developer`.
 
 ## What the review missed: which results site is live
 
@@ -50,15 +54,9 @@ then checked for the same kinds of error, with these results:
 | 2.5 | "each format adds only its own syntax" | True | Transforms, loop filters, prediction modes and DEFAULT_PARAMS are per codec | Fixed: "each format plugs in its own syntax, transforms, prediction modes and loop filters" |
 | 3, 4 | Cutting internal detail, consolidating the navigation, one source of truth, punchier headline pages, the README opening | Owner's call | | Proposed on `docs/copy-rewrite-1201` (below) |
 
-## Still hand-typed
+## Status of the proposals
 
-- The README headline figures are typed from the BP-4 report (`ours-c8g.json`, outside the repository at
-  `~/nanocodec-data/bench/bp4-prep/reports/`), and the README chart is generated from the same report by
-  `tools/bench/readme_chart.py`. Proposed: `readme_chart.py` also prints the headline figures, so
-  regenerating the chart gives the sentence's numbers too.
-- The README's conformance summary repeats the FAQ. Proposed: a six-row table that names only the
-  suites and links to the FAQ for the counts.
-
-## Proposed on `docs/copy-rewrite-1201` (not landed)
-
-See that branch's commit message for each change, with the headline sentences before and after.
+- Retire `web/results/`'s old generator: done (the results-site consolidation).
+- README figures from the data: done (`readme_chart.py --readme`, checked in the eval suite).
+- Research CLI flags: out of `help` and the site, listed by `nanocodec help --developer`.
+- VP9 spatial layers over RTP in the demo: with the web-demo agent.
