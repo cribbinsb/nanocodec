@@ -178,6 +178,14 @@ impl<T: Sample> CdefLines<T> {
             source.start(plane.width(), plane.height());
         }
     }
+
+    /// The unfiltered rows of `plane` kept for the band filtered last
+    /// (from [`CDEF_PADDING`] rows above its first unit): an encoder
+    /// comparing the filtered band with them.
+    #[must_use]
+    pub fn plane(&self, plane: PlaneIndex) -> &CdefSource<T> {
+        &self.planes[plane as usize]
+    }
 }
 
 /// Most strength sets a frame codes (AV1 `cdef_bits` up to 3, AV2
@@ -242,7 +250,8 @@ impl CdefSets {
     }
 
     /// The sets, in index order.
-    fn sets(&self) -> &[CdefStrengths] {
+    #[must_use]
+    pub fn sets(&self) -> &[CdefStrengths] {
         &self.strengths[..self.count]
     }
 

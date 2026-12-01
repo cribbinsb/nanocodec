@@ -35,7 +35,7 @@ use crate::transform::ForwardPolicy;
 use crate::tx_type::IntraLumaTypes;
 use delta_q::DeltaQ;
 use leaf_choices::LeafChoiceSlots;
-use loop_filters::{CdefFrameChoice, RestorationState};
+use loop_filters::{CdefFrameChoice, CdefPass, RestorationState};
 use luma_tx::LumaLeaf;
 use nc_common::PlaneIndex;
 use nc_dsp::av1_mc::filter::Av1Filter;
@@ -316,6 +316,10 @@ pub struct Av1Backend {
     /// The line buffers and unit list of CDEF's band driver.
     cdef_scratch: CdefScratch<u8>,
     cdef_frame: CdefFrameChoice,
+    /// This frame's CDEF while it runs band by band behind coding
+    /// (`loop_filters.rs`), from the first superblock row's filtering to
+    /// the last.
+    cdef_pass: Option<CdefPass>,
     /// What this frame's per-superblock CDEF search changed against the
     /// choices it could have reused (`filter_search_evidence`).
     cdef_search_evidence: Option<SearchEvidence>,

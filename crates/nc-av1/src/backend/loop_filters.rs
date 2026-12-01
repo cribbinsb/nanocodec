@@ -1,8 +1,24 @@
 //! The frame's in-loop filters: the deblocking level, loop restoration and CDEF
-//! (the strength search, its frame choice and the per-block `cdef_idx` syntax).
+//! (the strength search, its frame choice and the per-block `cdef_idx` syntax),
+//! and the stages that run them behind coding.
+//!
+//! Filtering superblock row `r` (one row behind coding) deblocks it, then
+//! runs CDEF on row `r - 1`, whose rows below it are now deblocked; CDEF's
+//! band driver keeps the line buffers of the unfiltered rows around the
+//! band (dav1d's `cdef_brow` order). CDEF runs per row whenever its
+//! strengths are known before the picture is filtered: every inter frame's
+//! (a cached per-superblock selection, the per-superblock search, which
+//! decides each 64x64 filter block on its own, or one fixed strength). A
+//! choice that needs the whole deblocked picture runs at frame end, after
+//! the last row is deblocked: a key frame's strength searches, the chroma
+//! strength search, the stress test's random strengths, and frames with
+//! loop restoration, whose stripe edges keep deblocked rows from before
+//! CDEF. Restoration, superres, the replication beyond the frame size and
+//! the film-grain plan always run at frame end.
 
-use super::Av1Backend;
-use crate::cdef::{CdefParams, CdefStrengthSets};
+use super::{Av1Backend, Av1Params, SUPERBLOCK_LOG2, coded_picture_size};
+use crate::cdef::{BandCdef, BandLuma, CdefParams, CdefStrengthSets, LumaChoice};
+use crate::cdef_map::CdefMap;
 use crate::loopfilter::LoopFilterParams;
 use crate::modeinfo::MI_LOG2;
 use crate::obu::FrameKind;
@@ -72,17 +88,136 @@ pub(super) struct CdefMemory {
     luma: (u8, u8),
 }
 
+/// Luma lines above a superblock row's first line that filtering it can
+/// change when a stage runs at frame end: all of them.
+const WHOLE_PICTURE: usize = usize::MAX;
+
+/// A frame's CDEF running band by band ([`Av1Backend::band_cdef`]), and the
+/// luma candidate its end records for the next frame.
+#[derive(Debug)]
+pub(super) struct CdefPass {
+    bands: BandCdef,
+    /// The per-superblock luma candidate, recorded once the frame is
+    /// filtered (a re-code may start the frame again before).
+    candidate: Option<(u8, u8)>,
+}
+
+impl CdefPass {
+    /// CDEF of band `band` of `recon` ([`BandCdef::filter_band`]).
+    pub(super) fn filter_band(
+        &mut self,
+        dsp: &nc_dsp::Dsp,
+        pictures: (&Picture, &mut Picture),
+        map: &CdefMap,
+        band: usize,
+        scratch: &mut crate::cdef_map::CdefScratch<u8>,
+    ) {
+        self.bands.filter_band(dsp, pictures, map, band, scratch);
+    }
+}
+
 impl Av1Backend {
+    /// The frame's own settings, which every filter decision reads: the
+    /// regular ones even while a light superblock is coded (the first rows
+    /// are filtered while later rows are still being coded).
+    fn frame_params(&self) -> &Av1Params {
+        match &self.alternate {
+            Some(alternate) if alternate.light_in_use => &alternate.settings.params,
+            _ => &self.params,
+        }
+    }
+
+    /// Luma lines above a superblock row's first line its filtering can
+    /// change, chroma lines counted as two: the row above, which its CDEF
+    /// filters (64 luma, 32 chroma lines; deblocking reaches 6 luma and 2
+    /// chroma lines), or the whole picture when a stage changes it at
+    /// frame end.
+    pub(super) fn filter_reach_above(&self) -> usize {
+        let (width, height) = (self.grids.width, self.grids.height);
+        let frame_end_stage = !self.cdef_in_rows()
+            || self.restoration.frame
+            || self.superres.is_some()
+            || coded_picture_size(width, height) != (width, height);
+        if frame_end_stage {
+            WHOLE_PICTURE
+        } else {
+            1 << SUPERBLOCK_LOG2
+        }
+    }
+
+    /// Whether this frame's CDEF runs band by band behind coding: its
+    /// strengths are known before the picture is filtered and no loop
+    /// restoration needs the deblocked rows CDEF changes.
+    pub(super) fn cdef_in_rows(&self) -> bool {
+        let chroma_search = self.cdef_frame.per_superblock
+            && self.frame_params().cdef_uv_search_primary.round() as u8 != 0;
+        self.random.is_none()
+            && !self.restoration.frame
+            && !chroma_search
+            && !self.cdef_needs_frame_search()
+    }
+
+    /// Whether this frame's CDEF searches its strengths on the whole
+    /// picture: a key frame's one strength, or its strength sets.
+    fn cdef_needs_frame_search(&self) -> bool {
+        if self.cdef_frame.per_superblock {
+            self.key_cdef_sets().is_some()
+        } else {
+            self.kind == FrameKind::Key
+        }
+    }
+
+    /// The filters' frame-end stages, once the last superblock row is
+    /// deblocked (and its CDEF run, for a frame filtered band by band).
+    pub(super) fn finish_filters(&mut self, source: &Picture, recon: &mut Picture) {
+        let size = (self.grids.width, self.grids.height);
+        if let Some(pass) = self.cdef_pass.take() {
+            self.finish_band_cdef(pass);
+        } else {
+            let boundaries = self
+                .restoration
+                .frame
+                .then(|| restoration::stripe_boundaries(recon, size));
+            if self.random.is_some() {
+                self.random_cdef(recon);
+            } else {
+                self.apply_cdef(source, recon);
+            }
+            if let Some(boundaries) = boundaries {
+                self.restore(source, recon, &boundaries);
+            }
+        }
+        // Superres upscales the CDEF output, reading the coded area past
+        // the frame width as the decoder reconstructed it (§7.16).
+        if let Some(superres) = &mut self.superres {
+            superres.upscale(recon, self.grids.width, &self.dsp);
+        }
+        // Motion compensation clamps reference positions to the frame size
+        // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
+        if (recon.width(), recon.height()) != size {
+            recon.replicate_beyond(size.0, size.1);
+        }
+        if self.chroma_trim.is_some() || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()) {
+            self.grids.frame_chroma_error_ratio =
+                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+        }
+        if let Some(grain) = &mut self.grain {
+            let reference =
+                (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
+            grain.plan(source, recon, size, reference);
+        }
+    }
+
     /// The strong luma CDEF candidate: the configured primary (optionally
     /// capped by the model, `cdef_local_strong_model_scale`) and secondary.
     fn strong_luma_candidate(&self, model: (u8, u8)) -> (u8, u8) {
         (
             strong_luma_primary(
-                self.params.cdef_local_strong_primary,
+                self.frame_params().cdef_local_strong_primary,
                 model.0,
-                self.params.cdef_local_strong_model_scale,
+                self.frame_params().cdef_local_strong_model_scale,
             ),
-            self.params.cdef_local_strong_secondary.round() as u8,
+            self.frame_params().cdef_local_strong_secondary.round() as u8,
         )
     }
 
@@ -92,7 +227,7 @@ impl Av1Backend {
     /// `av1.loop_filter = 0` keeps testing streams without it.
     pub(super) fn frame_loop_filter(&mut self) -> LoopFilterParams {
         let skipped = self.kind == FrameKind::Inter && !self.filter_effort.deblock;
-        if self.params.loop_filter < 0.5 || (skipped && self.random.is_none()) {
+        if self.frame_params().loop_filter < 0.5 || (skipped && self.random.is_none()) {
             return LoopFilterParams::OFF;
         }
         if let Some(random) = self.random.as_mut() {
@@ -100,10 +235,10 @@ impl Av1Backend {
         }
         let ac_q = i32::from(AC_QLOOKUP[self.frame_q_idx as usize]);
         let fitted = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
-        let level = (f32::from(fitted) * self.params.loop_filter_level_scale).round();
+        let level = (f32::from(fitted) * self.frame_params().loop_filter_level_scale).round();
         LoopFilterParams {
             level: [level.clamp(0.0, f32::from(loopfilter::MAX_LOOP_FILTER)) as u8; 4],
-            sharpness: self.params.loop_filter_sharpness.round() as u8,
+            sharpness: self.frame_params().loop_filter_sharpness.round() as u8,
         }
     }
 
@@ -116,9 +251,9 @@ impl Av1Backend {
         let top_layer = self.temporal_layers > 1 && position.layer + 1 == self.temporal_layers;
         self.restoration.sequence
             && self.random.is_none()
-            && self.params.restoration >= 0.5
-            && (self.params.restoration_top_layer >= 0.5 || !top_layer)
-            && (self.params.restoration.round() < RESTORATION_KEYS_ONLY
+            && self.frame_params().restoration >= 0.5
+            && (self.frame_params().restoration_top_layer >= 0.5 || !top_layer)
+            && (self.frame_params().restoration.round() < RESTORATION_KEYS_ONLY
                 || self.kind == FrameKind::Key)
     }
 
@@ -130,17 +265,19 @@ impl Av1Backend {
         recon: &mut Picture,
         boundaries: &[nc_dsp::av1_restoration::Av1StripeBoundaries; 3],
     ) {
-        let unit_size = self.params.restoration_unit_size.round() as usize;
+        let unit_size = self.frame_params().restoration_unit_size.round() as usize;
         let settings = SearchSettings {
-            luma_reach: (self.params.restoration_luma_taps.round() as usize).saturating_sub(1) / 2,
-            chroma: self.params.restoration_chroma >= 0.5,
+            luma_reach: (self.frame_params().restoration_luma_taps.round() as usize)
+                .saturating_sub(1)
+                / 2,
+            chroma: self.frame_params().restoration_chroma >= 0.5,
             unit_size: restoration::UNIT_SIZES
                 .iter()
                 .copied()
                 .find(|&size| size == unit_size),
-            row_step: (self.params.restoration_row_step.round() as usize).max(1),
-            refine_passes: self.params.restoration_refine.round() as usize,
-            lambda: f64::from(self.lambda() * self.params.restoration_lambda_scale),
+            row_step: (self.frame_params().restoration_row_step.round() as usize).max(1),
+            refine_passes: self.frame_params().restoration_refine.round() as usize,
+            lambda: f64::from(self.lambda() * self.frame_params().restoration_lambda_scale),
         };
         let size = (self.grids.width, self.grids.height);
         let Some(chosen) = restoration::search(
@@ -170,99 +307,156 @@ impl Av1Backend {
         self.restoration.chosen = Some(chosen);
     }
 
-    /// Choose and apply this frame's CDEF strengths (the in-loop filter).
-    pub(super) fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
+    /// The quantiser model's CDEF strengths for this frame (luma: the
+    /// strength last searched), and the model's luma strength.
+    fn cdef_model(&self) -> (CdefParams, (u8, u8)) {
         let q = AC_QLOOKUP[self.frame_q_idx as usize];
         let (luma_model, chroma) =
             cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
-        let mut params = CdefParams {
+        let params = CdefParams {
             damping_minus_3: (self.frame_q_idx >> 6) as u8,
             y_pri: self.grids.cdef_memory.luma.0,
             y_sec: self.grids.cdef_memory.luma.1,
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
-        if self.cdef_frame.per_superblock {
-            let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
-            let noise_limit = self.params.cdef_local_noise_full_search_sigma;
-            // A variance minimum of 0 or less admits every frame, so the
-            // picture variance (a pass over the source luma) is only
-            // measured when it can decide.
-            let variance_min = self.params.cdef_local_strong_variance_min;
-            let strong = strong_enabled
-                && self.kind == FrameKind::Inter
-                && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-                && (variance_min <= 0.0
-                    || cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view())
-                        as f32
-                        >= variance_min);
-            let candidate = if strong {
-                self.strong_luma_candidate(luma_model)
-            } else {
-                luma_model
-            };
-            (params.y_pri, params.y_sec) = candidate;
-            if let Some(max_sets) = self.key_cdef_sets() {
-                self.key_cdef(source, recon, params, max_sets);
-                return;
-            }
-            let must_search = self.cdef_frame.search
-                || (strong_enabled && !strong)
-                || self.grids.cdef_memory.previous_candidate != Some(candidate);
+        (params, luma_model)
+    }
+
+    /// Begin this frame's CDEF band by band when its strengths need no
+    /// search of the whole picture ([`Self::cdef_needs_frame_search`]):
+    /// a per-superblock frame's luma search or cached selection, or one
+    /// fixed strength. `recon` is read only for the chroma strength search,
+    /// which runs at frame end.
+    pub(super) fn band_cdef(&mut self, source: &Picture, recon: &Picture) -> Option<CdefPass> {
+        if self.cdef_needs_frame_search() {
+            return None;
+        }
+        let (mut params, luma_model) = self.cdef_model();
+        let chroma = (params.uv_pri, params.uv_sec);
+        let row_step = self.frame_params().cdef_search_row_step.round() as usize;
+        if !self.cdef_frame.per_superblock {
+            let bands = BandCdef::new(
+                recon,
+                &mut self.grids.cdef_map,
+                params,
+                LumaChoice::Fixed,
+                &mut self.cdef_scratch,
+            );
+            return Some(CdefPass {
+                bands,
+                candidate: None,
+            });
+        }
+        let strong_enabled = self.frame_params().cdef_local_strong_luma >= 0.5;
+        let noise_limit = self.frame_params().cdef_local_noise_full_search_sigma;
+        // A variance minimum of 0 or less admits every frame, so the
+        // picture variance (a pass over the source luma) is only
+        // measured when it can decide.
+        let variance_min = self.frame_params().cdef_local_strong_variance_min;
+        let strong = strong_enabled
+            && self.kind == FrameKind::Inter
+            && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
+            && (variance_min <= 0.0
+                || cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view()) as f32
+                    >= variance_min);
+        let candidate = if strong {
+            self.strong_luma_candidate(luma_model)
+        } else {
+            luma_model
+        };
+        (params.y_pri, params.y_sec) = candidate;
+        let must_search = self.cdef_frame.search
+            || (strong_enabled && !strong)
+            || self.grids.cdef_memory.previous_candidate != Some(candidate);
+        (params.uv_pri, params.uv_sec) =
+            self.chroma_strength(source, recon, params, chroma, must_search);
+        let luma = if must_search {
+            LumaChoice::Search { row_step }
+        } else {
+            LumaChoice::Selected(self.grids.cdef_memory.cached_selection.clone())
+        };
+        let bands = BandCdef::new(
+            recon,
+            &mut self.grids.cdef_map,
+            params,
+            luma,
+            &mut self.cdef_scratch,
+        );
+        Some(CdefPass {
+            bands,
+            candidate: Some(candidate),
+        })
+    }
+
+    /// Record a band-by-band CDEF once its last band is filtered: the
+    /// frame's strength sets and `cdef_idx` syntax, and what later frames
+    /// reuse.
+    fn finish_band_cdef(&mut self, pass: CdefPass) {
+        if let Some(candidate) = pass.candidate {
             self.grids.cdef_memory.previous_candidate = Some(candidate);
-            (params.uv_pri, params.uv_sec) =
-                self.chroma_strength(source, recon, params, chroma, must_search);
-            let selected = if must_search {
-                let choices = cdef::choose_superblocks(
-                    &self.dsp,
-                    source,
-                    recon,
-                    &self.grids.cdef_map,
-                    params,
-                    self.params.cdef_search_row_step.round() as usize,
-                    &mut self.cdef_input,
-                );
+        }
+        let params = pass.bands.params();
+        match pass.bands.finish() {
+            BandLuma::Fixed => self.cdef = CdefStrengthSets::one(params),
+            BandLuma::Selected(selected) => {
+                self.record_cdef_selection(&selected, false);
+                self.finish_cdef_indices(params, &selected);
+            }
+            BandLuma::Searched(choices) => {
                 self.cdef_search_evidence =
                     choices.evidence_against(&self.grids.cdef_memory.cached_selection);
-                choices.selected
-            } else {
-                cdef::apply_selected(
+                self.record_cdef_selection(&choices.selected, true);
+                self.finish_cdef_indices(params, &choices.selected);
+            }
+        }
+    }
+
+    /// Choose and apply this frame's CDEF strengths on the whole deblocked
+    /// picture (the in-loop filter), at frame end.
+    pub(super) fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
+        if let Some(mut pass) = self.band_cdef(source, recon) {
+            for band in 0..self.grids.cdef_map.bands() {
+                pass.filter_band(
                     &self.dsp,
-                    recon,
-                    &mut self.grids.cdef_map,
-                    params,
-                    &self.grids.cdef_memory.cached_selection,
+                    (source, recon),
+                    &self.grids.cdef_map,
+                    band,
                     &mut self.cdef_scratch,
                 );
-                self.grids.cdef_memory.cached_selection.clone()
-            };
-            self.record_cdef_selection(&selected, must_search);
-            self.finish_cdef_indices(params, &selected);
+            }
+            self.finish_band_cdef(pass);
             return;
         }
-        let mut search = None;
-        if self.kind == FrameKind::Key {
-            let candidate = luma_model;
-            let found = cdef::choose_luma(
-                &self.dsp,
-                source,
-                recon,
-                &self.grids.cdef_map,
-                params,
-                candidate,
-                self.params.cdef_search_row_step.round() as usize,
-                &mut self.cdef_input,
-            );
-            self.grids.cdef_memory.luma = found.strength;
-            (params.y_pri, params.y_sec) = found.strength;
-            search = Some(found);
+        let (mut params, luma_model) = self.cdef_model();
+        let key_sets = self
+            .key_cdef_sets()
+            .filter(|_| self.cdef_frame.per_superblock);
+        if let Some(max_sets) = key_sets {
+            // A key frame takes the model's luma strength (no strong
+            // candidate) as the search's start.
+            (params.y_pri, params.y_sec) = luma_model;
+            self.key_cdef(source, recon, params, max_sets);
+            return;
         }
+        let found = cdef::choose_luma(
+            &self.dsp,
+            source,
+            recon,
+            &self.grids.cdef_map,
+            params,
+            luma_model,
+            self.frame_params().cdef_search_row_step.round() as usize,
+            &mut self.cdef_input,
+        );
+        self.grids.cdef_memory.luma = found.strength;
+        (params.y_pri, params.y_sec) = found.strength;
         cdef::apply_with_source(
             &self.dsp,
             recon,
             &self.grids.cdef_map,
             params,
-            search.as_ref(),
+            Some(&found),
             &mut self.cdef_input,
         );
         self.cdef = CdefStrengthSets::one(params);
@@ -290,7 +484,7 @@ impl Av1Backend {
     /// The most strength sets this key frame's CDEF searches
     /// (`av1.cdef_key_sets`), if it runs the multi-set search.
     fn key_cdef_sets(&self) -> Option<usize> {
-        let sets = self.params.cdef_key_sets.round() as usize;
+        let sets = self.frame_params().cdef_key_sets.round() as usize;
         (self.kind == FrameKind::Key && self.random.is_none() && sets >= 2).then_some(sets)
     }
 
@@ -307,7 +501,7 @@ impl Av1Backend {
     ) {
         let search = cdef::SetSearch {
             max_sets,
-            row_period: self.params.cdef_search_row_step.round() as usize,
+            row_period: self.frame_params().cdef_search_row_step.round() as usize,
             lambda: f64::from(self.lambda()),
         };
         let blocks = self.grids.cdef_slots.len();
@@ -362,7 +556,7 @@ impl Av1Backend {
         model: (u8, u8),
         searched_frame: bool,
     ) -> (u8, u8) {
-        let primary = self.params.cdef_uv_search_primary.round() as u8;
+        let primary = self.frame_params().cdef_uv_search_primary.round() as u8;
         if primary == 0 {
             return model;
         }
@@ -374,7 +568,7 @@ impl Av1Backend {
                 &self.grids.cdef_map,
                 params,
                 &[model, (primary, model.1)],
-                self.params.cdef_search_row_step.round() as usize,
+                self.frame_params().cdef_search_row_step.round() as usize,
                 &mut self.cdef_input,
             ));
         }
@@ -445,12 +639,12 @@ impl Av1Backend {
         )
         .0;
         let per_superblock = self.random.is_some()
-            || (self.params.cdef_per_superblock >= 0.5
+            || (self.frame_params().cdef_per_superblock >= 0.5
                 && (model != (0, 0)
-                    || (self.params.cdef_local_strong_luma >= 0.5
+                    || (self.frame_params().cdef_local_strong_luma >= 0.5
                         && self.kind == FrameKind::Inter)));
-        let local_period = self.params.cdef_local_search_period.round() as u64;
-        let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+        let local_period = self.frame_params().cdef_local_search_period.round() as u64;
+        let noise_limit = self.frame_params().cdef_local_noise_full_search_sigma;
         // The engine's filter effort may keep the strengths chosen last
         // instead of the periodic search (`filter_effort.rs`).
         let reuse = self.filter_effort.cdef == CdefEffort::Reuse;

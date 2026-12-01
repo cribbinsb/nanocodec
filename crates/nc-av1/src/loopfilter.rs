@@ -12,9 +12,21 @@
 //! each plane all vertical edges are filtered first, then all horizontal
 //! ones (§7.14.1).
 //!
+//! [`apply`] filters one band of rows (a superblock row behind coding, as
+//! dav1d filters superblock rows behind decoding): the vertical edges of
+//! the band, then its horizontal edges, top edge included. That is the
+//! frame order restricted to the band: a vertical edge reads and writes
+//! only its own lines, the top edge reads the band above after all of its
+//! filtering and the band's lines after their vertical edges, and every
+//! other edge reads only lines of its own transforms, inside the band.
+//! The top edge changes up to six lines of the band above (the `p` samples
+//! of the 13-tap luma filter, §7.14.6.4).
+//!
 //! The edge rules follow the specification; libaom's
 //! `av1/common/av1_loopfilter.c` (BSD-2-Clause, see `THIRD_PARTY.md`) served
 //! as the readable reference.
+
+use core::ops::Range;
 
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun, LoopFilterLanes};
@@ -135,14 +147,16 @@ pub struct FilterScratch {
     lanes: LoopFilterLanes,
 }
 
-/// Filter `recon` in place. `width` x `height` is the frame size: edges
-/// at or beyond it are not filtered.
+/// Filter the transform edges of the luma rows `rows` of `recon` (and the
+/// chroma rows they cover) in place, bands from the top down. `width` x
+/// `height` is the frame size: edges at or beyond it are not filtered.
 pub fn apply(
     dsp: &Dsp,
     recon: &mut Picture,
     grid: &ModeInfoGrid,
     params: LoopFilterParams,
     (width, height): (usize, usize),
+    rows: Range<usize>,
     scratch: &mut FilterScratch,
 ) {
     if !params.is_on() {
@@ -150,14 +164,14 @@ pub fn apply(
     }
     // The transforms' positions depend only on the subsampling: found once
     // for luma and once for both chroma planes, and used by both passes.
-    fill_transform_starts(grid, 0, (width, height), &mut scratch.luma_starts);
+    fill_transform_starts(grid, 0, (width, height), &rows, &mut scratch.luma_starts);
     let mut chroma_ready = false;
     for plane in PlaneIndex::ALL {
         if plane != PlaneIndex::Y && params.plane_level(plane, true) == 0 {
             continue;
         }
         if plane != PlaneIndex::Y && !chroma_ready {
-            fill_transform_starts(grid, 1, (width, height), &mut scratch.chroma_starts);
+            fill_transform_starts(grid, 1, (width, height), &rows, &mut scratch.chroma_starts);
             chroma_ready = true;
         }
         for vertical in [true, false] {
@@ -176,19 +190,22 @@ pub fn apply(
 }
 
 /// Fill `starts` with the top-left sample and side of every transform of a
-/// plane with subsampling `ss`, in the filtering order: 4-line stripes from
-/// the top, left to right, each transform at the stripe holding its top row.
-/// Transforms tile the plane and are aligned to their size, so the walk
-/// meets each one once at its top-left stripe.
+/// plane with subsampling `ss` whose top row is in the luma rows `rows`, in
+/// the filtering order: 4-line stripes from the top, left to right, each
+/// transform at the stripe holding its top row. Transforms tile the plane
+/// and are aligned to their size (no larger than a band), so the walk meets
+/// each one once at its top-left stripe.
 fn fill_transform_starts(
     grid: &ModeInfoGrid,
     ss: usize,
     (width, height): (usize, usize),
+    rows: &Range<usize>,
     starts: &mut Vec<TransformStart>,
 ) {
     starts.clear();
     let (plane_width, plane_height) = ((width + ss) >> ss, (height + ss) >> ss);
-    for y in (0..plane_height).step_by(EDGE_STEP) {
+    let plane_rows = (rows.start >> ss)..((rows.end + ss) >> ss).min(plane_height);
+    for y in plane_rows.step_by(EDGE_STEP) {
         let mut x = 0;
         while x < plane_width {
             let (w, h) = transform_dims(block_at(grid, x, y, ss), ss);

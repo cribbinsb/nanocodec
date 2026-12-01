@@ -48,16 +48,16 @@ use crate::tables::{AC_QLOOKUP, DC_PRED, Partition, UV_DC_PRED, coeff_cdf_q_ctx}
 use crate::transform::TxSize;
 use crate::tx_partition::TxfmContexts;
 use crate::tx_type::intra_luma_type_count;
-use crate::{loopfilter, mvcoding, restoration};
+use crate::{loopfilter, mvcoding};
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence,
-    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
-    copy_zero_vector_prediction, zero_vector_residual_is_zero,
+    PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
+    SearchEvidence, ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
+    TrellisSettings, copy_zero_vector_prediction, zero_vector_residual_is_zero,
 };
 use std::rc::Rc;
 
@@ -314,6 +314,7 @@ impl CodecBackend for Av1Backend {
                 search: true,
                 index_bits: 1,
             },
+            cdef_pass: None,
             cdef_search_evidence: None,
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
@@ -1233,52 +1234,51 @@ impl CodecBackend for Av1Backend {
         self.leaf_choices.end_block();
     }
 
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        // Deblocking precedes CDEF (§7.14, §7.15), so CDEF chooses its
-        // strengths on the deblocked picture the decoder will filter.
+    // Intra prediction reads only the unfiltered line above a superblock
+    // row (§7.11.2): one row of lag keeps it so, with no line buffer.
+    // Filtering row `r` deblocks it, then runs CDEF on row `r - 1`, whose
+    // rows below are now deblocked (`loop_filters.rs`).
+    fn row_filter(&self) -> Option<RowFilter> {
+        Some(RowFilter {
+            lag: 1,
+            reach_above: self.filter_reach_above(),
+        })
+    }
+
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        let band = row << SUPERBLOCK_LOG2..((row + 1) << SUPERBLOCK_LOG2).min(recon.height());
+        let last = band.end == recon.height();
         loopfilter::apply(
             &self.dsp,
             recon,
             &self.grids.mode_info,
             self.loop_filter,
             (self.grids.width, self.grids.height),
+            band,
             &mut self.filter_scratch,
         );
-        let boundaries = self
-            .restoration
-            .frame
-            .then(|| restoration::stripe_boundaries(recon, (self.grids.width, self.grids.height)));
-        if self.random.is_some() {
-            self.random_cdef(recon);
-        } else {
-            self.apply_cdef(source, recon);
+        if row == 0 {
+            self.cdef_pass = None;
+            if self.cdef_in_rows() {
+                self.cdef_pass = self.band_cdef(source, recon);
+            }
         }
-        if let Some(boundaries) = boundaries {
-            self.restore(source, recon, &boundaries);
+        if let Some(pass) = self.cdef_pass.as_mut() {
+            let map = &self.grids.cdef_map;
+            // The row above, and the last row itself once nothing follows.
+            let bands = row.checked_sub(1).into_iter().chain(last.then_some(row));
+            for band in bands {
+                pass.filter_band(
+                    &self.dsp,
+                    (source, recon),
+                    map,
+                    band,
+                    &mut self.cdef_scratch,
+                );
+            }
         }
-        // Superres upscales the CDEF output, reading the coded area past
-        // the frame width as the decoder reconstructed it (§7.16).
-        if let Some(superres) = &mut self.superres {
-            superres.upscale(recon, self.grids.width, &self.dsp);
-        }
-        // Motion compensation clamps reference positions to the frame size
-        // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
-        if (recon.width(), recon.height()) != (self.grids.width, self.grids.height) {
-            recon.replicate_beyond(self.grids.width, self.grids.height);
-        }
-        if self.chroma_trim.is_some() || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()) {
-            self.grids.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
-        }
-        if let Some(grain) = &mut self.grain {
-            let reference =
-                (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
-            grain.plan(
-                source,
-                recon,
-                (self.grids.width, self.grids.height),
-                reference,
-            );
+        if last {
+            self.finish_filters(source, recon);
         }
     }
 
