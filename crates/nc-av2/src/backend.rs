@@ -49,7 +49,7 @@ nc_encoder::param_group! {
         cdef_check_row_period: 4.0, [1.0, 16.0], "the CDEF probe (cdef=1) measures its candidates on every n-th row of 8x8 units: higher checks faster on a smaller sample; rounded. AV2 Fast takes 16: x86 instructions -1.0% at 8 and -1.4% at 16 (bodycam / lowlight / crowd 720p CBR 600; crowd and bodycam streams identical, the check reaches the same verdicts), Jetson time -1.6%; pool L2 quality 0.0%, J_real k 0.6 L2+L3 -0.95% BETTER, no guard",
         cdef_max_sets: 4.0, [1.0, 8.0], "most CDEF strength sets a searched frame may code (cdef=2); more sets cost index bits per 64x64 block; rounded",
         cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
-        key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        key_rounding_q7: 56.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone). 56 (from 48) with the key-frame bundle of DEFAULT_PARAMS (2026-12-01, docs/handoff/key-frame-size.md \"AV2 and VVC keys\"): alone -0.3% key bits at equal J",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_chroma_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to av2.inter_rounding_q7 for the chroma transforms of P frames only (1/128 step; positive narrows chroma's deadzone without moving luma's)",
         dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
@@ -87,7 +87,7 @@ nc_encoder::param_group! {
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
-        key_dc_delta_q: -16.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. Default -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
+        key_dc_delta_q: -8.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
         inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
         inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
         pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
@@ -609,8 +609,10 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.016 x the first key's median spend of its plan,
     // 0.79 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
-    first_key_bits_per_pixel: 0.015,
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6); x1.176
+    // since the 2026-12-01 key bundle (DEFAULT_PARAMS), whose keys code that many more
+    // bytes at equal quantizer: the first key keeps its buffer share (0.36).
+    first_key_bits_per_pixel: 0.0176,
     bootstrap_bits_per_pixel: 0.016,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -1053,6 +1055,23 @@ impl CodecBackend for Av2Backend {
         // cycles with periodic keys +0.98 % (a key in 150 f), +0.45 % (in 300).
         ("quant.trellis_key", 1.0),
         ("rate.first_key_boost_scale", 3.0),
+        // Key frames' rate-distortion trade (2026-12-01, docs/handoff/
+        // key-frame-size.md "AV2 and VVC keys: where the gap is"): AV2's
+        // keys needed 3.6 % more bits than AV1's at equal J. A lower key λ
+        // (0.08 against the stream's 0.125: AV2's transform and level
+        // coding keep more of a key's levels worth their bits than AV1's
+        // 0.135 suggests), a coarser key trellis (0.8 of the trellis λ)
+        // and a narrower key DC deadzone (+8/128), with the key rounding 56
+        // and key DC delta -8 in the parameter defaults: -2.7 % key bits at
+        // equal J for 1.06x key CPU (30 keys alone). The key codes 1.18x
+        // the bytes at equal quantizer, so the first-key prior (RATE_MODEL)
+        // rises by that factor to keep the first key's size. Screens
+        // (draw 2026-12-01, both chips, key-size bar): medium 60 clips
+        // IMPROVES mean -0.20 [+0.02] (dJ -0.17 %, dCPU -0.24 / -0.34 %);
+        // faster -0.38, slower +0.09 (stage 1, 16 clips).
+        ("key.av2.lambda_per_step_squared", 0.08),
+        ("quant.trellis_key_lambda_scale", 0.8),
+        ("key.av2.dc_rounding_delta_q7", 8.0),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
         // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
