@@ -983,3 +983,30 @@ fn rd_split_streams_reconstruct_exactly_and_differ() {
         }
     }
 }
+
+/// `planner.rd_split` asked for on spatial SVC: the engine leaves the RD
+/// partition search off on spatial layers (`rd_split_applies`), and were it
+/// on, the backend's node-trial buffers kept from one layer's frame take
+/// the next layer's width (`EntropyContexts::copy_from`).
+#[test]
+fn rd_split_spatial_layers_round_trip() {
+    let (width, height) = (160, 120);
+    let mut cfg = config(width, height, 110);
+    cfg.params.set("spatial.layers", 2.0);
+    cfg.params.set("spatial.base_scale", 0.5);
+    cfg.params.set("layers.adaptive", 0.0);
+    cfg.params.set("planner.rd_split", 1.0);
+    cfg.params.set("planner.inter_min_log2", 3.0);
+    let mut encoder = Encoder::<Vp9Backend>::new(cfg).unwrap();
+    let mut decoder = Decoder::new();
+    for frame in 0..4 {
+        let encoded = encoder.encode(&moving(width, height, frame * 2));
+        let (decoded, spatial_id) = decoder.decode_with_layer(&encoded.data).unwrap().unwrap();
+        assert_eq!(spatial_id, 1, "frame {frame}");
+        assert_eq!(
+            bytes(&decoded),
+            bytes(encoder.layer_reconstruction(1).unwrap()),
+            "frame {frame}"
+        );
+    }
+}
