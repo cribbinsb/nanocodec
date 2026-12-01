@@ -828,6 +828,61 @@ quantizer.
 - Screen cost (dry run, 12-01 draw, 16 + 44 clips, both chips): AV2 E1 and the VVC key bundle
   each ~22 min, ~$0.55.
 
+### Cheaper keys: per-bit efficiency (2026-12-01)
+
+Detail: `docs/analysis/cheaper-keys-2026-12-01.md`. Harness (reusable, kept):
+`~/nanocodec-data/scratch/cheapkeys` (`kloop6.py` single-frame key loop with the references,
+`an_k6.py`; `run3.py` / `an_w.py` CBR windows with J; `rrun.sh` / `rwin.sh` build-box runners).
+
+- **Learn from the record first.** 358 ledger ideas and five studies were inventoried
+  (analysis doc section 1). Closed for good: bit allocation inside the key (oracle under 1 %;
+  key AQ neutral twice), key quantization settings, coarse key plus refinement in every form.
+  The usual "key efficiency gains nothing" verdict came from rate control: it codes a cheaper
+  key at the same quantizer, so the key comes out smaller and the stream gains little.
+- **Today's per-bit gap** (frame 0 of the 30 history clips coded alone, bits at equal J at the
+  key sizes we code, medium against the references; negative: the reference is cheaper):
+  - H.264: x264 medium **-7.6 % at 0.72x our key CPU**, veryslow -11.5 % at 1.7x;
+  - HEVC: x265 medium -1.7 % at 1.4x; AV1: SVT-AV1 p8 +3.6 % at 0.86x, p4 -5.5 % at 3.1x;
+    VP9: libvpx good 2 -0.5 % at 2.5x. These three are level with their references;
+  - VVC: VVenC medium -18.3 % at 21x, x265 slow -4.1 % at 1.6x; AV2: our own AV1 medium -3.6 %.
+    Both are behind our older codecs (another agent's from 12-01).
+  - The key RD search's cheapest form now saves 1.2-2.5 % for 1.4-1.7x key CPU: not re-screened.
+- **H.264's gap, located and fixed with settings** (analysis doc section 4):
+  - closed `I_NxN` gates: 2.5 % (the lambda gate at 0.3 on keys, 1.14x key CPU);
+  - no intra trellis: 3.5 % at lambda ratio 0.4. **The earlier "no effect" tests (11-21, 11-28,
+    11-29) all ran at ratio 1**, where MS-SSIM loses 3 %. `Intra_8x8` carries it (-2.4 % at
+    1.13x); `I_16x16` trellis and 4 states are worthless;
+  - key deblock offsets -2 / -2: 0.7 % for nothing;
+  - overspend: `Intra_4x4` modes by RD with 5 candidates buy 0.5 % for 19 % of the key's time.
+    On keys only: the same cut on P frames loses 0.30 % J.
+  - **K1** (block modes by SATD over all nine, gate 0.3, `Intra_8x8` trellis 0.4, deblock -2):
+    **-7.8 % key bits at 1.05x key CPU**, x264 medium's efficiency. Without the trellis -4.7 %
+    at 0.90x; with the `Intra_4x4` trellis -8.5 % at 1.22x.
+- **In the stream** (30 clips x 4 rates, 150 frames, J from PSNR-YUV, VMAF v1, MS-SSIM):
+  - K1 as is: J -0.35 %, first key share 0.43 -> 0.41 (rate control does not re-spend);
+  - **K1 with H.264's first-key estimate recalibrated (0.072 -> 0.0664): J -0.91 %** (still
+    -1.3 %), share unchanged 0.43, key +0.3 dB;
+  - 450 frames with periodic keys (12 clips): K1 -0.70 %, periodic keys x0.975.
+  - Owner decision 2026-12-01: take the recalibrated form (share stays about 0.43, the saving is
+    banked as J); the smaller-key trade is a separate question.
+- **Screened and landed for medium, slow and slower** (2026-12-01, draw 2026-12-01, both chips):
+  medium IMPROVES THE FRONT, mean -0.31 (upper -0.10), dJ -0.54 %, dCPU +1.11 / +0.95 %; slower
+  stage 1 -0.20 (upper +0.05), dCPU +1.49 / +1.00 %. **Veryfast fails on CPU** (+0.29: dJ
+  -0.30 %, dCPU +1.32 / +2.04 %): the key set makes its key x1.56. Veryfast, faster and fast pin
+  the earlier key until the key path is cheaper.
+- **Measure key CPU as key-frame time** (the rate log's frame 0, or callgrind of one key frame):
+  the single-frame loop's whole-process time said 1.05x where the key was x1.3-1.6.
+- **Landed default off** (441d56b0d, 387/387 identical): `decision.intra_split_key_scale`, and
+  the H.264 intra trellis's key-only scope (it no longer needs `quant.trellis`, so veryfast and
+  faster take the same key values).
+- **The shared key-trellis lambda** (`quant.trellis_key_lambda_scale`) is at its optimum in HEVC,
+  AV1 and VP9; AV2 may take 0.6 for about 0.5 %.
+- **Killed with free oracles** (analysis doc section 5): a causal temporal filter on the periodic
+  key's source (key bytes x1.00, the clips carry no temporal noise), a noise floor on the key
+  step, a superres AV1 key (worse at our sizes; libaom's own gains at most 5 % at cap 5-7).
+- **The fireworks clip** is allocation, not coding: its keys are 7-12 dB finer than the level
+  the scene sustains.
+
 ### Dead ends
 
 **Removed 2026-11-30:**
@@ -863,4 +918,10 @@ quantizer.
   allocation knob `rate.key_cap_buffer`, one uniform value. The owner decides it from the cost
   curve above (0.4: H.264 +0.74 %, HEVC +0.16 %, AV1 +0.36 % median PSNR BD on windows).
 - AV2 slow periodic keys uncapped.
-- Fireworks clip (`wm_night_shanghai_bund`): key 9.8 kB at 41 dB vs x264 2.7 kB at 30 dB.
+- Fireworks clip (`wm_night_shanghai_bund`): diagnosed 12-01 as allocation (keys 7-12 dB finer
+  than the level the scene sustains); no rule known that shrinks such keys without losing where
+  keys are inherited.
+- **12-01:** the H.264 key set K1 is on from medium up; the fast rungs need a cheaper key path
+  first (callgrind breakdown in `cheaper-keys-2026-12-01.md` section 7: the `Intra_8x8` trellis,
+  the per-mode predict and SATD calls, the `Intra_16x16` / chroma SATDs). AV2 and VVC key gaps
+  are with another agent.

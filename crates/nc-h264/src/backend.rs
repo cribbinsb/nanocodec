@@ -377,8 +377,11 @@ const NAL_REF_IDC_SHIFT: u8 = 5;
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
     // 0.90 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
-    first_key_bits_per_pixel: 0.072,
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6): 0.072.
+    // 2026-12-01: times 0.922, the key's bits at equal quality under the key settings of
+    // `DEFAULT_PARAMS` (docs/analysis/cheaper-keys-2026-12-01.md §4.5), so the cheaper key
+    // still spends its plan: first key share 0.43 -> 0.43 on the same clips.
+    first_key_bits_per_pixel: 0.0664,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -2940,6 +2943,28 @@ impl CodecBackend for H264Backend {
         ("decision.subpel_seed_shift_nonbase", 0.134_65),
         ("decision.subpel_seed_shift_size", -0.014_316_6),
         ("decision.subpel_seed_shift_zero_mv", 0.170_256),
+        // The key frames' own intra coding, medium to slower (cheaper-keys study,
+        // docs/analysis/cheaper-keys-2026-12-01.md §4): x264 medium coded a key with 7.9 %
+        // fewer bits at equal J at 0.6x the CPU. Re-spent its way: block modes ranked by SATD
+        // over all nine (RD stays at the macroblock type), the `I_NxN` gate at 0.3 λ on keys
+        // (0.46 of the stream's 0.651), `Intra_8x8` blocks trellised at 0.4 of the inter λ
+        // (at ratio 1 MS-SSIM loses 3 %, which is why earlier tests found no gain), and the
+        // key's deblocking two steps weaker. Key alone, 30 clips: -7.8 % bits at equal J.
+        // With the first-key estimate lowered to match (`RATE_MODEL`), so the key keeps its
+        // share of the buffer and the saving is quality: nceval.quick, draw 2026-12-01,
+        // medium 60 clips IMPROVES THE FRONT, mean -0.31 (upper -0.10), dJ -0.54 %, dCPU
+        // +1.11 % (c8i) / +0.95 % (c8g); slower stage 1 (16 clips) -0.20 (upper +0.05), dJ
+        // -0.22 %, dCPU +1.49 / +1.00 %. Slow lies between the two passes. Veryfast failed on
+        // CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), so veryfast, faster and fast pin the
+        // earlier key until their cheaper form is screened (monotone: on from medium up).
+        ("key.h264.intra_rd_candidates", 1.0),
+        ("key.h264.intra4x4_all_modes", 1.0),
+        ("key.h264.intra8x8_all_modes", 1.0),
+        ("decision.intra_split_key_scale", 0.46),
+        ("key.h264.trellis_i8x8", 1.0),
+        ("key.h264.trellis_intra_lambda_ratio", 0.4),
+        ("key.h264.deblock_alpha_offset", -2.0),
+        ("key.h264.deblock_beta_offset", -2.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

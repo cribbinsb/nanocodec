@@ -148,6 +148,27 @@ AV2 -0.3 / -1.1 / -1.0 / +2.1 (means +0.2 / -0.5 / -0.6 / +2.1); VVC unchanged (
 `vvc.trellis_key_lambda_scale` 0.5 applies). All at their optimum; AV2 may take 0.6 for about
 0.5 %.
 
+### 4.6 Every rung, and the carry-over to the other codecs
+
+The final arm (K1 with the estimate at 0.0664) on 150-frame windows, J median [mean], first key
+share: veryfast -0.32 [-0.99], 0.59 -> 0.62 (K1 without the estimate change: -0.62 [-0.81],
+0.59 -> 0.58; this rung has no first-key cap, so it keeps its estimate); faster -0.64 [-0.83],
+0.43 -> 0.44; fast -0.38 [-0.64], 0.43 -> 0.44; medium -0.91 [-0.89], 0.43 -> 0.43; slow
+-0.60 [-0.70], 0.41 -> 0.42; slower -0.53 [-0.86], 0.42 -> 0.42.
+
+The same three findings looked for in HEVC, AV1 and VP9 (keys alone, J %, key CPU; AV2 and VVC
+are another agent's):
+
+| codec | finer-intra gate on keys | key deblocking | key RD candidates |
+|---|---|---|---|
+| HEVC | `PART_NxN` gate 1 / 0.5 / 0 (medium 2): -0.1 / -0.0 / -0.2 | offsets -1 / -2 / +1: -0.1 / -0.1 / +0.1 | `hevc.intra_rd_candidates` 2 / 3 (medium 1): -0.6 at 1.11x / -1.4 at 1.15x |
+| AV1 | n/a (planned partitions) | level scale 0.6 / 0.8 / 1.2, sharpness 2: within 0.1 | 1 / 2 / 5 (medium 3): +0.4 at 0.91x / +0.2 at 0.94x / -0.2 at 1.03x |
+| VP9 | n/a | n/a | 1 / 2 / 5 (medium 3): +3.7 at 0.71x / +0.8 at 0.89x / -1.0 at 1.20x; trellised trials -0.5 at 1.19x |
+
+Nothing carries over: these codecs' key gates, filters and candidate counts are where they should
+be. HEVC's three RD candidates (-1.4 % of the key for 15 % of its time) is the only candidate and
+is about 0.1 % of a stream: not worth a screen on its own.
+
 ## 5. New ideas tested and killed (free oracles)
 
 **A causal temporal filter on the periodic key's source.** The references' strongest key tool is
@@ -214,3 +235,81 @@ encode time on the shared box (noise of a few percent).
   as size (-2.5 %) and partly as quality.
 - **The `Intra_4x4` overspend is a key-frame finding only:** candidates 1 on P frames loses 0.30 %
   for 0.8 % of the time.
+
+## 6. What was built (landed 441d56b0d, default off, 387/387 preset streams identical)
+
+- **`decision.intra_split_key_scale`** (default 1): the key frames' multiple of the shared intra
+  split gate (`IntraGate::scaled`), read by the gate's two users, H.264 (`I_NxN`) and HEVC
+  (`PART_NxN`). A `key.decision.*` value cannot do this: engine groups are not re-read per key.
+- **The H.264 intra trellis has a key-only scope.** `h264.trellis_i16x16 / i8x8 / i4x4` act in key
+  frames under `quant.trellis_key` whether or not `quant.trellis` is on
+  (`TrellisSettings::configured`, `H264Trellis::serves`), so veryfast and faster, which leave the
+  trellis off their P frames, take the same key values as the other rungs.
+- Everything else in K1 is existing `key.h264.*` role values. One value per parameter on every
+  rung; no on/off difference along the ladder.
+
+## 7. Proposal
+
+**H.264, every rung, key-scoped (K1 with the estimate recalibrated; owner decision 2026-12-01:
+keep the first key's share and bank the efficiency as J):**
+
+```
+key.h264.intra_rd_candidates = 1        # block modes by SATD; RD stays at the macroblock type
+key.h264.intra4x4_all_modes = 1
+key.h264.intra8x8_all_modes = 1
+decision.intra_split_key_scale = 0.46   # the I_NxN gate at 0.3 lambda on keys
+key.h264.trellis_i8x8 = 1
+key.h264.trellis_intra_lambda_ratio = 0.4
+key.h264.deblock_alpha_offset = -2
+key.h264.deblock_beta_offset = -2
+H.264 RateModel first_key_bits_per_pixel 0.072 -> 0.0664   (veryfast's pin 0.08 -> 0.0738)
+```
+
+**Adoption screens** (`nceval.quick`, commit 441d56b0d, draw 2026-12-01, c8i / c8g, about $1.1):
+
+| rung | verdict | score [upper bound] | dJ | dCPU c8i / c8g | k |
+|---|---|---|---|---|---|
+| medium, 60 clips | IMPROVES THE FRONT | -0.31 [-0.10] | -0.54 % | +1.11 / +0.95 % | 0.218 |
+| slower, stage 1 (16 clips) | STAGE 1 PASS | -0.20 [+0.05] | -0.22 % | +1.49 / +1.00 % | 0.012 |
+| veryfast, stage 1 (16 clips), without the estimate change | DOES NOT IMPROVE | +0.29 [+0.51] | -0.30 % | +1.32 / +2.04 % | 0.349 |
+
+**Landed for medium, slow and slower** (H.264 `DEFAULT_PARAMS` and `RATE_MODEL`; slow lies between
+two passes). Veryfast, faster and fast pin their earlier key until the key path is cheaper
+(monotone: on from medium to the slow end). `preset_identity` against main: 360/387 identical,
+the 27 that differ are H.264 medium, slow and slower.
+
+**The key's CPU was mis-measured by the single-frame loop** (whole-process time hides it). From
+the rate log's frame 0 the key frame is about 2 % of a 150-frame encode at every rung, and K1
+makes it x1.3 at medium and x1.56 at veryfast, which has no RD work to give back. Per component
+at veryfast (3-frame CBR runs, 118 points; key bits at equal J from the key loop):
+
+| veryfast, key-scoped | key bits at equal J | key time |
+|---|---|---|
+| deblock -2 | -0.8 % | x1.01 |
+| all nine modes ranked | -3.0 % | x1.08 |
+| `Intra_8x8` trellis 0.4 | -1.5 % | x1.28 |
+| gate scale 0.7 / 0.46 | -0.6 / -0.4 % | x1.07 / x1.17 |
+| deblock + trellis + all modes | -5.5 % | x1.36 |
+| K1 | -5.4 % | x1.56 |
+
+At faster and fast (key RD on, so candidates 1 gives time back): K1 -7.7 % at x1.28-1.32; without
+the trellis -5.5 % at x1.14-1.18; with the gate at 0.7 -6.4 % at x1.08-1.18.
+
+**Callgrind of one veryfast key** (960x540, QP 32, instructions): base 82.9 M, K1 131.6 M. Of the
++48.7 M: the trellis 21.7 M (`TrellisQuantizer::quantize`, the shared search and its level
+rates), the all-mode ranking about 11 M (per-mode predict and SATD calls), the opened gate the
+rest. In every arm `satd_8x8_tiles` is the largest single kernel (8.5-12.9 M: the `Intra_16x16`
+and chroma mode SATDs) and CABAC residual writing next (10 M).
+
+**Not proposed:** the key RD search re-screen (section 3), the temporal filter, the noise floor
+and superres (section 5), `Intra_4x4` RD candidates 1 on P frames (section 4.5).
+
+## 8. Open
+
+- **Our H.264 key still takes 1.6x x264 medium's CPU** for the same efficiency. Where the time
+  goes was not profiled here.
+- **AV2 and VVC keys** (section 3) are with another agent from 2026-12-01.
+- **The key-size trade** (a smaller cap paid for by the cheaper key) is a separate owner
+  question: K1 without the recalibration is the first point on it (share 0.43 -> 0.41 at J
+  -0.3 %).
+- A raw noisy sensor for the temporal filter (section 5).
