@@ -275,7 +275,7 @@ try:
         # below real time (web/tests/exact-source.py checks nothing is skipped then);
         # its tooltip names the busiest worker.
         page.wait_for_function(r"/^\d+ frames compared · [0-9.]+ fps( · running at [0-9.]+× real time, so no frame is skipped)?$/.test(document.querySelector('#session-stats').textContent)"
-                               r" && /^(Keeping up · slowest|Limited by) (encode|decode) [AB] \(\d+ ms\)$/.test(document.querySelector('#session-stats').title)", timeout=10000)
+                               r" && /^(Keeping up · slowest|Limited by) (encode|decode) [AB] \(\d+ ms\)$/.test(document.querySelector('#session-stats').title.split('\n').at(-1))", timeout=10000)
         autostart_configs = page.evaluate('window.workerConfigs')
         # matched to the opening stream: the benchmark key interval, 150 frames (5 s at 30 fps)
         assert [(c['codec'], c['width'], c['fps'], c['targetKbps'], c['peakKbps'], c['keyInterval'], c['preset']) for c in autostart_configs] == [('h264', 854, 30, 400, 800, 150, 'medium')], autostart_configs
