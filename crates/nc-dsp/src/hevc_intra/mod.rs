@@ -62,15 +62,13 @@ pub struct PlanarEdges<'a, T: nc_common::Sample = u8> {
     pub bottom_left: T,
 }
 
-/// Angular lines ([`AngularFn`]) with `R`'s [`crate::intra_runs`] run:
-/// each line's blend of the main reference at its offset. A
-/// whole-sample line (`f = 0`) runs at weight 32 from one sample earlier,
-/// which copies it: for the steepest angle the sample after the last
-/// line's run is past `ref[2n]`, so a weight-0 window would overrun.
+/// Angular lines ([`AngularFn`]) with `R`'s [`crate::intra_runs`] run.
+/// Whole-sample lines copy exactly their `n` available samples.
 ///
 /// # Safety
 ///
-/// `R`'s ISA must be enabled in the caller.
+/// `R`'s ISA must be enabled in the caller. The caller checks the side,
+/// angle, reference length and output extent in `Dsp::hevc_intra_angular`.
 #[allow(clippy::inline_always, unsafe_code)] // must inline into `#[target_feature]` kernels
 #[inline(always)]
 pub(crate) unsafe fn angular_lines<R: crate::intra_runs::Runs>(
@@ -107,12 +105,13 @@ unsafe fn lines<R: crate::intra_runs::Runs, const N: usize>(
         let pos = (j as i32 + 1) * angle;
         let (idx, fact) = (pos >> ANGLE_FRACTION_BITS, pos & (one - 1));
         let start = (N as i32 + idx + 1) as usize;
-        // SAFETY: caller contract; the windows hold N + 1 samples.
+        // SAFETY: the checked angle bounds idx to -N..=N. A nonzero
+        // fraction has idx < N, so even its final tap lies in ref[-N..=2N].
         unsafe {
             if fact == 0 {
-                R::run2_fixed::<N>(&refs[start - 1..start + N], one as usize, line);
+                line.copy_from_slice(refs.get_unchecked(start..start + N));
             } else {
-                R::run2_fixed::<N>(&refs[start..=start + N], fact as usize, line);
+                R::run2_fixed::<N>(refs.get_unchecked(start..=start + N), fact as usize, line);
             }
         }
     }
