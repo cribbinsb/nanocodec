@@ -22,7 +22,7 @@ use crate::backend::{
     BlockDecision, CodecBackend, FinalCandidate, FramePlan, FrameType, IntraChoice, PredictionMode,
     ReferenceChoice,
 };
-use crate::config::{ConfigError, EncoderConfig, FrameRate};
+use crate::config::{EncoderConfig, FrameRate};
 use crate::cu_pricing;
 use crate::decision::{
     Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
@@ -44,9 +44,9 @@ use crate::in_frame_rate::{
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
 use crate::key_clock::KeyClock;
-use crate::key_oracle::{CellAnalysis, with_key_map};
+use crate::key_oracle::with_key_map;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
-use crate::labels::{FeatureInputs, FrameContext, FrameLabels, LabelConfig, LabelTool, Labeller};
+use crate::labels::{FeatureInputs, FrameContext, LabelTool, Labeller};
 use crate::layer::LayerPosition;
 use crate::layer_propagation::{LayerFrame, Period};
 use crate::ltr::{LongTermReference, LtrAction};
@@ -67,16 +67,11 @@ use crate::qp_cadence::{
 };
 use crate::quality_cap::residual_sigma;
 use crate::random_decisions::RandomDecisions;
-use crate::rate_control::{
-    Complexity, ForcedQuantizer, LayerShare, RateControlConfig, RateControlError, RateControlStats,
-    RateController, RateModel,
-};
+use crate::rate_control::{Complexity, ForcedQuantizer, LayerShare, RateController};
 use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
-use crate::refresh::{
-    IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
-};
-use crate::resolution::{CodedScale, ResolutionPolicy, half_size};
+use crate::refresh::{RefreshRegion, RefreshSweep, RefreshWindow};
+use crate::resolution::ResolutionPolicy;
 use crate::resolution_evidence::HalfSizeProbe;
 use crate::reuse::{CodedFrame, ReuseFrame, ReuseTerm};
 use crate::row_filter::FilterPass;
@@ -88,18 +83,17 @@ use crate::split_override::{Opening, SplitOverride};
 use crate::startup_lookahead::{StartupLookahead, startup_scene_profile};
 use crate::still_plan::StillPlan;
 use crate::still_skip::StaticSkipTest;
-use crate::structure::{
-    FrameReferences, MotionSignal, TemporalStructure, longest_reference_distance,
-};
+use crate::structure::{FrameReferences, MotionSignal, TemporalStructure};
 use crate::threshold_control::{FrameEvidence, Switch, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
-use crate::transplant::{PartitionLog, Transplant};
+use crate::transplant::Transplant;
 use decision_replay::{Coding, DecisionReplay, Node, Replayed, Step};
 use leaf_rd::LeafSearch;
-use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
+use nc_analysis::link::SlotMask;
 use rd_split::LeafTally;
 
 mod construct;
+mod controls;
 #[path = "decision_replay.rs"]
 mod decision_replay;
 #[path = "engine_trial.rs"]
@@ -108,11 +102,13 @@ mod engine_trial;
 mod leaf_rd;
 #[path = "rd_split.rs"]
 mod rd_split;
+mod receiver_reports;
+mod reconfigure;
 #[path = "spatial_encode.rs"]
 mod spatial_encode;
+use construct::{max_quantizer, min_quantizer};
 
 pub use construct::validate_params;
-use construct::{check_dimensions, max_quantizer, min_quantizer};
 use spatial_encode::SpatialSession;
 pub use spatial_encode::{LayerFrameMetadata, SpatialReferenceStats};
 
@@ -547,282 +543,6 @@ fn analyzed_frame(
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    /// The configuration in use.
-    #[must_use]
-    pub fn config(&self) -> &EncoderConfig {
-        &self.config
-    }
-
-    /// The reconstruction of the most recently encoded frame: exactly what a
-    /// conforming decoder outputs for it (the visible picture, after any
-    /// cropping).
-    #[must_use]
-    pub fn reconstruction(&self) -> &Picture {
-        if let Some(picture) = self.reconstruction_override() {
-            return picture;
-        }
-        let coded = self
-            .layer
-            .references
-            .as_ref()
-            .expect("references are present between frames")
-            .last();
-        match &self.layer.padding {
-            Some(padding) => padding.reconstruction(&self.dsp, coded),
-            None => coded,
-        }
-    }
-
-    /// Visible size of the last reconstruction, without copying its pixels.
-    #[must_use]
-    pub fn reconstruction_size(&self) -> (usize, usize) {
-        self.reconstruction_override()
-            .map_or((self.layer.width, self.layer.height), |picture| {
-                (picture.width(), picture.height())
-            })
-    }
-
-    fn reconstruction_override(&self) -> Option<&Picture> {
-        self.spatial
-            .as_deref()
-            .map(SpatialSession::output_reconstruction)
-            .or_else(|| self.backend.output_picture())
-            .or(self.switched_recon.as_ref())
-    }
-
-    /// Whether [`EncoderConfig::block_log2`] decides any leaf's size. Inter
-    /// frames are always planned; key frames code the fixed size only with
-    /// the key planner off (`planner.intra_plan` 0, or a transform plan the
-    /// backend cannot cost), and a superblock that cannot split (H.264's
-    /// macroblock) is that size by construction. Front ends refuse an
-    /// explicit block size that would change nothing.
-    #[must_use]
-    pub fn codes_fixed_block_size(&self) -> bool {
-        self.backend.superblock_log2() <= self.backend.min_block_log2()
-            || KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend)
-                == KeyPlanMode::Fixed
-    }
-
-    /// Enable or update rate control without resetting references or learned rate models.
-    /// # Errors
-    /// Rejects invalid targets, buffers or actual codec quantizer bounds.
-    pub fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
-        self.check_quantizer_bounds(&config)?;
-        if self.spatial.is_some() {
-            self.set_spatial_rate_control(config)?;
-        } else {
-            self.set_layer_rate_control(config)?;
-        }
-        self.info.set_rate(Some(config));
-        self.send_encoder_info();
-        Ok(())
-    }
-
-    /// The caller's quantizer bounds must lie in the codec's own range. The
-    /// controller's model reaches past it by the extra rate steps
-    /// (`quantizer_step_tables`), which are the engine's planning headroom,
-    /// not quantizers a caller can name: without this check a bound in that
-    /// headroom was accepted and acted as no bound at all.
-    fn check_quantizer_bounds(&self, config: &RateControlConfig) -> Result<(), RateControlError> {
-        let model = self.backend.rate_model();
-        let native = model.min_quantizer..=model.max_quantizer;
-        let outside = |bound: Option<u32>| bound.is_some_and(|q| !native.contains(&q));
-        if outside(config.min_quantizer) || outside(config.max_quantizer) {
-            return Err(RateControlError(
-                "quantizer bound outside the codec's range (QP 0-51 for H.264 and HEVC, \
-                 0-63 for VVC; base_q_idx 1-255 for AV1, VP9 and AV2)",
-            ));
-        }
-        Ok(())
-    }
-
-    /// [`Encoder::set_rate_control`] of a single-layer stream.
-    fn set_layer_rate_control(
-        &mut self,
-        config: RateControlConfig,
-    ) -> Result<(), RateControlError> {
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.reconfigure(config)?;
-        } else {
-            let steps = self.rate_steps.clone();
-            let model = self.backend.rate_model();
-            let headroom = (self.rate_steps.len() - self.quantizer_steps.len()) as u32;
-            let model = RateModel {
-                max_quantizer: model.max_quantizer + headroom,
-                ..model
-            };
-            let mut controller = RateController::new(
-                config,
-                model,
-                self.nominal_rate,
-                u32::try_from(self.key_period()).unwrap_or(u32::MAX),
-                self.config.quantizer,
-                steps,
-                self.layer.width * self.layer.height,
-                &RateParams::from_overrides(&self.config.params),
-                self.layer.rate_control_ladder,
-            )?;
-            if let Some(loss_rate) = self.packet_loss_rate {
-                controller.set_packet_loss_rate(loss_rate);
-            }
-            self.layer.rate_control = Some(controller);
-        }
-        self.backend.set_rate_control_enabled(true);
-        Ok(())
-    }
-
-    /// Restore fixed-QP operation and its configured keyframe quality boost.
-    pub fn disable_rate_control(&mut self) {
-        if self.spatial.is_some() {
-            self.disable_spatial_rate_control();
-        } else {
-            self.layer.rate_control = None;
-            self.backend.set_rate_control_enabled(false);
-        }
-        self.info.set_rate(None);
-        self.send_encoder_info();
-    }
-
-    /// Hand the backend the encoder information message of the settings
-    /// now in force, for the next key frame on.
-    fn send_encoder_info(&mut self) {
-        self.backend
-            .set_encoder_info(self.info.payload(self.config.quantizer));
-        self.backend.set_stream_rate(self.info.stream_rate());
-    }
-
-    /// What the frame-level filter searches decided on the committed
-    /// single-layer frames, by tool and frame role (`filter_outcome.rs`).
-    #[must_use]
-    pub fn filter_outcome_stats(&self) -> &FilterOutcomeStats {
-        &self.filter_outcomes
-    }
-
-    /// Packet feedback and VBV statistics, or `None` in fixed-QP mode.
-    #[must_use]
-    pub fn rate_control_stats(&self) -> Option<RateControlStats> {
-        if let Some(spatial) = self.spatial.as_ref() {
-            return spatial.combined_rate_control_stats(&self.layer);
-        }
-        self.layer.rate_control.as_ref().map(RateController::stats)
-    }
-
-    /// Code the next frame at `forced` instead of the quantizer rate
-    /// control plans for it (`None`: the plan), without re-coding it; the
-    /// controller otherwise runs as usual. An oracle for measuring a
-    /// quantizer sequence (`nanocodec encode --qp-replay`), not a control:
-    /// the target is not held. It applies to the next frame planned under
-    /// rate control (single-layer streams), so a caller replaying a
-    /// sequence sets it before every input frame.
-    pub fn force_next_quantizer(&mut self, forced: Option<ForcedQuantizer>) {
-        self.forced_quantizer = forced;
-    }
-
-    /// Impose `offsets` (QP units per 8x8 luma cell, raster order) on the
-    /// next frame if it is a key, on top of the block AQ terms; `None`
-    /// clears it. An oracle for measuring a key's bit allocation
-    /// (`key_oracle.rs`, `nanocodec encode --key-offsets`), not a control: a
-    /// caller sets it before the frame it is for. Backends without block
-    /// quantizers, and maps of another size, ignore it.
-    pub fn set_next_key_offsets(&mut self, offsets: Option<Vec<f64>>) {
-        self.key_offsets = offsets;
-    }
-
-    /// Record the partition coded in every inter superblock from now on
-    /// (`transplant.rs`, `nanocodec encode --partition-record`): an oracle
-    /// for measuring a partition guide, not a control. Read it back with
-    /// [`Encoder::take_partition_log`].
-    pub fn record_partitions(&mut self) {
-        self.transplant = Some(Transplant::Record(PartitionLog::default()));
-    }
-
-    /// Code `log`'s partitions in place of the plan in the inter superblocks
-    /// it holds (`transplant.rs`, `nanocodec encode --partition-replay`): an
-    /// oracle for measuring a partition guide, not a control. Those
-    /// superblocks skip the RD partition search.
-    pub fn replay_partitions(&mut self, log: PartitionLog) {
-        self.transplant = Some(Transplant::Replay(log));
-    }
-
-    /// The partitions recorded since [`Encoder::record_partitions`], ending
-    /// the recording; `None` when not recording.
-    pub fn take_partition_log(&mut self) -> Option<PartitionLog> {
-        match self.transplant.take() {
-            Some(Transplant::Record(log)) => Some(log),
-            other => {
-                self.transplant = other;
-                None
-            }
-        }
-    }
-
-    /// The analysis of the last frame the analyzer saw, per 8x8 luma cell:
-    /// a diagnostic for the key-frame inheritance oracle (`key_oracle.rs`,
-    /// `nanocodec encode --analysis-log`). `None` without an analyzer.
-    #[must_use]
-    pub fn last_cell_analysis(&self) -> Option<CellAnalysis> {
-        self.layer
-            .analyzer
-            .as_ref()
-            .and_then(Analyzer::analysis)
-            .map(CellAnalysis::of)
-    }
-
-    /// Record decision labels from the next frame on (`labels.rs`): every
-    /// superblock's inputs and coded cost, every searched node's candidate
-    /// costs. Leaves the stream unchanged; costs encode time.
-    ///
-    /// # Errors
-    ///
-    /// A tool overriding a backend parameter the backend cannot change per
-    /// superblock (not in [`CodecBackend::SUPERBLOCK_PARAMS`]), or a name no
-    /// parameter has.
-    pub fn enable_labels(&mut self, config: LabelConfig) -> Result<(), String> {
-        let specs = crate::params::engine_specs();
-        for tool in &config.tools {
-            tool.overrides
-                .validate(&[specs.as_slice(), B::PARAM_SPECS].concat())
-                .map_err(|e| format!("label tool {}: {e}", tool.name))?;
-            let (_, backend) = tool.split();
-            if let Some(name) = backend.names().find(|n| !B::SUPERBLOCK_PARAMS.contains(n)) {
-                return Err(format!(
-                    "label tool {}: {name} cannot change per superblock in this codec",
-                    tool.name
-                ));
-            }
-        }
-        self.labels = Some(Box::new(Labeller::new(config)));
-        Ok(())
-    }
-
-    /// The labels of the frames coded since the last call (none while the
-    /// dump is off).
-    pub fn take_labels(&mut self) -> Vec<FrameLabels> {
-        self.labels
-            .as_mut()
-            .map_or_else(Vec::new, |l| std::mem::take(&mut l.done))
-    }
-    /// Request an intra refresh on the next input frame, without resetting RC history.
-    pub fn request_keyframe(&mut self) {
-        self.force_keyframe = true;
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.note_keyframe_requested();
-        }
-    }
-
-    /// The transport's packet loss rate, a hint for loss-aware CBR
-    /// (`rate.loss_aware=1`, `loss_rate.rs`), clamped to
-    /// `0..=`[`MAX_PACKET_LOSS_RATE`](crate::MAX_PACKET_LOSS_RATE). It takes
-    /// effect from the next frame and holds across later
-    /// [`Self::set_rate_control`] calls; ignored when loss-aware CBR is off.
-    pub fn set_packet_loss_rate(&mut self, loss_rate: f32) {
-        let rate = f64::from(loss_rate);
-        self.packet_loss_rate = Some(rate);
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_packet_loss_rate(rate);
-        }
-    }
-
     /// `motion`: the frame's analysis, whose temporal noise only rate
     /// control reads (measured here, so fixed QP skips it).
     fn frame_plan(
@@ -1178,348 +898,6 @@ impl<B: CodecBackend> Encoder<B> {
             u64::MAX
         } else {
             u64::from(self.config.intra_period)
-        }
-    }
-
-    /// Untimed frames from the next one on are one frame of `rate` apart
-    /// (a camera changing its rate without passing timestamps): rate
-    /// control budgets each for that time and `FrameMetadata::timestamp_us`
-    /// advances by it. Timestamped frames ([`Encoder::encode_at`]) follow
-    /// their own intervals, so a rate change needs nothing there. The
-    /// signalled timing is unchanged; streams whose rate changes should use
-    /// `TimingSignal::Variable`.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::FrameRate`] for a zero numerator or denominator.
-    pub fn set_frame_rate(&mut self, rate: FrameRate) -> Result<(), ConfigError> {
-        if rate.num == 0 || rate.den == 0 {
-            return Err(ConfigError::FrameRate);
-        }
-        self.timeline.set_rate(rate);
-        self.nominal_rate = rate;
-        self.key_clock.set_nominal(self.timeline.nominal_us());
-        if let Some(spatial) = self.spatial.as_mut() {
-            spatial.set_frame_rate(&mut self.layer, rate);
-        } else if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_nominal_rate(f64::from(rate.num) / f64::from(rate.den));
-        }
-        Ok(())
-    }
-
-    /// Code the next frame at `width` x `height` (visible size): a key frame
-    /// starting a new coded video sequence with new parameter sets or
-    /// sequence header, every reference replaced. Rate control keeps its
-    /// models (normalised by the content complexity, which follows the
-    /// picture size) and its buffer and debt, so the first frames after the
-    /// switch are sized from what it has learned (with spatial layers, the
-    /// layers' controllers and their combined buffer restart from the
-    /// configured rate at the new layer sizes); the frame index,
-    /// timestamps, the periodic key schedule and intra refresh continue. A
-    /// long-term reference restarts with the key frame. Input frames from
-    /// then on must have the new size.
-    ///
-    /// # Errors
-    ///
-    /// The dimensions the backend rejects (the encoder is unchanged).
-    pub fn set_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
-        if (width, height) == (self.config.width, self.config.height) {
-            return Ok(());
-        }
-        // The caller's layer count: `self.config` holds the configured one
-        // (`configured_temporal_layers`), which would read as the caller's.
-        let mut next = Self::new(EncoderConfig {
-            width,
-            height,
-            temporal_layers: self.caller_temporal_layers,
-            ..self.config.clone()
-        })?;
-        let refresh = self.refresh.as_ref().map(RefreshSweep::settings);
-        if refresh.is_some() {
-            next.set_intra_refresh(refresh)?;
-        }
-        // Nothing below fails: `self` is unchanged on every error.
-        next.backend.continue_from(&self.backend);
-        next.info = self.info.clone();
-        next.send_encoder_info();
-        next.packet_loss_rate = self.packet_loss_rate;
-        if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
-            // Spatial layers: the active layer's controller is one of several,
-            // each sized for its old layer, and the combined buffer spans
-            // them all, so every layer's controller and the combined buffer
-            // start afresh at the new layer sizes.
-            next.set_rate_control(rc_cfg)
-                .expect("rate control validated earlier");
-        } else if let Some(mut controller) = self.layer.rate_control.take() {
-            controller.set_picture_size(next.layer.width * next.layer.height);
-            next.backend.set_rate_control_enabled(true);
-            next.layer.rate_control = Some(controller);
-        }
-        if refresh.is_some() {
-            next.sync_key_period();
-        }
-        next.next_index = self.next_index;
-        next.timeline = self.timeline.clone();
-        next.key_clock = self.key_clock.clone();
-        next.layer.last_key_index = self.layer.last_key_index;
-        next.random = self.random.take();
-        next.force_keyframe = true;
-        *self = next;
-        Ok(())
-    }
-
-    /// Code the following frames at `width` x `height` (at most the stream
-    /// size) without a key frame: inter frames predict from references of
-    /// the old size by the codec's scaled prediction (AV1 §7.11.3.3), and
-    /// the stream keeps its size, which the backend signals as every
-    /// frame's render size so players display at a constant size. Rate
-    /// control, the temporal structure, the reference slots, timestamps and
-    /// key schedule carry on. The engine's own reference pictures and the
-    /// analyzer's reference sources are resampled to the new size as
-    /// proxies for its decisions; the backend keeps the exact pictures it
-    /// predicts from. Input frames stay at the stream size and are
-    /// resampled to the coded size.
-    ///
-    /// # Errors
-    ///
-    /// A backend without scaled references (`set_resolution` switches
-    /// with a key frame instead), intra refresh (its sweep is laid out for
-    /// one size), or dimensions the engine or backend rejects; the encoder
-    /// is unchanged.
-    pub fn set_coded_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
-        if self.spatial.is_some() {
-            return Err(ConfigError::SpatialScalability(
-                "set_coded_resolution is not supported with spatial layers",
-            ));
-        }
-        if (width, height) == (self.layer.width, self.layer.height) {
-            return Ok(());
-        }
-        if !self.backend.supports_scaled_references() {
-            return Err(ConfigError::Resolution(
-                "this codec cannot predict across picture sizes: use set_resolution",
-            ));
-        }
-        if self.refresh.is_some() {
-            return Err(ConfigError::Resolution("not with intra refresh"));
-        }
-        let multiple = 1usize << self.backend.min_block_log2();
-        let picture = EncoderConfig {
-            width,
-            height,
-            ..self.config.clone()
-        };
-        let coded = self.backend.coded_size(width, height);
-        check_dimensions(&picture, coded, multiple)?;
-        let bad_dims = |_| ConfigError::Dimensions {
-            width,
-            height,
-            multiple,
-        };
-        let pool = self
-            .layer
-            .references
-            .as_ref()
-            .expect("references are present between frames");
-        let resampled = pool
-            .resampled(coded.0, coded.1, RECON_BORDER)
-            .map_err(bad_dims)?;
-        let padding = padding_buffers(&picture, coded).map_err(bad_dims)?;
-        let scaler =
-            SourceScaler::between((self.config.width, self.config.height), (width, height))
-                .map_err(bad_dims)?;
-        let input = match self.layer.input {
-            Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
-            None => None,
-        };
-        // Before the first frame no slot holds a picture.
-        let held = if self.next_index > 0 {
-            pool.slot_pictures()
-        } else {
-            [None; MAX_REFERENCE_SLOTS]
-        };
-        // The backend's check is the one that can refuse sizes the engine
-        // accepted; the analyzer's resize then fails only where the
-        // padding and scaler above already did.
-        self.backend.set_frame_size(width, height, &held)?;
-        if let Some(analyzer) = self.layer.analyzer.as_mut() {
-            analyzer.resize(width, height).map_err(bad_dims)?;
-        }
-        if self.next_index > 0 && self.switched_recon.is_none() {
-            self.switched_recon = Some(self.reconstruction().clone());
-        }
-        self.layer.references = Some(resampled);
-        self.layer.padding = padding;
-        self.scaler = scaler;
-        self.layer.input = input;
-        (self.layer.width, self.layer.height) = (width, height);
-        (self.layer.coded_width, self.layer.coded_height) = coded;
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_picture_size(width * height);
-        }
-        // The reuse term's per-cell history is laid out for the old size.
-        if let Some(old) = self.layer.reuse.as_ref() {
-            self.layer.reuse = Some(old.restarted());
-            self.layer.reuse_last_frame = None;
-        }
-        Ok(())
-    }
-
-    /// Under `resolution.adaptive`, measure an inter frame's displayed
-    /// error and the half size's floor when the policy asks for evidence
-    /// (`resolution_evidence.rs`). `stream_input` is the caller's
-    /// stream-size picture, if it passed one; `coded_source` and `recon`
-    /// are the frame's coded-size source and reconstruction.
-    fn gather_resolution_evidence(
-        &mut self,
-        stream_input: Option<&Picture>,
-        coded_source: &Picture,
-        recon: &Picture,
-    ) {
-        let (Some(policy), Some(probe)) =
-            (self.resolution.as_mut(), self.resolution_probe.as_mut())
-        else {
-            return;
-        };
-        if !policy.wants_evidence() {
-            return;
-        }
-        let coded = (self.layer.width, self.layer.height);
-        let sample = match self.scaler.as_ref() {
-            None => probe.full_size(
-                &self.dsp,
-                &visible_luma(coded_source, coded),
-                &visible_luma(recon, coded),
-            ),
-            Some(scaler) => {
-                let stream = (self.config.width, self.config.height);
-                let source = stream_input.unwrap_or_else(|| scaler.input());
-                probe.half_size(
-                    &self.dsp,
-                    &visible_luma(source, stream),
-                    &visible_luma(coded_source, coded),
-                    &visible_luma(recon, coded),
-                )
-            }
-        };
-        policy.add_evidence(sample);
-    }
-
-    /// After an inter frame under `resolution.adaptive`: hand rate
-    /// control's planned step to the policy (`resolution.rs`) and switch
-    /// the coded size for the next frame when it says so.
-    fn adapt_coded_resolution(&mut self) {
-        let (Some(policy), Some(controller)) =
-            (self.resolution.as_mut(), self.layer.rate_control.as_ref())
-        else {
-            return;
-        };
-        // An intra-refresh sweep is laid out for the size it started at.
-        if self.refresh.is_some() {
-            return;
-        }
-        let Some(level) = controller.inter_level() else {
-            return;
-        };
-        let largest = self.quantizer_steps[max_quantizer(self.config.codec) as usize];
-        let planned = self.rate_steps[(level as usize).min(self.rate_steps.len() - 1)];
-        let Some(scale) = policy.observe(planned / largest) else {
-            return;
-        };
-        let (width, height) = match scale {
-            CodedScale::Full => (self.config.width, self.config.height),
-            CodedScale::Half => half_size(self.config.width, self.config.height),
-        };
-        // The policy only runs where switching is supported (checked at
-        // creation), and both sizes passed the dimension checks then.
-        self.set_coded_resolution(width, height)
-            .expect("adaptive resolution sizes are valid");
-    }
-
-    /// Enable intra refresh (`refresh.rs`) instead of periodic key frames, or
-    /// disable it (`None`); takes effect at the next frame. An adaptive
-    /// temporal structure is held flat while it is on (the sweep starts with
-    /// the first flat frame); a fixed layered structure sweeps on its
-    /// base-layer frames only, over as many of them as cover the period.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::IntraRefresh`] with spatial layers, without inter
-    /// frames, for a backend that cannot recover by it, beside an explicit
-    /// second reference, or for a period below [`MIN_REFRESH_PERIOD`].
-    pub fn set_intra_refresh(&mut self, refresh: Option<IntraRefresh>) -> Result<(), ConfigError> {
-        if let Some(settings) = refresh {
-            if self.spatial.is_some() {
-                return Err(ConfigError::IntraRefresh(
-                    "not supported with spatial layers",
-                ));
-            }
-            if !self.backend.supports_inter() {
-                return Err(ConfigError::IntraRefresh(
-                    "the backend codes no inter frames",
-                ));
-            }
-            // A backend that does not keep its own choices inside the
-            // window's rules (`CodecBackend::INTRA_REFRESH`) would let a
-            // decoder stay wrong after a loss: the sweep would silently
-            // replace keys with nothing.
-            if !B::INTRA_REFRESH {
-                return Err(ConfigError::IntraRefresh(
-                    "the codec cannot recover by intra refresh (VP9, AV2)",
-                ));
-            }
-            // A block predicting from the HQ frame may reach back past the
-            // sweep's clean region: an explicit `refs.second` refuses the
-            // sweep, the unified plan (a default) is suspended for it below.
-            if self.layer.second.as_ref().is_some_and(|s| !s.is_planned()) {
-                return Err(ConfigError::IntraRefresh("not with a second reference"));
-            }
-            if settings.period < MIN_REFRESH_PERIOD {
-                return Err(ConfigError::IntraRefresh("period below 2 frames"));
-            }
-            // An adaptive structure is held flat for the sweep: layers the
-            // caller asked for would silently not be coded. Asked for at
-            // creation without `layers.adaptive`, the sweep selects the
-            // fixed structure instead (`fixed_layers_for_refresh`).
-            if self.caller_temporal_layers > 1 && self.structure.is_adaptive() {
-                return Err(ConfigError::IntraRefresh(
-                    "the adaptive temporal layers (layers.adaptive 1) would be coded flat: use \
-                     fixed layers (layers.adaptive 0, the default when intra refresh is set at \
-                     creation), whose base layer the sweep runs on",
-                ));
-            }
-        }
-        if let Some(second) = self.layer.second.as_mut() {
-            second.suspend(refresh.is_some());
-        }
-        self.structure.set_hold_flat(refresh.is_some());
-        if refresh != self.refresh.as_ref().map(RefreshSweep::settings) {
-            // An adaptive structure is held flat (the sweep runs on every
-            // frame); a fixed layered one sweeps on its base-layer frames.
-            let base_spacing = if self.structure.is_adaptive() {
-                1
-            } else {
-                longest_reference_distance(self.config.temporal_layers)
-            };
-            self.refresh = refresh.map(|settings| {
-                RefreshSweep::new(
-                    settings,
-                    self.layer.coded_width,
-                    1 << self.backend.min_block_log2(),
-                    self.backend.loop_filter_reach(),
-                )
-                .with_frame_spacing(base_spacing)
-            });
-        }
-        self.sync_key_period();
-        Ok(())
-    }
-
-    /// Tell rate control the key period as it now stands.
-    fn sync_key_period(&mut self) {
-        let period = u32::try_from(self.key_period()).unwrap_or(u32::MAX);
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_key_period(period);
         }
     }
 
@@ -3133,27 +2511,6 @@ impl<B: CodecBackend> Encoder<B> {
         })
     }
 
-    /// File inter superblock `sb`'s coded `partition` when recording
-    /// (`transplant.rs`).
-    pub(super) fn record_partition(&mut self, sb: &Block, partition: &Partition) {
-        let frame = self.next_index.saturating_sub(1);
-        if let Some(Transplant::Record(log)) = self.transplant.as_mut() {
-            log.record(frame, sb, partition);
-        }
-    }
-
-    /// Whether inter superblocks report their searched partition for the
-    /// transplant log.
-    pub(super) fn records_partitions(&self) -> bool {
-        matches!(self.transplant, Some(Transplant::Record(_)))
-    }
-
-    /// Whether inter superblocks code a transplanted partition, without the
-    /// RD partition search.
-    pub(super) fn replays_partitions(&self) -> bool {
-        matches!(self.transplant, Some(Transplant::Replay(_)))
-    }
-
     /// The key plan of superblock `sb` (`key_plan.rs`); its margins are kept
     /// for the key RD search's gate (`planner.key_rd_margin`).
     fn plan_key_superblock(
@@ -3444,109 +2801,6 @@ impl<B: CodecBackend> Encoder<B> {
         match self.ltr.as_ref() {
             Some(ltr) => ltr.apply(action, index, references),
             None => references,
-        }
-    }
-
-    /// The receiver decoded frame `index` (`FrameMetadata::index`): with a
-    /// long-term reference (`ltr.interval`), a marked frame becomes the
-    /// one recovery can predict from. Ignored otherwise.
-    pub fn acknowledge(&mut self, index: u64) {
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.acknowledge_frame(index);
-        }
-        if let Some(ltr) = self.ltr.as_mut() {
-            ltr.acknowledge(index);
-        }
-    }
-
-    /// The receiver decoded spatial layer `spatial_id` (`0` = base, `1` =
-    /// enhancement) of temporal unit `tu_index` (`FrameMetadata::index`).
-    /// On single-layer streams (`spatial_id == 0`), delegates to
-    /// [`Self::acknowledge`].
-    pub fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
-        if self.spatial.is_none() && spatial_id == 0 {
-            self.acknowledge(tu_index);
-        }
-    }
-
-    /// The receiver is missing frame `index` (`FrameMetadata::index`): the
-    /// next frame predicts from the acknowledged long-term reference, or is a
-    /// key frame when there is none (or LTR is off). On a spatial stream,
-    /// reporting a whole temporal unit lost checks both `S0` and `S1` at
-    /// `tu_index = index` (use [`Self::report_layer_loss`] when only one
-    /// spatial layer was lost). A lost top-layer frame, which no frame
-    /// references, needs nothing, nor does a frame older than the last key
-    /// or recovery frame: that frame already repairs it. Receivers repeat
-    /// reports while their picture stays frozen (the report itself may be
-    /// lost), so without this every repeat that arrives while the repair is
-    /// in flight would cost another key frame.
-    pub fn report_loss(&mut self, index: u64) {
-        if let Some(num_layers) = self.spatial.as_ref().map(|s| s.config.layers) {
-            for sid in 0..num_layers {
-                self.report_layer_loss(index, sid);
-            }
-            return;
-        }
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.report_frame_loss(index);
-        }
-        if !self.feedback.needs_repair(index) {
-            return;
-        }
-        match self.ltr.as_mut() {
-            Some(ltr) => ltr.report_loss(index),
-            None => self.request_keyframe(),
-        }
-    }
-
-    /// The receiver is missing spatial layer `spatial_id` (`0..layers`) of
-    /// temporal unit `tu_index` (`FrameMetadata::index`):
-    ///
-    /// - Losing a referenced `S0` picture (`spatial_id == 0`) forces a full
-    ///   key temporal unit.
-    /// - Losing a referenced `S1` or `S2` picture while lower layers are intact
-    ///   schedules an enhancement-only repair on the next temporal unit (`S0`
-    ///   and any intact lower layer code as ordinary inter frames). In full
-    ///   SVC it repairs that layer and every layer above it from the layer
-    ///   immediately below; in K-SVC and independent layers it repairs that
-    ///   layer alone, intra-only, unless the loss was in the key unit, which
-    ///   the layers above predicted from.
-    /// - Losing a non-reference picture (top temporal layer) or a picture
-    ///   older than the layer's last repair needs no action.
-    pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
-        let Some(spatial) = self.spatial.as_mut() else {
-            if spatial_id == 0 {
-                self.report_loss(tu_index);
-            }
-            return;
-        };
-        let num_layers = spatial.config.layers;
-        if spatial_id >= num_layers {
-            return;
-        }
-        let structure = &mut spatial.structure;
-        let lost_layer_needs_repair = structure.needs_layer_repair(spatial_id, tu_index);
-        if lost_layer_needs_repair {
-            if spatial_id == 0 {
-                self.request_keyframe();
-                return;
-            }
-            structure.request_layer_repair(spatial_id);
-        }
-        // The layers above predicted from the lost picture only in a unit that
-        // crosses layers: every unit in full SVC, the key unit alone in K-SVC.
-        let lost_unit_is_key = tu_index == structure.last_key_tu();
-        if !spatial.config.inter_layer.active_in_unit(lost_unit_is_key) {
-            return;
-        }
-        for upper in (spatial_id + 1)..num_layers {
-            if structure.needs_layer_repair(upper, tu_index) {
-                structure.request_layer_repair(upper);
-                // A full-SVC repair already cascades upward from `upper`.
-                if !lost_layer_needs_repair || spatial.config.inter_layer.active_on_inter_unit() {
-                    break;
-                }
-            }
         }
     }
 
@@ -5477,23 +4731,6 @@ fn bit_count(data: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rate_control_started_after_a_frame_rate_change_runs_at_the_new_rate() {
-        let mut encoder = engine_trial::tests::encoder();
-        encoder
-            .set_frame_rate(FrameRate { num: 15, den: 1 })
-            .unwrap();
-        encoder
-            .set_rate_control(RateControlConfig::new(300_000))
-            .unwrap();
-        let controller = encoder
-            .layer
-            .rate_control
-            .as_ref()
-            .expect("rate control on");
-        assert_eq!(controller.nominal_fps(), 15.);
-    }
 
     #[test]
     fn a_scaled_seed_past_the_picture_is_held_at_its_edge() {
