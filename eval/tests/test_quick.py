@@ -114,10 +114,11 @@ def test_the_dev_set_is_fixed_unsealed_and_in_the_fast_subsets_mix():
 
 
 def test_the_retired_packed_screen_options_are_refused():
-    for option in ("--cpu-plan", "--cpu-summary", "--binary", "--rotation", "--local"):
+    for option in ("--cpu-plan", "--cpu-summary", "--binary", "--rotation", "--workers"):
         with pytest.raises(SystemExit, match="retired"):
             quick.refuse_retired(["--codec", "av1", f"{option}=x"])
     quick.refuse_retired(["--codec", "av1", "--param", "a=1"])
+    quick.refuse_retired(["--codec", "av1", "--local"])  # the free local screen (2026-12-01)
 
 
 def test_the_pool_level_acceptance_modes_refuse_with_a_pointer():
@@ -447,3 +448,69 @@ def test_each_arm_is_recorded_as_soon_as_it_is_judged(monkeypatch):
     devscreen.judge_all(a, arms, "c0ffee", {}, {})
     devscreen.judge_all(a, [(devscreen.Arm("slow", ("a.b=1",)), {})], "c0ffee", {}, {})
     assert [rows[0]["base"] for rows in recorded] == ["fast", "slow"]
+
+
+def test_the_local_screen_decides_on_its_one_series():
+    """Owner, 2026-12-01: a local screen is the same verdict with one series, `pc`."""
+    better = series(CLIPS, gain_db=0.5, cpu_ratio=1.01)
+    result = devscreen.verdict({"pc": better}, BASE, CAND, 0.4, CLIPS, ("pc",))
+    assert set(result["chips"]) == {"pc"} and result["verdict"] == devscreen.FAST_BETTER
+    assert devscreen.verdict({}, BASE, CAND, 0.4, CLIPS, ("pc",))["verdict"] == \
+        devscreen.NO_VERDICT
+
+
+def local_run(tmp_path, base_ir: int, cand_ir: int, base_s: float, cand_s: float,
+              cand_sha: str = "s") -> tuple[Path, dict]:
+    import localscreen
+    jobs = []
+    for clip in ("c1", "c2"):
+        for rung in (300, 500, 800):
+            for family in (BASE, CAND):
+                jobs.append({"id": f"{family}|{clip}|cbr{rung}", "family": family,
+                             "input": clip, "rung": rung, "frames": 150, "windows": [150]})
+    run = tmp_path / "run-pc"
+    (run / "series" / "pc").mkdir(parents=True)
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    counts, points = [], {}
+    for base, cand in localscreen.subset_pairs(jobs, 2):
+        assert base["rung"] == cand["rung"] == 500  # the middle rung, base and candidate
+        counts += [{"id": base["id"], "instructions": base_ir, "stream_sha256": "s"},
+                   {"id": cand["id"], "instructions": cand_ir, "stream_sha256": "s"}]
+        points[base["id"]] = {"cpu_s": base_s, "stream_sha256": "s"}
+        points[cand["id"]] = {"cpu_s": cand_s, "stream_sha256": cand_sha}
+    (run / "series" / "pc" / localscreen.INSTRUCTIONS).write_text(
+        "".join(json.dumps(c) + "\n" for c in counts))
+    return run, points
+
+
+def test_the_local_cpu_check_needs_time_and_instructions_to_agree(tmp_path):
+    """2026-12-01: VVC AMVR counted +3.1 % in callgrind but timed +6.7 % on both chips."""
+    import localscreen
+    run, points = local_run(tmp_path, 1000, 1031, 1.0, 1.067)
+    check = localscreen.cpu_check([run], points, 2)
+    assert check["pairs"] == 2 and not check["agrees"]
+    run, points = local_run(tmp_path / "b", 1000, 1031, 1.0, 1.04)
+    assert localscreen.cpu_check([run], points, 2)["agrees"]
+    run, points = local_run(tmp_path / "c", 1000, 1031, 1.0, 1.04, cand_sha="other")
+    assert not localscreen.cpu_check([run], points, 2)["agrees"]  # not the timed streams
+
+
+def test_a_disagreeing_local_check_sends_the_change_to_the_paid_screen(tmp_path):
+    run, points = local_run(tmp_path, 1000, 1031, 1.0, 1.067)
+    judged = {"verdict": devscreen.IMPROVES}
+    devscreen.local_check(judged, [run], {"pc": points})
+    assert judged["verdict"] == devscreen.localscreen.PAID_REQUIRED
+
+
+def test_a_local_arm_is_one_ledger_row_with_the_pcs_cpu():
+    chip = {"clips": 60, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0,
+            "score_low": -1, "score_high": 0}
+    result = {"arms": [{"codec": "vvc", "preset": "fast", "params": ["a.b=1"],
+                        "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
+                        "chips": {"pc": chip}, "local_cpu": {"reason": "agree"},
+                        "draw": {"seed": "2026-12-01", "families": [], "clips": []},
+                        "decision": {"flags": []}}]}
+    [row] = quick.ledger_rows(result, "test")
+    assert row["level"] == quick.LOCAL_LEVEL and row["x86_pct"] == 1.0
+    assert "instruction check: agree" in row["x86_how"] and row["jetson_pct"] is None
+    assert "local screen" in row["jetson_how"]

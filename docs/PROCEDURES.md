@@ -1333,6 +1333,48 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   `devscreen-fastloop`).
 - **Ledger:** one row per arm (level `devscreen`, draw `adoption:<seed>`, quality and both
   chips' CPU, the flags as guards).
+- **Local screen (`--local`; owner, 2026-12-01: "Do you really need full [timing] of BOTH
+  [benchmark chips] if the change is in shared encode, not some specific SIMD? The intent is
+  not to overfit to our specific benchmark machines." Also: save cost).** The same draw,
+  clips, plan, scoring, rule, allowances (`--unify`, `--key-size`), worst-clip flags, monotone
+  handling and ledger rows, with one series, `pc`, in place of the two chips
+  (`tools/bench/localscreen.py`):
+  - **Encodes and time:** every job coded once on the PC's timing cores (CPUs 14 and 15 of
+    `timing.slice`, under `tools/dev/host-timed.sh`'s lock, so one timing job runs at a time;
+    the siblings 30 and 31 hold only the harness), base and candidate interleaved per clip as
+    on the boxes, with box.py's own checks (V2, V4/V9, V5 tmpfs, V7, V8, V19). Clips are
+    decompressed outside the slice, a few ahead. After each clip, a rung whose base/candidate
+    time ratio is more than 8 % from the clip's median pair is coded again, both sides, once
+    (the PC has no timing references to bracket a disturbed moment). dCPU per clip is the log
+    ratio of these encodes' CPU-seconds over its ladder: actual quiet-core time, never
+    instructions alone.
+  - **Instruction check:** callgrind (niced, 4 processes on the CCD that does not share the
+    timing cores' L3, beside the timing) on a matched subset: per stage, the 3 short-window
+    clips first by the SHA-256 of their name, each at its middle rung, base and candidate;
+    each count's stream must be the timed one. The median time and instruction changes of
+    those pairs must agree within 2 points
+    (`localscreen.AGREEMENT_PCT`; 2026-12-01: VVC AMVR at medium counted +3.1 % in callgrind
+    but timed +6.7 % on both chips). Otherwise, or with no count, the verdict is
+    `NO VERDICT (paid screen required)`.
+  - **Quality:** our streams are bit-identical across ISAs, so the PC codes the boxes' streams;
+    they are scored by the same `fleet.py score` on the one GPU scoring service (a stream any
+    screen scored before is copied from the score index).
+  - **Ledger:** level `devscreen-local` (`devscreen-local-fastloop`), the PC's dCPU in the x86
+    field with the instruction check in its `how`, the Arm field's `how` saying why it is not
+    measured.
+  - **Still on the paid chips:** changes to SIMD kernels or ISA-specific code (nc-dsp tiers,
+    dispatch); a change the local screen sends there (time and instructions disagree:
+    memory-bound or microarchitecture-sensitive); milestone and release confirmations.
+    Everything else (shared engine, codec algorithm, preset values) adopts on the local screen.
+  - **Size:** no spend; about 1.2x the c8i box time of the arm on two cores (the PC codes
+    about 1.2x slower), e.g. a medium-rung arm of 60 clips in 14 min (AV2) and 19 min (HEVC), against 27 and 33 min on the paid pools. Arms of
+    several calls share the two timing cores in turn (the lock); scoring waits for the GPU
+    service as the paid screens' do.
+  ```sh
+  python3 -m nceval.quick --local --codec vvc --preset fast --param vvc.dep_quant=1 \
+      [--arm faster:...] [--unify | --key-size] [--timing-cpus 14,15] [--instruction-workers 4]
+  python3 -m nceval.quick --local --codec vvc --resume RUN   # take up a local screen
+  ```
 - **Retired:** the packed, untimed quick (L1 + probes), its opt-in CPU step (`--cpu-plan`,
   `--cpu-summary`, `aws_cpu_ab --decision-plan` for screens), `nceval.screen --clips adopt`
   and `nceval.levels final-check`: each refuses with a pointer to `nceval.quick`; with them

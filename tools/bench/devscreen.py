@@ -55,6 +55,10 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
   - **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
     or NC_DEV_SET), one stage, ranked by the score on each chip: FAST LOOP BETTER or WORSE,
     for ranking ideas only, never an adoption (12 clips accept half of all null changes).
+  - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
+    scoring and decision with one series, `pc`, in place of the chips: every encode timed on
+    this PC's reserved timing cores, a matched subset's callgrind instruction counts checking
+    the times (a gap gives localscreen.PAID_REQUIRED), no boxes and no spend.
 """
 
 from __future__ import annotations
@@ -85,6 +89,7 @@ import aws_cpu_ab  # noqa: E402
 import build_cache  # noqa: E402
 import devpool  # noqa: E402  (beside this file)
 import fleet  # noqa: E402
+import localscreen  # noqa: E402
 import plan  # noqa: E402
 import report  # noqa: E402
 from nceval import (adoption, bdj, checkrun, front_k, heartbeat, launch, levers,  # noqa: E402
@@ -112,6 +117,9 @@ LONG_CLASSES = ("bodycam", "static", "crowd", "drone", "lowlight")
 SHORT, LONG, KEYINT = plan.SHORT_FRAMES, plan.LONG_FRAMES, plan.KEY_INTERVAL
 #: The chips (the benchmark's two timing series), each with its build and box.
 SERIES = {"c8i": ("x86_64", "c8i.2xlarge"), "c8g": ("aarch64", "c8g.2xlarge")}
+#: The local mode's one series (`--local`, localscreen.py): this PC, x86 build.
+LOCAL = localscreen.SERIES
+LOCAL_SERIES = {LOCAL: ("x86_64", "this PC")}
 #: The timing references' other encoder (fleet.REFERENCE_FAMILIES): the benchmark's x264.
 X264 = {"x86_64": DATA / "anchors" / "x86_64-opt-bp4" / "bin" / "x264",
         "aarch64": DATA / "anchors" / "aarch64-graviton-opt-bp4" / "bin" / "x264"}
@@ -128,6 +136,11 @@ SEQUENTIAL_MINUTES = 22.0
 SEQUENTIAL_USD_PER_ARM = 0.7
 #: The recent arms of a rung `measured_arm_usd` prices from.
 MEASURED_ARMS = 8
+#: A local adoption screen's expected wall per arm (validation, 2026-12-01: see
+#: docs/PROCEDURES.md "Local screen"); the arms of one call share the two timing CPUs in turn.
+LOCAL_MINUTES = 25.0
+LOCAL_JUSTIFY = ("the sized sequential screen is the adoption rule; local mode costs no money "
+                 "and times on the PC's two reserved cores")
 SEQUENTIAL_JUSTIFY = ("the sized sequential screen is the adoption rule (owner, 2026-11-29; "
                       "screen-reliability-2026-11-29: 12 clips cannot tell typical effects "
                       "from noise)")
@@ -519,6 +532,16 @@ def arms_of(a) -> list[Arm]:
     return arms
 
 
+def series_for(local: bool) -> dict[str, tuple[str, str]]:
+    """The screen's series: the two chips' pools, or with `--local` this PC alone."""
+    return LOCAL_SERIES if local else SERIES
+
+
+def primary(runs: dict[str, Path]) -> Path:
+    """The run whose jobs and arm stand for the screen's (c8i's, or the local run)."""
+    return runs.get("c8i") or runs[LOCAL]
+
+
 def run_name(codec: str, arm: Arm, commit: str, base_commit: str | None = None) -> str:
     digest = hashlib.sha256(json.dumps([commit, arm.params, arm.base_params, base_commit]
                                        if base_commit else [commit, arm.params, arm.base_params]
@@ -528,10 +551,11 @@ def run_name(codec: str, arm: Arm, commit: str, base_commit: str | None = None) 
     return f"{stamp}-{codec}-{arm.preset}-{digest}"
 
 
-def binaries(commit: str) -> dict[str, Path]:
-    """{machine: the commit's release build} (tools/dev/aws_cpu_ab.release_build: built once
-    per commit and architecture on the build box, then kept in its BUILD_CACHE)."""
-    machines = sorted({machine for machine, _ in SERIES.values()})
+def binaries(commit: str, series: dict[str, tuple[str, str]] = SERIES) -> dict[str, Path]:
+    """{machine: the commit's release build} for `series`' machines
+    (tools/dev/aws_cpu_ab.release_build: built once per commit and architecture on the build
+    box, then kept in its BUILD_CACHE)."""
+    machines = sorted({machine for machine, _ in series.values()})
     with_threads: dict[str, Path] = {}
 
     def build(machine: str) -> None:
@@ -599,7 +623,7 @@ def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | N
 
 def stage_of(runs: dict[str, Path]) -> dict | None:
     """An adoption screen's stage record (`write_arm`), or None for a fast loop."""
-    run = runs.get("c8i")
+    run = runs.get("c8i") or runs.get(LOCAL)
     if run is None or not (run / ARM_FILE).exists():
         return None
     return json.loads((run / ARM_FILE).read_text()).get("sequential")
@@ -648,28 +672,31 @@ def resume(a) -> dict:
     would."""
     def screen_name(run: str) -> str:
         name = Path(run).name
-        for series in SERIES:
+        for series in (*SERIES, LOCAL):
             name = name.removesuffix(f"-{series}")
         return name
     # an adoption screen is taken up from its stage 1 (it finds or submits its stage 2)
     names = sorted({screen_name(r).removesuffix(STAGE2_SUFFIX) for r in a.runs})
     by_commit: dict[tuple, list] = {}
     for name in names:
-        runs = {s: RUNS / f"{name}-{s}" for s in SERIES}
-        arm = read_arm(runs["c8i"])
+        a.local = (RUNS / f"{name}-{LOCAL}").exists()
+        runs = {s: RUNS / f"{name}-{s}" for s in series_for(a.local)}
+        arm = read_arm(primary(runs))
         for series, run in runs.items():  # a pool that restarts codes them again
-            devpool.adopt(series, run)
+            if not a.local:
+                devpool.adopt(series, run)
         a.codec = arm["codec"]
         by_commit.setdefault((arm["commit"], arm["base_commit"]), []).append(
             (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"])), runs))
-    pool = {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
+    pool = pool_settings(a)
+    series = series_for(a.local)
     results = []
     for (commit, base_commit), submitted in by_commit.items():
         commit = build_cache.canonical(commit)
         a.base_commit_canonical = build_cache.canonical(base_commit) if base_commit else None
-        a.base_builds = binaries(a.base_commit_canonical) if base_commit else None
+        a.base_builds = binaries(a.base_commit_canonical, series) if base_commit else None
         print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
-        results += judge_all(a, submitted, commit, binaries(commit), pool)
+        results += judge_all(a, submitted, commit, binaries(commit, series), pool)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
             "ladders": ladder_choices(results)}
 
@@ -766,9 +793,42 @@ def wait_routed(run: Path, series: str, pool: dict) -> str | None:
     return f"{len(quarantined)} jobs failed on two boxes" if quarantined else None
 
 
+def pool_settings(a) -> dict:
+    """Where the screen's encodes run: the warm pools' options, or the local mode's."""
+    if a.local:
+        return {"local": True, "cpus": tuple(int(c) for c in a.timing_cpus.split(",")),
+                "workers": a.instruction_workers}
+    return {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
+
+
+def measure_local(run: Path, decoder: Path, pool: dict) -> dict[str, str]:
+    """The local mode's one run (localscreen.py): its clips staged, its encodes timed on the
+    timing cores while the matched subset's instructions are counted on the general cores,
+    then scored on this PC's GPU as the chips' runs are. {step: failure}."""
+    failures: dict[str, str] = {}
+    log = run / "devscreen.log"
+    counted: list[int] = []
+    counting = threading.Thread(target=lambda: counted.append(run_step(
+        localscreen.instructions_command(run, pool["workers"], localscreen.SUBSET_CLIPS), log)))
+    counting.start()
+    with localscreen.ClipStager(run) as stager:
+        status = run_step(localscreen.encode_command(run, pool["cpus"]), log)
+    if status or stager.failure:
+        failures[LOCAL] = f"the local encodes failed: {stager.failure or f'exit {status}'} ({log})"
+    elif run_step(score_command(run, LOCAL), log, score_env(decoder)):
+        failures[LOCAL] = f"{SCORING_FAILED} ({log})"
+    counting.join()
+    if counted != [0]:
+        failures[f"{LOCAL} instructions"] = f"the instruction counts failed ({log})"
+    return failures
+
+
 def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
     """One screen's two chips: each routed by its pool, then scored, c8i first (the c8g pass
-    then copies its scores by stream SHA-256). {series: failure} for steps that failed."""
+    then copies its scores by stream SHA-256). {series: failure} for steps that failed. The
+    local mode's one run: `measure_local`."""
+    if pool.get("local"):
+        return measure_local(runs[LOCAL], decoder, pool) if LOCAL in runs else {}
     failures: dict[str, str] = {}
     scored_c8i = threading.Event()
     if "c8i" not in runs:  # a retry of one chip's clips (`retry_missing`)
@@ -866,17 +926,17 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
 
 
 def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: float,
-            planned_clips: list[str]) -> dict:
+            planned_clips: list[str], series: tuple[str, ...] = tuple(SERIES)) -> dict:
     """Each chip's figures over the planned clips (module doc), or what is missing (NO
     VERDICT), with the fast loop's ranking: FAST_BETTER when the score is below 0 on both
     chips. An adoption screen decides on these chips with `nceval.adoption` instead.
     `series_points`: {series: {job id: point}} from the benchmark report's loader; every
-    series in SERIES must be there."""
+    one of `series` (the chips, or the local mode's) must be there."""
     chips, missing = {}, {}
-    for series in SERIES:
-        points = series_points.get(series)
+    for name in series:
+        points = series_points.get(name)
         if not points:
-            missing[series] = {"all": "no timed and scored points"}
+            missing[name] = {"all": "no timed and scored points"}
             continue
         quality, cpu = clip_quality(points, base, cand), clip_cpu(points, base, cand)
         lacking = {}
@@ -885,9 +945,9 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
             if isinstance(q, str) or isinstance(t, str):
                 lacking[clip] = "; ".join(x for x in (q, t) if isinstance(x, str))
         if lacking:
-            missing[series] = lacking
+            missing[name] = lacking
             continue
-        chips[series] = chip_score(quality, cpu, planned_clips, k)
+        chips[name] = chip_score(quality, cpu, planned_clips, k)
     if missing:
         decision = NO_VERDICT
     elif all(c["score"] < 0 for c in chips.values()):
@@ -901,8 +961,13 @@ def load_points(run: Path) -> dict[str, dict]:
     """{job id: point} of the run's one series, through the benchmark report's checks (V23,
     the references and canaries, V7); empty when the report refuses the series."""
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    # a local run has no timing references or canaries: its times are checked per encode (V7,
+    # V8 by box.encode_job) and an encode refused twice is marked `untimed` (localscreen.py)
+    local = (run / "series" / LOCAL).is_dir()
     try:
-        return next(iter(report.load_series(run, jobs, divergence=report.DEV_REFERENCE_DIVERGENCE).values()), {})
+        return next(iter(report.load_series(run, jobs, check_speed=not local,
+                                            divergence=report.DEV_REFERENCE_DIVERGENCE
+                                            ).values()), {})
     except report.ReportRefusal as why:
         print(f"{run.name}: refused by the report's checks: {why}", flush=True)
         return {}
@@ -922,6 +987,8 @@ def describe(result: dict) -> str:
         for flag in sequential["flags"]:
             lines.append(f"  LOOK: {flag['clip']} ({flag['class']}) dJ {flag['dj_pct']:+.1f} % "
                          f"(worse than +{adoption.WORST_CLIP_DJ_PCT:g} % on one clip)")
+    if result.get("local_cpu"):
+        lines.append(f"  local CPU check: {result['local_cpu']['reason']}")
     for series, chip in result["chips"].items():
         lines.append(f"  {series}: dJ {chip['dj_pct']:+.2f}%  dCPU {chip['dcpu_pct']:+.2f}%  "
                      f"score {chip['score']:+.2f} [{chip['score_low']:+.2f}, "
@@ -950,7 +1017,11 @@ def retry_missing(runs: dict[str, Path], missing: dict[str, dict], decoder: Path
     """Code once more, for both arms, the clips a chip lacks quality or CPU for (owner,
     2026-11-29: never score over fewer clips, which drops a content class), and give each
     chip's points with those clips' points replaced by the retry's: ({series: points},
-    {series: failure}). A whole-chip miss ("all") is not retried here."""
+    {series: failure}). A whole-chip miss ("all") is not retried here. The local mode codes
+    its own run again: its encoder takes up only the jobs without a timed encode."""
+    if pool.get("local"):
+        failures = measure(runs, decoder, pool)
+        return {s: load_points(r) for s, r in runs.items()}, failures
     retry_runs, retried = {}, {}
     for series, lacking in missing.items():
         if "all" in lacking or series not in runs:
@@ -994,7 +1065,7 @@ def gather(a, arm: Arm, runs: dict[str, Path], builds: dict[str, Path], pool: di
     failures = measure(runs, builds["x86_64"], pool)
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points = {s: load_points(r) for s, r in runs.items()}
-    first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(runs["c8i"]))
+    first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs))
     # a chip whose scoring failed lacks scores, not encodes: never coded again (2026-11-29: a
     # killed scoring pass re-encoded all 368 jobs of a chip), and its streams stay to be scored
     unscored = rescorable(failures)
@@ -1027,8 +1098,10 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
-    result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(runs["c8i"]))
+    result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs))
     result["retried"] = retried
+    if LOCAL in runs:
+        local_check(result, [runs[LOCAL]], points)
     return arm_result(a, arm, commit, runs, result, k, k_source, failures, started)
 
 
@@ -1036,11 +1109,13 @@ def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
                 builds: dict[str, Path]) -> dict[str, Path]:
     """Stage 2 of an adoption screen: its runs if submitted before (a resumed screen), else
     submitted now on the draw's remaining clips."""
-    name = runs["c8i"].name.removesuffix("-c8i") + STAGE2_SUFFIX
-    existing = {s: RUNS / f"{name}-{s}" for s in SERIES}
+    first = primary(runs)
+    name = first.name.removesuffix("-" + first.name.rsplit("-", 1)[1]) + STAGE2_SUFFIX
+    existing = {s: RUNS / f"{name}-{s}" for s in runs}
     if all(r.exists() for r in existing.values()):
         for series, run in existing.items():
-            devpool.adopt(series, run)
+            if series != LOCAL:
+                devpool.adopt(series, run)
         return existing
     clips = stage["next"]
     make_clips(clips)
@@ -1061,8 +1136,9 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
-    planned, classes = run_clips(runs["c8i"]), run_classes(runs["c8i"])
-    judged = verdict(points, base, base + CAND_SUFFIX, k, planned)
+    planned, classes = run_clips(primary(runs)), run_classes(primary(runs))
+    series = tuple(runs)
+    judged = verdict(points, base, base + CAND_SUFFIX, k, planned, series)
     stages = {"1": {s: str(r) for s, r in runs.items()}}
     decision = None
     if not judged["missing"]:
@@ -1074,6 +1150,8 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         judged.update({"decision": decision.as_dict(), "retried": retried, "stages": stages,
                        "draw": {"seed": stage["seed"], "families": stage["families"],
                                 "clips": sorted(planned)}})
+        if LOCAL in runs:
+            local_check(judged, [runs[LOCAL]], points)
         return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
     if decision is not None and decision.continues:
         later = stage2_runs(a, arm, commit, runs, stage, builds)
@@ -1081,10 +1159,10 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         more, more_failures, more_retried = gather(a, arm, later, builds, pool, k)
         failures.update({f"stage 2 {s}": why for s, why in more_failures.items()})
         retried |= more_retried
-        planned += run_clips(later["c8i"])
-        classes.update(run_classes(later["c8i"]))
-        points = {s: {**points.get(s, {}), **more.get(s, {})} for s in SERIES}
-        judged = verdict(points, base, base + CAND_SUFFIX, k, sorted(planned))
+        planned += run_clips(primary(later))
+        classes.update(run_classes(primary(later)))
+        points = {s: {**points.get(s, {}), **more.get(s, {})} for s in series}
+        judged = verdict(points, base, base + CAND_SUFFIX, k, sorted(planned), series)
         decision = None if judged["missing"] else adoption.decide(
             judged["chips"], k, final=True, allowance=allowance, classes=classes)
     judged["verdict"] = decision.verdict if decision is not None else NO_VERDICT
@@ -1092,7 +1170,21 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
                    "retried": retried, "stages": stages,
                    "draw": {"seed": stage["seed"], "families": stage["families"],
                             "clips": sorted(planned)}})
+    if LOCAL in runs:
+        local_check(judged, [Path(r[LOCAL]) for r in stages.values()], points)
     return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
+
+
+def local_check(judged: dict, runs: list[Path], points: dict[str, dict]) -> None:
+    """The local mode's CPU check (localscreen.cpu_check) on the arm's stages, recorded as
+    `local_cpu`; when the instruction counts and the times disagree (or are missing) the
+    verdict is localscreen.PAID_REQUIRED: the paid both-chip screen decides."""
+    if judged["verdict"] == NO_VERDICT:
+        return
+    check = localscreen.cpu_check(runs, points.get(LOCAL, {}))
+    judged["local_cpu"] = check
+    if not check["agrees"]:
+        judged["verdict"] = localscreen.PAID_REQUIRED
 
 
 def record(a, result: dict) -> None:
@@ -1138,12 +1230,12 @@ def submit_arm(a, arm: Arm, commit: str, name: str, jobs: list[dict], builds: di
     """One arm's runs on both chips, written and (unless --dry-run) submitted to the pools,
     their clips added to the pools' stage."""
     runs = {}
-    for series, (machine, _) in SERIES.items():
+    for series, (machine, _) in series_for(a.local).items():
         base = (a.base_commit_canonical, a.base_builds[machine]) if a.base_builds else None
         chip = chip_jobs(jobs, name, commit, builds[machine], base)
         runs[series] = make_run(name, series, chip)
         write_arm(runs[series], a.codec, arm, commit, a.base_commit_canonical, stage)
-        if not a.dry_run:
+        if not a.dry_run and series != LOCAL:  # the local run is coded by `measure_local`
             devpool.stage(series, builds[machine], X264[machine], clip_files)
             devpool.submit(series, runs[series], chip)
     return runs
@@ -1184,7 +1276,15 @@ def screen(a) -> dict:
                                 clips) for arm in arms}
     encodes = sum(len(j) for j in planned.values())
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
-    if stage:
+    series = series_for(a.local)
+    if a.local:
+        launch.gate(f"local {'adoption screen' if stage else 'fast loop'} {a.codec}: "
+                    f"{len(arms)} arm(s), {encodes} encodes in stage 1 of {len(clips)} clips"
+                    + (f", up to {len(stage['next'])} more clips each in stage 2" if stage else "")
+                    + f", timed on this PC's CPUs {a.timing_cpus}, scored on its GPU",
+                    LOCAL_MINUTES * len(arms) if stage else EXPECTED_MINUTES, 0.0,
+                    a.justify or (LOCAL_JUSTIFY if stage else None))
+    elif stage:
         launch.gate(f"adoption screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per "
                     f"chip in stage 1 of {len(clips)} clips, up to {len(stage['next'])} more "
                     f"clips each in stage 2, on the warm pools ({sizing} boxes)",
@@ -1195,15 +1295,16 @@ def screen(a) -> dict:
                     f"the warm pools ({sizing} boxes)", EXPECTED_MINUTES, EXPECTED_USD,
                     a.justify)
     make_clips(clips)
-    builds = binaries(commit)
-    a.base_builds = binaries(a.base_commit_canonical) if a.base_commit_canonical else None
+    builds = binaries(commit, series)
+    a.base_builds = (binaries(a.base_commit_canonical, series) if a.base_commit_canonical
+                     else None)
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
     for arm in arms:
         for side in (builds, a.base_builds or builds):
             checkrun.check_known(side["x86_64"], a.codec,
                                  levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
-    pool = {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
+    pool = pool_settings(a)
     clip_files = sorted(DEV_CLIPS / f"{c['name']}.yuv.zst" for c in clips)
     submitted = []
     for arm, jobs in planned.items():
@@ -1216,8 +1317,9 @@ def screen(a) -> dict:
         return {"status": "staged", "commit": commit, "arms": [
             {"preset": arm.preset, "params": list(arm.params), "runs": {
                 s: str(r) for s, r in runs.items()}} for arm, runs in submitted]}
-    for series in SERIES:
-        devpool.ensure(series, **pool)
+    if not a.local:
+        for chip in SERIES:
+            devpool.ensure(chip, **pool)
     results = judge_all(a, submitted, commit, builds, pool)
     wall = round(time.monotonic() - started)
     print(f"{len(arms)} arm(s) in {wall} s", flush=True)
@@ -1233,7 +1335,7 @@ def ladder_choices(results: list[dict]) -> list[dict]:
     by_change: dict[tuple[str, ...], list[preset_monotone.RungResult]] = {}
     for result in results:
         chips = result.get("chips") or {}
-        if result.get("verdict") == NO_VERDICT or len(chips) < len(SERIES):
+        if result.get("verdict") in (NO_VERDICT, localscreen.PAID_REQUIRED) or not chips:
             continue
         by_change.setdefault(tuple(result["params"]), []).append(preset_monotone.RungResult(
             result["preset"], max(c["score"] for c in chips.values()),
@@ -1295,7 +1397,18 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                         "devpool.MAX_BOXES; the pool sizes itself below it)")
     p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,
                    help="a pool this call starts stops after this long with no work")
+    add_local_arguments(p)
     launch.add_arguments(p)
+
+
+def add_local_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--local", action="store_true",
+                   help="code and time on this PC instead of the paid chips (localscreen.py; "
+                        "owner, 2026-12-01: shared, non-SIMD changes)")
+    p.add_argument("--timing-cpus", default=",".join(map(str, localscreen.TIMING_CPUS)),
+                   help="--local: the timing CPUs, one encode at a time on each")
+    p.add_argument("--instruction-workers", type=int, default=localscreen.INSTRUCTION_WORKERS,
+                   help="--local: callgrind processes at once for the matched subset")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1314,6 +1427,7 @@ def main(argv: list[str] | None = None) -> None:
                          help="write each arm's lever-ledger row as it is judged")
     judge_p.add_argument("--pool-boxes", type=int, default=None)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
+    add_local_arguments(judge_p)  # --local itself is read from the runs
     sub.add_parser("select")
     sub.add_parser("select-wide")
     sub.add_parser("clips")

@@ -247,6 +247,14 @@ tools/  eval/  docs/
   figure means no verdict, never "0 % CPU". (2026-11-24..28: the CPU half silently scored
   0 % and three days of adoptions moved the front backwards:
   docs/analysis/front-regression-rca-2026-11-28.md.)
+  **Where it is timed (owner, 2026-12-01: "the intent is not to overfit to our specific
+  benchmark machines"; save cost):** a shared engine, codec-algorithm or preset change adopts
+  on the free local screen (`nceval.quick --local`: the same draw, rule and allowances, one
+  series, every encode timed on the PC's quiet cores and checked by callgrind counts; streams
+  are identical across ISAs, so quality is machine-independent). The paid both-chip screen
+  (c8i and c8g means) stays for SIMD kernels and ISA dispatch, for a change whose local time
+  and instruction counts disagree (the local screen then says "paid screen required"), and
+  for milestone and release confirmations (docs/PROCEDURES.md "Local screen").
 - **Monotone ladder (owner, 2026-11-29).** A feature's on/off pattern across a codec's
   presets is monotone along the speed ladder: a CPU-costing feature runs from one rung to the
   slow end, a CPU-saving one from the fast end to one rung. Screen a change at the two end
