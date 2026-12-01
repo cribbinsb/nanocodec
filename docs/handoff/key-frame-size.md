@@ -991,7 +991,13 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
   instructions, 60 f, 2 clips: the path, not CfL itself). The fast (subset) path takes CfL since
   Gemini's commit after this one: CfL streams decode in -0.06..+0.62 % of the instructions of
   the same content without it.
-- **Status:** default off until a screen; the windows are re-run without the decoder penalty.
+- **Windows on the fast-path head:** `av2.cfl` 2 J -0.27 [-0.20]; 1 with gate 0.5 -0.04.
+- **Local screen** (`av2.cfl` 2, first-key prior 0.0174, draw 2026-12-01, 60 clips, PC timing):
+  medium DOES NOT IMPROVE, mean +0.09 [upper +0.29], dJ -0.07 %, dCPU +1.30 %; faster NO VERDICT
+  (time and instructions disagreed), mean +0.06 [+0.25], dJ -0.45 %, dCPU +3.05 %; slower not
+  judged (`KeyError('untimed_reason')` in the screen tool). The window gain does not survive
+  the screen's ladder; CfL stays off. A cheaper search (the implicit fit without the decoders'
+  kernel) is the lever if it is revisited.
 - **Fast-path decoder (2026-12-01):** subset parse (`sequence.rs`, `general/subset.rs`,
   `intra_modes.rs`, `tile_decoder.rs`) now accepts `enable_cfl_intra = 1` (2x2 mean) and decodes
   explicit and implicit CfL via `nc_dsp::av2_dec::ipred::cfl_pred_420`. Landing conformance:
