@@ -7,7 +7,9 @@ use nc_av1::{
     lowest_spatial_operating_point, temporal_unit_layers,
 };
 use nc_common::{Picture, PlaneIndex};
-use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal};
+use nc_encoder::{
+    Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig, StreamSignal,
+};
 
 /// Deterministic synthetic I420 frame with diagonal detail and frame-to-frame motion.
 fn synthetic_frame(width: usize, height: usize, index: usize) -> Picture {
@@ -752,5 +754,33 @@ fn ksvc_s2_and_s1_losses_recover_via_standalone_intra_only_without_lower_resend(
         check_layer(&mut dec[0], &u2, &recons[2], "S2 decode");
         check_layer(&mut dec[1], &u1, &recons[1], "S1 decode");
         check_layer(&mut dec[2], &u0, &recons[0], "S0 decode");
+    }
+}
+
+/// A resize keeps spatial CBR: every layer has a controller and the combined
+/// buffer (`rate_control_stats`) is there after `set_resolution`, as before.
+#[test]
+fn set_resolution_keeps_spatial_rate_control() {
+    let mut params = ParamOverrides::default();
+    params.set("spatial.layers", 2.0);
+    let mut encoder =
+        Encoder::<Av1Backend>::new(make_config(160, 96, 1, 30, params)).expect("valid config");
+    encoder
+        .set_rate_control(RateControlConfig::new(300_000))
+        .expect("valid rate");
+    for frame in 0..3 {
+        encoder.encode(&synthetic_frame(160, 96, frame));
+    }
+    encoder.set_resolution(128, 64).expect("valid size");
+    for frame in 3..6 {
+        let coded = encoder.encode(&synthetic_frame(128, 64, frame));
+        assert_eq!(coded.layers.len(), 2, "both layers coded at the new size");
+    }
+    assert!(encoder.rate_control_stats().is_some(), "combined buffer");
+    for layer in 0..2 {
+        assert!(
+            encoder.layer_rate_control_stats(layer).is_some(),
+            "layer {layer} controller"
+        );
     }
 }

@@ -1456,7 +1456,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// sequence header, every reference replaced. Rate control keeps its
     /// models (normalised by the content complexity, which follows the
     /// picture size) and its buffer and debt, so the first frames after the
-    /// switch are sized from what it has learned; the frame index,
+    /// switch are sized from what it has learned (with spatial layers, the
+    /// layers' controllers and their combined buffer restart from the
+    /// configured rate at the new layer sizes); the frame index,
     /// timestamps, the periodic key schedule and intra refresh continue. A
     /// long-term reference restarts with the key frame. Input frames from
     /// then on must have the new size.
@@ -1485,13 +1487,17 @@ impl<B: CodecBackend> Encoder<B> {
         next.info = self.info.clone();
         next.send_encoder_info();
         next.packet_loss_rate = self.packet_loss_rate;
-        if let Some(mut controller) = self.layer.rate_control.take() {
+        if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
+            // Spatial layers: the active layer's controller is one of several,
+            // each sized for its old layer, and the combined buffer spans
+            // them all, so every layer's controller and the combined buffer
+            // start afresh at the new layer sizes.
+            next.set_rate_control(rc_cfg)
+                .expect("rate control validated earlier");
+        } else if let Some(mut controller) = self.layer.rate_control.take() {
             controller.set_picture_size(next.layer.width * next.layer.height);
             next.backend.set_rate_control_enabled(true);
             next.layer.rate_control = Some(controller);
-        } else if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
-            next.set_rate_control(rc_cfg)
-                .expect("rate control validated earlier");
         }
         if refresh.is_some() {
             next.sync_key_period();
