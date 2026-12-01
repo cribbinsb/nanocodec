@@ -123,7 +123,6 @@ av2.lambda_per_step_squared = 0.125
 av2.parity_hiding = 1
 av2.pre_tx_skip = 0
 av2.skip_estimate = 4
-av2.zero_test_texture_scale = 4
 decision.exact_rank_margin = 0
 planner.depth_removal_th_16_8 = 0
 planner.depth_removal_th_32_16 = 0
