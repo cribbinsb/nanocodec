@@ -193,24 +193,9 @@ pub fn choose_luma(
     let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
         .expect("a buffer of the plane's size");
     filter_plane(dsp, input, &mut out, &units.list, trial, PlaneIndex::Y);
-    let sse = |plane: &PlaneView<'_>| -> u64 {
-        (0..height)
-            .step_by(row_step)
-            .map(|r| {
-                plane
-                    .row(r)
-                    .iter()
-                    .zip(src.row(r))
-                    .map(|(&a, &b)| {
-                        let d = i64::from(a) - i64::from(b);
-                        (d * d) as u64
-                    })
-                    .sum::<u64>()
-            })
-            .sum()
-    };
     let filtered_view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
-    let better = sse(&filtered_view) < sse(&unfiltered);
+    let better = sampled_sse(dsp, &filtered_view, &src, row_step)
+        < sampled_sse(dsp, &unfiltered, &src, row_step);
     LumaSearch {
         strength: if better { candidate } else { (0, 0) },
         units: Some(units),
@@ -264,7 +249,7 @@ pub fn choose_chroma(
                 filter_plane(dsp, storage, &mut out, &units.list, trial, plane);
             }
             let view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
-            error += sampled_sse(&view, &source.plane(plane).view(), row_step);
+            error += sampled_sse(dsp, &view, &source.plane(plane).view(), row_step);
         }
         if error < best.1 {
             best = (strength, error);
@@ -274,21 +259,24 @@ pub fn choose_chroma(
 }
 
 /// Squared error of `plane` against `reference` on every `row_step`-th row.
-fn sampled_sse(plane: &PlaneView<'_>, reference: &PlaneView<'_>, row_step: usize) -> u64 {
-    (0..plane.height())
-        .step_by(row_step.max(1))
-        .map(|r| {
-            plane
-                .row(r)
-                .iter()
-                .zip(reference.row(r))
-                .map(|(&a, &b)| {
-                    let d = i64::from(a) - i64::from(b);
-                    (d * d) as u64
-                })
-                .sum::<u64>()
-        })
-        .sum()
+fn sampled_sse(
+    dsp: &Dsp,
+    plane: &PlaneView<'_>,
+    reference: &PlaneView<'_>,
+    row_step: usize,
+) -> u64 {
+    let step = row_step.max(1);
+    let rows = plane.height().div_ceil(step);
+    let a = PlaneView::new(plane.data(), plane.stride() * step, plane.width(), rows)
+        .expect("subsampled view fits inside plane");
+    let b = PlaneView::new(
+        reference.data(),
+        reference.stride() * step,
+        reference.width(),
+        rows,
+    )
+    .expect("subsampled view fits inside reference");
+    dsp.sse(&a, &b)
 }
 
 /// The per-filter-block luma choice of [`choose_superblocks`]: whether
@@ -629,20 +617,42 @@ fn add_luma_gains(
     let (width, height) = (filtered.width(), filtered.height());
     let unfiltered = band.view();
     let first_row = band.first_row();
-    for block in blocks {
-        let phase = (block.y % FILTER_BLOCK_SIZE) % row_step;
-        let first = block.y + (row_step - phase) % row_step;
-        let right = (block.x + FILTER_UNIT_SIZE).min(width);
-        // One unit's gain is at most 64 * 255^2 in magnitude: exact in i32.
-        let mut gain = 0_i32;
-        for y in (first..(block.y + FILTER_UNIT_SIZE).min(height)).step_by(row_step) {
-            gain += row_gain(
-                &source.row(y)[block.x..right],
-                &unfiltered.row(y - first_row)[block.x..right],
-                &filtered.row(y)[block.x..right],
-            );
+    for row_blocks in blocks.chunk_by(|a, b| a.y == b.y) {
+        let y0 = row_blocks[0].y;
+        let y_end = (y0 + FILTER_UNIT_SIZE).min(height);
+        if row_step == 4 && y0 + 4 < y_end {
+            let s0 = source.row(y0);
+            let u0 = unfiltered.row(y0 - first_row);
+            let f0 = filtered.row(y0);
+            let s4 = source.row(y0 + 4);
+            let u4 = unfiltered.row(y0 + 4 - first_row);
+            let f4 = filtered.row(y0 + 4);
+            for block in row_blocks {
+                let x = block.x;
+                let right = (x + FILTER_UNIT_SIZE).min(width);
+                let gain = row_gain(&s0[x..right], &u0[x..right], &f0[x..right])
+                    + row_gain(&s4[x..right], &u4[x..right], &f4[x..right]);
+                gains[x / FILTER_BLOCK_SIZE] += i64::from(gain);
+            }
+            continue;
         }
-        gains[block.x / FILTER_BLOCK_SIZE] += i64::from(gain);
+        let phase = (y0 % FILTER_BLOCK_SIZE) % row_step;
+        let mut y = y0 + (row_step - phase) % row_step;
+        while y < y_end {
+            let src_row = source.row(y);
+            let unf_row = unfiltered.row(y - first_row);
+            let flt_row = filtered.row(y);
+            for block in row_blocks {
+                let x = block.x;
+                let right = (x + FILTER_UNIT_SIZE).min(width);
+                gains[x / FILTER_BLOCK_SIZE] += i64::from(row_gain(
+                    &src_row[x..right],
+                    &unf_row[x..right],
+                    &flt_row[x..right],
+                ));
+            }
+            y += row_step;
+        }
     }
 }
 
