@@ -41,6 +41,8 @@ param_group! {
             "relative quantizer from which the transform-split trial is skipped (above 1: tried at every quantizer): lower skips it at more quantizers, faster",
         tx_split_min_nonzero: 1.0, [1.0, 64.0],
             "the transform-split trial prices the quarter transforms only where the whole block's transform quantised to at least this many nonzero levels (rounded; 1: wherever it codes any): higher is faster, fewer split trials",
+        interp_search_max_gain: 1.0, [0.0, 1.0],
+            "switchable interpolation-filter search (`InterpFilterSearch`): a candidate filter is predicted only where this fraction of the regular prediction's luma error exceeds its extra symbol cost (lambda x bits); 1 tries every candidate (it skips none that could win), lower skips more, faster",
     }
 }
 

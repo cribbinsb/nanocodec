@@ -1,5 +1,45 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Switchable interpolation filters (2026-12-01, toolsearch): built, off
+
+`av1.interp_switchable` (0 off, the default; 1 regular+smooth, 2 regular+smooth+sharp, 3
+regular+sharp, as `av2.interp_switchable`) writes `is_filter_switchable` on inter frames and an
+`interp_filter` per inter block (§5.11.30, one filter for both directions; compound blocks code
+regular). Single-reference blocks choose by the engine's shared search,
+`nc_encoder::InterpFilterSearch` (`crates/nc-encoder/src/interp_search.rs`), which VP9 and AV2
+now use too (VP9 and AV2 streams unchanged: `preset_identity` 225/225 for AV1, VP9, AV2). Its
+gate is the shared `gate.interp_search_max_gain` (default 1: exact, every candidate tried; it
+replaces `av2.interp_search_max_gain`). Code: `crates/nc-av1/src/backend/interp_filter.rs`.
+Conformance arms `interp` and `interpgate` in `tools/ci/landing_conformance.py`; random
+decisions switch filters on half the inter frames.
+
+**Free window measurement** (30 history clips, 150-frame CBR windows on the benchmark ladder and
+conditions, the build box; J = BD-rate of PSNR-YUV, VMAF v1, MS-SSIM dB, median [mean], negative
+better; instructions = callgrind, two 960x540 clips, 30 frames incl. the key; scripts
+`~/nanocodec-data/scratch/toolsearch/`):
+
+| rung | arm | J median [mean] | PSNR / VMAF / MS-SSIM | instructions |
+|---|---|---|---|---|
+| faster | 2 | -0.77 [-1.86] | -2.70 / -1.60 / -1.27 | x1.042 |
+| faster | 2, gate 0.05 | -1.19 [-2.03] | -2.73 / -2.01 / -1.34 | |
+| faster | 3 | -0.48 [-1.44] | -1.14 / -2.73 / -0.46 | x1.029 |
+| faster | 3, gate 0.05 | -0.52 [-1.26] | -1.06 / -2.31 / -0.41 | x1.014 |
+| medium | 1 (smooth only) | +0.12 [+0.18] | -0.74 / +1.10 / +0.16 | |
+| medium | 2 | -0.43 [-0.92] | -1.61 / -0.51 / -0.64 | x1.034 |
+| medium | 3 | -0.78 [-1.23] | -0.91 / -2.11 / -0.68 | x1.021 |
+| medium | 3, gate 0.25 | -0.78 [-1.24] | -0.91 / -2.11 / -0.69 | |
+| medium | 3, gate 0.05 | -0.52 [-1.06] | -0.79 / -1.85 / -0.55 | x1.006 |
+| slower | 2 | -0.72 [-1.15] | -1.73 / -1.02 / -0.70 | x1.037 |
+| slower | 3 | -0.50 [-1.20] | -0.93 / -1.94 / -0.73 | x1.023 |
+| slower | 3, gate 0.25 | -0.58 [-1.20] | -0.91 / -1.97 / -0.71 | |
+
+Reading: sharp is what pays (every metric agrees); smooth alone loses VMAF (as AV2 found).
+Gate 0.25 keeps the exact search's gain at medium. Moving clips gain -1.4 to -2.3, still clips
+-0.3. Proposed: `av1.interp_switchable = 3`, `gate.interp_search_max_gain = 0.25` on every rung
+(a CPU-costing feature that passes at both ends and medium: on throughout), after the sized
+screen. AV2 at medium with the exact gate: 2 -0.43 [-1.07], 3 -0.61 [-1.12] (VMAF -2.09, PSNR
+-0.79, MS-SSIM -0.50, time x1.00): worth screening too.
+
 ## Key frames against SVT-AV1 v4.3: chroma modes, key restoration (2026-11-28, av1-key-intra)
 
 Full record: `docs/analysis/av1-key-intra-2026-11-28.md`.

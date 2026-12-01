@@ -209,13 +209,20 @@ SVC_RATE_BPP = {
     "s1loss": MID_BPP,
     "s2loss": MID_BPP,
 }
-# VVC's default-off intra multi-type tree (`vvc.intra_mtt`), fixed QP with a key
-# every KEY_PERIOD frames: rectangles chosen by the key RD search, and planned by
-# the key plan's estimate and coded as planned (docs/handoff/vvc.md "Intra
-# multi-type tree").
-INTRA_MTT_PARAMS = {
-    "intramtt": ("vvc.intra_mtt=2", "planner.key_rd_split=1", "planner.key_rd_shapes=1"),
-    "intramttplan": ("vvc.intra_mtt=2", "planner.key_shape_ratio=1.1"),
+# Default-off coding tools that no shipped preset switches on yet, each coded at
+# the medium preset, fixed QP with a key every KEY_PERIOD frames:
+# - VVC's intra multi-type tree (`vvc.intra_mtt`): rectangles chosen by the key RD
+#   search, and planned by the key plan's estimate and coded as planned
+#   (docs/handoff/vvc.md "Intra multi-type tree");
+# - AV1's switchable interpolation filters (`av1.interp_switchable`), every
+#   candidate searched, and with the cheap gate (docs/handoff/av1.md
+#   "Switchable interpolation filters").
+OFF_TOOL_ARMS = {
+    "intramtt": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_rd_split=1",
+                             "planner.key_rd_shapes=1")),
+    "intramttplan": (Codec.VVC, ("vvc.intra_mtt=2", "planner.key_shape_ratio=1.1")),
+    "interp": (Codec.AV1, ("av1.interp_switchable=2",)),
+    "interpgate": (Codec.AV1, ("av1.interp_switchable=1", "gate.interp_search_max_gain=0.05")),
 }
 # Codecs without intra refresh (docs/handoff/vp9-av2.md).
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
@@ -256,7 +263,7 @@ class Case:
     @property
     def rate_controlled(self) -> bool:
         """Every case codes in CBR but the fixed-QP one (`--qp`, no rate log)."""
-        return self.kind not in ("fixedqp", "stillqp", "farqp", "widefarqp", *INTRA_MTT_PARAMS)
+        return self.kind not in ("fixedqp", "stillqp", "farqp", "widefarqp", *OFF_TOOL_ARMS)
 
     @property
     def is_spatial(self) -> bool:
@@ -325,7 +332,7 @@ class Case:
                         "--intra-period", str(STILL_KEY_PERIOD), *STILL_PARAMS],
             **{kind: ["--qp", str(FIXED_QP["qp"]), "--intra-period", str(KEY_PERIOD),
                       *(arg for pair in params for arg in ("--param", pair))]
-               for kind, params in INTRA_MTT_PARAMS.items()},
+               for kind, (_, params) in OFF_TOOL_ARMS.items()},
         }[self.kind]
         return [*preset_cli_args(self.codec, self.preset), *flags]
 
@@ -366,8 +373,8 @@ def cases(codecs: list[Codec]) -> list[Case]:
             for kind in kinds
             if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
     base += [Case(codec, MEDIUM, "timed") for codec in codecs]
-    if Codec.VVC in codecs:
-        base += [Case(Codec.VVC, MEDIUM, kind) for kind in INTRA_MTT_PARAMS]
+    base += [Case(codec, MEDIUM, kind) for kind, (codec, _) in OFF_TOOL_ARMS.items()
+             if codec in codecs]
     base += [Case(codec, preset, "switch") for codec in codecs
              if codec in ADAPTIVE_RESOLUTION_CODECS
              for preset in shipped_presets(codec) if spatial_layers(codec, preset) == 1]

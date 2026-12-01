@@ -17,6 +17,7 @@
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::BlockSize;
+use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::{Av1Backend, Prediction, intra_inter_context, size_group, to_av1_mv};
@@ -167,6 +168,7 @@ impl Av1Backend {
         let prediction = Prediction::Inter {
             reference,
             mv: to_av1_mv(mv),
+            filter: Av1Filter::Regular,
         };
         self.predict_plane(block, PlaneIndex::Y, &prediction, recon);
         let n = block.size();

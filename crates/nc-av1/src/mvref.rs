@@ -828,6 +828,7 @@ mod tests {
                 BlockMode::Nearest
             },
             mv: Av1Mv { row, col },
+            filter: 0,
             tx: Log2Dims::square(size_log2_mi + MI_LOG2 as u8),
         }
     }

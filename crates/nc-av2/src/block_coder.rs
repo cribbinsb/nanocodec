@@ -4098,14 +4098,16 @@ impl BlockCoder {
             sse as f64 + psy
         };
         let regular_distortion = distortion(plane_sse[LUMA], &self.prediction[LUMA]);
-        let mut best = (
+        let regular_rate = lambda * symbol_cost(InterpFilter::Regular);
+        let mut best = nc_encoder::InterpFilterSearch::new(
             InterpFilter::Regular,
-            plane_sse[LUMA],
-            regular_distortion + lambda * symbol_cost(InterpFilter::Regular),
+            regular_distortion + regular_rate,
+            regular_distortion,
+            search.max_gain,
         );
+        let mut luma_sse = plane_sse[LUMA];
         for &candidate in search.candidates {
-            let extra_rate = lambda * (symbol_cost(candidate) - symbol_cost(InterpFilter::Regular));
-            if regular_distortion * search.max_gain <= extra_rate {
+            if !best.worth_trying(lambda * symbol_cost(candidate) - regular_rate) {
                 continue;
             }
             let trial = &mut self.filter_trial[..size * size];
@@ -4128,12 +4130,12 @@ impl BlockCoder {
                 trial,
             );
             let cost = distortion(sse, trial) + lambda * symbol_cost(candidate);
-            if cost < best.2 {
-                best = (candidate, sse, cost);
+            if best.offer(candidate, cost) {
+                luma_sse = sse;
                 self.prediction[LUMA].copy_from_slice(trial);
             }
         }
-        let (filter, luma_sse, _) = best;
+        let filter = best.best();
         if filter != InterpFilter::Regular {
             self.predict(reference, filter, (x, y), size, mv, &CHROMA_PLANES)?;
             plane_sse = prediction_distortion(

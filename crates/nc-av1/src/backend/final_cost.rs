@@ -29,6 +29,7 @@
 //! still runs them on the candidate that wins.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, PsyRd, ac_magnitude};
 
@@ -300,7 +301,12 @@ impl Av1Backend {
     fn predict_inter_luma(&self, reference: &Picture, block: &Block, mv: Mv, out: &mut [u8]) {
         let n = block.size();
         let mv = to_av1_mv(mv);
-        let prediction = Prediction::Inter { reference, mv };
+        // Candidates are priced with the regular filter, as the engine ranked them.
+        let prediction = Prediction::Inter {
+            reference,
+            mv,
+            filter: Av1Filter::Regular,
+        };
         if self.cached_luma_stats(block, &prediction).is_some() {
             out.copy_from_slice(&self.scratch.luma_prediction[..n * n]);
             return;
@@ -314,6 +320,7 @@ impl Av1Backend {
             n,
             mv,
             false,
+            Av1Filter::Regular,
             &mut dst,
         );
     }

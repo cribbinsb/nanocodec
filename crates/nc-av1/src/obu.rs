@@ -743,6 +743,9 @@ pub struct FrameHeader {
     /// `reference_select` (`AV1 §5.9.23`): blocks on inter frames signal
     /// `comp_mode` to choose between single and compound reference prediction.
     pub reference_select: bool,
+    /// `is_filter_switchable` (§5.9.10): inter blocks code their own
+    /// `interp_filter`; otherwise every block uses `EIGHTTAP`.
+    pub filter_switchable: bool,
     /// `disable_cdf_update`: symbols do not adapt their CDFs within the
     /// frame, and the frame saves the CDFs it loaded (frame-end update off).
     pub disable_cdf_update: bool,
@@ -994,8 +997,10 @@ impl FrameHeader {
                 self.write_render_size(w);
             }
             w.put_bit(false); // allow_high_precision_mv: quarter-sample vectors
-            w.put_bit(false); // is_filter_switchable
-            w.put_bits(INTERP_FILTER_EIGHTTAP, 2); // interpolation_filter
+            w.put_bit(self.filter_switchable); // is_filter_switchable
+            if !self.filter_switchable {
+                w.put_bits(INTERP_FILTER_EIGHTTAP, 2); // interpolation_filter
+            }
             w.put_bit(false); // is_motion_mode_switchable: SIMPLE only
         // use_ref_frame_mvs: not coded (enable_ref_frame_mvs = 0).
         } else {

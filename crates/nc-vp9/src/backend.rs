@@ -2633,9 +2633,7 @@ impl Vp9Backend {
         let whole_sample =
             unscaled && mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
         if whole_sample {
-            let cheapest = (0..SWITCHABLE_FILTERS)
-                .min_by(|&a, &b| bits[a].total_cmp(&bits[b]))
-                .expect("three filters");
+            let cheapest = nc_encoder::cheapest_filter_symbol(&bits);
             return (contexts::symbol_filter(cheapest), false);
         }
         let side = position.size * MI_SIZE;
@@ -2648,18 +2646,27 @@ impl Vp9Backend {
             .region(x, y, side, side)
             .expect("block inside the source");
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
-        // The best trial's luma prediction stays in `filter_best`, so the
-        // block's prediction does not filter it again.
-        let mut best = (f32::INFINITY, nc_dsp::Vp9Filter::Regular);
         // Speed heuristic (`vp9.filter_search_rt`, libvpx `vp9_pickmode.c`
         // real-time filter search, which tries only EIGHTTAP and
         // EIGHTTAP_SMOOTH): the sharp filter is not tried. Measured in
         // docs/handoff/vp9-faster.md.
         let skip_sharp = self.params.filter_search_rt >= 0.5;
+        let max_gain = f64::from(self.gates.interp_search_max_gain);
+        let regular_symbol = contexts::filter_symbol(nc_dsp::Vp9Filter::Regular);
+        // The best trial's luma prediction stays in `filter_best`, so the
+        // block's prediction does not filter it again. Regular (symbol 0)
+        // is predicted first and starts the shared search.
+        let mut search: Option<(nc_encoder::InterpFilterSearch<nc_dsp::Vp9Filter>, f32)> = None;
         for (symbol, &symbol_bits) in bits.iter().enumerate() {
             let filter = contexts::symbol_filter(symbol);
             if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
                 continue;
+            }
+            if let Some((search, regular_rate)) = &search {
+                let extra_rate = f64::from(lambda * symbol_bits) - f64::from(*regular_rate);
+                if !search.worth_trying(extra_rate) {
+                    continue;
+                }
             }
             let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
             let cached = unscaled && self.ranked_luma == Some(key);
@@ -2681,9 +2688,24 @@ impl Vp9Backend {
                 trial
             };
             let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
-            let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * symbol_bits;
-            if cost < best.0 {
-                best = (cost, filter);
+            let sse = self.dsp.variance(size, &src, &pred).sse as f32;
+            let cost = sse + lambda * symbol_bits;
+            let better = if let Some((search, _)) = &mut search {
+                search.offer(filter, f64::from(cost))
+            } else {
+                debug_assert_eq!(symbol, regular_symbol, "regular is the first symbol");
+                search = Some((
+                    nc_encoder::InterpFilterSearch::new(
+                        filter,
+                        f64::from(cost),
+                        f64::from(sse),
+                        max_gain,
+                    ),
+                    lambda * symbol_bits,
+                ));
+                true
+            };
+            if better {
                 if cached {
                     self.scratch.filter_best[..side * side].copy_from_slice(prediction);
                 } else {
@@ -2694,7 +2716,8 @@ impl Vp9Backend {
                 }
             }
         }
-        (best.1, true)
+        let (search, _) = search.expect("regular is always tried");
+        (search.best(), true)
     }
 
     /// Chroma rounding for a block quantized with `block`

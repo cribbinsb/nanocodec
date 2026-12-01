@@ -68,6 +68,7 @@ mod hold;
 mod in_frame_rate;
 mod inheritance;
 mod input;
+mod interp_search;
 mod intra_candidates;
 mod intra_estimate;
 mod intra_gate;
@@ -185,6 +186,7 @@ pub use filter_outcome::{
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};
 pub use hold::signalled_timing;
+pub use interp_search::{InterpFilterSearch, cheapest_filter_symbol};
 pub use intra_candidates::{
     AngleDeltaSearch, FlatGate, IntraModeSet, LevelRateModel, LevelStats,
     directions_by_orientation, prediction_settles, rank_intra, shortlist_intra, with_neighbours,

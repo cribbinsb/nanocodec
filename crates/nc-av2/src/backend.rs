@@ -59,7 +59,6 @@ nc_encoder::param_group! {
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 3.0], "frame inter prediction filter when av2.interp_switchable is 0: BILINEAR (0), EIGHTTAP_REGULAR (1, default), EIGHTTAP_SMOOTH (2) or MULTITAP_SHARP (3); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB); rounded",
         interp_switchable: 0.0, [0.0, 3.0], "per-block switchable interpolation filters in P frames: off (0, the frame filter av2.interp_filter), each block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus filter bits; rounded. J_real proxy-4 vs off (max_gain 0.05): 1 +0.8% (PSNR -2.8% but VMAF NEG +3.6%, worst-NEG guard +5.9: smooth blurs), 2 +0.9% (guard), 3 +0.4% (quality -0.1%, P-frame CPU +0.9%); with decision.psy_strength 0.25 (which the search shares) vs switchable off: 1 +0.8%, 2 +0.3% (quality -0.75%, CPU +2.1%), no guard",
-        interp_search_max_gain: 0.25, [0.0, 1.0], "switchable filter search: a candidate filter is predicted only if this fraction of the regular prediction's luma error exceeds its extra symbol cost (lambda * bits); 1 skips only candidates that cannot win, lower skips more; P-frame CPU with switchable 1 (crowd 720p q180): 0.25 +2.4%, 0.10 +1.6%, 0.05 +1.4%, with most of the PSNR gain kept at 0.05",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 7.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices); key-frame guard (key/P <= 10x), with av2.key_plan_chroma=0 and av2.intra_layouts_per_candidate=0: crowd_mot17_09 720p q180 key 2310M -> 1917M, P 202.8M -> 198.0M (key/P 11.4x -> 9.7x); J_real proxy-4 vs the old defaults -2.1% (quality full -0.0%, low -0.1%, dCPU -3.4%, no guard)",
         intra_layouts_per_candidate: 0.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
@@ -301,6 +300,8 @@ pub struct Av2Backend {
     params: ToolParams,
     /// The staged intra decision's first cut (`decision.intra_stage_*`).
     intra_stage: nc_encoder::IntraStage,
+    /// The shared work gates (`gate.*`), here the filter search's.
+    gates: nc_encoder::GateParams,
     /// `quant.trellis`: trellis quantisation of the coded transforms.
     trellis: Option<nc_encoder::TrellisSettings>,
     /// `quant.rd_trim`: the shared rate-aware trimming, in place of
@@ -1277,6 +1278,7 @@ impl CodecBackend for Av2Backend {
             coded_height,
             params,
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
+            gates: nc_encoder::GateParams::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
             )),
@@ -1652,6 +1654,7 @@ impl CodecBackend for Av2Backend {
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
+        self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 
     fn set_noise_sigma(&mut self, sigma: f32) {
@@ -1718,7 +1721,7 @@ impl CodecBackend for Av2Backend {
                 .then(|| self.params.skip_mode_candidates.round() as usize),
             filter_search: FilterSearch {
                 candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
-                max_gain: f64::from(self.params.interp_search_max_gain),
+                max_gain: f64::from(self.gates.interp_search_max_gain),
                 psy_strength: self.psy_strength,
             },
             intra: self.intra_search(),
@@ -2634,7 +2637,7 @@ mod tests {
             &[("av2.interp_switchable", 1.0)][..],
             &[
                 ("av2.interp_switchable", 2.0),
-                ("av2.interp_search_max_gain", 1.0),
+                ("gate.interp_search_max_gain", 0.25),
             ],
             &[("debug.random_decisions", 5.0)],
             &[("av2.interp_filter", 2.0)],

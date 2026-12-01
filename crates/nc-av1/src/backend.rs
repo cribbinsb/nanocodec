@@ -72,11 +72,13 @@ use crate::tx_partition::{self, TxSplit, TxfmContexts};
 use crate::tx_type::{
     CODED_INTRA_TYPE_COUNT, IntraLumaTypes, chroma_tx_type, intra_luma_type_count, intra_luma_types,
 };
+use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
 mod final_cost;
+mod interp_filter;
 mod key_chroma;
 mod leaf_choices;
 mod node_trial;
@@ -636,6 +638,10 @@ pub struct Av1Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// This frame's `is_filter_switchable` (`backend/interp_filter.rs`):
+    /// the filters its blocks try besides regular, or `None` (every block
+    /// regular).
+    switchable_filters: Option<&'static [Av1Filter]>,
     /// The frame's texture-energy term (`psy.rd_strength`), which the final
     /// stage's pricing adds to its luma distortion (`final_cost.rs`,
     /// `nc_encoder::PsyRd`); `None` while off.
@@ -1105,6 +1111,8 @@ nc_encoder::param_group! {
         /// Compound dual-reference inter prediction on frames with a secondary reference.
         compound: 1.0, [0.0, 1.0],
             "1 enables compound single/dual-reference prediction (reference_select = 1) on inter frames that carry a secondary reference (AV1 §5.9.23, §5.11.25); 0 restricts blocks to single-reference prediction",
+        interp_switchable: 0.0, [0.0, 3.0],
+            "per-block switchable interpolation filters on inter frames (is_filter_switchable, AV1 §5.9.10, §5.11.30), as av2.interp_switchable: off (0, every block EIGHTTAP regular), each single-reference block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus lambda x filter bits (nc_encoder::InterpFilterSearch, gated by gate.interp_search_max_gain); rounded",
     }
 }
 
@@ -1714,6 +1722,7 @@ impl CodecBackend for Av1Backend {
             filter_scratch: loopfilter::FilterScratch::default(),
             tx_mode: TxMode::Largest,
             random: None,
+            switchable_filters: None,
             psy_rd: None,
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
@@ -2026,6 +2035,11 @@ impl CodecBackend for Av1Backend {
             + cheapest(cdfs.new_mv.iter().map(|c| c.bits(1)))
             + cheapest(cdfs.zero_mv.iter().map(|c| c.bits(1)))
             + cheapest(cdfs.ref_mv.iter().map(|c| c.bits(0)))
+            + if self.switchable_filters.is_some() {
+                cheapest(cdfs.interp_filter.iter().map(|c| c.bits(0)))
+            } else {
+                0.0
+            }
     }
 
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
@@ -2443,9 +2457,7 @@ impl CodecBackend for Av1Backend {
                 key_scale,
             );
         }
-        if let Some(random) = self.random.as_mut() {
-            self.frame_chroma_delta_q = random.chroma_delta_q();
-        }
+        self.choose_frame_syntax();
         self.frame_qm = frame_qm_levels(self.frame_q_idx, &self.params);
         self.set_block_qindex(self.frame_q_idx);
         self.delta_q.start_frame(self.frame_q_idx, plan.block_qp);
@@ -2575,7 +2587,14 @@ impl CodecBackend for Av1Backend {
                 );
                 CodedPrediction::Intra(intra_mode)
             }
-            Some((mv, reference)) => CodedPrediction::Single { reference, mv },
+            Some((mv, reference)) => {
+                let filter = self.choose_interp_filter(block, reference, mv, source);
+                CodedPrediction::Single {
+                    reference,
+                    mv,
+                    filter,
+                }
+            }
         };
         self.code_block(block, block_q_idx, &coded, source, recon);
         self.scratch.luma_tx_type = Av1TxType::DctDct;
@@ -2687,6 +2706,7 @@ impl CodecBackend for Av1Backend {
             tx_mode_select: self.tx_mode == TxMode::Select,
             disable_cdf_update: !self.adapts_cdfs(),
             reference_select: self.frame_reference_select(),
+            filter_switchable: self.switchable_filters.is_some(),
             cdef: self.cdef,
             restoration: self.restoration.sequence.then(|| {
                 self.restoration
@@ -2833,20 +2853,13 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) {
-        let (prediction, intra_mode, single) = match *coded {
-            CodedPrediction::Intra(intra_mode) => (Prediction::Intra(intra_mode), intra_mode, None),
-            CodedPrediction::Single { reference, mv } => (
-                Prediction::Inter { reference, mv },
-                LumaIntra::DC,
-                Some((mv, reference)),
-            ),
-            CodedPrediction::Compound(compound) => {
-                (Prediction::Compound(compound), LumaIntra::DC, None)
+        let prediction = coded.prediction();
+        let (intra_mode, single, compound) = match *coded {
+            CodedPrediction::Intra(intra_mode) => (intra_mode, None, None),
+            CodedPrediction::Single { reference, mv, .. } => {
+                (LumaIntra::DC, Some((mv, reference)), None)
             }
-        };
-        let compound = match *coded {
-            CodedPrediction::Compound(compound) => Some(compound),
-            _ => None,
+            CodedPrediction::Compound(compound) => (LumaIntra::DC, None, Some(compound)),
         };
         let is_inter = single.is_some() || compound.is_some();
         let still_skipped =
@@ -2859,14 +2872,9 @@ impl Av1Backend {
             self.code_luma(block, &prediction, is_inter, source, recon)
         };
         let cfl = self.choose_block_chroma(block, coded, intra_mode, is_inter, source, recon);
-        let chroma_prediction = cfl.as_ref().map_or_else(
-            || match *coded {
-                CodedPrediction::Intra(intra_mode) => Prediction::Intra(intra_mode),
-                CodedPrediction::Single { reference, mv } => Prediction::Inter { reference, mv },
-                CodedPrediction::Compound(compound) => Prediction::Compound(compound),
-            },
-            Prediction::ChromaFromLuma,
-        );
+        let chroma_prediction = cfl
+            .as_ref()
+            .map_or_else(|| coded.prediction(), Prediction::ChromaFromLuma);
         let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
         let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
         let mut residuals = [luma, u, v];
@@ -2981,7 +2989,7 @@ impl Av1Backend {
                 );
                 self.write_intra_modes(block, intra_mode, cfl);
             }
-            (FrameKind::Inter, CodedPrediction::Single { mv, .. }) => {
+            (FrameKind::Inter, CodedPrediction::Single { mv, filter, .. }) => {
                 self.writer.write_bool(
                     true,
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
@@ -2991,6 +2999,7 @@ impl Av1Backend {
                 let stack = self.stack_for(block);
                 let mode = self.choose_inter_mode(&stack, mv);
                 self.write_inter_mode(&stack, mv, mode);
+                self.write_interp_filter(block, filter, false, mode == InterMode::Global, info);
                 info.mv = mv;
                 info.mode = mode.block_mode();
                 info.mode_detail = InterRefs::single(secondary_ref).code();
@@ -3009,6 +3018,8 @@ impl Av1Backend {
                 );
                 let mode = self.choose_compound_inter_mode(&stack, compound.mvs);
                 self.write_compound_inter_mode(&stack, compound.mvs, mode);
+                let global = mode == CompoundInterMode::GlobalGlobal;
+                self.write_interp_filter(block, Av1Filter::Regular, true, global, info);
                 info.mv = compound.mvs[0];
                 info.mode = mode.block_mode();
                 info.mode_detail = InterRefs::LastLast2.code();
@@ -3091,6 +3102,8 @@ enum Prediction<'a> {
     Inter {
         reference: &'a Picture,
         mv: Av1Mv,
+        /// The block's interpolation filter (both directions).
+        filter: Av1Filter,
     },
     /// Behind a reference so the enum stays as small as the
     /// single-reference variants every other block uses.
@@ -3113,8 +3126,30 @@ enum CodedPrediction<'a> {
     Single {
         reference: &'a Picture,
         mv: Av1Mv,
+        /// The block's interpolation filter (both directions).
+        filter: Av1Filter,
     },
     Compound(&'a CompoundPrediction<'a>),
+}
+
+impl<'a> CodedPrediction<'a> {
+    /// The prediction every plane of the block uses (chroma may take `CfL`
+    /// instead).
+    fn prediction(&self) -> Prediction<'a> {
+        match *self {
+            Self::Intra(intra_mode) => Prediction::Intra(intra_mode),
+            Self::Single {
+                reference,
+                mv,
+                filter,
+            } => Prediction::Inter {
+                reference,
+                mv,
+                filter,
+            },
+            Self::Compound(compound) => Prediction::Compound(compound),
+        }
+    }
 }
 
 /// One plane's quantised residual for a block (levels in `Scratch`).
@@ -3167,6 +3202,10 @@ struct Scratch {
     /// Exact filtered prediction, untouched by forward/inverse transforms.
     luma_prediction: Vec<u8>,
     cached_luma: Option<CachedLuma>,
+    /// Luma predictions of the switchable filter search: the candidate
+    /// being tried and the best so far.
+    filter_trial: Vec<u8>,
+    filter_best: Vec<u8>,
     /// Whole-pel primary variance retained from planning, with no pixels.
     planned_luma: Option<(Block, Av1Mv, nc_dsp::Variance)>,
     /// Residual of the plane being coded, row-major.
@@ -3327,6 +3366,8 @@ impl Scratch {
     fn new() -> Self {
         Self {
             luma_prediction: vec![0; MAX_BLOCK_AREA],
+            filter_trial: vec![0; MAX_BLOCK_AREA],
+            filter_best: vec![0; MAX_BLOCK_AREA],
             cached_luma: None,
             planned_luma: None,
             residual: vec![0; MAX_BLOCK_AREA],
@@ -3894,6 +3935,15 @@ impl Av1Backend {
     /// Fixed-QP key-frame quantiser step relative to the inter step.
     fn key_step_scale(&self) -> f64 {
         f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR
+    }
+
+    /// Frame-level syntax chosen once per frame besides the quantizer: a
+    /// random chroma `delta_q` (random decisions) and the switchable filters.
+    fn choose_frame_syntax(&mut self) {
+        if let Some(random) = self.random.as_mut() {
+            self.frame_chroma_delta_q = random.chroma_delta_q();
+        }
+        self.switchable_filters = self.frame_switchable_filters();
     }
 
     fn is_secondary(&self) -> bool {
@@ -5965,7 +6015,12 @@ impl Av1Backend {
         block: &Block,
         prediction: &Prediction<'_>,
     ) -> Option<nc_dsp::Variance> {
-        if let Prediction::Inter { mv, .. } = prediction
+        // The engine planned with the regular filter.
+        if let Prediction::Inter {
+            mv,
+            filter: Av1Filter::Regular,
+            ..
+        } = prediction
             && let Some((cached, vector, stats)) = self.scratch.planned_luma
             && *block == cached
             && *mv == vector
@@ -5985,7 +6040,7 @@ impl Av1Backend {
         block: &Block,
         prediction: &Prediction<'_>,
     ) -> Option<nc_dsp::Variance> {
-        let Prediction::Inter { mv, .. } = prediction else {
+        let Prediction::Inter { mv, filter, .. } = prediction else {
             return None;
         };
         // The engine ranked candidates on its proxy of a held reference.
@@ -5998,7 +6053,7 @@ impl Av1Backend {
             .filter(|cached| {
                 cached.block == *block
                     && cached.mv == *mv
-                    && cached.filter == nc_dsp::Filter::Av1
+                    && cached.filter == inter::kernel(*filter)
                     && cached.secondary_ref == secondary_ref
             })
             .map(|cached| cached.stats)
@@ -6089,7 +6144,11 @@ impl Av1Backend {
                     .expect("block inside reconstruction");
                 cfl.predict(plane as usize - 1, &mut dst);
             }
-            Prediction::Inter { reference, mv } => {
+            Prediction::Inter {
+                reference,
+                mv,
+                filter,
+            } => {
                 let mut dst = recon
                     .plane_mut(plane)
                     .region_mut(x as isize, y as isize, n, n)
@@ -6105,6 +6164,7 @@ impl Av1Backend {
                         n,
                         *mv,
                         shift == 1,
+                        *filter,
                         &mut dst,
                     );
                     return;
@@ -6117,6 +6177,7 @@ impl Av1Backend {
                     n,
                     *mv,
                     shift == 1,
+                    *filter,
                     &mut dst,
                 );
             }
@@ -7969,6 +8030,7 @@ mod parameter_tests {
         let prediction = Prediction::Inter {
             reference: &reference,
             mv: Av1Mv::ZERO,
+            filter: Av1Filter::Regular,
         };
         let (_, split, leaves) = backend.code_luma(&block, &prediction, true, &source, &mut recon);
         assert!(split.split, "the ceiling split applies");
@@ -8029,6 +8091,7 @@ mod parameter_tests {
         let prediction = Prediction::Inter {
             reference: &reference,
             mv: to_av1_mv(mv),
+            filter: Av1Filter::Regular,
         };
         let stats = nc_dsp::Variance { sse: 99, sum: -7 };
         backend.cache_exact_luma(&block, mv, nc_dsp::Filter::Av1, &[47; 256], stats);
@@ -8039,6 +8102,7 @@ mod parameter_tests {
         let other_mv = Prediction::Inter {
             reference: &reference,
             mv: to_av1_mv(Mv { x: 1, ..mv }),
+            filter: Av1Filter::Regular,
         };
         assert_eq!(backend.cached_luma_stats(&block, &other_mv), None);
         backend.cache_exact_luma(&block, mv, nc_dsp::Filter::HevcLuma, &[47; 256], stats);
@@ -8047,6 +8111,7 @@ mod parameter_tests {
         let whole_pel = Prediction::Inter {
             reference: &reference,
             mv: to_av1_mv(Mv::ZERO),
+            filter: Av1Filter::Regular,
         };
         backend.reuse_planned_luma_stats(&block, Mv::ZERO, stats);
         assert_eq!(backend.known_luma_stats(&block, &whole_pel), Some(stats));
@@ -8133,6 +8198,7 @@ mod parameter_tests {
                 let prediction = Prediction::Inter {
                     reference: &reference,
                     mv: to_av1_mv(mv),
+                    filter: Av1Filter::Regular,
                 };
                 let mut expected = vec![0; n * n];
                 let mut dst = nc_common::PlaneViewMut::new(&mut expected, n, n, n).unwrap();
@@ -8144,6 +8210,7 @@ mod parameter_tests {
                     n,
                     to_av1_mv(mv),
                     false,
+                    Av1Filter::Regular,
                     &mut dst,
                 );
                 backend.cache_exact_luma(
@@ -8167,6 +8234,7 @@ mod parameter_tests {
                 let miss = Prediction::Inter {
                     reference: &reference,
                     mv: to_av1_mv(Mv { x: mv.x + 1, ..mv }),
+                    filter: Av1Filter::Regular,
                 };
                 backend.predict_plane(&block, PlaneIndex::Y, &miss, &mut recon);
                 let actual: Vec<_> = (0..n)

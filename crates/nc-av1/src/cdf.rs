@@ -27,8 +27,8 @@ use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_INTER_CDF, COMP_REF_TYPE_CDF, DELTA_Q_CDF,
     DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF, INTRA_INTER_CDF,
     KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    SPATIAL_PRED_SEG_TREE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF, UNI_COMP_REF_CDF, UV_MODE_CDF,
-    WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    SPATIAL_PRED_SEG_TREE_CDF, SWITCHABLE_INTERP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
+    UNI_COMP_REF_CDF, UV_MODE_CDF, WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 use nc_encoder::journaled_fields;
 use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
@@ -283,6 +283,8 @@ pub struct CdfContext {
     pub ref_mv: [Cdf<2>; 6],
     /// `drl_mode`, by `DrlCtxStack` context.
     pub drl: [Cdf<2>; 3],
+    /// `interp_filter`, by filter context (§8.3.2): switchable frames only.
+    pub interp_filter: [Cdf<3>; 16],
     /// `txfm_split` of inter transform trees, by `txfm_partition_context`.
     pub txfm_split: [Cdf<2>; 21],
     /// Intra `tx_depth`, by size category and neighbour context.
@@ -325,6 +327,7 @@ impl CdfContext {
             zero_mv: ZEROMV_CDF.cdfs(),
             ref_mv: REFMV_CDF.cdfs(),
             drl: DRL_CDF.cdfs(),
+            interp_filter: SWITCHABLE_INTERP_CDF.cdfs(),
             txfm_split: TXFM_PARTITION_CDF.cdfs(),
             tx_depth: TX_SIZE_CDF.cdfs(),
             delta_q: Cdf::new(DELTA_Q_CDF),
@@ -338,7 +341,7 @@ impl CdfContext {
 
 // The coefficient tables first: most of a trial's symbols are theirs.
 journaled_fields!(CdfContext, CdfState;
-    coeff, skip, partition, intra_inter, single_ref, new_mv, zero_mv, ref_mv, drl, mv,
+    coeff, skip, partition, intra_inter, single_ref, new_mv, zero_mv, ref_mv, drl, interp_filter, mv,
     compound_mode, comp_mode, comp_ref_type, uni_comp_ref, txfm_split, tx_depth, y_mode,
     uv_mode, angle_delta, cfl_sign, cfl_alpha, filter_intra, filter_intra_mode, kf_y_mode,
     delta_q, segment_id, use_wiener,
@@ -366,6 +369,7 @@ impl ResetCounters for CdfContext {
         self.zero_mv.reset_counters();
         self.ref_mv.reset_counters();
         self.drl.reset_counters();
+        self.interp_filter.reset_counters();
         self.txfm_split.reset_counters();
         self.tx_depth.reset_counters();
         self.delta_q.reset_counters();

@@ -3,9 +3,11 @@
 //! ([`predict_scaled`], §7.11.3.3 arbitrary reference scaling), followed by
 //! §7.11.3.4 block inter prediction.
 //!
-//! The frame header fixes `interpolation_filter = EIGHTTAP` (regular); the
-//! filtering itself is nc-dsp's `Filter::Av1` kernel (8-tap, or the 4-tap
-//! variant for 4-sample dimensions; 8-bit non-compound rounding). This
+//! A single-reference block predicts with its own filter family (regular
+//! unless the frame switches filters, `backend/interp_filter.rs`); compound
+//! blocks use `EIGHTTAP` regular. The filtering itself is nc-dsp's AV1
+//! kernels (8-tap, or the 4-tap variant for 4-sample dimensions; 8-bit
+//! non-compound rounding). This
 //! module positions its reference window. Reference samples outside the
 //! picture repeat the nearest edge sample (the spec's `Clip3` of reference
 //! coordinates): reconstructions carry edge-extended borders, and vectors
@@ -26,10 +28,22 @@ use crate::scaled_reference::scaled_window;
 /// Sub-sample positions per sample (`1 << SUBPEL_BITS`).
 const SUBPEL_SHIFTS: i32 = 16;
 
+/// The nc-dsp kernel of an 8-tap filter family (the kernels pick the
+/// family's 4-tap variant for 4-sample edges themselves).
+#[must_use]
+pub fn kernel(filter: Av1Filter) -> Filter {
+    match filter {
+        Av1Filter::Regular => Filter::Av1,
+        Av1Filter::Smooth => Filter::Av1Smooth,
+        Av1Filter::Sharp => Filter::Av1Sharp,
+        Av1Filter::Bilinear => unreachable!("the encoder never codes bilinear"),
+    }
+}
+
 /// Predict the `size`x`size` block at (`x`, `y`) of `reference` (a plane of
 /// the previous reconstruction, borders extended), displaced by `mv`, into
-/// `dst`. `subsampled` is true for the 4:2:0 chroma planes, whose vector is
-/// the luma vector at half the sample density.
+/// `dst` with `filter`. `subsampled` is true for the 4:2:0 chroma planes,
+/// whose vector is the luma vector at half the sample density.
 pub fn predict(
     dsp: &Dsp,
     reference: &Plane,
@@ -38,8 +52,10 @@ pub fn predict(
     size: usize,
     mv: Av1Mv,
     subsampled: bool,
+    filter: Av1Filter,
     dst: &mut PlaneViewMut<'_>,
 ) {
+    let kernel = kernel(filter);
     // Position in 1/16 samples of this plane (`(2 * mv) >> subX`).
     let shift = u32::from(subsampled);
     let pos_x = ((x as i32) << 4) + ((2 * i32::from(mv.col)) >> shift);
@@ -53,7 +69,7 @@ pub fn predict(
     let block = BlockSize::new(size, size).expect("square AV1 block size");
 
     if let Some(window) = reference.region(x0, y0, span, span) {
-        dsp.predict(Filter::Av1, block, &window, frac_x, frac_y, dst);
+        dsp.predict(kernel, block, &window, frac_x, frac_y, dst);
         return;
     }
     // The window leaves the extended border: gather it with clamped
@@ -61,7 +77,7 @@ pub fn predict(
     let view = reference.view();
     let last = (view.width() as isize - 1, view.height() as isize - 1);
     with_clamped_window(&view, (x0, y0), (span, span), last, |window| {
-        dsp.predict(Filter::Av1, block, window, frac_x, frac_y, dst);
+        dsp.predict(kernel, block, window, frac_x, frac_y, dst);
     });
 }
 
@@ -141,11 +157,12 @@ pub fn predict_scaled(
     size: usize,
     mv: Av1Mv,
     subsampled: bool,
+    filter: Av1Filter,
     dst: &mut PlaneViewMut<'_>,
 ) {
     let (origin, axes) = scaled_window(sizes, (x, y), mv, (subsampled, subsampled));
     let span = (axes.0.span(size), axes.1.span(size));
-    let filters = Av1Filters::both(Av1Filter::Regular);
+    let filters = Av1Filters::both(filter);
     let (last_x, last_y) = (reference_size.0 as isize - 1, reference_size.1 as isize - 1);
     let inside = origin.0 >= 0
         && origin.1 >= 0

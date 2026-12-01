@@ -510,6 +510,40 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
     }
 }
 
+/// Switchable interpolation filters (`av1.interp_switchable`, each
+/// candidate set, the exact and a cheap search gate; with a second
+/// reference so compound blocks code their filter too) decode to the
+/// reconstruction, and the search changes the stream.
+#[test]
+fn switchable_filters_decode_to_the_reconstruction() {
+    let coded = |params: &[(&str, f32)]| {
+        let mut settings = config(128, 64, 120, 4);
+        settings.params.set("refs.second", 2.0);
+        settings.params.set("refs.second_full", 1.0);
+        for &(name, value) in params {
+            settings.params.set(name, value);
+        }
+        coded_sequence(settings, None, 12)
+    };
+    let (fixed, _, _) = coded(&[]);
+    for params in [
+        &[("av1.interp_switchable", 1.0)][..],
+        &[("av1.interp_switchable", 2.0)],
+        &[("av1.interp_switchable", 3.0)],
+        &[
+            ("av1.interp_switchable", 2.0),
+            ("gate.interp_search_max_gain", 0.05),
+        ],
+    ] {
+        let (packets, recons, _) = coded(params);
+        assert_ne!(packets, fixed, "{params:?}");
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_picture(&decoder.decode(packet).unwrap(), recon);
+        }
+    }
+}
+
 #[test]
 fn layered_streams_and_their_operating_points_decode_exactly() {
     for layers in [2u8, 3] {
