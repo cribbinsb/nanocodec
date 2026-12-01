@@ -7,7 +7,7 @@ third-party request is the page-view count below.
 
 The results pages (`web/results/`, linked from the demo's masthead) are static
 too: plain SVG charts and tables drawn from `web/results/data/*.json`, which
-`python3 -m nceval.site` (run from `eval/`) generates from `docs/results`; never
+`python3 tools/bench/preview.py` writes from the benchmark reports; never
 edit the JSON by hand. `web/tests/results-pages.py` checks every figure they
 show against that data.
 

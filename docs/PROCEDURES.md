@@ -542,9 +542,9 @@ clippy failure whose diagnostics are all in files the candidate does not change,
 the base fails too (a direct merge), is printed loudly and does not refuse the landing; the
 verifier lists it for its owner.
 
-When a landing changes an input of the generated site data (`eval/nceval/site.py` `INPUTS`),
-land.sh regenerates `web/results/data/*.json` and the examples and commits them
-on top (author `land.sh`); nobody runs `nceval.site` by hand and nothing checks them for staleness.
+When a landing changes an example source the usage pages show (`eval/nceval/site.py` `INPUTS`),
+land.sh copies it into `web/docs/examples/` and commits that on top (author `land.sh`). The
+results pages' data is not regenerated at landing ("The results site").
 
 Everything else runs after landing in `tools/dev/land.sh --verify [streams|tests]` (the coordinator
 runs it; each part in its own worktree and target, skipped while already running, except that
@@ -600,26 +600,20 @@ trailer on a landed commit is checked by the coordinator.
 ### Release
 
 Everyday builds stay plain release builds. Only a published version gets
-profile-guided (PGO) builds, and the published charts change only at a
-release (owner, 2026-11-17: PGO is too slow for everyday builds). One driver
+profile-guided (PGO) builds (owner, 2026-11-17: PGO is too slow for everyday builds). The
+published results do not come from the release: they are the benchmark reports' (below,
+"The results site"). One driver
 makes a release, stage by stage; each stage is recorded in
 `~/nanocodec-data/release/vX.Y.Z[-dry]/state.json`, skipped when done,
 redone with `--from STAGE` (and every later one) or `--only STAGE`:
 
 ```sh
 python3 tools/release/release.py 0.3.0 [--commit SHA] [--pipe-clean]   # dry run (default)
-python3 tools/release/release.py 0.3.0 --real                          # tag, land, charts, mirror
+python3 tools/release/release.py 0.3.0 --real                          # tag, land, mirror
 python3 tools/release/release.py 0.3.0 --real --yes-publish --from crates   # uploads: the owner's word only
 ```
 
-**Legacy chart timing (pre-BP-3):** the release chains and chart refreshes in this section and
-in "Results charts" time on c8a.large, c6a.large and c8g.large with the old tools. Results under
-the current procedure come from `tools/bench` on c8i.2xlarge and c8g.2xlarge spot
-([benchmark-procedure.md](benchmark-procedure.md) section 2); the old tools are not BP-3.
-
-Owner decisions (2026-11-17): at a release, the CBR chart timing may upload
-the three private chart-timing clips to the rented timing machines (c8a, c6a,
-c8g), as chart refreshes already do; PGO trains on four local cuts (never
+Owner decisions (2026-11-17): PGO trains on four local cuts (never
 redistributed: Xiph derf until 2026-11-23, then the NASA/NOAA training set of
 `eval/clipset/pgo_training_2026-11-23.json`, since 2026-12-01 eight cuts of
 `eval/clipset/pgo_training_2026-12-01.json`); the GitHub tag goes on its own public
@@ -628,10 +622,8 @@ next version is 0.3.0. Crate publish and GitHub uploads still need the
 owner's explicit yes for each release.
 
 Independent stages run side by side (`STAGE_NEEDS`): crates and github
-start once the PGO builds are checked, beside the charts; publish waits for
-all three. The plan prints when each stage should end and refuses a run
-over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
-`CHART_CHAIN_MINUTES` stops it.
+start once the PGO builds are checked; publish waits for both. The plan prints when each
+stage should end and refuses a run over `MAX_RELEASE_MINUTES`.
 
 Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` runs syntax stress since 2a196c2c5; the suites below it does not):
 - the base passed both verify halves (`run/verified-history`; pass it as `--commit`: the
@@ -653,11 +645,6 @@ Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` runs synta
   `eval/results/`).
 
 Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
-- **A failed chart command is announced at once**: `== charts chain NAME FAILED: LOG`
-  in the run log and on stderr when it fails (0.5.0: a chain that died at 14:17 was
-  reported at 16:28), then retried once after `CHAIN_RETRY_WAIT_S` (log
-  `charts-NAME-retry.log`; `--no-chain-retry` turns it off). The other chains go on;
-  the stage fails at the end naming every failed chain.
 - **Rented throughput machines fall back**: an encode or scoring session
   (`aws_heldout_chart.py run` / `score-cloud`) whose type has no spot capacity in any
   zone, or that the spot quota refuses, tries the next of
@@ -672,8 +659,8 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
 - **A chart's rented measure is a fleet of small sessions** (`tools/dev/heldout_fleet.py`,
   after 0.6.0 lost a 105-clip scoring session to a spot reclaim and its failed
   checkpoint download): the clips with work go in lanes (about `--lane-minutes` 10 of
-  box work each, at most `--boxes` side by side, one wave; the history page's slice
-  clips in lanes of their own, first), each lane `aws_heldout_chart.py run --clip-list`
+  box work each, at most `--boxes` side by side, one wave; `--first` clips in lanes of
+  their own, first), each lane `aws_heldout_chart.py run --clip-list`
   then `score-cloud --clip-list` on a c7a.24xlarge. Finished encodes and results come
   back every minute (`Session.pulling`), so a lost box costs minutes; the fleet sees the
   session end and relaunches that lane at once (both tools skip what is done), and a
@@ -697,10 +684,6 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
   object on every run); a tag already on origin on the same tree is kept, and the
   release created only if missing (0.5.0's resume pushed a second tag object,
   refused). A tag on another tree stops the stage.
-- **The charts pre-flight** measures `work/` afresh before refusing (the shared size
-  cache can be 30 min old: 0.5.0's still said 75 GiB after a prune), and asks only the
-  share of `CHARTS_WORK_HEADROOM_GIB` of the chains with data-writing commands left
-  (none when only renders, merges, the site and the landing remain).
 
 1. **commit.** The base is the newest integration commit that passed both
    parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
@@ -732,176 +715,60 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    `jperf.py`) are recorded. WASM stays a plain build: PGO needs the profile
    run on its target, and `tools/web/build.sh` builds the browser module as
    before.
-3. **charts.** `--real`: in a worktree of the integration head,
-   `docs/results/release.json` names the release (the site's speed captions
-   then read "release X.Y.Z, PGO build (commit)": `nceval.site.build_label`).
-   The commands run in chains side by side, each in order and resumable (a
-   finished command is recorded in the state file and skipped on resume), so
-   the stage takes as long as its slowest chain (owner, 2026-11-18):
-   - **main:** from the release commit, its scoring build on the build box
-     (`tools/dev/binary_for.sh`) and `chart_refresh.py COMMIT --families all
-     --metrics-only`: every point of the chart (ours, the references and both
-     zero lines, ladder and low rungs) encoded and scored on rented machines
-     (`aws_heldout_chart.py run` / `score-cloud` over the VAL clips as a
-     clip-set file, raw .yuv taken byte for byte; the results land in this
-     PC's point cache under the identities a local measure gives them: 440
-     points agreed with a local run, 2026-11-21, frame sizes identical, scores
-     at noise level); after the PGO builds `chart_refresh.py COMMIT --families
-     all --pgo`, which finds them cached, plans the timing commands on the
-     build box and re-times on c8a and the Jetson (`--pgo` times
-     `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
-     directories, placed by stage 2, and never builds them). `release.py
-     --local-charts` runs 0.5.0's local commands instead (the zero lines by
-     `nceval.chart measure`, the refresh's measure and plan on this PC);
-   - **each clip-set chart:** every results-site chart view on a clip set of
-     its own (`nceval.site.CHART_VIEWS`, published or not: held-out fresh, all
-     held-out, VC-1K), so a new view cannot be missed; sets that share clips
-     run in one chain, the largest first, so the smaller finds its points
-     cached (`chart_refresh.clipset_chains`). Its refresh measures every point
-     its render reads (our changed families, the zero lines, references and
-     tuned side points where missing) in a fleet of small sessions
-     (`heldout_fleet.py`: `release.CLIPSET_CLOUD_BOXES` boxes side by side, the
-     main chart `MAIN_CLOUD_BOXES`, together within eu-north-1's quota), then
-     renders, also against x264 `--tune psnr`. These
-     chains measure quality only, so they start with the commit and run
-     beside the PGO builds; the timing chains wait for them;
-   - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
-     `anchor_chart_timing.py merge --update` into the series' record;
-   - **each Fixed QP sample view** (`nceval.site.SAMPLE_QP_VIEWS`: held-out
-     fresh, VC-1K): after the PGO builds, our families' quality on the x86
-     PGO build by `nceval.fixedqp gap --clipset` in parts side by side, each on
-     a rented box (`aws_measure.py`; on this PC with `--local-charts`), `site --keep-references` (the references' rows stay: cached
-     points, unchanged code), then their c8a timing on those encodes
-     (`fixedqp_timing.py plan-pool/run/record/merge`);
-   - **Fixed QP lens on c8a, c6a, c8g and the Jetson:** our encoders by
-     `fixedqp_timing.py plan/run|run-jetson/record/merge`, SVT-AV1
-     M10/M12/M13 beside them as the same-session check; the Jetson at two of
-     the six quantizer points (`--points 27,42`), as its series always was.
-
-   Then the site data, committed and landed. A dry run prints the whole
-   refresh (`chart_refresh --dry-run`, `aws_timing --dry-run`) and runs a
-   pipe-clean into the release directory only: the lens timing of
-   `nanocodec-av1@fast` on Johnny on all four machines and the Jetson's CBR
-   timing of one family (chart_refresh's own code, stream check included).
-   The CBR chart's timing clips are private: they reach rented machines only
-   in a real release, as chart_refresh already does. The Fixed QP lens's
-   quality (the overview's headline chart) is its own chain after the PGO
-   builds: every lens row of ours (each encoder in each of its columns,
-   `nceval.ctc lens-variants`; 0.4.0: 49 variants) coded by `nceval.ctc
-   local` on the x86 PGO build on the build box, seven slots side by side,
-   compared here and written into `web/results/data/fixed-qp-lens.json` and
-   its CSV (`nceval.ctc lens-rows`; the references' rows stay).
-
-   **The Fixed QP views' method** (`qp`, `qp-fresh`, `qp-vc1k`; results audit
-   2026-11-23, finding 5):
-   - *Zero line:* x264 medium `--tune zerolatency,psnr` at fixed QP on all three
-     (the CBR charts' tuned zero). Lens: its curve is `nceval.ctc local --encoder
-     x264-medium --x264 psnr-qp` (curve `x264-medium+psnr`), every row is re-based
-     on it by `nceval.ctc compare --anchor x264-medium+psnr --stored-tests <every
-     reference> --json C` then `lens-rows --anchor x264-medium+psnr --compare C
-     [--build B]` (refuses if any row lacks a comparison; the anchor gains a zero
-     row); its speed is `fixedqp_timing.py plan --encoders x264-medium+psnr,...`.
-     Sample views: `nceval.fixedqp gap --clipset ... --pairs x264-medium~psnr:<each>`.
-   - *Metric:* each view opens on BD-PSNR-YUV, 6:1:1 of the frame-averaged
-     planes (`nceval.metrics.weighted_yuv`), with J beside it and BD-PSNR-Y
-     (lens: the JVET form's frame-averaged `Y-fa`; samples: the mean of the
-     cached per-frame luma PSNR). The lens also shows the AOM CTC's Weighted
-     (0.92 Y + 0.04 U + 0.04 V of the per-plane BD-rates), which is not 6:1:1.
-   - *Constant QP:* the lens column `constant` is ours with `--param
-     rate.constant_qp=1` (crates/nc-encoder/src/constant_qp.rs: no QP cadence,
-     layer ladder, key-frame offset or block offsets), coded for every preset
-     at each release (`lensrows.RELEASE_COLUMNS`). It is the flat row: libaom
-     and libvpx are pinned the same way (`--min-q = --max-q`, AQ off); x264 and
-     x265 at `--qp` keep their default `--ipratio`, SVT-AV1 at `--rc 0` its
-     own key offset. The chart plots the `profile` column; the Fixed QP page
-     shows all four. A release older than the switch (0.6.0, 207745d7) codes
-     the column on a later build: `lens-rows --build 207745d7 --column-build
-     constant=<commit>` records it, and the captions name both builds.
-   - *One clip set per view:* `nceval.fixedqp site` scores every family on the
-     clips where every pair it is given has a BD-J (`common_clips`, the CBR
-     charts' rule) and lists the others under `excluded`; so give it every
-     family's gap run, references included (`--keep-references` refuses an
-     older record on other clips). A point of an older record scored on fewer
-     clips than its view is flagged (hollow, off the front).
-4. **crates.** The release tree's `tools/release/publish_crates.sh`: its
+3. **crates.** The release tree's `tools/release/publish_crates.sh`: its
    dry run on the build box unless `--yes-publish`, which publishes from this
    PC's `cargo login`. crates.io carries source, so PGO never reaches crate
    users; the CHANGELOG draft and the crate README say so.
-5. **github.** Per architecture a tarball (PGO `nanocodec`, `libnanocodec.a`,
+4. **github.** Per architecture a tarball (PGO `nanocodec`, `libnanocodec.a`,
    `libnanocodec.so`, `include/nanocodec.h`), `SHA256SUMS`, the notes (the
    CHANGELOG section and a build note) and `upload.sh` (push the tag, `gh
    release create --verify-tag`), in `release/vX.Y.Z/github/`. The tag names a
    public commit: the release tree minus the internal docs (`publish_public.py`'s
    filter), parented on `refs/heads/public` and reachable from the tag alone,
    so public `main` is untouched. Run only with `--yes-publish`.
-   **The history page's frame** (web/results/history.html, not a release.py stage: a manual
-   step after the charts stage and before publish). The page is append-only (owner,
-   2026-11-21): its stored frames are never re-measured, and a new frame is computed alone on
-   the basis they recorded (the 28-clip slice, the 14 clips with low rungs, none left out),
-   then appended (`tools/dev/history_chart.py`). Its quality points are the release's
-   held-out fresh chart's: read through that chart's build record, after the charts stage. Only
-   what that chart does not measure goes on a rented machine (low rungs on basis clips that the
-   chart's rule does not give them). Its fps is the commit's plain release build (every frame's
-   kind; the release's own timing is PGO), timed on four c8a.large with the chart's plan
-   after the pgo stage:
-
-   ```sh
-   python3 tools/dev/history_chart.py add-day --day DATE --commit R --label X.Y.Z \
-       --record docs/results/bd-vs-speed-independent_fresh_2026-11-13-builds.json \
-       --binary ~/nanocodec-data/release/builds/R/x86_64/plain/nanocodec
-   ```
-
-   It writes web/results/data/history.json and docs/results/history-DATE/ (README, PNGs,
-   GIF, MP4); add DATE's line to captions.json first. Commit those files, and the publish
-   stage carries the page. `--out DIR` writes a scratch copy instead, and `--dry-run` prints
-   the sessions. It fails on a missing point, a changed basis, or references recomputed
-   from the store that differ from the stored ones.
-6. **publish.** `--real`: the mirror (`overnight` ref, `mirror.py`,
+   **The History page's frame** (not a release.py stage): each frame is a BP-4 benchmark
+   report of one day's build on the fast subset ([benchmark-procedure.md](benchmark-procedure.md)
+   section 14); a release's frame is added like any report ("The results site", below).
+5. **publish.** `--real`: the mirror (`overnight` ref, `mirror.py`,
    `publish_public.py`) and the site (`tools/web/publish.sh` from
-   `worktrees/demo-publish`). Dry run: `publish_public.py --dry-run`.
+   `worktrees/demo-publish`: web/, the results pages and their data included). Dry run: `publish_public.py --dry-run`.
 
-**Between releases** charts are not refreshed: a landing that changes a
-preset or speed changes no chart, timing record or README figure until the
-next release re-measures them all. Measurements for decisions (screens,
-ledger, `fixedqp_timing.py` probes into scratch records) go on as before.
+### The results site
 
-**The other results pages** (decoders, the browser tables, SVC, rate-control cost, the window
-comparison, hardware encoders) are not re-measured by `release.py`. Each caption says when, on
-which build (with its crate version: `nceval.site.build_label`), on which machines and against
-which references it was measured, from `docs/results/provenance.json`, which every re-measure
-updates; `python3 -m nceval.site --check` fails for a page, or a chart view, without that record.
-Decoder speed: `tools/dev/decoder_speed.py` (its docstring has the Jetson and x86 commands) into
-`docs/results/decoder-speed-DATE/` (`x86.json`, `jetson.json`, `streams.tsv`).
+One generator, one location. The results pages are `web/results/*.html` and `*.js`; their data
+is `web/results/data/*.json`, written by `python3 tools/bench/preview.py` from the benchmark
+reports (`~/nanocodec-data/bench/bp4-prep/reports/<dataset>-<machine>.json`, tools/bench/report.py;
+[benchmark-procedure.md](benchmark-procedure.md) sections 8-9 and 14) and committed. Nothing
+else writes there and no landing regenerates it. To add a report: run `preview.py`, check
+the pages locally (`python3 -m http.server -d web`, then `/results/`) and
+`python3 web/tests/results-pages.py` (every figure a page shows is in its data), commit
+the data and land it; `tools/web/publish.sh` publishes it with the rest of `web/`. The
+pages type no figure of their own (eval/tests/test_site.py). Decoder speed:
+`tools/dev/decoder_speed.py` into `docs/results/decoder-speed-DATE/`, which
+`tools/bench/preview_decoders.py` reads. The pre-BP-3 charts, their tools
+(`chart_refresh.py`, `nceval.chart render`, the old history and Fixed QP pages) and their
+records in `docs/results/` are no longer published.
 
-**Costs and times of 0.3.0** (real release, 2026-11-18, base 1f85eff44; AWS $7.05 in
-all, every session terminated and in the ledger). The charts stage then ran its commands
-one after another and was resumed five times for tooling fixes; the chains and the
-Jetson's two lens points came after it:
+**Costs and times of 0.3.0** (real release, 2026-11-18, base 1f85eff44; its charts stage,
+since retired, is left out):
 | stage | where | wall time | cost |
 |---|---|---|---|
 | commit (+ landing) | PC | 0.1 min (+1.6 min land.sh) | - |
 | pgo, x86_64 | build box | 23.5 min | box slot minutes |
 | pgo, aarch64 | Jetson, -j4 | 30.7 min (stage 34.0 min, both side by side) | - |
 | pgo, identity | PC / Jetson | 1.6 min (297 streams) / 2.6 min (99) | - |
-| charts, main | PC + c8a + Jetson | zero lines 0.6, refresh 16.2 (measure 3.5, c8a timing 5.2, Jetson CBR timing 15.4 side by side) | ~$0.1 |
-| charts, held out fresh / all | rented c7a.metal | zero lines coded 8.2 / 8.6 and scored 15.1 / 14.2 (one-off XPSNR backfill), refresh 18.0 / 31.3, PSNR render 2.5 / 3.7 | ~$5.5 with the failed first attempts |
-| charts, CBR c6a / c8g | AWS | 24.9 / 18.8 min | ~$0.1 |
-| charts, lens c8a / c6a / c8g | AWS | 18.4 / 29.0 / 24.2 min | ~$0.3 |
-| charts, lens Jetson | Jetson timing lock | 92 min at all six quantizer points (2,016 encodes); two points (now) are about a third | - |
-| charts, stage | | 183 min as run (serial, resumed); ~46 min expected with the chains | |
 | crates, dry run | build box | 2.2 min | slot minutes |
 | github files | PC | 0.4 min | - |
 | publish (mirror + site) | PC, GitHub Pages | 5.3 min | - |
 
-`release.py` prints this plan (`STAGE_MINUTES`, `CHART_CHAIN_MINUTES`) before it runs and
-refuses a total over 90 min without `--over-budget` (owner, 2026-11-18); a full real
-release is expected at ~92 min, the Jetson's lens chain the slowest. PGO over plain on
+`release.py` prints this plan (`STAGE_MINUTES`) before it runs and
+refuses a total over 90 min without `--over-budget` (owner, 2026-11-18). PGO over plain on
 the Jetson (AV1 Fast, 60 frames, 600 kbps, crowd_mot17_09, the full six-codec profile):
 3.04 % fewer instructions, 4.59 % fewer cycles. The release commit's lockfile is
 regenerated for every workspace member (`cargo update --workspace --offline`) and checked
 with `cargo metadata --locked` over every package: 0.3.0's first cut, b33ba3bb, listed
 nc-checkasm at 0.2.0. Its retag c7cf9cd8 changes only Cargo.lock, so it ships b33ba3bb's
-binaries, which the charts timed (`reuse_binaries`: never a rebuild for a lockfile or
+binaries (`reuse_binaries`: never a rebuild for a lockfile or
 docs-only change; the release notes name the binaries' commit).
 
 **PGO training (2026-12-01, owner question "do we use the right training?").** The
@@ -1678,35 +1545,22 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
     is 5).
   - *(Legacy, pre-BP-3: the speed series below are the old charts' machines; BP-3.10 times on
     c8i.2xlarge, benchmark-procedure.md section 2.)*
-  - `tools/dev/fixedqp_timing.py` times the site's Fixed QP charts on their own encodes: the lens's command lines
-    (`plan`) or a held-out `nceval.fixedqp gap --clipset` run's (`plan-pool`). It runs them on c8a.large
-    instances side by side (`run`, one encode at a time on core 1, sequences packed per instance) or on the
-    Jetson's timing core under its lock (`run-jetson`), and writes the site's record (`record`). To re-time only
-    the encoders a change touched, plan them (with SVT M10/M12/M13 as a same-session check), `record` that plan to
-    a scratch file and `merge --encoders` the changed ones into the site's record (each keeps its build;
-    2026-11-17: 7 points, 3 instances, $0.06). 2026-11-16: the
-    full lens (44 encoders x 12 sequences x 6 quantizers, HM at 2) on 21 instances in about 40 min wall; all
-    c8a timing that day cost $0.84.
-  - **Server Arm (Graviton4), the site's third speed series** (2026-11-17,
-    [graviton-speed-2026-11-17.md](results/graviton-speed-2026-11-17.md)): the same two tools on `c8g.large`
+  - **Server Arm (Graviton4), the old site's third speed series** (2026-11-17,
+    [graviton-speed-2026-11-17.md](results/graviton-speed-2026-11-17.md)): aws_timing.py on `c8g.large`
     (2 Neoverse V2 cores, no SMT, eu-west-1, on demand), with the Jetson's aarch64 builds: our chart build from
     the board (`nceval.jetson.ensure_build`, copied here) and its references copied into
-    `~/nanocodec-data/anchors/aarch64/bin`. Lens: `fixedqp_timing.py plan --machine graviton --binary B
-    --expect-version "$(ssh $NC_JETSON B --version)"` (HM and VVenC have no aarch64 build: leave them out),
-    then `run` and `record` as on x86. CBR chart: `aws_timing.py --instance-type c8g.large --binary B
+    `~/nanocodec-data/anchors/aarch64/bin`.
+    CBR chart: `aws_timing.py --instance-type c8g.large --binary B
     --tools-dir ~/nanocodec-data/anchors/aarch64/bin --expect-version ... --repeats 1 --points ...` in a few
     sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c8g.large, one pair at a time'
-    --build C` into `docs/results/bd-vs-speed-timing-graviton.json`, which the site reads directly
-    (`nceval.site.cbr_fps`). The held-out Fixed QP view is not timed there (its clips are private).
-  - **x86 without AVX-512 (Zen 3), the site's fourth speed series** (2026-11-17,
-    [zen3-speed-2026-11-17.md](results/zen3-speed-2026-11-17.md)): the same two tools on `c6a.large`
+    --build C` into `docs/results/bd-vs-speed-timing-graviton.json`.
+  - **x86 without AVX-512 (Zen 3), the old site's fourth speed series** (2026-11-17,
+    [zen3-speed-2026-11-17.md](results/zen3-speed-2026-11-17.md)): aws_timing.py on `c6a.large`
     (`aws_timing.ZEN3_MACHINE`: EPYC 7R13, AVX2 only, eu-west-1, on demand) with one x86 release build of
     ours and the x86 references. Its two vCPUs are one core's SMT threads: the timed thread runs on vCPU 1
     (`aws_timing.TIMED_CPUS`) beside the system's vCPU 0, and the platform note says so. The readiness stage
-    records that our binary refuses `NC_DSP_ISA=avx512` and SVT-AV1's selected asm level. Lens:
-    `fixedqp_timing.py plan --machine zen3 --binary B --thin hm-ldp:27,42` (NC_NANOCODEC_BIN the build's
-    directory), `run`, `record`; `plan-from --from THAT --machine x86 --encoders ...` times the same jobs on
-    c8a. CBR chart: `aws_timing.py --instance-type c6a.large --binary B --repeats 1 --points ...` in about 8
+    records that our binary refuses `NC_DSP_ISA=avx512` and SVT-AV1's selected asm level.
+    CBR chart: `aws_timing.py --instance-type c6a.large --binary B --repeats 1 --points ...` in about 8
     sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c6a.large, Zen 3, one pair at
     a time' --build C` into `docs/results/bd-vs-speed-timing-zen3.json`.
 - **CPU A/B on rented cores (the benchmark's timing machines since 2026-11-24, BP-3.10;
@@ -1870,7 +1724,7 @@ get the same treatment as far as their own build systems go (results audit
   the pages print and `eval/tests/test_reference_builds.py` checks covers every
   reference family on every timed machine.
 - **One switch:** `nceval.config.REFERENCE_BUILDS` names the build each timing
-  machine uses (`aws_timing.py`, `fixedqp_timing.py`, `release.py`). Quality encodes
+  machine uses (`aws_timing.py`, `release.py`). Quality encodes
   on x86 run the same build (`nceval.config.quality_reference`, QUALITY_MACHINE:
   `cbr.anchor_tool` and the openh264 driver), so each reference's quality and speed
   come from one binary: x264 medium codes different bytes on the rebuilt binary,
@@ -2093,7 +1947,7 @@ together).
   -dJ / ((1 + J_rung / 100) · 100 · dln CPU) with the chart's BD-J against x264 and
   c8a fps, so moving along the front scores 0. The table is checked in
   (`eval/configs/front_k.json`; `python3 -m nceval.front_k show`), regenerated by
-  `history_chart.py report` and after a preset change (`nceval.front_k generate`),
+  a benchmark report after a preset change (`nceval.front_k generate --report`),
   and its source and date are printed in every screen report. It may only come from
   a frame whose fps time the chart's CBR encodes (history `timing_rate_mode: cbr`,
   not chained by paired timing to a fixed-QP frame): `generate` refuses any other
@@ -2156,14 +2010,6 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
 - **Tune finalists:** a long-window finalist L3 is judged at every share, its x86 CPU
   per share from callgrind with the key amortised over the share's period
   (`tune_pool.share_dcpu`), the rented cores' Arm change (one share) beside it.
-- **History chart:** each frame from 2026-11-22 also carries the 1/300 view
-  (history.json `key_share_300`; `tools/dev/history_chart.py share-points`, `share-time`,
-  `share-report` with `--record`, `--baseline-record` (every family on the 0.6.0 build),
-  `--binary`, `--baseline`). The frame's build and the baseline are both scored on 900 f
-  with a key every 300, and timed paired on one zen5 core in CBR at both shares
-  (`aws_cpu_ab.py --key-shares`). The fresh slice has no clip that long, so its 9 clips are
-  long tuning-pool clips (2 a class), not held out, and its fps are CPU time, not the
-  chart's timing.
 - **Not yet on the basis:** the tuner's callgrind CPU (`tune.instruction_cost`) prices a
   periodic key by the first frame, at fixed QP; the history chart's main view stays 150 f
   with one key (no periodic key), its stored frames timed at fixed QP while their
@@ -2239,10 +2085,7 @@ the lens (`nceval.ctc`), `nceval.fixedqp gap`, the held-out charts and the
 release take their default families from it; `--families` is only a subset
 (`chart_refresh.py COMMIT --families all` refreshes every shipped preset and
 adds a new one to the chart's build record). A new preset file therefore
-needs no other edit to be plotted. `python3 -m nceval.site --check` fails
-when a view lacks a shipped preset that `docs/results/not-measured.json` does
-not list with a reason (or lists one the view has since measured);
-`eval/tests/test_plotted.py` guards the list itself.
+needs no other edit to be plotted; `eval/tests/test_plotted.py` guards the list itself.
 
 - **Default** (`medium`) is the quality point: k its front slope, guards unchanged, no CPU cap.
 - **Fast** (`fast`) is the speed point: HEVC/AV1 Fast ≤ SVT M12 `--rtc` CPU on the

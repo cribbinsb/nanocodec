@@ -14,16 +14,17 @@ repository history.
 
 The current results are the benchmark procedure's (BP-4, CBR only; [benchmark-procedure.md](../benchmark-procedure.md)):
 the interactive pages at **https://cribbinsb.github.io/nanocodec/results/** (overview, by codec, rate
-compliance, method, history), built from the procedure's reports by `tools/bench/preview.py` with the pages in
-`tools/bench/pages/`, and the README's figures and chart (`tools/bench/readme_chart.py`), from the same reports.
+compliance, method, history), the pages in `web/results/` and their data in `web/results/data/`, written from the
+procedure's reports by `tools/bench/preview.py`, and the README's figures and chart (`tools/bench/readme_chart.py`),
+from the same reports.
 
 ## Earlier records
 
 The files in this directory are the dated records of the measurements before BP-4: the pre-BP-3 CBR charts,
 the withdrawn Fixed QP comparison, speed on the earlier timing machines, buffer use, rate-control cost,
 spatial scalability, decoder and browser speed, and conformance. Their pages (speed, buffer, Fixed QP, SVC,
-clips, yardsticks, rate control) are no longer published; `python3 -m nceval.site` still renders their data
-into `web/results/data/*.json`. Each record names its build and date.
+clips, yardsticks, rate control) and their generator were retired on 2026-12-01. Each record names its build
+and date.
 
 | What | Data here |
 |---|---|
