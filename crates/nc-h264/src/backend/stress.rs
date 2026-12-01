@@ -270,6 +270,7 @@ impl H264Backend {
     ) -> (MbChoice, ResidualSkip) {
         let (x, y) = (block.x, block.y);
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
+        let range = self.mv_range;
         let random = self.random.as_mut().expect("random decisions enabled");
         let rng = &mut random.rng;
         let (mut partition, mut mvs) = (MbPartition::P16x16, [mv; 4]);
@@ -284,8 +285,15 @@ impl H264Backend {
                     sub_vectors[y8 * 2 + x8]
                 };
                 if rng.chance(SAME_VECTOR_CHANCE) {
-                    vector.x += rng.symmetric(VECTOR_JITTER) as i16;
-                    vector.y += rng.symmetric(VECTOR_JITTER) as i16;
+                    let x = i32::from(vector.x) + rng.symmetric(VECTOR_JITTER);
+                    let y = i32::from(vector.y) + rng.symmetric(VECTOR_JITTER);
+                    // Only a perturbation the level's range codes (Table A-1).
+                    if range.contains(x, y) {
+                        vector = Mv {
+                            x: x as i16,
+                            y: y as i16,
+                        };
+                    }
                 }
                 for qy in y8..y8 + h8 {
                     for qx in x8..x8 + w8 {

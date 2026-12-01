@@ -1,10 +1,11 @@
-//! The H.264 [`CodecBackend`]: IDR pictures of `I_16x16` DC macroblocks and
-//! P pictures of `P_L0_16x16`, `P_Skip` and `I_16x16` macroblocks, each with
-//! one slice, CABAC, and the deblocking filter on.
+//! The H.264 [`CodecBackend`]: IDR pictures of intra macroblocks and P
+//! pictures of partitioned `P_L0` macroblocks, `P_Skip` and intra ones,
+//! each picture one slice (CABAC or CAVLC) with the deblocking filter
+//! controlled per frame.
 //!
 //! Per frame one access unit: SPS + PPS + IDR slice for key frames (NAL
-//! unit types 7, 8, 5; parameter sets have constant ids and content), a
-//! non-IDR P slice (type 1) otherwise, predicted from the previous picture.
+//! unit types 7, 8, 5), a non-IDR P slice (type 1) otherwise, predicted
+//! from the references the layer structure keeps (`references`).
 //! The engine walks 16x16 "superblocks", which are exactly the macroblocks in
 //! raster (= decoding) order.
 
@@ -24,7 +25,7 @@ use nc_encoder::{
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
-use crate::cavlc::CavlcEncoder;
+use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
@@ -471,6 +472,8 @@ pub struct H264Backend {
     cabac: Option<CabacEncoder>,
     /// The slice's CAVLC writer in CAVLC streams (`h264.cavlc`).
     cavlc: Option<CavlcEncoder>,
+    /// The last CAVLC slice's store, for the next one.
+    cavlc_scratch: CavlcScratch,
     /// CABAC bin costs by probability state, for pricing macroblocks.
     bin_costs: BinCosts,
     access_unit: Vec<u8>,
@@ -1256,10 +1259,6 @@ impl H264Backend {
         predicted: PredictedVectors,
         pred: &mut Prediction,
     ) -> (MbChoice, ResidualSkip, Option<Motion>) {
-        let unsplit = MbChoice::Inter {
-            partition: MbPartition::P16x16,
-            mvs: [mv; 4],
-        };
         // A cached prediction belongs to one macroblock of this frame (the
         // cache is cleared per frame), so position and vector identify it.
         let exact = self.exact_luma.take().filter(|cached| {
@@ -1273,6 +1272,30 @@ impl H264Backend {
         }
         let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         let zero16 = self.screen_luma((x, y), zero16, self.quantizers.inter_zero_luma_limit());
+        self.choose_predicted_inter(
+            (source, reference),
+            (x, y),
+            (mv, sub_vectors),
+            predicted,
+            (pred, zero16),
+        )
+    }
+
+    /// [`Self::choose_inter`] once the 16x16 prediction at `mv` is in
+    /// `pred` and its residual skips (screened, [`Self::screen_luma`]) are
+    /// `zero16`.
+    fn choose_predicted_inter(
+        &mut self,
+        (source, reference): (&Picture, &Picture),
+        (x, y): (usize, usize),
+        (mv, sub_vectors): (Mv, Option<[Mv; 4]>),
+        predicted: PredictedVectors,
+        (pred, zero16): (&mut Prediction, ResidualSkip),
+    ) -> (MbChoice, ResidualSkip, Option<Motion>) {
+        let unsplit = MbChoice::Inter {
+            partition: MbPartition::P16x16,
+            mvs: [mv; 4],
+        };
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
@@ -1444,6 +1467,10 @@ impl H264Backend {
             // here is its best vector, whose SATD sets the gate.
             let mut lowest = cost;
             let (mv, refined) = rd_refine_vector(start, cost, walk, |mv| {
+                // A step past the level's range (Table A-1) cannot be coded.
+                if !self.mv_range.contains(i32::from(mv.x), i32::from(mv.y)) {
+                    return None;
+                }
                 let candidate = with(mvs, mv);
                 if !self.refresh_allows_quadrants(block.x, &candidate) {
                     return None;
@@ -1833,6 +1860,7 @@ impl H264Backend {
         let predicted = self.predicted_vectors(block);
         let zero =
             inter_residual_skip_views(&self.dsp, source, pos, (&luma, &chroma), &self.quantizers);
+        let zero = self.screen_luma(pos, zero, self.quantizers.inter_zero_luma_limit());
         // The exact-ranking cache holds this whole-sample prediction at
         // best: the reference blocks themselves.
         self.exact_luma.set(None);
@@ -1861,8 +1889,15 @@ impl H264Backend {
             };
             return Some((unsplit, zero, None));
         }
-        // The skip vector with a residual: the split search decides.
-        Some(self.choose_inter(source, reference, pos, mv, sub_vectors, predicted, pred))
+        // The skip vector with a residual: the split search decides, from
+        // the prediction and skips already in hand.
+        Some(self.choose_predicted_inter(
+            (source, reference),
+            pos,
+            (mv, sub_vectors),
+            predicted,
+            (pred, zero),
+        ))
     }
 
     /// Trellis quantisation (`quant.trellis`) of the coded residual in
@@ -2979,6 +3014,7 @@ impl CodecBackend for H264Backend {
             idr_pic_id: 0,
             cabac: None,
             cavlc: None,
+            cavlc_scratch: CavlcScratch::default(),
             bin_costs: BinCosts::new(),
             access_unit: Vec::new(),
             encoder_info: None,
@@ -3372,6 +3408,12 @@ impl CodecBackend for H264Backend {
         self.access_unit.clear();
         self.predicted.set(None);
         self.exact_luma.set(None);
+        // Per-macroblock hand-offs never outlive their frame (nor the
+        // frame's recode).
+        self.sub_vectors = None;
+        self.split_forced = false;
+        self.static_skip = None;
+        self.screened_intra = None;
         if self.tuning.skip_pred_sad > 0.0 {
             self.neighbour_sads
                 .reset(self.params.mb_cols, self.params.mb_rows);
@@ -3445,6 +3487,7 @@ impl CodecBackend for H264Backend {
                     self.slice,
                     self.active_references,
                     (self.params.mb_count(), self.params.mb_cols),
+                    std::mem::take(&mut self.cavlc_scratch),
                 ));
                 BitWriter::new()
             }
@@ -3478,6 +3521,10 @@ impl CodecBackend for H264Backend {
         self.use_qp(mb_qp as u8);
         self.selected_ref = decision.reference.single_index();
         self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        // The split override belongs to this macroblock: one the engine
+        // reports no sub-block motion for (a still block's zero vector)
+        // must not inherit it.
+        self.split_forced = false;
         self.selected_ref = 0;
         self.use_qp(self.qp);
     }
@@ -3499,7 +3546,11 @@ impl CodecBackend for H264Backend {
     fn end_frame(&mut self) -> Vec<u8> {
         let cabac = self.cabac.take().expect("end_frame without begin_frame");
         let slice_data = match self.cavlc.take() {
-            Some(cavlc) => cavlc.finish(),
+            Some(cavlc) => {
+                let (data, scratch) = cavlc.finish();
+                self.cavlc_scratch = scratch;
+                data
+            }
             None => cabac.finish(),
         };
         let nal_type = if self.slice == SliceKind::I {
@@ -3577,12 +3628,6 @@ fn cond_term_flag(m: Option<&MbInfo>, current_intra: bool, flag: impl Fn(&MbInfo
     }
 }
 
-/// The residual kind of a coded inter macroblock. Coded inter luma always
-/// uses the 8x8 transform: on the quick clips choosing per macroblock by 4x4-
-/// vs 8x8-Hadamard SATD gave -8.0% BD-rate against openh264-baseline and
-/// always-8x8 -8.1% (always-4x4 +1.6%), so the two SATDs (about 5M
-/// instructions per 720p frame) buy nothing. Proven-zero luma is coded empty
-/// (the 4x4 kind, no levels).
 /// The 8x8 quadrants (raster) of partition `part` of `partition`.
 fn partition_quadrants(partition: MbPartition, part: usize) -> impl Iterator<Item = usize> + Clone {
     let (x8, y8, w8, h8) = partition.rect(part);
@@ -3598,6 +3643,12 @@ fn macroblock_sse(dsp: &Dsp, source: &Picture, recon: &Picture, (x, y): (usize, 
     luma_sse(dsp, source, recon, (x, y)) + chroma(PlaneIndex::U) + chroma(PlaneIndex::V)
 }
 
+/// The residual kind of a coded inter macroblock. Coded inter luma always
+/// uses the 8x8 transform: on the quick clips choosing per macroblock by 4x4-
+/// vs 8x8-Hadamard SATD gave -8.0% BD-rate against openh264-baseline and
+/// always-8x8 -8.1% (always-4x4 +1.6%), so the two SATDs (about 5M
+/// instructions per 720p frame) buy nothing. Proven-zero luma is coded empty
+/// (the 4x4 kind, no levels).
 fn inter_residual_kind(zero: ResidualSkip) -> ResidualKind {
     if zero.luma {
         ResidualKind::Inter
