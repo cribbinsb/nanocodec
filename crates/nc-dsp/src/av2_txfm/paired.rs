@@ -363,17 +363,16 @@ mod forward_pass {
     /// `butterfly::forward_dct`, paired when `PAIRED`.
     #[inline(always)]
     fn forward_dct<V: WordPairLanes, const N: usize, const PAIRED: bool, const FUSED: bool>(
-        x: &[V; N],
+        sums: &mut [V; N],
         y: &mut [V; N],
         outputs: usize,
         dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
     ) {
-        let mut sums = *x;
         if N >= 64 {
             forward_level::<V, 32, PAIRED, FUSED>(
                 &ODD64,
                 &FORWARD64,
-                &mut sums,
+                sums,
                 N / 64,
                 outputs,
                 y,
@@ -384,7 +383,7 @@ mod forward_pass {
             forward_level::<V, 16, PAIRED, FUSED>(
                 &ODD32,
                 &FORWARD32,
-                &mut sums,
+                sums,
                 N / 32,
                 outputs,
                 y,
@@ -395,7 +394,7 @@ mod forward_pass {
             forward_level::<V, 8, PAIRED, FUSED>(
                 &ODD16,
                 &FORWARD16,
-                &mut sums,
+                sums,
                 N / 16,
                 outputs,
                 y,
@@ -406,7 +405,7 @@ mod forward_pass {
             forward_level::<V, 4, PAIRED, FUSED>(
                 &ODD8,
                 &FORWARD8,
-                &mut sums,
+                sums,
                 N / 8,
                 outputs,
                 y,
@@ -417,22 +416,14 @@ mod forward_pass {
             forward_level::<V, 2, PAIRED, FUSED>(
                 &ODD4,
                 &FORWARD4,
-                &mut sums,
+                sums,
                 N / 4,
                 outputs,
                 y,
                 dot_add,
             );
         }
-        forward_level::<V, 1, PAIRED, FUSED>(
-            &ODD2,
-            &NO_PAIRS,
-            &mut sums,
-            N / 2,
-            outputs,
-            y,
-            dot_add,
-        );
+        forward_level::<V, 1, PAIRED, FUSED>(&ODD2, &NO_PAIRS, sums, N / 2, outputs, y, dot_add);
         y[0] = sums[0].mul_scalar(DC_WEIGHT);
     }
 
@@ -485,7 +476,7 @@ mod forward_pass {
                 let row = unsafe { residual.get_unchecked(start..start + lanes) };
                 *lane = V::load_i16(row);
             }
-            forward_dct::<V, N, true, FUSED>(&x, &mut y, C, dot_add);
+            forward_dct::<V, N, true, FUSED>(&mut x, &mut y, C, dot_add);
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shifts.0);
             }
@@ -519,7 +510,7 @@ mod forward_pass {
             for (column, lane) in x.iter_mut().enumerate() {
                 *lane = V::load(&columns[column * C + k0..]);
             }
-            forward_dct::<V, N, false, FUSED>(&x, &mut y, C, dot_add);
+            forward_dct::<V, N, false, FUSED>(&mut x, &mut y, C, dot_add);
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shift);
             }
