@@ -226,3 +226,14 @@ vp9.residual_bits_per_level = 3.7
 # remediation-2026-11-28.md "VP9 replay chain"): k 0.412, J -2.79 %, CPU +4.28 % (c8i) /
 # +5.11 % (c8g), score -1.02 / -0.68, IMPROVES THE FRONT.
 decision.exact_finalists = 2
+
+# The engine's uniform first key (63684dafb, docs/handoff/key-frame-size.md) was screened at medium
+# only. Its stage-1 end-rung check (2026-12-01, --key-size, 16 clips, c8i / c8g, the uniform setup
+# against these values on c12fbec31) scored +0.11 / +0.17 (dJ -0.02 %, dCPU +0.31 / +0.48 %), within the +0.3 key-size allowance on its own; but faster fails, and a CPU-costing setting is off from the fast end (monotone ladder), so veryfast keeps the earlier first key with faster. This rung keeps its earlier first key: no frame
+# cap, no refinement, no keep-loan or cold damping, the earlier prior. Fast to slower keep the
+# uniform setup.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_cold_learn_damp = 0
+rate.first_key_refine_qp = 0
+rate.first_key_bits_per_pixel = 0.03
