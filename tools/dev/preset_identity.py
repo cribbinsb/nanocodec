@@ -36,7 +36,8 @@ hashed, so a change that adds or alters only informative units (the encoder
 information message) is shown to leave the picture data identical; the bytes
 removed are summed per codec and side. `--new-param NAME=VALUE` (repeatable)
 adds `--param NAME=VALUE` to NEW_BINARY's encodes only (e.g.
-`stream.encoder_info=0`).
+`stream.encoder_info=0`); `--param NAME=VALUE` to both builds' (e.g. a switch both
+sides share, `analysis.recon_reference=1`).
 
 `--clip-dir`: where the clips are (`<clip>.yuv`, 1280x720 I420), for a machine
 without the PC's clip sets (the Jetson keeps crowd_mot17_09 in clips/quick).
@@ -174,6 +175,7 @@ def on_build_box(a: argparse.Namespace) -> int:
                *[x for e in a.old_env for x in ("--old-env", e)],
                *[x for e in a.new_env for x in ("--new-env", e)],
                *[x for p in a.new_param for x in ("--new-param", p)],
+               *[x for p in a.param for x in ("--param", p)],
                *(["--strip-metadata"] if a.strip_metadata else [])]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
@@ -204,6 +206,8 @@ def main() -> int:
                     help="environment for NEW_BINARY's encodes only")
     ap.add_argument("--new-param", action="append", default=[], metavar="NAME=VALUE",
                     help="a --param for NEW_BINARY's encodes only")
+    ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                    help="a --param for both builds' encodes (e.g. a switch both sides share)")
     ap.add_argument("--strip-metadata", action="store_true",
                     help="strip SEI / metadata units (nceval.streamstrip) before hashing")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
@@ -227,9 +231,11 @@ def main() -> int:
                 continue
             old_stem = renamed_stem(stem, renamed)
             old_args = old_preset_args(codec, old_stem) if a.old_names else preset_args(old_stem)
-            old = commands(codec, old_args, a.frames, a.clip_dir)
+            shared = [x for p in a.param for x in ("--param", p)]
+            old = commands(codec, [*old_args, *shared], a.frames, a.clip_dir)
             new_params = [x for p in a.new_param for x in ("--param", p)]
-            new = commands(codec, [*preset_args(stem), *new_params], a.frames, a.clip_dir)
+            new = commands(codec, [*preset_args(stem), *shared, *new_params], a.frames,
+                           a.clip_dir)
             for (label, o), (_, n) in zip(old, new):
                 jobs.append((f"{codec} {stem or 'medium'} {label}", o, n, codec))
     with tempdirs.temp_dir("preset-identity") as tmp:
