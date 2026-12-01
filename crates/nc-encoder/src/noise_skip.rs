@@ -297,10 +297,28 @@ fn codable_variance(step: f32) -> f32 {
 }
 
 /// Whether the camera is still in a frame's motion analysis (pictures of
-/// `width` x `height`): its peak displacement below
-/// [`MAX_STILL_CAMERA_SAMPLES`].
-pub(crate) fn camera_is_still(motion: &MotionAnalysis, (width, height): (usize, usize)) -> bool {
-    motion.global.peak_displacement(width, height) < MAX_STILL_CAMERA_SAMPLES
+/// `width` x `height`): its displacement below [`MAX_STILL_CAMERA_SAMPLES`],
+/// the model's translation alone when `translation_only`, else its peak at
+/// the corners. On a tripod (`kristen_sara`, edges still in 95 % of
+/// frames) the camera fit's zoom noise puts the corner peak at a median
+/// 0.49 samples: the peak calls 37 % of its still frames still, the
+/// translation 89 % (`vidyo4` 89 / 91 %; `pool_pan_jaad_video_0194`, the
+/// pan the limit protects, 0 / 12 %, only its last, nearly stopped frames).
+/// Free test with `decision.noise_skip` 2 (20 static, pan and call clips,
+/// 150-frame CBR ladder, medium): BD-J AV1 -0.04 %, H.264 -0.08 % against
+/// the peak; the pan 0.00 on both.
+pub(crate) fn camera_is_still(
+    motion: &MotionAnalysis,
+    (width, height): (usize, usize),
+    translation_only: bool,
+) -> bool {
+    let global = &motion.global;
+    let displacement = if translation_only {
+        global.tx.hypot(global.ty)
+    } else {
+        global.peak_displacement(width, height)
+    };
+    displacement < MAX_STILL_CAMERA_SAMPLES
 }
 
 /// Whether a cell's zero-motion SAD `zero` is within what noise explains

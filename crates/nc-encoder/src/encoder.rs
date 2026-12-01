@@ -2537,7 +2537,11 @@ impl<B: CodecBackend> Encoder<B> {
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
         {
-            let still = camera_is_still(motion, (self.layer.width, self.layer.height));
+            let still = camera_is_still(
+                motion,
+                (self.layer.width, self.layer.height),
+                decision_params.noise_skip_still_translation >= 0.5,
+            );
             self.layer.noise_map.update(pre, &motion.fine, still);
         }
 

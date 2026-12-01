@@ -883,6 +883,8 @@ param_group! {
         // docs/analysis/static-noise-2026-11-14.md.
         noise_skip: 0.0, [0.0, 8.0],
             "codes a still block as a zero-vector skip when its zero-vector residual's mean squared error is at most this multiple of the cell's temporal noise variance, in every 8x8 cell (0 = off): higher stops coding sensor noise sooner, at a reconstruction further from the scene",
+        noise_skip_still_translation: 0.0, [0.0, 1.0],
+            "the noise skip's still-camera test (`noise_skip::camera_is_still`): 0 the camera model's peak displacement at the picture's corners, 1 its translation alone (the fitted zoom of a still camera is vector noise that the corners magnify)",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
         static_zero_vector: 0.0, [0.0, 1.0],
@@ -2141,14 +2143,24 @@ param_group! {
     /// The engine's chroma policy (`chroma_policy.rs`): one luma/chroma
     /// balance for every codec, mapped by each backend to its own syntax.
     pub struct ChromaParams ("chroma") {
-        policy: 0.0, [0.0, 1.0],
-            "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map) and weighs chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
+        policy: 0.0, [0.0, 2.0],
+            "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map), 2 at luma's step times 2^`chroma.octaves` at every rate, each weighing chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
         /// -1 (chroma 1 QP finer than the CTC map at every rate): better
         /// than 0 in every codec screened at both (staged TRAIN `J_real`,
         /// k 0.1: AV1 -0.3% -> -0.4%, H.264 +0.1% -> -0.2%, VVC +0.3% ->
         /// +0.1%, VP9 +0.2% -> +0.1%; docs/handoff/chroma-policy.md).
         offset: -1.0, [-6.0, 6.0],
             "QP-equivalent shift of the policy's chroma step (6 doubles it): higher codes chroma more coarsely",
+        /// -0.67 (free test 2026-12-01, 150-frame CBR ladder windows, policy 2
+        /// against each codec's own settings, BD-J of PSNR-YUV / VMAF v1 /
+        /// MS-SSIM; medium 20 clips, end rungs 12): H.264 -0.55 / -0.37 /
+        /// -0.44 %, HEVC -0.07 / +0.39 / -0.23, VVC -0.16 / +0.51 / -0.17,
+        /// AV1 -0.12 / +0.33 / +1.06 (medium / fast end / slow end); -0.5 is
+        /// +0.1 to +1.7 worse everywhere. VP9 (+0.7..+1.5) and AV2 (+4..+5)
+        /// lose their adaptive chroma weight and error-gap offset under the
+        /// policy (`docs/analysis/chroma-octaves-2026-12-01.md`).
+        octaves: -0.67, [-2.0, 1.0],
+            "`chroma.policy` 2: chroma's quantiser step over luma's, in octaves (log2), at every rate: negative codes chroma finer",
     }
 }
 

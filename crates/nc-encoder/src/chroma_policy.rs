@@ -20,6 +20,15 @@
 //!   offset 0) 4-8 finer at QP 37-45. The registered `chroma.offset`
 //!   shifts the curve; its default -1 (1 QP finer at every rate, so 1-4
 //!   finer from QP 36 on) measured better than 0 in every codec screened.
+//! - **Constant step ratio** (`chroma.policy` 2): chroma's step is luma's
+//!   times `2^chroma.octaves` at every rate, the same ratio in every codec
+//!   (each clamps it to its syntax: VP9's `delta_q_uv` stops at ±15
+//!   qindex, about −0.3..−0.4 octave on the ladder). The codecs' own offsets
+//!   had drifted apart in these units on the ladder's quantisers: H.264,
+//!   HEVC and VVC −3 QP on their chroma tables (−0.5 below QP 30, −0.67 at
+//!   QP 35, −1.33 at QP 45), AV1 −32 qindex (−0.6..−0.9, faded to 0 by
+//!   noise), AV2 −16 (−0.67, to −1.17 with its coarse extra, ±0.67 by its
+//!   error gap), VP9 −14 (−0.25..−0.38).
 //! - **Distortion weight** ([`distortion_weight`]): chroma squared error
 //!   counts (`step_Y` / `step_C`)² times luma's against bits, so a finer
 //!   chroma step is not traded away again by chroma's own decisions (HM,
@@ -32,30 +41,73 @@ use crate::params::{ChromaParams, ParamOverrides};
 /// while `chroma.policy` is 0 (the codec keeps its own chroma settings).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChromaPolicy {
-    /// `chroma.offset`, QP-equivalent units (positive is coarser chroma).
-    pub offset: f64,
+    /// QP-equivalent shift of the curve (positive is coarser chroma).
+    offset: f64,
+    /// How chroma's step follows luma's.
+    curve: ChromaCurve,
 }
 
+/// The shape of the policy's chroma step against luma's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChromaCurve {
+    /// The CTC map ([`chroma_q`]), shifted by the offset.
+    CtcMap,
+    /// Luma's step shifted by the offset at every rate.
+    Constant,
+}
+
+/// `chroma.policy` values.
+const POLICY_CTC_MAP: f32 = 1.0;
+const POLICY_CONSTANT: f32 = 2.0;
+
 impl ChromaPolicy {
+    /// The CTC-map policy shifted by `offset` QP-equivalents.
+    #[must_use]
+    pub fn ctc_map(offset: f64) -> Self {
+        Self {
+            offset,
+            curve: ChromaCurve::CtcMap,
+        }
+    }
+
+    /// Chroma's step `2^octaves` times luma's at every rate.
+    #[must_use]
+    pub fn constant(octaves: f64) -> Self {
+        Self {
+            offset: octaves * Q_PER_OCTAVE,
+            curve: ChromaCurve::Constant,
+        }
+    }
+
     /// The policy of an encoder's parameters, if switched on.
     #[must_use]
     pub fn from_params(params: &ParamOverrides) -> Option<Self> {
         let chroma = ChromaParams::from_overrides(params);
-        (chroma.policy >= 0.5).then_some(Self {
-            offset: f64::from(chroma.offset),
-        })
+        let nearest = |value: f32| (chroma.policy - value).abs() < 0.5;
+        if nearest(POLICY_CONSTANT) {
+            Some(Self::constant(f64::from(chroma.octaves)))
+        } else if nearest(POLICY_CTC_MAP) {
+            Some(Self::ctc_map(f64::from(chroma.offset)))
+        } else {
+            None
+        }
     }
 
-    /// [`chroma_q`] at this policy's offset.
+    /// The policy's chroma QP-equivalent for luma QP-equivalent `luma_q`.
     #[must_use]
     pub fn chroma_q(&self, luma_q: f64) -> f64 {
-        chroma_q(luma_q, self.offset)
+        match self.curve {
+            ChromaCurve::CtcMap => chroma_q(luma_q, self.offset),
+            ChromaCurve::Constant => luma_q + self.offset,
+        }
     }
 
-    /// [`chroma_step`] at this policy's offset.
+    /// The policy's chroma step for luma step `luma_step` (H.264 sample
+    /// step units, [`q_of_step`]).
     #[must_use]
     pub fn chroma_step(&self, luma_step: f64) -> f64 {
-        chroma_step(luma_step, self.offset)
+        let luma_q = q_of_step(luma_step);
+        luma_step * 2f64.powf((self.chroma_q(luma_q) - luma_q) / Q_PER_OCTAVE)
     }
 
     /// How a codec with a fixed chroma QP table (H.264 Table 8-15, HEVC
@@ -179,6 +231,16 @@ mod tests {
         let chroma = chroma_step(luma, 0.0);
         assert!((q_of_step(chroma) - 39.0).abs() < 1e-9);
         assert!((distortion_weight(luma, chroma) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn constant_policy_keeps_one_step_ratio_at_every_rate() {
+        let policy = ChromaPolicy::constant(-0.5);
+        for luma in [0.5, 8.0, 80.0] {
+            let ratio = policy.chroma_step(luma) / luma;
+            assert!((ratio - 0.5f64.sqrt()).abs() < 1e-9, "step {luma}");
+        }
+        assert!((policy.chroma_q(42.0) - 39.0).abs() < 1e-9);
     }
 
     #[test]

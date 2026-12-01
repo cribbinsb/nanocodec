@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn policy_map_follows_luma_then_gets_three_finer() {
-        let table = ChromaQpTable::policy(nc_encoder::chroma_policy::ChromaPolicy { offset: 0.0 });
+        let table = ChromaQpTable::policy(nc_encoder::chroma_policy::ChromaPolicy::ctc_map(0.0));
         for (qpi, qpc) in [(0, 0), (36, 36), (38, 37), (42, 39), (51, 48), (63, 60)] {
             assert_eq!(table.map(qpi), qpc, "qPi {qpi}");
         }
