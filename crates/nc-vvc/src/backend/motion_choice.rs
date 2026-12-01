@@ -40,6 +40,9 @@ use std::borrow::Cow;
 /// (`coarse_vector`): two reach a point two grid steps away, beyond which a
 /// coarser vector rarely still predicts as well as the engine's.
 const AMVR_REFINE_STEPS: usize = 2;
+/// Points one CU's coarse search can cost: per precision the rounded vector
+/// and four neighbours per move.
+const AMVR_MAX_POINTS: usize = 2 * (1 + 4 * AMVR_REFINE_STEPS);
 
 /// The length (|x| + |y|, whole samples) of the AMVP difference `mv` codes
 /// against the nearer of its quarter-sample predictors: the bits a coarser
@@ -246,10 +249,21 @@ impl VvcBackend {
     fn coarse_vector(&self, s: &Search<'_>) -> Option<(Mv16, f32)> {
         let mut best = None;
         let mut prediction = self.amvr_prediction.borrow_mut();
+        // The grids nest (every four-sample point is a whole-sample point)
+        // and a cross step revisits its last centre: each point is costed
+        // once.
+        let mut costed = [(Mv16::ZERO, 0.0f32); AMVR_MAX_POINTS];
+        let mut count = 0;
         let mut cost_of = |candidate: Mv16| {
+            if let Some(&(_, cost)) = costed[..count].iter().find(|(mv, _)| *mv == candidate) {
+                return cost;
+            }
             let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
             vector_prediction(&s.frame, candidate, &mut prediction);
-            s.frame.satd(&prediction) as f32 + s.satd_lambda * bits
+            let cost = s.frame.satd(&prediction) as f32 + s.satd_lambda * bits;
+            costed[count] = (candidate, cost);
+            count += 1;
+            cost
         };
         for &precision in self.amvr_precisions {
             let step = 1 << precision.shift();
