@@ -537,7 +537,8 @@ impl TileDecoder<'_> {
             }
             FrameFilter::Switchable => interp_filter::UNCODED,
         };
-        self.predict(reference.picture_of(rank)?, filter, (x, y), size, mv)?;
+        let single = Motion::Single(filter, mv);
+        self.predict(reference.picture_of(rank)?, (x, y), size, single)?;
         let motion = BlockMotion::Single {
             vector: mv,
             is_new: mode == InterMode::New,
@@ -563,7 +564,12 @@ impl TileDecoder<'_> {
         let candidates = self.state.motion.skip_candidates(x, y, size)?;
         let index = mv_refs::read_skip_drl(reader, candidates.max_drl_bits)?;
         let pair = candidates.pair(index);
-        self.predict_compound(reference.picture_of(0)?, (x, y), size, pair)?;
+        self.predict(
+            reference.picture_of(0)?,
+            (x, y),
+            size,
+            Motion::Compound(pair),
+        )?;
         self.finish_inter(
             reader,
             (x, y),
@@ -859,56 +865,27 @@ impl TileDecoder<'_> {
         Ok((mode, mv))
     }
 
-    /// Compound prediction of every plane of the block from the vector
-    /// `pair` into the reconstruction.
-    fn predict_compound(
-        &mut self,
-        reference: &Picture,
-        (x, y): (usize, usize),
-        size: usize,
-        pair: mv_refs::Pair,
-    ) -> Result<()> {
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
-            let subsample = u8::from(plane != 0);
-            let side = size >> subsample;
-            let (px, py) = plane_origin(plane, (x, y));
-            prediction::predict_compound_into(
-                &self.dsp,
-                SKIP_MODE_FILTER,
-                reference.plane(index),
-                (px, py),
-                [pair.0, pair.1],
-                subsample,
-                &mut self.compound,
-                &mut block_view(&mut self.recon, index, (px, py), side)?,
-            )?;
-        }
-        Ok(())
-    }
-
     /// Prediction of every plane of the block into the reconstruction.
     fn predict(
         &mut self,
         reference: &Picture,
-        filter: prediction::InterpFilter,
         (x, y): (usize, usize),
         size: usize,
-        mv: (i32, i32),
+        motion: Motion,
     ) -> Result<()> {
         if x + size > self.recon.width() || y + size > self.recon.height() {
-            return self.predict_crossing(reference, filter, (x, y), size, mv);
+            return self.predict_crossing(reference, (x, y), size, motion);
         }
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let subsample = u8::from(plane != 0);
             let side = size >> subsample;
             let (px, py) = plane_origin(plane, (x, y));
-            prediction::predict_into(
+            motion.predict_plane(
                 &self.dsp,
-                filter,
                 reference.plane(index),
                 (px, py),
-                mv,
                 subsample,
+                &mut self.compound,
                 &mut block_view(&mut self.recon, index, (px, py), side)?,
             )?;
         }
@@ -922,10 +899,9 @@ impl TileDecoder<'_> {
     fn predict_crossing(
         &mut self,
         reference: &Picture,
-        filter: prediction::InterpFilter,
         (x, y): (usize, usize),
         size: usize,
-        mv: (i32, i32),
+        motion: Motion,
     ) -> Result<()> {
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let subsample = u8::from(plane != 0);
@@ -945,8 +921,14 @@ impl TileDecoder<'_> {
                 .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
             let mut block = PlaneViewMut::new(whole, side, side, side)
                 .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
-            let source = reference.plane(index);
-            prediction::predict_into(&self.dsp, filter, source, origin, mv, subsample, &mut block)?;
+            motion.predict_plane(
+                &self.dsp,
+                reference.plane(index),
+                origin,
+                subsample,
+                &mut self.compound,
+                &mut block,
+            )?;
             store_part(
                 &self.dsp,
                 &mut self.recon,
@@ -1006,6 +988,43 @@ fn inverse<'a>(
         residual,
     )?;
     Ok(Residual16::Samples(residual))
+}
+
+/// What an inter block predicts from: one vector with its filter, or a
+/// skip-mode block's pair of vectors (with [`SKIP_MODE_FILTER`]).
+#[derive(Debug, Clone, Copy)]
+enum Motion {
+    Single(prediction::InterpFilter, (i32, i32)),
+    Compound(mv_refs::Pair),
+}
+
+impl Motion {
+    /// Predict one plane's square `destination` at `origin` from `source`.
+    fn predict_plane(
+        self,
+        dsp: &Dsp,
+        source: &nc_common::Plane,
+        origin: (usize, usize),
+        subsample: u8,
+        compound: &mut prediction::CompoundScratch,
+        destination: &mut PlaneViewMut<'_>,
+    ) -> Result<()> {
+        match self {
+            Self::Single(filter, mv) => {
+                prediction::predict_into(dsp, filter, source, origin, mv, subsample, destination)
+            }
+            Self::Compound(pair) => prediction::predict_compound_into(
+                dsp,
+                SKIP_MODE_FILTER,
+                source,
+                origin,
+                [pair.0, pair.1],
+                subsample,
+                compound,
+                destination,
+            ),
+        }
+    }
 }
 
 /// How the transforms of one plane of a block that crosses the picture's

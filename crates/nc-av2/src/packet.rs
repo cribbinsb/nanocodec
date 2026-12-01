@@ -166,17 +166,14 @@ pub fn content_interpretation(colour: ColourInfo, rate: FrameRate, constant: boo
     w.into_bytes()
 }
 
-/// A closed-loop key picture of `sequence` (base temporal layer), preceded
-/// by the sequence header, the content interpretation OBU `content` (the
-/// first frame-unit OBU, AVM `check_temporal_unit_structure`) and, if
-/// given, the encoder information message
-/// (`nc_encoder` `encoder_info.rs`: UUID then text) as a short
-/// user-data-unregistered metadata OBU, which in a temporal unit follows
-/// the sequence header as frame-unit data (AVM
+/// A closed-loop key picture of `sequence` (base temporal layer) coding
+/// quantizer matrix levels `[qm_y, qm_uv]` (`15` = flat), preceded by the
+/// sequence header, the content interpretation OBU `content` (the first
+/// frame-unit OBU, AVM `check_temporal_unit_structure`) and, if given, the
+/// encoder information message (`nc_encoder` `encoder_info.rs`: UUID then
+/// text) as a short user-data-unregistered metadata OBU, which in a
+/// temporal unit follows the sequence header as frame-unit data (AVM
 /// `check_temporal_unit_structure`).
-/// # Errors
-/// Propagates header and framing errors.
-/// Like [`key`], coding quantizer matrix levels `[qm_y, qm_uv]` (`15` = flat).
 /// # Errors
 /// Propagates header and framing errors.
 pub fn key_with_qm(
@@ -211,10 +208,6 @@ pub fn key_with_qm(
     Ok(packet)
 }
 
-/// A forward-predicted picture of `sequence` in temporal layer
-/// `temporal_layer` (the tile-group OBU's `temporal_id`).
-/// # Errors
-/// Propagates header and framing errors.
 /// A forward-predicted picture of `sequence` in temporal layer
 /// `temporal_layer` (the tile-group OBU's `temporal_id`), coding quantizer
 /// matrix levels `[qm_y, qm_uv]` (`15` = flat).

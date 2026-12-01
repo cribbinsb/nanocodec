@@ -737,6 +737,16 @@ impl Quantizer {
         quantizer
     }
 
+    /// Whether a `DCT_DCT` transform of `plane` whose residual squared
+    /// error is below [`Self::zero_sse`] is known to quantize to zero
+    /// levels: the bounds assume the flat quantizer (a matrix weight below
+    /// 32 shrinks a step under them) and a lossy one.
+    fn sse_zero_test_applies(&self, plane: PlaneIndex) -> bool {
+        self.zero_test
+            && self.qindex.of(plane).ac != 0
+            && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= transform::FLAT_QM_LEVEL
+    }
+
     /// Quantize at `settings` from now on (a block's own qindex).
     fn configure(&mut self, settings: QuantizerSettings) {
         let QuantizerSettings {
@@ -802,11 +812,7 @@ impl Quantizer {
             .filter(|state| state.tx_type() == Some(tx_type));
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
-            None if self.zero_test
-                && tx_type == TxType::DctDct
-                && qindex.ac != 0
-                && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= 15 =>
-            {
+            None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
                 let sse = prediction_sse
                     .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
                 u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
@@ -890,6 +896,7 @@ impl Quantizer {
                 rate.writer,
                 block,
                 search,
+                qm,
                 coefficients,
                 (levels, plain_eob),
             )
@@ -976,11 +983,17 @@ impl Quantizer {
             Output::Estimate(change) => {
                 *change += match dequantizer {
                     Dequantizer::Plain => {
-                        transform::estimated_error_change(tx, levels, qindex, coefficients)
+                        transform::estimated_error_change(tx, levels, qindex, qm, coefficients)
                     }
                     Dequantizer::Tcq => transform::estimated_error_from_change(
                         tx,
-                        coeff::tcq::error_change(tx, (levels, stats.eob()), qindex, coefficients),
+                        coeff::tcq::error_change(
+                            tx,
+                            (levels, stats.eob()),
+                            qindex,
+                            qm,
+                            coefficients,
+                        ),
                     ),
                 };
             }
@@ -1465,10 +1478,6 @@ impl BlockCoder {
         self.pool.push(coded);
     }
 
-    /// Code an intra block of side `size` into `recon`, choosing its luma
-    /// and chroma modes and transform layout by rate and distortion.
-    /// # Errors
-    /// Propagates syntax errors.
     /// The next block replays `choices` (`CodecBackend::replay_leaf_choices`).
     pub fn replay_leaf_choices(&mut self, choices: Av2LeafChoices) {
         self.leaf_choices.replay(choices);
@@ -1479,6 +1488,10 @@ impl BlockCoder {
         self.leaf_choices.coded()
     }
 
+    /// Code an intra block of side `size` into `recon`, choosing its luma
+    /// and chroma modes and transform layout by rate and distortion.
+    /// # Errors
+    /// Propagates syntax errors.
     pub fn encode_intra(
         &mut self,
         (x, y): (usize, usize),
@@ -2627,17 +2640,17 @@ impl BlockCoder {
         Ok(())
     }
 
-    /// Code an inter block of side `size` predicted with `mv` (row, column;
-    /// eighth-pel luma) into `recon`, choosing the transform layout and
-    /// dropping the residual when that is cheaper.
-    /// # Errors
-    /// Propagates prediction and syntax errors.
     /// Code the next [`Self::encode_inter`] block without a residual (a
     /// repeat frame's copy of its reference, `hold.rs` "Repeat frames").
     pub fn skip_next_inter(&mut self) {
         self.skip_next = true;
     }
 
+    /// Code an inter block of side `size` predicted with `mv` (row, column;
+    /// eighth-pel luma) into `recon`, choosing the transform layout and
+    /// dropping the residual when that is cheaper.
+    /// # Errors
+    /// Propagates prediction and syntax errors.
     pub fn encode_inter(
         &mut self,
         (x, y): (usize, usize),
@@ -2836,6 +2849,9 @@ impl BlockCoder {
                 return Ok(None);
             }
             let index = random.below(u64::from(candidates.max_drl_bits) + 1) as usize;
+            if !codable_pair(candidates.pair(index)) {
+                return Ok(None);
+            }
             let block = skip_block(index);
             let sse = self.predict_skip_mode(&block, source, reference)?;
             return Ok(Some((block, sse)));
@@ -2846,7 +2862,7 @@ impl BlockCoder {
         let single_cost = self.prediction_cost(single, single_sse)?;
         let mut best = (single_cost, None);
         let ranked = usize::from(candidates.count).min(ranked);
-        for index in 0..ranked {
+        for index in (0..ranked).filter(|&index| codable_pair(candidates.pair(index))) {
             let block = skip_block(index);
             // Every plane's error and the bits only add to the luma error:
             // a luma error already at the best cost cannot win.
@@ -3121,17 +3137,15 @@ impl BlockCoder {
     /// Use the same SSE bound as the quantizer before allocating codings
     /// for a residual already known to have zero levels.
     fn inter_zero_from_sse(&self, layout: Layout, plane_sse: [u64; 3], luma_skipped: bool) -> bool {
-        self.quantizer.zero_test
-            && plane_sse.into_iter().enumerate().all(|(plane, sse)| {
-                if plane == LUMA && luma_skipped {
-                    return true;
-                }
-                let tx = layout.tx(plane);
-                let qindex = self.quantizer.qindex.of(PlaneIndex::ALL[plane]);
-                tx.log2() == layout.plane_log2(plane)
-                    && qindex.ac != 0
-                    && sse < self.quantizer.zero_sse[plane][tx.index()]
-            })
+        plane_sse.into_iter().enumerate().all(|(plane, sse)| {
+            if plane == LUMA && luma_skipped {
+                return true;
+            }
+            let tx = layout.tx(plane);
+            tx.log2() == layout.plane_log2(plane)
+                && self.quantizer.sse_zero_test_applies(PlaneIndex::ALL[plane])
+                && sse < self.quantizer.zero_sse[plane][tx.index()]
+        })
     }
 
     /// Chroma squared error `sse` in luma units for the block decisions.
@@ -4420,6 +4434,11 @@ pub(crate) fn choose_signalling(
     candidates: Candidates,
     mv: (i32, i32),
 ) -> Option<(InterMode, usize)> {
+    // A vector beyond the stored range (a clamped list entry in a very wide
+    // picture, `mv_refs::is_storable`) cannot be coded.
+    if !mv_refs::is_storable(mv) {
+        return None;
+    }
     let mut best = if mv == (0, 0) {
         Some((InterMode::Global, 0))
     } else {
@@ -4453,6 +4472,12 @@ pub(crate) fn choose_signalling(
             (mv.0 - v.0).abs() + (mv.1 - v.1).abs()
         })
         .map(|index| (InterMode::New, index))
+}
+
+/// Whether skip mode can code `pair`: both vectors within the stored range
+/// (`mv_refs::is_storable`).
+fn codable_pair(pair: mv_refs::Pair) -> bool {
+    mv_refs::is_storable(pair.0) && mv_refs::is_storable(pair.1)
 }
 
 /// Whether both components of an eighth-sample vector are whole quarter
@@ -4702,5 +4727,46 @@ fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Coded) {
             &mut chroma.coefficients[plane],
         );
         coded.estimated[plane] = chroma.estimated[plane].take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quantizer(qm_levels: [u8; 2]) -> Quantizer {
+        let rounding = PlaneRounding {
+            luma: [transform::Rounding::uniform(transform::ROUNDING_Q7_ONE / 2); TxSize::ALL.len()],
+            chroma: [transform::Rounding::uniform(transform::ROUNDING_Q7_ONE / 2);
+                TxSize::ALL.len()],
+        };
+        let settings = QuantizerSettings {
+            qindex: PlaneQindex::new(120, QuantDeltas::NONE),
+            trim: None,
+            trellis: None,
+            parity_hiding: None,
+            tcq: None,
+        };
+        Quantizer::new(120, rounding, settings, true, None, qm_levels)
+    }
+
+    /// The SSE zero bounds assume flat steps: a plane under a non-flat
+    /// matrix (weights below 32 shrink steps) must not take the shortcut,
+    /// whichever path asks (the quantizer's or the inter trial's).
+    #[test]
+    fn sse_zero_test_needs_a_flat_plane() {
+        let flat = transform::FLAT_QM_LEVEL;
+        let both = quantizer([flat, flat]);
+        assert!(
+            PlaneIndex::ALL
+                .iter()
+                .all(|&p| both.sse_zero_test_applies(p))
+        );
+        let luma_matrix = quantizer([4, flat]);
+        assert!(!luma_matrix.sse_zero_test_applies(PlaneIndex::Y));
+        assert!(luma_matrix.sse_zero_test_applies(PlaneIndex::U));
+        let chroma_matrix = quantizer([flat, 4]);
+        assert!(chroma_matrix.sse_zero_test_applies(PlaneIndex::Y));
+        assert!(!chroma_matrix.sse_zero_test_applies(PlaneIndex::V));
     }
 }

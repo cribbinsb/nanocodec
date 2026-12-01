@@ -373,6 +373,11 @@ impl Writer {
             .estimate_id
             .checked_add(1)
             .expect("estimate numbers do not wrap");
+        // Frozen estimates price from the live models and never read the
+        // scratch copy.
+        if self.frozen_estimates {
+            return;
+        }
         if let (None, Some(models)) = (&self.scratch, self.models.as_deref()) {
             // Live models carry estimate 0, so every copied model is stale.
             self.scratch = Some(Box::new(models.clone()));

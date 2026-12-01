@@ -120,8 +120,13 @@ nc_encoder::param_group! {
 
 /// Frame quantizer matrix levels `[qm_y, qm_uv]` (0..=15; 15 = flat),
 /// interpolated linearly with `qindex` (as SVT-AV1 / libaom `aom_get_qmlevel`).
+/// Lossless frames code flat levels: they code no weighted transform (WHT
+/// and identity are unweighted), so matrices there only cost header bits.
 fn frame_qm_levels(qindex: u8, params: &ToolParams) -> [u8; 2] {
-    const FLAT: u8 = 15;
+    const FLAT: u8 = crate::transform::FLAT_QM_LEVEL;
+    if qindex == 0 {
+        return [FLAT; 2];
+    }
     let luma = (params.qm_min.round() as u8, params.qm_max.round() as u8);
     let chroma = (
         params.qm_chroma_min.round() as u8,
@@ -397,7 +402,6 @@ fn layering(config: &EncoderConfig) -> Layering {
 }
 
 impl Av2Backend {
-    /// Whether inter frames start from their reference's final CDFs.
     /// How this frame codes its lossy luma levels: trellis-coded where
     /// `av2.tcq` covers the frame (1 every lossy frame, 2 inter frames
     /// only), else with hidden DC parities where `av2.parity_hiding` is on;
@@ -928,8 +932,9 @@ impl CodecBackend for Av2Backend {
     /// filters and quantizer offsets are built from `self.params` there),
     /// so each may take a non-base frame value (`nonbase.av2.<name>`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
-    /// `begin_frame` builds a fresh block coder from the plan (no CDF
-    /// state crosses frames); `commit_frame` advances the order hint.
+    /// `begin_frame` builds a fresh block coder from the plan (CDFs come
+    /// only from the primary reference's saved context, which a recode
+    /// reloads unchanged); `commit_frame` advances the order hint.
     const RECODE: bool = true;
     // No intra refresh: inter frames load the entropy state their
     // primary reference saved, which a lost frame changes, until a key
@@ -1230,12 +1235,28 @@ impl CodecBackend for Av2Backend {
         ordinary
             .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
+        let params = ToolParams::from_overrides(&config.params);
+        let sequence = packet::sequence_header(
+            (config.width, config.height),
+            layering(config),
+            reference_lists(&params),
+            (
+                params.parity_hiding >= 0.5,
+                params.tcq >= 0.5,
+                params.ccso >= 0.5,
+            ),
+            if nc_encoder::holds_second_reference(&config.params) {
+                packet::LONG_ORDER_HINT_BITS
+            } else {
+                packet::ORDER_HINT_BITS
+            },
+        );
         Ok(Self {
             encoder_info: None,
             signalling: KeySignalling::new(config),
             coded_width,
             coded_height,
-            params: ToolParams::from_overrides(&config.params),
+            params,
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
@@ -1277,24 +1298,7 @@ impl CodecBackend for Av2Backend {
             slot_contexts: Default::default(),
             inherits_context: false,
             frame_context: None,
-            sequence: packet::sequence_header(
-                (config.width, config.height),
-                layering(config),
-                reference_lists(&ToolParams::from_overrides(&config.params)),
-                {
-                    let tools = ToolParams::from_overrides(&config.params);
-                    (
-                        tools.parity_hiding >= 0.5,
-                        tools.tcq >= 0.5,
-                        tools.ccso >= 0.5,
-                    )
-                },
-                if nc_encoder::holds_second_reference(&config.params) {
-                    packet::LONG_ORDER_HINT_BITS
-                } else {
-                    packet::ORDER_HINT_BITS
-                },
-            ),
+            sequence,
             references: FrameReferences::FLAT,
             block_qp: false,
         })
@@ -1637,6 +1641,9 @@ impl CodecBackend for Av2Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.cdef_outcome.begin_picture();
+        // A recode starts over: an abandoned attempt's measurement must not
+        // reach the commit (a lossless recode measures none).
+        self.frame_chroma_error_ratio = None;
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
@@ -2351,6 +2358,61 @@ mod tests {
             recons.push(bytes(encoder.reconstruction()));
         }
         assert_ne!(recons[0], recons[1], "the filter must change the picture");
+    }
+
+    /// Quantizer matrices weight TCQ's half steps as the decoder does: each
+    /// frame (key and inter, every TCQ mode, with the trials' estimated
+    /// distortion too) decodes to the encoder's reconstruction, and the
+    /// matrices change the stream.
+    #[test]
+    fn tcq_with_quantizer_matrices_reconstructs_exactly() {
+        let packets = |qm: f32, tcq: f32, trial_distortion: f32| {
+            let mut config = config();
+            (config.width, config.height, config.quantizer) = (96, 64, 140);
+            for name in [
+                "av2.qm_min",
+                "av2.qm_max",
+                "av2.qm_chroma_min",
+                "av2.qm_chroma_max",
+            ] {
+                config.params.set(name, qm);
+            }
+            config.params.set("av2.tcq", tcq);
+            config.params.set("av2.trial_distortion", trial_distortion);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            (0..4)
+                .map(|frame| {
+                    let packet = encoder.encode(&moving(96, 64, frame));
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!(
+                        bytes(decoded),
+                        bytes(encoder.reconstruction()),
+                        "qm {qm}, tcq {tcq}, trial distortion {trial_distortion}, frame {frame}"
+                    );
+                    packet.data
+                })
+                .collect::<Vec<_>>()
+        };
+        for tcq in [1.0, 2.0] {
+            for trial_distortion in [0.0, 2.0] {
+                assert_ne!(
+                    packets(4.0, tcq, trial_distortion),
+                    packets(15.0, tcq, trial_distortion)
+                );
+            }
+        }
+    }
+
+    /// Lossless frames code flat matrix levels whatever the settings.
+    #[test]
+    fn lossless_frames_code_flat_quantizer_matrices() {
+        let mut params = ToolParams::default();
+        (params.qm_min, params.qm_max) = (2.0, 8.0);
+        (params.qm_chroma_min, params.qm_chroma_max) = (3.0, 3.0);
+        let flat = crate::transform::FLAT_QM_LEVEL;
+        assert_eq!(frame_qm_levels(0, &params), [flat, flat]);
+        assert_eq!(frame_qm_levels(1, &params), [2, 3]);
     }
 
     /// Block AQ codes superblock quantizer deltas (`delta_q`) that our
