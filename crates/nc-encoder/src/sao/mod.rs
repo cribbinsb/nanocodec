@@ -188,7 +188,8 @@ fn channel_planes(channel: usize) -> &'static [PlaneIndex] {
     }
 }
 
-/// Decide the SAO parameters of a picture from its deblocked samples.
+/// Decide the SAO parameters of a picture from its deblocked samples
+/// ([`RowDecision`] over every CTB row).
 ///
 /// `contexts` are the codec's SAO context models at the start of the slice;
 /// they follow the decided syntax CTB by CTB, so every CTB is priced with
@@ -197,22 +198,72 @@ fn channel_planes(channel: usize) -> &'static [PlaneIndex] {
 /// merged from a neighbour that is off too.
 pub fn decide<C: SaoContexts>(
     dsp: &Dsp,
-    (source, deblocked): (&Picture, &Picture),
+    pictures: (&Picture, &Picture),
     settings: &Settings,
     candidates: Candidates<'_>,
     skipped: Option<&[bool]>,
-    mut contexts: C,
+    contexts: C,
 ) -> PictureSao {
-    let ctb = settings.ctb;
-    let cols = deblocked.width().div_ceil(ctb);
-    let rows = deblocked.height().div_ceil(ctb);
-    let mut ctbs: Vec<(CtbSao, Signal)> = Vec::with_capacity(cols * rows);
+    let mut decision = RowDecision::new(*settings, pictures.1, contexts);
+    let (cols, rows) = (decision.sao.cols, decision.rows);
     for ry in 0..rows {
+        let row_skipped = skipped.map(|s| &s[ry * cols..(ry + 1) * cols]);
+        decision.decide_row(dsp, pictures, candidates, row_skipped);
+    }
+    decision.finish()
+}
+
+/// A picture's SAO decision made one CTB row at a time, top to bottom, so
+/// that it can run behind coding with the rest of the in-loop filtering.
+/// The rows' decisions are those of [`decide`]: the merge candidates and
+/// context states carry over from row to row.
+///
+/// A row's statistics read one deblocked line of each neighbouring CTB row
+/// (edge offset classifies by both neighbours): the row below must be
+/// deblocked across their boundary, and the row above not yet SAO filtered.
+#[derive(Debug)]
+pub struct RowDecision<C> {
+    settings: Settings,
+    contexts: C,
+    sao: PictureSao,
+    rows: usize,
+}
+
+impl<C: SaoContexts> RowDecision<C> {
+    /// The decision of a picture of `deblocked`'s size; `contexts` are the
+    /// codec's SAO context models at the start of the slice.
+    pub fn new(settings: Settings, deblocked: &Picture, contexts: C) -> Self {
+        let cols = deblocked.width().div_ceil(settings.ctb);
+        let rows = deblocked.height().div_ceil(settings.ctb);
+        Self {
+            settings,
+            contexts,
+            sao: PictureSao {
+                ctbs: Vec::with_capacity(cols * rows),
+                cols,
+            },
+            rows,
+        }
+    }
+
+    /// Decide the next CTB row. `skipped` marks the row's CTBs that are off
+    /// without statistics (as in [`decide`]); `candidates` are indexed over
+    /// the whole picture.
+    pub fn decide_row(
+        &mut self,
+        dsp: &Dsp,
+        (source, deblocked): (&Picture, &Picture),
+        candidates: Candidates<'_>,
+        skipped: Option<&[bool]>,
+    ) {
+        let (settings, cols) = (&self.settings, self.sao.cols);
+        let ctbs = &mut self.sao.ctbs;
+        let ry = ctbs.len() / cols;
         for rx in 0..cols {
             let index = ry * cols + rx;
             let neighbours = (rx > 0, ry > 0);
-            let choice = if skipped.is_some_and(|s| s[index]) {
-                unfiltered(&ctbs, index, cols)
+            let choice = if skipped.is_some_and(|s| s[rx]) {
+                unfiltered(ctbs, index, cols)
             } else {
                 let mut stats = CtbStats::new(dsp, (source, deblocked), (rx, ry), settings);
                 let types = match candidates {
@@ -224,10 +275,17 @@ pub fn decide<C: SaoContexts>(
                     neighbours.0.then(|| (neighbour(1), Signal::MergeLeft)),
                     neighbours.1.then(|| (neighbour(cols), Signal::MergeUp)),
                 ];
-                choose(&mut stats, settings, types, merges, &contexts, neighbours)
+                choose(
+                    &mut stats,
+                    settings,
+                    types,
+                    merges,
+                    &self.contexts,
+                    neighbours,
+                )
             };
             rate::commit(
-                &mut contexts,
+                &mut self.contexts,
                 &choice.0,
                 choice.1,
                 neighbours,
@@ -236,7 +294,19 @@ pub fn decide<C: SaoContexts>(
             ctbs.push(choice);
         }
     }
-    PictureSao { ctbs, cols }
+
+    /// The rows decided so far.
+    #[must_use]
+    pub fn decided(&self) -> &PictureSao {
+        &self.sao
+    }
+
+    /// The picture's decision, once every row is decided.
+    #[must_use]
+    pub fn finish(self) -> PictureSao {
+        debug_assert_eq!(self.sao.ctbs.len(), self.rows * self.sao.cols);
+        self.sao
+    }
 }
 
 /// SAO off for the CTB at `index` (`ctbs` holds the CTBs before it):

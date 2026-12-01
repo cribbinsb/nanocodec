@@ -45,7 +45,6 @@ use nc_encoder::{ChromaRamp, IntraGate};
 
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
-use crate::deblock::{Strength, deblock};
 use crate::dec::params::ScalingLists;
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
@@ -67,7 +66,7 @@ use crate::quant::{
 };
 use crate::rate::BinCosts;
 use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
-use crate::sao::{self, Candidates, CtbTypes, PictureSao};
+use crate::sao::{self, CtbTypes, PictureSao};
 use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks_counted};
 use crate::syntax::{
     AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
@@ -84,6 +83,7 @@ mod inter_tree;
 mod intra;
 mod key_cost;
 mod leaf_alternatives;
+mod loop_filter;
 mod node_trial;
 mod rd;
 mod stress;
@@ -638,7 +638,8 @@ pub struct HevcBackend {
     /// In-frame rate control's running estimate of `items`
     /// (`CodecBackend::coded_bits`), priced once each.
     item_pricing: Option<ItemPricing>,
-    /// SAO decision of the current picture (made in `filter_frame`).
+    /// SAO decision of the current picture (made behind coding,
+    /// `loop_filter.rs`).
     sao: Option<PictureSao>,
     /// Per-CTB SAO types of the last committed SAO search frame, for reuse.
     sao_classes: Vec<CtbTypes>,
@@ -649,6 +650,11 @@ pub struct HevcBackend {
     /// The SAO search's outcome per CTB against the last picture's types
     /// (`nc_encoder::FilterOutcome`).
     sao_outcome: nc_encoder::OutcomeTracker<CtbTypes>,
+    /// The SAO decision and filtering of the picture being coded, rows
+    /// behind coding (`loop_filter.rs`).
+    sao_rows: Option<loop_filter::SaoRows>,
+    /// SAO's filter, its buffers kept from picture to picture.
+    sao_filter: sao::RowApply,
     /// The engine's usage gate for this frame's SAO statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     sao_usage: Option<nc_encoder::UsageGate>,
@@ -1726,6 +1732,8 @@ impl CodecBackend for HevcBackend {
             sao_classes: Vec::new(),
             pending_sao_classes: None,
             sao_outcome: nc_encoder::OutcomeTracker::default(),
+            sao_rows: None,
+            sao_filter: sao::RowApply::default(),
             sao_usage: None,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
@@ -2482,79 +2490,12 @@ impl CodecBackend for HevcBackend {
         self.active_ref = 0;
     }
 
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        if let Some((beta_offset_div2, tc_offset_div2)) =
-            self.deblocking.offsets_div2(self.info.deblock_offsets_div2)
-        {
-            let strength = Strength {
-                chroma_qp_offset: self.info.chroma_qp_offset,
-                beta_offset_div2,
-                tc_offset_div2,
-            };
-            deblock(&self.dsp, recon, &self.grid, &strength);
-        }
-        if self.random.is_some() {
-            self.random_sao(recon);
-            return;
-        }
-        if !(self.sao_components.luma || self.sao_components.chroma) {
-            return;
-        }
-        // SAO types are searched on key frames and every
-        // `hevc.sao_search_interval`-th frame, and reused (offsets
-        // re-derived) in between.
-        let search = self.slice == SliceKind::Intra
-            || u64::from(self.poc).is_multiple_of(self.sao_components.search.interval)
-            || self.sao_classes.is_empty();
-        let candidates = if search {
-            Candidates::Search
-        } else {
-            Candidates::Reuse(&self.sao_classes)
-        };
-        let predicted = self.slice.is_inter();
-        let skip_shares = self.grid.skip_shares_ctbs();
-        let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
-            self.sao_outcome
-                .usage_skips(&gate, skip_shares.len(), |ctb| skip_shares[ctb])
-        });
-        let skipped = nc_encoder::merge_skips(
-            (self.sao_components.skip_unchanged && predicted).then(|| self.grid.skipped_ctbs()),
-            usage,
-        );
-        let lambda = f64::from(self.lambda());
-        let decision = sao::decide(
-            &self.dsp,
-            (source, recon),
-            [lambda, lambda * self.chroma_lambda_ratio()],
-            self.sao_components,
-            candidates,
-            skipped.as_deref(),
-            sao::SaoModels::for_slice(self.slice, self.qp),
-        );
-        if search && self.sao_components.search.interval > 1 {
-            // A skipped CTB's "off" says nothing about its types: keep the
-            // last search's until the CTB is coded again.
-            let mut classes = sao::types(&decision);
-            if let Some(skipped) = &skipped
-                && self.sao_classes.len() == classes.len()
-            {
-                for ((class, old), &skip) in classes.iter_mut().zip(&self.sao_classes).zip(skipped)
-                {
-                    if skip {
-                        *class = *old;
-                    }
-                }
-            }
-            self.pending_sao_classes = Some(classes);
-        }
-        self.sao_outcome.observe(
-            sao::types(&decision),
-            |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
-            |types| types.iter().any(Option::is_some),
-            |ctb| skip_shares[ctb],
-        );
-        sao::apply(&self.dsp, recon, &decision);
-        self.sao = Some(decision);
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        Some(self.loop_filter_rows())
+    }
+
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        self.filter_ctb_row(source, recon, row);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {

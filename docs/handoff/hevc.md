@@ -1424,7 +1424,11 @@ explicit optional speed/quality tradeoff, especially costly on bodycam.
   - Deblocking and SAO edge offset; sign data hiding.
 - **Entropy coding:**
   - Deferred: the backend records `Item`s and `end_frame` codes the slice after
-    `filter_frame` (deblock, SAO decide/apply), so SAO syntax can precede each CTU.
+    the in-loop filters (deblock, SAO decide/apply), so SAO syntax can precede each
+    CTU. The filters run behind coding (`backend/loop_filter.rs`, the engine's
+    `RowFilter`, lag 1): a CTB row is deblocked once the row below is coded, its SAO
+    decided one row later and applied two rows later; streams are those of the
+    whole-picture filter.
   - CABAC and residual coding are ported from kvazaar (`THIRD_PARTY.md`).
 - **Key frames:** QP − `key_frame_qp_offset(intra_period)`: 12 at 60 frames, 15 at
   300, 3 QP per factor of 5, clamped to 9..=15. Override with `--key-qp-offset D`.

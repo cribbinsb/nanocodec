@@ -4,7 +4,13 @@
 //! grid (one QP per picture unless block QP is on).
 //!
 //! All vertical edges of the picture are filtered first, then all
-//! horizontal edges on the result (§8.7.2.1). Edges lie on the 8x8 luma
+//! horizontal edges on the result (§8.7.2.1). The encoder filters one CTB
+//! row at a time, behind coding ([`deblock_ctb_row`]): its vertical edges,
+//! then its horizontal edges, its top edge included. That is the picture
+//! order's result: a horizontal edge reads at most four lines each side and
+//! changes at most three, so the top edge of a row reads only lines the row
+//! above has finished with its vertical edges, and no edge of a row reaches
+//! samples another row's later filtering reads. Edges lie on the 8x8 luma
 //! grid where a CU (= prediction unit) or a luma transform block ends;
 //! luma is filtered in 4-sample segments, chroma (4:2:0) only on the 8x8
 //! chroma grid and only where the boundary strength is 2.
@@ -13,16 +19,24 @@
 //! the samples are `nc_dsp` kernels (`Dsp::hevc_deblock_luma_edge`, 8 luma
 //! lines at a time, and `Dsp::hevc_deblock_chroma_edge`).
 
+use std::ops::Range;
+
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::grid::{Cell, Grid};
+use crate::headers::LOG2_CTB;
 use crate::mvpred::Motion;
 use crate::quant::chroma_qp_table;
 use nc_encoder::Mv;
 
+/// Luma lines above a CTB row's first line its filtering can change: the
+/// `p0..p2` samples of a luma edge on its top boundary (§8.7.2.5.7; chroma
+/// changes one chroma line, two luma lines).
+pub const REACH_ABOVE: usize = 3;
 /// Luma edges are on this grid (`8x8`).
-const EDGE_SPACING: usize = 8;
+const EDGE_SPACING: usize = 1 << EDGE_SPACING_LOG2;
+const EDGE_SPACING_LOG2: usize = 3;
 /// Luma decisions and filtering work on 4-sample segments.
 const SEGMENT: usize = 4;
 /// Chroma edges are filtered on the 8x8 chroma grid: every 16 luma samples.
@@ -93,10 +107,21 @@ impl Strength {
     }
 }
 
-/// Deblock `recon` in place using the coding information in `grid`.
-pub fn deblock(dsp: &Dsp, recon: &mut Picture, grid: &Grid, strength: &Strength) {
+/// Deblock CTB row `ctb_row` of `recon` in place using the coding
+/// information in `grid`: the row's vertical edges, then its horizontal
+/// edges (the module doc). The rows above are deblocked; the row's lines
+/// below its last three luma lines are final.
+pub fn deblock_ctb_row(
+    dsp: &Dsp,
+    recon: &mut Picture,
+    grid: &Grid,
+    strength: &Strength,
+    ctb_row: usize,
+) {
+    let side = 1usize << (LOG2_CTB as usize - EDGE_SPACING_LOG2);
+    let rows = ctb_row * side..((ctb_row + 1) * side).min(grid.rows());
     for dir in [Direction::Vertical, Direction::Horizontal] {
-        let strengths = EdgeStrengths::new(grid, dir);
+        let strengths = EdgeStrengths::new(grid, dir, rows.clone());
         if strengths.any_edge {
             filter_luma(dsp, recon, dir, &strengths, strength);
             filter_chroma(dsp, recon, dir, &strengths, strength);
@@ -105,17 +130,19 @@ pub fn deblock(dsp: &Dsp, recon: &mut Picture, grid: &Grid, strength: &Strength)
 }
 
 /// Boundary strength of every 8-sample edge piece on the 8x8 grid in one
-/// direction. The grid's cells are 8x8, so both 4-sample segments of a
+/// direction, over a band of grid rows. The grid's cells are 8x8, so both 4-sample segments of a
 /// piece share their strength; storing one value per cell (rather than
 /// per segment) lets the filters skip unfiltered pieces with one load.
 struct EdgeStrengths {
     /// `bS` of the left (vertical) or top (horizontal) edge of each cell,
-    /// indexed `[row * cols + col]`; 0 on the picture boundary.
+    /// indexed `[(row - rows.start) * cols + col]`; 0 on the picture
+    /// boundary.
     bs: Vec<u8>,
     /// `qPL = (QpQ + QpP + 1) >> 1` of the same edge pieces (§8.7.2.5.3).
     qp: Vec<i8>,
     cols: usize,
-    rows: usize,
+    /// The grid rows covered.
+    rows: Range<usize>,
     /// Some piece has a nonzero strength. Mostly skipped pictures often
     /// have none, so their filtering passes are skipped outright.
     any_edge: bool,
@@ -127,21 +154,21 @@ impl EdgeStrengths {
     /// written, their `qPL` only where bS is nonzero (the filters read it
     /// nowhere else). Exact; HEVC Faster x86 instructions -0.2..-0.4%
     /// (callgrind, chart clips).
-    fn new(grid: &Grid, dir: Direction) -> Self {
-        let (cols, rows) = (grid.cols(), grid.rows());
+    fn new(grid: &Grid, dir: Direction, rows: Range<usize>) -> Self {
+        let cols = grid.cols();
         let mut edges = Self {
-            bs: vec![0u8; cols * rows],
-            qp: vec![0i8; cols * rows],
+            bs: vec![0u8; cols * rows.len()],
+            qp: vec![0i8; cols * rows.len()],
             cols,
-            rows,
+            rows: rows.clone(),
             any_edge: false,
         };
         let mut any = 0;
         match dir {
             Direction::Vertical => {
-                for row in 0..rows {
+                for row in rows.clone() {
                     let cells = grid.row(row);
-                    let row_base = row * cols;
+                    let row_base = (row - rows.start) * cols;
                     for col in 1..cols {
                         let (p, q) = (&cells[col - 1], &cells[col]);
                         if p.cu != q.cu || p.tu != q.tu {
@@ -151,9 +178,9 @@ impl EdgeStrengths {
                 }
             }
             Direction::Horizontal => {
-                for row in 1..rows {
+                for row in rows.start.max(1)..rows.end {
                     let (above, below) = (grid.row(row - 1), grid.row(row));
-                    let row_base = row * cols;
+                    let row_base = (row - rows.start) * cols;
                     for col in 0..cols {
                         let (p, q) = (&above[col], &below[col]);
                         if p.cu != q.cu || p.tu != q.tu {
@@ -183,12 +210,17 @@ impl EdgeStrengths {
 
     /// `bS` of the edge piece of the cell containing luma sample `(x, y)`.
     fn at(&self, x: usize, y: usize) -> u8 {
-        self.bs[(y / EDGE_SPACING) * self.cols + x / EDGE_SPACING]
+        self.bs[self.index(x, y)]
     }
 
     /// `qPL` of the edge piece of the cell containing luma sample `(x, y)`.
     fn qp_at(&self, x: usize, y: usize) -> i32 {
-        i32::from(self.qp[(y / EDGE_SPACING) * self.cols + x / EDGE_SPACING])
+        i32::from(self.qp[self.index(x, y)])
+    }
+
+    /// The piece of the cell containing luma sample `(x, y)`.
+    fn index(&self, x: usize, y: usize) -> usize {
+        (y / EDGE_SPACING - self.rows.start) * self.cols + x / EDGE_SPACING
     }
 }
 
@@ -252,9 +284,10 @@ fn filter_luma(
     let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
     let vertical = dir == Direction::Vertical;
     let mut runs = Vec::new();
-    for row in 0..bs.rows {
+    for row in bs.rows.clone() {
         runs.clear();
-        let range = row * bs.cols..(row + 1) * bs.cols;
+        let base = (row - bs.rows.start) * bs.cols;
+        let range = base..base + bs.cols;
         for (col, (&b, &qp)) in bs.bs[range.clone()].iter().zip(&bs.qp[range]).enumerate() {
             let qp = i32::from(qp);
             let tc = strength.tc(b, qp);
@@ -283,7 +316,8 @@ fn filter_chroma(
     bs: &EdgeStrengths,
     strength: &Strength,
 ) {
-    let (w, h) = (bs.cols * EDGE_SPACING, bs.rows * EDGE_SPACING);
+    let w = bs.cols * EDGE_SPACING;
+    let (top, h) = (bs.rows.start * EDGE_SPACING, bs.rows.end * EDGE_SPACING);
     let tc_at = |x: usize, y: usize| strength.chroma_tc(bs.qp_at(x, y));
     let vertical = dir == Direction::Vertical;
     // Kernel calls cover up to CHROMA_PIECE chroma lines (two per luma
@@ -292,12 +326,12 @@ fn filter_chroma(
     let (xs, ys) = if vertical {
         (
             (CHROMA_EDGE_SPACING_LUMA..w).step_by(CHROMA_EDGE_SPACING_LUMA),
-            (0..h).step_by(piece),
+            (top..h).step_by(piece),
         )
     } else {
         (
             (0..w).step_by(piece),
-            (CHROMA_EDGE_SPACING_LUMA..h).step_by(CHROMA_EDGE_SPACING_LUMA),
+            (top.max(CHROMA_EDGE_SPACING_LUMA)..h).step_by(CHROMA_EDGE_SPACING_LUMA),
         )
     };
     let mut calls = Vec::new();
