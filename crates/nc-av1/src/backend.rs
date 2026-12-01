@@ -1450,6 +1450,18 @@ impl CodecBackend for Av1Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Switchable interpolation filters, regular or sharp per block (`backend/interp_filter.rs`,
+        // the engine's shared filter search), its gate at 0.25 (an AV1 value: VP9 keeps the exact
+        // shared default 1, unscreened at 0.25). Adoption screens (draw 2026-12-01, both chips):
+        // slower IMPROVES (60 clips, dJ -0.42 %, dCPU +1.18 / +1.70 %, score -0.33 / -0.29,
+        // upper bound -0.00); medium DOES NOT IMPROVE narrowly (dJ -0.50 %, dCPU +1.40 / +1.90 %,
+        // score -0.30 / -0.23, upper bound +0.06); faster DOES NOT IMPROVE (16 clips, dJ -0.30 %,
+        // score +0.45 / +0.62 at k 0.427). The screen's nearest monotone assignment: on from
+        // medium to the slow end (summed score -0.23 better than the verdicts). The faster rungs
+        // and the spatial-layer files pin it off (docs/handoff/av1.md "Switchable interpolation
+        // filters").
+        ("av1.interp_switchable", 3.0),
+        ("gate.interp_search_max_gain", 0.25),
         // 8x8 inter blocks where finer motion pays (`fine_floor.rs`), HEVC's gate with its
         // values (docs/analysis/salvage-review-2026-11-29.md, L1; no AV1 syntax reason to
         // differ): per superblock the floor is 8x8 where the 8x8 motion-search SAD is at least

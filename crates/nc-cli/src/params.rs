@@ -340,6 +340,9 @@ mod tests {
         expected.set("planner.fine_floor_bias", 0.0);
         expected.set("planner.fine_floor_motion_gain", 0.0);
         expected.set("planner.fine_floor_camera", 0.0);
+        // Fast keeps regular interpolation when the Default adopted
+        // switchable filters (2026-12-01); the Default's gate value stays.
+        expected.set("av1.interp_switchable", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

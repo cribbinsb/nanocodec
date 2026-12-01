@@ -793,6 +793,16 @@ impl CodecBackend for VvcBackend {
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // The AMVR search, whole and four samples, where the AMVP difference is at least one
+        // sample (`backend/motion_choice.rs`; docs/handoff/vvc.md "AMVR search"). Adoption
+        // screens (draw 2026-12-01, both chips): faster IMPROVES (60 clips, dJ -2.14 %, dCPU
+        // +14.4 / +16.7 %, score -0.69 / -0.45, upper bound -0.38); veryslow IMPROVES (dJ -1.00 %,
+        // dCPU +3.6 %, score -0.70 / -0.70, upper bound -0.49); medium DOES NOT IMPROVE at stage 1
+        // (16 clips, dJ -1.09 %, dCPU +6.7 / +6.8 %, score +0.13 / +0.16 at k 0.184). The
+        // screen's nearest monotone assignment: on at every rung (summed score +0.16 against the
+        // verdicts).
+        ("vvc.amvr_search", 2.0),
+        ("vvc.amvr_search_min_mvd", 1.0),
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
