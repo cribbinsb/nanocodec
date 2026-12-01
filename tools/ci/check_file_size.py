@@ -53,7 +53,6 @@ ALLOWLIST = {
     "crates/nc-dsp/src/av1_mc/high_mc.rs": 2979,
     "crates/nc-dsp/src/simd/avx2.rs": 2572,
     "crates/nc-dsp/src/codec_txfm/generic.rs": 2567,
-    "crates/nc-encoder/src/spatial.rs": 2430,
     "crates/nc-encoder/src/spatial_encode.rs": 2382,
     "crates/nc-encoder/src/params.rs": 2316,
     "crates/nc-dsp/src/mc/precision_simd.rs": 2271,
