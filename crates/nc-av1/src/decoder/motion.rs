@@ -297,6 +297,21 @@ impl MotionGrid {
     }
 }
 
+impl crate::warp_samples::WarpCell for MotionCell {
+    fn width_mi(&self) -> usize {
+        Self::width_mi(self)
+    }
+    fn height_mi(&self) -> usize {
+        Self::height_mi(self)
+    }
+    fn first_mv(&self) -> Av1Mv {
+        self.mv[0]
+    }
+    fn is_inter(&self) -> bool {
+        Self::is_inter(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

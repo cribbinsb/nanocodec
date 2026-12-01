@@ -63,6 +63,7 @@ mod transform;
 mod tx_partition;
 mod tx_size;
 mod tx_type;
+mod warp_samples;
 
 pub use backend::decoder::{
     Av1StreamExtractor, Decoder, ExtractedTemporalUnit, MAX_OPERATING_POINT,

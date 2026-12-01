@@ -388,6 +388,10 @@ pub fn operating_point_idc(temporal_layers: u8, op: u8) -> u32 {
 }
 
 /// The optional coding tools a sequence header enables.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "AV1 §5.5 sequence header enable flags map 1:1 to bitstream syntax"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SequenceTools {
     /// `enable_filter_intra`.
@@ -400,6 +404,8 @@ pub struct SequenceTools {
     pub frame_ids: Option<FrameIdLengths>,
     /// `enable_restoration`: whether frames code `lr_params` (§5.9.20).
     pub restoration: RestorationTool,
+    /// `enable_warped_motion`: inter frames code `allow_warped_motion`.
+    pub warped_motion: bool,
 }
 
 /// `enable_restoration` of a sequence.
@@ -610,7 +616,7 @@ fn write_sequence_header_tail(
     w.put_bit(false); // enable_intra_edge_filter
     w.put_bit(false); // enable_interintra_compound
     w.put_bit(false); // enable_masked_compound
-    w.put_bit(false); // enable_warped_motion
+    w.put_bit(tools.warped_motion); // enable_warped_motion
     w.put_bit(false); // enable_dual_filter
     w.put_bit(false); // enable_order_hint
     w.put_bit(false); // seq_choose_screen_content_tools
@@ -749,6 +755,11 @@ pub struct FrameHeader {
     /// `disable_cdf_update`: symbols do not adapt their CDFs within the
     /// frame, and the frame saves the CDFs it loaded (frame-end update off).
     pub disable_cdf_update: bool,
+    /// Inter frames: `Some(allow_warped_motion)` when the sequence enables
+    /// warped motion, `None` when it does not. Where it is true the frame
+    /// also sets `is_motion_mode_switchable`, so blocks code `motion_mode`
+    /// (§5.11.27).
+    pub warped_motion: Option<bool>,
     /// CDEF strength sets of the frame, selected by a `cdef_bits` literal
     /// per filter block.
     pub cdef: CdefStrengthSets,
@@ -1001,7 +1012,8 @@ impl FrameHeader {
             if !self.filter_switchable {
                 w.put_bits(INTERP_FILTER_EIGHTTAP, 2); // interpolation_filter
             }
-            w.put_bit(false); // is_motion_mode_switchable: SIMPLE only
+            // is_motion_mode_switchable: only to code local warps (no OBMC).
+            w.put_bit(self.warped_motion == Some(true));
         // use_ref_frame_mvs: not coded (enable_ref_frame_mvs = 0).
         } else {
             // primary_ref_frame: PRIMARY_REF_NONE implied for intra frames.
@@ -1034,7 +1046,11 @@ impl FrameHeader {
         if inter {
             w.put_bit(self.reference_select); // reference_select (§5.9.23)
             // skip_mode_present: not coded without order hints.
-            // allow_warped_motion: not coded (enable_warped_motion = 0).
+            // allow_warped_motion: coded where enable_warped_motion is set
+            // (error_resilient_mode is 0 on inter frames).
+            if let Some(allow) = self.warped_motion {
+                w.put_bit(allow);
+            }
         }
         w.put_bit(false); // reduced_tx_set
         if inter {

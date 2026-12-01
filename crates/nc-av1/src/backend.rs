@@ -20,8 +20,8 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
-    FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraChoice,
-    IntraModeSet, IntraStage, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    FilterEffort, FlatGate, FramePlan, FrameReferences, GateParams, IntraChoice, IntraModeSet,
+    IntraStage, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
     PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence,
     ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
     WorkGate, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
@@ -72,6 +72,7 @@ use crate::tx_partition::{self, TxSplit, TxfmContexts};
 use crate::tx_type::{
     CODED_INTRA_TYPE_COUNT, IntraLumaTypes, chroma_tx_type, intra_luma_type_count, intra_luma_types,
 };
+use crate::warp_samples::WarpModel;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
@@ -81,6 +82,7 @@ mod final_cost;
 mod interp_filter;
 mod key_chroma;
 mod leaf_choices;
+mod local_warp;
 mod node_trial;
 mod p_intra;
 mod segments;
@@ -683,6 +685,8 @@ pub struct Av1Backend {
     node_trials: node_trial::NodeTrials,
     /// The top-left 4x4 unit (row, column) of the block last coded.
     last_coded: Option<(usize, usize)>,
+    /// Where local warped motion is signalled (`backend/local_warp.rs`).
+    local_warp: local_warp::WarpSignalling,
 }
 
 /// Loop restoration state of the stream and of the frame being coded.
@@ -895,6 +899,21 @@ nc_encoder::param_group! {
             "inter-frame intra luma modes (`p_intra.rs`): 0 DC only, 1 a short SATD-ranked, transform-costed search (and the inter fallback) for blocks the engine's directional estimate sent to intra, 2 the search for every inter-frame intra block; rounded",
         inter_intra_rd_candidates: 2.0, [1.0, 7.0],
             "SATD-ranked inter-frame intra candidates (DC, V, H, D45, D135, smooth, Paeth) that are also transform-costed; rounded, higher searches more",
+        /// Off by default (`backend/local_warp.rs`). Read from the stream's
+        /// settings for the sequence header; a frame or superblock setting
+        /// of 0 only stops the search.
+        local_warp: 0.0, [0.0, 1.0],
+            "AV1 local warped motion (WARPED_CAUSAL, AV1 §7.11.3.8): 1 fits an affine model to the neighbours' vectors for each single-reference inter block and codes the warped prediction where its estimated RD cost is lower",
+        local_warp_gate: 0.0, [0.0, 4096.0],
+            "with av1.local_warp: blocks whose translational luma prediction error is below this many λ (bits' worth of distortion) per 8x8 skip the warp trial; higher is faster",
+        local_warp_min_log2: 3.0, [3.0, 6.0],
+            "with av1.local_warp: the smallest block (log2 side) that tries a local warp; rounded, higher is faster",
+        local_warp_min_shift: 0.0, [0.0, 64.0],
+            "with av1.local_warp: a fitted model must move the block's corners at least this many 1/8 samples away from its translation to be tried; higher is faster",
+        local_warp_saving: 1.0, [0.0, 64.0],
+            "with av1.local_warp: the warped prediction must save more luma SSE than this many times λ · the motion_mode symbol's extra bits before its transform cost is estimated; higher is faster",
+        local_warp_rd: 1.0, [0.0, 1.0],
+            "with av1.local_warp: 1 confirms a warp by a one-transform RD estimate of both predictions, 0 codes it on av1.local_warp_saving's prediction-SSE test alone (faster)",
         transform_rd_skip: 0.0, [0.0, 2.0],
             "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
         transform_rd_skip_chroma: 0.0, [0.0, 1.0],
@@ -1744,6 +1763,7 @@ impl CodecBackend for Av1Backend {
             },
             node_trials: node_trial::NodeTrials::default(),
             last_coded: None,
+            local_warp: local_warp::WarpSignalling::for_stream(&params),
         })
     }
 
@@ -2405,10 +2425,7 @@ impl CodecBackend for Av1Backend {
         self.grids
             .cdef_memory
             .clone_from(&self.grids.committed_cdef_memory);
-        self.kind = match plan.frame_type {
-            FrameType::Key => FrameKind::Key,
-            FrameType::Inter => FrameKind::Inter,
-        };
+        self.begin_frame_kind(plan.frame_type);
         self.base_q_idx = plan.quantizer;
         let fixed_key = self.kind == FrameKind::Key && self.quantizer_mode == QuantizerMode::Fixed;
         let (frame_q_idx, key_scale) = self.frame_qindex(fixed_key);
@@ -2576,6 +2593,24 @@ impl CodecBackend for Av1Backend {
         self.use_block_qindex(block_q_idx);
         let (inter, intra_mode) =
             self.choose_block_prediction(block, decision, source, reference, recon);
+        let inter = inter.map(|(mv, reference)| {
+            let filter = self.choose_interp_filter(block, reference, mv, source);
+            (mv, reference, filter)
+        });
+        let warped = inter.and_then(|(mv, reference, filter)| {
+            let model = self.choose_local_warp(block, source, (reference, mv, filter), recon)?;
+            Some(WarpedPrediction {
+                reference,
+                mv,
+                model,
+            })
+        });
+        if warped.is_some() {
+            // Levels and splits cached for this block were priced on its
+            // translational prediction.
+            self.scratch.cached_intra = None;
+            self.scratch.tree_trial = None;
+        }
         let coded = match inter {
             None => {
                 self.scratch.luma_tx_type = self.key_luma_tx_type(
@@ -2587,14 +2622,12 @@ impl CodecBackend for Av1Backend {
                 );
                 CodedPrediction::Intra(intra_mode)
             }
-            Some((mv, reference)) => {
-                let filter = self.choose_interp_filter(block, reference, mv, source);
-                CodedPrediction::Single {
-                    reference,
-                    mv,
-                    filter,
-                }
-            }
+            Some(_) if let Some(warped) = &warped => CodedPrediction::Warped(warped),
+            Some((mv, reference, filter)) => CodedPrediction::Single {
+                reference,
+                mv,
+                filter,
+            },
         };
         self.code_block(block, block_q_idx, &coded, source, recon);
         self.scratch.luma_tx_type = Av1TxType::DctDct;
@@ -2705,6 +2738,7 @@ impl CodecBackend for Av1Backend {
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
             disable_cdf_update: !self.adapts_cdfs(),
+            warped_motion: self.local_warp.sequence.then_some(self.local_warp.frame),
             reference_select: self.frame_reference_select(),
             filter_switchable: self.switchable_filters.is_some(),
             cdef: self.cdef,
@@ -2762,6 +2796,7 @@ impl CodecBackend for Av1Backend {
                             RestorationTool::Disabled
                         },
                         frame_ids: self.frame_ids.as_ref().map(FrameIds::lengths),
+                        warped_motion: self.local_warp.sequence,
                     },
                     LevelBasis {
                         fixed_base_q_idx: (self.quantizer_mode == QuantizerMode::Fixed)
@@ -2860,6 +2895,9 @@ impl Av1Backend {
                 (LumaIntra::DC, Some((mv, reference)), None)
             }
             CodedPrediction::Compound(compound) => (LumaIntra::DC, None, Some(compound)),
+            CodedPrediction::Warped(warped) => {
+                (LumaIntra::DC, Some((warped.mv, warped.reference)), None)
+            }
         };
         let is_inter = single.is_some() || compound.is_some();
         let still_skipped =
@@ -2927,7 +2965,9 @@ impl Av1Backend {
                 luma_copy_at(block, Some(mv), &residuals[0], &luma_leaves)
             }
             CodedPrediction::Intra(_) => luma_copy_at(block, None, &residuals[0], &luma_leaves),
-            CodedPrediction::Single { .. } | CodedPrediction::Compound(_) => None,
+            CodedPrediction::Single { .. }
+            | CodedPrediction::Compound(_)
+            | CodedPrediction::Warped(_) => None,
         };
         if let Some(compound) = compound {
             self.grids.mode_info.fill_mv2(
@@ -2989,7 +3029,11 @@ impl Av1Backend {
                 );
                 self.write_intra_modes(block, intra_mode, cfl);
             }
-            (FrameKind::Inter, CodedPrediction::Single { mv, filter, .. }) => {
+            (
+                FrameKind::Inter,
+                CodedPrediction::Single { mv, .. }
+                | CodedPrediction::Warped(&WarpedPrediction { mv, .. }),
+            ) => {
                 self.writer.write_bool(
                     true,
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
@@ -2999,7 +3043,15 @@ impl Av1Backend {
                 let stack = self.stack_for(block);
                 let mode = self.choose_inter_mode(&stack, mv);
                 self.write_inter_mode(&stack, mv, mode);
-                self.write_interp_filter(block, filter, false, mode == InterMode::Global, info);
+                if self.local_warp.frame {
+                    let warped = matches!(coded, CodedPrediction::Warped(_));
+                    self.write_motion_mode(block, warped);
+                }
+                // Warped blocks code no filter and keep regular's
+                // (`av1_is_interp_needed`), the cell's default.
+                if let CodedPrediction::Single { filter, .. } = *coded {
+                    self.write_interp_filter(block, filter, false, mode == InterMode::Global, info);
+                }
                 info.mv = mv;
                 info.mode = mode.block_mode();
                 info.mode_detail = InterRefs::single(secondary_ref).code();
@@ -3108,6 +3160,17 @@ enum Prediction<'a> {
     /// Behind a reference so the enum stays as small as the
     /// single-reference variants every other block uses.
     Compound(&'a CompoundPrediction<'a>),
+    /// Locally warped (`backend/local_warp.rs`), behind a reference too.
+    Warped(&'a WarpedPrediction<'a>),
+}
+
+/// A locally warped single-reference block (`WARPED_CAUSAL`, AV1
+/// §7.11.3.5): its reference, vector and the model fitted to its
+/// neighbours.
+struct WarpedPrediction<'a> {
+    reference: &'a Picture,
+    mv: Av1Mv,
+    model: WarpModel,
 }
 
 /// The two references and vectors of a compound block (`LAST_FRAME`,
@@ -3130,6 +3193,8 @@ enum CodedPrediction<'a> {
         filter: Av1Filter,
     },
     Compound(&'a CompoundPrediction<'a>),
+    /// One reference, locally warped.
+    Warped(&'a WarpedPrediction<'a>),
 }
 
 impl<'a> CodedPrediction<'a> {
@@ -3148,6 +3213,7 @@ impl<'a> CodedPrediction<'a> {
                 filter,
             },
             Self::Compound(compound) => Prediction::Compound(compound),
+            Self::Warped(warped) => Prediction::Warped(warped),
         }
     }
 }
@@ -4072,6 +4138,7 @@ impl Av1Backend {
                         superres: self.superres.is_some(),
                         restoration: RestorationTool::Disabled,
                         frame_ids: None,
+                        warped_motion: self.local_warp.sequence,
                     },
                     fixed_q,
                     layer.max_bitrate_bps,
@@ -6181,6 +6248,7 @@ impl Av1Backend {
                     &mut dst,
                 );
             }
+            Prediction::Warped(warped) => self.predict_warped_plane(block, plane, warped, recon),
             Prediction::Compound(_) => unreachable!("dispatched by predict_plane"),
         }
     }
@@ -6333,7 +6401,7 @@ impl Av1Backend {
         let headroom = self.lambda_scale > 1.0;
         let needs_distortion = plane == PlaneIndex::Y
             && match prediction {
-                Prediction::Inter { mv, .. } => {
+                Prediction::Inter { mv, .. } | Prediction::Warped(WarpedPrediction { mv, .. }) => {
                     headroom
                         || (i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv)
                 }
@@ -6348,7 +6416,7 @@ impl Av1Backend {
         let uncoded = PlaneResidual::uncoded(tx);
         let inter = matches!(
             prediction,
-            Prediction::Inter { .. } | Prediction::Compound(_)
+            Prediction::Inter { .. } | Prediction::Compound(_) | Prediction::Warped(_)
         );
         // Full SSE preserves mean residual energy; variance is unsafe here.
         let mut pre_tx_sse = prediction_sse;
@@ -6421,14 +6489,13 @@ impl Av1Backend {
                 .filter(|_| kind == Av1TxType::DctDct),
             // The transform-RD check needs the unquantised coefficients,
             // which the cache does not keep.
-            (PlaneIndex::Y, Prediction::Inter { .. } | Prediction::Compound(_))
-                if transform_rd_context.is_none() =>
-            {
-                scratch
-                    .cached_intra
-                    .take()
-                    .filter(|c| c.block == *block && c.mode.is_none())
-            }
+            (
+                PlaneIndex::Y,
+                Prediction::Inter { .. } | Prediction::Compound(_) | Prediction::Warped(_),
+            ) if transform_rd_context.is_none() => scratch
+                .cached_intra
+                .take()
+                .filter(|c| c.block == *block && c.mode.is_none()),
             _ => None,
         };
         // The trellis needs the unquantised coefficients too.
@@ -6735,7 +6802,7 @@ impl Av1Backend {
         }
         let inter = matches!(
             prediction,
-            Prediction::Inter { .. } | Prediction::Compound(_)
+            Prediction::Inter { .. } | Prediction::Compound(_) | Prediction::Warped(_)
         );
         let chroma_trellis = self.trellis.is_some_and(|t| t.chroma_scale.is_some());
         let trim = self
@@ -7807,7 +7874,7 @@ fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
-    use nc_encoder::ParamOverrides;
+    use nc_encoder::{FrameType, ParamOverrides};
 
     #[test]
     fn strong_model_cap_preserves_default_and_accepts_fractional_scales() {

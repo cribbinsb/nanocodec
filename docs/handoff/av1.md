@@ -40,6 +40,16 @@ Gate 0.25 keeps the exact search's gain at medium. Moving clips gain -1.4 to -2.
 screen. AV2 at medium with the exact gate: 2 -0.43 [-1.07], 3 -0.61 [-1.12] (VMAF -2.09, PSNR
 -0.79, MS-SSIM -0.50, time x1.00): worth screening too.
 
+## Local warped motion (2026-12-01, av1-warp): implemented, off
+
+`av1.local_warp` (`backend/local_warp.rs`; the model derivation shared with the decoder in
+`warp_samples.rs`) fits the causal warp on the engine's vector and codes `WARPED_CAUSAL`
+where a one-transform RD estimate says so. Conformant (landing conformance with it on,
+254/254), streams identical when off. It does not pay yet: medium -0.76 % PSNR-YUV BD at
++20 % instructions (the warp is tried inside every partition trial); gated -0.36 % at +3.6 %.
+Off on every rung. Next: refine the vector under the warp (libaom `av1_refine_warped_mv`).
+Numbers and gates: docs/analysis/av1-local-warp-2026-12-01.md.
+
 ## Key frames against SVT-AV1 v4.3: chroma modes, key restoration (2026-11-28, av1-key-intra)
 
 Full record: `docs/analysis/av1-key-intra-2026-11-28.md`.
