@@ -68,6 +68,7 @@ mod hold;
 mod in_frame_rate;
 mod inheritance;
 mod input;
+mod interp_search;
 mod intra_candidates;
 mod intra_estimate;
 mod intra_gate;
@@ -112,6 +113,7 @@ mod refresh;
 mod resolution;
 mod resolution_evidence;
 mod reuse;
+mod row_filter;
 mod rtp_frames;
 pub mod sao;
 mod scene;
@@ -119,6 +121,7 @@ mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;
 mod shape;
+mod shape_gradient;
 mod skip_budget;
 mod source_scale;
 pub mod spatial;
@@ -185,6 +188,7 @@ pub use filter_outcome::{
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};
 pub use hold::signalled_timing;
+pub use interp_search::{InterpFilterSearch, cheapest_filter_symbol};
 pub use intra_candidates::{
     AngleDeltaSearch, FlatGate, IntraModeSet, LevelRateModel, LevelStats,
     directions_by_orientation, prediction_settles, rank_intra, shortlist_intra, with_neighbours,
@@ -222,6 +226,7 @@ pub use rate_trim::{
 };
 pub use rd_refine::{RdWalk, rd_refine_vector};
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use session_switches::SessionSwitches;
@@ -237,11 +242,12 @@ pub use timeline::MICROS_PER_SECOND;
 pub use transplant::{PartitionLog, PartitionLogError};
 pub use trellis::{
     Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, LoneLevel, MAX_CANDIDATES,
-    PackedTrellisDiagonal, Trellis, TrellisSettings, ZERO_CANDIDATE_MAX_LEVEL, lone_level_kept,
+    PackedTrellisDiagonal, Trellis, TrellisSettings, lone_level_kept,
 };
 pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
-    TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_scaled,
+    TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_known,
+    residual_quantises_to_zero_scaled,
 };
 
 pub use rate_control::{

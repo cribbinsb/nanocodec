@@ -72,6 +72,7 @@ impl Narrow {
 }
 
 impl InverseLanes for Narrow {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: private lanes are used only by the AVX2 entry point.
@@ -101,7 +102,7 @@ impl InverseLanes for Narrow {
         }
     }
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }

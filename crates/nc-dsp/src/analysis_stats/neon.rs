@@ -6,13 +6,14 @@
     reason = "ISA primitives and the shared graph must inline into their target-feature wrapper"
 )]
 
-use super::generic::{self, Lanes, MAX_LANES};
+use super::generic::{self, Lanes};
 use super::{AnalysisBlock, AnalysisChanges, AnalysisSummary, Moments};
 use core::arch::aarch64::{
-    int32x4_t, vaddl_u16, vaddq_s32, vaddq_u32, vdupq_n_s32, vget_low_u16, vld1q_u16, vld2q_u32,
-    vld4_u16, vmax_u16, vmaxq_s32, vmaxq_u16, vmaxq_u32, vmovl_u16, vmulq_s32,
-    vreinterpretq_s32_u32, vreinterpretq_u16_u32, vreinterpretq_u32_u16, vshrq_n_s32, vst1q_s32,
-    vsubq_s32, vuzp1q_u32, vuzp2q_u32,
+    int32x4_t, int32x4x2_t, vaddl_u16, vaddq_s32, vaddq_u32, vaddvq_s32, vdupq_n_s32, vget_low_u16,
+    vld1q_u16, vld2q_u32, vld4_u16, vmax_u16, vmaxq_s32, vmaxq_u16, vmaxq_u32, vmovl_u16,
+    vmulq_s32, vreinterpretq_s32_u32, vreinterpretq_u16_u32, vreinterpretq_u32_s32,
+    vreinterpretq_u32_u16, vshlq_n_s32, vshrq_n_s32, vshrq_n_u32, vst2q_s32, vsubq_s32, vuzp1q_u32,
+    vuzp2q_u32,
 };
 
 #[derive(Clone, Copy)]
@@ -51,9 +52,29 @@ impl Lanes for Neon {
         Self(unsafe { vshrq_n_s32::<6>(self.0) })
     }
     #[inline(always)]
-    fn store(self, out: &mut [i32; MAX_LANES]) {
-        // SAFETY: the output array holds at least four lanes.
-        unsafe { vst1q_s32(out.as_mut_ptr(), self.0) }
+    fn shl16(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
+        Self(unsafe { vshlq_n_s32::<16>(self.0) })
+    }
+    #[inline(always)]
+    fn shl31(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
+        Self(unsafe { vshlq_n_s32::<31>(self.0) })
+    }
+    #[inline(always)]
+    fn sign_bit(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
+        Self(unsafe { vreinterpretq_s32_u32(vshrq_n_u32::<31>(vreinterpretq_u32_s32(self.0))) })
+    }
+    #[inline(always)]
+    fn sum(self) -> u32 {
+        // SAFETY: only instantiated inside the matching feature wrapper.
+        unsafe { vaddvq_s32(self.0) as u32 }
+    }
+    #[inline(always)]
+    unsafe fn store_records(header: Self, spread: Self, out: *mut AnalysisBlock) {
+        // SAFETY: the structure store covers four full eight-byte records.
+        unsafe { vst2q_s32(out.cast(), int32x4x2_t(header.0, spread.0)) }
     }
     #[inline(always)]
     unsafe fn moments(src: *const Moments) -> (Self, Self) {

@@ -254,7 +254,7 @@ macro_rules! dct_2d {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load_i16(&coeffs[c * N + r0..]);
                 }
-                dct::$idct(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+                dct::$idct(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
                 for lane in &mut y {
                     *lane = lane.round_shift($row_shift);
                 }
@@ -274,7 +274,7 @@ macro_rules! dct_2d {
                 for (r, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[r * N + c0..]).clamp16();
                 }
-                dct::$idct(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+                dct::$idct(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
                 for (r, lane) in y.iter().enumerate() {
                     lane.round_shift(INVERSE_COLUMN_SHIFT)
                         .add_to_u8(&mut dst[r * dst_stride + c0..]);
@@ -604,7 +604,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
         for lane in &mut x[CODED_64..] {
             *lane = V::splat(0);
         }
-        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
         for lane in &mut y {
             *lane = lane.round_shift(INVERSE_64_ROW_SHIFT);
         }
@@ -626,7 +626,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
         for lane in &mut x[CODED_64..] {
             *lane = V::splat(0);
         }
-        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
         for (r, lane) in y.iter().enumerate() {
             lane.round_shift(INVERSE_COLUMN_SHIFT)
                 .add_to_u8(&mut dst[r * dst_stride + c0..]);
@@ -664,9 +664,9 @@ macro_rules! sparse_inverse {
                     *lane = V::load_i16(&coeffs[c * $coded + r0..]);
                 }
                 match limit {
-                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
-                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
-                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
                 }
                 for lane in &mut y {
                     *lane = lane.round_shift($row_shift);
@@ -684,9 +684,9 @@ macro_rules! sparse_inverse {
                     *lane = V::load(&rows[r * N + c0..]).clamp16();
                 }
                 match limit {
-                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
-                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
-                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
                 }
                 for (r, lane) in y.iter().enumerate() {
                     lane.round_shift(INVERSE_COLUMN_SHIFT)

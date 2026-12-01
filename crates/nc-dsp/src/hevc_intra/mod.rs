@@ -62,15 +62,13 @@ pub struct PlanarEdges<'a, T: nc_common::Sample = u8> {
     pub bottom_left: T,
 }
 
-/// Angular lines ([`AngularFn`]) with `R`'s [`crate::intra_runs`] run:
-/// each line's blend of the main reference at its offset. A
-/// whole-sample line (`f = 0`) runs at weight 32 from one sample earlier,
-/// which copies it: for the steepest angle the sample after the last
-/// line's run is past `ref[2n]`, so a weight-0 window would overrun.
+/// Angular lines ([`AngularFn`]) with `R`'s [`crate::intra_runs`] run.
+/// Whole-sample lines copy exactly their `n` available samples.
 ///
 /// # Safety
 ///
-/// `R`'s ISA must be enabled in the caller.
+/// `R`'s ISA must be enabled in the caller. The caller checks the side,
+/// angle, reference length and output extent in `Dsp::hevc_intra_angular`.
 #[allow(clippy::inline_always, unsafe_code)] // must inline into `#[target_feature]` kernels
 #[inline(always)]
 pub(crate) unsafe fn angular_lines<R: crate::intra_runs::Runs>(
@@ -82,37 +80,48 @@ pub(crate) unsafe fn angular_lines<R: crate::intra_runs::Runs>(
     // SAFETY: caller contract.
     unsafe {
         match n {
-            4 => lines::<R, 4>(refs, angle, out),
-            8 => lines::<R, 8>(refs, angle, out),
-            16 => lines::<R, 16>(refs, angle, out),
-            _ => lines::<R, MAX_SIDE>(refs, angle, out),
+            4 => lines::<_, 4>(refs, angle, out, |w, f, line| {
+                R::run2_fixed::<4>(w, f, line);
+            }),
+            8 => lines::<_, 8>(refs, angle, out, |w, f, line| {
+                R::run2_fixed::<8>(w, f, line);
+            }),
+            16 => lines::<_, 16>(refs, angle, out, |w, f, line| {
+                R::run2_fixed::<16>(w, f, line);
+            }),
+            _ => lines::<_, MAX_SIDE>(refs, angle, out, |w, f, line| {
+                R::run2_fixed::<MAX_SIDE>(w, f, line);
+            }),
         }
     }
 }
 
-/// [`angular_lines`] of an `N`x`N` block: each line a fixed-length run.
+/// Project an `N`x`N` block using fixed-length fractional runs and direct
+/// copies for whole-sample positions.
 ///
 /// # Safety
 ///
 /// As [`angular_lines`].
 #[allow(clippy::inline_always, unsafe_code)] // must inline into `#[target_feature]` kernels
 #[inline(always)]
-unsafe fn lines<R: crate::intra_runs::Runs, const N: usize>(
-    refs: &[u8],
+unsafe fn lines<T: Copy, const N: usize>(
+    refs: &[T],
     angle: i32,
-    out: &mut [u8],
+    out: &mut [T],
+    interpolate: impl Fn(&[T], usize, &mut [T; N]),
 ) {
     let one = 1 << ANGLE_FRACTION_BITS;
     for (j, line) in out[..N * N].as_chunks_mut::<N>().0.iter_mut().enumerate() {
         let pos = (j as i32 + 1) * angle;
         let (idx, fact) = (pos >> ANGLE_FRACTION_BITS, pos & (one - 1));
         let start = (N as i32 + idx + 1) as usize;
-        // SAFETY: caller contract; the windows hold N + 1 samples.
+        // SAFETY: the checked angle bounds idx to -N..=N. A nonzero
+        // fraction has idx < N, so even its final tap lies in ref[-N..=2N].
         unsafe {
             if fact == 0 {
-                R::run2_fixed::<N>(&refs[start - 1..start + N], one as usize, line);
+                line.copy_from_slice(refs.get_unchecked(start..start + N));
             } else {
-                R::run2_fixed::<N>(&refs[start..=start + N], fact as usize, line);
+                interpolate(refs.get_unchecked(start..=start + N), fact as usize, line);
             }
         }
     }
@@ -151,7 +160,7 @@ pub(crate) const HIGH_SIMD_MAX_BITS: u32 = 12;
 ))]
 #[allow(unsafe_code, clippy::inline_always)]
 pub(crate) mod high_simd {
-    use super::{ANGLE_FRACTION_BITS, MAX_SIDE, PlanarEdges, lanes};
+    use super::{MAX_SIDE, PlanarEdges, lanes, lines};
     use crate::intra_runs::high::run2_u16;
     use crate::simd::I16Lanes;
 
@@ -162,23 +171,17 @@ pub(crate) mod high_simd {
         angle: i32,
         out: &mut [u16],
     ) {
-        let one = 1 << ANGLE_FRACTION_BITS;
-        for (j, line) in out[..n * n].chunks_exact_mut(n).enumerate() {
-            let pos = (j as i32 + 1) * angle;
-            let (idx, fact) = (pos >> ANGLE_FRACTION_BITS, pos & (one - 1));
-            let start = (n as i32 + idx + 1) as usize;
-            let (win, w) = if fact == 0 {
-                (&refs[start - 1..start + n], one as usize)
-            } else {
-                (&refs[start..=start + n], fact as usize)
-            };
-            // SAFETY: caller enables lane ISAs; `n` is 4, 8, 16, or 32.
-            unsafe {
-                match n {
-                    4 => run2_u16::<A4>(win, w, line),
-                    8 => run2_u16::<A8>(win, w, line),
-                    16 => run2_u16::<A16>(win, w, line),
-                    _ => run2_u16::<A32>(win, w, &mut line[..MAX_SIDE]),
+        // SAFETY: the caller validates the complete window and output and
+        // enables the ISA. Each line contains a whole number of vectors.
+        unsafe {
+            match n {
+                4 => lines::<_, 4>(refs, angle, out, |w, f, line| run2_u16::<A4>(w, f, line)),
+                8 => lines::<_, 8>(refs, angle, out, |w, f, line| run2_u16::<A8>(w, f, line)),
+                16 => lines::<_, 16>(refs, angle, out, |w, f, line| run2_u16::<A16>(w, f, line)),
+                _ => {
+                    lines::<_, MAX_SIDE>(refs, angle, out, |w, f, line| {
+                        run2_u16::<A32>(w, f, line);
+                    });
                 }
             }
         }

@@ -93,37 +93,28 @@ impl SaoContexts for SaoModels {
     }
 }
 
-/// Decide the SAO parameters of a picture from the deblocked
-/// reconstruction (`nc_encoder::sao::decide`). `lambdas` are luma's (before
-/// the luma scale) and chroma's; `models` are the slice's initial SAO
-/// contexts. CTBs marked in `skipped` (all CUs skipped) get SAO off.
+/// How a picture's SAO is decided (`nc_encoder::sao`): `lambdas` are
+/// luma's (before the luma scale) and chroma's.
 #[must_use]
-pub fn decide(
-    (source, deblocked): (&Picture, &Picture),
-    lambdas: [f64; 2],
-    components: Components,
-    candidates: Candidates<'_>,
-    skipped: Option<&[bool]>,
-    models: SaoModels,
-) -> PictureSao {
-    let settings = Settings {
+pub fn settings(lambdas: [f64; 2], components: Components) -> Settings {
+    Settings {
         channels: [components.luma, components.chroma],
         lambdas: [lambdas[0] * components.luma_lambda_scale, lambdas[1]],
         ctb: 1 << LOG2_CTB,
         row_step: components.stats_row_step,
         band: components.search.band,
-    };
-    nc_encoder::sao::decide(
-        &Dsp::new(),
-        (source, deblocked),
-        &settings,
-        candidates,
-        skipped,
-        models,
-    )
+    }
 }
 
 /// Apply `sao` to `recon` (deblocked on entry, SAO output on return).
+pub fn apply(dsp: &Dsp, recon: &mut Picture, sao: &PictureSao) {
+    let mut rows = RowApply::default();
+    for row in 0..sao.ctbs.len() / sao.cols {
+        rows.apply(dsp, recon, sao, row);
+    }
+}
+
+/// SAO applied one CTB row at a time, top to bottom.
 ///
 /// Classification reads deblocked samples (§8.7.3.1), so a CTB row with an
 /// edge-offset CTB is filtered in place from a band holding its deblocked
@@ -132,21 +123,38 @@ pub fn decide(
 /// row needs it). A band (a CTB row) stays in cache, where a copy of the
 /// whole plane did not. Rows with only band offsets (or none) read only the
 /// sample itself and run in place without a copy.
-pub fn apply(recon: &mut Picture, sao: &PictureSao) {
-    let dsp = Dsp::new();
-    let mut band = Vec::new();
-    let mut above = Vec::new();
-    for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
-        let shift = usize::from(plane != PlaneIndex::Y);
-        let side = (1usize << LOG2_CTB) >> shift;
-        let mut view = recon.plane_mut(plane).view_mut();
-        let (width, height, stride) = (view.width(), view.height(), view.stride());
-        let rows: Vec<&[(CtbSao, Signal)]> = sao.ctbs.chunks(sao.cols).collect();
-        for (row, ctbs) in rows.iter().enumerate() {
+#[derive(Debug, Default)]
+pub struct RowApply {
+    band: Vec<u8>,
+    /// Per plane, the last deblocked line of the row filtered last, kept
+    /// when the next row has an edge-offset CTB.
+    above: [Vec<u8>; 3],
+}
+
+impl RowApply {
+    /// Start a picture (or a new coding of one): no line kept from above.
+    pub fn begin_picture(&mut self) {
+        self.above.iter_mut().for_each(Vec::clear);
+    }
+
+    /// Apply CTB row `row` of `sao` (its rows decided down to the next
+    /// one, if any) to `recon`, whose rows above are filtered by this
+    /// `RowApply` and whose rows from this one down are deblocked.
+    pub fn apply(&mut self, dsp: &Dsp, recon: &mut Picture, sao: &PictureSao, row: usize) {
+        let ctbs = &sao.ctbs[row * sao.cols..(row + 1) * sao.cols];
+        let next = sao.ctbs.get((row + 1) * sao.cols..(row + 2) * sao.cols);
+        for (plane, above) in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
+            .into_iter()
+            .zip(&mut self.above)
+        {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let side = (1usize << LOG2_CTB) >> shift;
+            let mut view = recon.plane_mut(plane).view_mut();
+            let (width, height, stride) = (view.width(), view.height(), view.stride());
             let (y0, y1) = (row * side, ((row + 1) * side).min(height));
             // The next row's edge classification reads this row's last
             // deblocked row: keep it before this row is filtered.
-            let next_has_edge = rows.get(row + 1).is_some_and(|next| has_edge(next, plane));
+            let next_has_edge = next.is_some_and(|next| has_edge(next, plane));
             if !has_edge(ctbs, plane) {
                 above.clear();
                 if next_has_edge {
@@ -157,7 +165,7 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
                     .expect("the CTB row of the plane");
                 for (col, (params, _)) in ctbs.iter().enumerate() {
                     if let Some((positions, offsets)) = band_params(params, plane) {
-                        apply_band(&dsp, positions, offsets, &mut out, (col * side, 0, side));
+                        apply_band(dsp, positions, offsets, &mut out, (col * side, 0, side));
                     }
                 }
                 continue;
@@ -165,8 +173,9 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
             // Band rows `top..bottom`: one deblocked row each side, where the
             // plane has one.
             let (top, bottom) = (y0.saturating_sub(1), (y1 + 1).min(height));
+            let band = &mut self.band;
             band.clear();
-            band.extend_from_slice(&above);
+            band.extend_from_slice(above);
             for y in y0..bottom {
                 band.extend_from_slice(&view.as_view().row(y)[..width]);
             }
@@ -174,7 +183,7 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
             if next_has_edge {
                 above.extend_from_slice(&band[(y1 - 1 - top) * width..][..width]);
             }
-            let input = PlaneView::new(&band, width, width, bottom - top)
+            let input = PlaneView::new(band, width, width, bottom - top)
                 .expect("a band of the plane's width");
             let rows_view = &mut view.data_mut()[top * stride..];
             let mut out = PlaneViewMut::new(rows_view, stride, width, bottom - top)
@@ -192,12 +201,11 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
                         dsp.sao_edge_apply(class, offsets, &input, &mut out, rect);
                     }
                     SaoKind::Band(positions) => {
-                        apply_band(&dsp, positions[cr], offsets, &mut out, origin);
+                        apply_band(dsp, positions[cr], offsets, &mut out, origin);
                     }
                 }
             }
         }
-        above.clear();
     }
 }
 

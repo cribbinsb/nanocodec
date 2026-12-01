@@ -188,11 +188,12 @@ fn class_sums(
     let source = source.plane(plane).view();
     let recon = recon.plane(plane).view();
     let width = source.width().min(recon.width());
+    let height = source.height().min(recon.height());
     for (unit, &(luma_x, luma_y)) in positions.iter().enumerate() {
         let x = luma_x >> shift;
         let y = luma_y >> shift;
         let right = (x + unit_width).min(width);
-        let bottom = (y + unit_width).min(recon.height());
+        let bottom = (y + unit_width).min(height);
         if x >= right {
             continue;
         }

@@ -1,7 +1,13 @@
-//! Squared error and alpha search of an AV1 chroma-from-luma prediction
-//! against the source: the encoder's `CfL` slope search (`nc-av1` `cfl.rs`)
-//! prices up to 33 slopes (`0, +1, -1, ..., +16, -16`) per chroma block and
-//! plane.
+//! Squared error and alpha search of a chroma-from-luma prediction against
+//! the source: the encoders' `CfL` slope searches (`nc-av1` `cfl.rs`, `nc-av2`
+//! `cfl.rs`) price every slope `0, +1, -1, ..., +max, -max` per chroma block
+//! and plane: AV1 codes magnitudes up to 16, AV2 up to 8.
+//!
+//! AV2 shares these kernels: its prediction is a DC plus
+//! `Round2Signed(alpha * ac, 6)` on a Q3 luma AC with the same 1/8 slope
+//! unit (dav2d `cfl_pred`: `(alpha * 32 * ac + 1024) >> 11` with the sign
+//! restored is the same rounding). Only the DC and the AC's mean differ (AV2
+//! takes both from the block's edges), and the caller supplies those.
 //!
 //! The prediction at each sample is `clamp(dc + scaled, 0, 255)`, where
 //! `scaled = sign(p) * ((|p| + 32) >> 6)` and `p = ac * alpha` (AV1 §7.11.5
@@ -29,11 +35,23 @@
 pub const MAX_AC: i16 = 8 * 255;
 /// Largest slope magnitude (`CflAlphaU` / `CflAlphaV`, AV1 §5.11.45).
 pub const MAX_ALPHA: i8 = 16;
+/// The fused search scores slopes in groups of this many magnitudes, so its
+/// largest magnitude is a multiple of it.
+pub const ALPHA_GROUP: i8 = 4;
 /// Block sides the kernels take.
-pub const SIDES: [usize; 3] = [4, 8, 16];
-/// All supported `(width, height)` chroma shapes (squares and 2:1 rectangles).
-pub const SHAPES: [(usize, usize); 7] =
-    [(4, 4), (8, 8), (16, 16), (4, 8), (8, 4), (8, 16), (16, 8)];
+pub const SIDES: [usize; 4] = [4, 8, 16, 32];
+/// All supported `(width, height)` chroma shapes (squares and 2:1 rectangles
+/// up to 16, and AV2's 32x32 chroma of a 64x64 block).
+pub const SHAPES: [(usize, usize); 8] = [
+    (4, 4),
+    (8, 8),
+    (16, 16),
+    (32, 32),
+    (4, 8),
+    (8, 4),
+    (8, 16),
+    (16, 8),
+];
 
 use crate::simd::I16Lanes;
 
@@ -58,7 +76,8 @@ pub(crate) type SseFn = unsafe fn(
 ) -> u32;
 
 /// Fused `CfL` slope search returning `(dc_sse, best_sse, best_alpha)` over
-/// `0, +1, -1, ..., +MAX_ALPHA, -MAX_ALPHA` with strict `<` tie-breaking.
+/// `0, +1, -1, ..., +max_alpha, -max_alpha` with strict `<` tie-breaking;
+/// `max_alpha` is a multiple of [`ALPHA_GROUP`] up to [`MAX_ALPHA`].
 pub(crate) type BestAlphaFn = unsafe fn(
     src: &[u8],
     stride: usize,
@@ -66,6 +85,7 @@ pub(crate) type BestAlphaFn = unsafe fn(
     width: usize,
     height: usize,
     dc: u8,
+    max_alpha: i8,
 ) -> (u32, u32, i8);
 
 /// One ISA's `CfL` SSE and fused alpha-search kernels.
@@ -148,11 +168,12 @@ pub(crate) fn scalar_best_alpha(
     width: usize,
     height: usize,
     dc: u8,
+    max_alpha: i8,
 ) -> (u32, u32, i8) {
     let dc_sse = scalar(src, stride, ac, width, height, dc, 0);
     let mut best_sse = dc_sse;
     let mut best_alpha = 0_i8;
-    for alpha in (1..=MAX_ALPHA).flat_map(|a| [a, -a]) {
+    for alpha in (1..=max_alpha).flat_map(|a| [a, -a]) {
         if best_sse == 0 {
             break;
         }
@@ -235,7 +256,8 @@ fn add_pair<V: I16Lanes>(
 }
 
 /// Fused slope search over a `width` x `height` block: computes `dc_sse`,
-/// then evaluates four `±alpha` pairs (8 slopes) per pass over the source.
+/// then evaluates four `±alpha` pairs (8 slopes) per pass over the source,
+/// up to `max_alpha`.
 #[allow(clippy::inline_always, reason = "instantiated per ISA and width")]
 #[inline(always)]
 fn best_alpha_rows<V: I16Lanes>(
@@ -245,6 +267,7 @@ fn best_alpha_rows<V: I16Lanes>(
     width: usize,
     height: usize,
     dc: u8,
+    max_alpha: i8,
 ) -> (u32, u32, i8) {
     let v_dc = V::splat(i16::from(dc));
     let mut dc_acc = V::acc_zero();
@@ -262,7 +285,7 @@ fn best_alpha_rows<V: I16Lanes>(
     let mut best_sse = dc_sse;
     let mut best_alpha = 0_i8;
 
-    for base in [1_i8, 5, 9, 13] {
+    for base in (1..=max_alpha).step_by(ALPHA_GROUP as usize) {
         let alphas = [base, base + 1, base + 2, base + 3];
         let [alpha0, alpha1, alpha2, alpha3] = alphas;
         let a0 = V::splat(i16::from(alpha0) << Q15_ALPHA_SHIFT);
@@ -367,12 +390,13 @@ macro_rules! isa_kernels {
             width: usize,
             height: usize,
             dc: u8,
+            max_alpha: i8,
         ) -> (u32, u32, i8) {
             debug_assert!(SHAPES.contains(&(width, height)), "CfL shape {width}x{height}");
             match width {
-                4 => best_alpha_rows::<$v4>(src, stride, ac, width, height, dc),
-                8 => best_alpha_rows::<$v8>(src, stride, ac, width, height, dc),
-                _ => best_alpha_rows::<$v16>(src, stride, ac, width, height, dc),
+                4 => best_alpha_rows::<$v4>(src, stride, ac, width, height, dc, max_alpha),
+                8 => best_alpha_rows::<$v8>(src, stride, ac, width, height, dc, max_alpha),
+                _ => best_alpha_rows::<$v16>(src, stride, ac, width, height, dc, max_alpha),
             }
         }
     };

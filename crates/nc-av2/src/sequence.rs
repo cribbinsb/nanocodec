@@ -57,6 +57,9 @@ pub struct SequenceHeader {
     /// Lossy frames may filter with CCSO (`enable_ccso`; units of
     /// [`crate::ccso::UNIT`], not matched to superblocks).
     pub ccso: bool,
+    /// Intra chroma may be predicted from luma (`enable_cfl_intra`, with the
+    /// 2x2 mean downsampling filter).
+    pub chroma_from_luma: bool,
     /// Fields our encoder writes one value of and other encoders vary.
     pub variants: Variants,
 }
@@ -281,6 +284,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: Variants::OURS,
             reference_lists: ListConfig::BASIC,
         },
@@ -427,7 +431,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     partition(s)?;
     s.off("AV2 extended segmentation")?;
     segmentation_data(s)?;
-    intra(s)?;
+    let chroma_from_luma = intra(s, h.chroma_from_luma)?;
     let (order_hint_bits, explicit_references, reference_lists, same_reference_compounds) = inter(
         s,
         single,
@@ -474,6 +478,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         parity_hiding,
         tcq,
         ccso,
+        chroma_from_luma,
         variants,
     })
 }
@@ -587,18 +592,21 @@ fn partition(s: &mut Syntax<'_>) -> Result<()> {
     s.fixed(0, 1, "AV2 partition aspect ratio above 2")
 }
 
-fn intra(s: &mut Syntax<'_>) -> Result<()> {
+/// The intra tool group; returns `enable_cfl_intra` (2x2 mean filter only).
+fn intra(s: &mut Syntax<'_>, chroma_from_luma: bool) -> Result<bool> {
     for name in [
         "AV2 intra DIP",
         "AV2 intra edge filter",
         "AV2 multiple reference lines",
-        "AV2 chroma from luma",
     ] {
         s.off(name)?;
     }
+    let chroma_from_luma = s.field(u32::from(chroma_from_luma), 1)? != 0;
+    // `cfl_ds_filter_index` 0: the 2x2 mean, which our encoder predicts with.
     s.fixed(0, 2, "AV2 alternate CfL downsample filter")?;
     s.off("AV2 multi-hypothesis chroma prediction")?;
-    s.off("AV2 intra bi-prediction")
+    s.off("AV2 intra bi-prediction")?;
+    Ok(chroma_from_luma)
 }
 
 /// The inter tool group; returns the order-hint width,
@@ -814,6 +822,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    chroma_from_luma: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -854,6 +863,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -898,6 +908,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    chroma_from_luma: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -905,6 +916,31 @@ mod tests {
             }
         }
         assert_eq!(Layering::FLAT.temporal_layers, 1);
+    }
+
+    #[test]
+    fn chroma_from_luma_sequence_round_trips() {
+        for single_picture in [false, true] {
+            let h = SequenceHeader {
+                id: 0,
+                max_width: 640,
+                max_height: 360,
+                level: 31,
+                single_picture,
+                order_hint_bits: if single_picture { 0 } else { 8 },
+                crop: CropWindow::NONE,
+                layering: Layering::FLAT,
+                chroma_delta_q: false,
+                dc_delta_q: false,
+                parity_hiding: false,
+                tcq: TcqFrames::Off,
+                ccso: false,
+                chroma_from_luma: true,
+                variants: Variants::OURS,
+                reference_lists: crate::mv_refs::ListConfig::BASIC,
+            };
+            assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
+        }
     }
 
     #[test]
@@ -926,6 +962,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    chroma_from_luma: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -957,6 +994,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };

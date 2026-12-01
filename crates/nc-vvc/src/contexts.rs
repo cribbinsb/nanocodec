@@ -190,6 +190,12 @@ pub(crate) struct Contexts {
     pub cbf_y: Context,
     /// `mts_idx` by bin (`mts.rs`).
     pub mts_idx: [Context; crate::mts::MTS_BINS],
+    /// `cclm_mode_flag` and `cclm_mode_idx`'s first bin (`cclm.rs`).
+    pub cclm: [Context; 2],
+    /// `intra_mip_flag` (`mip.rs`).
+    pub mip: [Context; crate::mip::MIP_CONTEXTS],
+    /// `lfnst_idx` (`lfnst.rs`).
+    pub lfnst_idx: [Context; crate::lfnst::LFNST_CONTEXTS],
     /// `tu_y_coded_flag` of an intra sub-partition, by the previous one's.
     pub cbf_y_isp: [Context; 2],
     pub cbf_cb: Context,
@@ -241,6 +247,14 @@ impl Contexts {
                 select(28, 27, 9),
                 select(0, 0, 0),
             ],
+            cclm: [select(59, 34, 4), select(27, 27, 9)],
+            mip: [
+                select(33, 41, 9),
+                select(49, 57, 10),
+                select(50, 58, 9),
+                select(25, 26, 6),
+            ],
+            lfnst_idx: [select(28, 37, 9), select(52, 45, 9), select(42, 27, 10)],
             cbf_y_isp: [select(5, 20, 8), select(7, 7, 9)],
             cbf_cb: select(12, 25, 5),
             cbf_cr: [select(33, 25, 2), select(28, 29, 1)],

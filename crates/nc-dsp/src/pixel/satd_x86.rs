@@ -8,7 +8,7 @@ use crate::simd::I16FilterLanes;
     reason = "keep the transform and its transpose in SIMD registers"
 )]
 #[inline(always)]
-pub(super) fn satd_half<V: I16FilterLanes>(mut rows: [V; 8]) -> V {
+pub(crate) fn satd_half<V: I16FilterLanes>(mut rows: [V; 8]) -> V {
     stage::<1, V>(&mut rows);
     stage::<2, V>(&mut rows);
     stage::<4, V>(&mut rows);

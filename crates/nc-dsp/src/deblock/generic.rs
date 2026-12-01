@@ -230,7 +230,12 @@ fn chroma_lines_transposed<T: I16x8Shuffles + I16FilterLanes>(
 /// `positions` (§8.7.2.3, §8.7.2.4 with chromaStyleFilteringFlag).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn chroma_filter<V: I16FilterLanes>(e: &Edge, bs: V, tc0: V, [p1, p0, q0, q1]: [V; 4]) -> [V; 2] {
+pub(super) fn chroma_filter<V: I16FilterLanes>(
+    e: &Edge,
+    bs: V,
+    tc0: V,
+    [p1, p0, q0, q1]: [V; 4],
+) -> [V; 2] {
     let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
     let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
     let two = V::splat(2);

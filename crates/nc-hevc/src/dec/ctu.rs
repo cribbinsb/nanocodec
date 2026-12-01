@@ -1533,7 +1533,9 @@ impl<T: Pixel> SegmentDecoder<'_, '_, T> {
             magnitude += 1;
         }
         if magnitude == QP_DELTA_PREFIX {
-            magnitude += e.exp_golomb(0)?;
+            magnitude = magnitude
+                .checked_add(e.exp_golomb(0)?)
+                .ok_or(DecodeError::Malformed("cu_qp_delta_abs"))?;
         }
         let mut delta =
             i32::try_from(magnitude).map_err(|_| DecodeError::Malformed("cu_qp_delta_abs"))?;

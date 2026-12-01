@@ -72,6 +72,78 @@ pub fn residual_quantises_to_zero(
     residual_quantises_to_zero_scaled(dsp, n, src, pred, limits, scales)
 }
 
+/// [`residual_quantises_to_zero`] given the residual's block statistics
+/// `known` (its SSE and sum, already measured by the caller), which settle
+/// most blocks without reading a sample: exact, the same answer as the
+/// sample test.
+///
+/// - `|DC| = |sum| / n` is the test's own DC term: at or over its limit the
+///   test fails whatever the texture.
+/// - The block's mean-removed energy `E = sse − sum² / n²` is the sum of the
+///   sub-blocks' mean-removed energies and the energy of their means around
+///   the block mean (the gradient), all non-negative. Below both allowances,
+///   every part is below its own: the test passes. Above all the sub-block
+///   allowances plus the gradient's, some part is over: it fails.
+///
+/// Otherwise (or with `known` `None`) the samples decide.
+///
+/// # Panics
+///
+/// As [`residual_quantises_to_zero`].
+#[must_use]
+pub fn residual_quantises_to_zero_known(
+    dsp: &Dsp,
+    n: usize,
+    (src, pred): (&PlaneView<'_>, &PlaneView<'_>),
+    limits: ZeroLimits,
+    texture_scale: f32,
+    known: Option<Variance>,
+) -> bool {
+    let settled = known.and_then(|stats| settled_by_block_stats(n, stats, limits, texture_scale));
+    let answer = settled
+        .unwrap_or_else(|| residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale));
+    debug_assert_eq!(
+        answer,
+        residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale)
+    );
+    answer
+}
+
+/// Relative margin on the energy bounds of [`settled_by_block_stats`], so
+/// the floating-point sums of the sample test (other operations, other
+/// rounding) cannot fall on the other side of a limit.
+const ENERGY_MARGIN: f64 = 1e-6;
+
+/// The answer of [`residual_quantises_to_zero`] (texture scale
+/// `texture_scale`) implied by the residual's block statistics alone, if
+/// they imply one ([`residual_quantises_to_zero_known`]).
+fn settled_by_block_stats(
+    n: usize,
+    stats: Variance,
+    limits: ZeroLimits,
+    texture_scale: f32,
+) -> Option<bool> {
+    let block_sum = i64::from(stats.sum);
+    // The same expression as the sample test's DC check.
+    let dc = block_sum as f64 / n as f64;
+    if dc.abs() >= f64::from(limits.dc) {
+        return Some(false);
+    }
+    let area = (n * n) as f64;
+    let sse = f64::from(stats.sse);
+    let energy = sse - (block_sum * block_sum) as f64 / area;
+    let margin = ENERGY_MARGIN * (sse + 1.0);
+    let allowance = f64::from(texture_scale) * f64::from(limits.ac).powi(2);
+    let sub_blocks = ((n / SUB_BLOCK) * (n / SUB_BLOCK)) as f64;
+    if energy + margin < allowance {
+        Some(true)
+    } else if energy - margin > (sub_blocks + 1.0) * allowance {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The AC energy allowances of [`residual_quantises_to_zero_scaled`], in
 /// squared AC zero limits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,5 +254,43 @@ mod tests {
         // sub-block means carry 256 of gradient energy.
         assert!(!check(16, |x, _| if x < 8 { 1 } else { -1 }, limits));
         assert!(check(16, |_, _| 0, limits));
+    }
+
+    #[test]
+    fn block_statistics_settle_blocks_as_the_samples_do() {
+        let dsp = Dsp::new();
+        // A small deterministic generator: residuals of every scale, from
+        // well inside the limits to far outside them.
+        let mut state = 0x9e37_79b9_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut settled = 0;
+        for trial in 0..400 {
+            let n = [8, 16, 32][trial % 3];
+            let amplitude = (trial / 3 % 12) as i32;
+            let offset = (trial / 36 % 5) as i32 - 2;
+            let residual: Vec<i32> = (0..n * n)
+                .map(|_| offset + (next() % (2 * amplitude as u32 + 1)) as i32 - amplitude)
+                .collect();
+            let (src, pred) = views(n, |x, y| residual[y * n + x]);
+            let src = PlaneView::new(&src, n, n, n).unwrap();
+            let pred = PlaneView::new(&pred, n, n, n).unwrap();
+            let size = nc_dsp::BlockSize::new(n, n).unwrap();
+            let stats = dsp.variance(size, &src, &pred);
+            let limits = ZeroLimits { dc: 24.0, ac: 9.0 };
+            let samples = residual_quantises_to_zero(&dsp, n, &src, &pred, limits, 1.5);
+            if let Some(answer) = settled_by_block_stats(n, stats, limits, 1.5) {
+                assert_eq!(
+                    answer, samples,
+                    "n {n} amplitude {amplitude} offset {offset}"
+                );
+                settled += 1;
+            }
+        }
+        assert!(settled > 200, "only {settled} of 400 settled");
     }
 }

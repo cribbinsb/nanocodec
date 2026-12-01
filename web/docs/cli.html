@@ -101,14 +101,8 @@ planner.lambda_scale = 1.1</code></pre>
 
   <h2 id="decode">Decoding</h2>
   <p>Our decoders also decode other encoders' streams, but none decodes every valid stream of its codec's
-    main profiles yet. HEVC passes the official HEVC_v1 suite (147/147, Main and Main 10); VVC 226 of the 283
-    official H.266.1 streams (all its Main 10 streams but two); H.264 110 of 190 official H.264.1 streams
-    (not yet interlaced streams or pictures above level 5.2); AV1 and VP9 pass the libaom (242/242) and
-    libvpx (305/305) test vectors, which are encoder project vectors, not official suites (AV1 not yet:
-    quantizer matrices, loop-filter deltas, segment features other than the quantizer, lossless segments in
-    mixed frames, odd frame sizes, switch frames; VP9 not yet: profiles 1 and 3); AV2 (a draft, no suite)
-    decodes 30 of 30 foreign 8-bit single-tile streams (not yet 10-bit, monochrome, several tiles or
-    reference scaling). Every gap: <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance">FAQ: Conformance</a>.
+    main profiles yet. Which suites and test vectors each one passes, and every known gap, are listed in one
+    place: <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance">FAQ: Conformance</a>.
     Output is raw I420, 16-bit little-endian for pictures above 8 bits (<code>-</code> writes stdout);
     <code>--frame-md5</code> writes one MD5 per frame, and <code>--discard 1</code> decodes without writing, for
     timing:</p>
@@ -116,8 +110,6 @@ planner.lambda_scale = 1.1</code></pre>
 nanocodec decode --codec h264 --input layered.264 --frame-md5 frames.md5</code></pre>
 
   <h2 id="reference">All options</h2>
-  <p class="note">Generated from <code>crates/nc-cli/src/help.rs</code>, which a test keeps in step with the
-    options the parsers read.</p>
   <div id="options"></div>
 </main>
 <footer>

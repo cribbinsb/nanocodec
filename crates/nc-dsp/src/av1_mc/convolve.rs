@@ -788,7 +788,7 @@ impl Dsp {
         dst_stride: usize,
     ) {
         assert!(
-            dst_stride >= w && dst.len() >= (h - 1) * dst_stride + w,
+            crate::bounds::covers_rect(dst.len(), dst_stride, w, h),
             "AV1 compound prediction buffer too small for {w}x{h}"
         );
         if let Some(case) = self.simd_case(filters, (w, h), (x, y)) {

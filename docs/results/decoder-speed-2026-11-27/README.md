@@ -1,6 +1,6 @@
 # Decoder speed of release 0.7.0, x86 and Arm (2026-11-27)
 
-The results site's Decoders page (`tools/bench/pages/decoders.html`, data built by
+The results site's Decoders page (`web/results/decoders.html`, data built by
 `tools/bench/preview_decoders.py` from this directory). Same method and harnesses as
 `../decoder-speed-2026-11-23/` (decode alone on both sides), now on the benchmark's two
 timing families and on the 0.7.0 release.

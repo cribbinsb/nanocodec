@@ -45,7 +45,6 @@ use nc_encoder::{ChromaRamp, IntraGate};
 
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
-use crate::deblock::{Strength, deblock};
 use crate::dec::params::ScalingLists;
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
@@ -67,7 +66,7 @@ use crate::quant::{
 };
 use crate::rate::BinCosts;
 use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
-use crate::sao::{self, Candidates, CtbTypes, PictureSao};
+use crate::sao::{self, CtbTypes, PictureSao};
 use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks_counted};
 use crate::syntax::{
     AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
@@ -84,6 +83,7 @@ mod inter_tree;
 mod intra;
 mod key_cost;
 mod leaf_alternatives;
+mod loop_filter;
 mod node_trial;
 mod rd;
 mod stress;
@@ -638,7 +638,8 @@ pub struct HevcBackend {
     /// In-frame rate control's running estimate of `items`
     /// (`CodecBackend::coded_bits`), priced once each.
     item_pricing: Option<ItemPricing>,
-    /// SAO decision of the current picture (made in `filter_frame`).
+    /// SAO decision of the current picture (made behind coding,
+    /// `loop_filter.rs`).
     sao: Option<PictureSao>,
     /// Per-CTB SAO types of the last committed SAO search frame, for reuse.
     sao_classes: Vec<CtbTypes>,
@@ -649,6 +650,11 @@ pub struct HevcBackend {
     /// The SAO search's outcome per CTB against the last picture's types
     /// (`nc_encoder::FilterOutcome`).
     sao_outcome: nc_encoder::OutcomeTracker<CtbTypes>,
+    /// The SAO decision and filtering of the picture being coded, rows
+    /// behind coding (`loop_filter.rs`).
+    sao_rows: Option<loop_filter::SaoRows>,
+    /// SAO's filter, its buffers kept from picture to picture.
+    sao_filter: sao::RowApply,
     /// The engine's usage gate for this frame's SAO statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     sao_usage: Option<nc_encoder::UsageGate>,
@@ -670,7 +676,9 @@ pub struct HevcBackend {
     inter_slice: SliceKind,
     /// When inter pictures fall back to P slices (`hevc.b_slice_*`).
     b_schedule: BSchedule,
-    /// List 1's AMVP list of the block last priced for bi-prediction.
+    /// List 1's AMVP list of the block last priced for bi-prediction,
+    /// dropped whenever the coded grid changes (`record_cu`,
+    /// `restore_coded`): the list derives from the neighbours' motion.
     l1_amvp: Option<L1Amvp>,
     /// List 0's centred 14-bit prediction of a bi-predicted CU (reused).
     bi_first: Vec<i16>,
@@ -930,6 +938,9 @@ struct CodingTools {
     /// `PART_NxN`'s gate on the 2Nx2N CU's cost (`decision.intra_split_lambdas`
     /// λ per sample), closed with `hevc.intra_nxn` 0.
     intra_nxn: IntraGate,
+    /// The key frames' multiple of that gate
+    /// (`decision.intra_split_key_scale`).
+    intra_nxn_key_scale: f32,
     /// `hevc.intra_tu_split_spread` and `_min_cost` (the depth is in the
     /// SPS).
     intra_tu_split_spread: f32,
@@ -949,6 +960,7 @@ impl CodingTools {
             intra_leaf_cost: params.intra_leaf_cost >= 0.5,
             intra_nxn: IntraGate::new(decision.intra_split_lambdas, 0.0)
                 .open_if(params.intra_nxn >= 0.5),
+            intra_nxn_key_scale: decision.intra_split_key_scale,
             intra_tu_split_spread: params.intra_tu_split_spread,
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
@@ -1720,6 +1732,8 @@ impl CodecBackend for HevcBackend {
             sao_classes: Vec::new(),
             pending_sao_classes: None,
             sao_outcome: nc_encoder::OutcomeTracker::default(),
+            sao_rows: None,
+            sao_filter: sao::RowApply::default(),
             sao_usage: None,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
@@ -2391,6 +2405,9 @@ impl CodecBackend for HevcBackend {
         self.current.clear();
         self.l1_amvp = None;
         self.early_merge = None;
+        // Per-CU hand-offs of the last picture, never meant to outlive it.
+        self.still_skipped = None;
+        self.key_luma_ranking = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
         } else if !self.deblock_inter {
@@ -2473,78 +2490,12 @@ impl CodecBackend for HevcBackend {
         self.active_ref = 0;
     }
 
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        if let Some((beta_offset_div2, tc_offset_div2)) =
-            self.deblocking.offsets_div2(self.info.deblock_offsets_div2)
-        {
-            let strength = Strength {
-                chroma_qp_offset: self.info.chroma_qp_offset,
-                beta_offset_div2,
-                tc_offset_div2,
-            };
-            deblock(recon, &self.grid, &strength);
-        }
-        if self.random.is_some() {
-            self.random_sao(recon);
-            return;
-        }
-        if !(self.sao_components.luma || self.sao_components.chroma) {
-            return;
-        }
-        // SAO types are searched on key frames and every
-        // `hevc.sao_search_interval`-th frame, and reused (offsets
-        // re-derived) in between.
-        let search = self.slice == SliceKind::Intra
-            || u64::from(self.poc).is_multiple_of(self.sao_components.search.interval)
-            || self.sao_classes.is_empty();
-        let candidates = if search {
-            Candidates::Search
-        } else {
-            Candidates::Reuse(&self.sao_classes)
-        };
-        let predicted = self.slice.is_inter();
-        let skip_shares = self.grid.skip_shares_ctbs();
-        let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
-            self.sao_outcome
-                .usage_skips(&gate, skip_shares.len(), |ctb| skip_shares[ctb])
-        });
-        let skipped = nc_encoder::merge_skips(
-            (self.sao_components.skip_unchanged && predicted).then(|| self.grid.skipped_ctbs()),
-            usage,
-        );
-        let lambda = f64::from(self.lambda());
-        let decision = sao::decide(
-            (source, recon),
-            [lambda, lambda * self.chroma_lambda_ratio()],
-            self.sao_components,
-            candidates,
-            skipped.as_deref(),
-            sao::SaoModels::for_slice(self.slice, self.qp),
-        );
-        if search && self.sao_components.search.interval > 1 {
-            // A skipped CTB's "off" says nothing about its types: keep the
-            // last search's until the CTB is coded again.
-            let mut classes = sao::types(&decision);
-            if let Some(skipped) = &skipped
-                && self.sao_classes.len() == classes.len()
-            {
-                for ((class, old), &skip) in classes.iter_mut().zip(&self.sao_classes).zip(skipped)
-                {
-                    if skip {
-                        *class = *old;
-                    }
-                }
-            }
-            self.pending_sao_classes = Some(classes);
-        }
-        self.sao_outcome.observe(
-            sao::types(&decision),
-            |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
-            |types| types.iter().any(Option::is_some),
-            |ctb| skip_shares[ctb],
-        );
-        sao::apply(recon, &decision);
-        self.sao = Some(decision);
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        Some(self.loop_filter_rows())
+    }
+
+    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+        self.filter_ctb_row(source, recon, row);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -3744,6 +3695,8 @@ impl HevcBackend {
         cell.cu = self.next_cu;
         self.next_cu += 1;
         self.grid.fill(block.x, block.y, block.size(), cell);
+        // List 1's AMVP list derives from the neighbours just changed.
+        self.l1_amvp = None;
         for tu in tus {
             self.grid
                 .set_transform(tu.x, tu.y, 1 << tu.log2, self.next_tu, tu.luma.coded);
@@ -4421,7 +4374,7 @@ mod mixed_transform_tests {
 
 #[cfg(test)]
 mod exact_prediction_cache_tests {
-    use super::{HevcBackend, predict_cu};
+    use super::{AMVP_CANDIDATES, Cell, HevcBackend, L1Amvp, predict_cu};
     use nc_common::{Picture, PlaneIndex};
     use nc_dsp::{Filter, Variance};
     use nc_encoder::{
@@ -4457,6 +4410,31 @@ mod exact_prediction_cache_tests {
             }
         }
         picture
+    }
+
+    /// List 1's cached AMVP list derives from the coded neighbours: a CU
+    /// recorded beside the block, or an RD rollback, drops it, or the
+    /// block's `mvp_l1_flag` and MVD would be coded against a stale list.
+    #[test]
+    fn l1_amvp_cache_drops_on_grid_changes() {
+        let stale = || {
+            Some(L1Amvp {
+                key: (8, 0, 3, 0),
+                list: [Mv { x: 12, y: -4 }; AMVP_CANDIDATES],
+            })
+        };
+        let mut backend = backend();
+        let recon = reference();
+        let neighbour = Block::square(0, 0, 3);
+        let mut snapshot = super::coded_snapshot::CodedSnapshot::default();
+        backend.save_coded(&neighbour, &recon, &mut snapshot);
+        backend.l1_amvp = stale();
+        backend.record_cu(&neighbour, Cell::default(), &[]);
+        assert!(backend.l1_amvp.is_none());
+        backend.l1_amvp = stale();
+        let mut recon = recon;
+        backend.restore_coded(&mut recon, &snapshot);
+        assert!(backend.l1_amvp.is_none());
     }
 
     #[test]

@@ -257,21 +257,21 @@ impl Session {
         Ok(Self {
             encoder,
             rate,
-            packet: EncodedFrame {
-                data: Vec::new(),
-                metadata: nc_encoder::FrameMetadata {
-                    index: 0,
-                    frame_type: nc_encoder::FrameType::Key,
-                    temporal_layer: 0,
-                    timestamp_us: 0,
-                    dropped: true,
-                    held: false,
-                    quantizer: 0,
-                    references: nc_encoder::ReferencedFrames::NONE,
-                },
-                layers: Vec::new(),
-            },
+            packet: no_packet(),
         })
+    }
+
+    /// End of stream: the engine holds no frames, so there is nothing to
+    /// emit; the latest packet becomes an empty one, so nothing packetizes
+    /// the last frame again.
+    pub fn flush(&mut self) {
+        self.packet = no_packet();
+    }
+
+    /// The stream's codec.
+    #[must_use]
+    pub fn codec(&self) -> Codec {
+        dispatch!(&self.encoder, e => e.config().codec)
     }
 
     /// Encode `frame` (captured at `timestamp_us`, if known); the packet
@@ -433,6 +433,24 @@ impl Session {
     pub fn set_frame_rate(&mut self, num: u32, den: u32) -> Result<(), SessionError> {
         dispatch!(&mut self.encoder, e => e.set_frame_rate(FrameRate { num, den }))?;
         Ok(())
+    }
+}
+
+/// The packet before the first frame and after a flush: none (a dropped frame).
+fn no_packet() -> EncodedFrame {
+    EncodedFrame {
+        data: Vec::new(),
+        metadata: nc_encoder::FrameMetadata {
+            index: 0,
+            frame_type: nc_encoder::FrameType::Key,
+            temporal_layer: 0,
+            timestamp_us: 0,
+            dropped: true,
+            held: false,
+            quantizer: 0,
+            references: nc_encoder::ReferencedFrames::NONE,
+        },
+        layers: Vec::new(),
     }
 }
 

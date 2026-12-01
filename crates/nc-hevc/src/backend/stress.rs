@@ -529,7 +529,7 @@ impl HevcBackend {
             };
             decision.ctbs.push(entry);
         }
-        sao::apply(recon, &decision);
+        sao::apply(&self.dsp, recon, &decision);
         self.sao = Some(decision);
     }
 }

@@ -33,8 +33,6 @@ av1.transform_rd_skip_chroma = 1
 av1.transform_rd_uv_max_noise_sigma = 1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
-chroma.policy = 0
-av1.chroma_noise_scale = 2
 av1.cdef_per_superblock = 1
 av1.cdef_local_strong_luma = 1
 av1.cdef_local_strong_primary = 15
@@ -244,7 +242,6 @@ rate.key_cap_buffer_still = 0.8
 # 2026-11-29 on the 11-23 baseline. Timed dev screen (12 clips, CBR ladder, c8i / c8g, k from
 # nceval.front_k): dJ -0.25 / -0.25 %, dCPU -1.45 / -1.44 %, score -1.08 / -1.07.
 adapt.quarter = 1
-adapt.quarter_target = 0.02
 decision.subpel_quarter_predict = 2
 # The Default's 2026-11-29 replays not taken here (not screened, or rejected;
 # docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.
@@ -288,3 +285,7 @@ rate.first_key_keep_loan = 0
 rate.first_key_cold_learn_damp = 0
 rate.first_key_refine_qp = 0
 rate.first_key_bits_per_pixel = 0.03
+
+# Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
+# screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
+av1.interp_switchable = 0

@@ -15,6 +15,12 @@ discovered afterwards:
     (nceval.heartbeat) and one line of the launch ledger (LEDGER_NAME, beside the
     heartbeats); the watchdog (tools/dev/watchdog.py) alerts the owner by name once the
     job runs past OVERRUN_FACTOR x its expected minutes or spends past that x its USD.
+  - **Spend attested (owner, 2026-12-01).** A job whose expected USD passes ATTEST_USD is
+    refused unless it carries a signed attestation (`NC_ATTEST`, or `--attest`) with three
+    answered parts: `cheaper:` why no free or cheaper check (the local screen, a clip subset,
+    one rung, free windows) answers the question; `likely:` the free evidence that it is
+    likely to pass; `minimal:` why this scope (arms, rungs, clips) is the smallest that
+    decides. "Get on with it" is never an attestation. The attestation goes into the ledger.
   - **Planned once.** A gate that passes marks the environment (PLANNED_ENV), so the
     jobs it starts (a train's box batches, an offloaded screen's aws_measure, the command
     on the box) record their own estimates but are not refused again: the parent's plan
@@ -36,6 +42,12 @@ from . import heartbeat
 #: Past either, a launch needs a justification (owner, 2026-11-28).
 JUSTIFY_MINUTES = 15.0
 JUSTIFY_USD = 2.0
+#: Past this expected USD a launch needs a signed attestation (owner, 2026-12-01).
+ATTEST_USD = 0.50
+ATTEST_ENV = "NC_ATTEST"
+#: The parts an attestation must answer, each with at least ATTEST_MIN_WORDS words.
+ATTEST_PARTS = ("cheaper", "likely", "minimal")
+ATTEST_MIN_WORDS = 4
 #: The watchdog alerts past this multiple of a job's expected minutes or USD.
 OVERRUN_FACTOR = 2.0
 EXPECT_ENV = "NC_EXPECT_MINUTES"
@@ -126,6 +138,21 @@ def expected_minutes(given: float | None, command: str = "") -> float:
                   f"{JUSTIFY_MINUTES:g} min also --justify \"why a smaller check will not do\"")
 
 
+def attestation(given: str | None = None) -> str | None:
+    return given or os.environ.get(ATTEST_ENV) or None
+
+
+def attestation_gaps(text: str | None) -> list[str]:
+    """The ATTEST_PARTS that `text` leaves unanswered ("part: answer; part: answer")."""
+    answers: dict[str, str] = {}
+    for piece in re.split(r"[;\n]", text or ""):
+        name, sep, answer = piece.partition(":")
+        if sep:
+            answers[name.strip().lower()] = answer.strip()
+    return [part for part in ATTEST_PARTS
+            if len(answers.get(part, "").split()) < ATTEST_MIN_WORDS]
+
+
 def justification(given: str | None = None) -> str | None:
     return given or os.environ.get(JUSTIFY_ENV) or None
 
@@ -144,7 +171,8 @@ def adopt(justify: str | None) -> None:
 
 
 def gate(label: str, minutes: float, usd: float | None = None, justify: str | None = None,
-         beat: heartbeat.Heartbeat | None = None, job_owner: str | None = None) -> None:
+         beat: heartbeat.Heartbeat | None = None, job_owner: str | None = None,
+         attest: str | None = None) -> None:
     """Record `label`'s plan (minutes and USD from now) on `beat` (default the process's
     heartbeat); refuse when the job's whole expectation passes JUSTIFY_MINUTES or JUSTIFY_USD
     without a justification, unless a parent gate or the PC already planned it."""
@@ -167,7 +195,17 @@ def gate(label: str, minutes: float, usd: float | None = None, justify: str | No
                       f"~${total_usd:.2f}, over {JUSTIFY_MINUTES:g} min or ${JUSTIFY_USD:g}. "
                       f"Run a smaller check, or say why one will not do: --justify \"REASON\" "
                       f"(or {JUSTIFY_ENV})")
-    record(label, minutes, usd, reason, beat)
+    signed = attestation(attest)
+    gaps = attestation_gaps(signed)
+    if total_usd > ATTEST_USD and gaps and not planned:
+        raise Refused(f"refused: {label} is expected to cost ~${total_usd:.2f}, over "
+                      f"${ATTEST_USD:g}, without a signed attestation (missing: "
+                      f"{', '.join(gaps)}). Set {ATTEST_ENV}=\"cheaper: why no free or "
+                      f"cheaper check answers it; likely: the free evidence it will pass; "
+                      f"minimal: why this scope is the smallest that decides\"")
+    record(label, minutes, usd, reason, beat, signed)
+    if signed:
+        os.environ[ATTEST_ENV] = signed
     if not planned:
         os.environ[PLANNED_ENV] = planned_by()
     if reason:
@@ -180,12 +218,13 @@ def planned_by() -> str:
 
 
 def record(label: str, minutes: float, usd: float | None, reason: str | None,
-           beat: heartbeat.Heartbeat) -> None:
+           beat: heartbeat.Heartbeat, attest: str | None = None) -> None:
     """One line of the launch ledger (best effort: never stops the job)."""
     line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "job": beat.job,
             "owner": beat.snapshot().get("owner"), "label": label,
             "expected_minutes": round(minutes, 2),
             "expected_usd": None if usd is None else round(usd, 3), "justify": reason,
+            "attest": attest,
             "pid": os.getpid()}
     try:
         path = heartbeat.heartbeat_dir() / LEDGER_NAME

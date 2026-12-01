@@ -44,6 +44,7 @@ pub(crate) fn block(
         isp: None,
         qp_delta: None,
         mts: 0,
+        lfnst: 0,
     };
     let mut delta = if delta_pending {
         DeltaRead::Pending
@@ -56,9 +57,6 @@ pub(crate) fn block(
         return Ok(coding);
     }
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
-    if intra && !cu.is_square() {
-        return Err(DecodeError::Unsupported("VVC rectangular intra CU"));
-    }
     if intra {
         coding.isp = crate::isp::code_split(r, c, tools, &cu, None)?;
         if coding.isp.is_some() && !crate::isp::supported(&cu, tools.mts.is_some()) {

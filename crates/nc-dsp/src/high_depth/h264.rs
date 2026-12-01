@@ -13,6 +13,7 @@
 use nc_common::{BitDepth, PlaneViewMut, Sample};
 
 use super::{Convolve16Fn, DepthKernels, WIDTH_CLASSES};
+use crate::Isa;
 use crate::deblock::scalar::{Line, chroma_line_at, luma_line_at};
 use crate::deblock::{Edge, H264EdgeParams, H264MbEdges, h264_mb};
 use crate::dispatch::{deblock_edge, h264_chroma_edge};
@@ -70,6 +71,95 @@ mod scalar {
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+macro_rules! word_prediction_kernels {
+    ($name:ident, $features:literal, $four:path, $eight:path, $wide:path) => {
+        mod $name {
+            use super::{BitDepth, Convolve16Fn};
+            use crate::simd::I16Lanes;
+
+            #[target_feature(enable = $features)]
+            unsafe fn predict<V: I16Lanes, const W: usize>(
+                src: &[u16],
+                ss: usize,
+                dst: &mut [u16],
+                ds: usize,
+                h: usize,
+                frac: (usize, usize),
+                depth: BitDepth,
+            ) {
+                // SAFETY: this entry enables the required ISA.
+                unsafe {
+                    crate::mc::generic::h264_word_luma::<V, W>(src, ss, dst, ds, h, frac, depth)
+                }
+            }
+
+            #[target_feature(enable = $features)]
+            unsafe fn predict_chroma<V: I16Lanes, const W: usize>(
+                src: &[u16],
+                ss: usize,
+                dst: &mut [u16],
+                ds: usize,
+                h: usize,
+                frac: (usize, usize),
+                depth: BitDepth,
+            ) {
+                // SAFETY: this entry enables the required ISA.
+                unsafe {
+                    crate::mc::generic::h264_word_chroma::<V, W>(src, ss, dst, ds, h, frac, depth);
+                }
+            }
+
+            const LUMA: [Convolve16Fn; 5] = [
+                predict::<$four, 4>,
+                predict::<$eight, 8>,
+                predict::<$wide, 16>,
+                predict::<$wide, 32>,
+                predict::<$wide, 64>,
+            ];
+
+            const CHROMA: [Convolve16Fn; 5] = [
+                predict_chroma::<$four, 4>,
+                predict_chroma::<$eight, 8>,
+                predict_chroma::<$wide, 16>,
+                predict_chroma::<$wide, 32>,
+                predict_chroma::<$wide, 64>,
+            ];
+
+            pub(super) const PREDICT: [[Convolve16Fn; 5]; 2] = [LUMA, CHROMA];
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+word_prediction_kernels!(
+    avx2,
+    "avx2",
+    crate::simd::avx2::I16x4,
+    crate::simd::avx2::I16x8,
+    crate::simd::avx2::I16x16
+);
+#[cfg(target_arch = "aarch64")]
+word_prediction_kernels!(
+    neon,
+    "neon",
+    crate::simd::neon::I16x4,
+    crate::simd::neon::I16x8,
+    crate::simd::neon::I16x8
+);
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+word_prediction_kernels!(
+    simd128,
+    "simd128",
+    crate::simd::simd128::I16x4,
+    crate::simd::simd128::I16x8,
+    crate::simd::simd128::I16x8
+);
+
 impl H264Fns {
     pub(crate) const SCALAR: Self = Self {
         predict: [
@@ -91,6 +181,38 @@ impl H264Fns {
         deblock_luma: crate::deblock::scalar::luma_edge_at::<u16>,
         deblock_chroma: crate::deblock::scalar::chroma_edge_at::<u16>,
     };
+
+    pub(crate) fn for_isa(isa: Isa) -> Self {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        use crate::deblock::h264_bytes::words;
+        let (deblock_luma, deblock_chroma): (H264Edge16Fn, H264Edge16Fn) = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Avx512 => (words::luma_avx2, words::chroma_avx2),
+            #[cfg(target_arch = "aarch64")]
+            isa if isa.has_neon() => (words::luma_neon, words::chroma_neon),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => (words::luma_simd128, words::chroma_simd128),
+            _ => (Self::SCALAR.deblock_luma, Self::SCALAR.deblock_chroma),
+        };
+        let predict = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Avx512 => avx2::PREDICT,
+            #[cfg(target_arch = "aarch64")]
+            isa if isa.has_neon() => neon::PREDICT,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => simd128::PREDICT,
+            _ => Self::SCALAR.predict,
+        };
+        Self {
+            predict,
+            deblock_luma,
+            deblock_chroma,
+        }
+    }
 
     /// The prediction kernel of an H.264 filter (`None` for the others).
     pub(crate) fn predict_of(&self, filter: Filter, width_class: usize) -> Option<Convolve16Fn> {
@@ -240,20 +362,22 @@ impl H264Pixel for u16 {
     }
 }
 
-/// Add `residual` (`n`x`n`, row-major) to `dst` with `Clip1` to `depth`.
-fn add_clipped<T: Sample>(
+/// Add an `N × N` row-major residual to the prediction at this depth.
+fn add_clipped<T: Sample, const N: usize>(
     residual: &[i32],
-    n: usize,
     dst: &mut PlaneViewMut<'_, T>,
     depth: BitDepth,
 ) {
     assert!(
-        dst.width() >= n && dst.height() >= n,
-        "destination smaller than {n}x{n}"
+        dst.width() >= N && dst.height() >= N,
+        "destination smaller than {N}x{N}"
     );
-    for (row, line) in residual.chunks_exact(n).enumerate() {
-        for (sample, &r) in dst.row_mut(row)[..n].iter_mut().zip(line) {
-            *sample = depth.clip_to(sample.to_i32() + r);
+    let stride = dst.stride();
+    let (residual_rows, _) = residual.as_chunks::<N>();
+    for (row, line) in dst.data_mut().chunks_mut(stride).zip(residual_rows) {
+        let row = row.first_chunk_mut::<N>().expect("checked row width");
+        for (sample, &delta) in row.iter_mut().zip(line) {
+            *sample = depth.clip_to(sample.to_i32() + delta);
         }
     }
 }
@@ -382,7 +506,7 @@ impl DepthKernels<'_> {
         let mut residual = [[0; 16]];
         self.dsp
             .h264_inverse_4x4(core::slice::from_ref(coeffs), &mut residual);
-        add_clipped(&residual[0], SIDE_4, dst, self.depth);
+        add_clipped::<T, SIDE_4>(&residual[0], dst, self.depth);
     }
 
     /// [`Self::h264_inverse_add_4x4`] of an 8x8 block (§8.5.13.2).
@@ -396,6 +520,6 @@ impl DepthKernels<'_> {
     ) {
         let mut residual = [0; 64];
         self.dsp.h264_inverse_8x8(coeffs, &mut residual);
-        add_clipped(&residual, SIDE_8, dst, self.depth);
+        add_clipped::<T, SIDE_8>(&residual, dst, self.depth);
     }
 }

@@ -76,8 +76,8 @@ class View {
    */
   initDecoder(port, wasmModule, warmUp = true) {
     this.analysing = this.analysisWanted;
-    const { codec, link, spatialLayers = 1, temporalLayers = 1, fps } = this.panel.current;
-    this.decoder.postMessage({ type: 'init', codec, port, analysis: this.analysing, warmUp,
+    const { codec, link, spatialLayers = 1, temporalLayers = 1, fps, width, height } = this.panel.current;
+    this.decoder.postMessage({ type: 'init', codec, port, analysis: this.analysing, warmUp, streamSize: { width, height },
       wasmModule, operatingPoint: +(this.panel.operatingPoint?.value ?? 0),
       link, layers: { spatialLayers, temporalLayers }, frameMs: 1000 / fps }, [port]);
   }
@@ -106,6 +106,8 @@ class View {
       worker.terminate(); this.decoder = old; this.analysing = analysing;
       throw error;
     }
+    // Terminated meanwhile (a restart): `terminate` has ended the new worker too.
+    if (this.terminated) return null;
     worker.onmessage = ({ data }) => this.onMessage(this, data);
     worker.onerror = this.failed;
     old.terminate();
@@ -132,7 +134,11 @@ class View {
   updateRate() {}
   /** Apply the panel's current network settings (only a live view over RTP has any). */
   updateNetwork() {}
-  terminate() { for (const worker of this.workers) worker.terminate(); }
+  /** End every worker, including a decode worker still replaying for `switchDecoder` (not yet in `workers`). */
+  terminate() {
+    this.terminated = true;
+    for (const worker of new Set([...this.workers, this.decoder])) worker.terminate();
+  }
 }
 
 /** A live nanocodec encode: the encoder takes frames from the capture worker and posts packets straight to the decoder. */
@@ -147,15 +153,19 @@ class LiveView extends View {
     this.lastOperatingPoint = +(panel.operatingPoint?.value ?? 0);
     // The shown SVC layer changes on the fly: only the decode worker hears of it;
     // stepping up to a larger spatial layer (smaller operating-point index, e.g.
-    // 2 -> 1 or 1 -> 0) asks the encoder for a key frame.
+    // 2 -> 1 or 1 -> 0) asks the encoder for a key frame. The panel's control
+    // outlives this view: `terminate` removes the listener (it held the view,
+    // its workers and its replay packets after every restart).
+    this.listening = new AbortController();
     panel.operatingPoint?.addEventListener('change', () => {
       const next = +panel.operatingPoint.value;
       const goingUp = next < this.lastOperatingPoint;
       this.lastOperatingPoint = next;
       this.decoder.postMessage({ type: 'operating-point', operatingPoint: next });
       if (goingUp) this.encoder.postMessage({ type: 'keyframe' });
-    });
+    }, { signal: this.listening.signal });
   }
+  terminate() { this.listening.abort(); this.sinceKey = null; super.terminate(); }
   /** Start both workers; the encoder takes its frames from `capturePort`. Resolves once both are ready. */
   init(capturePort, wasmModule) {
     const channel = new MessageChannel();

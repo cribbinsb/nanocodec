@@ -40,7 +40,7 @@ function polygon(sides, r) {
 }
 
 /** The path of a marker shape of radius r centred on (0, 0). */
-export function shapePath(shape, r) {
+function shapePath(shape, r) {
   const t = r * 1.15;
   switch (shape) {
     case 'square': return `M${-r},${-r}h${2 * r}v${2 * r}h${-2 * r}z`;

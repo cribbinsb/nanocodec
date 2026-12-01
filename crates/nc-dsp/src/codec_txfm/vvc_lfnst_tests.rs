@@ -51,3 +51,44 @@ fn lfnst_reference_impulses_cover_wide_angles_transpose_and_zero_out() {
         assert_eq!(digest, expected, "{size:?}");
     }
 }
+
+/// The forward LFNST undoes the inverse: an impulse at any coded input
+/// comes back at its place, every other input near zero (the kernels are
+/// orthogonal to 7-bit precision), for every shape, set and transpose.
+#[test]
+fn forward_inverts_the_inverse() {
+    const AMPLITUDE: i16 = 2000;
+    const TOLERANCE: i16 = 40;
+    for size in [(4, 4), (4, 16), (8, 8), (8, 32), (16, 4), (16, 16), (32, 8)] {
+        let (width, height) = size;
+        let positions: Vec<usize> = inputs(width).collect();
+        for direction in [0, 1, 2, 18, 34, 35, 50, 66] {
+            for index in [1, 2] {
+                let transform = VvcLfnst {
+                    index,
+                    direction,
+                    prediction_size: size,
+                };
+                let active = Kernel::of(size, transform).active;
+                for impulse in 0..active {
+                    let mut coefficients = vec![0i16; width * height];
+                    coefficients[positions[impulse]] = AMPLITUDE;
+                    inverse(size, transform, &mut coefficients);
+                    forward(size, transform, &mut coefficients);
+                    for (i, &p) in positions.iter().enumerate() {
+                        let expected = if i == impulse { AMPLITUDE } else { 0 };
+                        let got = coefficients[p];
+                        assert!(
+                            (got - expected).abs() <= TOLERANCE,
+                            "{size:?} mode {direction} idx {index} impulse {impulse}: input {i} {got}"
+                        );
+                    }
+                    assert!(
+                        positions[active..].iter().all(|&p| coefficients[p] == 0),
+                        "uncoded inputs are zero"
+                    );
+                }
+            }
+        }
+    }
+}

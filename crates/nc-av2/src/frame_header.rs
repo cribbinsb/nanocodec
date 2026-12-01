@@ -159,6 +159,13 @@ pub fn write_keyframe_with_qm(
     qm_levels: [u8; 2],
 ) -> Result<Vec<u8>> {
     validate(seq, &frame)?;
+    // The parser takes screen-content tools from other encoders; the writer
+    // codes `allow_screen_content_tools` off (or leaves it to the sequence).
+    if frame.screen_content {
+        return Err(DecodeError::Unsupported(
+            "AV2 writer has no screen-content tool syntax",
+        ));
+    }
     let mut bits = BitWriter::new();
     bits.put_bit(true); // first tile group in frame
     bits.put_uvlc(0); // no multi-frame header
@@ -361,12 +368,19 @@ pub fn write_inter_with_qm(
     // What the writer has no syntax for (the parser takes them from other
     // encoders): implicit references with several distinct pictures in the
     // slots, a primary reference left to the decoder, screen-content tools.
-    if (!seq.layering.explicit_references && frame.refresh_flags != REFRESH_ALL)
-        || frame.derived_primary
-        || frame.screen_content
-    {
+    if !seq.layering.explicit_references && frame.refresh_flags != REFRESH_ALL {
         return Err(DecodeError::Unsupported(
             "AV2 implicit references require every slot to refresh",
+        ));
+    }
+    if frame.derived_primary {
+        return Err(DecodeError::Unsupported(
+            "AV2 writer signals its primary reference",
+        ));
+    }
+    if frame.screen_content {
+        return Err(DecodeError::Unsupported(
+            "AV2 writer has no screen-content tool syntax",
         ));
     }
     let mut bits = BitWriter::new();
@@ -547,6 +561,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -630,6 +645,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -681,6 +697,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -842,6 +859,7 @@ mod tests {
                 parity_hiding: false,
                 tcq: TcqFrames::Off,
                 ccso: false,
+                chroma_from_luma: false,
                 variants: crate::sequence::Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
@@ -918,6 +936,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    chroma_from_luma: false,
                     variants: crate::sequence::Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };

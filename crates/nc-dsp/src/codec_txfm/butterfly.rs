@@ -199,9 +199,18 @@ pub(crate) trait ForwardLanes<B: DctBasis>: Copy {
     const ODD16: [[Self::Weight; 8]; 8];
     const ODD32: [[Self::Weight; 16]; 16];
     const ODD64: Option<[[Self::Weight; 32]; 32]>;
+    const PAIRED_ODD32: Option<[[Self::Weight; 16]; 16]> = None;
+    const PAIRED_ODD64: Option<[[Self::Weight; 32]; 32]> = None;
     fn zero() -> Self;
     fn fold(self, other: Self) -> (Self, Self);
     fn dot<const H: usize>(input: &[Self; H], weights: &[Self::Weight; H]) -> Self::Output;
+    #[inline(always)]
+    fn dot_pair<const H: usize>(
+        _input: &[Self; H],
+        _weights: &[[Self::Weight; H]; 2],
+    ) -> [Self::Output; 2] {
+        unreachable!("no paired weights for this kernel")
+    }
     fn dc(self) -> Self::Output;
 }
 
@@ -243,6 +252,7 @@ impl<B: DctBasis, V: I32Lanes> ForwardLanes<B> for V {
 #[inline(always)]
 fn forward_level<B: DctBasis, V: ForwardLanes<B>, const H: usize>(
     odd_matrix: &[[V::Weight; H]; H],
+    paired_matrix: Option<&[[V::Weight; H]; H]>,
     sums: &mut [V],
     step: usize,
     outputs: usize,
@@ -252,6 +262,21 @@ fn forward_level<B: DctBasis, V: ForwardLanes<B>, const H: usize>(
     for (i, difference) in differences.iter_mut().enumerate() {
         let (a, b) = (sums[i], sums[2 * H - 1 - i]);
         (sums[i], *difference) = a.fold(b);
+    }
+    if let Some(paired) = paired_matrix {
+        // One matrix row per odd multiple of step, capped at the coded width.
+        let live = (outputs.div_ceil(step) / 2).min(H);
+        let (pairs, tail) = paired[..live].as_chunks::<2>();
+        for (r, weights) in pairs.iter().enumerate() {
+            let k = (4 * r + 1) * step;
+            let [first, second] = V::dot_pair(&differences, weights);
+            y[k] = first;
+            y[k + 2 * step] = second;
+        }
+        if !tail.is_empty() {
+            y[(2 * live - 1) * step] = V::dot(&differences, &odd_matrix[live - 1]);
+        }
+        return;
     }
     for (r, row) in odd_matrix.iter().enumerate() {
         let k = (2 * r + 1) * step;
@@ -276,20 +301,34 @@ pub(crate) fn forward_dct<B: DctBasis, V: ForwardLanes<B>, const N: usize>(
         let Some(odd64) = &V::ODD64 else {
             unreachable!("no 64-point DCT in this basis")
         };
-        forward_level::<B, V, _>(odd64, &mut sums, N / 64, outputs, y);
+        forward_level::<B, V, _>(
+            odd64,
+            V::PAIRED_ODD64.as_ref(),
+            &mut sums,
+            N / 64,
+            outputs,
+            y,
+        );
     }
     if N >= 32 {
-        forward_level::<B, V, _>(&V::ODD32, &mut sums, N / 32, outputs, y);
+        forward_level::<B, V, _>(
+            &V::ODD32,
+            V::PAIRED_ODD32.as_ref(),
+            &mut sums,
+            N / 32,
+            outputs,
+            y,
+        );
     }
     if N >= 16 {
-        forward_level::<B, V, _>(&V::ODD16, &mut sums, N / 16, outputs, y);
+        forward_level::<B, V, _>(&V::ODD16, None, &mut sums, N / 16, outputs, y);
     }
     if N >= 8 {
-        forward_level::<B, V, _>(&V::ODD8, &mut sums, N / 8, outputs, y);
+        forward_level::<B, V, _>(&V::ODD8, None, &mut sums, N / 8, outputs, y);
     }
     if N >= 4 {
-        forward_level::<B, V, _>(&V::ODD4, &mut sums, N / 4, outputs, y);
+        forward_level::<B, V, _>(&V::ODD4, None, &mut sums, N / 4, outputs, y);
     }
-    forward_level::<B, V, _>(&V::ODD2, &mut sums, N / 2, outputs, y);
+    forward_level::<B, V, _>(&V::ODD2, None, &mut sums, N / 2, outputs, y);
     y[0] = sums[0].dc();
 }

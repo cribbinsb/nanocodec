@@ -4,6 +4,8 @@
 //! good picture because a reference or the key frame is missing or the
 //! data is corrupt, with the frame to name in a loss report.
 
+#![forbid(unsafe_code)]
+
 use nc_common::Picture;
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};

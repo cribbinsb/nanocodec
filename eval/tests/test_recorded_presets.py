@@ -41,7 +41,7 @@ def test_a_recorded_name_the_build_never_had_is_an_error(tmp_path):
 
 
 def history_frame(root: Path, files: dict[str, str]) -> Path:
-    """A frozen history build: presets/ beside COMMIT (tools/dev/history_chart.py)."""
+    """A frozen history build: presets/ beside COMMIT."""
     root.mkdir(parents=True, exist_ok=True)
     (root / FROZEN_BUILD_MARKER).write_text("commit\n")
     presets = root / "presets"

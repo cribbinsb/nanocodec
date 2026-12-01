@@ -2,8 +2,9 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, EstimateModels, FilterSearch, FinishedTile,
-    InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy, TrialDistortion,
+    self, BlockCoder, CdefMode, CflSearch, CoderOptions, EstimateModels, FilterSearch,
+    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy,
+    TrialDistortion,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
@@ -44,12 +45,14 @@ nc_encoder::param_group! {
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         deblock_delta: 0.0, [-2.0, 1.0], "with av2.deblock, the qindex offset of every filtered channel's thresholds in DF_DELTA_SCALE (8) units, rounded (the frame header's two-bit deltas, AV2 setup_loopfilter): higher filters more edges and corrects them more",
         deblock_chroma: 1.0, [0.0, 1.0], "with av2.deblock, also deblock the chroma planes (1) or luma only (0; apply_deblocking_filter_u/v off). AV2 Fast takes 0: the chroma channels' edge walk and filters are 2.8% of its x86 instructions (bodycam / lowlight / crowd 720p CBR 600) and 2.7% of its Jetson time, for PSNR-YUV +2.0% but VMAF v1 -1.4%, MS-SSIM 0.0% (pool L2); J_real k 0.6 L2+L3 -1.14% BETTER, no guard",
+        cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off; 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block (crate::cfl)",
+        cfl_trial_gate: 0.0, [0.0, 4.0], "with av2.cfl, a chroma block codes its chroma-from-luma trial only where the prediction improves on the flat edge DC by more than this many times λ x its bits (AV1 keyframe_cfl's rule at 1); 0 codes a trial wherever a candidate exists",
         ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), one strength set probed per plane type among off, the quantiser model's and a short shared ladder on sampled rows (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
         cdef_check_row_period: 4.0, [1.0, 16.0], "the CDEF probe (cdef=1) measures its candidates on every n-th row of 8x8 units: higher checks faster on a smaller sample; rounded. AV2 Fast takes 16: x86 instructions -1.0% at 8 and -1.4% at 16 (bodycam / lowlight / crowd 720p CBR 600; crowd and bodycam streams identical, the check reaches the same verdicts), Jetson time -1.6%; pool L2 quality 0.0%, J_real k 0.6 L2+L3 -0.95% BETTER, no guard",
         cdef_max_sets: 4.0, [1.0, 8.0], "most CDEF strength sets a searched frame may code (cdef=2); more sets cost index bits per 64x64 block; rounded",
         cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
-        key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        key_rounding_q7: 56.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone). 56 (from 48) with the key-frame bundle of DEFAULT_PARAMS (2026-12-01, docs/handoff/key-frame-size.md \"AV2 and VVC keys\"): alone -0.3% key bits at equal J",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_chroma_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to av2.inter_rounding_q7 for the chroma transforms of P frames only (1/128 step; positive narrows chroma's deadzone without moving luma's)",
         dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
@@ -59,7 +62,6 @@ nc_encoder::param_group! {
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 3.0], "frame inter prediction filter when av2.interp_switchable is 0: BILINEAR (0), EIGHTTAP_REGULAR (1, default), EIGHTTAP_SMOOTH (2) or MULTITAP_SHARP (3); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB); rounded",
         interp_switchable: 0.0, [0.0, 3.0], "per-block switchable interpolation filters in P frames: off (0, the frame filter av2.interp_filter), each block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus filter bits; rounded. J_real proxy-4 vs off (max_gain 0.05): 1 +0.8% (PSNR -2.8% but VMAF NEG +3.6%, worst-NEG guard +5.9: smooth blurs), 2 +0.9% (guard), 3 +0.4% (quality -0.1%, P-frame CPU +0.9%); with decision.psy_strength 0.25 (which the search shares) vs switchable off: 1 +0.8%, 2 +0.3% (quality -0.75%, CPU +2.1%), no guard",
-        interp_search_max_gain: 0.25, [0.0, 1.0], "switchable filter search: a candidate filter is predicted only if this fraction of the regular prediction's luma error exceeds its extra symbol cost (lambda * bits); 1 skips only candidates that cannot win, lower skips more; P-frame CPU with switchable 1 (crowd 720p q180): 0.25 +2.4%, 0.10 +1.6%, 0.05 +1.4%, with most of the PSNR gain kept at 0.05",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 7.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices); key-frame guard (key/P <= 10x), with av2.key_plan_chroma=0 and av2.intra_layouts_per_candidate=0: crowd_mot17_09 720p q180 key 2310M -> 1917M, P 202.8M -> 198.0M (key/P 11.4x -> 9.7x); J_real proxy-4 vs the old defaults -2.1% (quality full -0.0%, low -0.1%, dCPU -3.4%, no guard)",
         intra_layouts_per_candidate: 0.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
@@ -85,9 +87,9 @@ nc_encoder::param_group! {
         chroma_delta_q_coarse_end: 180.0, [1.0, 255.0], "frame qindex from which the whole av2.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 2.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). J_real TRAIN (k 0.1): 1 vs 0 -0.3% BETTER (PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%), 2 vs 1 -0.4% BETTER (full -0.4% / low -0.3%; PSNR-YUV -0.8%, NEG -0.2%, MS-SSIM -0.2%; pan -1.2%, static -1.0%, texture +0.4%), no guard, periodic-key pulse +0.05 / -0.07 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
-        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
+        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as AV1's former av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
-        key_dc_delta_q: -16.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. Default -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
+        key_dc_delta_q: -8.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
         inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
         inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
         pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
@@ -99,7 +101,12 @@ nc_encoder::param_group! {
         chroma_distortion_weight: 1.0, [0.25, 16.0], "weight of chroma squared error against luma in inter block decisions (skip, layouts) and the chroma trellis λ: higher keeps more chroma residual",
         chroma_rd_by_step: 1.0, [0.0, 1.0], "chroma squared error in inter block decisions and chroma trimming is weighted by the squared luma/chroma step ratio, as the chroma trellis λ is (1, default), or by chroma_distortion_weight alone (0). J_real proxy-6 vs 0: -1.6% (PSNR-YUV -5.5%, NEG +0.6%, MS-SSIM +0.1%; every clip better on J), no guard, periodic-key pulse +0.01 dB; callgrind (crowd_mot17_09 720p CBR 600, 11 f) -0.5%",
         chroma_weight_adapt: 0.67, [0.0, 4.0], "chroma error weight from the previous frame's MSE_Y / MSE_C times this gain (clamped 0.25..16) in place of the step-derived one (0 off); 0.67 is PSNR-YUV's marginal chroma value. Default 0.67 vs 0: J_real TRAIN -0.4% BETTER (full -0.4% / low -0.5%; PSNR-YUV -2.2%, NEG +0.7%, MS-SSIM +0.4%), no guard, periodic-key pulse -0.07 dB; callgrind +0.2%",
-        zero_test_texture_scale: 4.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (default): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
+        // 1.5625 = 1.25^2, the shared zero-bound rule (2026-12-01: 1.25x the exact bound at the
+        // fast rungs, its square for energy forms; here at every rung, as each screened rung
+        // passed). nceval.quick 2026-12-01 vs 4, both chips, 60 clips each: faster score -0.37
+        // (UB -0.24), medium -0.21 (UB -0.07), slower -0.38 (UB -0.24); dJ -0.50..-0.53 %,
+        // CPU +0.6..+3.2 %.
+        zero_test_texture_scale: 1.5625, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (the default until 2026-12-01): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
         trial_distortion: 0.0, [0.0, 2.0], "inter RD trials measure each coded plane's squared error on its reconstruction (0) or estimate it from the transform coefficients (Parseval over the levels' quantization error plus the kernels' measured rounding) and reconstruct only the coding that is kept, skipping the trials' inverse transforms and error passes: 1 for planes with transforms up to 32x32, 2 for every size; rounded. Jetson instructions (crowd/bodycam CBR 600) 1: -2.9%/-4.1%, 2: -2.8%/-4.2%. Off by default: 2 (without the rounding term) passed TRAIN (J -0.2) and VAL (J -0.1, no guard) but lost on bodycam_airport (~50 dB: J +5.6/+6.4, NEG +12.8%), where the estimate's bias is a large share of the coding error; 1 with the rounding term moved airport to over-estimation (val-proxy +5.5/+3.8). Needs a quantizer gate (estimate only where the step dwarfs the kernels' rounding)",
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
@@ -120,8 +127,13 @@ nc_encoder::param_group! {
 
 /// Frame quantizer matrix levels `[qm_y, qm_uv]` (0..=15; 15 = flat),
 /// interpolated linearly with `qindex` (as SVT-AV1 / libaom `aom_get_qmlevel`).
+/// Lossless frames code flat levels: they code no weighted transform (WHT
+/// and identity are unweighted), so matrices there only cost header bits.
 fn frame_qm_levels(qindex: u8, params: &ToolParams) -> [u8; 2] {
-    const FLAT: u8 = 15;
+    const FLAT: u8 = crate::transform::FLAT_QM_LEVEL;
+    if qindex == 0 {
+        return [FLAT; 2];
+    }
     let luma = (params.qm_min.round() as u8, params.qm_max.round() as u8);
     let chroma = (
         params.qm_chroma_min.round() as u8,
@@ -296,6 +308,8 @@ pub struct Av2Backend {
     params: ToolParams,
     /// The staged intra decision's first cut (`decision.intra_stage_*`).
     intra_stage: nc_encoder::IntraStage,
+    /// The shared work gates (`gate.*`), here the filter search's.
+    gates: nc_encoder::GateParams,
     /// `quant.trellis`: trellis quantisation of the coded transforms.
     trellis: Option<nc_encoder::TrellisSettings>,
     /// `quant.rd_trim`: the shared rate-aware trimming, in place of
@@ -397,7 +411,6 @@ fn layering(config: &EncoderConfig) -> Layering {
 }
 
 impl Av2Backend {
-    /// Whether inter frames start from their reference's final CDFs.
     /// How this frame codes its lossy luma levels: trellis-coded where
     /// `av2.tcq` covers the frame (1 every lossy frame, 2 inter frames
     /// only), else with hidden DC parities where `av2.parity_hiding` is on;
@@ -550,6 +563,16 @@ fn reference_lists(params: &ToolParams) -> ListConfig {
 }
 
 #[inline]
+/// Which chroma-from-luma candidates intra blocks try (`av2.cfl`); `None`
+/// when the sequence disables the tool.
+fn cfl_search(params: &ToolParams) -> Option<CflSearch> {
+    match params.cfl.round() as u8 {
+        0 => None,
+        1 => Some(CflSearch::Explicit),
+        _ => Some(CflSearch::WithImplicit),
+    }
+}
+
 fn inter_mode_bits(type_bits: f32, candidates: Option<mv_refs::Candidates>, mv: Mv) -> f32 {
     let Some(candidates) = candidates else {
         return type_bits;
@@ -605,8 +628,10 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.016 x the first key's median spend of its plan,
     // 0.79 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
-    first_key_bits_per_pixel: 0.015,
+    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6); x1.176
+    // since the 2026-12-01 key bundle (DEFAULT_PARAMS), whose keys code that many more
+    // bytes at equal quantizer: the first key keeps its buffer share (0.36).
+    first_key_bits_per_pixel: 0.0176,
     bootstrap_bits_per_pixel: 0.016,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
@@ -759,7 +784,7 @@ impl Av2Backend {
     /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
     /// `av2.chroma_delta_q` on every frame type, moved by the previous
     /// frame's luma/chroma error gap ([`nc_encoder::error_gap_offset`]). Unlike AV1
-    /// (`av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
+    /// (AV1's former `av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
     /// step doubles every 24 qindex, so the same offset keeps the inter
     /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
     /// (`av2.key_dc_delta_q` on key frames) below each plane's AC qindex, so
@@ -787,9 +812,11 @@ impl Av2Backend {
             };
         }
         let chroma_ac = match self.chroma_policy {
-            Some(policy) => {
-                policy_chroma_delta(policy, u32::from(self.qindex), range.clone()) as f32
-            }
+            Some(policy) => policy_chroma_delta(
+                policy.after_error_ratio(self.chroma_error_ratio),
+                u32::from(self.qindex),
+                range.clone(),
+            ) as f32,
             None => self.legacy_chroma_delta(),
         };
         let dc = if self.key {
@@ -837,7 +864,10 @@ impl Av2Backend {
     /// The frame's chroma error weight ([`chroma_weight`]).
     fn chroma_weight(&self) -> f64 {
         let weight = match self.chroma_policy {
-            Some(_) => ChromaWeight::BY_STEP,
+            Some(policy) => ChromaWeight {
+                adapt_gain: policy.weight_adapt(),
+                ..ChromaWeight::BY_STEP
+            },
             None => ChromaWeight {
                 scale: self.params.chroma_distortion_weight,
                 by_step: self.params.chroma_rd_by_step >= 0.5,
@@ -928,8 +958,9 @@ impl CodecBackend for Av2Backend {
     /// filters and quantizer offsets are built from `self.params` there),
     /// so each may take a non-base frame value (`nonbase.av2.<name>`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
-    /// `begin_frame` builds a fresh block coder from the plan (no CDF
-    /// state crosses frames); `commit_frame` advances the order hint.
+    /// `begin_frame` builds a fresh block coder from the plan (CDFs come
+    /// only from the primary reference's saved context, which a recode
+    /// reloads unchanged); `commit_frame` advances the order hint.
     const RECODE: bool = true;
     // No intra refresh: inter frames load the entropy state their
     // primary reference saved, which a lost frame changes, until a key
@@ -945,7 +976,8 @@ impl CodecBackend for Av2Backend {
     /// AV1's 48/128 (`av2.inter_chroma_rounding_delta_q7` 16; luma keeps
     /// 32) paying for their quality: exact-rank pruning at margin 1.1 and
     /// no cheap-vector refinement (x86 instructions -1.3% and -3.8% alone;
-    /// proxy-4 `J_real` +0.1% and +0.4%). The bundle against the Default:
+    /// proxy-4 `J_real` +0.1% and +0.4%; the refinement is back since the
+    /// 2026-12-01 AV1 parity bundle, below). The bundle against the Default:
     /// x86 instructions -4.1% (crowd / bodycam / static -4.9 / -5.7 /
     /// -1.7%), `J_real` TRAIN -1.8% and VAL -1.8% BETTER; see
     /// docs/handoff/av2.md "Chroma rounding and speed arms". Coarse frames
@@ -1012,7 +1044,34 @@ impl CodecBackend for Av2Backend {
         // fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J +0.5 %
         // [+0.2, +0.9], n 24.
         ("decision.winner_walk_keeps_skip", 0.0),
-        ("decision.refine_cheap_vector", 0.0),
+        // AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the
+        // engine's cheap-vector refinement (`decision.refine_cheap_vector`,
+        // engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11)
+        // with AV1's seed gate, the cadence's odd-position penalty, AV1's
+        // cadence depth on inherited scenes, the 8x8 inter floor with its
+        // motion-gain gate, and in-frame rate steering, all at AV1's values.
+        // Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
+        // the bundle J -1.76 [-1.89], callgrind instructions x1.035 (3 clips).
+        // Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES,
+        // mean -1.03 [upper -0.58]; dJ -1.42 %, dCPU +3.40 / +2.38 %.
+        ("decision.seed_refine_ratio", 1.1),
+        ("rate.cadence_leaf_penalty", 2.0),
+        ("structure.depth_max", 1.35),
+        ("structure.depth_deep_max_noise", 0.75),
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
+        ("rate.in_frame", 1.0),
+        ("rate.in_frame_proactive", 1.0),
+        // AV1 values that measured worse here, so AV2 keeps its own (same
+        // windows, J median [mean] against head): `decision.intra_test_dc` 0
+        // (AV1's) faster +0.12 [+0.69], medium -0.17 [+0.15]: the engine's 1;
+        // `quant.trellis_lambda_scale` 0.8 medium +0.45, slower +0.42: 1;
+        // `av2.pre_tx_skip` 1 (AV1 medium's) +0.83 [+1.28]: 0; the
+        // directional P-frame intra estimate with the core modes +0.19
+        // [+0.74]: off below slower; key RD candidates 3 -0.01 [+0.01]: 2
+        // below slow.
         ("av2.inter_rounding_q7", 36.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
         // av2-default-eq2-2026-11-11, equal x86 CPU): chroma rounding delta
@@ -1048,6 +1107,23 @@ impl CodecBackend for Av2Backend {
         // cycles with periodic keys +0.98 % (a key in 150 f), +0.45 % (in 300).
         ("quant.trellis_key", 1.0),
         ("rate.first_key_boost_scale", 3.0),
+        // Key frames' rate-distortion trade (2026-12-01, docs/handoff/
+        // key-frame-size.md "AV2 and VVC keys: where the gap is"): AV2's
+        // keys needed 3.6 % more bits than AV1's at equal J. A lower key λ
+        // (0.08 against the stream's 0.125: AV2's transform and level
+        // coding keep more of a key's levels worth their bits than AV1's
+        // 0.135 suggests), a coarser key trellis (0.8 of the trellis λ)
+        // and a narrower key DC deadzone (+8/128), with the key rounding 56
+        // and key DC delta -8 in the parameter defaults: -2.7 % key bits at
+        // equal J for 1.06x key CPU (30 keys alone). The key codes 1.18x
+        // the bytes at equal quantizer, so the first-key prior (RATE_MODEL)
+        // rises by that factor to keep the first key's size. Screens
+        // (draw 2026-12-01, both chips, key-size bar): medium 60 clips
+        // IMPROVES mean -0.20 [+0.02] (dJ -0.17 %, dCPU -0.24 / -0.34 %);
+        // faster -0.38, slower +0.09 (stage 1, 16 clips).
+        ("key.av2.lambda_per_step_squared", 0.08),
+        ("quant.trellis_key_lambda_scale", 0.8),
+        ("key.av2.dc_rounding_delta_q7", 8.0),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
         // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
@@ -1230,13 +1306,31 @@ impl CodecBackend for Av2Backend {
         ordinary
             .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
+        let params = ToolParams::from_overrides(&config.params);
+        let sequence = packet::sequence_header(
+            (config.width, config.height),
+            layering(config),
+            reference_lists(&params),
+            packet::SequenceTools {
+                parity_hiding: params.parity_hiding >= 0.5,
+                tcq: params.tcq >= 0.5,
+                ccso: params.ccso >= 0.5,
+                chroma_from_luma: params.cfl >= 0.5,
+            },
+            if nc_encoder::holds_second_reference(&config.params) {
+                packet::LONG_ORDER_HINT_BITS
+            } else {
+                packet::ORDER_HINT_BITS
+            },
+        );
         Ok(Self {
             encoder_info: None,
             signalling: KeySignalling::new(config),
             coded_width,
             coded_height,
-            params: ToolParams::from_overrides(&config.params),
+            params,
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
+            gates: nc_encoder::GateParams::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
             )),
@@ -1277,24 +1371,7 @@ impl CodecBackend for Av2Backend {
             slot_contexts: Default::default(),
             inherits_context: false,
             frame_context: None,
-            sequence: packet::sequence_header(
-                (config.width, config.height),
-                layering(config),
-                reference_lists(&ToolParams::from_overrides(&config.params)),
-                {
-                    let tools = ToolParams::from_overrides(&config.params);
-                    (
-                        tools.parity_hiding >= 0.5,
-                        tools.tcq >= 0.5,
-                        tools.ccso >= 0.5,
-                    )
-                },
-                if nc_encoder::holds_second_reference(&config.params) {
-                    packet::LONG_ORDER_HINT_BITS
-                } else {
-                    packet::ORDER_HINT_BITS
-                },
-            ),
+            sequence,
             references: FrameReferences::FLAT,
             block_qp: false,
         })
@@ -1358,6 +1435,12 @@ impl CodecBackend for Av2Backend {
         self.block_qp = true;
     }
 
+    /// The tile's coded and recorded bits so far, read between superblock
+    /// rows by in-frame rate control (`rate.in_frame`).
+    fn coded_bits(&mut self) -> Option<f64> {
+        self.coder.as_mut().map(BlockCoder::coded_bits)
+    }
+
     /// The shared kernel that computes the frame's filter exactly; motion
     /// search in switchable frames ranks with regular, the filter every
     /// block starts its filter search from.
@@ -1381,10 +1464,12 @@ impl CodecBackend for Av2Backend {
         prediction: &[u8],
         stats: nc_dsp::Variance,
     ) {
-        // Only a fixed frame filter predicts every block with this kernel;
-        // switchable blocks choose theirs while coding.
-        let FrameFilter::Fixed(frame_filter) = self.frame_filter else {
-            return;
+        // A fixed frame filter predicts every block with this kernel; a
+        // switchable block's filter search starts from regular, the kernel
+        // the engine ranks with there (`luma_filter`).
+        let frame_filter = match self.frame_filter {
+            FrameFilter::Fixed(filter) => filter,
+            FrameFilter::Switchable => InterpFilter::Regular,
         };
         if frame_filter.kernel() != filter {
             return;
@@ -1397,6 +1482,13 @@ impl CodecBackend for Av2Backend {
             prediction,
             stats.sse,
         );
+    }
+
+    const REUSE_PLANNED_LUMA_STATS: bool = true;
+
+    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: Mv, stats: nc_dsp::Variance) {
+        self.coder()
+            .cache_planned_luma((block.x, block.y), block.size(), to_av2(mv), stats.sse);
     }
 
     fn lambda(&self) -> f32 {
@@ -1629,6 +1721,7 @@ impl CodecBackend for Av2Backend {
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
+        self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 
     fn set_noise_sigma(&mut self, sigma: f32) {
@@ -1637,6 +1730,9 @@ impl CodecBackend for Av2Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.cdef_outcome.begin_picture();
+        // A recode starts over: an abandoned attempt's measurement must not
+        // reach the commit (a lossless recode measures none).
+        self.frame_chroma_error_ratio = None;
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
@@ -1674,6 +1770,8 @@ impl CodecBackend for Av2Backend {
             split,
             intra_split,
             intra_type_retry,
+            cfl: cfl_search(&self.params),
+            cfl_trial_gate: f64::from(self.params.cfl_trial_gate),
             estimates: if self.params.estimate_adaptation >= 0.5 {
                 EstimateModels::Adapting
             } else if self.params.coeff_rate_model >= 0.5 {
@@ -1692,7 +1790,7 @@ impl CodecBackend for Av2Backend {
                 .then(|| self.params.skip_mode_candidates.round() as usize),
             filter_search: FilterSearch {
                 candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
-                max_gain: f64::from(self.params.interp_search_max_gain),
+                max_gain: f64::from(self.gates.interp_search_max_gain),
                 psy_strength: self.psy_strength,
             },
             intra: self.intra_search(),
@@ -1867,8 +1965,12 @@ impl CodecBackend for Av2Backend {
         } else {
             CcsoParams::OFF
         };
-        let measures_ratio = self.chroma_policy.is_none()
-            && (self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0);
+        let measures_ratio = match self.chroma_policy {
+            Some(policy) => policy.reads_error_ratio(),
+            None => {
+                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
+            }
+        };
         if measures_ratio && self.qindex != 0 {
             self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
@@ -2353,6 +2455,61 @@ mod tests {
         assert_ne!(recons[0], recons[1], "the filter must change the picture");
     }
 
+    /// Quantizer matrices weight TCQ's half steps as the decoder does: each
+    /// frame (key and inter, every TCQ mode, with the trials' estimated
+    /// distortion too) decodes to the encoder's reconstruction, and the
+    /// matrices change the stream.
+    #[test]
+    fn tcq_with_quantizer_matrices_reconstructs_exactly() {
+        let packets = |qm: f32, tcq: f32, trial_distortion: f32| {
+            let mut config = config();
+            (config.width, config.height, config.quantizer) = (96, 64, 140);
+            for name in [
+                "av2.qm_min",
+                "av2.qm_max",
+                "av2.qm_chroma_min",
+                "av2.qm_chroma_max",
+            ] {
+                config.params.set(name, qm);
+            }
+            config.params.set("av2.tcq", tcq);
+            config.params.set("av2.trial_distortion", trial_distortion);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            (0..4)
+                .map(|frame| {
+                    let packet = encoder.encode(&moving(96, 64, frame));
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!(
+                        bytes(decoded),
+                        bytes(encoder.reconstruction()),
+                        "qm {qm}, tcq {tcq}, trial distortion {trial_distortion}, frame {frame}"
+                    );
+                    packet.data
+                })
+                .collect::<Vec<_>>()
+        };
+        for tcq in [1.0, 2.0] {
+            for trial_distortion in [0.0, 2.0] {
+                assert_ne!(
+                    packets(4.0, tcq, trial_distortion),
+                    packets(15.0, tcq, trial_distortion)
+                );
+            }
+        }
+    }
+
+    /// Lossless frames code flat matrix levels whatever the settings.
+    #[test]
+    fn lossless_frames_code_flat_quantizer_matrices() {
+        let mut params = ToolParams::default();
+        (params.qm_min, params.qm_max) = (2.0, 8.0);
+        (params.qm_chroma_min, params.qm_chroma_max) = (3.0, 3.0);
+        let flat = crate::transform::FLAT_QM_LEVEL;
+        assert_eq!(frame_qm_levels(0, &params), [flat, flat]);
+        assert_eq!(frame_qm_levels(1, &params), [2, 3]);
+    }
+
     /// Block AQ codes superblock quantizer deltas (`delta_q`) that our
     /// decoder follows exactly (dequantization and per-block deblocking),
     /// and changes the stream; without AQ the header codes none.
@@ -2418,6 +2575,12 @@ mod tests {
                     config.intra_period = 8;
                     config.params.set("planner.rd_split", rd_split);
                     config.params.set("planner.inter_min_log2", 3.0);
+                    // The 8x8 inter floor (Default since the AV1 parity
+                    // bundle, 5d3ca10bb) settles these bands' leaves before
+                    // the RD search sees them; this test is of the search.
+                    config.params.set("planner.fine_floor_bias", 0.0);
+                    config.params.set("planner.fine_floor_motion_gain", 0.0);
+                    config.params.set("planner.fine_floor_camera", 0.0);
                     for &(name, value) in extra {
                         config.params.set(name, value);
                     }
@@ -2553,7 +2716,7 @@ mod tests {
             &[("av2.interp_switchable", 1.0)][..],
             &[
                 ("av2.interp_switchable", 2.0),
-                ("av2.interp_search_max_gain", 1.0),
+                ("gate.interp_search_max_gain", 0.25),
             ],
             &[("debug.random_decisions", 5.0)],
             &[("av2.interp_filter", 2.0)],
@@ -2664,6 +2827,63 @@ mod tests {
                     assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
                     if quantizer == 0 {
                         assert_eq!(bytes(decoded), bytes(&source));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Explicit (`av2.cfl=1`) and implicit (`av2.cfl=2`) chroma-from-luma
+    /// streams decode bit-exactly on the subset (fast) path, across superblock
+    /// boundaries, non-64-aligned cropped dimensions, and lossless coding.
+    #[test]
+    fn cfl_streams_decode_on_the_subset_path() {
+        for cfl_mode in [1.0, 2.0] {
+            for (width, height, quantizer) in [(128, 96, 140), (66, 34, 150), (72, 40, 0)] {
+                let mut config = config();
+                config.width = width;
+                config.height = height;
+                config.quantizer = quantizer;
+                config.params.set("av2.cfl", cfl_mode);
+                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+                let mut decoder = crate::Decoder::default();
+                let mut source = Picture::new(width, height, 0).unwrap();
+                for frame in 0..3 {
+                    // Correlate chroma with luma so CfL is picked frequently.
+                    {
+                        let mut y_view = source.plane_mut(PlaneIndex::Y).view_mut();
+                        for y in 0..height {
+                            for (x, p) in y_view.row_mut(y).iter_mut().enumerate() {
+                                *p = ((x * 5 + y * 3 + frame * 17) as u8).wrapping_add(40);
+                            }
+                        }
+                    }
+                    let ch = height / 2;
+                    for (plane_idx, sign) in [(PlaneIndex::U, 1_i32), (PlaneIndex::V, -1_i32)] {
+                        let mut c_view = source.plane_mut(plane_idx).view_mut();
+                        for cy in 0..ch {
+                            for (cx, p) in c_view.row_mut(cy).iter_mut().enumerate() {
+                                let l = ((cx * 10 + cy * 6 + frame * 17) as u8).wrapping_add(40);
+                                let v = 128 + sign * ((i32::from(l) - 128) / 2);
+                                *p = v.clamp(16, 240) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!((decoded.width(), decoded.height()), (width, height));
+                    let decoded_bytes = bytes(decoded);
+                    assert!(
+                        decoder.used_subset(),
+                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame} fell back to general path"
+                    );
+                    assert_eq!(
+                        decoded_bytes,
+                        bytes(encoder.reconstruction()),
+                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame}"
+                    );
+                    if quantizer == 0 {
+                        assert_eq!(decoded_bytes, bytes(&source));
                     }
                 }
             }

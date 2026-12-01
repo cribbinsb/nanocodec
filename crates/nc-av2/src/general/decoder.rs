@@ -1138,6 +1138,17 @@ impl<T: Av2Sample> Core<T> {
         motion
     }
 
+    /// Whether the most recently decoded frame took the subset (fast) path
+    /// rather than falling back to the general block layer.
+    #[cfg(test)]
+    pub(crate) fn used_subset(&self) -> bool {
+        self.state
+            .data
+            .iter()
+            .flatten()
+            .any(|slot| matches!(slot.context, Some(FrameContext::Subset(_))))
+    }
+
     /// Diagnosis: output general-path frames before their loop filters
     /// (dav2d `--inloopfilters none`), which are then not applied.
     pub fn skip_loop_filters(&mut self) {

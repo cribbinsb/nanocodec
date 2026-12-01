@@ -131,6 +131,14 @@ fn first<'a>(units: &[&'a [u8]], what: &str) -> io::Result<&'a [u8]> {
         .ok_or_else(|| invalid(format!("first key frame without {what}")))
 }
 
+/// The first SPS after its two-byte NAL unit header (HEVC §7.3.1.2,
+/// VVC §7.3.1.2).
+fn sps_payload<'a>(sps: &[&'a [u8]]) -> io::Result<&'a [u8]> {
+    first(sps, "an SPS")?
+        .get(2..)
+        .ok_or_else(|| invalid("short SPS"))
+}
+
 /// `AVCDecoderConfigurationRecord` (14496-15 §5.3.2.1.2), High profile
 /// fields included (`chroma_format` 4:2:0, 8-bit).
 fn avc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
@@ -175,7 +183,7 @@ fn hevc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
     let vps = units_of(&units, hevc_kind, HEVC_VPS);
     let sps = units_of(&units, hevc_kind, HEVC_SPS);
     let pps = units_of(&units, hevc_kind, HEVC_PPS);
-    let rbsp = unescape_rbsp(&first(&sps, "an SPS")?[2..]).map_err(|e| invalid(e.to_string()))?;
+    let rbsp = unescape_rbsp(sps_payload(&sps)?).map_err(|e| invalid(e.to_string()))?;
     let ptl = rbsp
         .get(1..=HEVC_GENERAL_PTL_BYTES)
         .ok_or_else(|| invalid("short SPS"))?;
@@ -213,7 +221,7 @@ fn vvc_record(unit: &[u8], track: &Track) -> io::Result<Vec<u8>> {
     let units = nal_units(unit)?;
     let sps = units_of(&units, vvc_kind, VVC_SPS);
     let pps = units_of(&units, vvc_kind, VVC_PPS);
-    let rbsp = unescape_rbsp(&first(&sps, "an SPS")?[2..]).map_err(|e| invalid(e.to_string()))?;
+    let rbsp = unescape_rbsp(sps_payload(&sps)?).map_err(|e| invalid(e.to_string()))?;
     let bad = |e: nc_common::decode::DecodeError| invalid(e.to_string());
     let mut r = BitReader::new(&rbsp);
     r.skip_bits(8).map_err(bad)?; // SPS and VPS ids
@@ -280,10 +288,14 @@ fn obus(unit: &[u8]) -> io::Result<Vec<Obu<'_>>> {
         if header & 0x2 == 0 {
             return Err(invalid("AV1 OBU without a size field"));
         }
-        let mut r = BitReader::new(&unit[at + 1 + usize::from(extension)..]);
+        let header_end = at + 1 + usize::from(extension);
+        let mut r = BitReader::new(
+            unit.get(header_end..)
+                .ok_or_else(|| invalid("AV1 OBU header past the end"))?,
+        );
         let size = r.read_leb128().map_err(|e| invalid(e.to_string()))?;
-        let size_bytes = (unit.len() - at - 1 - usize::from(extension)) - r.remaining_bits() / 8;
-        let start = at + 1 + usize::from(extension) + size_bytes;
+        let size_bytes = (unit.len() - header_end) - r.remaining_bits() / 8;
+        let start = header_end + size_bytes;
         let end = usize::try_from(size)
             .ok()
             .and_then(|s| start.checked_add(s))
@@ -422,5 +434,13 @@ mod tests {
         assert_eq!(record[..6], [1, 100, 0, 13, 0xFF, 0xE1]);
         assert_eq!(record[6..8], [0, 5]);
         assert_eq!(record[13..17], [1, 0, 2, 0x68]);
+    }
+
+    #[test]
+    fn truncated_headers_are_errors_not_panics() {
+        // An HEVC SPS NAL unit of one byte: shorter than its own header.
+        assert!(hevc_record(&[0, 0, 0, 1, 0x42]).is_err());
+        // An AV1 OBU header that announces an extension byte it lacks.
+        assert!(obus(&[0x16]).is_err());
     }
 }

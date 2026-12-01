@@ -304,7 +304,12 @@ fn validate_error_window(window: &GdfWindow<'_>, error: &[i8]) {
     assert!(window.stride >= width + 2 * GDF_BORDER);
     assert!(window.samples.len() / window.stride >= height + 2 * GDF_BORDER);
     if width != 0 && height != 0 {
-        assert!(error.len() >= (height - 1) * GDF_ERROR_STRIDE + width);
+        assert!(crate::bounds::holds_rect(
+            error.len(),
+            GDF_ERROR_STRIDE,
+            width,
+            height
+        ));
     }
 }
 

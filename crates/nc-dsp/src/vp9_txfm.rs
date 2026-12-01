@@ -37,7 +37,7 @@ const COS_BIT: u32 = 14;
 /// The stage arithmetic of the inverse at one depth class.
 pub(crate) trait InverseDepth {
     /// DCT lanes on the shared butterfly graphs.
-    type Lane: InverseLanes;
+    type Lane: InverseLanes<Range = ()>;
     /// `WRAPLOW` (16 bits) or `HIGHBD_WRAPLOW` (32 bits) of a stage value.
     fn wrap(value: i64) -> i64;
     /// A coefficient or stage value as a lane.
@@ -88,6 +88,7 @@ impl InverseDepth for High {
 #[derive(Clone, Copy)]
 pub(crate) struct Wrapped(i32);
 impl InverseLanes for Wrapped {
+    type Range = ();
     fn splat(value: i32) -> Self {
         Self(value)
     }
@@ -106,7 +107,7 @@ impl InverseLanes for Wrapped {
     fn mul_round(w: i32, a: Self, bit: u32) -> Self {
         Self::half_btf(w, a, 0, Self(0), bit)
     }
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         Self(i32::from(self.0 as i16))
     }
 }
@@ -116,6 +117,7 @@ impl InverseLanes for Wrapped {
 #[derive(Clone, Copy)]
 pub(crate) struct Wide(i32);
 impl InverseLanes for Wide {
+    type Range = ();
     fn splat(value: i32) -> Self {
         Self(value)
     }
@@ -135,7 +137,7 @@ impl InverseLanes for Wide {
         Self::half_btf(w, a, 0, Self(0), bit)
     }
     /// The 8-bit stage wrap does not apply above 8 bits.
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -195,18 +197,21 @@ fn inverse_line<const N: usize, D: InverseDepth>(pass: Vp9Pass, line: &[i32; N])
                     result.first_chunk_mut().unwrap(),
                     &COSINE,
                     COS_BIT,
+                    (),
                 ),
                 16 => dct::idct16(
                     lanes.first_chunk().unwrap(),
                     result.first_chunk_mut().unwrap(),
                     &COSINE,
                     COS_BIT,
+                    (),
                 ),
                 32 => dct::idct32(
                     lanes.first_chunk().unwrap(),
                     result.first_chunk_mut().unwrap(),
                     &COSINE,
                     COS_BIT,
+                    (),
                 ),
                 _ => unreachable!("VP9 has no {N}-point DCT here"),
             }

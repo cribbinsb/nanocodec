@@ -35,6 +35,46 @@ macro_rules! unalias {
     };
 }
 
+/// Adjacent halfword Hadamard butterflies on the low 128 bits.
+///
+/// # Safety
+/// The CPU and operating system must support SVE2.
+#[inline(always)]
+pub(crate) unsafe fn hadamard_pairs(mut pixels: int16x8_t) -> int16x8_t {
+    // SAFETY: the rotation pairs adjacent lanes and stays inside each pair.
+    unsafe {
+        asm!(
+            aliases!(pixels),
+            "cadd nc_sve_pixels.h, nc_sve_pixels.h, nc_sve_pixels.h, #90",
+            unalias!(pixels),
+            pixels = inout(vreg) pixels,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    pixels
+}
+
+/// An adjacent halfword Hadamard stage followed by a permutation.
+///
+/// # Safety
+/// SVE2 is available and every index is within the low eight lanes.
+#[inline(always)]
+pub(crate) unsafe fn hadamard_pairs_ordered(mut pixels: int16x8_t, index: uint16x8_t) -> int16x8_t {
+    // SAFETY: both instructions keep the first eight result lanes dependent
+    // only on the low 128-bit input.
+    unsafe {
+        asm!(
+            aliases!(pixels, index),
+            "cadd nc_sve_pixels.h, nc_sve_pixels.h, nc_sve_pixels.h, #90",
+            "tbl nc_sve_pixels.h, {{nc_sve_pixels.h}}, nc_sve_index.h",
+            unalias!(pixels, index),
+            pixels = inout(vreg) pixels, index = in(vreg) index,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    pixels
+}
+
 /// High halves of four unsigned 32×32 products.
 ///
 /// # Safety

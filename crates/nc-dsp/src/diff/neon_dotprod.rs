@@ -304,8 +304,13 @@ pub(super) unsafe fn subpel<const W: usize>(
     h: usize,
 ) -> Variance {
     assert!(xo < 8 && yo < 8 && h > 0);
-    assert!(rf.len() > h * ref_stride + W);
-    assert!(src.len() >= (h - 1) * src_stride + W);
+    assert!(crate::bounds::holds_rect(
+        rf.len(),
+        ref_stride,
+        W + 1,
+        h + 1
+    ));
+    assert!(crate::bounds::holds_rect(src.len(), src_stride, W, h));
     if yo != 0 && (xo | yo) & 1 == 0 {
         // SAFETY: the complete windows above also cover the paired-row path.
         return unsafe {

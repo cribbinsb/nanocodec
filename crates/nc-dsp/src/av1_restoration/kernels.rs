@@ -108,7 +108,7 @@ pub(crate) const SCALAR: Kernels = Kernels {
     blend,
 };
 
-/// The kernels of `isa` (AVX-512 inherits AVX2 Wiener and upgrades SGR to 16 lanes).
+/// The kernels of `isa` (Ice Lake upgrades both complete byte stripes).
 /// SVE2 has no restoration kernels of its own and runs the NEON ones, as
 /// [`crate::Dsp::with_isa`] builds its table from the NEON table: asked for
 /// directly it must not fall through to the scalar table, whose rows write

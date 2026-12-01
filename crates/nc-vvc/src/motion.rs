@@ -14,6 +14,7 @@
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::temporal::MotionField;
 use nc_encoder::Block;
+use std::ops::Range;
 pub(crate) const GRID_SIZE: usize = 8;
 /// Motion is stored per 4x4 sub-block (§8.5.5.9: the affine sub-block).
 pub(crate) const SUB_BLOCK: usize = 4;
@@ -211,6 +212,8 @@ pub(crate) struct CuContexts {
     pub intra_ctx: usize,
     pub affine_ctx: usize,
     pub mpm: [u8; 6],
+    /// `intra_mip_flag` context (`mip::flag_context`).
+    pub mip_ctx: usize,
 }
 
 /// A regular merge list (§8.5.2.2) of `MaxNumMergeCand` entries, in
@@ -307,6 +310,7 @@ pub(crate) struct Predictors {
     /// left and above CUs (§9.3.4.2.2).
     pub affine_ctx: usize,
     pub mpm: [u8; 6],
+    pub mip_ctx: usize,
 }
 /// The adaptive motion vector resolution of an AMVP CU's predictors and
 /// difference (§7.4.11.5 `AmvrShift`; the half-sample precision, which
@@ -329,12 +333,23 @@ impl Predictors {
             intra_ctx: self.intra_ctx,
             affine_ctx: self.affine_ctx,
             mpm: self.mpm,
+            mip_ctx: self.mip_ctx,
         }
     }
 }
 
 impl Amvr {
     pub(crate) const ALL: [Self; 3] = [Self::Quarter, Self::Integer, Self::FourSamples];
+
+    /// The coarse precisions `vvc.amvr_search` searches: none (0), whole
+    /// samples (1), whole and four samples (2).
+    pub(crate) fn searched(setting: u8) -> &'static [Self] {
+        match setting {
+            0 => &[],
+            1 => &[Self::Integer],
+            _ => &[Self::Integer, Self::FourSamples],
+        }
+    }
 
     /// `AmvrShift`: log2 of the precision in sixteenth samples.
     pub(crate) fn shift(self) -> u32 {
@@ -346,7 +361,7 @@ impl Amvr {
     }
 
     /// `v` rounded to the precision (§8.5.2.14, ties towards zero).
-    fn round(self, v: Mv16) -> Mv16 {
+    pub(crate) fn round(self, v: Mv16) -> Mv16 {
         v.round(self.shift())
     }
 
@@ -568,7 +583,7 @@ impl MotionGrid {
         }
     }
     /// The coded cell covering luma sample `(x, y)`, if any. A reference:
-    /// a cell is about 140 bytes, and every neighbour lookup (predictors,
+    /// a cell is up to 40 bytes, and every neighbour lookup (predictors,
     /// contexts, the deblocking walk) reads only a field or two of it.
     fn get(&self, x: isize, y: isize) -> Option<&Cell> {
         if x < 0 || y < 0 {
@@ -636,60 +651,97 @@ impl MotionGrid {
     /// For each CTU in raster order, whether every CU coded in it is a skip
     /// CU (merge, no residual: `vvc.sao_skip_unchanged`).
     pub(crate) fn skipped_ctus(&self) -> Vec<bool> {
-        self.ctus_where(|c| c.skip)
+        self.ctus_where(self.all_ctus(), |c| c.skip)
+    }
+
+    /// [`Self::skipped_ctus`] of the CTUs of CTU row `row`.
+    pub(crate) fn skipped_ctus_in_row(&self, row: usize) -> Vec<bool> {
+        self.ctus_where(self.ctu_row(row), |c| c.skip)
     }
 
     /// For each CTU in raster order, whether every CU coded in it is an inter
     /// CU without luma residual (`vvc.alf_skip_unchanged` 2).
     pub(crate) fn luma_predicted_ctus(&self) -> Vec<bool> {
-        self.ctus_where(|c| c.mv.is_some() && !c.nonzero[0])
+        self.ctus_where(self.all_ctus(), |c| c.mv.is_some() && !c.nonzero[0])
     }
 
     /// The share of each CTU's coded area that is skipped (merge, no
     /// residual), CTUs in raster order.
     pub(crate) fn skip_shares_ctus(&self) -> Vec<f32> {
-        self.ctu_counts(|c| c.skip)
+        self.skip_shares(self.all_ctus())
+    }
+
+    /// [`Self::skip_shares_ctus`] of the CTUs of CTU row `row`.
+    pub(crate) fn skip_shares_in_row(&self, row: usize) -> Vec<f32> {
+        self.skip_shares(self.ctu_row(row))
+    }
+
+    fn skip_shares(&self, ctus: Range<usize>) -> Vec<f32> {
+        self.ctu_counts(ctus, |c| c.skip)
             .into_iter()
             .map(|(meeting, coded)| meeting as f32 / coded.max(1) as f32)
             .collect()
     }
 
-    /// For each CTU in raster order, whether every coded cell in it meets
-    /// `test`.
-    fn ctus_where(&self, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
-        self.ctu_counts(test)
+    /// For each of the CTUs `ctus` (raster indices), whether every coded
+    /// cell in it meets `test`.
+    fn ctus_where(&self, ctus: Range<usize>, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
+        self.ctu_counts(ctus, test)
             .into_iter()
             .map(|(meeting, coded)| meeting == coded)
             .collect()
     }
 
-    /// Each CTU's (coded cells meeting `test`, coded cells), CTUs in raster
-    /// order.
-    fn ctu_counts(&self, test: impl Fn(&Cell) -> bool) -> Vec<(usize, usize)> {
+    /// The CTU columns of the grid, and its cell rows.
+    fn ctu_layout(&self) -> (usize, usize) {
         let side = self.ctu_size() / GRID_SIZE;
-        let rows = self.cells.len() / self.cols;
-        let ctu_cols = self.cols.div_ceil(side);
-        (0..rows.div_ceil(side) * ctu_cols)
-            .map(|index| {
-                let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
-                (row0..(row0 + side).min(rows)).fold((0, 0), |(meeting, coded), row| {
-                    let start = row * self.cols + col0;
-                    let end = row * self.cols + (col0 + side).min(self.cols);
-                    let cells = self.cells[start..end].iter().flatten();
-                    (
-                        meeting + cells.clone().filter(|c| test(c)).count(),
-                        coded + cells.count(),
-                    )
-                })
+        (self.cols.div_ceil(side), self.cells.len() / self.cols)
+    }
+
+    /// The number of CTUs.
+    pub(crate) fn ctu_count(&self) -> usize {
+        self.all_ctus().len()
+    }
+
+    /// The raster indices of every CTU.
+    fn all_ctus(&self) -> Range<usize> {
+        let (ctu_cols, rows) = self.ctu_layout();
+        0..rows.div_ceil(self.ctu_size() / GRID_SIZE) * ctu_cols
+    }
+
+    /// The raster indices of the CTUs of CTU row `row`.
+    fn ctu_row(&self, row: usize) -> Range<usize> {
+        let (ctu_cols, _) = self.ctu_layout();
+        row * ctu_cols..(row + 1) * ctu_cols
+    }
+
+    /// Each of the CTUs `ctus`' (coded cells meeting `test`, coded cells).
+    fn ctu_counts(&self, ctus: Range<usize>, test: impl Fn(&Cell) -> bool) -> Vec<(usize, usize)> {
+        let side = self.ctu_size() / GRID_SIZE;
+        let (ctu_cols, rows) = self.ctu_layout();
+        ctus.map(|index| {
+            let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
+            (row0..(row0 + side).min(rows)).fold((0, 0), |(meeting, coded), row| {
+                let start = row * self.cols + col0;
+                let end = row * self.cols + (col0 + side).min(self.cols);
+                let cells = self.cells[start..end].iter().flatten();
+                (
+                    meeting + cells.clone().filter(|c| test(c)).count(),
+                    coded + cells.count(),
+                )
             })
-            .collect()
+        })
+        .collect()
     }
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
+        // A MIP neighbour counts as planar (§8.4.2).
         let mode = |c: Option<&Cell>| {
             c.filter(|c| c.mv.is_none())
-                .map_or(crate::intra::PLANAR, |c| c.intra_mode)
+                .map_or(crate::intra::PLANAR, |c| {
+                    crate::mip::as_direction(c.intra_mode)
+                })
         };
         let left = mode(self.get(x - 1, y + h - 1));
         // §8.4.2: the above candidate is not taken from the CTU row above.
@@ -700,6 +752,16 @@ impl MotionGrid {
         };
         crate::intra::mpm(left, above)
     }
+    /// The `intra_mip_flag` context of `block` (§9.3.4.2.2): its left and
+    /// above neighbours (of its top-left sample) that are MIP CUs.
+    pub(crate) fn mip_flag_context(&self, block: &Block) -> usize {
+        let (x, y) = (block.x as isize, block.y as isize);
+        let mip = |c: Option<&Cell>| {
+            c.is_some_and(|c| c.mv.is_none() && crate::mip::Mip::of(c.intra_mode).is_some())
+        };
+        crate::mip::flag_context(block, [mip(self.get(x - 1, y)), mip(self.get(x, y - 1))])
+    }
+
     /// The transform unit covering luma sample `(x, y)`, if coded
     /// (deblocking edges are TU edges, §8.8.3).
     pub(crate) fn transform_unit(&self, x: usize, y: usize) -> Option<Block> {
@@ -918,6 +980,7 @@ impl MotionGrid {
             ),
             affine_ctx: usize::from(self.is_affine(x - 1, y))
                 + usize::from(self.is_affine(x, y - 1)),
+            mip_ctx: self.mip_flag_context(block),
         }
     }
     /// The collocated vector of `block` (§8.5.2.11) for reference

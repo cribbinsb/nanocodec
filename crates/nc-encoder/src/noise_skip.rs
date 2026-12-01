@@ -160,7 +160,7 @@ impl NoiseMap {
             let pre_row = blocks.row_run(0, row, blocks.cols());
             self.still
                 .extend(pre_row.iter().enumerate().map(|(col, block)| {
-                    let zero = u32::from(block.sad_prev?);
+                    let zero = u32::from(block.sad_prev()?);
                     let best = fine.try_get(col as isize, row as isize)?;
                     zero_explains(zero, best.sad).then_some(zero)
                 }));
@@ -297,10 +297,28 @@ fn codable_variance(step: f32) -> f32 {
 }
 
 /// Whether the camera is still in a frame's motion analysis (pictures of
-/// `width` x `height`): its peak displacement below
-/// [`MAX_STILL_CAMERA_SAMPLES`].
-pub(crate) fn camera_is_still(motion: &MotionAnalysis, (width, height): (usize, usize)) -> bool {
-    motion.global.peak_displacement(width, height) < MAX_STILL_CAMERA_SAMPLES
+/// `width` x `height`): its displacement below [`MAX_STILL_CAMERA_SAMPLES`],
+/// the model's translation alone when `translation_only`, else its peak at
+/// the corners. On a tripod (`kristen_sara`, edges still in 95 % of
+/// frames) the camera fit's zoom noise puts the corner peak at a median
+/// 0.49 samples: the peak calls 37 % of its still frames still, the
+/// translation 89 % (`vidyo4` 89 / 91 %; `pool_pan_jaad_video_0194`, the
+/// pan the limit protects, 0 / 12 %, only its last, nearly stopped frames).
+/// Free test with `decision.noise_skip` 2 (20 static, pan and call clips,
+/// 150-frame CBR ladder, medium): BD-J AV1 -0.04 %, H.264 -0.08 % against
+/// the peak; the pan 0.00 on both.
+pub(crate) fn camera_is_still(
+    motion: &MotionAnalysis,
+    (width, height): (usize, usize),
+    translation_only: bool,
+) -> bool {
+    let global = &motion.global;
+    let displacement = if translation_only {
+        global.tx.hypot(global.ty)
+    } else {
+        global.peak_displacement(width, height)
+    };
+    displacement < MAX_STILL_CAMERA_SAMPLES
 }
 
 /// Whether a cell's zero-motion SAD `zero` is within what noise explains
@@ -331,17 +349,12 @@ mod tests {
     use nc_analysis::preanalysis::BlockStats;
 
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
-        let stats = BlockStats {
-            mean: 128,
-            sum: 128 * 64,
-            sum_sq_dev: 0,
-            sad_prev: Some(zero),
-            is_static: false,
-        };
+        let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             mean_luma: 128.,
+            sample: nc_analysis::RowSample::ALL,
         };
         let mv = Mv { x: 1, y: 0 };
         (pre, Grid::filled(cols, rows, MotionBlock { mv, sad: best }))
@@ -377,9 +390,16 @@ mod tests {
     #[test]
     fn one_cell_cannot_learn_more_than_the_cap_nor_less_than_rounding() {
         let (mut pre, mut fine) = frame(4, 4, 64, 64);
-        pre.blocks.get_mut(2, 2).sad_prev = Some(64 * 64);
+        let moving = pre.blocks.get_mut(2, 2);
+        *moving = BlockStats::new(
+            moving.sum,
+            moving.sum_sq_dev,
+            Some(64 * 64),
+            moving.is_static(),
+        );
         fine.get_mut(2, 2).sad = 64 * 64;
-        pre.blocks.get_mut(3, 3).sad_prev = Some(0);
+        let quiet = pre.blocks.get_mut(3, 3);
+        *quiet = BlockStats::new(quiet.sum, quiet.sum_sq_dev, Some(0), quiet.is_static());
         let mut map = NoiseMap::new();
         map.update(&pre, &fine, true);
         let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;

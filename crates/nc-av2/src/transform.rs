@@ -9,9 +9,10 @@
 //! (`Dsp::av2_forward` / `Dsp::av2_inverse`, module `av2_txfm`); this module
 //! adds the lossless path, quantization and dequantization. The WHT (at
 //! qindex zero, 4×4 `DCT_DCT` only), frame-level luma DC, chroma AC and
-//! chroma DC deltas ([`QuantDeltas`], [`PlaneQindex`]), no matrices, TCQ or secondary transforms
-//! are supported. Quantization is
-//! nearest-step, not an RD search.
+//! chroma DC deltas ([`QuantDeltas`], [`PlaneQindex`]), quantizer matrices
+//! and TCQ dequantization ([`crate::coeff::tcq`]) are supported; secondary
+//! transforms are not. Quantization here is nearest-step; the RD searches
+//! (trellis, TCQ) live in [`crate::coeff`].
 //!
 //! Coefficient blocks are row-major at the coded side
 //! ([`TxSize::coded_width`]): a 64×64 transform codes only its top-left 32×32
@@ -407,6 +408,9 @@ pub fn quantize(
     )
 }
 
+/// The quantizer matrix level that weights nothing (flat: matrices off).
+pub(crate) const FLAT_QM_LEVEL: u8 = 15;
+
 /// Quantizer matrix weights for `level` (0..=15; 15 = flat/off), `chroma`, and
 /// `size` (AV2 / dav2d `qm_tbl`, column-major over the coded area; square
 /// matrices are symmetric).
@@ -470,7 +474,9 @@ pub(crate) fn dequantized_magnitude_with_qm(
         qm_weight,
     );
     let product = level.wrapping_mul(step) & DEQUANT_MASK;
-    (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
+    // Clamped as the decoder clamps every dequantized coefficient (and as
+    // [`dequantized_magnitude`]): the trellis prices large levels with it.
+    ((((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32).min(COEFF_MAX)
 }
 
 /// Dequantize `levels` with quantizer matrix `weights` (dav2d exact).
@@ -530,7 +536,21 @@ pub(crate) fn reconstruct_quantized_with_qm(
     }
     let coefficients = &mut coefficients[..size.coded_len()];
     let corner = nonzero_corner(size, stats.eob());
-    dequantize_levels_with_qm(size, levels, qindex, weights, coefficients);
+    // The matrix weights each step of either dequantizer (dav2d
+    // `read_coef_tree`: `dq` is weighted before the TCQ half-step index
+    // multiplies it).
+    match dequantizer {
+        Dequantizer::Tcq => crate::coeff::tcq::dequantize(
+            size,
+            (levels, stats.eob()),
+            qindex,
+            Some(weights),
+            coefficients,
+        ),
+        Dequantizer::Plain => {
+            dequantize_levels_with_qm(size, levels, qindex, weights, coefficients);
+        }
+    }
     dsp.av2_inverse_typed_corner(
         kernel_size(size),
         tx_type.kernels(),
@@ -664,17 +684,11 @@ pub const fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 
     }
 }
 
-/// The dequantized magnitude of a TCQ level whose reconstruction index is
-/// `half_steps` half steps (AVM `av2_read_coeffs_txb` with `tcq_mode`: the
-/// index times the step, masked to 24 bits, rounded from Q3 and shifted one
-/// bit more than [`dequantized_magnitude`]), in coefficient units.
-#[must_use]
-pub fn dequantized_half_steps(size: TxSize, qindex: u8, half_steps: u32) -> i32 {
-    HalfStepDequantizer::new(size, qindex).magnitude(half_steps)
-}
-
-/// [`dequantized_half_steps`] of one transform size and qindex, with its
-/// step and shift looked up once.
+/// The dequantized magnitude of TCQ levels by their reconstruction index
+/// in half steps (AVM `av2_read_coeffs_txb` with `tcq_mode`: the index
+/// times the step, masked to 24 bits, rounded from Q3 and shifted one bit
+/// more than [`dequantized_magnitude`]), in coefficient units, for one
+/// transform size and qindex, with its step and shift looked up once.
 #[derive(Debug, Clone, Copy)]
 pub struct HalfStepDequantizer {
     step_q3: u32,
@@ -688,6 +702,19 @@ impl HalfStepDequantizer {
         Self {
             step_q3: quantizer_step_q3(qindex).unsigned_abs(),
             shift: dequant_shift(size) + 1,
+        }
+    }
+
+    /// This dequantizer with its step weighted by a quantizer matrix entry
+    /// (1/32 units; `None` unweighted), as the decoder weights it.
+    #[must_use]
+    pub(crate) fn weighted(self, weight: Option<u8>) -> Self {
+        match weight {
+            Some(weight) => Self {
+                step_q3: nc_dsp::quantizer_matrix::weighted_step(self.step_q3, weight),
+                ..self
+            },
+            None => self,
         }
     }
 
@@ -721,18 +748,28 @@ pub fn coefficient_error_scale(size: TxSize) -> f64 {
 /// change in squared pixel error the levels buy over the prediction alone,
 /// up to the integer kernels' rounding and the reconstruction's clipping
 /// (Parseval: the transforms are orthonormal up to that scale).
+/// Under a quantizer matrix `qm` each step is weighted by its entry.
 #[must_use]
 pub fn coefficient_error_change(
     size: TxSize,
     levels: &[i32],
     qindex: impl Into<Qindices>,
+    qm: Option<&[u8]>,
     coefficients: &[i32],
 ) -> i64 {
     let qindex = qindex.into();
     let area = size.coded_len();
     let change = |position: usize, step_qindex: u8| {
         let level = levels[position];
-        let magnitude = dequantized_magnitude(size, step_qindex, level.unsigned_abs());
+        let magnitude = match qm {
+            Some(weights) => dequantized_magnitude_with_qm(
+                size,
+                step_qindex,
+                level.unsigned_abs(),
+                weights[position],
+            ),
+            None => dequantized_magnitude(size, step_qindex, level.unsigned_abs()),
+        };
         let dequantized = i64::from((magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX));
         let coefficient = i64::from(coefficients[position]);
         dequantized * (dequantized - 2 * coefficient)
@@ -773,11 +810,12 @@ pub fn estimated_error_change(
     size: TxSize,
     levels: &[i32],
     qindex: impl Into<Qindices>,
+    qm: Option<&[u8]>,
     coefficients: &[i32],
 ) -> f64 {
     estimated_error_from_change(
         size,
-        coefficient_error_change(size, levels, qindex, coefficients),
+        coefficient_error_change(size, levels, qindex, qm, coefficients),
     )
 }
 
@@ -1104,7 +1142,7 @@ fn reconstruct_levels<const CHECK: bool>(
             if CHECK {
                 check_level_range(&levels[..size.coded_len()])?;
             }
-            crate::coeff::tcq::dequantize(size, (levels, eob), qindex, coefficients);
+            crate::coeff::tcq::dequantize(size, (levels, eob), qindex, None, coefficients);
         }
         // The DCT kernels read only the corner's square of lane tiles.
         _ if tx_type == TxType::DctDct && !lossless => {
@@ -1301,7 +1339,8 @@ mod tests {
                 let estimate = if eob == 0 {
                     predicted as f64
                 } else {
-                    predicted as f64 + estimated_error_change(size, &levels, qindex, &coefficients)
+                    predicted as f64
+                        + estimated_error_change(size, &levels, qindex, None, &coefficients)
                 };
                 // 64-point transforms code only their low 32x32 frequencies,
                 // and the kernels' rounding is about one per sample.

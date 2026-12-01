@@ -31,12 +31,16 @@ impl HevcBackend {
         source: &Picture,
         recon: &Picture,
     ) -> IntraChoice {
-        self.key_luma_ranking = None;
+        // The last CU's ranking buffer is reused.
+        let mut ranking = self
+            .key_luma_ranking
+            .take()
+            .map(|(_, ranking)| ranking)
+            .unwrap_or_default();
         if self.slice != SliceKind::Intra || self.random.is_some() {
             return IntraChoice::default();
         }
         let mpm = self.most_probable_modes(block.x, block.y);
-        let mut ranking = Vec::new();
         self.choose_intra_mode(
             (block.x, block.y, block.log2_size()),
             source,

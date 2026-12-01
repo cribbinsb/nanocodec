@@ -240,8 +240,11 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
                 }
                 Ok(())
             })?;
+            // A stream of no frames gives no header to patch (nor any output).
             let count = IVF_FRAME_COUNT_OFFSET..IVF_FRAME_COUNT_OFFSET + 4;
-            output[count].copy_from_slice(&kept.to_le_bytes());
+            if let Some(field) = output.get_mut(count) {
+                field.copy_from_slice(&kept.to_le_bytes());
+            }
         }
         Codec::H264 | Codec::Hevc | Codec::Vvc => {
             read_annex_b(args.codec, &mut Cursor::new(input), |unit| {
@@ -496,6 +499,25 @@ mod tests {
             parse(&vp9).unwrap().action,
             Action::Keep { max_layer: 1, .. }
         ));
+    }
+
+    #[test]
+    fn an_ivf_stream_of_no_frames_extracts_to_nothing() {
+        let mut header = Vec::from(*b"DKIF");
+        header.extend_from_slice(&0u16.to_le_bytes()); // version
+        header.extend_from_slice(&32u16.to_le_bytes()); // header size
+        header.extend_from_slice(b"AV01");
+        header.extend_from_slice(&[0; 4]); // picture size
+        header.extend_from_slice(&30u32.to_le_bytes()); // time base rate
+        header.extend_from_slice(&1u32.to_le_bytes()); // time base scale
+        header.extend_from_slice(&[0; 8]); // frame count, unused
+        let args = ExtractArgs {
+            codec: Codec::Av1,
+            temporal_layers: 2,
+            input: PathBuf::new(),
+            action: Action::List,
+        };
+        assert_eq!(extract(&args, 0, &header).unwrap(), Vec::<u8>::new());
     }
 
     #[test]

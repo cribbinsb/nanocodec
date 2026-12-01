@@ -36,6 +36,8 @@ let compiled = null;
  */
 export function compiledModule() {
   compiled ??= WebAssembly.compileStreaming(fetch(WASM_URL))
-    .catch(async () => WebAssembly.compile(await (await fetch(WASM_URL)).arrayBuffer()));
+    .catch(async () => WebAssembly.compile(await (await fetch(WASM_URL)).arrayBuffer()))
+    // A failed load (a network error) is not kept: the next start tries again.
+    .catch(error => { compiled = null; throw error; });
   return compiled;
 }

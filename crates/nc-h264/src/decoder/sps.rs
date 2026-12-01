@@ -1,10 +1,12 @@
-//! Sequence parameter sets (§7.3.2.1.1) with their VUI (§E.1.1): what the
-//! High, High 10, High 4:2:2 and High 4:4:4 Predictive profiles (and their
-//! Intra profiles, CAVLC 4:4:4 Intra) accept: 8- to 14-bit 4:0:0, 4:2:0,
-//! 4:2:2 or 4:4:4, separately coded colour planes and lossless transform
-//! bypass. Sequences that allow fields are accepted; their field and MBAFF
-//! pictures are refused by the slice header. Anything else is rejected as
-//! unsupported rather than misdecoded.
+//! Sequence parameter sets (§7.3.2.1.1) with their VUI (§E.1.1): those of
+//! the Baseline, Main and Extended profiles, and what the High, High 10,
+//! High 4:2:2 and High 4:4:4 Predictive profiles (and their Intra
+//! profiles, CAVLC 4:4:4 Intra) add: 8- to 14-bit 4:0:0, 4:2:0, 4:2:2 or
+//! 4:4:4, separately coded colour planes and lossless transform bypass.
+//! Sequences that allow fields are accepted, with their field and MBAFF
+//! pictures (the slice header refuses the MBAFF combinations not done:
+//! `slice::check_mbaff`). Anything else is rejected as unsupported rather
+//! than misdecoded.
 
 use nc_common::{BitDepth, BitDepths, ChromaFormat, ColourDescription, ColourInfo};
 
@@ -312,7 +314,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Sps> {
         return Err(DecodeError::Unsupported("H264 picture size"));
     }
     // Field-capable sequences code frame heights in pairs of macroblock
-    // rows (eq. 7-18); their field and MBAFF pictures are refused per slice.
+    // rows (eq. 7-18).
     let frame_mbs_only = r.flag()?;
     let mbaff = !frame_mbs_only && r.flag()?;
     let height_mbs = if frame_mbs_only {

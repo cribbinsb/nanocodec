@@ -17,7 +17,9 @@ export const SHORTCUTS = [
   { keys: ['Shift+→', ']'], help: `${JUMP_FRAMES} frames on`, action: 'jumpForward' },
   { keys: ['Shift+←', '['], help: `${JUMP_FRAMES} frames back`, action: 'jumpBack' },
   { keys: ['Home'], help: 'back to the start', action: 'home' },
-  { keys: ['L'], help: 'next layout', action: 'layout' },
+  { keys: ['1'], help: 'hold: both views show A (a tap keeps it)', action: 'flipA' },
+  { keys: ['2'], help: 'hold: both views show B (a tap keeps it)', action: 'flipB' },
+  { keys: ['L'], help: 'next layout (side by side, stacked, A or B large, wipe)', action: 'layout' },
   { keys: ['A'], help: 'analysis on / off', action: 'analysis' },
   { keys: ['?'], help: 'show / hide these keys', action: 'help' },
 ];
@@ -26,7 +28,7 @@ export const SHORTCUTS = [
 const BY_KEY = {
   ' ': 'toggle', k: 'toggle', K: 'toggle',
   '.': 'forward', ',': 'back', ']': 'jumpForward', '[': 'jumpBack',
-  Home: 'home', l: 'layout', L: 'layout', a: 'analysis', A: 'analysis', '?': 'help',
+  Home: 'home', 1: 'flipA', 2: 'flipB', l: 'layout', L: 'layout', a: 'analysis', A: 'analysis', '?': 'help',
 };
 const ARROWS = { ArrowRight: ['forward', 'jumpForward'], ArrowLeft: ['back', 'jumpBack'] };
 

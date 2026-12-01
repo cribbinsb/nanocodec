@@ -70,8 +70,12 @@ done
 [[ $failed == 0 ]] || exit 1
 # The commit the modules were built from, which the page's debug report names
 # (web/debug-report.js); "dirty": the crates or the page had local changes.
-dirty=false
-git diff --quiet HEAD -- crates web Cargo.toml Cargo.lock || dirty=true
-printf '{"commit": "%s", "dirty": %s, "profile": "%s"}\n' "$(git rev-parse HEAD)" "$dirty" "$profile" > "$pkg_dir/build.json"
+# A tree without git (the build box's job copies) records no commit.
+dirty=false commit=unknown
+if git rev-parse --git-dir >/dev/null 2>&1; then
+    git diff --quiet HEAD -- crates web Cargo.toml Cargo.lock || dirty=true
+    commit=$(git rev-parse HEAD)
+fi
+printf '{"commit": "%s", "dirty": %s, "profile": "%s"}\n' "$commit" "$dirty" "$profile" > "$pkg_dir/build.json"
 printf 'Built %s, %s/relaxed and %s/scalar.' "$pkg_dir" "$pkg_dir" "$pkg_dir"
 printf ' Serve with: python3 -m http.server 8765 --bind 127.0.0.1 --directory web\n'

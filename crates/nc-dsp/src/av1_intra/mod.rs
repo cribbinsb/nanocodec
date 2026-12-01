@@ -53,6 +53,10 @@ pub(crate) mod neon;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
+pub(crate) mod neon_filter;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
 pub(crate) mod zones_neon;
 
 #[cfg(target_arch = "aarch64")]

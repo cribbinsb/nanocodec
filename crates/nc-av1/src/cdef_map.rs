@@ -8,8 +8,8 @@
 //! one). Any number of strength sets (`cdef_bits` up to 3) is supported;
 //! the filter and direction search are nc-dsp's.
 
-use nc_common::Picture;
-use nc_dsp::{CdefLines, CdefSets, CdefStrengths, CdefUnit};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::{CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit};
 use nc_dsp::{DepthKernels, Pixel};
 
 /// 4x4 units per 8x8 CDEF unit and per 64x64 filter block, log2.
@@ -139,6 +139,10 @@ impl CdefMap {
             *value = index(block);
         }
     }
+    /// Rows of filter blocks (64-row bands).
+    pub(crate) fn bands(&self) -> usize {
+        self.index.len() / self.columns.max(1)
+    }
     /// Each filter block's share of its 8x8 units that are coded
     /// ([`Self::coded_block`]), filter blocks in raster order.
     pub(crate) fn block_coded_shares(&self) -> Vec<f32> {
@@ -206,20 +210,35 @@ impl Iterator for BitPositions {
     }
 }
 
-/// Reusable buffers of [`apply`]: the line buffers of the band being
-/// filtered and its unit list.
+/// Reusable buffers of [`apply`] and [`apply_band`]: the line buffers of
+/// the band being filtered and its unit list.
 #[derive(Debug, Default)]
 pub(crate) struct CdefScratch<T: Pixel> {
     lines: CdefLines<T>,
     units: Vec<CdefUnit>,
 }
 
+impl<T: Pixel> CdefScratch<T> {
+    /// Begin filtering `recon` from its top band ([`apply_band`]).
+    pub(crate) fn start(&mut self, recon: &Picture<T>) {
+        self.lines.start(recon);
+    }
+
+    /// The coded units of the band [`apply_band`] filtered last.
+    pub(crate) fn units(&self) -> &[CdefUnit] {
+        &self.units
+    }
+
+    /// The unfiltered luma rows of the band [`apply_band`] filtered last.
+    pub(crate) fn unfiltered_luma(&self) -> &CdefSource<T> {
+        self.lines.plane(PlaneIndex::Y)
+    }
+}
+
 /// Apply CDEF to `recon` in place with the strength sets `strengths`
 /// (damping `damping`), each filter block taking the set its index in
-/// `map` names, one 64-row band of filter blocks at a time (nc-dsp's
-/// shared band driver, dav1d's `cdef_brow` structure). A band lists only
-/// the coded units of its filter blocks whose strength set filters
-/// anything.
+/// `map` names, one 64-row band of filter blocks at a time
+/// ([`apply_band`]).
 pub(crate) fn apply<T: Pixel>(
     kernels: DepthKernels<'_>,
     recon: &mut Picture<T>,
@@ -232,31 +251,56 @@ pub(crate) fn apply<T: Pixel>(
     if !sets.filters() {
         return;
     }
+    scratch.start(recon);
+    for band in 0..map.bands() {
+        apply_band(kernels, recon, map, &sets, band, scratch);
+    }
+}
+
+/// CDEF of band `band` (the 64 luma rows of one row of filter blocks) of
+/// `recon`, in place, through nc-dsp's shared band driver (dav1d's
+/// `cdef_brow` structure): the bands of a picture go from the top down,
+/// after [`CdefScratch::start`], each reading the unfiltered rows around
+/// it that the scratch's line buffers keep. The band lists only the coded
+/// units of its filter blocks whose strength set filters anything. The
+/// rows below the band that it reads ([`nc_dsp::CDEF_PADDING`]) must be
+/// final before CDEF; an encoder filtering behind coding runs a band once
+/// the band below is deblocked.
+pub(crate) fn apply_band<T: Pixel>(
+    kernels: DepthKernels<'_>,
+    recon: &mut Picture<T>,
+    map: &CdefMap,
+    sets: &CdefSets,
+    band: usize,
+    scratch: &mut CdefScratch<T>,
+) {
     let CdefScratch { lines, units } = scratch;
-    lines.start(recon);
+    units.clear();
+    if !sets.filters() {
+        return;
+    }
+    let strengths = sets.sets();
+    let indices = &map.index[band * map.columns..(band + 1) * map.columns];
     let unit_rows = map.coded.len() / map.columns;
-    for (band, indices) in map.index.chunks(map.columns).enumerate() {
-        units.clear();
-        let first_row = band * UNITS_PER_BLOCK;
-        for unit_row in first_row..(first_row + UNITS_PER_BLOCK).min(unit_rows) {
-            let coded = &map.coded[unit_row * map.columns..][..map.columns];
-            for (block, (&index, &mask)) in indices.iter().zip(coded).enumerate() {
-                if index == NO_INDEX || !strengths[index as usize].filters() {
-                    continue;
-                }
-                for bit in BitPositions(mask) {
-                    let column = block * UNITS_PER_BLOCK + bit;
-                    units.push(CdefUnit {
-                        x: column * UNIT_SIZE,
-                        y: unit_row * UNIT_SIZE,
-                        set: index as u8,
-                    });
-                }
+    let first_row = band * UNITS_PER_BLOCK;
+    for unit_row in first_row..(first_row + UNITS_PER_BLOCK).min(unit_rows) {
+        let coded = &map.coded[unit_row * map.columns..][..map.columns];
+        for (block, (&index, &mask)) in indices.iter().zip(coded).enumerate() {
+            if index == NO_INDEX || !strengths[index as usize].filters() {
+                continue;
+            }
+            for bit in BitPositions(mask) {
+                let column = block * UNITS_PER_BLOCK + bit;
+                units.push(CdefUnit {
+                    x: column * UNIT_SIZE,
+                    y: unit_row * UNIT_SIZE,
+                    set: index as u8,
+                });
             }
         }
-        let rows = band * FILTER_BLOCK_SIZE..((band + 1) * FILTER_BLOCK_SIZE).min(recon.height());
-        kernels.cdef_filter_band(lines, recon, rows, units, &sets);
     }
+    let rows = band * FILTER_BLOCK_SIZE..((band + 1) * FILTER_BLOCK_SIZE).min(recon.height());
+    kernels.cdef_filter_band(lines, recon, rows, units, sets);
 }
 
 #[cfg(test)]

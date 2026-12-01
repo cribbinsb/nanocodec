@@ -46,6 +46,14 @@ pub(super) struct ScreenedIntra {
     units: [Vec<u8>; SCREENED_MODES.len()],
 }
 
+impl ScreenedIntra {
+    /// Forget the screened CU: a new picture's CU at the same place has
+    /// other neighbours.
+    pub(super) fn begin_picture(&mut self) {
+        self.block = None;
+    }
+}
+
 impl VvcBackend {
     /// See `nc_encoder::CodecBackend::final_intra_screen`. The prediction is
     /// kept for the pricing.

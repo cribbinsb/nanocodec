@@ -26,6 +26,9 @@
 /// U on the audit's still points), so the frames after a capped one are not
 /// starved to repay it.
 const RESERVE_PER_FRAME: f64 = 0.25;
+/// Slack on the stream time, in seconds, so that floating-point sums of frame intervals land
+/// on whole periods (as in `rate_window.rs`).
+const TIME_EPSILON: f64 = 1e-9;
 /// Least room the ledger leaves any inter frame, in uniform budgets: a frame
 /// that small cannot be coded coarser to any use, and refusing it would
 /// only add re-codes; what it costs beyond the allowance is a tiny miss.
@@ -92,7 +95,10 @@ impl PeriodLedger {
     /// key period) cannot carry debt past a boundary, and every window of
     /// whole periods from the start ends repaid.
     pub fn plan(&mut self, elapsed: f64, period: f64, fps: f64, to_key: Option<u64>) {
-        let into = elapsed.rem_euclid(period);
+        // `elapsed` sums frame intervals, which fall short of whole periods (150 sums of 1/30 s
+        // are 4.99999999999999 s): without the slack the first frame of a period was planned
+        // as the last of the one before, with one frame left to repay its whole debt.
+        let into = (elapsed + TIME_EPSILON).rem_euclid(period);
         let left = ((period - into) * fps).round().max(1.) as u64;
         self.frames_left = Some(left);
         self.key_due = to_key.filter(|&frames| frames <= left && self.last_key_bits > 0.);
@@ -205,6 +211,16 @@ mod tests {
         assert_eq!(ledger.room(1000., 500., (f64::INFINITY, 1.)), 500.);
         ledger.plan(10.0, 10., 30., None);
         assert!(ledger.room(1000., 500., (f64::INFINITY, 1.)) > 200. * 1000.);
+    }
+
+    #[test]
+    fn a_period_summed_from_frame_intervals_starts_whole() {
+        let mut ledger = PeriodLedger::default();
+        // 300 intervals of 1/30 s, as rate control sums them: 9.99999999999998 s.
+        let elapsed = (0..300).fold(0., |sum, _| sum + 1. / 30.);
+        assert!(elapsed < 10.);
+        ledger.plan(elapsed, 10., 30., None);
+        assert_eq!(ledger.frames_left, Some(300));
     }
 
     #[test]

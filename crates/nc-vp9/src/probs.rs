@@ -42,8 +42,7 @@ pub(crate) const MV_FP: &Tree = &Tree::new(&[0, 2, -1, 4, -2, -3]);
 /// Integer-offset bits of the largest vector class (`MV_OFFSET_BITS`).
 pub(crate) const MV_OFFSET_BITS: usize = 10;
 
-/// Probabilities of one vector component (`nmv_component`, without the
-/// high-precision bits this subset never codes).
+/// Probabilities of one vector component (`nmv_component`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MvComponentProbs {
     pub sign: u8,

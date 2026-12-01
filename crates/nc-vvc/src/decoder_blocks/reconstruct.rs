@@ -1,10 +1,11 @@
 //! General intra and inter reconstruction into shared pictures with shared DSP prediction.
 use super::{
-    CoeffArena, Inter, Sequence, SliceHeader, Unit, cclm,
+    CoeffArena, Inter, Sequence, SliceHeader, Unit,
     inter_prediction::InterScratch,
     references::{Availability, RefScratch, References},
     transform::{decode_plane_residual, primary_kinds},
 };
+use crate::cclm;
 use nc_common::{ChromaFormat, Picture, PlaneIndex};
 use nc_dsp::{DepthKernels, Pixel, VvcIntraMode};
 
@@ -577,12 +578,17 @@ fn predict_into<T: Pixel>(
             prediction,
         );
     } else if direction >= 67 {
+        let template = cclm::Template {
+            mode: unit.chroma_mode,
+            subsampling: sequence.subsampling(),
+            collocated: sequence.tools.chroma_collocated[1],
+            ctu_log2: sequence.ctu_log2,
+            available: &|x, y| available.has(1, x, y),
+        };
         cclm::predict_cached(
             &mut scratch.cclm,
             picture,
-            available,
-            sequence,
-            unit,
+            &template,
             block,
             (plane, dsp.depth()),
             prediction,

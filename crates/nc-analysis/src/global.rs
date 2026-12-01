@@ -21,6 +21,7 @@ use crate::grid::Grid;
 use crate::motion::AggregatedField;
 use crate::mv::Mv;
 use crate::preanalysis::BlockStats;
+use crate::row_sample::RowSample;
 
 /// Minimum mean variance (per sample) of a block's area for its vector to
 /// be trusted. Provisional.
@@ -108,13 +109,15 @@ struct Point {
 
 /// Fit the model to `field` (a 16x16 or larger field, vectors in luma
 /// samples) using the 8x8 `stats` grid to judge texture. `width` x
-/// `height` is the luma size.
+/// `height` is the luma size. Only the blocks in `sample`'s superblock
+/// rows are fitted: the model is a frame-level scalar.
 #[must_use]
 pub fn fit(
     field: &AggregatedField,
     stats: &Grid<BlockStats>,
     width: usize,
     height: usize,
+    sample: RowSample,
 ) -> GlobalMotion {
     let (centre_x, centre_y) = (width as f64 / 2.0, height as f64 / 2.0);
     let size = field.size as f64;
@@ -122,7 +125,7 @@ pub fn fit(
     let mut points: Vec<Point> = field
         .blocks
         .positions()
-        .filter(|&(c, r)| is_textured(stats, c, r, per))
+        .filter(|&(c, r)| sample.keeps(r, field.size) && is_textured(stats, c, r, per))
         .map(|(c, r)| {
             let mv = field.blocks.get(c, r).mv;
             Point {

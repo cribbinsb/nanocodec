@@ -138,6 +138,12 @@ def main():
             assert page.locator('#keys-help').is_visible() and 'Space' in page.locator('#keys-help').inner_text()
             page.keyboard.press('?')
             assert page.locator('#keys-help').is_hidden()
+            # The Keys button beside Pause opens the same panel.
+            page.locator('#keys').click()
+            assert page.locator('#keys-help').is_visible() and page.locator('#keys').get_attribute('aria-expanded') == 'true'
+            page.locator('#keys').click()
+            assert page.locator('#keys-help').is_hidden()
+            page.evaluate('document.activeElement.blur()')
             # A setting changed while paused: re-encoded with it, back on the same frame, paused.
             tick = press(']', tick + 10)
             starts = page.evaluate('window.__starts')

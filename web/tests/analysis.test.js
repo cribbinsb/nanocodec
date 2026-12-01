@@ -3,7 +3,7 @@
 // block lookup behind the hover record.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELD, HALFWORDS, KIND, PRED, RunningSummary, describeBlock, differenceSummary, intraDirection, recordCount, recordsAt, summarise } from '../analysis.js';
+import { FIELD, HALFWORDS, KIND, PRED, RunningSummary, describeBlock, shareCategories, differenceSummary, intraDirection, recordCount, recordsAt, summarise, vectorAlphaStep } from '../analysis.js';
 
 /** Pack records given as field objects (the nc-common layout). */
 function pack(list) {
@@ -88,4 +88,32 @@ test('the difference line compares two views by area', () => {
     'A vs B, mean by area: skip 40% vs 29% · intra 3% vs 7% · blocks ≥32 90% vs 20% · QP 37.8 vs 35.1');
   assert.match(differenceSummary(a, b, ['hevc', 'av1']), /QP \(different scales\)/);
   assert.match(differenceSummary(a, b, ['vvc', 'h264']), /· QP 37\.8/);
+});
+
+test('small vectors are drawn lighter than large ones', () => {
+  assert.equal(vectorAlphaStep(0.25), 0);
+  assert.ok(vectorAlphaStep(4) < vectorAlphaStep(9));
+  assert.equal(vectorAlphaStep(100), vectorAlphaStep(12));
+});
+
+test('VVC sixteenth-sample vectors have a precision name', () => {
+  const records = pack([
+    { kind: KIND.coding, pred: PRED.inter, x: 0, y: 0, w: 16, h: 16 },
+    { kind: KIND.prediction, pred: PRED.inter, x: 0, y: 0, w: 16, h: 16, mv0x: 1, mv0y: 0, ref1: -1 },
+  ]);
+  assert.deepEqual(summarise(records, 'vvc').mvPrecision, { sixteenth: 1 });
+  assert.deepEqual(shareCategories('vvc').mvPrecision, ['integer', 'half', 'quarter', 'eighth', 'sixteenth']);
+  assert.deepEqual(shareCategories('h264').mvPrecision, ['integer', 'half', 'quarter']);
+});
+
+test('running means average each value over the frames that have it', () => {
+  const running = new RunningSummary();
+  // An intra frame (no vectors) and an inter frame with only half-sample vectors.
+  running.add({ pred: { intra: 1 }, mvPrecision: {}, zeroMv: null, qp: 30 });
+  running.add({ pred: { inter: 1 }, mvPrecision: { half: 1 }, zeroMv: 0.5, qp: 34 });
+  const mean = running.mean();
+  assert.deepEqual(mean.pred, { intra: 0.5, inter: 0.5 });
+  assert.deepEqual(mean.mvPrecision, { half: 1 });
+  assert.equal(mean.zeroMv, 0.5);
+  assert.equal(mean.qp, 32);
 });

@@ -155,20 +155,17 @@ fn write_parameters(w: &mut BitWriter, p: &Av1FilmGrainParams) {
     };
     points(w, p.y_points.count, &p.y_points.value, &p.y_points.scaling);
     w.put_bit(p.chroma_scaling_from_luma); // chroma_scaling_from_luma
-    // 4:2:0 without luma points infers no chroma points.
-    if !p.chroma_scaling_from_luma && p.y_points.count > 0 {
-        points(
-            w,
-            p.cb_points.count,
-            &p.cb_points.value,
-            &p.cb_points.scaling,
-        );
-        points(
-            w,
-            p.cr_points.count,
-            &p.cr_points.value,
-            &p.cr_points.scaling,
-        );
+    // 4:2:0 without luma points, or chroma scaled from luma, infers no
+    // chroma points: every later field reads the counts the decoder has.
+    let chroma_points = !p.chroma_scaling_from_luma && p.y_points.count > 0;
+    let (cb_count, cr_count) = if chroma_points {
+        (p.cb_points.count, p.cr_points.count)
+    } else {
+        (0, 0)
+    };
+    if chroma_points {
+        points(w, cb_count, &p.cb_points.value, &p.cb_points.scaling);
+        points(w, cr_count, &p.cr_points.value, &p.cr_points.scaling);
     }
     w.put_bits(u32::from(p.grain_scaling_minus_8), 2); // grain_scaling_minus_8
     w.put_bits(u32::from(p.ar_coeff_lag), 2); // ar_coeff_lag
@@ -180,8 +177,8 @@ fn write_parameters(w: &mut BitWriter, p: &Av1FilmGrainParams) {
         }
     }
     for (count, coeffs) in [
-        (p.cb_points.count, &p.ar_coeffs_cb_plus_128),
-        (p.cr_points.count, &p.ar_coeffs_cr_plus_128),
+        (cb_count, &p.ar_coeffs_cb_plus_128),
+        (cr_count, &p.ar_coeffs_cr_plus_128),
     ] {
         if p.chroma_scaling_from_luma || count > 0 {
             for &c in &coeffs[..chroma_positions] {
@@ -191,10 +188,7 @@ fn write_parameters(w: &mut BitWriter, p: &Av1FilmGrainParams) {
     }
     w.put_bits(u32::from(p.ar_coeff_shift_minus_6), 2); // ar_coeff_shift_minus_6
     w.put_bits(u32::from(p.grain_scale_shift), 2); // grain_scale_shift
-    for (count, (mult, luma_mult, offset)) in [
-        (p.cb_points.count, p.cb_mult),
-        (p.cr_points.count, p.cr_mult),
-    ] {
+    for (count, (mult, luma_mult, offset)) in [(cb_count, p.cb_mult), (cr_count, p.cr_mult)] {
         if count > 0 {
             w.put_bits(u32::from(mult), 8); // cb/cr_mult
             w.put_bits(u32::from(luma_mult), 8); // cb/cr_luma_mult
@@ -409,11 +403,11 @@ fn peak(strength: &[Option<f64>; INTENSITY_BINS]) -> f64 {
 
 /// Mean measured value of a strength function.
 fn mean(strength: &[Option<f64>; INTENSITY_BINS]) -> f64 {
-    let measured: Vec<f64> = strength.iter().flatten().copied().collect();
-    if measured.is_empty() {
+    let count = strength.iter().flatten().count();
+    if count == 0 {
         0.0
     } else {
-        measured.iter().sum::<f64>() / measured.len() as f64
+        strength.iter().flatten().sum::<f64>() / count as f64
     }
 }
 

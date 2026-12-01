@@ -44,6 +44,23 @@ const fn narrow<const H: usize>(matrix: [[i32; H]; H]) -> [[i16; H]; H] {
     result
 }
 
+/// Group four adjacent weights from each output row in the same vector.
+const fn paired_weights<const H: usize>(matrix: [[i16; H]; H]) -> [[i16; H]; H] {
+    assert!(H.is_multiple_of(8));
+    let mut paired = [[0; H]; H];
+    let mut row = 0;
+    while row < H {
+        let mut col = 0;
+        while col < H {
+            let index = (col / 4) * 8 + (row % 2) * 4 + col % 4;
+            paired[(row / 2) * 2 + index / H][index % H] = matrix[row][col];
+            col += 1;
+        }
+        row += 1;
+    }
+    paired
+}
+
 // At every first-pass level, each fold combines disjoint subsets of a
 // column. Its magnitude is at most 64 * 255 = 16320.
 impl ForwardLanes<Av2Basis> for I16x8 {
@@ -55,6 +72,8 @@ impl ForwardLanes<Av2Basis> for I16x8 {
     const ODD16: [[i16; 8]; 8] = narrow(Av2Basis::ODD16);
     const ODD32: [[i16; 16]; 16] = narrow(Av2Basis::ODD32);
     const ODD64: Option<[[i16; 32]; 32]> = Some(narrow(Av2Basis::ODD64.unwrap()));
+    const PAIRED_ODD32: Option<[[i16; 16]; 16]> = Some(paired_weights(Self::ODD32));
+    const PAIRED_ODD64: Option<[[i16; 32]; 32]> = Some(paired_weights(Self::ODD64.unwrap()));
 
     #[inline]
     fn zero() -> Self {
@@ -69,6 +88,12 @@ impl ForwardLanes<Av2Basis> for I16x8 {
     #[inline]
     fn dot<const H: usize>(input: &[Self; H], weights: &[i16; H]) -> Self::Output {
         Self::matrix_dot(input, weights)
+    }
+
+    #[allow(clippy::inline_always)] // Keep the dot in the dispatched transform loop.
+    #[inline(always)]
+    fn dot_pair<const H: usize>(input: &[Self; H], weights: &[[i16; H]; 2]) -> [Self::Output; 2] {
+        Self::matrix_dot_pair(input, weights)
     }
 
     #[inline]

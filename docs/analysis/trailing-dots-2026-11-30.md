@@ -403,3 +403,41 @@ Below 1 % needs one of two changes:
    slower 0.129).
 
 Either way, the inclusion gate needs J re-measured on both chips.
+
+## Fifth pass: deblock beta +2 on more clips, by frame role and by QP (owner's questions)
+
+**Setup.** `nceval.screen --local` on the PC: H.264 medium, CBR ladder, 150 frames, J
+scored on the local GPU (VMAFx), against the same binary at its defaults.
+- **Clips:** the 35 natural TRAIN/VAL clips of the main set, of which 31 got a BD (three
+  bodycam clips and `static_cam29` gave none). The fast subset's 30 clips the owner named
+  are sealed (`nceval.sealing`: release measurement only) and were not used.
+- **Interval:** a 95 % bootstrap over clips of the per-clip J-full.
+
+| arm | J (mean) | 95 % interval | static | texture | lowlight | crowd | pan | bodycam |
+|---|---|---|---|---|---|---|---|---|
+| beta +2, every slice | +0.37 % | [+0.05, +0.78] | +1.27 | +0.57 | +0.32 | -0.12 | -0.12 | -0.15 |
+| beta +2, keys at 0 | +0.16 % | [-0.03, +0.37] | +0.60 | +0.47 | +0.03 | -0.10 | -0.10 | -0.10 |
+| beta +2, non-base only | +0.14 % | [-0.03, +0.34] | +0.61 | +0.08 | +0.00 | +0.03 | -0.10 | +0.05 |
+| beta +2 from slice QP 32 | +0.17 % | [-0.01, +0.38] | +0.63 | +0.40 | +0.08 | -0.03 | -0.12 | -0.15 |
+| beta +2 from slice QP 36 | +0.09 % | [-0.06, +0.29] | +0.54 | +0.10 | +0.00 | -0.13 | -0.12 | +0.05 |
+| beta +2 from slice QP 40 | -0.03 % | [-0.16, +0.12] | +0.04 | +0.12 | -0.00 | -0.13 | -0.17 | +0.00 |
+
+**Where the effect sits by rate.** The arms are compared with the anchor at each rung
+(achieved rates within 0.1 %).
+- **Lowest rung:** every arm gains (median ΔVMAF +0.14 to +0.34).
+- **Upper rungs:** every arm loses slightly (mean ΔVMAF -0.1 to -0.2).
+- **The QP band:** it removes the upper-rung cost as the threshold rises. From QP 40 the
+  beta offset is J-neutral, with no class harmed.
+
+**The mechanism** (landed, default off): `h264.deblock_beta_offset_qp_from` makes
+`h264.deblock_beta_offset` apply only to slices at that QP or coarser. A unit test covers
+it, and a default encode is byte-identical.
+
+**The decision.** No arm improves J, so none passes the inclusion gate (neutral is out).
+On the demo stream of current main, the owner's four spots are already clean without any
+offset (the stream changed since this morning), and every arm's frozen-dot count is
+within noise of the default (8.9-11.2 against 10.2 per frame).
+- **Option:** "beta +2 from QP 40" is a free, J-neutral setting for the demo or a preset,
+  if the owner wants the stronger filtering where specks show.
+- **Other codecs:** not carried over. Their strength controls are each codec's own
+  syntax, and the effect measured neutral.

@@ -2,19 +2,34 @@
 // track's coded samples, in decode order, with their presentation times and key
 // flags, and the decoder configuration (codec string and avcC/hvcC/av1C
 // record) that WebCodecs' VideoDecoder needs (clip-source.js). It reads what
-// ffmpeg writes for the hosted clips (ISO/IEC 14496-12: moov/trak/mdia/minf/stbl
-// with stsd, stts, ctts, stsc, stsz, stco/co64, stss, and an edit list) and
+// ffmpeg writes (ISO/IEC 14496-12: moov/trak/mdia/minf/stbl with stsd, stts,
+// ctts, stsc, stsz, stco/co64, stss, and an edit list) for H.264, HEVC, AV1 and
+// VP9 (the hosted clips are H.264; a visitor's file may be any of them) and
 // returns null for anything else (other codecs, fragmented files), so the caller
-// can fall back.
+// can fall back to playing it.
 
 const BOX_HEADER = 8, LARGE_SIZE_FIELD = 8;
 // Containers whose children are boxes.
 const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts']);
 // Sample entry header before its child boxes (ISO/IEC 14496-12 §12.1.3, VisualSampleEntry).
 const VISUAL_SAMPLE_ENTRY_BYTES = 78;
-// H.264 sample entries and their configuration box (ISO/IEC 14496-15 §5.3): the
-// hosted clips are H.264; other codecs make the reader return null.
-const AVC_ENTRIES = new Set(['avc1', 'avc3']);
+// The sample entries read, each with its configuration box, the WebCodecs codec
+// string made from that box, and whether the box is the decoder's `description`
+// (VP9 has none: its frames carry their own headers).
+const SAMPLE_ENTRIES = {
+  avc1: { box: 'avcC', codec: avcCodec, description: true },
+  avc3: { box: 'avcC', codec: avcCodec, description: true },
+  hvc1: { box: 'hvcC', codec: hevcCodec, description: true },
+  hev1: { box: 'hvcC', codec: hevcCodec, description: true },
+  av01: { box: 'av1C', codec: av1Codec, description: true },
+  vp09: { box: 'vpcC', codec: vp9Codec, description: false },
+};
+// HEVC general_profile_space as a codec string prefix (ISO/IEC 14496-15 Annex E.3).
+const HEVC_PROFILE_SPACES = ['', 'A', 'B', 'C'];
+// The vpcC box is a full box: its record follows four bytes of version and flags (VP Codec ISO-BMFF §2.2).
+const FULL_BOX_HEADER = 4;
+const hex2 = byte => byte.toString(16).padStart(2, '0');
+const decimal2 = value => String(value).padStart(2, '0');
 // An edit's media time of -1 is an empty edit (ISO/IEC 14496-12 §8.6.6).
 const EMPTY_EDIT = -1;
 
@@ -51,9 +66,37 @@ function table(view, box, entryBytes, read) {
   return out;
 }
 
-/** The hex codec string WebCodecs expects for an avcC record (RFC 6381: avc1.PPCCLL). */
-function avcCodec(record) {
-  return `avc1.${[record[1], record[2], record[3]].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+/** The codec string WebCodecs expects for an avcC record (RFC 6381: avc1.PPCCLL). */
+function avcCodec(record, entry) {
+  return `${entry}.${[record[1], record[2], record[3]].map(hex2).join('')}`;
+}
+
+/**
+ * The codec string of an hvcC record (ISO/IEC 14496-15 Annex E.3): hvc1.[space]profile.
+ * compatibility flags (bit-reversed, hex).tier+level[.constraint bytes, trailing zeros left out].
+ */
+function hevcCodec(record, entry) {
+  const space = record[1] >> 6, tier = (record[1] >> 5) & 1, profile = record[1] & 0x1f;
+  let compatibility = (record[2] << 24 | record[3] << 16 | record[4] << 8 | record[5]) >>> 0, reversed = 0;
+  for (let bit = 0; bit < 32; bit++, compatibility >>>= 1) reversed = (reversed << 1 | (compatibility & 1)) >>> 0;
+  const constraints = [...record.subarray(6, 12)];
+  while (constraints.length && constraints.at(-1) === 0) constraints.pop();
+  return [`${entry}`, `${HEVC_PROFILE_SPACES[space]}${profile}`, reversed.toString(16), `${tier ? 'H' : 'L'}${record[12]}`,
+    ...constraints.map(byte => byte.toString(16))].join('.');
+}
+
+/** The codec string of an av1C record (AV1 ISOBMFF §2.3, codecs parameter): av01.profile.levelTier.bitDepth. */
+function av1Codec(record) {
+  const profile = record[1] >> 5, level = record[1] & 0x1f, tier = record[2] >> 7;
+  const highBitDepth = (record[2] >> 6) & 1, twelveBit = (record[2] >> 5) & 1;
+  const depth = highBitDepth ? (twelveBit ? 12 : 10) : 8;
+  return `av01.${profile}.${decimal2(level)}${tier ? 'H' : 'M'}.${decimal2(depth)}`;
+}
+
+/** The codec string of a vpcC full box (VP Codec ISO-BMFF §2.2 and codecs parameter): vp09.profile.level.bitDepth. */
+function vp9Codec(box) {
+  const record = box.subarray(FULL_BOX_HEADER);
+  return `vp09.${decimal2(record[0])}.${decimal2(record[1])}.${decimal2(record[2] >> 4)}`;
 }
 
 /**
@@ -62,6 +105,15 @@ function avcCodec(record) {
  * with samples in decode order and `pts` in timescale units, edit-list shift applied.
  */
 export function readMp4(bytes) {
+  // A file whose boxes are missing or cut short (fragmented, non-standard, truncated) is
+  // not one this reader handles: null, and the page plays it in a <video> instead.
+  try { return readVideoTrack(bytes); } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+function readVideoTrack(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const moov = boxes(view, 0, bytes.length).find(b => b.type === 'moov');
   if (!moov) return null;
@@ -74,12 +126,13 @@ export function readMp4(bytes) {
     const stbl = find(view, trak, 'mdia', 'minf', 'stbl');
     const stsd = fullBox(find(view, stbl, 'stsd'));
     const [entry] = boxes(view, stsd.start + 4, stsd.end);
-    if (!AVC_ENTRIES.has(entry?.type)) return null;
+    const kind = SAMPLE_ENTRIES[entry?.type];
+    if (!kind) return null;
     const width = view.getUint16(entry.start + 24), height = view.getUint16(entry.start + 26);
-    const config = boxes(view, entry.start + VISUAL_SAMPLE_ENTRY_BYTES, entry.end).find(b => b.type === 'avcC');
+    const config = boxes(view, entry.start + VISUAL_SAMPLE_ENTRY_BYTES, entry.end).find(b => b.type === kind.box);
     if (!config) return null;
-    const description = bytes.slice(config.start, config.end);
-    return { codec: avcCodec(description), description, width, height, timescale,
+    const record = bytes.slice(config.start, config.end);
+    return { codec: kind.codec(record, entry.type), description: kind.description ? record : undefined, width, height, timescale,
       samples: samples(view, stbl, editShift(view, find(view, trak, 'edts', 'elst'))) };
   }
   return null;

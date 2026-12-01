@@ -84,17 +84,26 @@ pub(crate) fn amvp_list(grid: &MotionGrid, cu: &Block, six: bool) -> [Model; AFF
         cp: m.cp.map(|v| v.round(QUARTER)),
         six,
     };
-    let mut list = Vec::with_capacity(AFFINE_AMVP);
+    // Zero models fill the entries no candidate takes.
+    let mut list = [Model {
+        cp: [Mv16::ZERO; 3],
+        six,
+    }; AFFINE_AMVP];
+    let mut len = 0;
+    let mut push = |model: Model, len: &mut usize| {
+        list[*len] = model;
+        *len += 1;
+    };
     let corners = Corners::of(cu);
     for positions in [
         &[corners.a0, corners.a1][..],
         &[corners.b0, corners.b1, corners.b2],
     ] {
         if let Some(neighbour) = positions.iter().find_map(|&(x, y)| grid.affine_at(x, y)) {
-            list.push(round(inherit(grid, cu, neighbour, six)));
+            push(round(inherit(grid, cu, neighbour, six)), &mut len);
         }
     }
-    if list.len() < AFFINE_AMVP {
+    if len < AFFINE_AMVP {
         let first = |positions: &[(isize, isize)]| {
             positions
                 .iter()
@@ -109,33 +118,29 @@ pub(crate) fn amvp_list(grid: &MotionGrid, cu: &Block, six: bool) -> [Model; AFF
         let available = |n: usize| corner[..n].iter().all(Option::is_some);
         if available(3) || (!six && available(2)) {
             let cp = corner.map(Option::unwrap_or_default);
-            list.push(Model { cp, six });
+            push(Model { cp, six }, &mut len);
         }
         // Then translational models from single corners, bottom-left
         // first, then from the collocated vector.
         for v in corner.into_iter().rev().flatten() {
-            if list.len() >= AFFINE_AMVP {
+            if len >= AFFINE_AMVP {
                 break;
             }
-            list.push(Model { cp: [v; 3], six });
+            push(Model { cp: [v; 3], six }, &mut len);
         }
-        if list.len() < AFFINE_AMVP
+        if len < AFFINE_AMVP
             && let Some(v) = grid.temporal_candidate(cu)
         {
-            list.push(Model {
-                cp: [v.round(QUARTER); 3],
-                six,
-            });
+            push(
+                Model {
+                    cp: [v.round(QUARTER); 3],
+                    six,
+                },
+                &mut len,
+            );
         }
     }
-    list.resize(
-        AFFINE_AMVP,
-        Model {
-            cp: [Mv16::ZERO; 3],
-            six,
-        },
-    );
-    [list[0], list[1]]
+    list
 }
 
 /// Whether the motion around `cu` varies: an affine neighbour, or a

@@ -7,7 +7,9 @@ use nc_av1::{
     lowest_spatial_operating_point, temporal_unit_layers,
 };
 use nc_common::{Picture, PlaneIndex};
-use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal};
+use nc_encoder::{
+    Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig, StreamSignal,
+};
 
 /// Deterministic synthetic I420 frame with diagonal detail and frame-to-frame motion.
 fn synthetic_frame(width: usize, height: usize, index: usize) -> Picture {
@@ -753,4 +755,61 @@ fn ksvc_s2_and_s1_losses_recover_via_standalone_intra_only_without_lower_resend(
         check_layer(&mut dec[1], &u1, &recons[1], "S1 decode");
         check_layer(&mut dec[2], &u0, &recons[0], "S0 decode");
     }
+}
+
+/// A resize keeps spatial CBR: every layer has a controller and the combined
+/// buffer (`rate_control_stats`) is there after `set_resolution`, as before.
+#[test]
+fn set_resolution_keeps_spatial_rate_control() {
+    let mut params = ParamOverrides::default();
+    params.set("spatial.layers", 2.0);
+    let mut encoder =
+        Encoder::<Av1Backend>::new(make_config(160, 96, 1, 30, params)).expect("valid config");
+    encoder
+        .set_rate_control(RateControlConfig::new(300_000))
+        .expect("valid rate");
+    for frame in 0..3 {
+        encoder.encode(&synthetic_frame(160, 96, frame));
+    }
+    encoder.set_resolution(128, 64).expect("valid size");
+    for frame in 3..6 {
+        let coded = encoder.encode(&synthetic_frame(128, 64, frame));
+        assert_eq!(coded.layers.len(), 2, "both layers coded at the new size");
+    }
+    assert!(encoder.rate_control_stats().is_some(), "combined buffer");
+    for layer in 0..2 {
+        assert!(
+            encoder.layer_rate_control_stats(layer).is_some(),
+            "layer {layer} controller"
+        );
+    }
+}
+
+/// A re-coded enhancement layer counts its reference choices once: under
+/// `debug.recode_identity` every layer picture is coded twice, and the
+/// counts (`--spatial-stats`, the inter-layer hit rate) and the stream match
+/// a single coding's.
+#[test]
+fn recoded_layers_count_their_reference_choices_once() {
+    let (width, height) = (160, 96);
+    let run = |recode_identity: f32| {
+        let mut params = ParamOverrides::default();
+        params.set("spatial.layers", 2.0);
+        params.set("debug.recode_identity", recode_identity);
+        let config = make_config(width, height, 1, 30, params);
+        let mut encoder = Encoder::<Av1Backend>::new(config).expect("valid spatial config");
+        let stream: Vec<Vec<u8>> = (0..8)
+            .map(|frame| encoder.encode(&synthetic_frame(width, height, frame)).data)
+            .collect();
+        (stream, encoder.layer_reference_stats(1))
+    };
+    let (once, once_stats) = run(0.0);
+    let (twice, twice_stats) = run(1.0);
+    assert_eq!(once, twice, "recode identity");
+    let stats = once_stats.expect("S1 statistics");
+    assert!(
+        stats.inter_layer_blocks + stats.temporal_blocks > 0,
+        "nothing counted"
+    );
+    assert_eq!(twice_stats, once_stats);
 }

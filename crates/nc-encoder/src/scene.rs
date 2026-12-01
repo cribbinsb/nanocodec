@@ -56,20 +56,16 @@ impl FrameCosts {
     /// The costs of an analysed inter frame, or `None` without motion.
     pub fn of(analysis: &FrameAnalysis) -> Option<Self> {
         let motion = analysis.motion.as_ref()?;
-        let blocks = analysis.pre.blocks.cells();
-        let samples = BLOCK_SAMPLES * blocks.len() as f64;
+        // Both costs read the frame's sampled rows (`PreAnalysis::sample`).
+        let pre = &analysis.pre;
+        let samples = BLOCK_SAMPLES * pre.sampled_count() as f64;
         // Summed as integers: 8x8 SADs are 16-bit (`GridBest::small`), so
         // their sum stays far below 2^53 over any picture and converts to
         // the same `f64` the chain of `f64` adds gave; the integer loop
         // vectorises.
-        let inter = motion
-            .fine
-            .cells()
-            .iter()
-            .map(|b| u64::from(b.sad))
-            .sum::<u64>() as f64;
-        let intra: f64 = blocks
-            .iter()
+        let inter = motion.sampled_fine().map(|b| u64::from(b.sad)).sum::<u64>() as f64;
+        let intra: f64 = pre
+            .sampled_blocks()
             .map(|b| MEAN_ABS_PER_RMS * (BLOCK_SAMPLES * f64::from(b.sum_sq_dev)).sqrt())
             .sum();
         Some(Self {

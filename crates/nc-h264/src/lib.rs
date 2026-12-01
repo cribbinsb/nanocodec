@@ -1,12 +1,14 @@
 //! nanocodec's H.264 backend.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for H.264 High profile, 8-bit
-//! 4:2:0, CABAC, one slice per picture, one active reference picture (from
-//! up to two kept for hierarchical-P structures). Key frames
-//! are IDR pictures of `I_16x16` DC macroblocks; inter frames are P pictures
-//! of `P_L0_16x16` (quarter-sample vectors), `P_Skip` and `I_16x16`
-//! macroblocks, at a fixed QP. The deblocking filter is on. Pictures that
-//! are not whole macroblocks are padded and cropped (SPS frame cropping).
+//! 4:2:0, CABAC (or CAVLC, `h264.cavlc`), one slice per picture. Key frames
+//! are IDR pictures of `I_16x16` and `I_NxN` (4x4 or 8x8 transform)
+//! macroblocks; inter frames are P pictures of `P_L0` 16x16, 16x8, 8x16
+//! and 8x8 partitions (quarter-sample vectors), `P_Skip` and intra
+//! macroblocks, from the references the layer structure keeps (temporal
+//! layers, long-term references). Pictures that are not whole macroblocks
+//! are padded and cropped (SPS frame cropping). The crate also holds the
+//! standard decoder (`decoder`).
 //!
 //! Module map:
 //! - `backend`: access units, slice loop, mode signalling costs — [`H264Backend`];

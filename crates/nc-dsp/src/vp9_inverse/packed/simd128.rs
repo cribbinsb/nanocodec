@@ -64,6 +64,7 @@ impl Narrow {
 }
 
 impl InverseLanes for Narrow {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         Self(i16x8_splat(value as i16))
@@ -90,7 +91,7 @@ impl InverseLanes for Narrow {
         }
     }
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }

@@ -3,7 +3,7 @@
 //! The field order was checked against `VVenC`'s `VLCWriter` (BSD-3-Clause-Clear;
 //! see `THIRD_PARTY.md`). Optional coding tools are disabled explicitly.
 use crate::chroma_qp::ChromaQpTable;
-pub(crate) use crate::coding_tree::Partitioning;
+pub(crate) use crate::coding_tree::{MttFields, Partitioning};
 use nc_common::{
     BitWriter,
     decode::{BitReader, DecodeError, Result},
@@ -179,6 +179,15 @@ pub(crate) struct Tools {
     /// `sps_mts_enabled_flag` and which prediction types signal `mts_idx`
     /// (`mts.rs`); `None`: every transform is a DCT-II.
     pub mts: Option<crate::mts::Mts>,
+    /// `sps_mip_enabled_flag` (`mip.rs`). Our own decoder's fast path does
+    /// not take it: such streams decode through the general path.
+    pub mip: bool,
+    /// `sps_cclm_enabled_flag` (`cclm.rs`). Our own decoder's fast path
+    /// does not take it: such streams decode through the general path.
+    pub cclm: bool,
+    /// `sps_lfnst_enabled_flag` (`lfnst.rs`). Our own decoder's fast path
+    /// does not take it: such streams decode through the general path.
+    pub lfnst: bool,
     /// `sps_max_luma_transform_size_64_flag` (64x64 CTUs only): a 64x64 CU
     /// codes one 64-point transform unit (`transform_tree`).
     pub large_transforms: bool,
@@ -214,6 +223,10 @@ impl Tools {
     }
 }
 
+/// `sps_chroma_vertical_collocated_flag`: 4:2:0 chroma samples sit on
+/// luma rows (CCLM's luma downsampling follows, `cclm.rs`).
+pub(crate) const CHROMA_VERTICAL_COLLOCATED: bool = true;
+
 /// Two merge candidates, as HEVC's backend: the second costs one context bin.
 pub(crate) const DEFAULT_MERGE_CANDIDATES: usize = 2;
 
@@ -227,6 +240,9 @@ impl Default for Tools {
             temporal_mvp: false,
             merge_candidates: DEFAULT_MERGE_CANDIDATES,
             mts: None,
+            mip: false,
+            cclm: false,
+            lfnst: false,
             large_transforms: false,
             long_term_slot: false,
             poc_bits: POC_BITS,
@@ -355,17 +371,10 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u
     w.put_ue(references as u32);
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
-    let min_cb_log2 = partitioning.min_cb_log2;
-    w.put_ue(u32::from(min_cb_log2 - 2)); // sps_log2_min_luma_coding_block_size_minus2
-    w.put_bit(false); // partition override
-    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // min QT 8x8
-    w.put_ue(0); // intra MTT depth
-    w.put_bit(false); // dual tree
-    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // inter min QT 8x8
-    write_inter_partitioning(&mut w, partitioning);
+    write_partitioning(&mut w, partitioning);
     write_transform_sizes(&mut w, ctu_log2, tools.large_transforms);
     write_mts(&mut w, tools.mts);
-    write_after_mts(&mut w);
+    write_after_mts(&mut w, tools.lfnst);
     w
 }
 
@@ -415,25 +424,82 @@ pub(crate) fn read_mts(r: &mut BitReader<'_>) -> Result<Option<crate::mts::Mts>>
 }
 
 /// [`sps_head`] after the MTS flags.
-fn write_after_mts(w: &mut BitWriter) {
-    w.put_bit(false); // LFNST
+fn write_after_mts(w: &mut BitWriter, lfnst: bool) {
+    w.put_bit(lfnst); // sps_lfnst_enabled_flag
     w.put_bit(false); // joint CbCr
     w.put_bit(true); // same chroma QP table
 }
 
-/// The inter slices' multi-type tree fields of the SPS (§7.3.2.4):
-/// `sps_max_mtt_hierarchy_depth_inter_slice`, then (when nonzero) the
+/// The partition constraint fields of the SPS (§7.3.2.4), from
+/// `sps_log2_min_luma_coding_block_size_minus2` to the inter slices'
+/// multi-type tree: no overrides, `MinQtSizeY` 8 in both slice types, a
+/// single tree in intra slices.
+fn write_partitioning(w: &mut BitWriter, partitioning: Partitioning) {
+    let min_cb_log2 = partitioning.min_cb_log2;
+    w.put_ue(u32::from(min_cb_log2 - 2)); // sps_log2_min_luma_coding_block_size_minus2
+    w.put_bit(false); // sps_partition_constraints_override_enabled_flag
+    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // intra min QT 8x8
+    write_mtt(w, partitioning.intra);
+    w.put_bit(false); // sps_qtbtt_dual_tree_intra_flag
+    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // inter min QT 8x8
+    write_mtt(w, partitioning.inter);
+}
+
+/// A slice type's `sps_max_mtt_hierarchy_depth_*`, then (when nonzero) the
 /// largest binary and ternary split sizes over `MinQtSizeY`.
-fn write_inter_partitioning(w: &mut BitWriter, partitioning: Partitioning) {
-    w.put_ue(u32::from(partitioning.mtt_depth));
-    if partitioning.mtt_depth > 0 {
-        w.put_ue(u32::from(partitioning.bt_diff));
-        w.put_ue(u32::from(partitioning.tt_diff));
+fn write_mtt(w: &mut BitWriter, fields: MttFields) {
+    w.put_ue(u32::from(fields.depth));
+    if fields.depth > 0 {
+        w.put_ue(u32::from(fields.bt_diff));
+        w.put_ue(u32::from(fields.tt_diff));
     }
 }
 
-/// Bits of [`sps_head`] of `geometry` before the inter slices'
-/// multi-type tree fields.
+/// The partition constraints [`write_partitioning`] wrote at `r`; only our
+/// configurations ([`Partitioning::of_modes`] in CTUs of `ctu_log2`) are
+/// accepted.
+pub(crate) fn read_partitioning(r: &mut BitReader<'_>, ctu_log2: u8) -> Result<Partitioning> {
+    let mut fields = BitWriter::new();
+    let min_cb = r.read_ue()?;
+    fields.put_ue(min_cb);
+    fields.put_bit(r.read_bit()?);
+    fields.put_ue(r.read_ue()?);
+    let mtt = |r: &mut BitReader<'_>, fields: &mut BitWriter| -> Result<()> {
+        let depth = r.read_ue()?;
+        fields.put_ue(depth);
+        if depth > 0 {
+            fields.put_ue(r.read_ue()?);
+            fields.put_ue(r.read_ue()?);
+        }
+        Ok(())
+    };
+    mtt(r, &mut fields)?;
+    fields.put_bit(r.read_bit()?);
+    fields.put_ue(r.read_ue()?);
+    mtt(r, &mut fields)?;
+    let read = aligned(fields);
+    (0..=crate::coding_tree::MAX_MODE)
+        .flat_map(|inter| {
+            (0..=crate::coding_tree::MAX_MODE)
+                .map(move |intra| Partitioning::of_modes(inter, intra, ctu_log2))
+        })
+        .find(|&candidate| {
+            let mut written = BitWriter::new();
+            write_partitioning(&mut written, candidate);
+            aligned(written) == read
+        })
+        .ok_or(DecodeError::Unsupported("VVC SPS partition constraints"))
+}
+
+/// `fields`' bit count and bytes, zero padded.
+fn aligned(mut fields: BitWriter) -> (usize, Vec<u8>) {
+    let bits = fields.bit_len();
+    fields.byte_align_zero();
+    (bits, fields.into_bytes())
+}
+
+/// Bits of [`sps_head`] of `geometry` before its partition constraints
+/// (`sps_log2_min_luma_coding_block_size_minus2`).
 pub(crate) fn sps_bits_before_partitioning(geometry: &Geometry) -> usize {
     sps_bits_before_mts(geometry) - partitioning_bits(geometry)
 }
@@ -443,14 +509,14 @@ pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
     // Everything after the MTS flags is the same for every geometry.
     let mut after = BitWriter::new();
     write_mts(&mut after, None);
-    write_after_mts(&mut after);
+    write_after_mts(&mut after, false);
     sps_head(geometry, Tools::default(), 0).bit_len() - after.bit_len()
 }
 
-/// Bits of the inter partitioning fields and the transform sizes after them.
+/// Bits of the partition constraints and the transform sizes after them.
 fn partitioning_bits(geometry: &Geometry) -> usize {
     let mut fields = BitWriter::new();
-    write_inter_partitioning(&mut fields, geometry.partitioning);
+    write_partitioning(&mut fields, geometry.partitioning);
     write_transform_sizes(&mut fields, geometry.ctu_log2, false);
     fields.bit_len()
 }
@@ -499,10 +565,10 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_ue(0); // parallel merge level minus two
     w.put_bit(tools.isp); // sps_isp_enabled_flag
     w.put_bit(false); // MRL
-    w.put_bit(false); // MIP
-    w.put_bit(false); // CCLM
+    w.put_bit(tools.mip); // sps_mip_enabled_flag
+    w.put_bit(tools.cclm); // sps_cclm_enabled_flag
     w.put_bit(false); // horizontal chroma collocation
-    w.put_bit(true); // vertical chroma collocation
+    w.put_bit(CHROMA_VERTICAL_COLLOCATED); // sps_chroma_vertical_collocated_flag
     w.put_bit(false); // palette
     w.put_bit(false); // IBC
     w.put_bit(false); // LADF

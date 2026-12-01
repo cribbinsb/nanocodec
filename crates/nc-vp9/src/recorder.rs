@@ -432,7 +432,7 @@ impl TileRecorder {
     /// the frame's segment-tree probabilities.
     #[cfg(test)]
     pub(crate) fn finish(
-        self,
+        mut self,
         coef: &[[[BandProbs; 2]; 2]; 4],
         segment_tree_probs: [u8; TREE_PROBS],
     ) -> Vec<u8> {
@@ -443,9 +443,10 @@ impl TileRecorder {
     /// and 1 slots, and each model's pivot with the tail it selects), the
     /// optional segment-tree (`None` when segmentation was disabled at
     /// `end_frame` because no block took a non-zero feature), and optional
-    /// mode slots' final probabilities.
+    /// mode slots' final probabilities. Leaves the recorder empty for the
+    /// next frame, keeping its allocation (megabytes at 1080p).
     pub(crate) fn finish_with_modes(
-        self,
+        &mut self,
         coef: &[[[BandProbs; 2]; 2]; 4],
         segment_tree_probs: Option<[u8; TREE_PROBS]>,
         mode_probs: Option<&[u8; MODE_SLOTS]>,
@@ -463,7 +464,7 @@ impl TileRecorder {
                 .copy_from_slice(&crate::tables::PARETO[usize::from(pivot) - 1]);
         }
         let mut writer = BoolWriter::new();
-        for recorded in self.bits {
+        for recorded in self.bits.drain(..) {
             let prob = match recorded.slot {
                 FIXED => recorded.prob,
                 slot if usize::from(slot) < COEF_SLOTS => slot_probs[usize::from(slot)],
@@ -480,7 +481,14 @@ impl TileRecorder {
             };
             writer.write(recorded.bit, prob);
         }
+        self.segment_ids = SegmentStats::default();
         writer.finish()
+    }
+
+    /// Forget everything recorded (start of a frame), keeping the allocation.
+    pub(crate) fn clear(&mut self) {
+        self.bits.clear();
+        self.segment_ids = SegmentStats::default();
     }
 }
 

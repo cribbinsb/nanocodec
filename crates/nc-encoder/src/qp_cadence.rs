@@ -36,7 +36,7 @@
 //! -0.13 dB Y vs period 4; with 5 s keys period 8 won +0.28 dB).
 
 use crate::layer::LayerPosition;
-use crate::params::RateParams;
+use crate::params::{LayerParams, RateParams};
 use crate::structure::MAX_TEMPORAL_LAYERS;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
@@ -264,34 +264,86 @@ impl QpCadence {
 /// rather than at the top layer keeps the lowest rates reachable: with the
 /// top layer at the maximum quantizer, T0 would be pinned eight QP finer
 /// (H.264 L1T2 bodycam: 751 kbps at QP 51 vs 319 kbps flat).
+///
+/// A two-layer mini-GOP (an L1T2 stream, or an L1T2 mini-GOP of an
+/// adaptive three-layer stream, whose leaf is labelled T2) has its own T0
+/// ratio: its base frame is two frames from the last, not four, so less of
+/// its boost is passed on before the next one, and it wants less of it
+/// (CBR, H.264 Veryfast, 4 clips x 2 rates, forced L1T2: 0.5 beat 0.35 by
+/// +0.03 to +0.10 dB luma on every clip at equal rate).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LayerLadder {
+    /// Offsets of T0, T1 and T2 in a period-4 (three-layer) mini-GOP.
     offsets: [f64; MAX_TEMPORAL_LAYERS as usize],
+    /// Offset of the leaf of a period-2 (two-layer) mini-GOP.
+    two_layer_leaf: f64,
 }
 
+/// Mini-GOP length of the two-layer pattern.
+const TWO_LAYER_PERIOD: u8 = 2;
+
 impl LayerLadder {
-    /// The ladder of T0 and T1 step ratios `base` and `middle` (to the top
-    /// layer's step) for a structure of `layers` layers.
-    pub fn new((base, middle): (f32, f32), layers: u8) -> Self {
-        let ratios = match layers {
-            1 => [1.0, 1.0, 1.0],
-            2 => [base, 1.0, 1.0],
-            _ => [base, middle, 1.0],
+    /// The ladder of step ratios (to the top layer's step): `base` and
+    /// `middle` for T0 and T1 of three-layer mini-GOPs, `base_two` for T0 of
+    /// two-layer ones, in a structure of up to `layers` layers.
+    pub fn new((base, middle): (f32, f32), base_two: f32, layers: u8) -> Self {
+        let offset = |ratio: f32, base: f32| {
+            QP_UNITS_PER_OCTAVE * (f64::from(ratio) / f64::from(base)).log2()
         };
+        if layers <= 1 {
+            return Self {
+                offsets: [0.; MAX_TEMPORAL_LAYERS as usize],
+                two_layer_leaf: 0.,
+            };
+        }
         Self {
-            offsets: ratios
-                .map(|r| QP_UNITS_PER_OCTAVE * (f64::from(r) / f64::from(ratios[0])).log2()),
+            offsets: [0., offset(middle, base), offset(1., base)],
+            two_layer_leaf: offset(1., base_two),
         }
     }
 
     /// Offset of the frame at `position` (0 for T0, positive is coarser).
     pub fn offset(&self, position: LayerPosition) -> f64 {
-        self.offsets[usize::from(position.layer)]
+        if position.layer == 0 {
+            0.
+        } else if position.period == TWO_LAYER_PERIOD {
+            self.two_layer_leaf
+        } else {
+            self.offsets[usize::from(position.layer)]
+        }
     }
 
-    /// Offset of the top layer (the coarsest; 0 for a flat structure).
-    pub fn top_offset(&self) -> f64 {
-        self.offsets[self.offsets.len() - 1]
+    /// Offset of the top layer of the mini-GOP holding `position` (the
+    /// coarsest; 0 for a flat structure).
+    pub fn top_offset(&self, position: LayerPosition) -> f64 {
+        if position.period == TWO_LAYER_PERIOD {
+            self.two_layer_leaf
+        } else {
+            self.offsets[self.offsets.len() - 1]
+        }
+    }
+}
+
+/// The `layers.*` ladders (the parameters live in `params.rs`).
+impl LayerParams {
+    /// The fixed-QP ladder for `layers` temporal layers.
+    #[must_use]
+    pub(crate) fn fixed_ladder(&self, layers: u8) -> LayerLadder {
+        LayerLadder::new(
+            (self.base_step_ratio, self.middle_step_ratio),
+            self.base_step_ratio,
+            layers,
+        )
+    }
+
+    /// The rate-control ladder for `layers` temporal layers.
+    #[must_use]
+    pub(crate) fn rate_control_ladder(&self, layers: u8) -> LayerLadder {
+        LayerLadder::new(
+            (self.cbr_base_step_ratio, self.cbr_middle_step_ratio),
+            self.cbr_base_step_ratio_two,
+            layers,
+        )
     }
 }
 
@@ -471,7 +523,7 @@ mod tests {
 
     #[test]
     fn svt_layer_ladder_in_qp_units() {
-        let three = LayerLadder::new((0.4, 0.7), 3);
+        let three = LayerLadder::new((0.4, 0.7), 0.5, 3);
         let at = |layer| LayerPosition {
             layer,
             layers: 3,
@@ -483,6 +535,19 @@ mod tests {
         assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).log2()).abs() < 1e-6);
         assert_eq!(CadenceRole::of_layer(at(1)), CadenceRole::Middle);
         assert_eq!(CadenceRole::of_layer(at(2)), CadenceRole::Leaf);
+        // A two-layer mini-GOP, alone or inside a three-layer stream (its
+        // leaf labelled T2), takes the two-layer base ratio.
+        for layers in [2, 3] {
+            let leaf = LayerPosition {
+                layer: layers - 1,
+                layers,
+                position: 1,
+                period: 2,
+            };
+            let two = LayerLadder::new((0.4, 0.7), 0.5, layers);
+            assert!((two.offset(leaf) - 6.).abs() < 1e-6);
+            assert!((two.top_offset(leaf) - 6.).abs() < 1e-6);
+        }
     }
 
     #[test]

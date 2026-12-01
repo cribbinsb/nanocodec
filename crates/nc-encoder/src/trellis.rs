@@ -61,7 +61,16 @@ impl TrellisSettings {
     /// The trellis `quant` switches on, if any.
     #[must_use]
     pub fn from_params(quant: &QuantParams) -> Option<Self> {
-        (quant.trellis >= 0.5).then(|| Self {
+        (quant.trellis >= 0.5).then(|| Self::configured(quant))
+    }
+
+    /// The controls of `quant` whether or not `quant.trellis` is on: for a
+    /// backend whose key frames have their own trellis switches (H.264's
+    /// `h264.trellis_i*`), which then take the same λ scales, states and
+    /// tilt as the stream's trellis would.
+    #[must_use]
+    pub fn configured(quant: &QuantParams) -> Self {
+        Self {
             lambda_scale: quant.trellis_lambda_scale,
             key_lambda_scale: quant.trellis_key_lambda_scale,
             chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
@@ -73,7 +82,7 @@ impl TrellisSettings {
                 quant.trellis_states.round() as usize
             },
             csf_tilt: quant.trellis_csf,
-        })
+        }
     }
 
     /// Effective λ multiple for a key (`true`) or inter (`false`) frame.
@@ -110,7 +119,7 @@ impl TrellisSettings {
 /// coefficients are only ever rounded to the nearest level or one below it:
 /// zeroing them costs far more distortion than any rate it could save (x264
 /// and HM's RDOQ likewise only drop small levels to zero).
-pub const ZERO_CANDIDATE_MAX_LEVEL: u32 = 2;
+const ZERO_CANDIDATE_MAX_LEVEL: u32 = 2;
 // `Candidates::around`'s branch-free slots assume zero is reached from
 // levels 1 (as the level below) and 2 (as a third slot) only.
 const _: () = assert!(ZERO_CANDIDATE_MAX_LEVEL == 2);
@@ -133,7 +142,7 @@ pub struct Candidates {
 impl Candidates {
     /// The candidates around `nearest`, the magnitude rounded to the nearest
     /// level: `nearest`, `nearest − 1`, and zero while `nearest` is at most
-    /// [`ZERO_CANDIDATE_MAX_LEVEL`]. `distortion(level)` prices each one.
+    /// `ZERO_CANDIDATE_MAX_LEVEL`. `distortion(level)` prices each one.
     #[inline]
     pub fn around(nearest: u32, mut distortion: impl FnMut(u32) -> f32) -> Self {
         // Branch-free: all three slots are always filled and `count` says
@@ -534,6 +543,8 @@ impl<S: Clone + PartialEq> Trellis<S> {
         levels: &mut [u32],
     ) -> usize {
         let n = candidates.len();
+        // One fill is cheaper than a store per zero-only position (HEVC
+        // callgrind, 2026-12-01).
         levels[..n].fill(0);
         // The survivor: its state, cost and first (highest) coded position.
         let mut survivor: Option<(S, f64, usize)> = None;
@@ -675,18 +686,34 @@ impl<S: Clone + PartialEq> Trellis<S> {
         pos: usize,
         max_states: usize,
     ) {
-        self.extensions
-            .sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
+        self.keep_cheapest(max_states, |nodes, ext| {
+            let (mut state, parent) = match nodes.get(ext.from as usize) {
+                Some(node) => (node.state.clone(), node.step),
+                None => (model.initial_state(), NO_PARENT),
+            };
+            model.advance(&mut state, pos, ext.level);
+            (state, parent)
+        });
+    }
+
+    /// The beam's step shared by both scan directions: keep the
+    /// `max_states` cheapest extensions whose states (`extend`: the
+    /// extended state and its parent step) differ.
+    #[inline]
+    fn keep_cheapest(
+        &mut self,
+        max_states: usize,
+        mut extend: impl FnMut(&[Node<S>], &Extension) -> (S, u32),
+    ) {
+        // Stable: equal costs keep the order they were extended in, which
+        // `quantize_single` reproduces.
+        self.extensions.sort_by(|a, b| a.cost.total_cmp(&b.cost));
         self.next.clear();
         for ext in &self.extensions {
             if self.next.len() == max_states {
                 break;
             }
-            let (mut state, parent) = match self.nodes.get(ext.from as usize) {
-                Some(node) => (node.state.clone(), node.step),
-                None => (model.initial_state(), NO_PARENT),
-            };
-            model.advance(&mut state, pos, ext.level);
+            let (state, parent) = extend(&self.nodes, ext);
             if self.next.iter().any(|kept| kept.state == state) {
                 continue;
             }
@@ -993,31 +1020,12 @@ impl<S: Clone + PartialEq> Trellis<S> {
         pos: usize,
         max_states: usize,
     ) {
-        self.extensions
-            .sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
-        self.next.clear();
-        for ext in &self.extensions {
-            if self.next.len() == max_states {
-                break;
-            }
-            let node = &self.nodes[ext.from as usize];
+        self.keep_cheapest(max_states, |nodes, ext| {
+            let node = &nodes[ext.from as usize];
             let mut state = node.state.clone();
             model.advance(&mut state, pos, ext.level);
-            if self.next.iter().any(|kept| kept.state == state) {
-                continue;
-            }
-            self.steps.push(Step {
-                parent: node.step,
-                level: ext.level,
-            });
-            let step = self.steps.len() as u32 - 1;
-            self.next.push(Node {
-                state,
-                cost: ext.cost,
-                step,
-            });
-        }
-        std::mem::swap(&mut self.nodes, &mut self.next);
+            (state, node.step)
+        });
     }
 }
 

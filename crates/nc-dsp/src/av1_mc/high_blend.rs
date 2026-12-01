@@ -512,7 +512,8 @@ unsafe fn average_u16_lanes<V4: I16Lanes, V8: I16Lanes, VWide: I16FilterLanes>(
         return;
     }
     assert!(
-        p0.data.len() >= (h - 1) * p0.stride + w && p1.data.len() >= (h - 1) * p1.stride + w,
+        crate::bounds::holds_rect(p0.data.len(), p0.stride, w, h)
+            && crate::bounds::holds_rect(p1.data.len(), p1.stride, w, h),
         "AV1 compound predictions smaller than {w}x{h}"
     );
     // SAFETY: forwarded ISA contract; spans validated above.

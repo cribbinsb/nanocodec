@@ -266,7 +266,12 @@ impl Vp9Pixel for u16 {
             "VP9 32-point ADST is unsupported"
         );
         let side = 1_usize << log2;
-        assert!(dst_stride >= side && dst.len() > (side - 1) * dst_stride + side - 1);
+        assert!(crate::bounds::covers_rect(
+            dst.len(),
+            dst_stride,
+            side,
+            side
+        ));
         // SAFETY: the table matches a supported ISA; `coefficients` and `dst`
         // were checked above to cover `side * side` and `side` strided rows.
         unsafe {

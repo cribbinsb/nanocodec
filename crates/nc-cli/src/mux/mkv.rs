@@ -226,7 +226,10 @@ impl<W: Write + Seek> MkvWriter<W> {
         }
         let sample = codec_config::sample(self.track.codec, unit)?;
         let (start, blocks) = self.cluster.as_mut().expect("a cluster is open");
-        let relative = i16::try_from(ms - *start).map_err(|_| invalid("block time"))?;
+        let relative = ms
+            .checked_sub(*start)
+            .and_then(|relative| i16::try_from(relative).ok())
+            .ok_or_else(|| invalid("block time (timestamps must not go backwards)"))?;
         let mut block = vec![TRACK_ONE];
         block.extend_from_slice(&relative.to_be_bytes());
         block.push(if key { KEYFRAME_FLAG } else { 0 });

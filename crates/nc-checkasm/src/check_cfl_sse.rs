@@ -1,11 +1,11 @@
 //! Bit-exactness and benchmarks of the `CfL` prediction SSE (`Dsp::cfl_sse`)
 //! and fused slope search (`Dsp::cfl_best_alpha`) against scalar: every
-//! square and 2:1 rectangular shape, every slope, random and extreme sources,
+//! square and 2:1 rectangular shape, every slope and slope bound, random and extreme sources,
 //! AC values and DC (the full `MAX_AC` range, exercising the 16-bit product
 //! and clamps), at random strides.
 
 use nc_dsp::Dsp;
-use nc_dsp::cfl_sse::{MAX_AC, MAX_ALPHA, SHAPES};
+use nc_dsp::cfl_sse::{ALPHA_GROUP, MAX_AC, MAX_ALPHA, SHAPES};
 
 use crate::BenchResult;
 use crate::check::CheckReport;
@@ -56,22 +56,26 @@ pub(crate) fn check_cfl_sse(
                     )
                 });
             }
-            let got_best = candidate.cfl_best_alpha(&view, &ac, dc);
-            let want_best = reference.cfl_best_alpha(&view, &ac, dc);
-            record(report, candidate.isa(), got_best == want_best, || {
-                format!(
-                    "cfl_best_alpha {w}x{h} stride {stride} dc {dc}: {got_best:?} != {want_best:?}"
-                )
-            });
+            // Every slope bound the kernels take: AV2's 8 and AV1's 16 among them.
+            for max_alpha in (ALPHA_GROUP..=MAX_ALPHA).step_by(ALPHA_GROUP as usize) {
+                let got_best = candidate.cfl_best_alpha(&view, &ac, dc, max_alpha);
+                let want_best = reference.cfl_best_alpha(&view, &ac, dc, max_alpha);
+                record(report, candidate.isa(), got_best == want_best, || {
+                    format!(
+                        "cfl_best_alpha {w}x{h} stride {stride} dc {dc} max {max_alpha}: \
+                         {got_best:?} != {want_best:?}"
+                    )
+                });
+            }
         }
     }
 }
 
 pub(crate) fn bench(dsp: &Dsp, results: &mut Vec<BenchResult>) {
     let mut rng = Rng::new(0xCF15);
-    let mut src = vec![0u8; 16 * 32];
+    let mut src = vec![0u8; 36 * 32];
     rng.fill(&mut src);
-    let ac: Vec<i16> = (0..16 * 16)
+    let ac: Vec<i16> = (0..32 * 32)
         .map(|_| (rng.below(2049) as i32 - 1024) as i16)
         .collect();
     for (w, h) in SHAPES {
@@ -81,7 +85,8 @@ pub(crate) fn bench(dsp: &Dsp, results: &mut Vec<BenchResult>) {
             size: (w, h),
             isa: dsp.isa(),
             ns_per_call: crate::bench::time(|| {
-                let (dc_sse, best_sse, alpha) = dsp.cfl_best_alpha(&view, &ac[..w * h], 128);
+                let (dc_sse, best_sse, alpha) =
+                    dsp.cfl_best_alpha(&view, &ac[..w * h], 128, MAX_ALPHA);
                 dc_sse ^ best_sse ^ u32::from(alpha.cast_unsigned())
             }),
         });

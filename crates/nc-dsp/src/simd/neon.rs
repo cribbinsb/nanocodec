@@ -998,6 +998,52 @@ impl<const SVE2: bool> I16FilterLanes for I16x8Kernel<SVE2> {
     }
 
     #[inline(always)]
+    fn transpose_groups8(rows: [Self; 8]) -> [Self; 8] {
+        use core::arch::aarch64::{
+            vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vtrn1q_s16,
+            vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+        };
+        // Transposes of 16-, 32- then 64-bit elements; NEON kernels only
+        // (module docs).
+        let r = rows.map(|row| row.0);
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            let words = |a, b| {
+                (
+                    vreinterpretq_s32_s16(vtrn1q_s16(a, b)),
+                    vreinterpretq_s32_s16(vtrn2q_s16(a, b)),
+                )
+            };
+            let (t0, t1) = words(r[0], r[1]);
+            let (t2, t3) = words(r[2], r[3]);
+            let (t4, t5) = words(r[4], r[5]);
+            let (t6, t7) = words(r[6], r[7]);
+            let pairs = |a, b| {
+                (
+                    vreinterpretq_s64_s32(vtrn1q_s32(a, b)),
+                    vreinterpretq_s64_s32(vtrn2q_s32(a, b)),
+                )
+            };
+            let (u0, u2) = pairs(t0, t2);
+            let (u1, u3) = pairs(t1, t3);
+            let (u4, u6) = pairs(t4, t6);
+            let (u5, u7) = pairs(t5, t7);
+            let low = |a, b| Self(vreinterpretq_s16_s64(vtrn1q_s64(a, b)));
+            let high = |a, b| Self(vreinterpretq_s16_s64(vtrn2q_s64(a, b)));
+            [
+                low(u0, u4),
+                low(u1, u5),
+                low(u2, u6),
+                low(u3, u7),
+                high(u0, u4),
+                high(u1, u5),
+                high(u2, u6),
+                high(u3, u7),
+            ]
+        }
+    }
+
+    #[inline(always)]
     fn min_u16(self, other: Self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe {
@@ -1145,6 +1191,42 @@ impl I16x8 {
                 hi = vmlal_high_n_s16(hi, x.0, w);
             }
             [I32x4(lo), I32x4(hi)]
+        }
+    }
+
+    /// Keep four inputs live over two outputs and load their weights together.
+    #[inline(always)]
+    pub(crate) fn matrix_dot_pair<const H: usize>(
+        input: &[Self; H],
+        weights: &[[i16; H]; 2],
+    ) -> [[I32x4; 2]; 2] {
+        debug_assert!(H.is_multiple_of(4));
+        let taps = weights.as_flattened().as_chunks::<8>().0;
+        // SAFETY: this runs in a NEON kernel. Each group has four inputs and
+        // a full vector of eight weights, four from each output row.
+        unsafe {
+            let (mut alo, mut ahi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            let (mut blo, mut bhi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            for (x, tap) in input.as_chunks::<4>().0.iter().zip(taps) {
+                let c = vld1q_s16(tap.as_ptr());
+                alo = vmlal_laneq_s16::<0>(alo, vget_low_s16(x[0].0), c);
+                ahi = vmlal_high_laneq_s16::<0>(ahi, x[0].0, c);
+                blo = vmlal_laneq_s16::<4>(blo, vget_low_s16(x[0].0), c);
+                bhi = vmlal_high_laneq_s16::<4>(bhi, x[0].0, c);
+                alo = vmlal_laneq_s16::<1>(alo, vget_low_s16(x[1].0), c);
+                ahi = vmlal_high_laneq_s16::<1>(ahi, x[1].0, c);
+                blo = vmlal_laneq_s16::<5>(blo, vget_low_s16(x[1].0), c);
+                bhi = vmlal_high_laneq_s16::<5>(bhi, x[1].0, c);
+                alo = vmlal_laneq_s16::<2>(alo, vget_low_s16(x[2].0), c);
+                ahi = vmlal_high_laneq_s16::<2>(ahi, x[2].0, c);
+                blo = vmlal_laneq_s16::<6>(blo, vget_low_s16(x[2].0), c);
+                bhi = vmlal_high_laneq_s16::<6>(bhi, x[2].0, c);
+                alo = vmlal_laneq_s16::<3>(alo, vget_low_s16(x[3].0), c);
+                ahi = vmlal_high_laneq_s16::<3>(ahi, x[3].0, c);
+                blo = vmlal_laneq_s16::<7>(blo, vget_low_s16(x[3].0), c);
+                bhi = vmlal_high_laneq_s16::<7>(bhi, x[3].0, c);
+            }
+            [[I32x4(alo), I32x4(ahi)], [I32x4(blo), I32x4(bhi)]]
         }
     }
 

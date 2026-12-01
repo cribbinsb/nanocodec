@@ -71,3 +71,36 @@ fn official_general_predictions() {
     );
     assert!(count[0] > 0 && count.iter().sum::<usize>() > 100);
 }
+
+#[test]
+fn rectangular_predictions_match_the_scalar_reference_on_every_tier() {
+    // The 8-bit rectangular route (`Dsp::vvc_intra_predict_rect`): the
+    // 16-bit lane kernel at 8 bits, narrowed, against the scalar reference,
+    // over every shape, direction and plane, from textured references.
+    let scalar = Dsp::with_isa(crate::Isa::Scalar).unwrap();
+    let edge: Vec<i32> = (0..128).map(|i| (i * 37 + (i * i) % 23) % 256).collect();
+    let sides = [2, 4, 8, 16, 32, 64];
+    for dsp in crate::Isa::ALL.into_iter().filter_map(Dsp::with_isa) {
+        for (width, height) in sides
+            .iter()
+            .flat_map(|&w| sides.iter().map(move |&h| (w, h)))
+            .filter(|&(w, h)| w != h && w * h >= 16)
+        {
+            let modes =
+                [VvcIntraMode::Planar, VvcIntraMode::Dc]
+                    .into_iter()
+                    .chain((2..=66).flat_map(|direction| {
+                        [true, false].map(|luma| VvcIntraMode::Angular { direction, luma })
+                    }));
+            for mode in modes {
+                let top = &edge[..2 * width];
+                let left = &edge[128 - 2 * height..];
+                let mut want = vec![0u8; width * height];
+                let mut got = vec![0u8; width * height];
+                scalar.vvc_intra_predict_rect((width, height), mode, top, left, 91, &mut want);
+                dsp.vvc_intra_predict_rect((width, height), mode, top, left, 91, &mut got);
+                assert_eq!(got, want, "{:?} {width}x{height} {mode:?}", dsp.isa());
+            }
+        }
+    }
+}

@@ -322,7 +322,9 @@ def load_series(run: Path, jobs: dict[str, dict], check_speed: bool = True,
             points[job_id] = with_window_pooled({**jobs[job_id], **enc, **score})
             if enc.get("untimed"):
                 UNTIMED_POINTS.append({"series": series, "id": job_id,
-                                       "reason": str(enc["untimed_reason"])[:200]})
+                                       "reason": str(enc.get("untimed_reason") or
+                                                     enc.get("timing_refused") or
+                                                     "no valid time")[:200]})
         out[series] = points
     return out
 
@@ -678,7 +680,7 @@ def compliance(points: list[dict], init_s: float) -> dict:
     out["by_fps"] = {name: compliance_figures(band, init_s) for name, low, high in FPS_BANDS
                      if (band := [p for p in points if low < fraction(p["fps"]) <= high])}
     out["definition"] = ("own rate: the 1 s bucket drained at the stream's achieved average rate "
-                         "(the results site's buffer page, web/results/buffer.html); target "
+                         "(the results site's Rate control page, web/results/compliance.html); target "
                          "rate: drained at the target; worse of two: the larger peak per point; "
                          "first key: its bits in seconds of the stream's own rate")
     return out

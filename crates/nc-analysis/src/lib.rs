@@ -7,12 +7,13 @@
 //! - [`motion`]: SVT-AV1-style motion search per 64x64 superblock
 //!   (zero-vector gates, quarter-resolution HME, full-pel window), giving
 //!   the best vector of every square block from 8x8 to 64x64.
-//! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
+//! - [`global`]: camera motion (translation + zoom) fitted to the 64x64 field.
 //! - [`noise`]: sensor-noise level from flat blocks' best matches.
 //! - [`grain`]: film grain noise model (AR filter, strength per intensity)
 //!   of the texture coding removed.
 //! - [`still`]: persistent stillness (static runs plus a calm
 //!   neighbourhood) for the static-content levers.
+//! - [`row_sample`]: the superblock rows frame-level scalars read.
 //! - [`link`]: which earlier source frame a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
 //!
@@ -38,9 +39,11 @@ pub mod net_inputs;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod row_sample;
 pub mod still;
 
 pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use mv::Mv;
+pub use row_sample::RowSample;

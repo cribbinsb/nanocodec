@@ -43,17 +43,18 @@ impl EntropyContexts {
         }
     }
 
-    /// Copy `source` (contexts of the same frame size) into `self`, keeping
-    /// the allocations (the RD partition search copies them per node).
+    /// Copy `source` into `self`, keeping the allocations (the RD partition
+    /// search copies them per node). The sizes may differ: a trial buffer
+    /// kept from a frame of another spatial layer would take the new width
+    /// (the engine runs no node trials on spatial layers today).
     pub(crate) fn copy_from(&mut self, source: &Self) {
         for (to, from) in self.above.iter_mut().zip(&source.above) {
-            to.copy_from_slice(from);
+            to.clone_from(from);
         }
         for (to, from) in self.left.iter_mut().zip(&source.left) {
-            to.copy_from_slice(from);
+            to.clone_from(from);
         }
-        self.partition_above
-            .copy_from_slice(&source.partition_above);
+        self.partition_above.clone_from(&source.partition_above);
         self.partition_left = source.partition_left;
     }
 

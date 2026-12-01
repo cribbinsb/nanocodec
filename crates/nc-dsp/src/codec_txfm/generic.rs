@@ -2283,6 +2283,7 @@ macro_rules! codec_txfm_kernels {
                 h264_forward_quantize_chroma,
                 quantize,
                 nonzero_mask,
+                h264_scan_mask_4x4: $crate::codec_txfm::h264_levels::scalar_scan_mask,
             }
         }
 

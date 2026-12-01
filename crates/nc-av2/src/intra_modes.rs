@@ -16,7 +16,10 @@
 //! symbol, 7..12 add an offset symbol, 13..60 are a mode-set symbol plus a
 //! four-bit literal. Chroma codes an index into a 13-entry list led by the
 //! luma direction (when luma is directional), which then also inherits the
-//! luma angle delta. DPCM (lossless), chroma-from-luma, MRL and the other optional intra
+//! luma angle delta. When the sequence enables chroma from luma, a flag
+//! before the chroma index selects it, with its type and, for signalled
+//! slopes, a joint sign and each nonzero slope's magnitude (AVM
+//! `read_cfl_alphas`). DPCM (lossless), MRL and the other optional intra
 //! tools are disabled by the sequence header.
 //!
 //! Prediction itself is [`crate::intra_edges`].
@@ -153,6 +156,49 @@ pub enum Mode {
         /// Angle delta in −3..=3.
         delta: i8,
     },
+    /// Chroma only: predicted from the block's reconstructed luma
+    /// (`UV_CFL_PRED`; `crate::cfl`).
+    ChromaFromLuma(Cfl),
+}
+
+/// How a chroma block is predicted from luma (AVM `cfl_index`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cfl {
+    /// Signalled U and V slopes in 1/8 steps, each −8..=8, not both zero.
+    Explicit([i8; 2]),
+    /// Slopes the decoder fits to the block's edges.
+    Implicit,
+}
+
+/// Ternary signs of the two slopes in one joint symbol (`CFL_SIGNS`).
+const CFL_SIGNS: usize = 3;
+
+impl Cfl {
+    /// Whether this is the implicit type (`cfl_index` 1).
+    const fn implicit(self) -> bool {
+        matches!(self, Self::Implicit)
+    }
+
+    /// The joint sign symbol and, per plane, the magnitude's context and
+    /// symbol where the slope is nonzero (AVM `read_cfl_alphas`).
+    fn signalled(alphas: [i8; 2]) -> (usize, [Option<(usize, usize)>; 2]) {
+        let sign = |alpha: i8| match alpha.signum() {
+            0 => 0,
+            -1 => 1,
+            _ => 2,
+        };
+        let signs = [sign(alphas[0]), sign(alphas[1])];
+        let joint = signs[0] * CFL_SIGNS + signs[1] - 1;
+        let magnitude = |plane: usize| {
+            (signs[plane] != 0).then(|| {
+                (
+                    usize::from(signs[plane] == 2) * CFL_SIGNS + signs[1 - plane],
+                    usize::from(alphas[plane].unsigned_abs()) - 1,
+                )
+            })
+        };
+        (joint, [magnitude(0), magnitude(1)])
+    }
 }
 
 impl Mode {
@@ -220,6 +266,7 @@ impl Mode {
                     + direction.index() * ANGLE_DELTAS
                     + (delta + MAX_ANGLE_DELTA) as usize
             }
+            Self::ChromaFromLuma(_) => unreachable!("chroma from luma is not a luma mode"),
         }
     }
 
@@ -407,6 +454,22 @@ const UV_MODE: [[u16; 8]; 2] = [
     [11_486, 9158, 4560, 3457, 2420, 1610, 1277, 0],
 ];
 const DPCM: [u16; 2] = [16_384, 0];
+const CFL: [[u16; 2]; 3] = [[12_327, 0], [21_158, 0], [28_125, 0]];
+const CFL_TYPE: [u16; 2] = [20_261, 0];
+const CFL_SIGN: [u16; 8] = [30_347, 28_436, 21_512, 20_002, 11_382, 4043, 681, 0];
+const CFL_ALPHA: [[u16; 8]; 6] = [
+    [11_089, 7463, 2122, 1256, 231, 122, 72, 0],
+    [24_506, 16_466, 8686, 3346, 1370, 482, 243, 0],
+    [15_533, 6602, 2390, 1463, 395, 219, 100, 0],
+    [15_150, 7036, 4903, 2430, 1643, 1246, 530, 0],
+    [15_226, 9702, 4861, 4040, 2066, 1603, 1333, 0],
+    [15_093, 7966, 2300, 1985, 927, 504, 346, 0],
+];
+/// Chroma blocks of more 4-sample units across than this have no chroma
+/// from luma (16; lossless 1: AVM `is_cfl_allowed`).
+const CFL_MAX_UNITS: [usize; 2] = [16, 1];
+/// Log2 of luma samples per chroma 4-sample unit in 4:2:0.
+const LUMA_LOG2_PER_CHROMA_UNIT: u32 = 3;
 
 /// How one luma list index is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +541,31 @@ pub fn chroma_bits(luma: Mode, chroma: Mode) -> f32 {
     }
 }
 
+/// Whether a block of luma side `1 << block_log2` may predict its chroma
+/// from luma when the sequence enables it (AVM `is_cfl_allowed`; one tree,
+/// no multi-hypothesis).
+#[must_use]
+pub fn cfl_allowed(block_log2: u32, lossless: bool) -> bool {
+    let units = (1_usize << block_log2.saturating_sub(LUMA_LOG2_PER_CHROMA_UNIT)).max(1);
+    units <= CFL_MAX_UNITS[usize::from(lossless)]
+}
+
+/// Approximate bits of chroma from luma under the default CDFs in context
+/// `context` (its flag, type and slopes), for ranking its candidates.
+#[must_use]
+pub fn cfl_bits(context: usize, cfl: Cfl) -> f32 {
+    let mut bits =
+        symbol_bits(&CFL[context], 1) + symbol_bits(&CFL_TYPE, usize::from(cfl.implicit()));
+    if let Cfl::Explicit(alphas) = cfl {
+        let (joint, magnitudes) = Cfl::signalled(alphas);
+        bits += symbol_bits(&CFL_SIGN, joint);
+        for (context, symbol) in magnitudes.into_iter().flatten() {
+            bits += symbol_bits(&CFL_ALPHA[context], symbol);
+        }
+    }
+    bits
+}
+
 /// Approximate bits of DC luma and chroma modes, for the engine's
 /// intra/inter ranking.
 #[must_use]
@@ -492,20 +580,25 @@ pub fn dc_bits(above: Option<Mode>, left: Option<Mode>) -> f32 {
         + symbol_bits(&UV_MODE[0], 0)
 }
 
-/// Write the luma and chroma modes of a block (DPCM, chroma-from-luma and MRL disabled).
+/// Write the luma and chroma modes of a block (DPCM and MRL disabled).
+/// `cfl_context` is the chroma-from-luma flag's context where the sequence
+/// enables it and the block allows it ([`cfl_allowed`]), else `None`.
 /// # Errors
-/// Rejects a chroma mode outside the luma's list and propagates entropy
-/// coding errors.
+/// Rejects a chroma mode outside the luma's list (or chroma from luma
+/// where it is not coded) and propagates entropy coding errors.
 pub fn write_block(
     writer: &mut Writer,
     lossless: bool,
     context: ModeContext,
     luma: Mode,
-    chroma: Mode,
+    (chroma, cfl_context): (Mode, Option<usize>),
 ) -> Result<()> {
-    let chroma_index = chroma_index(chroma, luma).ok_or(DecodeError::Unsupported(
-        "AV2 chroma mode outside the luma's list",
-    ))?;
+    let chroma_index = match chroma {
+        Mode::ChromaFromLuma(_) if cfl_context.is_some() => None,
+        _ => Some(chroma_index(chroma, luma).ok_or(DecodeError::Unsupported(
+            "AV2 chroma mode outside the luma's list",
+        ))?),
+    };
     if lossless {
         writer.model(0, &DPCM, |m| &mut m.dpcm_y)?;
     }
@@ -528,6 +621,19 @@ pub fn write_block(
     if lossless {
         writer.model(0, &DPCM, |m| &mut m.dpcm_uv)?;
     }
+    if let Some(cfl_context) = cfl_context {
+        let cfl = match chroma {
+            Mode::ChromaFromLuma(cfl) => Some(cfl),
+            _ => None,
+        };
+        writer.model(usize::from(cfl.is_some()), &CFL[cfl_context], |m| {
+            &mut m.cfl[cfl_context]
+        })?;
+        if let Some(cfl) = cfl {
+            return write_cfl(writer, cfl);
+        }
+    }
+    let chroma_index = chroma_index.expect("a listed chroma mode");
     let uv_context = usize::from(luma.directional());
     let symbol = chroma_index.min(CHROMA_FIRST_SYMBOLS);
     writer.model(symbol, &UV_MODE[uv_context], |m| &mut m.uv_mode[uv_context])?;
@@ -540,13 +646,33 @@ pub fn write_block(
     Ok(())
 }
 
+/// Chroma from luma's type and slopes (AVM `read_cfl_alphas`).
+fn write_cfl(writer: &mut Writer, cfl: Cfl) -> Result<()> {
+    writer.model(usize::from(cfl.implicit()), &CFL_TYPE, |m| &mut m.cfl_type)?;
+    if let Cfl::Explicit(alphas) = cfl {
+        debug_assert!(
+            alphas != [0, 0] && alphas.iter().all(|a| a.unsigned_abs() <= 8),
+            "explicit CfL codes slopes of 1..=8, not both zero"
+        );
+        let (joint, magnitudes) = Cfl::signalled(alphas);
+        writer.model(joint, &CFL_SIGN, |m| &mut m.cfl_sign)?;
+        for (context, symbol) in magnitudes.into_iter().flatten() {
+            writer.model(symbol, &CFL_ALPHA[context], |m| &mut m.cfl_alpha[context])?;
+        }
+    }
+    Ok(())
+}
+
 /// Read the luma and chroma modes of a block.
+/// `cfl_context` is the chroma-from-luma flag's context where the sequence
+/// enables it and the block allows it ([`cfl_allowed`]), else `None`.
 /// # Errors
 /// Rejects DPCM, an out-of-range chroma index and truncated syntax.
 pub fn read_block(
     reader: &mut Reader<'_>,
     lossless: bool,
     context: ModeContext,
+    cfl_context: Option<usize>,
 ) -> Result<(Mode, Mode)> {
     if lossless && reader.model(&DPCM, |m| &mut m.dpcm_y)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra DPCM"));
@@ -572,6 +698,11 @@ pub fn read_block(
     if lossless && reader.model(&DPCM, |m| &mut m.dpcm_uv)? != 0 {
         return Err(DecodeError::Unsupported("AV2 chroma DPCM"));
     }
+    if let Some(cfl_context) = cfl_context
+        && reader.model(&CFL[cfl_context], |m| &mut m.cfl[cfl_context])? != 0
+    {
+        return Ok((luma, Mode::ChromaFromLuma(read_cfl(reader)?)));
+    }
     let uv_context = usize::from(luma.directional());
     let mut chroma_index = reader.model(&UV_MODE[uv_context], |m| &mut m.uv_mode[uv_context])?;
     if chroma_index == CHROMA_FIRST_SYMBOLS {
@@ -581,6 +712,25 @@ pub fn read_block(
         .get(chroma_index)
         .ok_or(DecodeError::Malformed("AV2 chroma intra mode index"))?;
     Ok((luma, chroma))
+}
+
+/// Read chroma from luma's type and slopes (AVM `read_cfl_alphas`).
+fn read_cfl(reader: &mut Reader<'_>) -> Result<Cfl> {
+    if reader.model(&CFL_TYPE, |m| &mut m.cfl_type)? != 0 {
+        return Ok(Cfl::Implicit);
+    }
+    let sign = reader.model(&CFL_SIGN, |m| &mut m.cfl_sign)? + 1;
+    let (sign_u, sign_v) = (sign / CFL_SIGNS, sign % CFL_SIGNS);
+    let mut alphas = [0_i8; 2];
+    for (plane, (own, other)) in [(sign_u, sign_v), (sign_v, sign_u)].into_iter().enumerate() {
+        if own == 0 {
+            continue;
+        }
+        let context = usize::from(own == 2) * CFL_SIGNS + other;
+        let magnitude = reader.model(&CFL_ALPHA[context], |m| &mut m.cfl_alpha[context])? as i8 + 1;
+        alphas[plane] = if own == 1 { -magnitude } else { magnitude };
+    }
+    Ok(Cfl::Explicit(alphas))
 }
 
 #[cfg(test)]
@@ -603,6 +753,23 @@ mod tests {
         for (model, fixed) in models.uv_mode.iter().zip(&UV_MODE) {
             assert_eq!(model.inverse(), fixed);
         }
+        for (model, fixed) in models.cfl.iter().zip(&CFL) {
+            assert_eq!(model.inverse(), fixed);
+        }
+        assert_eq!(models.cfl_type.inverse(), &CFL_TYPE);
+        assert_eq!(models.cfl_sign.inverse(), &CFL_SIGN);
+        for (model, fixed) in models.cfl_alpha.iter().zip(&CFL_ALPHA) {
+            assert_eq!(model.inverse(), fixed);
+        }
+    }
+
+    #[test]
+    fn cfl_signs_and_contexts_follow_avm() {
+        // U negative, V positive: joint 1 * 3 + 2 - 1; U's context is its
+        // negative sign's row by V's sign, V's the positive row by U's.
+        assert_eq!(Cfl::signalled([-3, 5]), (4, [Some((2, 2)), Some((4, 4))]));
+        assert_eq!(Cfl::signalled([8, 0]), (5, [Some((3, 7)), None]));
+        assert!(cfl_allowed(6, false) && cfl_allowed(3, true) && !cfl_allowed(4, true));
     }
 
     #[test]
@@ -710,7 +877,7 @@ mod tests {
                 writer.enable_adaptation(100);
             }
             for &(context, lossless, luma, chroma) in &pairs {
-                write_block(&mut writer, lossless, context, luma, chroma).unwrap();
+                write_block(&mut writer, lossless, context, luma, (chroma, None)).unwrap();
             }
             let packet = writer.finish();
             let mut reader = Reader::new(&packet).unwrap();
@@ -719,7 +886,56 @@ mod tests {
             }
             for &(context, lossless, luma, chroma) in &pairs {
                 assert_eq!(
-                    read_block(&mut reader, lossless, context).unwrap(),
+                    read_block(&mut reader, lossless, context, None).unwrap(),
+                    (luma, chroma)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cfl_modes_roundtrip_fixed_and_adaptive() {
+        let context = ModeContext {
+            above: Some(Mode::VERTICAL),
+            left: Some(Mode::Dc),
+            block_log2: 4,
+        };
+        let mut cases = vec![
+            (0, Mode::Dc, Mode::Dc),
+            (1, Mode::VERTICAL, Mode::ChromaFromLuma(Cfl::Implicit)),
+            (2, Mode::Paeth, Mode::ChromaFromLuma(Cfl::Explicit([8, 0]))),
+            (
+                0,
+                Mode::Smooth,
+                Mode::ChromaFromLuma(Cfl::Explicit([0, -8])),
+            ),
+            (
+                1,
+                Mode::HORIZONTAL,
+                Mode::ChromaFromLuma(Cfl::Explicit([-3, 5])),
+            ),
+            (2, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([1, -1]))),
+            (1, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([-8, -8]))),
+            (2, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([8, 8]))),
+        ];
+        // Also cover a lossless 8x8 block.
+        cases.push((0, Mode::Dc, Mode::ChromaFromLuma(Cfl::Explicit([2, -4]))));
+        for adaptive in [false, true] {
+            let mut writer = Writer::new();
+            if adaptive {
+                writer.enable_adaptation(100);
+            }
+            for &(cfl_ctx, luma, chroma) in &cases {
+                write_block(&mut writer, false, context, luma, (chroma, Some(cfl_ctx))).unwrap();
+            }
+            let packet = writer.finish();
+            let mut reader = Reader::new(&packet).unwrap();
+            if adaptive {
+                reader.enable_adaptation(100);
+            }
+            for &(cfl_ctx, luma, chroma) in &cases {
+                assert_eq!(
+                    read_block(&mut reader, false, context, Some(cfl_ctx)).unwrap(),
                     (luma, chroma)
                 );
             }

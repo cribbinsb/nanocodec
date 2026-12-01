@@ -143,6 +143,18 @@ impl ListConfig {
     }
 }
 
+/// Whether both components of `vector` are within [`MAX_COMPONENT`], as
+/// the grid stores and our prediction takes them. A clamped list entry may
+/// exceed it in pictures at least about 4080 samples wide or high
+/// ([`ReferenceGrid`]'s clamp reaches [`MV_BORDER`] past the far edge, as
+/// AVM's does with 32-bit vectors): our encoder never selects such an
+/// entry.
+#[must_use]
+pub(crate) fn is_storable((row, col): Vector) -> bool {
+    (-MAX_COMPONENT..=MAX_COMPONENT).contains(&row)
+        && (-MAX_COMPONENT..=MAX_COMPONENT).contains(&col)
+}
+
 /// A stored vector. Components fit `i16`: [`ReferenceGrid::commit`]
 /// rejects magnitudes above [`MAX_COMPONENT`]. The narrow fields keep a
 /// [`Cell`] small (the grid is read for every candidate list, and on the
@@ -487,20 +499,6 @@ impl ReferenceGrid {
     #[must_use]
     pub fn reference_count(&self) -> usize {
         self.references
-    }
-
-    /// Validate a square block of side `size` at `(x, y)`, inside the picture.
-    fn check_block(&self, x: usize, y: usize, size: usize) -> Result<()> {
-        if !size.is_power_of_two()
-            || !(CELL..=MAX_BLOCK).contains(&size)
-            || !x.is_multiple_of(size)
-            || !y.is_multiple_of(size)
-            || x + size > self.width
-            || y + size > self.height
-        {
-            return Err(DecodeError::Malformed("AV2 MV grid block position"));
-        }
-        Ok(())
     }
 
     /// Validate a square block of side `size` that starts at `(x, y)`
@@ -860,11 +858,7 @@ impl ReferenceGrid {
         if usize::from(reference) >= self.references {
             return Err(DecodeError::Malformed("AV2 reference rank"));
         }
-        if vectors
-            .iter()
-            .flat_map(|&(row, col)| [row, col])
-            .any(|v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v))
-        {
+        if !vectors.iter().all(|&vector| is_storable(vector)) {
             // Odd eighth-sample components are legal: a projected
             // predictor selected as is keeps them.
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
@@ -1317,5 +1311,31 @@ mod tests {
         grid.commit(0, 0, 8, (0, 0), false).unwrap();
         assert!(grid.commit(0, 0, 8, (0, 0), false).is_err());
         assert!(grid.commit(0, 0, 16, (0, 0), false).is_err());
+    }
+
+    /// In a picture 4096 samples wide, the reference clamp of a block at
+    /// the left edge lets a projected predictor reach 32896 eighths, past
+    /// the stored range: the encoder must neither signal such an entry as
+    /// is nor pick a skip pair holding one, and still codes the block.
+    #[test]
+    fn clamped_entries_beyond_the_stored_range_are_not_selected() {
+        let grid = ReferenceGrid::new(4096, 64, ListConfig::BASIC).unwrap();
+        let clamped = grid.clamp_reference((0, 0), 64, (0, i32::from(i16::MAX) * 2));
+        assert!(clamped.1 > MAX_COMPONENT && !is_storable(clamped));
+        let list = Candidates::new([clamped, (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)], 2, 1, 0);
+        assert_eq!(crate::block_coder::choose_signalling(list, clamped), None);
+        assert!(crate::block_coder::choose_signalling(list, (0, 0)).is_some());
+        assert!(is_storable((-MAX_COMPONENT, MAX_COMPONENT)));
+    }
+
+    /// A skip-mode block may cross the picture's right or bottom edge
+    /// (other encoders' streams), as a single-reference block may.
+    #[test]
+    fn skip_candidates_take_edge_crossing_blocks() {
+        let mut grid = ReferenceGrid::new(72, 40, ListConfig::BASIC).unwrap();
+        grid.set_reference_distances(&[1, 2]).unwrap();
+        grid.begin_superblock(0, 0).unwrap();
+        assert!(grid.skip_candidates(0, 0, 64).is_ok());
+        assert!(grid.skip_candidates(72, 0, 8).is_err());
     }
 }

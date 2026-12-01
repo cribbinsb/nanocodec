@@ -42,7 +42,7 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut rows = input;
-    idct64_low8_half_scheduled(&input, &mut rows, &COSPI_12, INVERSE_COS_BIT);
+    idct64_low8_half_scheduled(&input, &mut rows, &COSPI_12, INVERSE_COS_BIT, ());
     let transpose = |base: usize| {
         I16x32::transpose_groups8(core::array::from_fn(|i| {
             let col = base + i;
@@ -75,7 +75,7 @@ unsafe fn write_columns(columns: &[I16x32; LIVE], dst: &mut [u8], stride: usize)
     let mut input = [<I16x32 as InverseLanes>::splat(0); SIDE];
     input[..LIVE].copy_from_slice(columns);
     let mut output = [<I16x32 as InverseLanes>::splat(0); SIDE];
-    idct64_low8_half_scheduled(&input, &mut output, &COSPI_12, INVERSE_COS_BIT);
+    idct64_low8_half_scheduled(&input, &mut output, &COSPI_12, INVERSE_COS_BIT, ());
     let destination = dst.as_mut_ptr();
     let add = |row: usize| {
         // SAFETY: this half covers 32 bytes in each of the 64 rows.

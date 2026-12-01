@@ -16,7 +16,6 @@ quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
 h264.split_gate_satd = 96
 h264.split_refine_steps = 1
-h264.intra4x4_gate_satd = 64
 analysis.hme_range_x = 8
 # Level-1 HME back on (2026-11-21, nceval.train k 0.6, base 9771674cf): L3 J -1.35 %
 # [-2.51, +0.24] n=108, final-check -2.88 % [-3.66, -2.33] n=34, no guard; cycles with
@@ -57,7 +56,12 @@ nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
 nonbase.h264.inter_zero_luma_scale = 3
-nonbase.analysis.hme_from_seed = 1
+# Disposable frames run their own HME (was 1: the parent's vectors rescaled, which missed
+# motion changes and cost 0.04-0.13 dB on layered streams). nceval.quick --local 2026-12-01
+# (k 0.349, 60 clips): veryfast IMPROVES THE FRONT, dJ -0.78 %, dCPU +1.18 %, score -0.36
+# [upper -0.03]; faster (k 0.285) IMPROVES, dJ -1.33 %, dCPU +1.19 %, score -0.99 [upper -0.41].
+# Fast already pins 0, so the ladder is uniform (off everywhere).
+nonbase.analysis.hme_from_seed = 0
 rate.cadence_scale = 1
 # The Fastest levers; Jetson time each on top of the others (jfps, chart
 # timing clips, 600 kbps rung), J_real alone vs h264-faster (k 0, proxy-4,
@@ -73,10 +77,12 @@ h264.partition_search = 0
 h264.inter_intra_dc_only = 0
 # Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
 persist.reuse = 0
-# Inter zero-residual bound 2x (was 3x, time -1.6 %, J +0.5 % then): 2026-11-21
-# nceval.train (k 0.6, base 9771674cf) L3 J -2.06 % [-2.72, -1.22] n=108, final-check
-# -4.08 % [-4.88, -3.59] n=34, no guard; cycles +2.6..+2.7 % (Graviton 3/4, Zen 5).
-h264.inter_zero_luma_scale = 2
+# Inter zero-residual bound 1.25x, as fast and faster (was 2x; 3x before 2026-11-21):
+# 2026-12-01 nceval.quick (draw 2026-12-01, base aa1b33be3, k 0.349) IMPROVES THE FRONT,
+# 60 clips, score mean -0.95, upper bound -0.30; dJ -2.80 %, CPU +3.91 % c8i / +6.30 % c8g
+# (score -1.44 / -0.60). 1.0 (the uniform value) did not pass: upper bound +0.32, CPU
+# +5.78 % c8i / +9.09 % c8g.
+h264.inter_zero_luma_scale = 1.25
 # Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
 # Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
 # [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
@@ -89,7 +95,10 @@ analysis.zero_sads_from_pre = 1
 # static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88%
 # [-4.53, -3.28], no guard, every class better; CPU x86 +0.2%, Jetson -0.3%.
 decision.skip_no_refine_lambdas = 0.105
-analysis.one_position_sad_per_pixel = 0.667
+# The one-position SAD exit at faster's 1.3333334 (was 0.667, below faster's: a checkerboard
+# along the ladder). nceval.quick --unify, draw 2026-11-30, 62 clips, c8i / c8g: mean +0.07
+# (upper +0.18 under the +0.3 allowance), dJ +0.13 %, dCPU -0.20 / -0.15 %, no worst-clip flag.
+analysis.one_position_sad_per_pixel = 1.3333334
 h264.static_skip_chroma_scale = 1.56
 # Intra modes by coded cost (Default since 2026-11-13, study
 # h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
@@ -126,7 +135,6 @@ h264.intra8x8 = 1
 # Pinned before the Default's key-frame Intra_8x8 search (coded-cost modes, gate 4,
 # Intra_8x8 trellis; 2026-11-21): not screened for this preset.
 key.h264.intra8x8_rd_candidates = 0
-key.h264.intra8x8_gate_satd = 9.6
 key.h264.trellis_i8x8 = 0
 key.h264.trellis_intra_lambda_ratio = 1
 
@@ -168,10 +176,39 @@ rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
 rate.first_key_cold_learn_damp = 0
 rate.first_key_refine_qp = 0
-rate.first_key_bits_per_pixel = 0.08
+rate.first_key_bits_per_pixel = 0.0738
 
-# The fixed I_NxN SATD gates and no P-frame Intra_8x8 (h264.intra8x8 1 above): the speed tier
-# at the fast end. The λ-scaled gate the other rungs take (DEFAULT_PARAMS
-# decision.intra_split_lambdas) failed here with P-frame Intra_8x8 (nceval.quick --unify, draw
-# 2026-11-30, 62 clips: mean -0.21, upper bound +0.35, one videocall clip +18 %).
-decision.intra_split_lambdas = 0
+# The I_NxN gates are the shared λ-scaled gate every rung takes (DEFAULT_PARAMS
+# decision.intra_split_lambdas 0.651; the fixed SATD gate pins it made inert went with it), with
+# Intra_8x8 still in key frames only (h264.intra8x8 1 above): adoption screen 2026-11-30 (draw
+# 2026-11-30, 62 clips, c8i / c8g) IMPROVES THE FRONT, mean -0.25 (upper -0.03), dJ -0.53 %,
+# dCPU +0.54 / +1.07 %, no worst-clip flag. With P-frame Intra_8x8 as well it failed (mean
+# -0.21, upper +0.35, one videocall clip +18 %), so P-frame Intra_8x8 stays off at this rung.
+
+# The key frames' intra settings, the cheap form (2026-12-01): SATD-ranked block modes over all
+# nine (one RD candidate), the I_NxN gate at 0.7 of the stream's on keys, key deblocking -2, no
+# Intra_8x8 trellis (key.h264.trellis_i8x8 0 above), the first-key estimate 0.0738 (medium's
+# 0.0664 recalibration applied to this rung's 0.08). Key x1.04 instructions (one 960x540 key,
+# QP 32), about -4 % key bits at equal J. nceval.quick 2026-12-01 (main 6bacdca9e, k 0.349, both
+# chips): IMPROVES THE FRONT, 60 clips, mean -0.75, upper bound -0.37; dJ -0.77 %, dCPU +0.01 % c8i
+# / +0.03 % c8g.
+# Non-monotone: key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes,
+# key.h264.intra8x8_all_modes, decision.intra_split_key_scale, key.h264.deblock_alpha_offset,
+# key.h264.deblock_beta_offset are on here and from medium to the slow end, off at faster and fast:
+# in the same run K1 failed there (faster +0.14, fast +0.02 stage-1 mean; dJ +0.10 % / -0.08 %,
+# c8i / c8g scores +0.16 / +0.10 and -0.01 / +0.04), a score difference of 0.8-0.9 from this
+# rung's -0.77 / -0.76 on both chips. The rungs differ in their intra RD: faster and fast code
+# with h264.intra_rd 1 (medium 2, this rung 0), and there the same switches bought no J in the
+# stream; why the level-1 RD alone loses the gain was not measured.
+key.h264.intra_rd_candidates = 1
+key.h264.intra4x4_all_modes = 1
+key.h264.intra8x8_all_modes = 1
+decision.intra_split_key_scale = 0.7
+key.h264.deblock_alpha_offset = -2
+key.h264.deblock_beta_offset = -2
+# Frame-level scalars from every 4th superblock row (analysis.frame_sample_rows; the up-front
+# pass of a row-pipelined analysis). Local screen 2026-12-01 (draw 2026-12-01, 60 clips, PC):
+# IMPROVES, dJ -0.27 %, dCPU -1.49 %, score -0.79 [-1.49, -0.11]; instructions -2.46 % on the
+# callgrind subset. Screened at this rung only (the fast end of a CPU-saving lever); the other
+# rungs keep the whole frame until screened.
+analysis.frame_sample_rows = 4

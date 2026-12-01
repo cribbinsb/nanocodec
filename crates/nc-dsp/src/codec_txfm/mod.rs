@@ -1175,6 +1175,8 @@ pub(crate) struct CodecTxfmFns {
     /// The non-zero levels of a block as a bit mask (the H.264 CABAC
     /// residual writer finds its significance map from it).
     pub nonzero_mask: NonzeroMaskFn,
+    /// Non-zero levels of a 4×4 block in the H.264 frame scan order.
+    pub h264_scan_mask_4x4: unsafe fn(&[i16; 16]) -> u16,
 }
 
 #[cfg(test)]

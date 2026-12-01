@@ -45,13 +45,7 @@ fn compare(
     report: &mut CheckReport,
     pattern: usize,
 ) {
-    let guard = AnalysisBlock {
-        mean: 197,
-        sum: 127,
-        sum_sq_dev: 34567,
-        sad_prev: Some(4321),
-        is_static: true,
-    };
+    let guard = AnalysisBlock::new(127, 34567, Some(4321), true);
     let mut actual = vec![guard; m.len() + 2];
     let mut expected = actual.clone();
     let a = candidate.analysis_stats_row(m, c, &mut actual[1..=m.len()]);

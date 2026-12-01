@@ -61,10 +61,10 @@ const RIDGE: f64 = 1e-4;
 /// comparable to the quiet noise being measured.
 const NOISE_FRACTION_BITS: u32 = 2;
 
-/// Stored noise samples are clamped to ± this (128 levels): a row's
-/// products then fit `i32` for widths up to 8192 (512² · 8192 = 2³¹),
+/// Stored noise samples are clamped to ± this (about 128 levels): a row's
+/// products then fit `i32` for widths up to 8192 (511² · 8192 < 2³¹ - 1),
 /// and measured blocks are far quieter than the clamp.
-const NOISE_CLAMP: f64 = 512.0;
+const NOISE_CLAMP: f64 = 511.0;
 
 /// The AR neighbourhood of lag `lag`: every (row, column) offset above and
 /// left of a sample, rows top to bottom and columns left to right (the
@@ -643,14 +643,16 @@ impl NoiseStats {
         mix(&mut self.luma_at_chroma, newer.luma_at_chroma);
         for (old, new) in self.bins.iter_mut().zip(&newer.bins) {
             for (o, n) in old.iter_mut().zip(new) {
-                // Bins blend by block count, so a bin this frame did not
-                // measure keeps its strength.
-                let total = o.blocks + weight * n.blocks;
+                // Bins blend by block count, each side weighted as the
+                // counts are, so a bin this frame did not measure keeps its
+                // strength.
+                let (older, newer) = ((1.0 - weight) * o.blocks, weight * n.blocks);
+                let total = older + newer;
                 if total > 0.0 {
-                    o.noise = (o.noise * o.blocks + weight * n.noise * n.blocks) / total;
-                    o.loss = (o.loss * o.blocks + weight * n.loss * n.blocks) / total;
+                    o.noise = (o.noise * older + n.noise * newer) / total;
+                    o.loss = (o.loss * older + n.loss * newer) / total;
                 }
-                o.blocks = (1.0 - weight) * o.blocks + weight * n.blocks;
+                o.blocks = total;
             }
         }
         self.luma_samples = self.luma_samples.max(newer.luma_samples);
@@ -729,6 +731,10 @@ impl NoiseStats {
 /// elimination with partial pivoting, after a small ridge on the diagonal);
 /// `None` when it is singular.
 fn solve(mut matrix: Vec<f64>, mut rhs: Vec<f64>, n: usize) -> Option<Vec<f64>> {
+    if n == 0 {
+        // No unknowns (lag 0): the empty solution.
+        return Some(Vec::new());
+    }
     let scale = (0..n).map(|i| matrix[i * n + i]).fold(0.0, f64::max);
     if scale <= 0.0 {
         return None;
@@ -942,5 +948,45 @@ mod tests {
         for &c in &model.luma_ar[..3] {
             assert!(c.abs() < 0.05, "coefficient {c}");
         }
+    }
+
+    /// Statistics of lag `lag` with a white luma variance `variance` and
+    /// one luma bin of `noise` over `blocks` blocks.
+    fn white(lag: usize, variance: f64, (noise, blocks): (f64, f64)) -> NoiseStats {
+        let mut luma = vec![0.0; correlation_offsets(lag).len()];
+        luma[0] = variance;
+        let mut bins = [[BinStats::default(); INTENSITY_BINS]; 3];
+        bins[0][0] = BinStats {
+            noise,
+            loss: noise,
+            blocks,
+        };
+        NoiseStats {
+            lag,
+            luma_samples: MIN_SAMPLES,
+            luma,
+            chroma: [0, 1].map(|_| vec![0.0; correlation_offsets(lag).len()]),
+            cross: [0, 1].map(|_| vec![0.0; ar_offsets(lag).count() + 1]),
+            luma_at_chroma: variance,
+            bins,
+        }
+    }
+
+    #[test]
+    fn lag_zero_fits_a_model_without_neighbours() {
+        let model = white(0, 4.0, (4.0, 100.0)).model().expect("measured");
+        assert_eq!(model.luma_ar, [] as [f64; 0]);
+        assert!(model.chroma_ar.iter().all(|ar| ar.len() == 1));
+    }
+
+    #[test]
+    fn a_bin_blended_at_full_weight_takes_the_new_strength() {
+        let mut old = white(1, 4.0, (4.0, 100.0));
+        old.blend(&white(1, 4.0, (9.0, 100.0)), 1.0);
+        assert_eq!(old.bins[0][0].noise, 9.0);
+        // At a tenth, a tenth of the way.
+        let mut old = white(1, 4.0, (4.0, 100.0));
+        old.blend(&white(1, 4.0, (14.0, 100.0)), 0.1);
+        assert!((old.bins[0][0].noise - 5.0).abs() < 1e-9);
     }
 }

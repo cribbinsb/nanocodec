@@ -221,14 +221,15 @@ impl HevcBackend {
             (best.1, best.0)
         };
         if let Some(ranking) = ranking {
-            let mut others: Vec<(u8, f32)> = (0..predict::MODES)
-                .map(|m| (m, tried[usize::from(m)]))
-                .filter(|&(m, cost)| m != chosen.0 && cost.is_finite())
-                .collect();
-            others.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // The chosen mode, then the others by cost (a stable sort).
             ranking.clear();
             ranking.push((chosen.0, tried[usize::from(chosen.0)]));
-            ranking.extend(others);
+            ranking.extend(
+                (0..predict::MODES)
+                    .map(|m| (m, tried[usize::from(m)]))
+                    .filter(|&(m, cost)| m != chosen.0 && cost.is_finite()),
+            );
+            ranking[1..].sort_by(|a, b| a.1.total_cmp(&b.1));
         }
         chosen
     }
@@ -343,7 +344,9 @@ impl HevcBackend {
         let src = src
             .sub_view(block.x, block.y, n, n)
             .expect("block inside the picture");
-        let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], n, n, block.size())
+        // The CU's prediction rows are `block.size()` apart; its first
+        // transform block is the top-left n x n of them.
+        let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], block.size(), n, n)
             .expect("CU prediction");
         let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
         let inter_cost = self.dsp.satd(size, &src, &pred) as f32
@@ -624,23 +627,27 @@ impl HevcBackend {
         };
         whole.cost = tree_cost + self.rd_lambda() * (part_bits + self.intra_mode_bits(code));
         // NxN gate (the shared intra gate): a 2Nx2N cost within
-        // `decision.intra_split_lambdas` λ per sample means the block is
-        // already cheap to code; four 4x4 units would add mode bits for
+        // `decision.intra_split_lambdas` λ per sample (times
+        // `decision.intra_split_key_scale` on a key frame) means the block
+        // is already cheap to code; four 4x4 units would add mode bits for
         // little gain.
-        if !try_quarters
-            || !self
-                .tools
-                .intra_nxn
-                .admits(whole.cost, MIN_CU_SAMPLES, self.rd_lambda())
-        {
+        let gate = if self.slice == SliceKind::Intra {
+            self.tools.intra_nxn.scaled(self.tools.intra_nxn_key_scale)
+        } else {
+            self.tools.intra_nxn
+        };
+        if !try_quarters || !gate.admits(whole.cost, MIN_CU_SAMPLES, self.rd_lambda()) {
             return whole;
         }
         let saved = SavedSquare::save(recon, PlaneIndex::Y, (block.x, block.y, block.size()));
+        let levels = self.level_store.borrow().mark();
         let quarters = self.code_quarters(block, mode, source, recon);
         if quarters.cost < whole.cost {
             quarters
         } else {
             saved.restore(recon);
+            // The rejected units' levels are referenced by no unit.
+            self.level_store.borrow_mut().truncate(levels);
             whole
         }
     }

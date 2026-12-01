@@ -130,7 +130,10 @@ impl IntraCut {
             && let Some(&(_, best)) = ranked.first()
         {
             let limit = best * (1.0 + self.band_permille / BAND_UNIT);
-            ranked.retain(|&(_, cost)| cost <= limit);
+            // Sorted, so the band is a prefix; the best stays even where
+            // the limit falls below it (a negative or NaN cost).
+            let within = ranked.partition_point(|&(_, cost)| cost <= limit);
+            ranked.truncate(within.max(1));
         }
         ranked
     }
@@ -163,5 +166,15 @@ mod tests {
         assert_eq!(kept, vec![('x', 5.0)]);
         assert!(!IntraCut::default().is_active());
         assert!(IntraCut::new(0, 1.0).is_active());
+    }
+
+    #[test]
+    fn survivors_keep_the_best_below_zero() {
+        let cut = IntraCut {
+            keep: 0,
+            band_permille: 100.0,
+        };
+        let kept = cut.survivors(vec![('a', -10.0), ('b', -9.5), ('c', 4.0)]);
+        assert_eq!(kept.first().map(|&(m, _)| m), Some('a'));
     }
 }

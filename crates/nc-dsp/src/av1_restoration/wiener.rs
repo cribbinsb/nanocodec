@@ -22,7 +22,7 @@ use super::kernels::RowKernels;
 use super::{AV1_LR_BORDER, AV1_LR_OVERREAD, Av1Wiener};
 
 /// `FILTER_BITS`: the taps of each direction sum to `1 << 7`.
-const FILTER_BITS: u32 = 7;
+pub(super) const FILTER_BITS: u32 = 7;
 /// `InterRound0` of the horizontal pass.
 pub(super) const ROUND0: u32 = 3;
 /// `InterRound1` of the vertical pass.

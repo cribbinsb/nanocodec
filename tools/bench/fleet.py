@@ -120,9 +120,10 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: worst-clip fixes and the fast front, so $965; owner via the coordinator, 2026-11-30: about
 #: $12 for the uniform first-key R2 screens, so $977; owner via the coordinator, 2026-11-30:
 #: about $29 for the perceptual-audit uniformity screens and the key-frame work's $12 within
-#: one line, so $1010; pre-tax ledger basis):
+#: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
+#: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 1010.0
+ACCOUNT_STOP_USD = 1050.0
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 

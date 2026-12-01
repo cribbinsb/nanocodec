@@ -70,7 +70,7 @@ checkasm and 297/297 identity receipts: `docs/handoff/astra-kernels-20261117.md`
 | VVC rectangular DCT-II | `codec_txfm/vvc_forward*.rs` (431) | S A2 N W | HEVC line graphs | in VVC codec_txfm 7.0 / 6.4 | identical to HEVC (nested basis) | Already shared with HEVC |
 | VVC 64 forward | `vvc_tx64/` (351) | S, SIMD only for the 2x2 halve | 2x2 mean, HEVC 32-point, cosine repair | small | approximation glue | Keep (glue) |
 | VVC MTS DST7/DCT8 | `vvc_mts/` (657) | S A2 N W | dense matrix, i16 pairs (`pmaddwd`, `smull+addp`, `dot_i16x8`) | small | VVdeC tables | **Family pattern for dense transforms**; AV2 typed to adopt it |
-| AV2 DCT 4-64 | `av2_txfm/generic.rs`, `paired.rs`, `avx512.rs` | S A2 A5 (forward 16-64) N W | Partial butterfly with i16 column pairs. AVX2 and Ice Lake pack large odd row levels after a signed-word range check and keep the wide fallback. Paired and NEON vector loads reuse the checked input square. Forward scratch covers only the coded column outputs. | AV2 5.8 / 7.3 | integer matrix (35 where HEVC has 36, `av2_txfm/mod.rs:16`), columns first, shifts (1,10)..(3,14) | **Merge with HEVC**: basis table, pass order, shifts, clamps as parameters |
+| AV2 DCT 4-64 | `av2_txfm/generic.rs`, `paired.rs`, `avx512.rs` | S A2 A5 (forward 16-64) N W | Partial butterfly with i16 column pairs. AVX2 and Ice Lake pack large odd row levels after a signed-word range check and keep the wide fallback. Paired and NEON vector loads reuse the checked input square. Forward scratch covers only the coded column outputs. The NEON 32-point and retained 64-point column passes reuse each input group across two odd output dots. | AV2 5.8 / 7.3 | integer matrix (35 where HEVC has 36, `av2_txfm/mod.rs:16`), columns first, shifts (1,10)..(3,14) | **Merge with HEVC**: basis table, pass order, shifts, clamps as parameters |
 | AV2 typed (ADST/FDST/identity) | `av2_txfm/typed.rs`, `typed_lanes.rs` (545) | S A2 N W | dense matrix, i32 broadcast multiplies | small | AVM tables | Keep tables; adopt VVC MTS i16-pair technique |
 | VP9 hybrid (DCT/ADST 8,16) | `vp9_txfm.rs` (566), `vp9_txfm/adst.rs` (551) | **S only** | AV1 graphs with 14-bit `VP9_COSPI_64` | VP9 `transform::forward` (codec crate) 0.6 / 1.1 | same graph as AV1, 14-bit cosines (encoder side: rounding is free) | **Run the DCT half on AV1's SIMD lanes**; SIMD for ADST later |
 | VP9 4x4 DCT/ADST | `nc-vp9/src/hybrid.rs` (235) | S | i32 | small | libvpx | Keep (small) |
@@ -154,7 +154,8 @@ crates, scalar.
 | Paeth (AV1, AV2) | `intra_prediction.rs:397` | AV1 S A2 N W; **AV2 S only** (`av2.rs:240`) | one row per vector | small | identical `paeth()` | **AV2 to use AV1's SIMD** |
 | Filter intra | `intra_prediction/filter.rs`, `av1_intra/` | S A2 N W | 4x2 patch per vector | AV1 0.6 | AV1 only | Keep |
 | H.264 8x8 diagonals | `h264_intra/rows.rs` | S A2 N W (autovec rows) | border + rows | H.264 0.5 | avg2/avg3 on filtered refs | **Merge with VP9 rows** |
-| H.264 4x4 diagonals | `nc-h264/src/intra4x4.rs:146` | **S**, per-sample `dyn Fn` | none | inside `code_intra_4x4_with` 6.7 / | same avg2/avg3 as VP9 side 4 | **Use VP9/H.264 rows module** |
+| H.264 4x4 diagonals | `h264_intra/four.rs`, `four_{x86,neon,wasm}.rs` | S A2 N W | prepared pair/triple table, one shuffle per prediction | in the 4x4 mode costs | same avg2/avg3 as VP9 side 4 | **Use VP9/H.264 rows module** |
+| H.264 4x4 mode costs (all nine SATDs) | `h264_intra/four.rs`, `four/satd_{x86,neon,wasm}.rs` | S A2 A5 N W | one mode per i16 lane, one register per sample position: lookups from the 48-byte border, butterflies between registers, the last stage as a max; AVX-512 gathers with VBMI `vpermi2b` | key 4x4 ranking 16.4 -> 5.7 M (veryfast K1 key, 2026-12-01) | the 4x4 SATD of `pixel`; DC scored on its own | Keep; the pattern (modes across lanes) fits any small-block multi-mode SATD |
 | VP9 D45..D207, TM | `vp9_intra/rows.rs`, `reference.rs` | S A2 N W (autovec) | border + rows | VP9 0.9 / 0.6 | fixed 8 angles; D45 tail and above-right padding differ from H.264 | **Merge with H.264** (padding rule parameter) |
 | H.264 plane, VP9 TM | `nc-h264/src/predict.rs:183`, `vp9_intra/rows.rs:66` | S | | small | unique | Keep |
 | [1 2 1] reference filter | `nc-hevc/src/predict.rs:241`, `nc-vvc/src/intra.rs:280` | S (codec crates) | | in HEVC `intra_refs` 1.6 / 1.8 | identical HEVC/VVC | **Move to nc-dsp, share** |
@@ -248,6 +249,17 @@ shift. The repeated paired whole-decode medians improve 1.04% at
 Main10 and 0.20% at Main12, with confidence intervals spanning zero.
 The same-link 8-bit Pan control is within 0.07%.
 
+### High-bit-depth Arm affine warp (2026-11-30)
+
+The AV1 NEON word warp uses the same rolling vertical row pass as
+the byte AV1/AV2 filters. The first pass uses separate byte and word
+arithmetic, with the word filter's affine phase range checked once
+per tile. The shipping Jetson build uses 1.45% and 1.28% fewer
+cycles on the 30-frame Crowd Main10 and Main12 decode fixtures.
+Both independently decoded streams match. The checked word
+function takes 1.09–1.16× the raw dav1d NEON call on the matched
+interior cases.
+
 ## 6. Loop filters
 
 | Variant | Module (lines) | Tiers | Technique | Hot | Arithmetic | Verdict |
@@ -264,7 +276,7 @@ The same-link 8-bit Pan control is within 0.07%.
 | CDEF | `cdef/` (3497) | S A2 A5 N W | byte constraints; AVX2 paired MAC/Q15 rounding, ICL register tables/GFNI/VNNI | AV1 4.9 / 6.7, AV2 5.3 / 7.2 | AV1 §7.15 = AV2 8-bit | Already shared; NEON `block4_pair` added (2026-11-16, as SIMD128's: two interior 4x4 blocks per call) |
 | SAO | `sao/` (1680) | S A2 A5 N W | byte apply; NEON byte stats | HEVC 2.6 / 2.4, VVC 1.1 / 1.2 | HEVC §8.7.3 = H.266 §8.8.4 | Already shared; spread NEON byte stats |
 | VVC ALF | `vvc_alf/` | S A2 A5(linear row) N(+dot) W | i16 paired `pmaddwd`, ICL 32 independent pixels; other statistics inherit A2 | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
-| AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
+| AV1 LR (Wiener, SGR) | `av1_restoration/` | S A2 A5 N W | dav1d stripe arithmetic with shared border preparation | decoder; encoder when enabled | Wiener separable with one intermediate clamp; SGR uses box statistics | Ice Lake byte Wiener retains 32 output columns of horizontal intermediates in registers for encode and decode |
 
 The shared AV1/AV2 byte CDEF pair uses the same Ice Lake quarter filter
 for both blocks and loads each halo in eight-byte row pairs. It takes
@@ -306,6 +318,7 @@ medians stay within 0.33% and their intervals include zero.
 | Kernel | Tiers | Users | Duplicate of | Verdict |
 |---|---|---|---|---|
 | SAD, SAD x4, grid search, SATD | S A2 A5 (partial, measured) N(+dot) W | all | none | Shared already |
+| `Dsp::hadamard_8x8_tiles` + `HadamardTile8x8` sparse costs (2026-12-01) | S A2 A5 (16-wide quads) N W | H.264 `Intra_16x16` and chroma V/H/DC choice | SATD family (same transform and per-tile normalisation, every coefficient kept) | **Shared**: a sparse prediction's SATD (V: first row, H: first column, DC, H.264 chroma quadrant DC) from one source transform per tile, bit-identical to `Dsp::satd`. Not yet carried to the other codecs (ledger): HEVC/VVC DC, angular 10/26 filter the block's first row/column for luma under 32 (`intra_refs` boundary filter), so only the unfiltered cases are sparse and the mode loop predicts per mode through `SearchRefs::predict_oriented` (transposed horizontals); AV1/AV2 cost each mode by predicting into the reconstruction (`intra_prediction_satd_cached`), VP9 through `vp9_intra_predict` with SSE or SATD: each needs its mode loop restructured, not a kernel swap. The Intra_8x8 nine-mode kernel's V/H/DC (key-kernels fork B) is the same closed form on one tile |
 | variance, sub-pixel variance, `variance_energy` | S A2 A5 N(+dot) W | all | | Shared already |
 | `diff::sse_8x8_row` | S A2 N W | encoder; `Dsp::sse` (2026-11-16) | `variance().sse` per cell | **Shared** SSE kernel: `Dsp::sse` (planes) runs it over whole 8x8 cells and sums the edges, so `convert::sse_row` (S A5 W, A2/NEON scalar) is gone |
 | `diff::reconstruct` (`Dsp::add_residual`, `Dsp::reconstruct_i16`) | S A2 N W | all; VP9 reconstruction (was a scalar loop in `nc-vp9/src/recon.rs`); AV2 encoder and decoder | `constant_add` | **Merged** (2026-11-16): one width-class kernel, prediction in place or from a block, residual rows or a constant, 16-bit saturating add (`I16Lanes::add_sat`); the `reconstruct` module (8 lanes a step at every width) is gone, so AV2 gains 16/32-lane AVX2 rows |

@@ -13,6 +13,7 @@ use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
 use crate::ccso_search;
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
+use crate::cfl::{self, CflBlock};
 use crate::coeff::tcq::{TcqQuantizer, TcqSearch};
 use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff::{LevelCoding, LevelStats};
@@ -22,7 +23,7 @@ use crate::delta_q::SuperblockQindex;
 use crate::entropy::Writer;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
-use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
+use crate::intra_modes::{self, Cfl, Direction, LumaList, Mode, ModeContext};
 use crate::mv_refs::{self, BlockMotion, Candidates, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::{LumaBlock, PreTxSkip};
@@ -175,6 +176,17 @@ impl SplitPolicy {
     }
 }
 
+/// Which chroma-from-luma candidates an intra block tries once the
+/// sequence enables the tool (every allowed intra block codes its flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CflSearch {
+    /// The best signalled slopes.
+    Explicit,
+    /// The best signalled slopes or the implicit fit, whichever predicts
+    /// better for its bits.
+    WithImplicit,
+}
+
 /// The key of a cached luma prediction ([`BlockCoder::cache_luma`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CachedLuma {
@@ -185,6 +197,10 @@ struct CachedLuma {
     /// The reference rank it was predicted from.
     reference: u8,
 }
+
+/// The rank of the primary reference (`ReferenceChoice::single_index`):
+/// the only one the partition planner's statistics measure.
+const PRIMARY_RANK: u8 = 0;
 
 /// How RD-trial rate estimates use the tile's adaptive models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +232,11 @@ pub(crate) struct CoderOptions {
     /// Whether an intra block's winning coding is retried with `ADST_ADST`
     /// where the frame's transform set allows it.
     pub intra_type_retry: bool,
+    /// Chroma from luma (`av2.cfl`): `None` when the sequence disables it.
+    pub cfl: Option<CflSearch>,
+    /// How many times λ x its bits chroma from luma's prediction must gain
+    /// over the flat edge DC before its trial is coded (`av2.cfl_trial_gate`).
+    pub cfl_trial_gate: f64,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
@@ -737,6 +758,16 @@ impl Quantizer {
         quantizer
     }
 
+    /// Whether a `DCT_DCT` transform of `plane` whose residual squared
+    /// error is below [`Self::zero_sse`] is known to quantize to zero
+    /// levels: the bounds assume the flat quantizer (a matrix weight below
+    /// 32 shrinks a step under them) and a lossy one.
+    fn sse_zero_test_applies(&self, plane: PlaneIndex) -> bool {
+        self.zero_test
+            && self.qindex.of(plane).ac != 0
+            && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= transform::FLAT_QM_LEVEL
+    }
+
     /// Quantize at `settings` from now on (a block's own qindex).
     fn configure(&mut self, settings: QuantizerSettings) {
         let QuantizerSettings {
@@ -802,11 +833,7 @@ impl Quantizer {
             .filter(|state| state.tx_type() == Some(tx_type));
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
-            None if self.zero_test
-                && tx_type == TxType::DctDct
-                && qindex.ac != 0
-                && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= 15 =>
-            {
+            None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
                 let sse = prediction_sse
                     .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
                 u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
@@ -890,6 +917,7 @@ impl Quantizer {
                 rate.writer,
                 block,
                 search,
+                qm,
                 coefficients,
                 (levels, plain_eob),
             )
@@ -976,11 +1004,17 @@ impl Quantizer {
             Output::Estimate(change) => {
                 *change += match dequantizer {
                     Dequantizer::Plain => {
-                        transform::estimated_error_change(tx, levels, qindex, coefficients)
+                        transform::estimated_error_change(tx, levels, qindex, qm, coefficients)
                     }
                     Dequantizer::Tcq => transform::estimated_error_from_change(
                         tx,
-                        coeff::tcq::error_change(tx, (levels, stats.eob()), qindex, coefficients),
+                        coeff::tcq::error_change(
+                            tx,
+                            (levels, stats.eob()),
+                            qindex,
+                            qm,
+                            coefficients,
+                        ),
                     ),
                 };
             }
@@ -1114,6 +1148,10 @@ pub(crate) struct BlockCoder {
     /// The engine's exact luma prediction of the block it is about to code
     /// ([`Self::cache_luma`]), reused instead of predicting it again.
     cached_luma: Option<(CachedLuma, u32)>,
+    /// The partition planner's luma SSE of the block it is about to code
+    /// predicted from the primary reference with a whole-sample vector
+    /// ([`Self::cache_planned_luma`]): its position, side, vector and SSE.
+    planned_luma: Option<(CachedLuma, u32)>,
     /// The reference rank the engine is deciding for, and the next inter
     /// block predicts from ([`Self::select_reference`]).
     reference: u8,
@@ -1126,6 +1164,13 @@ pub(crate) struct BlockCoder {
     leaf_choices: LeafChoiceSlots,
     /// Prediction and reconstruction of the current transform.
     tx_prediction: Vec<u8>,
+    /// The chroma-from-luma prediction (U, V) of the block on trial
+    /// ([`Self::choose_cfl`]), which its chroma coding reads.
+    cfl_prediction: Box<[[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]>,
+    /// The chroma-from-luma trial's block scratch and the chosen chroma's
+    /// samples it may restore.
+    cfl_block: Box<CflBlock>,
+    cfl_kept: Box<[[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
     /// One inter transform-type candidate's levels, and the best type's
@@ -1241,12 +1286,16 @@ impl BlockCoder {
             skip_second: Vec::new(),
             compound: crate::prediction::CompoundScratch::default(),
             cached_luma: None,
+            planned_luma: None,
             reference: 0,
             cached_luma_samples: Vec::with_capacity(MAX_PLANE_AREA),
             filter_trial: vec![0; MAX_PLANE_AREA],
             filter_symbols: FilterSymbols::new(),
             leaf_choices: LeafChoiceSlots::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
+            cfl_prediction: Box::new([[0; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]),
+            cfl_block: CflBlock::new(),
+            cfl_kept: Box::new([[0; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]),
             mode_trial: vec![0; MAX_PLANE_AREA],
             type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
             type_best_pixels: vec![0; MAX_PLANE_AREA],
@@ -1465,10 +1514,11 @@ impl BlockCoder {
         self.pool.push(coded);
     }
 
-    /// Code an intra block of side `size` into `recon`, choosing its luma
-    /// and chroma modes and transform layout by rate and distortion.
-    /// # Errors
-    /// Propagates syntax errors.
+    /// Bits the tile's coding holds so far (`CodecBackend::coded_bits`).
+    pub(crate) fn coded_bits(&mut self) -> f64 {
+        self.writer.coded_bits()
+    }
+
     /// The next block replays `choices` (`CodecBackend::replay_leaf_choices`).
     pub fn replay_leaf_choices(&mut self, choices: Av2LeafChoices) {
         self.leaf_choices.replay(choices);
@@ -1479,6 +1529,10 @@ impl BlockCoder {
         self.leaf_choices.coded()
     }
 
+    /// Code an intra block of side `size` into `recon`, choosing its luma
+    /// and chroma modes and transform layout by rate and distortion.
+    /// # Errors
+    /// Propagates syntax errors.
     pub fn encode_intra(
         &mut self,
         (x, y): (usize, usize),
@@ -1512,8 +1566,19 @@ impl BlockCoder {
             };
         let coded =
             self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
-        self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        // Replays rerun the chroma-from-luma trial, so they keep the mode
+        // it was tried against.
         self.leaf_choices.coded_intra((luma, chroma));
+        let (coded, coded_chroma, in_recon) = self.choose_cfl(
+            coded,
+            layout,
+            (x, y),
+            modes,
+            (luma, chroma),
+            in_recon,
+            (source, recon),
+        )?;
+        self.write_intra(&coded, layout, (x, y), modes, (luma, coded_chroma))?;
         self.leaf_choices.coded_layout(layout);
         self.leaf_choices.end_block();
         self.last_inter_skipped = false;
@@ -1536,9 +1601,165 @@ impl BlockCoder {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
+                chroma_from_luma: matches!(coded_chroma, Mode::ChromaFromLuma(_)),
             },
         );
         self.state.motion.commit_intra(x, y, size)
+    }
+
+    /// The chroma-from-luma flag's context of an intra block, where the
+    /// sequence enables the tool and the block may use it.
+    fn cfl_context(&self, (x, y): (usize, usize), block_log2: u32) -> Option<usize> {
+        (self.options.cfl.is_some() && intra_modes::cfl_allowed(block_log2, self.lossless()))
+            .then(|| self.state.cfl_context(x, y))
+    }
+
+    /// The chroma-from-luma candidate of the chroma block at `origin`
+    /// whose luma is final in `recon`: the best by prediction error plus λ
+    /// x its approximate bits, if it passes the trial gate. Leaves the
+    /// block in [`Self::cfl_block`] and an implicit candidate's prediction
+    /// in [`Self::cfl_prediction`].
+    fn cfl_candidate(
+        &mut self,
+        search: CflSearch,
+        context: usize,
+        (origin, side): ((usize, usize), usize),
+        (source, recon): (&Picture, &Picture),
+    ) -> Option<Cfl> {
+        self.cfl_block.fill(recon, origin, side);
+        let block = &self.cfl_block;
+        let dsp = &self.quantizer.dsp;
+        let lambda = self.lambda();
+        let priced = |cfl: Cfl, error: u64| {
+            (
+                error as f64 + lambda * f64::from(intra_modes::cfl_bits(context, cfl)),
+                cfl,
+            )
+        };
+        let found = block.search(dsp, source, origin);
+        let mut best = found
+            .alphas
+            .map(|alphas| priced(Cfl::Explicit(alphas), found.error));
+        if search == CflSearch::WithImplicit {
+            let error =
+                cfl_prediction_error(dsp, block, source, (origin, side), &mut self.cfl_prediction);
+            let implicit = priced(Cfl::Implicit, error);
+            if best.is_none_or(|b| implicit.0 < b.0) {
+                best = Some(implicit);
+            }
+        }
+        let (cost, cfl) = best?;
+        // AV1's rule (`choose_key_cfl`): a trial is coded only where the
+        // prediction improves on the flat edge DC by more than
+        // `av2.cfl_trial_gate` x λ x its bits.
+        let bits_cost = lambda * f64::from(intra_modes::cfl_bits(context, cfl));
+        let gain = found.flat_error as f64 - (cost - bits_cost);
+        (gain > self.options.cfl_trial_gate * bits_cost).then_some(cfl)
+    }
+
+    /// Chroma from luma against the chosen chroma `chroma` of a block whose
+    /// luma is final (`av2.cfl`, `crate::cfl`): the best candidate by
+    /// prediction error plus λ × its approximate bits is coded once, at the
+    /// chroma's own quantisation, and kept if the block's estimated bits
+    /// and chroma distortion cost less than the chosen chroma's. Returns
+    /// the coding, its chroma mode and whether its samples are in `recon`
+    /// (always, once a trial ran).
+    #[allow(clippy::too_many_arguments, reason = "the intra coding's state")]
+    fn choose_cfl(
+        &mut self,
+        mut coded: Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        modes: ModeContext,
+        (luma, chroma): (Mode, Mode),
+        in_recon: bool,
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<(Coded, Mode, bool)> {
+        let Some(search) = self.options.cfl else {
+            return Ok((coded, chroma, in_recon));
+        };
+        let Some(context) = self.cfl_context((x, y), layout.block_log2) else {
+            return Ok((coded, chroma, in_recon));
+        };
+        if self.lossless() || self.random.is_some() {
+            return Ok((coded, chroma, in_recon));
+        }
+        let size = 1 << layout.block_log2;
+        if !in_recon {
+            store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
+        }
+        let side = 1 << layout.plane_log2(CHROMA[0]);
+        let origin = plane_origin(CHROMA[0], (x, y));
+        let Some(cfl) = self.cfl_candidate(search, context, (origin, side), (source, recon)) else {
+            return Ok((coded, chroma, true));
+        };
+        let block = &self.cfl_block;
+        let dsp = &self.quantizer.dsp;
+        let lambda = self.lambda();
+        if cfl != Cfl::Implicit {
+            let [u, v] = &mut *self.cfl_prediction;
+            block.predict(cfl, [&mut u[..], &mut v[..]]);
+        }
+        // The chosen chroma's samples, to restore if chroma from luma loses.
+        let mut kept_error = 0;
+        for (samples, plane) in self.cfl_kept.iter_mut().zip(CHROMA) {
+            let index = PlaneIndex::ALL[plane];
+            let view = recon.plane(index).view();
+            for (row, out) in samples.chunks_exact_mut(side).take(side).enumerate() {
+                out.copy_from_slice(&view.row(origin.1 + row)[origin.0..origin.0 + side]);
+            }
+            kept_error += sse(dsp, source, index, origin, side, &samples[..side * side]);
+        }
+        let kept_bits = self.trial_bits(x, y, size, |coder| {
+            coder.write_intra(&coded, layout, (x, y), modes, (luma, chroma))
+        })?;
+        let quantisation = if self.trellises(CHROMA[0], Quantisation::Final) {
+            Quantisation::Final
+        } else {
+            Quantisation::Plain
+        };
+        let mut trial = self.take_coded(layout);
+        let mut trial_error = 0;
+        for plane in CHROMA {
+            trial_error += self.code_intra_plane::<true, false>(
+                &mut trial,
+                layout,
+                plane,
+                (Mode::ChromaFromLuma(cfl), TxType::DctDct),
+                (x, y),
+                (source, recon),
+                quantisation,
+            )?;
+        }
+        let mut chosen = self.take_coded(layout);
+        copy_chroma_levels(&mut chosen, &coded);
+        copy_chroma_levels(&mut coded, &trial);
+        let cfl_mode = Mode::ChromaFromLuma(cfl);
+        let trial_bits = self.trial_bits(x, y, size, |coder| {
+            coder.write_intra(&coded, layout, (x, y), modes, (luma, cfl_mode))
+        })?;
+        // Unweighted chroma error, as the intra chroma mode decision weighs it.
+        let wins =
+            trial_error as f64 + lambda * trial_bits < kept_error as f64 + lambda * kept_bits;
+        let mode = if wins {
+            cfl_mode
+        } else {
+            copy_chroma_levels(&mut coded, &chosen);
+            for (samples, plane) in self.cfl_kept.iter().zip(CHROMA) {
+                store(
+                    &self.quantizer.dsp,
+                    recon,
+                    PlaneIndex::ALL[plane],
+                    origin,
+                    side,
+                    &samples[..side * side],
+                );
+            }
+            chroma
+        };
+        self.recycle(trial);
+        self.recycle(chosen);
+        Ok((coded, mode, true))
     }
 
     /// Compare the eligible layout and mode trials and return the winner.
@@ -1675,12 +1896,16 @@ impl BlockCoder {
             left: None,
             block_log2,
         };
+        // Neighbour contexts are taken as empty: no chroma from luma either.
+        let cfl_context = (self.options.cfl.is_some()
+            && intra_modes::cfl_allowed(block_log2, lossless))
+        .then_some(0);
         let mut result = intra_modes::write_block(
             &mut self.writer,
             lossless,
             no_neighbours,
             Mode::Dc,
-            Mode::Dc,
+            (Mode::Dc, cfl_context),
         );
         if result.is_ok() && !lossless {
             result = tx_partition::write(&mut self.writer, block_log2, false, false);
@@ -2447,15 +2672,21 @@ impl BlockCoder {
                 tx: position,
                 side: tx.width(),
             };
-            intra_edges::predict(
-                recon.plane(index),
-                &self.state,
-                target,
-                mode,
-                &self.quantizer.dsp,
-                &mut self.edges,
-                predicted,
-            );
+            if let Mode::ChromaFromLuma(_) = mode {
+                // One chroma transform covers the block (`Layout`); the
+                // trial predicted it ([`Self::choose_cfl`]).
+                predicted.copy_from_slice(&self.cfl_prediction[plane - 1][..area]);
+            } else {
+                intra_edges::predict(
+                    recon.plane(index),
+                    &self.state,
+                    target,
+                    mode,
+                    &self.quantizer.dsp,
+                    &mut self.edges,
+                    predicted,
+                );
+            }
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
             let mut code_transform = |reconstructed: &mut PlaneViewMut<'_>| -> Result<LevelStats> {
                 let mut stats = self.quantizer.code(
@@ -2553,7 +2784,14 @@ impl BlockCoder {
         self.ccso_flags((x, y));
         self.write_delta_q(size, false)?;
         let lossless = self.lossless();
-        intra_modes::write_block(&mut self.writer, lossless, modes, luma, chroma)?;
+        let cfl_context = self.cfl_context((x, y), layout.block_log2);
+        intra_modes::write_block(
+            &mut self.writer,
+            lossless,
+            modes,
+            luma,
+            (chroma, cfl_context),
+        )?;
         if !lossless {
             tx_partition::write(&mut self.writer, layout.block_log2, false, layout.split())?;
         }
@@ -2627,17 +2865,17 @@ impl BlockCoder {
         Ok(())
     }
 
-    /// Code an inter block of side `size` predicted with `mv` (row, column;
-    /// eighth-pel luma) into `recon`, choosing the transform layout and
-    /// dropping the residual when that is cheaper.
-    /// # Errors
-    /// Propagates prediction and syntax errors.
     /// Code the next [`Self::encode_inter`] block without a residual (a
     /// repeat frame's copy of its reference, `hold.rs` "Repeat frames").
     pub fn skip_next_inter(&mut self) {
         self.skip_next = true;
     }
 
+    /// Code an inter block of side `size` predicted with `mv` (row, column;
+    /// eighth-pel luma) into `recon`, choosing the transform layout and
+    /// dropping the residual when that is cheaper.
+    /// # Errors
+    /// Propagates prediction and syntax errors.
     pub fn encode_inter(
         &mut self,
         (x, y): (usize, usize),
@@ -2728,6 +2966,7 @@ impl BlockCoder {
                 filter: Some(block.filter),
                 skip_mode: matches!(block.signal, Signal::Skip { .. }),
                 reference: block.reference,
+                chroma_from_luma: false,
             },
         );
         match chosen {
@@ -2836,6 +3075,9 @@ impl BlockCoder {
                 return Ok(None);
             }
             let index = random.below(u64::from(candidates.max_drl_bits) + 1) as usize;
+            if !codable_pair(candidates.pair(index)) {
+                return Ok(None);
+            }
             let block = skip_block(index);
             let sse = self.predict_skip_mode(&block, source, reference)?;
             return Ok(Some((block, sse)));
@@ -2846,7 +3088,7 @@ impl BlockCoder {
         let single_cost = self.prediction_cost(single, single_sse)?;
         let mut best = (single_cost, None);
         let ranked = usize::from(candidates.count).min(ranked);
-        for index in 0..ranked {
+        for index in (0..ranked).filter(|&index| codable_pair(candidates.pair(index))) {
             let block = skip_block(index);
             // Every plane's error and the bits only add to the luma error:
             // a luma error already at the best cost cannot win.
@@ -3121,17 +3363,15 @@ impl BlockCoder {
     /// Use the same SSE bound as the quantizer before allocating codings
     /// for a residual already known to have zero levels.
     fn inter_zero_from_sse(&self, layout: Layout, plane_sse: [u64; 3], luma_skipped: bool) -> bool {
-        self.quantizer.zero_test
-            && plane_sse.into_iter().enumerate().all(|(plane, sse)| {
-                if plane == LUMA && luma_skipped {
-                    return true;
-                }
-                let tx = layout.tx(plane);
-                let qindex = self.quantizer.qindex.of(PlaneIndex::ALL[plane]);
-                tx.log2() == layout.plane_log2(plane)
-                    && qindex.ac != 0
-                    && sse < self.quantizer.zero_sse[plane][tx.index()]
-            })
+        plane_sse.into_iter().enumerate().all(|(plane, sse)| {
+            if plane == LUMA && luma_skipped {
+                return true;
+            }
+            let tx = layout.tx(plane);
+            tx.log2() == layout.plane_log2(plane)
+                && self.quantizer.sse_zero_test_applies(PlaneIndex::ALL[plane])
+                && sse < self.quantizer.zero_sse[plane][tx.index()]
+        })
     }
 
     /// Chroma squared error `sse` in luma units for the block decisions.
@@ -3937,6 +4177,26 @@ impl BlockCoder {
                 return Ok(chosen);
             }
         };
+        let plane_sse = self.predict_known(reference, source, filter, (x, y), size, mv)?;
+        Ok((filter, plane_sse))
+    }
+
+    /// Predict every plane of the inter block into `self.prediction` with
+    /// `filter`, returning each plane's prediction error. Luma the engine
+    /// already predicted and measured is not measured again: its cached
+    /// exact prediction ([`Self::cache_luma`], taken without a copy), or a
+    /// whole-sample primary prediction inside the reference, which is the
+    /// plain copy of the reference block the planner measured
+    /// ([`Self::cache_planned_luma`]; `prediction::predict_into`).
+    fn predict_known(
+        &mut self,
+        reference: &Picture,
+        source: &Picture,
+        filter: InterpFilter,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+    ) -> Result<[u64; 3]> {
         let key = CachedLuma {
             position: (x, y),
             size,
@@ -3944,12 +4204,12 @@ impl BlockCoder {
             filter,
             reference: self.reference,
         };
-        let known_luma_sse = self
+        let cached_sse = self
             .cached_luma
             .take()
             .filter(|(cached, _)| *cached == key)
             .map(|(_, sse)| u64::from(sse));
-        if known_luma_sse.is_some() {
+        let known_luma_sse = if cached_sse.is_some() {
             // The cache becomes the luma prediction (no copy); the old
             // prediction buffer takes the next block's cache.
             std::mem::swap(&mut self.prediction[LUMA], &mut self.cached_luma_samples);
@@ -3962,9 +4222,11 @@ impl BlockCoder {
                 mv,
                 &[PlaneIndex::U, PlaneIndex::V],
             )?;
+            cached_sse
         } else {
             self.predict(reference, filter, (x, y), size, mv, &PlaneIndex::ALL)?;
-        }
+            self.planned_luma_sse(reference, (x, y), size, mv)
+        };
         let plane_sse = prediction_distortion(
             &self.quantizer.dsp,
             source,
@@ -3973,7 +4235,72 @@ impl BlockCoder {
             &self.prediction,
             known_luma_sse,
         );
-        Ok((filter, plane_sse))
+        debug_assert_eq!(
+            plane_sse,
+            prediction_distortion(
+                &self.quantizer.dsp,
+                source,
+                (x, y),
+                size,
+                &self.prediction,
+                None
+            )
+        );
+        Ok(plane_sse)
+    }
+
+    /// The planner's luma SSE of the block at `(x, y)` of side `size` with
+    /// vector `mv`, when its prediction is the copy of the primary
+    /// reference's block the planner measured: a whole-sample vector to a
+    /// block inside the reference (outside it, prediction extends the edge).
+    fn planned_luma_sse(
+        &mut self,
+        reference: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+    ) -> Option<u64> {
+        let (planned, sse) = self.planned_luma.take()?;
+        if planned.position != (x, y)
+            || planned.size != size
+            || planned.mv != mv
+            || self.reference != planned.reference
+            || mv.0 % LUMA_WHOLE_SAMPLE != 0
+            || mv.1 % LUMA_WHOLE_SAMPLE != 0
+        {
+            return None;
+        }
+        let luma = reference.plane(PlaneIndex::Y);
+        let left = x as i64 + i64::from(mv.1 / LUMA_WHOLE_SAMPLE);
+        let top = y as i64 + i64::from(mv.0 / LUMA_WHOLE_SAMPLE);
+        let inside = left >= 0
+            && top >= 0
+            && left + size as i64 <= luma.width() as i64
+            && top + size as i64 <= luma.height() as i64;
+        inside.then_some(u64::from(sse))
+    }
+
+    /// Keep the partition planner's luma SSE of the block at `(x, y)` of
+    /// side `size`, predicted from the primary reference with the
+    /// whole-sample vector `mv`, for the block's coding
+    /// ([`Self::planned_luma_sse`] says when it applies).
+    pub fn cache_planned_luma(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        sse: u32,
+    ) {
+        // Every filter predicts a whole-sample vector alike, so the key's
+        // filter is a placeholder that `planned_luma_sse` does not read.
+        let key = CachedLuma {
+            position: (x, y),
+            size,
+            mv,
+            filter: InterpFilter::Regular,
+            reference: PRIMARY_RANK,
+        };
+        self.planned_luma = Some((key, sse));
     }
 
     /// Keep the engine's exact luma prediction of the block at `(x, y)` with
@@ -4024,22 +4351,8 @@ impl BlockCoder {
         mv: (i32, i32),
         context: usize,
     ) -> Result<(InterpFilter, [u64; 3])> {
-        self.predict(
-            reference,
-            InterpFilter::Regular,
-            (x, y),
-            size,
-            mv,
-            &PlaneIndex::ALL,
-        )?;
-        let mut plane_sse = prediction_distortion(
-            &self.quantizer.dsp,
-            source,
-            (x, y),
-            size,
-            &self.prediction,
-            None,
-        );
+        let mut plane_sse =
+            self.predict_known(reference, source, InterpFilter::Regular, (x, y), size, mv)?;
         let bits = self.filter_symbols.bits(&self.writer, context);
         let symbol_cost = |filter: InterpFilter| {
             let symbol = InterpFilter::SWITCHABLE
@@ -4084,14 +4397,16 @@ impl BlockCoder {
             sse as f64 + psy
         };
         let regular_distortion = distortion(plane_sse[LUMA], &self.prediction[LUMA]);
-        let mut best = (
+        let regular_rate = lambda * symbol_cost(InterpFilter::Regular);
+        let mut best = nc_encoder::InterpFilterSearch::new(
             InterpFilter::Regular,
-            plane_sse[LUMA],
-            regular_distortion + lambda * symbol_cost(InterpFilter::Regular),
+            regular_distortion + regular_rate,
+            regular_distortion,
+            search.max_gain,
         );
+        let mut luma_sse = plane_sse[LUMA];
         for &candidate in search.candidates {
-            let extra_rate = lambda * (symbol_cost(candidate) - symbol_cost(InterpFilter::Regular));
-            if regular_distortion * search.max_gain <= extra_rate {
+            if !best.worth_trying(lambda * symbol_cost(candidate) - regular_rate) {
                 continue;
             }
             let trial = &mut self.filter_trial[..size * size];
@@ -4114,12 +4429,12 @@ impl BlockCoder {
                 trial,
             );
             let cost = distortion(sse, trial) + lambda * symbol_cost(candidate);
-            if cost < best.2 {
-                best = (candidate, sse, cost);
+            if best.offer(candidate, cost) {
+                luma_sse = sse;
                 self.prediction[LUMA].copy_from_slice(trial);
             }
         }
-        let (filter, luma_sse, _) = best;
+        let filter = best.best();
         if filter != InterpFilter::Regular {
             self.predict(reference, filter, (x, y), size, mv, &CHROMA_PLANES)?;
             plane_sse = prediction_distortion(
@@ -4420,6 +4735,11 @@ pub(crate) fn choose_signalling(
     candidates: Candidates,
     mv: (i32, i32),
 ) -> Option<(InterMode, usize)> {
+    // A vector beyond the stored range (a clamped list entry in a very wide
+    // picture, `mv_refs::is_storable`) cannot be coded.
+    if !mv_refs::is_storable(mv) {
+        return None;
+    }
     let mut best = if mv == (0, 0) {
         Some((InterMode::Global, 0))
     } else {
@@ -4453,6 +4773,12 @@ pub(crate) fn choose_signalling(
             (mv.0 - v.0).abs() + (mv.1 - v.1).abs()
         })
         .map(|index| (InterMode::New, index))
+}
+
+/// Whether skip mode can code `pair`: both vectors within the stored range
+/// (`mv_refs::is_storable`).
+fn codable_pair(pair: mv_refs::Pair) -> bool {
+    mv_refs::is_storable(pair.0) && mv_refs::is_storable(pair.1)
 }
 
 /// Whether both components of an eighth-sample vector are whole quarter
@@ -4675,6 +5001,34 @@ fn prediction_distortion(
     })
 }
 
+/// The squared error of the implicit chroma-from-luma prediction of
+/// `block` (chroma origin and side) over both planes, leaving the
+/// prediction in `prediction`.
+fn cfl_prediction_error(
+    dsp: &Dsp,
+    block: &CflBlock,
+    source: &Picture,
+    (origin, side): ((usize, usize), usize),
+    prediction: &mut [[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2],
+) -> u64 {
+    let [u, v] = prediction;
+    block.predict(Cfl::Implicit, [&mut u[..], &mut v[..]]);
+    prediction
+        .iter()
+        .zip(CHROMA)
+        .map(|(samples, plane)| {
+            sse(
+                dsp,
+                source,
+                PlaneIndex::ALL[plane],
+                origin,
+                side,
+                &samples[..side * side],
+            )
+        })
+        .sum()
+}
+
 /// Copy the chroma levels of `chroma` into `coded`: all that pricing a
 /// trial coding reads.
 fn copy_chroma_levels(coded: &mut Coded, chroma: &Coded) {
@@ -4702,5 +5056,46 @@ fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Coded) {
             &mut chroma.coefficients[plane],
         );
         coded.estimated[plane] = chroma.estimated[plane].take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quantizer(qm_levels: [u8; 2]) -> Quantizer {
+        let rounding = PlaneRounding {
+            luma: [transform::Rounding::uniform(transform::ROUNDING_Q7_ONE / 2); TxSize::ALL.len()],
+            chroma: [transform::Rounding::uniform(transform::ROUNDING_Q7_ONE / 2);
+                TxSize::ALL.len()],
+        };
+        let settings = QuantizerSettings {
+            qindex: PlaneQindex::new(120, QuantDeltas::NONE),
+            trim: None,
+            trellis: None,
+            parity_hiding: None,
+            tcq: None,
+        };
+        Quantizer::new(120, rounding, settings, true, None, qm_levels)
+    }
+
+    /// The SSE zero bounds assume flat steps: a plane under a non-flat
+    /// matrix (weights below 32 shrink steps) must not take the shortcut,
+    /// whichever path asks (the quantizer's or the inter trial's).
+    #[test]
+    fn sse_zero_test_needs_a_flat_plane() {
+        let flat = transform::FLAT_QM_LEVEL;
+        let both = quantizer([flat, flat]);
+        assert!(
+            PlaneIndex::ALL
+                .iter()
+                .all(|&p| both.sse_zero_test_applies(p))
+        );
+        let luma_matrix = quantizer([4, flat]);
+        assert!(!luma_matrix.sse_zero_test_applies(PlaneIndex::Y));
+        assert!(luma_matrix.sse_zero_test_applies(PlaneIndex::U));
+        let chroma_matrix = quantizer([flat, 4]);
+        assert!(chroma_matrix.sse_zero_test_applies(PlaneIndex::Y));
+        assert!(!chroma_matrix.sse_zero_test_applies(PlaneIndex::V));
     }
 }

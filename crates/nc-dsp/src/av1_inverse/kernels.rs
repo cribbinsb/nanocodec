@@ -120,15 +120,23 @@ pub(crate) mod scalar {
         dst: &mut [u8],
         stride: usize,
     ) {
+        use super::super::generic::{inverse_add_passes, outlined_column_pass, outlined_row_pass};
         // SAFETY: scalar lanes need no ISA; one lane divides every side.
+        // Each pass is one shared out-of-line copy per transform length:
+        // the scalar reference is not a speed path.
         unsafe {
-            super::super::generic::inverse_add::<i32, C, W, H>(
+            inverse_add_passes::<C, u8, W, H>(
                 vertical,
                 horizontal,
                 coeffs,
                 nonzero_rows,
                 dst,
                 stride,
+                255,
+                (
+                    outlined_row_pass::<i32, C, 16, W>,
+                    outlined_column_pass::<i32, u8, 16, H>,
+                ),
             );
         }
     }

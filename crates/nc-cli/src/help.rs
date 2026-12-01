@@ -345,51 +345,9 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "CSV of each layer picture's size, bytes and MD5.",
             ),
             opt(
-                "--filter-stats",
-                "FILE",
-                "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role; \"given\": [units, off, unchanged] of the searched units by their own last outcomes (off at the last 1, 2, 4 searches, on, unchanged) and content (quiet: mostly coded without residual).",
-            ),
-            opt(
-                "--label-dump",
-                "DIR",
-                "Decision labels for learned models: per superblock its inputs and coded cost, per searched node every candidate's coded cost and time, as .npy columns (docs/analysis/nn-dataset-schema.md). The stream is unchanged; encoding is slower.",
-            ),
-            opt(
-                "--label-tool",
-                "NAME:PARAM=VALUE[,...]",
-                "With --label-dump: also code every superblock with these parameters on top of the preset's, the rest of the frame as the preset codes it, recording its J and time (sb/tool_cost, sb/tool_ns); repeatable. Engine decision./planner. parameters, or the codec's per-superblock ones.",
-            ),
-            opt(
                 "--spatial-stats",
                 "FILE",
                 "JSON summary of per-layer bytes, rates and references.",
-            ),
-            opt(
-                "--qp-replay",
-                "FILE",
-                "With --bitrate: impose these quantisers on rate control's plan, by frame.",
-            ),
-            opt(
-                "--key-offsets",
-                "FILE",
-                "QP offsets per 8x8 luma cell imposed on key frames, by input frame (an oracle: \
-                 `frame N`, then one line of offsets per cell row).",
-            ),
-            opt(
-                "--partition-record",
-                "FILE",
-                "Every inter superblock's coded partition (an oracle: the transplant log).",
-            ),
-            opt(
-                "--partition-replay",
-                "FILE",
-                "Code a --partition-record log's partitions in place of the plan, without the RD \
-                 partition search (an oracle: the partition transplant).",
-            ),
-            opt(
-                "--analysis-log",
-                "FILE",
-                "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
             ),
             opt(
                 "--simulate-loss",
@@ -400,6 +358,57 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
         ],
     },
 ];
+
+/// The encoder's research and oracle options: read and kept working for the project's own
+/// tools (learned-model labels, oracle replays, analysis dumps), but not printed by `help`
+/// nor on the site's command-line page; `nanocodec help --developer` lists them.
+const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
+    title: "Research and oracles (developer options)",
+    options: &[
+        opt(
+            "--filter-stats",
+            "FILE",
+            "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role; \"given\": [units, off, unchanged] of the searched units by their own last outcomes (off at the last 1, 2, 4 searches, on, unchanged) and content (quiet: mostly coded without residual).",
+        ),
+        opt(
+            "--label-dump",
+            "DIR",
+            "Decision labels for learned models: per superblock its inputs and coded cost, per searched node every candidate's coded cost and time, as .npy columns (docs/analysis/nn-dataset-schema.md). The stream is unchanged; encoding is slower.",
+        ),
+        opt(
+            "--label-tool",
+            "NAME:PARAM=VALUE[,...]",
+            "With --label-dump: also code every superblock with these parameters on top of the preset's, the rest of the frame as the preset codes it, recording its J and time (sb/tool_cost, sb/tool_ns); repeatable. Engine decision./planner. parameters, or the codec's per-superblock ones.",
+        ),
+        opt(
+            "--qp-replay",
+            "FILE",
+            "With --bitrate: impose these quantisers on rate control's plan, by frame.",
+        ),
+        opt(
+            "--key-offsets",
+            "FILE",
+            "QP offsets per 8x8 luma cell imposed on key frames, by input frame (an oracle: \
+                 `frame N`, then one line of offsets per cell row).",
+        ),
+        opt(
+            "--partition-record",
+            "FILE",
+            "Every inter superblock's coded partition (an oracle: the transplant log).",
+        ),
+        opt(
+            "--partition-replay",
+            "FILE",
+            "Code a --partition-record log's partitions in place of the plan, without the RD \
+                 partition search (an oracle: the partition transplant).",
+        ),
+        opt(
+            "--analysis-log",
+            "FILE",
+            "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
+        ),
+    ],
+}];
 
 /// Every command, in the order `nanocodec help` prints them.
 pub const COMMANDS: &[CommandDoc] = &[
@@ -633,9 +642,19 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         name: "help",
         about: "Print this help.",
-        groups: &[],
+        groups: &[GroupDoc {
+            title: "Options",
+            options: &[opt(
+                "--developer",
+                "",
+                "Print the developer options instead: research and oracle options of the project's own tools.",
+            )],
+        }],
     },
 ];
+
+/// The developer options of each command (not in `help` or on the site).
+pub const DEVELOPER: &[(&str, &[GroupDoc])] = &[("encode", ENCODE_DEVELOPER_GROUPS)];
 
 /// `nanocodec help`: every command with its grouped options.
 pub fn text() -> String {
@@ -644,15 +663,31 @@ pub fn text() -> String {
     );
     for command in COMMANDS {
         let _ = write!(out, "\nnanocodec {}: {}\n", command.name, command.about);
-        for group in command.groups {
-            let _ = writeln!(out, "  {}", group.title);
-            for option in group.options {
-                let usage = format!("{} {}", option.flag, option.value);
-                let _ = writeln!(out, "    {:<40} {}", usage.trim_end(), option.help);
-            }
-        }
+        write_groups(&mut out, command.groups);
     }
     out
+}
+
+/// `nanocodec help --developer`: the developer options of each command.
+pub fn developer_text() -> String {
+    let mut out = String::from(
+        "Developer options: research and oracle options of the project's own tools, kept working\nbut not part of the documented interface.\n",
+    );
+    for (command, groups) in DEVELOPER {
+        let _ = write!(out, "\nnanocodec {command}:\n");
+        write_groups(&mut out, groups);
+    }
+    out
+}
+
+fn write_groups(out: &mut String, groups: &[GroupDoc]) {
+    for group in groups {
+        let _ = writeln!(out, "  {}", group.title);
+        for option in group.options {
+            let usage = format!("{} {}", option.flag, option.value);
+            let _ = writeln!(out, "    {:<40} {}", usage.trim_end(), option.help);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -707,6 +742,7 @@ mod tests {
         COMMANDS
             .iter()
             .flat_map(|c| c.groups)
+            .chain(DEVELOPER.iter().flat_map(|(_, groups)| *groups))
             .flat_map(|g| g.options)
             .map(|o| o.flag)
             .chain(TOP_LEVEL_FLAGS.iter().copied())
@@ -737,6 +773,28 @@ mod tests {
             unread.is_empty(),
             "flags in help.rs no parser reads: {unread:?}"
         );
+    }
+
+    #[test]
+    fn developer_options_are_listed_apart_from_the_public_help() {
+        let public = text();
+        let developer = developer_text();
+        for option in DEVELOPER
+            .iter()
+            .flat_map(|(_, g)| *g)
+            .flat_map(|g| g.options)
+        {
+            assert!(
+                !public.contains(option.flag),
+                "{} is in `help`",
+                option.flag
+            );
+            assert!(
+                developer.contains(option.flag),
+                "{} is not in --developer",
+                option.flag
+            );
+        }
     }
 
     fn json_string(text: &str) -> String {

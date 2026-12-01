@@ -38,7 +38,10 @@ vvc.angular_candidates = 5
 vvc.chroma_search_inter = 0
 vvc.coarse_inter_intra = 1
 vvc.fast_forward = 1
-vvc.pre_transform_zero_scale = 2
+# Exact zero bound (1x), as veryslow: the shared zero-bound rule (2026-12-01). nceval.quick
+# 2026-12-01 --unify, k 0.101: IMPROVES (mean +0.18, UB +0.29 below +0.30; dJ +0.09 %,
+# CPU +0.82 % c8i / +0.98 % c8g).
+vvc.pre_transform_zero_scale = 1
 vvc.rd_candidates = 10
 vvc.sao_search_interval = 1
 # Layer propagation (the Default's flat-stream form, docs/handoff/temporal-lambda.md)

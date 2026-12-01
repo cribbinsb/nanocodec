@@ -7,7 +7,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::cfl_sse::predict_sample;
+use nc_dsp::cfl_sse::{MAX_ALPHA, predict_sample};
 use nc_encoder::Block;
 
 use crate::predict::dc_value;
@@ -80,7 +80,7 @@ impl ChromaFromLuma {
                 .region(x as isize, y as isize, w, h)
                 .expect("chroma block inside the source");
             let (dc_sse, best_sse, best_alpha) =
-                dsp.cfl_best_alpha(&src, &result.ac[..area], result.dc[p]);
+                dsp.cfl_best_alpha(&src, &result.ac[..area], result.dc[p], MAX_ALPHA);
             result.improvement += u64::from(dc_sse - best_sse);
             result.alpha[p] = best_alpha;
         }
@@ -159,7 +159,6 @@ fn sign(alpha: i8) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_dsp::cfl_sse::MAX_ALPHA;
 
     #[test]
     fn subsampling_mean_and_opposite_slopes() {

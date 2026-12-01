@@ -44,7 +44,7 @@ use super::inverse_lanes::InverseLanes;
 use super::inverse_lanes::NARROW_INVERSE_L1_LIMIT;
 use super::{COSPI_12, dct};
 use crate::av1_inverse::generic::{
-    Clamped, PRESCALE_I32_CAP, as_clamped, as_clamped_mut, clamp_bits,
+    PRESCALE_I32_CAP, StageBounds, as_range_clamped, as_range_clamped_mut, clamp_bits,
 };
 use crate::av1_inverse::one_d::{iadst8, iadst16, identity};
 use crate::av1_inverse::{Av1TxSize, Kernel1d};
@@ -144,7 +144,7 @@ impl NarrowPixel for u16 {
 /// exact only inside the L1 limit (the [`InverseLanes`] arithmetic wraps),
 /// plus the loads, stores and shuffles the pass drivers need. Lanes come in
 /// groups of [`GROUP`] (128-bit halves), and shuffles stay within a group.
-pub(crate) trait NarrowLanes: InverseLanes {
+pub(crate) trait NarrowLanes: InverseLanes<Range = ()> {
     /// Transforms per batch: [`GROUP`] or `2 * GROUP`.
     const LANES: usize;
     /// Per-lane L1 norms, saturating.
@@ -191,56 +191,53 @@ pub(crate) trait NarrowLanes: InverseLanes {
     /// (AVX2) overrides this with a function compiled for it: without that,
     /// every intrinsic of the 32-bit graph was an out-of-line call (3,060 in
     /// one 32x32 row fallback; a dense 32x32 inverse took 29.6 us instead of
-    /// 0.27 us on Zen 5).
-    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize, const H: usize>(
+    /// 0.27 us on Zen 5). Only the transform length `W` is a constant: the
+    /// block `size` is a run-time value, so one copy of the fallback graph
+    /// serves every height (a const height built it once per block size).
+    fn wide_rows<C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
         inverse: Inverse,
         coeffs: &[C],
         r0: usize,
+        size: Av1TxSize,
     ) -> [Self; W] {
-        outlined_rows::<Self, C, S, W, H>(inverse, coeffs, r0)
+        outlined_rows::<Self, C, S, W>(inverse, coeffs, r0, size)
     }
-    /// [`wide_column_batch`], out of line; as [`Self::wide_rows`].
-    fn wide_columns<S: NarrowPixel, const W: usize, const H: usize>(
+    /// [`wide_column_batch`], out of line; as [`Self::wide_rows`], with the
+    /// row buffer's stride (the block width) at run time.
+    fn wide_columns<S: NarrowPixel, const H: usize>(
         vertical: Kernel1d,
-        rows: &[i16],
+        rows: (&[i16], usize),
         live_rows: usize,
         c0: usize,
-        dst: &mut [S],
-        stride: usize,
+        dst: (&mut [S], usize),
         max_val: i32,
     ) {
-        outlined_columns::<Self, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
+        outlined_columns::<Self, S, H>(vertical, rows, live_rows, c0, dst, max_val);
     }
 }
 
 /// [`NarrowLanes::wide_rows`] for ISAs enabled for the whole build.
 #[inline(never)]
-fn outlined_rows<
-    V: NarrowLanes,
-    C: NarrowCoefficient,
-    S: NarrowPixel,
-    const W: usize,
-    const H: usize,
->(
+fn outlined_rows<V: NarrowLanes, C: NarrowCoefficient, S: NarrowPixel, const W: usize>(
     inverse: Inverse,
     coeffs: &[C],
     r0: usize,
+    size: Av1TxSize,
 ) -> [V; W] {
-    wide_row_batch::<V, C, S, W, H>(inverse, coeffs, r0)
+    wide_row_batch::<V, C, S, W>(inverse, coeffs, r0, size)
 }
 
 /// [`NarrowLanes::wide_columns`] for ISAs enabled for the whole build.
 #[inline(never)]
-fn outlined_columns<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
+fn outlined_columns<V: NarrowLanes, S: NarrowPixel, const H: usize>(
     vertical: Kernel1d,
-    rows: &[i16],
+    rows: (&[i16], usize),
     live_rows: usize,
     c0: usize,
-    dst: &mut [S],
-    stride: usize,
+    dst: (&mut [S], usize),
     max_val: i32,
 ) {
-    wide_column_batch::<V, S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
+    wide_column_batch::<V, S, H>(vertical, rows, live_rows, c0, dst, max_val);
 }
 
 /// The largest input L1 norm for which every node of `kind`'s `n`-point
@@ -271,7 +268,7 @@ pub(super) const IDENTITY32_L1_LIMIT: u16 = 8_191;
 /// The 8-, 16-, 32- or 64-point inverse DCT with inputs `live..`
 /// structurally zero.
 #[inline(always)]
-fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize) {
+fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize, range: V::Range) {
     let (cospi, bit) = (&COSPI_12, INVERSE_COS_BIT);
     match N {
         8 => dct::idct8(
@@ -279,12 +276,14 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
             y.as_mut_slice().try_into().unwrap(),
             cospi,
             bit,
+            range,
         ),
         16 => dct::idct16(
             x.as_slice().try_into().unwrap(),
             y.as_mut_slice().try_into().unwrap(),
             cospi,
             bit,
+            range,
         ),
         32 => {
             let (x, y) = (
@@ -292,11 +291,11 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
                 y.as_mut_slice().try_into().unwrap(),
             );
             if live <= 8 {
-                dct::idct32_low8(x, y, cospi, bit);
+                dct::idct32_low8(x, y, cospi, bit, range);
             } else if live <= 16 {
-                dct::idct32_low16(x, y, cospi, bit);
+                dct::idct32_low16(x, y, cospi, bit, range);
             } else {
-                V::idct32(x, y, cospi, bit);
+                V::idct32(x, y, cospi, bit, range);
             }
         }
         64 => {
@@ -305,11 +304,11 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
                 y.as_mut_slice().try_into().unwrap(),
             );
             if live <= 8 {
-                dct::idct64_low8(x, y, cospi, bit);
+                dct::idct64_low8(x, y, cospi, bit, range);
             } else if live <= 16 {
-                dct::idct64_low16(x, y, cospi, bit);
+                dct::idct64_low16(x, y, cospi, bit, range);
             } else {
-                dct::idct64_low32(x, y, cospi, bit);
+                dct::idct64_low32(x, y, cospi, bit, range);
             }
         }
         _ => unreachable!("inverse DCT sizes are 8, 16, 32 and 64"),
@@ -324,20 +323,23 @@ pub(super) fn transform<V: InverseLanes, const N: usize>(
     x: &[V; N],
     y: &mut [V; N],
     live: usize,
+    range: V::Range,
 ) {
     match (kind, N) {
-        (Kernel1d::Dct, _) => idct(x, y, live),
+        (Kernel1d::Dct, _) => idct(x, y, live, range),
         (Kernel1d::Adst | Kernel1d::FlipAdst, 8) => iadst8(
             x.as_slice().try_into().unwrap(),
             y.as_mut_slice().try_into().unwrap(),
             &COSPI_12,
             INVERSE_COS_BIT,
+            range,
         ),
         (Kernel1d::Adst | Kernel1d::FlipAdst, 16) => iadst16(
             x.as_slice().try_into().unwrap(),
             y.as_mut_slice().try_into().unwrap(),
             &COSPI_12,
             INVERSE_COS_BIT,
+            range,
         ),
         (Kernel1d::Identity, 8 | 16 | 32) => identity(x, y),
         _ => unreachable!("no {N}-point {kind:?} (checked by Av1TxType::fits)"),
@@ -458,7 +460,7 @@ fn inverse_in_registers<
         return false;
     }
     let mut y = [V::splat(0); H];
-    transform(inverse.vertical, &columns, &mut y, H);
+    transform(inverse.vertical, &columns, &mut y, H, ());
     assert!(stride >= W);
     let span = (H - 1)
         .checked_mul(stride)
@@ -536,10 +538,10 @@ fn row_batch<
         };
     }
     if !V::within_limit(norm, l1_limit(inverse.horizontal, W)) {
-        return V::wide_rows::<C, S, W, H>(inverse, coeffs, r0);
+        return V::wide_rows::<C, S, W>(inverse, coeffs, r0, size::<W, H>());
     }
     let mut y = [V::splat(0); W];
-    transform(inverse.horizontal, &x, &mut y, inverse.columns);
+    transform(inverse.horizontal, &x, &mut y, inverse.columns, ());
     // Inside the guard the outputs fit 16 bits, so this rounding shift equals
     // libaom's 32-bit one.
     for lane in &mut y {
@@ -562,14 +564,13 @@ pub(super) fn wide_row_batch<
     C: NarrowCoefficient,
     S: NarrowPixel,
     const W: usize,
-    const H: usize,
 >(
     inverse: Inverse,
     coeffs: &[C],
     r0: usize,
+    size: Av1TxSize,
 ) -> [V; W] {
-    let coded_h = H.min(CODED_MAX);
-    let size = size::<W, H>();
+    let coded_h = size.coded_height();
     let two_to_one = size.is_two_to_one();
     let mut wide = [[0_i32; MAX_LANES]; W];
     let mut x = [<V::Wide as I32Lanes>::splat(0); W];
@@ -594,11 +595,15 @@ pub(super) fn wide_row_batch<
             };
         }
         if S::ROW_BITS == 16 {
-            transform(inverse.horizontal, &x, &mut out, inverse.columns);
+            transform(inverse.horizontal, &x, &mut out, inverse.columns, ());
         } else {
-            let xc = as_clamped::<V::Wide, 18, W>(&x);
-            let yc = as_clamped_mut::<V::Wide, 18, W>(&mut out);
-            transform::<Clamped<V::Wide, 18>, W>(inverse.horizontal, xc, yc, inverse.columns);
+            transform(
+                inverse.horizontal,
+                as_range_clamped(&x),
+                as_range_clamped_mut(&mut out),
+                inverse.columns,
+                StageBounds::of_bits(18),
+            );
         }
         for (k, value) in out.iter().enumerate() {
             value
@@ -633,11 +638,11 @@ fn column_batch<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
         *lane = v;
     }
     if !V::within_limit(norm, l1_limit(vertical, H)) {
-        V::wide_columns::<S, W, H>(vertical, rows, live_rows, c0, dst, stride, max_val);
+        V::wide_columns::<S, H>(vertical, (rows, W), live_rows, c0, (dst, stride), max_val);
         return;
     }
     let mut y = [V::splat(0); H];
-    transform(vertical, &x, &mut y, live_rows);
+    transform(vertical, &x, &mut y, live_rows, ());
     for (r, value) in y.iter().enumerate() {
         S::add_narrow(
             value.round_shift::<COLUMN_SHIFT>(),
@@ -651,22 +656,21 @@ fn column_batch<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
 /// (normative for both 8-bit and 10-bit column passes). The row outputs are
 /// already within 16 bits (libaom's column input clamp).
 #[inline(always)]
-pub(super) fn wide_column_batch<V: NarrowLanes, S: NarrowPixel, const W: usize, const H: usize>(
+pub(super) fn wide_column_batch<V: NarrowLanes, S: NarrowPixel, const H: usize>(
     vertical: Kernel1d,
-    rows: &[i16],
+    (rows, row_stride): (&[i16], usize),
     live_rows: usize,
     c0: usize,
-    dst: &mut [S],
-    stride: usize,
+    (dst, stride): (&mut [S], usize),
     max_val: i32,
 ) {
     let mut x = [<V::Wide as I32Lanes>::splat(0); H];
     let mut out = x;
     for part in (0..V::LANES).step_by(V::Wide::LANES) {
         for (r, lane) in x[..live_rows].iter_mut().enumerate() {
-            *lane = V::Wide::load_i16(&rows[r * W + c0 + part..]);
+            *lane = V::Wide::load_i16(&rows[r * row_stride + c0 + part..]);
         }
-        transform(vertical, &x, &mut out, live_rows);
+        transform(vertical, &x, &mut out, live_rows, ());
         for (r, value) in out.iter().enumerate() {
             S::add_wide(
                 value.round_shift(INVERSE_COLUMN_SHIFT),

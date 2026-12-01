@@ -12,6 +12,7 @@
 #![allow(unsafe_code)]
 
 use crate::Isa;
+use crate::bounds::covers_rect;
 use nc_common::{PlaneView, PlaneViewMut, Sample};
 
 mod rows;
@@ -125,6 +126,16 @@ impl BlockCopy {
         }
     }
 
+    /// Resolve a checked, nonempty plain copy to its existing width entry.
+    #[inline]
+    pub(crate) fn plain_kernel(&self, width: usize) -> CopyFn {
+        if (4..=64).contains(&width) && width.is_power_of_two() {
+            self.whole_put[width.trailing_zeros() as usize - 2]
+        } else {
+            self.copy
+        }
+    }
+
     /// Copy a rectangle, optionally replacing each destination with
     /// `(source + destination + 1) >> 1` (VP9 compound's byte average).
     ///
@@ -141,9 +152,16 @@ impl BlockCopy {
         average: bool,
     ) {
         let (w, h) = size;
+        if w == 0 || h == 0 {
+            return;
+        }
         check_rect(src.len(), ss, w, h);
         check_rect(dst.len(), ds, w, h);
-        let kernel = if average { self.average } else { self.copy };
+        let kernel = if average {
+            self.average
+        } else {
+            self.plain_kernel(w)
+        };
         // SAFETY: both footprints are checked, references cannot overlap,
         // and construction checked the entry's ISA.
         unsafe { kernel(src, ss, dst, ds, w, h) }
@@ -182,20 +200,6 @@ impl BlockCopy {
             }
         }
     }
-}
-
-/// A nonempty rectangle's exclusive tail must fit its sample slice. The
-/// tail is computed with overflow checks: a tail past `usize::MAX` cannot
-/// fit any slice. (A widened `u128` product, the former form, cost about
-/// as much as the 8x8 copies it guarded: ~1 % of H.264 Veryfast's x86
-/// instructions over the macroblock prediction copies.)
-#[inline]
-pub(crate) fn covers_rect(len: usize, stride: usize, w: usize, h: usize) -> bool {
-    stride >= w
-        && (h - 1)
-            .checked_mul(stride)
-            .and_then(|tail| tail.checked_add(w))
-            .is_some_and(|end| end <= len)
 }
 
 /// Empty rectangles access no memory; all others validate their full tail

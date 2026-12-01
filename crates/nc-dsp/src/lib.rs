@@ -42,6 +42,7 @@ mod av2_intra;
 mod av2_txfm;
 mod block;
 mod block_copy;
+mod bounds;
 mod cdef;
 #[allow(unsafe_code)]
 pub mod cfl_sse;
@@ -89,6 +90,12 @@ mod simd;
 mod transpose;
 mod txfm;
 mod vp9_deblock;
+mod vvc_dep_quant;
+pub use vvc_dep_quant::{
+    VVC_DQ_BIT, VVC_DQ_GROUP, VVC_DQ_LEVEL_CONTEXTS, VVC_DQ_MAX_GROUPS, VVC_DQ_MAX_POSITIONS,
+    VVC_DQ_RICE_VALUES, VVC_DQ_SIG_CONTEXTS, VvcDqBlock, VvcDqKind, VvcDqPosition, VvcDqRates,
+    VvcDqScratch, vvc_dep_quant_scalar, vvc_dq_remainder_bits,
+};
 mod vp9_intra;
 #[allow(unsafe_code)]
 mod vp9_inverse;
@@ -169,7 +176,8 @@ pub use nn::{
     NN_MAX_DENSE_SHIFT, nn_dense_max_bias,
 };
 pub use pixel::{
-    GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, MacroblockSad,
+    GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, HadamardEdge,
+    HadamardTile8x8, MacroblockSad,
 };
 pub use prefetch::prefetch_block;
 pub use resample::PlaneResampler;

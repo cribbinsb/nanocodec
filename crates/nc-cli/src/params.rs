@@ -254,7 +254,6 @@ mod tests {
             "historical AV1 fast",
         )
         .unwrap();
-        expected.set("av1.chroma_noise_scale", 2.0);
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);
         expected.set("decision.codec_fullpel_probe_min_lambdas", 0.0094);
@@ -270,9 +269,6 @@ mod tests {
         // directional estimate and its intra search.
         expected.set("decision.intra_directional", 0.0);
         expected.set("av1.inter_intra_search", 0.0);
-        // Fast keeps its own chroma offset when the Default adopted the
-        // engine chroma policy.
-        expected.set("chroma.policy", 0.0);
         // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
         expected.set("av1.inter_rounding_q7", 41.0);
         // Fast's key frames rank DC, smooth, Paeth, V and H by SATD and a
@@ -304,8 +300,6 @@ mod tests {
         // Fast takes the Default's CDEF settings, sub-pel move biases,
         // cheap-vector and seed refinement, pre-transform skip energy, model
         // and RD, and deblocking (light pipeline, 2026-11-16): no overrides.
-        // Fast takes the Default's chroma offset (2026-11-30 unification, its -24 pin gone).
-        expected.remove("av1.chroma_delta_q");
         expected.remove("av1.pre_tx_skip_energy");
         expected.remove("av1.pre_tx_skip_rd");
         // Fast keeps the rank margin, CDEF search rows and key-frame CfL it
@@ -340,14 +334,17 @@ mod tests {
         expected.set("planner.fine_floor_bias", 0.0);
         expected.set("planner.fine_floor_motion_gain", 0.0);
         expected.set("planner.fine_floor_camera", 0.0);
+        // Fast keeps regular interpolation when the Default adopted
+        // switchable filters (2026-12-01); the Default's gate value stays.
+        expected.set("av1.interp_switchable", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
         );
-        expected.set("av1.chroma_delta_q", -12.0);
+        expected.set("chroma.octaves", -0.5);
         assert_eq!(
             overrides_from_args(
-                &args(&["--preset", "fast", "--param", "av1.chroma_delta_q=-12"]),
+                &args(&["--preset", "fast", "--param", "chroma.octaves=-0.5"]),
                 Codec::Av1
             )
             .unwrap(),

@@ -65,7 +65,12 @@ pub(crate) fn choose(
         .next()
         .expect("a CU has a transform unit");
     let references = PLANES.map(|plane| intra::References::new(picture, grid, plane, block, cu));
-    let region = (block.x / 2, block.y / 2, block.size() / 2);
+    let region = (
+        block.x / 2,
+        block.y / 2,
+        block.width() / 2,
+        block.height() / 2,
+    );
     let mut modes = nc_encoder::with_neighbours([luma], candidates(luma));
     if rd_candidates > 0 && modes.len() > rd_candidates {
         modes = shortlist(
@@ -108,11 +113,11 @@ fn shortlist(
     dsp: &Dsp,
     source: &Picture,
     references: &[intra::References; 2],
-    (x, y, n): (usize, usize, usize),
+    (x, y, w, h): (usize, usize, usize, usize),
     (contexts, luma, lambda): (&Contexts, u8, f32),
     modes: Vec<u8>,
 ) -> Vec<u8> {
-    let size = nc_dsp::BlockSize::new(n, n).expect("a square chroma block");
+    let size = nc_dsp::BlockSize::new(w, h).expect("a chroma block");
     let mut ranked: Vec<(u8, f32)> = modes
         .into_iter()
         .map(|selected| {
@@ -123,12 +128,12 @@ fn shortlist(
                 .zip(references)
                 .map(|(&plane, references)| {
                     let mut buffer = [0u8; SEARCH_SAMPLES];
-                    let pred = &mut buffer[..n * n];
+                    let pred = &mut buffer[..w * h];
                     references.predict(dsp, selected, pred);
-                    let predicted = nc_common::PlaneView::new(pred, n, n, n).unwrap();
+                    let predicted = nc_common::PlaneView::new(pred, w, w, h).unwrap();
                     let original = source
                         .plane(plane)
-                        .region(x as isize, y as isize, n, n)
+                        .region(x as isize, y as isize, w, h)
                         .unwrap();
                     dsp.satd(size, &original, &predicted)
                 })
@@ -147,30 +152,57 @@ fn rd_cost(
     dsp: &Dsp,
     source: &Picture,
     references: &[intra::References; 2],
-    (x, y, n): (usize, usize, usize),
+    region: (usize, usize, usize, usize),
     selected: u8,
     (contexts, luma, quantizers, lambda): (&Contexts, u8, &recon::Quantizers, f32),
     scratch: &mut [recon::QuantScratch; 2],
 ) -> f32 {
     let mut bits = BitCost::default();
     price_mode(&mut bits, contexts, luma, selected);
+    let area = region.2 * region.3;
+    let mut buffers = [[0u8; SEARCH_SAMPLES]; 2];
+    for (buffer, references) in buffers.iter_mut().zip(references) {
+        references.predict(dsp, selected, &mut buffer[..area]);
+    }
+    let [cb, cr] = &mut buffers;
+    let predictions = [&mut cb[..area], &mut cr[..area]];
+    let pricing = (contexts, quantizers, lambda);
+    predicted_cost(dsp, source, predictions, region, (bits.0, pricing), scratch)
+}
+
+/// Full RD cost of chroma predicted as `predictions` (Cb, Cr; each
+/// reconstructed in place) in the `w` x `h` blocks at `(x, y)`: their
+/// squared error plus λ times the direction's `mode_bits` and the
+/// coded-block flags' and coefficients' bits.
+pub(crate) fn predicted_cost(
+    dsp: &Dsp,
+    source: &Picture,
+    predictions: [&mut [u8]; 2],
+    (x, y, w, h): (usize, usize, usize, usize),
+    (mode_bits, (contexts, quantizers, lambda)): (f32, (&Contexts, &recon::Quantizers, f32)),
+    scratch: &mut [recon::QuantScratch; 2],
+) -> f32 {
+    let mut bits = BitCost(mode_bits);
     let mut distortion = 0u64;
     let mut levels: [&[i32]; 2] = [&[]; 2];
-    for ((index, plane), scratch) in PLANES.into_iter().enumerate().zip(scratch.iter_mut()) {
-        let mut buffer = [0u8; SEARCH_SAMPLES];
-        let pred = &mut buffer[..n * n];
-        references[index].predict(dsp, selected, pred);
+    for (((index, plane), scratch), pred) in PLANES
+        .into_iter()
+        .enumerate()
+        .zip(scratch.iter_mut())
+        .zip(predictions)
+    {
         let quant = quantizers.plane(plane, true);
-        let quantized = recon::quantize(dsp, source, plane, x, y, pred, quant, None, scratch);
-        let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
+        let quantized =
+            recon::quantize_rect(dsp, source, plane, (x, y, w), pred, quant, None, scratch);
+        let mut predicted = PlaneViewMut::new(pred, w, w, h).unwrap();
         recon::add(dsp, &mut predicted, quantized, quant.scaling());
         let original = source
             .plane(plane)
-            .region(x as isize, y as isize, n, n)
+            .region(x as isize, y as isize, w, h)
             .unwrap();
         distortion += u64::from(
             dsp.variance(
-                nc_dsp::BlockSize::new(n, n).unwrap(),
+                nc_dsp::BlockSize::new(w, h).unwrap(),
                 &original,
                 &predicted.as_view(),
             )
@@ -187,7 +219,7 @@ fn rd_cost(
         let mut coeff = contexts.coeff.clone();
         for (coefficients, present) in levels.iter().zip(present) {
             if present {
-                crate::coeff::emit(&mut bits, &mut coeff, dsp, coefficients, n, 1);
+                crate::coeff::emit_rect(&mut bits, &mut coeff, dsp, coefficients, (w, h), 1);
             }
         }
     }

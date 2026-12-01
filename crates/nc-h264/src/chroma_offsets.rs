@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn offsets_reach_the_policy_where_table_8_15_allows() {
-        let offsets = ChromaOffsets::policy(ChromaPolicy { offset: 0.0 });
+        let offsets = ChromaOffsets::policy(ChromaPolicy::ctc_map(0.0));
         // Chroma follows luma to QP 36, then gets finer by half a QP per QP.
         for (qp, chroma) in [(20, 20), (36, 36), (38, 37), (42, 39)] {
             let (_, offset) = offsets.at(qp);

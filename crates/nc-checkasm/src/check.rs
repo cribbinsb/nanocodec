@@ -1,7 +1,10 @@
 //! Bit-exactness checks of every kernel of an ISA against the scalar reference.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, Isa, Moments};
+use nc_dsp::{
+    BlockSize, Dsp, GRID_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, HadamardEdge,
+    HadamardTile8x8, Isa, Moments,
+};
 
 use crate::rng::Rng;
 
@@ -84,6 +87,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
             check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
             check_ac_energy(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_hadamard_tiles(&candidate, &reference, pattern, &mut rng, &mut report);
         }
     }
     crate::check_codec::check_codec_kernels(
@@ -564,6 +568,89 @@ fn check_ac_energy(
                 candidate.isa(),
                 block.stride
             ));
+        }
+    }
+}
+
+/// `hadamard_8x8_tiles` on every shape of [`AC_ENERGY_SHAPES`] (the same
+/// tilings): every coefficient and absolute sum equal to the scalar
+/// reference's, and each tile's sparse-prediction SATDs (vertical,
+/// horizontal, DC, quadrant DC from random or extreme edges) equal to the
+/// candidate's SATD of the predicted tile.
+fn check_hadamard_tiles(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let tile_size = BlockSize::new(8, 8).expect("8x8 is a kernel size");
+    for (w, h) in AC_ENERGY_SHAPES {
+        let block = TestBlock::new(w, h, 1, rng);
+        let other = TestBlock::new(w, h, 1, rng);
+        let (data, _) = fill(pattern, &block, &other, rng);
+        let view = block.view(&data, 0);
+        let mut got = vec![HadamardTile8x8::default(); (w / 8) * (h / 8)];
+        let mut want = got.clone();
+        candidate.hadamard_8x8_tiles(&view, &mut got);
+        reference.hadamard_8x8_tiles(&view, &mut want);
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} hadamard_8x8_tiles {w}x{h} {pattern:?} stride={}: tiles differ",
+                candidate.isa(),
+                block.stride
+            ));
+            continue;
+        }
+        for (i, tile) in got.iter().enumerate() {
+            let (tx, ty) = (8 * (i % (w / 8)), 8 * (i / (w / 8)));
+            let samples: [u8; 64] = core::array::from_fn(|k| view.row(ty + k / 8)[tx + k % 8]);
+            let src = PlaneView::new(&samples, 8, 8, 8).expect("one tile");
+            let edge_sample = |k: usize, rng: &mut Rng| match i % 4 {
+                0 => rng.byte(),
+                1 => 0,
+                2 => u8::MAX,
+                _ => {
+                    if k.is_multiple_of(2) {
+                        u8::MAX
+                    } else {
+                        0
+                    }
+                }
+            };
+            let above: [u8; 8] = core::array::from_fn(|k| edge_sample(k, rng));
+            let left: [u8; 8] = core::array::from_fn(|k| edge_sample(k + 1, rng));
+            let quads: [u8; 4] = core::array::from_fn(|k| edge_sample(k, rng));
+            let predictions: [(&str, u32, [u8; 64]); 4] = [
+                (
+                    "vertical",
+                    tile.satd_vertical(&HadamardEdge::new(&above)),
+                    core::array::from_fn(|k| above[k % 8]),
+                ),
+                (
+                    "horizontal",
+                    tile.satd_horizontal(&HadamardEdge::new(&left)),
+                    core::array::from_fn(|k| left[k / 8]),
+                ),
+                ("dc", tile.satd_dc(quads[0]), [quads[0]; 64]),
+                (
+                    "quadrant dc",
+                    tile.satd_quadrant_dc(quads),
+                    core::array::from_fn(|k| quads[(k / 32) * 2 + (k % 8) / 4]),
+                ),
+            ];
+            for (name, cost, prediction) in predictions {
+                let pred = PlaneView::new(&prediction, 8, 8, 8).expect("one tile");
+                let satd = candidate.satd(tile_size, &src, &pred);
+                report.cases += 1;
+                if cost != satd {
+                    report.failures.push(format!(
+                        "{} hadamard tile {name} {w}x{h} tile {i} {pattern:?}: {cost}, SATD {satd}",
+                        candidate.isa(),
+                    ));
+                }
+            }
         }
     }
 }

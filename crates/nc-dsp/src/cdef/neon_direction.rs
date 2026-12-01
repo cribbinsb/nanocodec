@@ -107,7 +107,7 @@ unsafe fn skew_cost(lines: Lines, weights: [int32x4_t; 3]) -> int32x4_t {
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn find_dir(src: &[u8], stride: usize) -> (u8, i32) {
     assert!(
-        stride >= SIDE && (SIDE - 1) * stride + SIDE <= src.len(),
+        crate::bounds::covers_rect(src.len(), stride, SIDE, SIDE),
         "CDEF direction window"
     );
     let zero = vdupq_n_s16(0);

@@ -66,12 +66,14 @@ pub(crate) const fn half_steps(level: u32, upper: bool) -> u32 {
 /// [`transform::dequantize`]: walking the coefficients in coding order, each
 /// nonzero level's half-step index times the quantizer's step, masked to 24
 /// bits as AVM does, rounded from Q3 and shifted one bit more than a plain
-/// level. `eob` is the levels' end of block. The caller has checked the
-/// 20-bit level limit.
+/// level. `eob` is the levels' end of block. Under a quantizer matrix `qm`
+/// each step is weighted by its entry. The caller has checked the 20-bit
+/// level limit.
 pub(crate) fn dequantize(
     size: TxSize,
     (levels, eob): (&[i32], usize),
     qindex: Qindices,
+    qm: Option<&[u8]>,
     out: &mut [i16],
 ) {
     out[..size.coded_len()].fill(0);
@@ -82,11 +84,22 @@ pub(crate) fn dequantize(
         let magnitude = level.unsigned_abs();
         if magnitude != 0 {
             let index = half_steps(magnitude, upper(state));
-            let value = transform::dequantized_half_steps(size, qindex.at(pos), index);
+            let value = rebuild(size, qindex.at(pos), qm, pos).magnitude(index);
             out[pos] = transform::clamp_coefficient(value * level.signum());
         }
         state = next_state(state, magnitude);
     }
+}
+
+/// The half-step dequantizer of the coefficient at raster `pos`: its
+/// quantizer matrix entry, if any, weights the step.
+fn rebuild(
+    size: TxSize,
+    qindex: u8,
+    qm: Option<&[u8]>,
+    pos: usize,
+) -> transform::HalfStepDequantizer {
+    transform::HalfStepDequantizer::new(size, qindex).weighted(qm.map(|weights| weights[pos]))
 }
 
 /// The low part a TCQ level codes before its high-range remainder: from one
@@ -111,12 +124,14 @@ pub(crate) const fn has_remainder(coded: u32, saturation: u32) -> bool {
 /// The change in squared coefficient error when a TCQ transform's
 /// `coefficients` (forward transform, coded area) are coded as `levels`
 /// (end of block `eob`) instead of all zero, as
-/// [`transform::coefficient_error_change`] forms it for plain levels.
+/// [`transform::coefficient_error_change`] forms it for plain levels
+/// (with the quantizer matrix `qm`, as [`dequantize`]).
 #[must_use]
 pub(crate) fn error_change(
     size: TxSize,
     (levels, eob): (&[i32], usize),
     qindex: Qindices,
+    qm: Option<&[u8]>,
     coefficients: &[i32],
 ) -> i64 {
     let mut state = INITIAL_STATE;
@@ -126,7 +141,7 @@ pub(crate) fn error_change(
         let magnitude = levels[pos].unsigned_abs();
         if magnitude != 0 {
             let index = half_steps(magnitude, upper(state));
-            let value = transform::dequantized_half_steps(size, qindex.at(pos), index);
+            let value = rebuild(size, qindex.at(pos), qm, pos).magnitude(index);
             let dequantized = i64::from(transform::clamp_coefficient(value * levels[pos].signum()));
             total += dequantized * (dequantized - 2 * i64::from(coefficients[pos]));
         }
@@ -331,12 +346,15 @@ impl TcqQuantizer {
     /// contexts. On entry
     /// `levels` holds the plain quantiser's levels, whose end of block
     /// `eob` bounds the search (as the plain trellis's); on return the
-    /// chosen levels, and the result is their end of block.
+    /// chosen levels, and the result is their end of block. Under a
+    /// quantizer matrix `qm` each coefficient's candidates and errors use
+    /// its weighted step, as the decoder reconstructs them.
     pub(crate) fn quantize(
         &mut self,
         writer: &mut Writer,
         block: CodedBlock,
         search: TcqSearch,
+        qm: Option<&[u8]>,
         coefficients: &[i32],
         (levels, eob): (&mut [i32], usize),
     ) -> usize {
@@ -350,7 +368,7 @@ impl TcqQuantizer {
                 let pos = at.pos();
                 let magnitude = coefficients[pos].unsigned_abs();
                 let qindex = steps.at(pos);
-                let rebuild = transform::HalfStepDequantizer::new(tx, qindex);
+                let rebuild = rebuild(tx, qindex, qm, pos);
                 let distortion = |upper: bool| {
                     move |level: u32| {
                         let error = i64::from(magnitude)
@@ -360,7 +378,12 @@ impl TcqQuantizer {
                         ((error * error) as f64 * error_scale) as f32
                     }
                 };
-                let step = transform::dequantized_magnitude(tx, qindex, 1);
+                let step = match qm {
+                    Some(weights) => {
+                        transform::dequantized_magnitude_with_qm(tx, qindex, 1, weights[pos])
+                    }
+                    None => transform::dequantized_magnitude(tx, qindex, 1),
+                };
                 let candidates = [false, true]
                     .map(|upper| Candidates::new(magnitude, step, upper, distortion(upper)));
                 let symbols = candidates.map(|c| model.tcq_symbols(index, false, c.levels()));

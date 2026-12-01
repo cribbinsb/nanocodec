@@ -59,13 +59,13 @@ fn rotate_mirrored<V: InverseLanes>(
 /// Clamped add/sub butterflies within each block of `block` values: the
 /// first half becomes the sums, the second half the differences.
 #[inline(always)]
-fn butterflies<V: InverseLanes>(x: &mut [V], block: usize) {
+fn butterflies<V: InverseLanes>(x: &mut [V], block: usize, range: V::Range) {
     let half = block / 2;
     for start in (0..x.len()).step_by(block) {
         for i in start..start + half {
             let (a, b) = (x[i], x[i + half]);
-            x[i] = a.add(b).clamp16();
-            x[i + half] = a.sub(b).clamp16();
+            x[i] = a.add(b).clamp_stage(range);
+            x[i + half] = a.sub(b).clamp_stage(range);
         }
     }
 }
@@ -136,6 +136,7 @@ pub(crate) fn iadst8<V: InverseLanes>(
     output: &mut [V; 8],
     cospi: &[i32; 64],
     bit: u32,
+    range: V::Range,
 ) {
     // The rotations are written out, not looped over their angles: a loop
     // was compiled with its weights (and `half_btf`'s weight tests) at run
@@ -145,10 +146,10 @@ pub(crate) fn iadst8<V: InverseLanes>(
     rotate(&mut x, 2, 20, cospi, bit);
     rotate(&mut x, 4, 36, cospi, bit);
     rotate(&mut x, 6, 52, cospi, bit);
-    butterflies(&mut x, 8);
+    butterflies(&mut x, 8, range);
     rotate(&mut x, 4, 16, cospi, bit);
     rotate_mirrored(&mut x, 6, 16, cospi, bit);
-    butterflies(&mut x, 4);
+    butterflies(&mut x, 4, range);
     rotate(&mut x, 2, QUARTER_PI, cospi, bit);
     rotate(&mut x, 6, QUARTER_PI, cospi, bit);
     permute_output(&x, &ADST8_OUTPUT, output);
@@ -161,6 +162,7 @@ pub(crate) fn iadst16<V: InverseLanes>(
     output: &mut [V; 16],
     cospi: &[i32; 64],
     bit: u32,
+    range: V::Range,
 ) {
     // Rotations written out, as in `iadst8`.
     let mut x = permute_input(input);
@@ -172,17 +174,17 @@ pub(crate) fn iadst16<V: InverseLanes>(
     rotate(&mut x, 10, 42, cospi, bit);
     rotate(&mut x, 12, 50, cospi, bit);
     rotate(&mut x, 14, 58, cospi, bit);
-    butterflies(&mut x, 16);
+    butterflies(&mut x, 16, range);
     rotate(&mut x, 8, 8, cospi, bit);
     rotate(&mut x, 10, 40, cospi, bit);
     rotate_mirrored(&mut x, 12, 8, cospi, bit);
     rotate_mirrored(&mut x, 14, 40, cospi, bit);
-    butterflies(&mut x, 8);
+    butterflies(&mut x, 8, range);
     rotate(&mut x, 4, 16, cospi, bit);
     rotate_mirrored(&mut x, 6, 16, cospi, bit);
     rotate(&mut x, 12, 16, cospi, bit);
     rotate_mirrored(&mut x, 14, 16, cospi, bit);
-    butterflies(&mut x, 4);
+    butterflies(&mut x, 4, range);
     rotate(&mut x, 2, QUARTER_PI, cospi, bit);
     rotate(&mut x, 6, QUARTER_PI, cospi, bit);
     rotate(&mut x, 10, QUARTER_PI, cospi, bit);

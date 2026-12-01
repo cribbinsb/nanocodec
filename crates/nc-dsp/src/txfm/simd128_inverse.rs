@@ -44,6 +44,7 @@ fn round_narrow(low: v128, high: v128) -> Narrow {
 }
 
 impl InverseLanes for Narrow {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // The graphs splat only zero.
@@ -107,7 +108,7 @@ impl InverseLanes for Narrow {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }

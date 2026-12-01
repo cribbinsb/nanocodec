@@ -838,8 +838,8 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
             {
                 total += 1;
                 variances.push(b.sum_sq_dev as f32 / samples);
-                statics += usize::from(b.is_static);
-                zero_sad += f32::from(b.sad_prev.unwrap_or(0)) / samples;
+                statics += usize::from(b.is_static());
+                zero_sad += f32::from(b.sad_prev().unwrap_or(0)) / samples;
             }
             if let Some(still) = inputs.still
                 && let Some(&s) = still.blocks.try_get(col as isize, row as isize)
@@ -935,8 +935,8 @@ pub(crate) fn node_pre(
                 continue;
             };
             n += 1.0;
-            statics += f32::from(u8::from(b.is_static));
-            zero += f32::from(b.sad_prev.unwrap_or(0)) / samples;
+            statics += f32::from(u8::from(b.is_static()));
+            zero += f32::from(b.sad_prev().unwrap_or(0)) / samples;
             let var = b.sum_sq_dev as f32 / samples;
             var_sum += var;
             var_max = var_max.max(var);

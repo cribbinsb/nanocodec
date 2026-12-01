@@ -6,11 +6,14 @@
 //!
 //! Written subset: 8-bit 4:2:0 BT.601 studio range, backward probability
 //! adaptation into frame context 0 (except error-resilient frames, which
-//! decode from default probabilities without previous-frame vectors), one interpolation filter per frame (any of the four) or per block (switchable), one reference (all three logical references name one slot),
-//! one tile, segmentation with an explicit map and per-segment filter
-//! levels only, no loop-filter deltas, per-block transform
-//! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header whose
-//! only probability updates are coefficient models.
+//! decode from default probabilities without previous-frame vectors), one
+//! interpolation filter per frame (any of the four) or per block
+//! (switchable), single references only (no compound prediction), one
+//! tile, segmentation with an explicit map and per-segment filter levels
+//! only, no loop-filter deltas, per-block transform sizes
+//! (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header that updates
+//! the coefficient models and, on spatial-layer frames, the mode and
+//! vector probabilities.
 
 use nc_common::BitWriter;
 
@@ -84,15 +87,6 @@ pub(crate) const ALL_SLOTS: u8 = 0xff;
 pub(crate) const MAX_DIMENSION: usize = 4096;
 /// Probability of every "update" flag (`DIFF_UPDATE_PROB`, `MV_UPDATE_PROB`).
 const UPDATE_PROB: u8 = 252;
-/// Probability-update groups of an inter frame's compressed header, in
-/// order: inter mode (7x3), intra/inter (4), single reference (5x2),
-/// y mode (4x9), partition (16x3), motion vectors (joints 3, two
-/// components of 22 + 9).
-const INTER_UPDATE_FLAGS: usize = 21 + 4 + 10 + 36 + 48 + (3 + 2 * 22 + 2 * 9);
-/// Switchable filter probability update flags (4 contexts x 2 nodes).
-const SWITCHABLE_UPDATE_FLAGS: usize = 8;
-/// Skip probability update flags (both frame types).
-const SKIP_UPDATE_FLAGS: usize = 3;
 /// `read_tx_mode_probs` flags: 2 contexts x (1 + 2 + 3) nodes.
 const TX_PROB_UPDATE_FLAGS: usize = 12;
 /// Transform sizes whose coefficient models may be updated.
@@ -250,17 +244,6 @@ impl FrameHeader {
         bits.into_bytes()
     }
 
-    /// "No update" flags of an inter frame's mode/vector probabilities
-    /// (all of them, since none is updated): switchable frames also have
-    /// the filter probabilities (`read_switchable_interp_probs`).
-    fn inter_update_flags(&self) -> usize {
-        match (self.key, self.interp_filter.is_none()) {
-            (true, _) => 0,
-            (false, false) => INTER_UPDATE_FLAGS,
-            (false, true) => INTER_UPDATE_FLAGS + SWITCHABLE_UPDATE_FLAGS,
-        }
-    }
-
     /// The compressed header: transform mode and "no update" flags.
     /// `updates` are the coefficient tables chosen for the frame against
     /// the context's `coef` (forward probability updates).
@@ -274,7 +257,10 @@ impl FrameHeader {
     }
 
     /// The compressed header with optional forward mode/skip/partition/tx
-    /// probability updates (`(old_mode_probs, new_mode_probs)`).
+    /// probability updates (`(old_mode_probs, new_mode_probs)`). Without
+    /// them every mode flag says "no update": the same walk of the slots
+    /// with nothing changed, so the flags present (switchable filters, the
+    /// 1/8 vector bits with `allow_hp`) cannot differ between the two.
     pub(crate) fn write_compressed_with_modes(
         &self,
         coef: &[[[BandProbs; 2]; 2]; 4],
@@ -284,19 +270,19 @@ impl FrameHeader {
             &[u8; crate::recorder::MODE_SLOTS],
         )>,
     ) -> Vec<u8> {
+        use crate::recorder::{
+            INTER_MODE_SLOT, INTRA_INTER_SLOT, MODE_SLOTS, MV_HP_BASE_SLOT, MV_JOINT_SLOT,
+            MV_UPDATE_LITERAL_BITS, SKIP_SLOT, SWITCHABLE_INTERP_SLOT,
+        };
+        let unchanged = [0; MODE_SLOTS];
+        let (old, new) = mode_updates.unwrap_or((&unchanged, &unchanged));
         let mut writer = BoolWriter::new();
         if !self.lossless() {
             writer.write(true, 128);
             writer.write(true, 128); // tx_mode literal 3 (ALLOW_32X32) ...
             writer.write(true, 128); // ... plus one: TX_MODE_SELECT
-            if let Some((old, new)) = mode_updates {
-                for slot in 0..TX_PROB_UPDATE_FLAGS {
-                    write_update(&mut writer, old[slot], new[slot]);
-                }
-            } else {
-                for _ in 0..TX_PROB_UPDATE_FLAGS {
-                    writer.write(false, UPDATE_PROB); // tx_probs: no update
-                }
+            for slot in 0..TX_PROB_UPDATE_FLAGS {
+                write_update(&mut writer, old[slot], new[slot]);
             }
         }
         let tables = coef.iter().zip(&updates.coef).zip(updates.sent);
@@ -308,47 +294,36 @@ impl FrameHeader {
                 });
             }
         }
-        if let Some((old, new)) = mode_updates {
-            use crate::recorder::{
-                INTER_MODE_SLOT, INTRA_INTER_SLOT, MODE_SLOTS, MV_HP_BASE_SLOT, MV_JOINT_SLOT,
-                MV_UPDATE_LITERAL_BITS, SKIP_SLOT, SWITCHABLE_INTERP_SLOT,
+        // The slots follow the compressed header's order (VP9 §6.3):
+        // skip, then on inter frames inter modes, switchable filters,
+        // intra/inter through partitions, and the vector probabilities.
+        let updates = |writer: &mut BoolWriter, slots: std::ops::Range<usize>| {
+            for slot in slots {
+                write_update(writer, old[slot], new[slot]);
+            }
+        };
+        updates(&mut writer, SKIP_SLOT..INTER_MODE_SLOT);
+        if !self.key {
+            updates(&mut writer, INTER_MODE_SLOT..SWITCHABLE_INTERP_SLOT);
+            if self.interp_filter.is_none() {
+                updates(&mut writer, SWITCHABLE_INTERP_SLOT..INTRA_INTER_SLOT);
+            }
+            updates(&mut writer, INTRA_INTER_SLOT..MV_JOINT_SLOT);
+            let mv_end = if self.allow_hp {
+                MODE_SLOTS
+            } else {
+                MV_HP_BASE_SLOT
             };
-            // The slots follow the compressed header's order (VP9 §6.3):
-            // skip, then on inter frames inter modes, switchable filters,
-            // intra/inter through partitions, and the vector probabilities.
-            let updates = |writer: &mut BoolWriter, slots: std::ops::Range<usize>| {
-                for slot in slots {
-                    write_update(writer, old[slot], new[slot]);
-                }
-            };
-            updates(&mut writer, SKIP_SLOT..INTER_MODE_SLOT);
-            if !self.key {
-                updates(&mut writer, INTER_MODE_SLOT..SWITCHABLE_INTERP_SLOT);
-                if self.interp_filter.is_none() {
-                    updates(&mut writer, SWITCHABLE_INTERP_SLOT..INTRA_INTER_SLOT);
-                }
-                updates(&mut writer, INTRA_INTER_SLOT..MV_JOINT_SLOT);
-                let mv_end = if self.allow_hp {
-                    MODE_SLOTS
+            // `update_mv_prob` (VP9 §6.3.17): a flag, then 7 literal bits.
+            for slot in MV_JOINT_SLOT..mv_end {
+                if old[slot] == new[slot] {
+                    writer.write(false, UPDATE_PROB);
                 } else {
-                    MV_HP_BASE_SLOT
-                };
-                // `update_mv_prob` (VP9 §6.3.17): a flag, then 7 literal bits.
-                for slot in MV_JOINT_SLOT..mv_end {
-                    if old[slot] == new[slot] {
-                        writer.write(false, UPDATE_PROB);
-                    } else {
-                        writer.write(true, UPDATE_PROB);
-                        for bit in (0..MV_UPDATE_LITERAL_BITS).rev() {
-                            writer.write(((new[slot] >> 1) >> bit) & 1 != 0, 128);
-                        }
+                    writer.write(true, UPDATE_PROB);
+                    for bit in (0..MV_UPDATE_LITERAL_BITS).rev() {
+                        writer.write(((new[slot] >> 1) >> bit) & 1 != 0, 128);
                     }
                 }
-            }
-        } else {
-            let flags = SKIP_UPDATE_FLAGS + self.inter_update_flags();
-            for _ in 0..flags {
-                writer.write(false, UPDATE_PROB);
             }
         }
         writer.finish()

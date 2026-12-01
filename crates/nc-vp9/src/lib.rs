@@ -4,9 +4,9 @@
 //! official suite).
 //!
 //! The engine plans partitions (64x64 superblocks down to 8x8) and picks
-//! each block's prediction; this crate writes VP9 syntax: DC intra,
-//! single-reference inter prediction, transforms up to 32x32, coefficient
-//! tokens and the deblocking filter. See `backend.rs` for the tool set and
+//! each block's prediction; this crate writes VP9 syntax: the ten intra
+//! modes, single-reference inter prediction, transforms up to 32x32,
+//! coefficient tokens and the deblocking filter. See `backend.rs` for the tool set and
 //! `header.rs` for the emitted subset.
 #![forbid(unsafe_code)]
 

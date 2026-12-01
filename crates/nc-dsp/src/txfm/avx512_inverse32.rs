@@ -29,6 +29,7 @@ const LIVE: usize = 8;
 const BITS: u32 = INVERSE_COS_BIT;
 
 impl InverseLanes for I16x32 {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: this trait implementation is used only by the ICL inverse.
@@ -85,7 +86,7 @@ impl InverseLanes for I16x32 {
     }
 
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -131,7 +132,7 @@ unsafe fn full32(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut rows = input;
-    idct32_half_scheduled(&input, &mut rows, &COSPI_12, BITS);
+    idct32_half_scheduled(&input, &mut rows, &COSPI_12, BITS, ());
     let transpose = |base: usize| {
         let shift = _mm512_set1_epi16(1 << (15 - ROW_SHIFT_2));
         I16x32::transpose_groups8(core::array::from_fn(|i| {
@@ -167,7 +168,7 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut row_result = [row_zero; SIDE];
-    idct32_low8(&input, &mut row_result, &COSPI_12, BITS);
+    idct32_low8(&input, &mut row_result, &COSPI_12, BITS, ());
     let tiles = core::array::from_fn(|col| {
         let a = row_result[col].round_shift::<2>().0;
         let b = row_result[col + 8].round_shift::<2>().0;
@@ -202,7 +203,7 @@ unsafe fn low16(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut rows = input;
-    idct32_low16_half_scheduled(&input, &mut rows, &COSPI_12, BITS);
+    idct32_low16_half_scheduled(&input, &mut rows, &COSPI_12, BITS, ());
 
     let transpose = |base: usize| {
         I16x32::transpose_groups8(core::array::from_fn(|i| {
@@ -243,11 +244,11 @@ fn finish_columns<const ACTIVE: usize>(
     }
     let mut output = [<I16x32 as InverseLanes>::splat(0); SIDE];
     if ACTIVE == SIDE {
-        idct32_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+        idct32_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
     } else if ACTIVE == LIVE {
-        idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+        idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
     } else {
-        idct32_low16_half_scheduled(&input, &mut output, &COSPI_12, BITS);
+        idct32_low16_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
     }
     let destination = dst.as_mut_ptr();
     let add_row = |row: usize, value: I16x32| {

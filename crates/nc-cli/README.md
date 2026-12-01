@@ -75,7 +75,7 @@ nanocodec decode --codec h264 --input video.264 --output decoded.yuv
 nanocodec decode --codec hevc --input video.hevc --output decoded.yuv
 ```
 
-AV1 input uses IVF; H.264 and HEVC use Annex-B elementary streams. The decoders take other encoders' streams too, but none decodes every valid stream of its codec's main profiles yet (e.g. interlaced H.264, some AV1 tools, AV2 10-bit and tiles); the suites they pass and every gap are in [FAQ: Conformance](../../docs/FAQ.md#conformance). They do not call external decoder libraries. Unsupported tools or malformed/truncated data return an error and a failing exit status.
+AV1 input uses IVF; H.264 and HEVC use Annex-B elementary streams. The decoders take other encoders' streams too, but none decodes every valid stream of its codec's main profiles yet (e.g. 16-bit VVC, AV1 large-scale tiles, AV2 4:2:2 and 4:4:4); the suites they pass and every gap are in [FAQ: Conformance](../../docs/FAQ.md#conformance). They do not call external decoder libraries. Unsupported tools or malformed/truncated data return an error and a failing exit status.
 
 Output is tightly packed I420 (Y, U, V; 8-bit samples, or 16-bit little-endian for pictures above 8 bits), with dimensions from the stream and no file header. IVF timestamps and any nonzero time base are accepted; decoding preserves packet order and does not resample frames. Input is streamed with a 64 MiB limit per compressed frame/NAL and at most 16 parameter NALs before a picture, so movie length does not determine memory use.
 
@@ -122,6 +122,13 @@ Install from crates.io: `cargo install nanocodec-cli`.
 
 - Repository: <https://github.com/cribbinsb/nanocodec>
 - Documentation and results: <https://cribbinsb.github.io/nanocodec/>
+
+## Developer options
+
+`nanocodec help` lists the documented options. The project's own research tools also use
+options that are kept working but are not part of that interface (decision labels for
+learned models, oracle replays, analysis dumps): `nanocodec help --developer` lists them
+with what each does.
 
 ## Licence and patents
 

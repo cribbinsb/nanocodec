@@ -1,6 +1,6 @@
 # nanocodec-av2
 
-Nanocodec AV2 encoder backend for the shared engine (8-bit 4:2:0 subset), and an AV2 decoder (8-bit, single tile; not yet 10-bit, monochrome, several tiles or reference scaling).
+Nanocodec AV2 encoder backend for the shared engine (8-bit 4:2:0 subset), and an AV2 decoder for the draft AVM v1.0.0 (8 and 10 bits, 4:2:0 and 4:0:0; not yet 4:2:2, 4:4:4 or extended layers).
 
 What the decoder passes and every valid-stream feature it does not decode yet: [FAQ: Conformance](https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance).
 

@@ -18,7 +18,7 @@
 
 use nc_common::BitDepth;
 
-use super::generic::inverse_add_lanes;
+use super::generic::{ColumnPassFn, RowPassFn, inverse_add_lanes, inverse_add_passes};
 use super::high::inverse_add_kernels;
 use super::{Av1TxSize, Kernel1d};
 use crate::Isa;
@@ -89,7 +89,8 @@ macro_rules! all_sizes {
     };
 }
 
-fn scalar_add_10<const W: usize, const H: usize>(
+/// The scalar inverse at 10 and 12 bits alike: the stage ranges follow `depth`.
+fn scalar_add<const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
@@ -98,25 +99,7 @@ fn scalar_add_10<const W: usize, const H: usize>(
     dst_stride: usize,
     depth: BitDepth,
 ) {
-    inverse_add_kernels::<u16, 18, 16, W, H>(
-        sides::<W, H>(),
-        (vertical, horizontal),
-        coeffs,
-        (dst, dst_stride),
-        depth,
-    );
-}
-
-fn scalar_add_12<const W: usize, const H: usize>(
-    vertical: Kernel1d,
-    horizontal: Kernel1d,
-    coeffs: &[i32],
-    _nonzero_rows: usize,
-    dst: &mut [u16],
-    dst_stride: usize,
-    depth: BitDepth,
-) {
-    inverse_add_kernels::<u16, 20, 18, W, H>(
+    inverse_add_kernels::<u16, W, H>(
         sides::<W, H>(),
         (vertical, horizontal),
         coeffs,
@@ -144,8 +127,8 @@ fn scalar_constant_add(
 
 impl HighAv1InverseFns {
     pub const SCALAR: Self = Self {
-        add_10: all_sizes!(scalar_add_10),
-        add_12: all_sizes!(scalar_add_12),
+        add_10: all_sizes!(scalar_add),
+        add_12: all_sizes!(scalar_add),
         dc: scalar_constant_add,
     };
 
@@ -183,7 +166,12 @@ fn coeffs_fit_12bit_i32<V: I32Lanes>(
     acc.shr_logical(11).count_nonzero() == 0
 }
 
+/// The 12-bit inverse on `V` lanes, its passes `passes` (`row_pass` and
+/// `column_pass` compiled out of line for `V`'s ISA by [`outlined_passes`]):
+/// 12-bit video is rare, so one copy of each graph per transform length
+/// serves every block size.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn simd_add_12<V: I32Lanes, const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
@@ -192,6 +180,7 @@ unsafe fn simd_add_12<V: I32Lanes, const W: usize, const H: usize>(
     dst: &mut [u16],
     dst_stride: usize,
     depth: BitDepth,
+    passes: (RowPassFn<i32>, ColumnPassFn<u16>),
 ) {
     let size = sides::<W, H>();
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
@@ -201,7 +190,7 @@ unsafe fn simd_add_12<V: I32Lanes, const W: usize, const H: usize>(
     if coeffs_fit_12bit_i32::<V>(coeffs, coded_w, coded_h, active_h) {
         // SAFETY: forwarded ISA contract; `|c| < 2048` keeps 12-bit row stages `< 2^17`.
         unsafe {
-            inverse_add_lanes::<V, i32, u16, 20, 18, W, H>(
+            inverse_add_passes::<i32, u16, W, H>(
                 vertical,
                 horizontal,
                 coeffs,
@@ -209,10 +198,11 @@ unsafe fn simd_add_12<V: I32Lanes, const W: usize, const H: usize>(
                 dst,
                 dst_stride,
                 depth.max(),
+                passes,
             );
         }
     } else {
-        inverse_add_kernels::<u16, 20, 18, W, H>(
+        inverse_add_kernels::<u16, W, H>(
             size,
             (vertical, horizontal),
             coeffs,
@@ -282,6 +272,67 @@ unsafe fn constant_add_rows<V: I16Lanes>(
     }
 }
 
+/// The 12-bit row and column passes (`row_pass`, `column_pass`) compiled
+/// out of line with `$feat` enabled, as `$rows::<V, W>` and `$columns::<V, H>`.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+macro_rules! outlined_passes {
+    ($feat:literal, $rows:ident, $columns:ident) => {
+        /// # Safety
+        ///
+        /// As `row_pass`; the ISA is enabled here.
+        #[inline(never)]
+        #[target_feature(enable = $feat)]
+        unsafe fn $rows<'a, V: crate::simd::I32Lanes, const W: usize>(
+            horizontal: Kernel1d,
+            coeffs: &[i32],
+            nonzero_rows: usize,
+            size: crate::av1_inverse::Av1TxSize,
+            buf: &'a mut [core::mem::MaybeUninit<i32>; crate::av1_inverse::generic::MAX_BUFFER],
+        ) -> &'a [i32] {
+            // SAFETY: forwarded contract.
+            unsafe {
+                crate::av1_inverse::generic::row_pass::<V, i32, 20, W>(
+                    horizontal,
+                    coeffs,
+                    nonzero_rows,
+                    size,
+                    buf,
+                )
+            }
+        }
+
+        /// # Safety
+        ///
+        /// As `column_pass`; the ISA is enabled here.
+        #[inline(never)]
+        #[target_feature(enable = $feat)]
+        unsafe fn $columns<V: crate::simd::I32Lanes, const H: usize>(
+            vertical: Kernel1d,
+            rows: &[i32],
+            nonzero_rows: usize,
+            width: usize,
+            dst: (&mut [u16], usize),
+            max_val: i32,
+        ) {
+            // SAFETY: forwarded contract.
+            unsafe {
+                crate::av1_inverse::generic::column_pass::<V, u16, 18, H>(
+                    vertical,
+                    rows,
+                    nonzero_rows,
+                    width,
+                    dst,
+                    max_val,
+                );
+            }
+        }
+    };
+}
+
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -295,6 +346,8 @@ macro_rules! isa_high_inverse {
                 simd_add_12,
             };
             use $narrow_mod as narrow_isa;
+
+            outlined_passes!($feat, rows_12, columns_12);
 
             #[target_feature(enable = $feat)]
             pub(super) unsafe fn add_10_small<
@@ -371,6 +424,7 @@ macro_rules! isa_high_inverse {
                         dst,
                         dst_stride,
                         depth,
+                        (rows_12::<V, W>, columns_12::<V, H>),
                     );
                 }
             }
@@ -411,6 +465,8 @@ mod x86 {
     };
     use crate::simd::avx512::I32x16;
     use crate::txfm::avx2_inverse;
+
+    outlined_passes!("avx512f,avx512bw,avx512vl", rows_12_512, columns_12_512);
 
     isa_high_inverse!(
         avx2_impl,
@@ -484,6 +540,7 @@ mod x86 {
                 dst,
                 dst_stride,
                 depth,
+                (rows_12_512::<I32x16, W>, columns_12_512::<I32x16, H>),
             );
         }
     }

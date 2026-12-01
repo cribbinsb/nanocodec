@@ -114,6 +114,11 @@ fn rbsp(write: impl FnOnce(&mut nc_common::BitWriter)) -> Vec<u8> {
 /// order) cropped by one sample on the left and top (§7.4.2.1.1: `CropUnitX`
 /// and `CropUnitY` are 1 in 4:0:0), so its visible size, 15x15, is odd.
 fn monochrome_odd_crop_stream(pcm: &[u8; 256]) -> Vec<u8> {
+    monochrome_stream_with_qp_delta(pcm, 0)
+}
+
+/// [`monochrome_odd_crop_stream`] with `slice_qp_delta` coded as `qp_delta`.
+fn monochrome_stream_with_qp_delta(pcm: &[u8; 256], qp_delta: i32) -> Vec<u8> {
     let sps = rbsp(|w| {
         w.put_bits(100, 8); // profile_idc: High
         w.put_bits(0, 8); // constraint flags
@@ -163,7 +168,7 @@ fn monochrome_odd_crop_stream(pcm: &[u8; 256]) -> Vec<u8> {
         w.put_ue(0); // idr_pic_id
         w.put_bit(false); // no_output_of_prior_pics_flag
         w.put_bit(false); // long_term_reference_flag
-        w.put_se(0); // slice_qp_delta
+        w.put_se(qp_delta); // slice_qp_delta
         w.put_ue(1); // disable_deblocking_filter_idc
         w.put_ue(25); // mb_type: I_PCM
         while !w.is_byte_aligned() {
@@ -178,6 +183,25 @@ fn monochrome_odd_crop_stream(pcm: &[u8; 256]) -> Vec<u8> {
     nc_common::nal::write_nal_unit(&[0x68], &pps, &mut stream);
     nc_common::nal::write_nal_unit(&[0x65], &slice, &mut stream);
     stream
+}
+
+/// A `slice_qp_delta` at the end of the `se(v)` range is refused as
+/// malformed, not overflowed into the QP (a panic with overflow checks).
+#[test]
+fn extreme_slice_qp_delta_is_malformed() {
+    let pcm = [128u8; 256];
+    for qp_delta in [i32::MAX, -i32::MAX] {
+        let mut decoder = Decoder::new();
+        let results: Vec<_> = annex_b_units(&monochrome_stream_with_qp_delta(&pcm, qp_delta))
+            .unwrap()
+            .into_iter()
+            .map(|unit| decoder.push_nal(unit))
+            .collect();
+        assert!(matches!(
+            results.last(),
+            Some(Err(DecodeError::Malformed("slice QP")))
+        ));
+    }
 }
 
 /// A 4:0:0 cropping window of odd size and origin decodes: luma is the

@@ -10,12 +10,18 @@
 //! inverse transforms, so it is exactly what a decoder sees.
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Quantizer, H264Scaling, copy_square, copy_square_samples};
+use nc_dsp::{
+    BlockSize, Dsp, H264Quantizer, H264Scaling, HadamardEdge, HadamardTile8x8, copy_square,
+    copy_square_samples,
+};
 use nc_encoder::Mv;
 
 use crate::cabac::BitCounter;
 use crate::mc::McKernels;
-use crate::predict::{Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, luma_16x16};
+use crate::predict::{
+    Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, chroma_dc_8x8, luma_16x16,
+    luma_dc_16x16,
+};
 use crate::residual::BlockCat;
 use crate::residual::trellis::{BlockScale, RateModel, TrellisBlock, TrellisQuantizer};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
@@ -61,10 +67,16 @@ pub struct IntraModes {
 /// reconstruction of the current picture into `pred`: the `Intra_16x16`
 /// mode and the chroma mode with the lowest SATD against the source, among
 /// those whose neighbours exist (§8.3.3, §8.3.4). Ties keep the earlier
-/// mode, DC first. Each mode is predicted on the stack and copied into
-/// `pred` only when it wins so far (moving every candidate through an
-/// iterator minimum cost about five 256-byte copies per macroblock).
-/// With `dc_only` only the DC modes are predicted (no chroma SATD at all).
+/// mode, DC first. With `dc_only` only the DC modes are tried (no chroma
+/// SATD at all).
+///
+/// The vertical, horizontal and DC SATDs come from one Hadamard transform of
+/// each source 8x8 tile (`Dsp::hadamard_8x8_tiles`): their predictions'
+/// transforms are sparse, so each is the source's plus a few terms, the same
+/// SATD bit for bit (`nc_dsp::HadamardTile8x8`). Only the plane mode, which
+/// is not sparse, is predicted to be costed; the winner alone is predicted
+/// into `pred`. One 960x540 veryfast key, gate callgrind: -0.36 M
+/// instructions (-0.44 %), streams identical.
 pub fn predict_intra(
     dsp: &Dsp,
     source: &Picture,
@@ -79,33 +91,28 @@ pub fn predict_intra(
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
         .expect("macroblock inside the picture");
-    let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
+    let mut tiles = [HadamardTile8x8::default(); 4];
+    dsp.hadamard_8x8_tiles(&src_y, &mut tiles);
+    let mut plane = None;
     let mut best_luma: Option<(Intra16x16Mode, u32)> = None;
     for mode in Intra16x16Mode::usable(avail) {
         if dc_only && mode != Intra16x16Mode::Dc {
             continue;
         }
-        let candidate = luma_16x16(&luma_edges, mode);
-        let view =
-            PlaneView::new(&candidate, MB, MB, MB).expect("prediction covers the macroblock");
-        let satd = dsp.satd(size_16, &src_y, &view);
+        let satd = luma_satd_of(dsp, (&src_y, &tiles), &luma_edges, mode, &mut plane);
         if best_luma.is_none_or(|(_, best)| satd < best) {
             best_luma = Some((mode, satd));
-            pred.luma = candidate;
         }
     }
     let (luma_mode, luma_satd) = best_luma.expect("DC is always usable");
+    pred.luma = match (luma_mode, plane) {
+        (Intra16x16Mode::Plane, Some(candidate)) => candidate,
+        _ => luma_16x16(&luma_edges, luma_mode),
+    };
 
-    let size_8 = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
     let (cx, cy) = (x / 2, y / 2);
     let planes = [PlaneIndex::U, PlaneIndex::V];
     let chroma_edges = planes.map(|p| Edges::gather(&recon.plane(p).view(), cx, cy));
-    let src_chroma = planes.map(|p| {
-        source
-            .plane(p)
-            .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
-            .expect("macroblock inside the picture")
-    });
     if dc_only {
         pred.chroma = chroma_edges.map(|edges| chroma_8x8(&edges, ChromaMode::Dc));
         return IntraModes {
@@ -114,30 +121,139 @@ pub fn predict_intra(
             luma_satd,
         };
     }
+    let src_chroma = planes.map(|p| {
+        source
+            .plane(p)
+            .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
+            .expect("macroblock inside the picture")
+    });
+    let chroma_tiles = src_chroma.map(|src| {
+        let mut tile = [HadamardTile8x8::default()];
+        dsp.hadamard_8x8_tiles(&src, &mut tile);
+        tile[0]
+    });
+    let mut chroma_plane = None;
     let mut best_chroma: Option<(ChromaMode, u32)> = None;
     for mode in ChromaMode::usable(avail) {
-        let candidate = chroma_edges.map(|edges| chroma_8x8(&edges, mode));
-        let satd = src_chroma
-            .iter()
-            .zip(&candidate)
-            .map(|(src, plane)| {
-                let view = PlaneView::new(plane, MB_CHROMA, MB_CHROMA, MB_CHROMA)
-                    .expect("prediction covers the block");
-                dsp.satd(size_8, src, &view)
-            })
-            .sum::<u32>();
+        let satd = chroma_satd_of(
+            dsp,
+            (&src_chroma, &chroma_tiles),
+            &chroma_edges,
+            mode,
+            &mut chroma_plane,
+        );
         if best_chroma.is_none_or(|(_, best)| satd < best) {
             best_chroma = Some((mode, satd));
-            pred.chroma = candidate;
         }
     }
     let (chroma_mode, _) = best_chroma.expect("DC is always usable");
+    pred.chroma = match (chroma_mode, chroma_plane) {
+        (ChromaMode::Plane, Some(candidate)) => candidate,
+        _ => chroma_edges.map(|edges| chroma_8x8(&edges, chroma_mode)),
+    };
 
     IntraModes {
         luma: luma_mode,
         chroma: chroma_mode,
         luma_satd,
     }
+}
+
+/// The SATD of `Intra_16x16` `mode` against the source block `src` (whose
+/// 8x8 tiles' transforms are `tiles`, raster order): V, H and DC from the
+/// tiles, the plane mode by predicting it into `plane`.
+fn luma_satd_of(
+    dsp: &Dsp,
+    (src, tiles): (&PlaneView<'_>, &[HadamardTile8x8; 4]),
+    edges: &Edges<MB>,
+    mode: Intra16x16Mode,
+    plane: &mut Option<[u8; MB * MB]>,
+) -> u32 {
+    match mode {
+        Intra16x16Mode::Dc => {
+            let dc = luma_dc_16x16(edges);
+            tiles.iter().map(|tile| tile.satd_dc(dc)).sum()
+        }
+        Intra16x16Mode::Vertical => {
+            let halves = edge_halves(edges.above());
+            // Tiles in raster order: the left column takes the first half.
+            (tiles.iter().enumerate())
+                .map(|(i, tile)| tile.satd_vertical(&halves[i % 2]))
+                .sum()
+        }
+        Intra16x16Mode::Horizontal => {
+            let halves = edge_halves(edges.left());
+            (tiles.iter().enumerate())
+                .map(|(i, tile)| tile.satd_horizontal(&halves[i / 2]))
+                .sum()
+        }
+        Intra16x16Mode::Plane => {
+            let size = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
+            let candidate = luma_16x16(edges, mode);
+            let view =
+                PlaneView::new(&candidate, MB, MB, MB).expect("prediction covers the macroblock");
+            *plane = Some(candidate);
+            dsp.satd(size, src, &view)
+        }
+    }
+}
+
+/// The SATD over both planes of chroma `mode` against the source blocks
+/// `src` (whose transforms are `tiles`): DC, H and V from the tiles, the
+/// plane mode by predicting it into `plane`.
+fn chroma_satd_of(
+    dsp: &Dsp,
+    (src, tiles): (&[PlaneView<'_>; 2], &[HadamardTile8x8; 2]),
+    edges: &[Edges<MB_CHROMA>; 2],
+    mode: ChromaMode,
+    plane: &mut Option<[[u8; MB_CHROMA * MB_CHROMA]; 2]>,
+) -> u32 {
+    match mode {
+        ChromaMode::Dc => both_planes(tiles, edges, |tile, edges| {
+            tile.satd_quadrant_dc(chroma_dc_8x8(edges))
+        }),
+        ChromaMode::Vertical => both_planes(tiles, edges, |tile, edges| {
+            tile.satd_vertical(&HadamardEdge::new(edges.above()))
+        }),
+        ChromaMode::Horizontal => both_planes(tiles, edges, |tile, edges| {
+            tile.satd_horizontal(&HadamardEdge::new(edges.left()))
+        }),
+        ChromaMode::Plane => {
+            let size = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
+            let candidate = edges.map(|edges| chroma_8x8(&edges, mode));
+            let satd = src
+                .iter()
+                .zip(&candidate)
+                .map(|(src, predicted)| {
+                    let view = PlaneView::new(predicted, MB_CHROMA, MB_CHROMA, MB_CHROMA)
+                        .expect("prediction covers the block");
+                    dsp.satd(size, src, &view)
+                })
+                .sum::<u32>();
+            *plane = Some(candidate);
+            satd
+        }
+    }
+}
+
+/// The sum over both chroma planes of `cost(tile, edges)`.
+fn both_planes(
+    tiles: &[HadamardTile8x8; 2],
+    edges: &[Edges<MB_CHROMA>; 2],
+    cost: impl Fn(&HadamardTile8x8, &Edges<MB_CHROMA>) -> u32,
+) -> u32 {
+    tiles
+        .iter()
+        .zip(edges)
+        .map(|(tile, edges)| cost(tile, edges))
+        .sum()
+}
+
+/// The transforms of the two 8-sample halves of a macroblock edge, for its
+/// two columns (above) or rows (left) of 8x8 tiles.
+fn edge_halves(edge: &[u8; MB]) -> [HadamardEdge; 2] {
+    let (first, second) = edge.split_at(MB_CHROMA);
+    [first, second].map(|half| HadamardEdge::new(half.try_into().expect("8 samples")))
 }
 
 /// Motion-compensated prediction from `reference` (§8.4.2.2), one vector
@@ -289,12 +405,15 @@ pub fn residual_skip_views(
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
         .expect("block inside the picture");
-    let src_chroma = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
+    // Each plane's region by hand: through `[U, V].map` the closure stayed out
+    // of line (~58 instructions a plane, callgrind 2026-11-30).
+    let chroma_region = |plane| {
         source
             .plane(plane)
             .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
             .expect("block inside the picture")
-    });
+    };
+    let src_chroma = [chroma_region(PlaneIndex::U), chroma_region(PlaneIndex::V)];
     let sad = dsp.macroblock_sad(
         (&src_luma, pred_luma),
         [
@@ -437,11 +556,14 @@ impl Residual {
     /// quadrant); the others become zero.
     pub fn retain_luma_quadrants(&mut self, quadrants: u8) {
         debug_assert!(self.kind.is_inter(), "only inter residuals are pruned");
-        for b8 in 0..4 {
-            if quadrants & (1 << b8) == 0 && self.cbp_luma & (1 << b8) != 0 {
-                // 4x4-transform reconstruction reads every block's levels.
-                for blk in blocks_of_8x8(b8) {
-                    self.luma[blk] = [0; 16];
+        // 4x4-transform reconstruction reads every block's levels; the 8x8
+        // one reads only the coded quadrants' (and `luma` is all zero).
+        if !self.kind.uses_8x8_transform() {
+            for b8 in 0..4 {
+                if quadrants & (1 << b8) == 0 && self.cbp_luma & (1 << b8) != 0 {
+                    for blk in blocks_of_8x8(b8) {
+                        self.luma[blk] = [0; 16];
+                    }
                 }
             }
         }

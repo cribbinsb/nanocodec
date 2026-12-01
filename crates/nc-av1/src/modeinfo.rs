@@ -72,11 +72,15 @@ pub struct ModeInfo {
     pub mode: BlockMode,
     /// Intra blocks: the luma intra mode symbol. Inter blocks: their
     /// reference frames ([`InterRefs::code`]). One byte serves both so a
-    /// cell holds 9 bytes of data whatever the stream uses. Inter blocks read
+    /// cell holds 10 bytes of data whatever the stream uses. Inter blocks read
     /// it through [`Self::refs`].
     pub mode_detail: u8,
     /// The block's vector (inter blocks only; list 0 for compound blocks).
     pub mv: Av1Mv,
+    /// Inter blocks: the `interp_filter` symbol of their filter
+    /// (`InterpFilters`, 0 `EIGHTTAP` regular; both directions alike since
+    /// `enable_dual_filter` is 0), read by later blocks' filter contexts.
+    pub filter: u8,
     /// log2 of the width and height in samples of the luma transform
     /// covering this cell (the block's own unless an inter transform tree
     /// split it).
@@ -263,6 +267,8 @@ impl ModeInfoGrid {
     }
 
     /// Reset every cell (start of a frame: no information crosses frames).
+    /// The secondary vectors stay: [`Self::mv2_at`] is read only for a cell
+    /// coded compound since this reset.
     pub fn clear(&mut self) {
         self.cells.fill(ModeInfo::default());
     }

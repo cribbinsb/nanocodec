@@ -238,7 +238,9 @@ impl BlockCoder {
         (
             luma + self.chroma_weight * (cb + cr),
             bits,
-            self.lambda_at(self.qindex),
+            // The block λ the candidates' own decisions used: with superblock
+            // quantizer deltas the frame's base λ would price them unlike.
+            self.lambda(),
         )
     }
 

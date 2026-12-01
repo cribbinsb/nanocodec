@@ -283,7 +283,15 @@ fn render<T: Sample>(
             let mut value = if p.angle % 32 == 0 {
                 p.main[index + 1]
             } else if luma {
-                ((0..4).map(|i| filter[i] * p.main[index + i]).sum::<i32>() + 32) >> 6
+                // Written out: as an iterator sum its `next` was left out of
+                // line in some builds (VVC encode +0.8 % instructions).
+                let taps = &p.main[index..index + 4];
+                (filter[0] * taps[0]
+                    + filter[1] * taps[1]
+                    + filter[2] * taps[2]
+                    + filter[3] * taps[3]
+                    + 32)
+                    >> 6
             } else {
                 ((32 - phase) * p.main[index + 1] + phase * p.main[index + 2] + 16) >> 5
             };

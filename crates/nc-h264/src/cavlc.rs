@@ -87,6 +87,12 @@ struct TotalCoeffs {
     chroma: [[u8; 4]; 2],
 }
 
+/// The per-macroblock `TotalCoeff` store of a finished slice, handed to
+/// the next slice's [`CavlcEncoder::new`] so a frame does not allocate it
+/// again (~195 KB at 1080p).
+#[derive(Debug, Default)]
+pub struct CavlcScratch(Vec<TotalCoeffs>);
+
 /// The CAVLC writer of one slice: header, then slice data.
 #[derive(Debug)]
 pub struct CavlcEncoder {
@@ -109,19 +115,22 @@ impl CavlcEncoder {
 
     /// Start a slice of `kind` after `header` (not aligned: CAVLC slice data
     /// follows the header directly) in a picture of `mb_count` macroblocks,
-    /// `mb_cols` wide.
+    /// `mb_cols` wide, reusing the store of an earlier slice (`scratch`).
     pub fn new(
         header: BitWriter,
         kind: SliceKind,
         active_references: u8,
         (mb_count, mb_cols): (usize, usize),
+        CavlcScratch(mut counts): CavlcScratch,
     ) -> Self {
+        counts.clear();
+        counts.resize(mb_count, TotalCoeffs::default());
         Self {
             out: header,
             slice: kind,
             active_references,
             skip_run: 0,
-            counts: vec![TotalCoeffs::default(); mb_count],
+            counts,
             mb_cols,
         }
     }
@@ -156,12 +165,12 @@ impl CavlcEncoder {
 
     /// The slice data's end (a final `mb_skip_run`, then
     /// `rbsp_slice_trailing_bits`) and the slice RBSP.
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(mut self) -> (Vec<u8>, CavlcScratch) {
         if self.skip_run > 0 {
             self.out.put_ue(self.skip_run);
         }
         self.out.trailing_bits();
-        self.out.into_bytes()
+        (self.out.into_bytes(), CavlcScratch(self.counts))
     }
 
     fn intra_mb_type_offset(&self) -> u32 {

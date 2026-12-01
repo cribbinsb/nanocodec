@@ -7,6 +7,7 @@ use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 use crate::{Dsp, Isa};
 
 use super::super::warp_avx2::{Target, try_av1};
+use super::super::warp_icl::try_byte;
 use super::{
     Av1Shear, INTER_ROUND1_COMPOUND, WARP_BLOCK, WarpPhases, for_warp_tiles, inter_round1_final,
     store_warp_row,
@@ -30,6 +31,23 @@ pub(super) fn put(
     if !eligible(dsp, size) || dst.width() < size.0 || dst.height() < size.1 {
         return false;
     }
+    if dsp.isa() == Isa::Avx512 {
+        put_tiles::<true>(dsp, reference, model, position, size, sub, dst);
+    } else {
+        put_tiles::<false>(dsp, reference, model, position, size, sub, dst);
+    }
+    true
+}
+
+fn put_tiles<const ICE_LAKE: bool>(
+    dsp: &Dsp,
+    reference: &PlaneView<'_>,
+    model: (&[i32; 6], Av1Shear),
+    position: (usize, usize),
+    size: (usize, usize),
+    sub: (bool, bool),
+    dst: &mut PlaneViewMut<'_>,
+) {
     let stride = dst.stride();
     let round = inter_round1_final(BitDepth::EIGHT);
     for_warp_tiles(
@@ -42,14 +60,16 @@ pub(super) fn put(
             let dst = &mut dst.data_mut()[row * stride + col..];
             // SAFETY: the selected ISA enables AVX2. The shared entry validates
             // both spans and the phase range before filtering.
-            if !unsafe { try_av1(window, phases, round, Target::Pixels(dst, stride)) } {
+            if !unsafe {
+                (ICE_LAKE && try_byte::<false, _>(window, phases, (dst, stride)))
+                    || try_av1(window, phases, round, Target::Pixels(dst, stride))
+            } {
                 fallback(dsp, window, phases, round, (dst, stride), |v| {
                     BitDepth::EIGHT.clip_to(v)
                 });
             }
         },
     );
-    true
 }
 
 pub(super) fn prep(
@@ -72,6 +92,23 @@ pub(super) fn prep(
     {
         return false;
     }
+    if dsp.isa() == Isa::Avx512 {
+        prep_tiles::<true>(dsp, reference, model, position, size, sub, (dst, stride));
+    } else {
+        prep_tiles::<false>(dsp, reference, model, position, size, sub, (dst, stride));
+    }
+    true
+}
+
+fn prep_tiles<const ICE_LAKE: bool>(
+    dsp: &Dsp,
+    reference: &PlaneView<'_>,
+    model: (&[i32; 6], Av1Shear),
+    position: (usize, usize),
+    size: (usize, usize),
+    sub: (bool, bool),
+    (dst, stride): (&mut [i16], usize),
+) {
     let round = INTER_ROUND1_COMPOUND;
     for_warp_tiles(
         reference,
@@ -83,12 +120,14 @@ pub(super) fn prep(
             let dst = &mut dst[row * stride + col..];
             // SAFETY: the selected ISA enables AVX2 and the shared entry checks
             // the complete source and output spans and the phase indices.
-            if !unsafe { try_av1(window, phases, round, Target::Compound(dst, stride)) } {
+            if !unsafe {
+                (ICE_LAKE && try_byte::<true, _>(window, phases, (dst, stride)))
+                    || try_av1(window, phases, round, Target::Compound(dst, stride))
+            } {
                 fallback(dsp, window, phases, round, (dst, stride), |v| v as i16);
             }
         },
     );
-    true
 }
 
 #[cold]

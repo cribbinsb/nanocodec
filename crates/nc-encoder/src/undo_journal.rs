@@ -153,6 +153,11 @@ impl<S> UndoJournal<S> {
     /// Record the writes to `context`'s CDFs from now on.
     pub fn start<T: Journaled<State = S>>(&mut self, context: &T) {
         debug_assert!(self.entries.is_empty());
+        // Offsets are kept in 32 bits.
+        assert!(
+            u32::try_from(size_of::<T>()).is_ok(),
+            "the context fits 32-bit offsets"
+        );
         self.base = address(context);
         self.len = size_of::<T>();
     }
@@ -250,8 +255,9 @@ impl<S> UndoJournal<S> {
 
     /// The offsets are `context`'s: it is the context journaled, unmoved.
     fn check_context<T: Journaled<State = S>>(&self, context: &T) {
+        // The size too: a context and its first field share an address.
         assert!(
-            self.active() && address(context) == self.base,
+            self.active() && address(context) == self.base && size_of::<T>() == self.len,
             "the journaled CDF context moved or is not journaled"
         );
     }
@@ -337,5 +343,16 @@ mod tests {
         assert_eq!(*context, coded);
         journal.undo(0, &mut *context);
         assert_eq!(*context, start);
+    }
+
+    #[test]
+    #[should_panic(expected = "not journaled")]
+    fn a_part_at_the_context_address_is_not_the_context() {
+        let mut rows = Box::new(set().rows);
+        let mut journal = UndoJournal::default();
+        journal.start(&*rows);
+        write(&mut journal, &mut rows[0][0], 2);
+        // The first row starts where the context does, but is not it.
+        journal.undo(0, &mut rows[0]);
     }
 }

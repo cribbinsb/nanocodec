@@ -46,6 +46,7 @@ use crate::pyramid::Downsample;
 
 use crate::grid::Grid;
 use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
+use crate::row_sample::RowSample;
 
 /// Edge of an analysis block, in luma samples.
 pub const BLOCK: usize = 8;
@@ -102,6 +103,10 @@ pub struct PreAnalysis {
     pub static_fraction: f32,
     /// Mean luma of the frame (for lighting/exposure-jump detection).
     pub mean_luma: f32,
+    /// The superblock rows the frame-level values (`static_fraction`,
+    /// `mean_luma`, [`PreAnalysis::mean_variance`] and the encoder's frame
+    /// scalars) read ([`RowSample`]).
+    pub sample: RowSample,
 }
 
 impl PreAnalysis {
@@ -138,12 +143,51 @@ impl PreAnalysis {
         Some(sum_sq - sum * sum / area)
     }
 
-    /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`).
+    /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`), over
+    /// the sampled rows.
     #[must_use]
     pub fn mean_variance(&self) -> f32 {
-        let cells = self.blocks.cells();
-        let total: u64 = cells.iter().map(|b| u64::from(b.sum_sq_dev)).sum();
-        (total as f64 / (cells.len() * BLOCK * BLOCK) as f64) as f32
+        let total: u64 = self.sampled_blocks().map(|b| u64::from(b.sum_sq_dev)).sum();
+        (total as f64 / (self.sampled_count().max(1) * BLOCK * BLOCK) as f64) as f32
+    }
+
+    /// The blocks of the sampled rows ([`PreAnalysis::sample`]), in raster
+    /// order.
+    pub fn sampled_blocks(&self) -> impl Iterator<Item = &BlockStats> {
+        self.sample.cells(&self.blocks, BLOCK)
+    }
+
+    /// `per_block` summed over the sampled blocks and scaled to the whole
+    /// frame (a frame total read from the sampled rows).
+    pub fn frame_sum(&self, per_block: impl Fn(&BlockStats) -> f64) -> f64 {
+        let sum: f64 = self.sampled_blocks().map(per_block).sum();
+        sum * self.sample.scale(&self.blocks, BLOCK)
+    }
+
+    /// How many blocks the sampled rows hold.
+    #[must_use]
+    pub fn sampled_count(&self) -> usize {
+        self.sample.count(&self.blocks, BLOCK)
+    }
+
+    /// This analysis with its frame-level values read from `sample`'s rows
+    /// (the per-block statistics are unchanged).
+    #[must_use]
+    pub fn with_sample(mut self, sample: RowSample) -> Self {
+        self.sample = sample;
+        if sample.is_all() {
+            return self;
+        }
+        let (mut statics, mut luma, mut count) = (0usize, 0f64, 0usize);
+        for block in self.sampled_blocks() {
+            statics += usize::from(block.is_static());
+            luma += f64::from(block.sum) / f64::from(BLOCK_PIXELS);
+            count += 1;
+        }
+        let count = count.max(1);
+        self.static_fraction = statics as f32 / count as f32;
+        self.mean_luma = (luma / count as f64) as f32;
+        self
     }
 }
 
@@ -183,19 +227,21 @@ pub const REPEAT_BLOCK_SHARE: f32 = 0.98;
 
 /// Whether `cur` repeats `prev` (the previous input, not the reference): a
 /// source that duplicates frames (a camera at half the stream rate, a
-/// stalled capture) shows almost every block's sum and spread unchanged.
+/// stalled capture) shows almost every block's sum and spread unchanged
+/// (over `cur`'s sampled rows).
 #[must_use]
 pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
-    let (a, b) = (cur.blocks.cells(), prev.blocks.cells());
-    if a.len() != b.len() || a.is_empty() {
+    let shape = |p: &PreAnalysis| (p.blocks.cols(), p.blocks.rows());
+    // A resized picture repeats nothing, even one of the same area.
+    if shape(cur) != shape(prev) || cur.blocks.cells().is_empty() {
         return false;
     }
-    let same = a
-        .iter()
-        .zip(b)
+    let same = cur
+        .sampled_blocks()
+        .zip(prev.sampled_blocks())
         .filter(|(x, y)| x.sum == y.sum && x.sum_sq_dev == y.sum_sq_dev)
         .count();
-    same as f32 >= REPEAT_BLOCK_SHARE * a.len() as f32
+    same as f32 >= REPEAT_BLOCK_SHARE * cur.sampled_count() as f32
 }
 
 /// Analyse `cur` against `prev` (the previous source frame, if any).
@@ -320,6 +366,7 @@ pub fn analyze(
         static_fraction: static_count as f32 / blocks.len() as f32,
         blocks: Grid::from_cells(cols, rows, blocks),
         mean_luma: mean_luma as f32,
+        sample: RowSample::ALL,
     }
 }
 
@@ -444,10 +491,12 @@ fn chroma_strip_sads(
 
 #[cfg(test)]
 mod tests {
+    use super::BlockStats;
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{StatRows, analyze, repeats};
+    use super::{PreAnalysis, StatRows, analyze, repeats};
+    use crate::grid::Grid;
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -481,16 +530,16 @@ mod tests {
                 .blocks
                 .cells()
                 .iter()
-                .all(|s| s.sad_prev.is_none() && !s.is_static)
+                .all(|s| s.sad_prev().is_none() && !s.is_static())
         );
 
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
     }
 
     #[test]
@@ -506,14 +555,14 @@ mod tests {
             }
         }
         let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
-        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         // An odd number of chroma strips (the last has no partner).
         let odd = textured(64, 40, 0);
         let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
-        assert!(odd_same.blocks.cells().iter().all(|s| s.is_static));
+        assert!(odd_same.blocks.cells().iter().all(BlockStats::is_static));
         let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
-        assert!(!changed.blocks.get(2, 1).is_static);
-        assert!(changed.blocks.get(3, 1).is_static);
+        assert!(!changed.blocks.get(2, 1).is_static());
+        assert!(changed.blocks.get(3, 1).is_static());
         // A vertically constant picture has the same moments either way.
         let mut flat_rows = a.clone();
         {
@@ -560,5 +609,17 @@ mod tests {
         let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
+    }
+
+    #[test]
+    fn a_picture_resized_to_the_same_area_does_not_repeat() {
+        let flat = |cols, rows| PreAnalysis {
+            blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
+            static_fraction: 1.,
+            mean_luma: 0.,
+            sample: crate::row_sample::RowSample::ALL,
+        };
+        assert!(repeats(&flat(4, 2), &flat(4, 2)));
+        assert!(!repeats(&flat(2, 4), &flat(4, 2)));
     }
 }

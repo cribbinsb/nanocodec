@@ -318,33 +318,16 @@ impl Grid {
         availability.at(xn, yn).then(|| self.at(xn, yn))
     }
 
-    /// Whether every CU of each CTB is skipped (`cu_skip_flag`: prediction
-    /// only, no residual), CTBs in raster order.
-    #[must_use]
-    pub fn skipped_ctbs(&self) -> Vec<bool> {
-        self.ctb_skip_counts()
-            .map(|(skipped, cells)| skipped == cells)
-            .collect()
-    }
-
-    /// The share of each CTB's area coded as skip, CTBs in raster order.
-    #[must_use]
-    pub fn skip_shares_ctbs(&self) -> Vec<f32> {
-        self.ctb_skip_counts()
-            .map(|(skipped, cells)| skipped as f32 / cells.max(1) as f32)
-            .collect()
-    }
-
-    /// Each CTB's (skipped cells, cells), CTBs in raster order.
-    fn ctb_skip_counts(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// Each CTB of CTB row `ctb_row` as (skipped cells, cells): every CU
+    /// is skipped (`cu_skip_flag`: prediction only, no residual) where the
+    /// two are equal; their ratio is the CTB's skipped share.
+    pub fn ctb_row_skip_counts(&self, ctb_row: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         let side = 1usize << (LOG2_CTB - LOG2_MIN_CB);
-        let ctb_rows = self.rows.div_ceil(side);
-        (0..ctb_rows * self.ctb_cols).map(move |index| {
-            let (col0, row0) = (
-                (index % self.ctb_cols) * side,
-                (index / self.ctb_cols) * side,
-            );
-            (row0..(row0 + side).min(self.rows)).fold((0, 0), |(skipped, cells), row| {
+        let row0 = ctb_row * side;
+        let rows = row0..(row0 + side).min(self.rows);
+        (0..self.ctb_cols).map(move |ctb_col| {
+            let col0 = ctb_col * side;
+            rows.clone().fold((0, 0), |(skipped, cells), row| {
                 let start = row * self.cols + col0;
                 let end = row * self.cols + (col0 + side).min(self.cols);
                 let row_cells = &self.cells[start..end];

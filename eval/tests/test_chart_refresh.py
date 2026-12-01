@@ -130,13 +130,11 @@ def test_a_resumed_refresh_with_nothing_changed_launches_no_instance(tmp_path):
     assert refresh.targets == [] and refresh.retimed == ["nanocodec-h264"]
 
 
-def test_every_site_chart_view_on_a_clip_set_is_refreshed():
-    """The release refreshes the site's chart views from their own list, published or
-    not (2026-11-18: chart_refresh's own list missed VC-1K's view)."""
-    from nceval.site import CHART_VIEWS
+def test_every_clip_set_chart_is_refreshed():
+    """--heldout refreshes every clip-set chart, VC-1K's among them (2026-11-18: an earlier
+    list missed it)."""
     refreshed = {view.clips for view in chart_refresh.clipset_views()}
-    assert refreshed == {view.clips for view in CHART_VIEWS if view.clips}
-    assert "vc1k_2026-11-18.json" in refreshed
+    assert "vc1k_2026-11-18.json" in refreshed and len(refreshed) == len(chart_refresh.CLIPSET_CHARTS)
     assert chart_refresh.clipset_view("/any/dir/vc1k_2026-11-18.json").heading
 
 

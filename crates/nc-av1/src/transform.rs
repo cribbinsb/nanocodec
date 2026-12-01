@@ -15,6 +15,8 @@
 
 use nc_dsp::{Av1Quantizer, Av1TxType, DctSize, Dsp};
 
+use crate::quant::DEQUANT_SATURATION;
+
 /// AV1's 12-bit `cospi[32]`, used once in each DC-only inverse pass.
 const INVERSE_COS_PI_OVER_FOUR: i32 = 2896;
 const INVERSE_COS_BITS: u32 = 12;
@@ -104,8 +106,6 @@ pub fn quantize_coded_from(
     dsp.av1_quantize_from(&coeffs[..prefix], quantizer, &mut levels[..prefix])
 }
 
-/// Magnitude at which an 8-bit dequantised coefficient saturates (AV1 §7.12.3).
-const DEQUANT_SATURATION: i32 = 1 << (7 + 8);
 /// 24-bit wrap mask on `level * step` in AV1 §7.12.3 dequantisation.
 const DEQUANT_MASK: u64 = (1 << 24) - 1;
 
@@ -122,18 +122,23 @@ pub fn weighted_quant_step(quantizer: &Av1Quantizer, weights: &[u8], pos: usize)
     nc_dsp::quantizer_matrix::weighted_step(base as u32, weights[pos]) as i32
 }
 
-/// Forward quantise one coefficient with weighted step `step`.
+/// The smallest level whose dequantised value at weighted step `step`
+/// saturates (AV1 §7.12.3): no larger level changes the reconstruction
+/// (`Av1Quantizer::max_level` for the unweighted steps).
+#[inline]
+#[must_use]
+pub fn weighted_max_level(step: i32, log_scale: u32) -> i32 {
+    let saturating = DEQUANT_SATURATION << log_scale;
+    ((saturating + step - 1) / step).min(i32::from(i16::MAX))
+}
+
+/// Forward quantise one nonzero coefficient with weighted step `step`.
 #[inline]
 fn quantize_weighted_coeff(coeff: i16, step: i32, rounding_q7: i32, log_scale: u32) -> i16 {
-    if coeff == 0 {
-        return 0;
-    }
     let abs_c = i32::from(coeff.unsigned_abs());
     let scaled = abs_c << log_scale;
     let round = (step * rounding_q7) >> 7;
-    let saturating = DEQUANT_SATURATION << log_scale;
-    let max_level = ((saturating + step - 1) / step).min(i32::from(i16::MAX));
-    let level = ((scaled + round) / step).min(max_level) as i16;
+    let level = ((scaled + round) / step).min(weighted_max_level(step, log_scale)) as i16;
     if coeff < 0 { -level } else { level }
 }
 
@@ -153,6 +158,9 @@ pub fn quantize_coded_qm(
     let prefix = policy.coded_prefix(tx);
     let mut nonzero = 0u32;
     for (pos, level) in levels[..prefix].iter_mut().enumerate() {
+        if *level == 0 {
+            continue;
+        }
         let step = weighted_quant_step(quantizer, weights, pos);
         let q = quantize_weighted_coeff(*level, step, quantizer.rounding_q7, quantizer.log_scale);
         *level = q;
@@ -178,6 +186,10 @@ pub fn quantize_coded_from_qm(
     levels[prefix..coeffs.len()].fill(0);
     let mut nonzero = 0u32;
     for pos in 0..prefix {
+        if coeffs[pos] == 0 {
+            levels[pos] = 0;
+            continue;
+        }
         let step = weighted_quant_step(quantizer, weights, pos);
         let q = quantize_weighted_coeff(
             coeffs[pos],
@@ -328,13 +340,7 @@ pub fn coefficient_gain(dsp: &Dsp, tx: TxSize, original: &[i16], dequantized: &[
 /// Isolated legal-rate probes: AV1 P instructions −2.3%, key −1.5%;
 /// byte-identical parity gives zero BD-rate change.
 /// The shared constant-add kernel writes only the transform's square.
-pub fn inverse_dct_dc_add(
-    dsp: &Dsp,
-    tx: TxSize,
-    dc: i16,
-    dst: &mut nc_common::PlaneViewMut<'_>,
-    _scratch: &mut [i16],
-) {
+pub fn inverse_dct_dc_add(dsp: &Dsp, tx: TxSize, dc: i16, dst: &mut nc_common::PlaneViewMut<'_>) {
     let n = tx.size();
     let residual = i32::from(inverse_dc_value(tx, dc));
     if dst.width() == n && dst.height() == n {
@@ -600,13 +606,11 @@ mod tests {
                         continue;
                     };
                     let mut actual = prediction.clone();
-                    let mut scratch = vec![0; n * n];
                     inverse_dct_dc_add(
                         &dsp,
                         tx,
                         dc,
                         &mut PlaneViewMut::new(&mut actual, stride, n, n).unwrap(),
-                        &mut scratch,
                     );
                     assert_eq!(actual, expected, "{tx:?} {isa:?} dc={dc}");
                 }

@@ -62,7 +62,7 @@ pub(super) trait Products: Copy {
 
 /// Shared 1-D butterfly and rotation interface across 8-bit packed `i16`
 /// lanes and high-bit-depth `i32` lanes.
-pub(super) trait WideLanes: InverseLanes {
+pub(super) trait WideLanes: InverseLanes<Range = ()> {
     type Wide: Products<Narrow = Self>;
     fn wide(self, weight: i32) -> Self::Wide;
     fn products(w0: i32, a: Self, w1: i32, b: Self) -> Self::Wide;
@@ -114,18 +114,21 @@ pub(super) fn line<V: WideLanes, const N: usize>(
             output.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         (Vp9Pass::Dct, 16) => dct::idct16(
             input.first_chunk().unwrap(),
             output.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         (Vp9Pass::Dct, 32) => dct::idct32(
             input.first_chunk().unwrap(),
             output.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         (Vp9Pass::Adst, 8) => adst::iadst8(
             input.first_chunk().unwrap(),
@@ -215,7 +218,7 @@ fn transform<V: Lanes, const N: usize>(
 /// pointer: one up-front check instead of one per eight-sample add.
 #[inline(always)]
 fn block_rows<const N: usize>(dst: &mut [u8], dst_stride: usize) -> *mut u8 {
-    assert!(dst_stride >= N && dst.len() >= (N - 1) * dst_stride + N);
+    assert!(crate::bounds::covers_rect(dst.len(), dst_stride, N, N));
     dst.as_mut_ptr()
 }
 
@@ -325,18 +328,21 @@ pub(super) fn corner_dct<V: WideLanes, const N: usize, const K: usize>(input: &[
             y.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         16 => dct::idct16(
             x.first_chunk().unwrap(),
             y.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         32 => dct::idct32(
             x.first_chunk().unwrap(),
             y.first_chunk_mut().unwrap(),
             &COSINE,
             COS_BITS,
+            (),
         ),
         _ => unreachable!("validated VP9 transform size"),
     }

@@ -47,13 +47,75 @@ pub(crate) fn chroma_tx_type(tx: TxSize, uv: usize) -> Av1TxType {
     }
 }
 
+/// Most luma types an intra block may code.
+pub(crate) const CODED_INTRA_TYPE_COUNT: usize = CODED_INTRA_TYPES.len();
+
+/// An ordered list of the luma types an intra block may code: at most the
+/// five coded ones, kept in place (a key frame builds one per block).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IntraLumaTypes {
+    types: [Av1TxType; CODED_INTRA_TYPE_COUNT],
+    len: usize,
+}
+
+impl IntraLumaTypes {
+    const EMPTY: Self = Self {
+        types: [Av1TxType::DctDct; CODED_INTRA_TYPE_COUNT],
+        len: 0,
+    };
+
+    /// The list holding `kind` alone.
+    pub(crate) fn one(kind: Av1TxType) -> Self {
+        let mut list = Self::EMPTY;
+        list.push(kind);
+        list
+    }
+
+    /// Append `kind`.
+    ///
+    /// # Panics
+    ///
+    /// If the list already holds every coded type.
+    pub(crate) fn push(&mut self, kind: Av1TxType) {
+        self.types[self.len] = kind;
+        self.len += 1;
+    }
+}
+
+impl FromIterator<Av1TxType> for IntraLumaTypes {
+    fn from_iter<I: IntoIterator<Item = Av1TxType>>(kinds: I) -> Self {
+        let mut list = Self::EMPTY;
+        for kind in kinds {
+            list.push(kind);
+        }
+        list
+    }
+}
+
+impl IntoIterator for IntraLumaTypes {
+    type Item = Av1TxType;
+    type IntoIter = std::iter::Take<std::array::IntoIter<Av1TxType, CODED_INTRA_TYPE_COUNT>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.types.into_iter().take(self.len)
+    }
+}
+
+impl std::ops::Deref for IntraLumaTypes {
+    type Target = [Av1TxType];
+
+    fn deref(&self) -> &[Av1TxType] {
+        &self.types[..self.len]
+    }
+}
+
 /// The luma types an intra block of mode `mode` (its `YMode` symbol) may
 /// code at `tx`, in the encoder's order: its own choice first (`DCT_DCT`,
 /// or with `mode_default` the type `mode` implies), then the type the mode
 /// implies, then the rest. A single `DCT_DCT` above 16x16.
-pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> Vec<Av1TxType> {
+pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> IntraLumaTypes {
     if tx.square_up_log2() > MAX_TYPED_LOG2 {
-        return vec![Av1TxType::DctDct];
+        return IntraLumaTypes::one(Av1TxType::DctDct);
     }
     let implied = intra_mode_tx_type(mode);
     let first = if mode_default {
@@ -61,7 +123,7 @@ pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> V
     } else {
         Av1TxType::DctDct
     };
-    let mut types = vec![first];
+    let mut types = IntraLumaTypes::one(first);
     for kind in std::iter::once(implied).chain(CODED_INTRA_TYPES) {
         if !types.contains(&kind) {
             types.push(kind);
@@ -101,7 +163,7 @@ mod tests {
             }
         }
         assert_eq!(
-            intra_luma_types(TxSize::TX_32X32, 4, true),
+            *intra_luma_types(TxSize::TX_32X32, 4, true),
             [Av1TxType::DctDct]
         );
     }

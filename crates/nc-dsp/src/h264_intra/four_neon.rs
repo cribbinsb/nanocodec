@@ -8,6 +8,7 @@ pub(super) const KERNELS: Kernels = Kernels {
     prepare,
     select,
     single,
+    satd_all: super::satd_neon::satd_all,
 };
 
 #[target_feature(enable = "neon")]

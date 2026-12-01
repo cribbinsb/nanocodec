@@ -68,7 +68,7 @@ pub(crate) fn prep_fns<F: Av1Family>() -> [PrepFn; 5] {
     ]
 }
 
-/// Six-tap families keep the same passes and use I8MM for the horizontal rows.
+/// Six-tap families use I8MM on horizontal rows and byte-only vertical passes.
 pub(super) fn i8mm_fns<F: Av1Family>() -> ([ConvolveFn; 5], [PrepFn; 5]) {
     debug_assert!(F::OUTER_ZERO);
     (
@@ -159,7 +159,7 @@ impl<const W: usize, const AV1: bool> Output for Put<'_, W, AV1> {
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
-            crate::block_copy::covers_rect(self.dst.len(), self.stride, width, height),
+            crate::bounds::covers_rect(self.dst.len(), self.stride, width, height),
             "prediction output too small"
         );
     }
@@ -274,7 +274,7 @@ impl<const W: usize, const AV1: bool> Output for Prep<'_, W, AV1> {
     #[inline]
     fn check(&self, width: usize, height: usize) {
         assert!(
-            crate::block_copy::covers_rect(self.dst.len(), self.stride, width, height),
+            crate::bounds::covers_rect(self.dst.len(), self.stride, width, height),
             "prediction output too small"
         );
     }
@@ -431,7 +431,7 @@ unsafe fn put_i8mm<F: Av1Family, const W: usize>(
 ) {
     // SAFETY: the table requires I8MM and the caller supplies complete footprints.
     unsafe {
-        if fx == 0 {
+        if (fx, fy) == (0, 0) {
             put::<F, W>(src, ss, dst, ds, h, fx, fy);
         } else {
             let mut out = Put::<W> { dst, stride: ds };
@@ -452,7 +452,7 @@ unsafe fn prep_i8mm<F: Av1Family, const W: usize>(
 ) {
     // SAFETY: the table requires I8MM and the caller supplies complete footprints.
     unsafe {
-        if fx == 0 {
+        if (fx, fy) == (0, 0) {
             prep::<F, W>(src, ss, dst, ds, h, fx, fy);
         } else {
             let mut out = Prep::<W> { dst, stride: ds };
@@ -778,6 +778,11 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
     // SAFETY: the source has seven extra rows. Both passes leave a trailing
     // row, so unused lanes in each 16-byte load stay inside the source slice.
     unsafe {
+        if fx == 0 {
+            let vertical = halved(F::taps(h, fy));
+            vertical_dot::filter::<W, O, true>(src.as_ptr(), ss, h, &vertical, out);
+            return;
+        }
         let h_taps = halved(F::taps(W, fx));
         if fy == 0 {
             let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
@@ -791,7 +796,7 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
         } else {
             let vertical = halved(F::taps(h, fy));
             if let Some(vertical) = four_taps(&vertical) {
-                both_rows_four_i8mm::<W, O>(
+                both_rows_i8mm::<W, 4, O, false>(
                     src.as_ptr().add(2 * ss + 1),
                     ss,
                     h,
@@ -800,37 +805,43 @@ unsafe fn filter_i8mm<F: Av1Family, const W: usize, O: Output>(
                     out,
                 );
             } else {
-                let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
-                let bias = vdupq_n_s32(2);
-                both_rows_with::<W, 6, _, false>(
-                    src.as_ptr().add(ss + 1),
-                    ss,
-                    h,
-                    |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
-                    six_taps(&vertical),
-                    out,
-                );
+                let vertical = six_taps(&vertical);
+                let src = src.as_ptr().add(ss + 1);
+                if vertical[0] == 1 && vertical[5] == 1 {
+                    both_rows_i8mm::<W, 6, O, true>(src, ss, h, &h_taps, vertical, out);
+                } else {
+                    let horizontal = horizontal_i8mm::SixTap::new(&h_taps);
+                    let bias = vdupq_n_s32(2);
+                    both_rows_with::<W, 6, _, false>(
+                        src,
+                        ss,
+                        h,
+                        |row| vshrq_n_s16::<2>(horizontal.sum(row, bias)),
+                        vertical,
+                        out,
+                    );
+                }
             }
         }
     }
 }
 
-/// Keep the four-tap specialization independent of the usual six-tap loop.
+/// Keep specialized vertical passes independent of the ordinary six-tap loop.
 #[inline(never)]
 #[target_feature(enable = "neon,dotprod,i8mm")]
-unsafe fn both_rows_four_i8mm<const W: usize, O: Output>(
+unsafe fn both_rows_i8mm<const W: usize, const N: usize, O: Output, const UNIT_ENDS: bool>(
     src: *const u8,
     ss: usize,
     h: usize,
     h_taps: &[i16; TAPS],
-    v_taps: &[i16; 4],
+    v_taps: &[i16; N],
     out: &mut O,
 ) {
     let horizontal = horizontal_i8mm::SixTap::new(h_taps);
     let bias = vdupq_n_s32(2);
     // SAFETY: the caller supplies the full source and output footprint.
     unsafe {
-        both_rows_with::<W, 4, O, false>(
+        both_rows_with::<W, N, O, UNIT_ENDS>(
             src,
             ss,
             h,
@@ -997,7 +1008,7 @@ fn coefficients<const AV1: bool>(taps: &[i16; TAPS]) -> [i16; TAPS] {
 #[inline]
 fn check_window<const W: usize>(src: &[u8], ss: usize, h: usize) {
     assert!(
-        crate::block_copy::covers_rect(src.len(), ss, W + TAPS - 1, h + TAPS - 1),
+        crate::bounds::covers_rect(src.len(), ss, W + TAPS - 1, h + TAPS - 1),
         "AV1 prediction window too small"
     );
 }
@@ -1036,7 +1047,7 @@ unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps, const AV1: bool>(
             }
             (0, _) => {
                 let taps = coefficients::<AV1>(taps().1);
-                vertical_dot::filter::<W, O>(src.as_ptr(), ss, h, &taps, out);
+                vertical_dot::filter::<W, O, false>(src.as_ptr(), ss, h, &taps, out);
             }
             _ => {
                 let (h_taps, v_taps) = taps();

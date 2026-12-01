@@ -6,8 +6,8 @@
 //! `avx2.rs` for the bound) and adds `128 · centre` with `sqadd`, whose
 //! bounds are the intermediate clamp; the vertical pass accumulates with
 //! widening `smull`/`smlal` and narrows with saturating shifts; complete
-//! stripes run them in the shared schedule ([`super::wiener_stripe`],
-//! with five-tap forms where an outer tap is zero). 8-bit
+//! stripes keep a sliding horizontal register window, as on Ice Lake,
+//! with five-tap forms where an outer tap is zero. 8-bit
 //! self-guided stripes run whole ([`super::sgr_neon`] in the shared
 //! [`super::sgr_stripe`] schedule); the self-guided rows, which the other
 //! callers use, are [`super::sgr_lanes`] on two `int32x4_t`.
@@ -20,10 +20,10 @@
 #![allow(unsafe_code)]
 
 use core::arch::aarch64::{
-    int32x4_t, uint16x8_t, vaddq_s16, vaddq_s32, vceqq_s32, vcombine_s16, vcombine_u8,
-    vcombine_u16, vcvtq_f32_s32, vcvtq_s32_f32, vdivq_f32, vdupq_n_s16, vdupq_n_s32, vextq_s16,
-    vget_high_u8, vget_high_u16, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8, vld1q_s16,
-    vld1q_s32, vld1q_u8, vld1q_u16, vmaxq_s32, vminq_s32, vmlal_high_n_s16, vmlal_n_s16,
+    int16x8_t, int32x4_t, uint8x16_t, uint16x8_t, vaddq_s16, vaddq_s32, vceqq_s32, vcombine_s16,
+    vcombine_u8, vcombine_u16, vcvtq_f32_s32, vcvtq_s32_f32, vdivq_f32, vdupq_n_s16, vdupq_n_s32,
+    vextq_s16, vget_high_u8, vget_high_u16, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8,
+    vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxq_s32, vminq_s32, vmlal_high_n_s16, vmlal_n_s16,
     vmlaq_n_s16, vmovl_high_s16, vmovl_s16, vmovl_u8, vmovl_u16, vmull_high_n_s16, vmull_n_s16,
     vmulq_n_s16, vmulq_s32, vqaddq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32,
     vqshrun_n_s32, vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u32_s32,
@@ -65,29 +65,67 @@ const STEP: usize = 8;
 /// readable bytes and `out` `blocks · 8` writable values.
 #[inline(always)]
 unsafe fn h_row<const FIVE: bool>(taps: WienerTaps, src: *const u8, out: *mut i16, blocks: usize) {
-    let [c0, c1, c2, c3] = taps;
-    // SAFETY: the contract.
+    // SAFETY: the contract covers all the active packets.
     unsafe {
-        let offset = vdupq_n_s16(SATURATION_OFFSET);
-        let bias = vdupq_n_s16(SATURATION_BIAS);
         for block in 0..blocks {
             let j = block * STEP;
-            let x = vld1q_u8(src.add(j));
-            let low = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(x)));
-            let high = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(x)));
-            let p3 = vextq_s16::<3>(low, high);
-            let b = vaddq_s16(vextq_s16::<1>(low, high), vextq_s16::<5>(low, high));
-            let c = vaddq_s16(vextq_s16::<2>(low, high), vextq_s16::<4>(low, high));
-            let centre = vmulq_n_s16(p3, c3);
-            let centre = if FIVE {
-                centre
-            } else {
-                vmlaq_n_s16(centre, vaddq_s16(low, vextq_s16::<6>(low, high)), c0)
-            };
-            let sum = vmlaq_n_s16(vmlaq_n_s16(centre, b, c1), c, c2);
-            let saturated = vqaddq_s16(sum, vaddq_s16(vshlq_n_s16::<7>(p3), offset));
-            vst1q_s16(out.add(j), vaddq_s16(vshrq_n_s16::<3>(saturated), bias));
+            vst1q_s16(out.add(j), horizontal8::<FIVE>(taps, src.add(j)));
         }
+    }
+}
+
+/// One horizontal packet. The caller has checked a 16-byte source load.
+#[inline(always)]
+unsafe fn horizontal8<const FIVE: bool>(taps: WienerTaps, src: *const u8) -> int16x8_t {
+    // SAFETY: the caller runs on NEON and checked the source.
+    unsafe {
+        let x = vld1q_u8(src);
+        let low = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(x)));
+        let high = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(x)));
+        horizontal_words::<FIVE>(taps, low, high)
+    }
+}
+
+/// Evaluate two neighbouring packets with one shared set of middle words.
+#[inline(always)]
+unsafe fn horizontal_pair<const FIVE: bool>(taps: WienerTaps, src: *const u8) -> [int16x8_t; 2] {
+    // SAFETY: the stripe window includes 24 readable bytes at each step.
+    unsafe {
+        let first = vld1q_u8(src);
+        let low = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(first)));
+        let middle = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(first)));
+        let high = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src.add(2 * STEP))));
+        [
+            horizontal_words::<FIVE>(taps, low, middle),
+            horizontal_words::<FIVE>(taps, middle, high),
+        ]
+    }
+}
+
+/// Wiener arithmetic over two adjacent widened source packets.
+#[inline(always)]
+unsafe fn horizontal_words<const FIVE: bool>(
+    [c0, c1, c2, c3]: WienerTaps,
+    low: int16x8_t,
+    high: int16x8_t,
+) -> int16x8_t {
+    // SAFETY: the caller runs on NEON.
+    unsafe {
+        let p3 = vextq_s16::<3>(low, high);
+        let b = vaddq_s16(vextq_s16::<1>(low, high), vextq_s16::<5>(low, high));
+        let c = vaddq_s16(vextq_s16::<2>(low, high), vextq_s16::<4>(low, high));
+        let centre = vmulq_n_s16(p3, c3);
+        let centre = if FIVE {
+            centre
+        } else {
+            vmlaq_n_s16(centre, vaddq_s16(low, vextq_s16::<6>(low, high)), c0)
+        };
+        let sum = vmlaq_n_s16(vmlaq_n_s16(centre, b, c1), c, c2);
+        let saturated = vqaddq_s16(
+            sum,
+            vaddq_s16(vshlq_n_s16::<7>(p3), vdupq_n_s16(SATURATION_OFFSET)),
+        );
+        vaddq_s16(vshrq_n_s16::<3>(saturated), vdupq_n_s16(SATURATION_BIAS))
     }
 }
 
@@ -116,22 +154,41 @@ unsafe fn vertical8<const FIVE: bool>(
     rows: &[*const i16; WIENER_ROWS],
     j: usize,
     taps: WienerTaps,
+    newest: Option<int16x8_t>,
 ) -> uint16x8_t {
-    let [c0, c1, c2, c3] = taps;
-    // SAFETY: the caller's contract.
+    // SAFETY: only active taps load checked row spans.
     unsafe {
         let row = |k: usize| vld1q_s16(rows[k].add(j));
-        let b = vaddq_s16(row(1), row(5));
-        let c = vaddq_s16(row(2), row(4));
-        let d = row(3);
+        let zero = vdupq_n_s16(0);
+        let top = if FIVE { zero } else { row(0) };
+        let bottom = if FIVE {
+            zero
+        } else {
+            newest.unwrap_or_else(|| row(6))
+        };
+        vertical_packet::<FIVE>([top, row(1), row(2), row(3), row(4), row(5), bottom], taps)
+    }
+}
+
+/// One vertical packet using already loaded horizontal results.
+#[inline(always)]
+unsafe fn vertical_packet<const FIVE: bool>(
+    [top, upper, above, centre, below, lower, bottom]: [int16x8_t; WIENER_ROWS],
+    [c0, c1, c2, c3]: WienerTaps,
+) -> uint16x8_t {
+    // SAFETY: this runs inside the NEON entry.
+    unsafe {
+        let b = vaddq_s16(upper, lower);
+        let c = vaddq_s16(above, below);
         let mut low = vmlal_n_s16(
             vmlal_n_s16(vmull_n_s16(vget_low_s16(b), c1), vget_low_s16(c), c2),
-            vget_low_s16(d),
+            vget_low_s16(centre),
             c3,
         );
-        let mut high = vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(b, c1), c, c2), d, c3);
+        let mut high =
+            vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(b, c1), c, c2), centre, c3);
         if !FIVE {
-            let a = vaddq_s16(row(0), row(6));
+            let a = vaddq_s16(top, bottom);
             low = vmlal_n_s16(low, vget_low_s16(a), c0);
             high = vmlal_high_n_s16(high, a, c0);
         }
@@ -160,16 +217,25 @@ unsafe fn v_row<const FIVE: bool>(
         for block in 0..n.div_ceil(V_STEP) {
             let j = block * V_STEP;
             let bytes = vcombine_u8(
-                vqmovn_u16(vertical8::<FIVE>(rows, j, taps)),
-                vqmovn_u16(vertical8::<FIVE>(rows, j + STEP, taps)),
+                vqmovn_u16(vertical8::<FIVE>(rows, j, taps, None)),
+                vqmovn_u16(vertical8::<FIVE>(rows, j + STEP, taps, None)),
             );
-            if j + V_STEP <= n {
-                vst1q_u8(dst.add(j), bytes);
-            } else {
-                let mut tail = [0u8; V_STEP];
-                vst1q_u8(tail.as_mut_ptr(), bytes);
-                core::ptr::copy_nonoverlapping(tail.as_ptr(), dst.add(j), n - j);
-            }
+            store_vertical_packet(bytes, dst.add(j), (n - j).min(V_STEP));
+        }
+    }
+}
+
+/// Store one vertical vector, restricting the tail to active columns.
+#[inline(always)]
+unsafe fn store_vertical_packet(bytes: uint8x16_t, dst: *mut u8, n: usize) {
+    // SAFETY: the caller checked the active output span.
+    unsafe {
+        if n == V_STEP {
+            vst1q_u8(dst, bytes);
+        } else {
+            let mut tail = [0u8; V_STEP];
+            vst1q_u8(tail.as_mut_ptr(), bytes);
+            core::ptr::copy_nonoverlapping(tail.as_ptr(), dst, n);
         }
     }
 }
@@ -190,7 +256,7 @@ struct WienerNeon;
 impl WienerLanes for WienerNeon {
     type Horizontal = WienerTaps;
     type Vertical = WienerTaps;
-    const H_STEP: usize = STEP;
+    const H_STEP: usize = V_STEP;
     const V_STEP: usize = V_STEP;
 
     #[inline(always)]
@@ -211,7 +277,14 @@ impl WienerLanes for WienerNeon {
         blocks: usize,
     ) {
         // SAFETY: the trait's contract.
-        unsafe { h_row::<FIVE>(taps, src, out, blocks) }
+        unsafe {
+            for block in 0..blocks {
+                let j = block * V_STEP;
+                let [h0, h1] = horizontal_pair::<FIVE>(taps, src.add(j));
+                vst1q_s16(out.add(j), h0);
+                vst1q_s16(out.add(j + STEP), h1);
+            }
+        }
     }
 
     #[inline(always)]
@@ -223,6 +296,29 @@ impl WienerLanes for WienerNeon {
     ) {
         // SAFETY: the trait's contract.
         unsafe { v_row::<FIVE>(rows, taps, dst, n) }
+    }
+
+    #[inline(always)]
+    unsafe fn hv_row<const H5: bool, const V5: bool>(
+        (horizontal, vertical): (WienerTaps, WienerTaps),
+        (src, dst): (*const u8, *mut u8),
+        rows: &[*const i16; WIENER_ROWS],
+        (blocks, width): (usize, usize),
+    ) {
+        // SAFETY: the full source and ring packets and active output are checked.
+        unsafe {
+            let newest = rows[WIENER_ROWS - 1].cast_mut();
+            for block in 0..blocks {
+                let j = block * V_STEP;
+                let [h0, h1] = horizontal_pair::<H5>(horizontal, src.add(j));
+                vst1q_s16(newest.add(j), h0);
+                vst1q_s16(newest.add(j + STEP), h1);
+                let v0 = vertical8::<V5>(rows, j, vertical, Some(h0));
+                let v1 = vertical8::<V5>(rows, j + STEP, vertical, Some(h1));
+                let bytes = vcombine_u8(vqmovn_u16(v0), vqmovn_u16(v1));
+                store_vertical_packet(bytes, dst.add(j), (width - j).min(V_STEP));
+            }
+        }
     }
 }
 

@@ -106,6 +106,7 @@ mod simd {
     struct Wide32<V: I32Lanes>(V);
 
     impl<V: I32Lanes> InverseLanes for Wide32<V> {
+        type Range = ();
         #[inline(always)]
         fn splat(value: i32) -> Self {
             Self(V::splat(value))
@@ -127,7 +128,7 @@ mod simd {
             Self(a.0.mul_scalar(w).round_shift(bit))
         }
         #[inline(always)]
-        fn clamp16(self) -> Self {
+        fn clamp_stage(self, (): ()) -> Self {
             self
         }
     }

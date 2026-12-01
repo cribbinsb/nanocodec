@@ -64,6 +64,15 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_vvc_intra(depth, (cand, refer), rng, report);
         check_hevc_intra(depth, (cand, refer), rng, report);
     }
+    // The deepest sample a decoder parses (16 bits) does not fit the
+    // kernels' signed 16-bit lanes; they must fall back to the reference.
+    let deepest = BitDepth::new(16).expect("16b");
+    check_weight(
+        deepest,
+        (candidate.at(deepest), reference.at(deepest)),
+        rng,
+        report,
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -485,7 +494,9 @@ fn check_weight(
         let b: Vec<i16> = (0..w * h)
             .map(|_| (rng.below(40000) as i32 - 7000) as i16)
             .collect();
-        let single = 14 - depth.bits();
+        // HEVC §8.5.3.3.4.2: shift1 = 14 - bitDepth, at least 1 here so
+        // the deepest samples still get valid weights.
+        let single = 14_u32.saturating_sub(depth.bits()).max(1);
         let shift = single + 3;
         for weights in [
             HevcWeights {

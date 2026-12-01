@@ -22,7 +22,7 @@ pub(crate) const INTER_ROUNDING_512THS: f32 = 128.;
 /// One block's forward quantiser: the plane's QP and the encoder's rounding
 /// offset (1/512 of a step; 256 rounds to nearest, smaller widens the dead
 /// zone). Rounding is an encoder choice; the decoder only sees `qp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Quant {
     pub(crate) qp: u32,
     pub(crate) rounding_512ths: i32,
@@ -41,15 +41,29 @@ pub(crate) struct Quant {
     pub(crate) forward: HevcForwardMode,
     /// The block's primary transform (`mts.rs`): DCT-II unless MTS.
     pub(crate) transform: crate::mts::Selection,
+    /// The luma secondary transform (`lfnst.rs`), after a DCT-II.
+    pub(crate) secondary: Option<nc_dsp::VvcLfnst>,
+    /// A chroma block of an LFNST CU in a single tree: its coefficients
+    /// past the coded positions are zero before the levels are chosen
+    /// (`lfnst::zero_out`), so the choice (sign hiding's parity, dependent
+    /// quantisation's states) sees the levels the CU codes.
+    pub(crate) lfnst_zero_out: bool,
+    /// With `vvc.dep_quant_decide`, the channel and λ with which the
+    /// decisions' blocks (no explicit [`LevelSearch`]) choose their levels
+    /// by dependent quantisation's search, reconstructed as such: the
+    /// decisions then weigh what the coded blocks will be.
+    pub(crate) decide_dependent: Option<(usize, f32)>,
 }
 
 impl Quant {
-    /// The inverse of this quantiser's plain (not dependent) levels.
+    /// The inverse of the levels this quantiser chooses without an explicit
+    /// [`LevelSearch`]: plain, or dependent ([`Quant::decide_dependent`]).
     pub(crate) fn scaling(self) -> Scaling {
         Scaling {
             qp: self.qp,
-            dependent: false,
+            dependent: self.decide_dependent.is_some(),
             transform: self.transform,
+            secondary: self.secondary,
         }
     }
 }
@@ -86,7 +100,7 @@ pub(crate) const EXACT_ZERO_BOUND_PERCENT: u32 = 100;
 pub(crate) const PRE_TRANSFORM_ZERO_SCALE: f32 = 1.;
 
 /// The picture's forward quantisers by plane and prediction type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Quantizers {
     /// Luma (slice) and chroma QP.
     pub(crate) qp: [u32; 2],
@@ -105,6 +119,8 @@ pub(crate) struct Quantizers {
     /// [`Quant::transform`] of intra luma blocks that are not sub-partitions:
     /// implicit MTS when the SPS enables MTS but not explicitly for intra.
     pub(crate) intra_luma: crate::mts::Selection,
+    /// [`Quant::decide_dependent`]'s λ by channel (luma, chroma).
+    pub(crate) decide_dependent: Option<[f32; 2]>,
 }
 
 impl Quantizers {
@@ -145,6 +161,11 @@ impl Quantizers {
             } else {
                 crate::mts::Selection::Dct2
             },
+            secondary: None,
+            lfnst_zero_out: false,
+            decide_dependent: self
+                .decide_dependent
+                .map(|lambdas| (chroma, lambdas[chroma])),
         }
     }
 }
@@ -162,6 +183,7 @@ impl Quantizers {
             shave_gap: 0,
             forward: EXACT_FORWARD,
             intra_luma: crate::mts::Selection::Dct2,
+            decide_dependent: None,
         }
     }
 }
@@ -204,6 +226,11 @@ pub(crate) struct QuantScratch {
     residual: [i16; MAX_SAMPLES],
     coefficients: [i16; MAX_SAMPLES],
     levels: [i32; MAX_SAMPLES],
+    /// Dependent quantisation's search buffers.
+    dependent: crate::dep_quant::Scratch,
+    /// The coefficient contexts the decisions' dependent quantisation
+    /// prices with ([`Quant::decide_dependent`]): the picture's initial ones.
+    decision_contexts: Option<Box<crate::coeff_contexts::CoeffContexts>>,
 }
 
 impl Default for QuantScratch {
@@ -213,11 +240,23 @@ impl Default for QuantScratch {
             residual: [0; MAX_SAMPLES],
             coefficients: [0; MAX_SAMPLES],
             levels: [0; MAX_SAMPLES],
+            dependent: crate::dep_quant::Scratch::default(),
+            decision_contexts: None,
         }
     }
 }
 
 impl QuantScratch {
+    /// Price the decisions' dependent quantisation with `contexts` (the
+    /// picture's initial ones; `None` when the decisions do not use it).
+    pub(crate) fn set_decision_contexts(
+        &mut self,
+        contexts: Option<&crate::coeff_contexts::CoeffContexts>,
+    ) {
+        self.decision_contexts = contexts.map(|c| Box::new(c.clone()));
+        self.dependent.forget_rates();
+    }
+
     /// Reuse the recent forward parameters of this area. Different AQ QPs
     /// and intra/inter rounding select their own exact arithmetic on misses.
     #[inline]
@@ -259,7 +298,9 @@ impl std::fmt::Debug for QuantScratch {
 /// quantisation's state search (instead of the plain quantiser).
 ///
 /// Returns the levels in raster order (borrowed from `scratch`), or an empty
-/// slice when every level is zero (most inter blocks at our rates).
+/// slice when every level is zero (most inter blocks at our rates). Square
+/// blocks in the tests; the coders use [`quantize_rect`].
+#[cfg(test)]
 pub(crate) fn quantize<'a>(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
@@ -284,8 +325,9 @@ pub(crate) fn quantize<'a>(
     )
 }
 
-/// [`quantize`] of a block `width` samples wide (`pred.len() / width`
-/// high) at `(x, y)`, its levels chosen by `search` when given.
+/// Quantise the residual of a block `width` samples wide (`pred.len() /
+/// width` high) at `(x, y)`, its levels chosen by `search` when given: see
+/// `quantize` (the tests' square form) for the transform and the levels.
 pub(crate) fn quantize_rect<'a>(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
@@ -548,7 +590,27 @@ fn forward(
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
-    if quant.transform != crate::mts::Selection::Dct2 {
+    if quant.lfnst_zero_out {
+        forward_selected(
+            dsp,
+            crate::mts::Selection::Dct2,
+            (width, height),
+            residual,
+            coefficients,
+        );
+        crate::lfnst::zero_out(coefficients, (width, height));
+        true
+    } else if let Some(lfnst) = quant.secondary {
+        forward_selected(
+            dsp,
+            crate::mts::Selection::Dct2,
+            (width, height),
+            residual,
+            coefficients,
+        );
+        dsp.vvc_forward_lfnst((width, height), lfnst, coefficients);
+        true
+    } else if quant.transform != crate::mts::Selection::Dct2 {
         forward_selected(
             dsp,
             quant.transform,
@@ -593,10 +655,44 @@ fn choose_levels(
     let samples = size.0 * size.1;
     let coefficients = &scratch.coefficients[..samples];
     let levels = &mut scratch.levels[..samples];
-    if let Some(LevelSearch::Dependent(search)) = &search {
+    let decision = match (&search, quant.decide_dependent) {
+        (Some(LevelSearch::Dependent(search)), _) => Some(*search),
+        (None, Some((ch, lambda))) => {
+            scratch
+                .decision_contexts
+                .as_deref()
+                .map(|contexts| crate::dep_quant::DepQuant {
+                    contexts,
+                    ch,
+                    lambda,
+                    fixed_contexts: true,
+                })
+        }
+        _ => None,
+    };
+    if let Some(search) = decision {
+        // Speed heuristic: a block the plain dead-zone quantiser zeroes is
+        // left uncoded without the search. The search could keep a level
+        // there only where a coefficient lies between the dead zone and
+        // half of dependent quantisation's coarser step, which rarely pays
+        // its last position and flags; it skips the search of most P-frame
+        // blocks.
+        if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
+            return false;
+        }
         let nearest =
             VvcQuantizer::rect(quant.qp as u8, sides.0.ilog2() as u8, sides.1.ilog2() as u8);
-        return crate::dep_quant::quantize(search, coefficients, &nearest, quant.qp, levels, sides);
+        let scratch = &mut scratch.dependent;
+        return crate::dep_quant::quantize(
+            dsp,
+            &search,
+            coefficients,
+            &nearest,
+            quant.qp,
+            levels,
+            sides,
+            scratch,
+        );
     }
     let mut coded = match dsp.vvc_quantize_from(coefficients, quantizer, levels) {
         0 => return false,
@@ -884,6 +980,8 @@ pub(crate) struct Scaling {
     pub dependent: bool,
     /// The luma primary transform rule (`mts.rs`; chroma: DCT-II).
     pub transform: crate::mts::Selection,
+    /// The luma secondary transform (`lfnst.rs`).
+    pub secondary: Option<nc_dsp::VvcLfnst>,
 }
 
 /// Store the reconstruction of the block `width` samples wide
@@ -909,6 +1007,42 @@ pub(crate) fn store(
     dsp.block_copies()
         .copy_rect(pred, width, view.data_mut(), stride, (width, height), false);
     add(dsp, &mut view, levels, scaling);
+}
+
+/// [`add`] of a luma block with a secondary transform (`lfnst.rs`, at most
+/// 32x32): the inverse LFNST, then the DCT-II. Out of line, as
+/// [`forward_selected`].
+#[inline(never)]
+fn add_secondary(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    scaling: Scaling,
+    lfnst: nc_dsp::VvcLfnst,
+) {
+    if levels.iter().all(|&level| level == 0) {
+        return;
+    }
+    let (width, height) = (prediction.width(), prediction.height());
+    let samples = width * height;
+    let indices;
+    let levels = if scaling.dependent {
+        indices = dependent_indices::<MAX_SAMPLES>(levels, (width, height));
+        &indices[..samples]
+    } else {
+        levels
+    };
+    let mut residual = [0; MAX_SAMPLES];
+    dsp.vvc_inverse_lfnst(
+        (width, height),
+        lfnst,
+        levels,
+        scaling.qp as u8,
+        scaling.dependent,
+        &mut residual[..samples],
+    );
+    let size = BlockSize::new(width, height).expect("LFNST blocks are at least 4x4");
+    dsp.add_residual(size, prediction, &residual[..samples], width);
 }
 
 /// [`add`] of a block of other kinds (MTS): its levels, or their
@@ -993,7 +1127,9 @@ pub(crate) fn add(
     levels: &[i32],
     scaling: Scaling,
 ) {
-    if prediction.width() == LARGE_SIDE {
+    if let Some(lfnst) = scaling.secondary {
+        add_secondary(dsp, prediction, levels, scaling, lfnst);
+    } else if prediction.width() == LARGE_SIDE {
         add_large(dsp, prediction, levels, scaling);
     } else if scaling.transform != crate::mts::Selection::Dct2 {
         let kinds = scaling
@@ -1234,6 +1370,66 @@ mod tests {
                             "{n}x{n} qp {qp} dependent {dependent} level {level}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// The chroma block of an LFNST CU codes no level past the coded
+    /// positions, and its sign-hiding groups keep the parity the decoder
+    /// infers their first sign from. (Dropping levels after the choice broke
+    /// that parity: P-frame recon mismatches in landing conformance,
+    /// 2026-12-01.)
+    #[test]
+    fn lfnst_chroma_levels_are_codable_and_keep_hidden_signs() {
+        use crate::{coeff::SIGN_HIDING_THRESHOLD, scan::GROUP_SIZE};
+        let dsp = nc_dsp::Dsp::new();
+        let scan = crate::scan::rect_positions(8, 8);
+        let mut scratch = super::QuantScratch::default();
+        for seed in 0..400usize {
+            let mut source = nc_common::Picture::new(16, 16, 0).unwrap();
+            let mut view = source.plane_mut(nc_common::PlaneIndex::U).view_mut();
+            for y in 0..8 {
+                for (x, p) in view.row_mut(y).iter_mut().enumerate() {
+                    *p = (128 + (x * 37 + y * 11 + seed * 13) % (16 + seed % 97)) as u8;
+                }
+            }
+            let quant = super::Quant {
+                qp: 22 + (seed % 20) as u32,
+                rounding_512ths: 171,
+                zero_bound_percent: super::EXACT_ZERO_BOUND_PERCENT,
+                zero_texture_percent: 0,
+                shave_gap: 0,
+                forward: nc_dsp::HevcForwardMode::EXACT,
+                transform: crate::mts::Selection::Dct2,
+                secondary: None,
+                lfnst_zero_out: true,
+                decide_dependent: None,
+            };
+            let prediction = [128u8; 64];
+            let levels = super::quantize_rect(
+                &dsp,
+                &source,
+                nc_common::PlaneIndex::U,
+                (0, 0, 8),
+                &prediction,
+                quant,
+                None,
+                &mut scratch,
+            );
+            if levels.is_empty() {
+                continue;
+            }
+            assert!(scan[8..].iter().all(|&p| levels[p] == 0), "seed {seed}");
+            for span in scan.as_chunks::<GROUP_SIZE>().0 {
+                let nonzero: Vec<usize> =
+                    (0..GROUP_SIZE).filter(|&n| levels[span[n]] != 0).collect();
+                let (Some(&first), Some(&last)) = (nonzero.first(), nonzero.last()) else {
+                    continue;
+                };
+                if last - first > SIGN_HIDING_THRESHOLD {
+                    let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+                    assert_eq!(sum % 2 == 1, levels[span[first]] < 0, "seed {seed}");
                 }
             }
         }

@@ -74,8 +74,7 @@ X264_MODES = {"qp": (False, None), "cbr": (True, None), "psnr-qp": (False, "psnr
               "psnr-cbr": (True, "psnr")}
 X264 = "x264-medium"
 #: The fixed-QP x264 curves in a metric tune, by their variant name (`x264_variant`):
-#: x264-medium+psnr is the Fixed QP views' zero line (tools/dev/fixedqp_timing.py
-#: times it from these names).
+#: x264-medium+psnr was the Fixed QP views' zero line.
 X264_TUNED_QP = {f"{X264}+{tune}": mode for mode, (cbr, tune) in X264_MODES.items()
                  if tune and not cbr}
 MS_PER_SECOND = 1000

@@ -79,11 +79,40 @@ impl DeblockQp<'_> {
     }
 }
 
+/// Deblock the whole of `picture`: every vertical edge, then every
+/// horizontal one (§8.8.3.1), done CTU row by CTU row ([`apply_rows`]).
 pub(crate) fn apply(
     dsp: &nc_dsp::Dsp,
     picture: &mut Picture,
     grid: &MotionGrid,
     qp: &DeblockQp<'_>,
+) {
+    let ctu = grid.ctu_size();
+    for top in (0..picture.height()).step_by(ctu) {
+        apply_rows(
+            dsp,
+            picture,
+            grid,
+            qp,
+            top..(top + ctu).min(picture.height()),
+        );
+    }
+}
+
+/// Deblock the edges on luma lines `lines` (whole CTU rows, those above
+/// already deblocked): the rows' vertical edges, then their horizontal
+/// ones. This equals the picture order of §8.8.3.1 (all vertical edges
+/// first): vertical edges change only their own lines; a horizontal edge
+/// reads at most 8 lines on its side inside one block (no block crosses a
+/// CTU row), and at a CTU row's top edge reads 4 lines and changes
+/// at most 3 above it (its P side, §8.8.3.3; chroma's is 1 line), in the
+/// row above, whose edges are all done.
+pub(crate) fn apply_rows(
+    dsp: &nc_dsp::Dsp,
+    picture: &mut Picture,
+    grid: &MotionGrid,
+    qp: &DeblockQp<'_>,
+    lines: std::ops::Range<usize>,
 ) {
     for horizontal in [false, true] {
         let mut luma = LumaQueue::new(dsp, !horizontal);
@@ -95,7 +124,7 @@ pub(crate) fn apply(
         // inside a unit are never visited.
         // Lines go in pairs of segments: both halves of an 8-line run lie
         // between the same two transform units.
-        for y in (0..picture.height()).step_by(MIN_CU) {
+        for y in lines.clone().step_by(MIN_CU) {
             let mut x = 0;
             while x < picture.width() {
                 let Some(tu) = grid.transform_unit(x, y) else {

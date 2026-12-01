@@ -14,7 +14,8 @@ av1.compound = 1
 # Jointly tuned (equal-CPU study av1-av1-svc-eq2-2026-11-13, trial #29; the
 # objective is J of operating point 0 at the total rate with the base layer as a
 # guard): base share 0.35 -> 0.3213 above, a lower planner lambda and planner
-# bias, more chroma (delta q, noise scale), and the decision / skip values
+# bias, more chroma (delta q, noise scale; both retired 2026-12-01 for the
+# engine chroma policy), and the decision / skip values
 # below. Head 0f2a708b, pool levels of the study's rotation: disjoint L3 (79
 # clips, full ladder) J -0.62% [-1.06, -0.15], L2 -0.48%, no guard;
 # long-horizon check (720 f, keys every 10 s, 3 long clips) J -1.30%, no guard.
@@ -26,8 +27,6 @@ planner.lambda_scale = 2.418
 planner.bias_base = 1129
 planner.bias_q_slope = 155.2
 av1.lambda_per_step_squared = 0.1265
-av1.chroma_delta_q = -34
-av1.chroma_noise_scale = 4.676
 av1.pre_tx_skip_score = 68.79
 av1.pre_tx_skip_energy = 15.18
 # Takes AV1 Default's key still boost (rate.key_still_boost 6), key-period
@@ -82,3 +81,7 @@ planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
+
+# Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
+# screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
+av1.interp_switchable = 0

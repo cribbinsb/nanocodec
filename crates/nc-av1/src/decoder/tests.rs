@@ -117,6 +117,9 @@ fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
         cfg.intra_period = 300;
         cfg.temporal_layers = 2;
         cfg.params.set("layers.adaptive", 0.0);
+        // The chroma policy's error gap reads the previous frame's plane
+        // errors, a disposable frame's included: off, so only the overlay differs.
+        cfg.params.set("chroma.gap_slope", 0.0);
         for &(name, value) in settings {
             cfg.params.set(name, value);
         }
@@ -510,6 +513,42 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
     }
 }
 
+/// Switchable interpolation filters (`av1.interp_switchable`, each
+/// candidate set, the exact and a cheap search gate; with a second
+/// reference so compound blocks code their filter too) decode to the
+/// reconstruction, and the search changes the stream.
+#[test]
+fn switchable_filters_decode_to_the_reconstruction() {
+    let coded = |params: &[(&str, f32)]| {
+        let mut settings = config(128, 64, 120, 4);
+        settings.params.set("refs.second", 2.0);
+        settings.params.set("refs.second_full", 1.0);
+        for &(name, value) in params {
+            settings.params.set(name, value);
+        }
+        coded_sequence(settings, None, 12)
+    };
+    // Medium switches filters by default since 90408b6f6: the reference
+    // stream pins them off.
+    let (fixed, _, _) = coded(&[("av1.interp_switchable", 0.0)]);
+    for params in [
+        &[("av1.interp_switchable", 1.0)][..],
+        &[("av1.interp_switchable", 2.0)],
+        &[("av1.interp_switchable", 3.0)],
+        &[
+            ("av1.interp_switchable", 2.0),
+            ("gate.interp_search_max_gain", 0.05),
+        ],
+    ] {
+        let (packets, recons, _) = coded(params);
+        assert_ne!(packets, fixed, "{params:?}");
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_picture(&decoder.decode(packet).unwrap(), recon);
+        }
+    }
+}
+
 #[test]
 fn layered_streams_and_their_operating_points_decode_exactly() {
     for layers in [2u8, 3] {
@@ -547,22 +586,19 @@ fn layered_streams_and_their_operating_points_decode_exactly() {
 }
 
 #[test]
-fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
+fn changing_chroma_offsets_roundtrip_and_match_frame_headers() {
     let mut cfg = config(64, 64, 190, 6);
-    cfg.params.set("av1.chroma_delta_q", -24.0);
-    // A fixed offset: no quantiser ramp on top of the noise attenuation.
-    cfg.params.set("av1.chroma_delta_q_coarse", 0.0);
-    cfg.params.set("av1.chroma_noise_scale", 2.0);
-    // The unscaled key offset, so the key frame carries the noise offset.
-    cfg.params.set("av1.keyframe_chroma_scaled", 0.0);
+    // The engine chroma policy: a chroma offset that changes with each
+    // frame's quantizer.
+    cfg.params.set("chroma.policy", 2.0);
     // This test drives blocks by hand and never calls `filter_frame`, so
     // per-superblock CDEF (whose choices are made there) stays off.
     cfg.params.set("av1.cdef_per_superblock", 0.0);
     let mut encoder = Av1Backend::new(&cfg).unwrap();
     let mut decoder = Decoder::new();
     let mut previous = None;
-    for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
-        encoder.set_noise_sigma(sigma);
+    let mut deltas = Vec::new();
+    for (index, quantizer) in [(0, 190), (1, 120), (2, 40)] {
         encoder.begin_frame(&FramePlan {
             index,
             frame_type: if index == 0 {
@@ -570,7 +606,7 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
             } else {
                 FrameType::Inter
             },
-            quantizer: cfg.quantizer,
+            quantizer,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
             block_qp: false,
@@ -589,12 +625,18 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
         );
         let packet = encoder.end_frame();
         encoder.commit_frame();
-        assert_eq!(decoder.peek_header(&packet).quant_deltas[1].1, delta);
+        let delta = decoder.peek_header(&packet).quant_deltas[1].1;
+        assert!(delta < 0, "frame {index}: chroma finer than luma");
+        deltas.push(delta);
         let decoded = decoder.decode(&packet).unwrap();
         assert_picture(&decoded, &expected);
         expected.extend_borders();
         previous = Some(expected);
     }
+    assert!(
+        deltas.windows(2).all(|pair| pair[0] != pair[1]),
+        "{deltas:?}"
+    );
 }
 
 #[test]
@@ -608,10 +650,10 @@ fn optional_intra_cfl_local_cdef_and_fast_controls_roundtrip() {
         }
         cfg.params.set("av1.keyframe_intra_modes", 2.0);
         cfg.params.set("av1.keyframe_cfl", 1.0);
-        cfg.params.set(
-            "av1.chroma_delta_q",
-            if variant % 2 == 0 { -12.0 } else { 11.0 },
-        );
+        // Chroma finer and coarser than luma (the engine chroma policy).
+        cfg.params.set("chroma.policy", 2.0);
+        cfg.params
+            .set("chroma.octaves", if variant % 2 == 0 { -0.5 } else { 0.5 });
         cfg.params.set("av1.cdef_per_superblock", 1.0);
         if variant >= 2 {
             cfg.params.set("av1.pre_tx_skip", 1.0);
@@ -855,7 +897,10 @@ mod rate_control_header_tests {
         encoder.request_keyframe();
         let packet = encoder.encode(&source);
         let header = decoder.peek_header(&packet.data);
-        assert_eq!(header.base_q_idx, crate::backend::scaled_qindex(180, 0.24));
+        assert_eq!(
+            header.base_q_idx,
+            crate::backend::quantizer::scaled_qindex(180, 0.24)
+        );
         assert_eq!(packet.metadata.quantizer, 180);
         assert!(encoder.rate_control_stats().is_none());
     }
@@ -966,7 +1011,9 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
             );
         }
         // Deblocking reaches transform edges inside the blocks.
-        encoder.filter_frame(&input, &mut expected);
+        for row in 0..expected.height().div_ceil(64) {
+            encoder.filter_superblock_row(&input, &mut expected, row);
+        }
         let packet = encoder.end_frame();
         encoder.commit_frame();
         assert_eq!(decoder.peek_header(&packet).delta_q_res, Some(delta_q_res));
@@ -1230,6 +1277,23 @@ fn flat_second_reference_round_trips_and_changes_the_stream() {
     ];
     let with = overlay_packets(&second, 12);
     assert_ne!(with, overlay_packets(&[("structure.unified", 0.0)], 12));
+}
+
+#[test]
+fn frame_ids_name_the_second_reference_by_its_own_distance() {
+    // `ref_frame_idx[1..7]` name the second reference's slot, so each
+    // `delta_frame_id_minus_1` must be that slot's distance (§7.20): the
+    // decoder refuses the frame otherwise (dav1d and libaom did, at frame 3,
+    // before 2026-12-01).
+    overlay_packets(
+        &[
+            ("structure.unified", 0.0),
+            ("refs.second", 1.0),
+            ("refs.second_full", 1.0),
+            ("av1.frame_ids", 1.0),
+        ],
+        12,
+    );
 }
 
 #[test]

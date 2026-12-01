@@ -1,0 +1,87 @@
+{
+ "name": "pgo_training_2026-12-01",
+ "_comment": "The PGO training cuts of ours (tools/dev/pgo_build.sh through tools/anchors/pgo_train.py --set), replacing pgo_training_2026-11-23 (four 720p cuts of 30 frames, of which 20 were coded at 600 kbps: a profile dominated by the key frame and the CLI's start-up, at one size and one rate, without the benchmark's buffer, hold and peak flags). Public-domain camera footage from the same two collections as 2026-11-23 (NASA Image and Video Library, NOAA Ocean Exploration; licences in each source directory's LICENCE.txt), which no dataset, tuning set or CTC class uses. Each cut is 150 frames (one benchmark key interval) from 'start' seconds at its native frame rate, scaled to 'width'x'height' I420 by the pinned clip decoder (nceval.clipframes) with its default (bicubic) scaler, with no scene cut inside (ffmpeg scdet, threshold 8, on the source from 5 s to 45 s, scaled to 480 wide). Sizes follow the benchmark's sets (720p and 1080p, one 360p as AOM-CTC's low-delay class); 'rung_kbps' is the clip's rung of the benchmark's 720p30-named CBR ladder (nceval.rate_ladder), each rung twice, scaled to the clip's size as the benchmark scales it. tools/release/release.py prepare_training_clips cuts them into ~/nanocodec-data/release/pgo-clips-2026-12-01 and checks 'sha256'; eval/tests/test_content_id.py checks the set is disjoint from every dataset.",
+ "frames": 150,
+ "clips": [
+  {
+   "name": "nasa_demo2_walkout_hallway",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/KSC-20200530-MH-AJW02-0003-SpaceX_Demo-2_Walkout_Hallway_and_C7_Exit_4K~orig.mp4",
+   "start": 15.0,
+   "width": 1920,
+   "height": 1080,
+   "rung_kbps": 300,
+   "motion": "people walking towards a handheld camera down a lit hallway",
+   "sha256": "56e16d6091981732a1e67e5835901aec022b28f187712b31bf2b715b2bb81fa1"
+  },
+  {
+   "name": "nasa_crew2_water_training",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/KSC-20201001-MH-GEB01_0001-Crew-2_Astronaut_Training-3259554~orig.mp4",
+   "start": 30.0,
+   "width": 1920,
+   "height": 1080,
+   "rung_kbps": 800,
+   "motion": "people in water, ripples, outdoor",
+   "sha256": "53fb47e9531fbe9e8d882d29e558489070cc33b674a18552ddf31a6894310be9"
+  },
+  {
+   "name": "nasa_x59_taxi_broll",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/AFRC_2025_14531_X59_Taxi_Broll~orig.mp4",
+   "start": 12.0,
+   "width": 1920,
+   "height": 1080,
+   "rung_kbps": 1200,
+   "motion": "slow pan along an aircraft, people walking",
+   "sha256": "70794cf0b6dfce9f970d9b90b36575d6cd6c7e7343bae36c1cf11750740ef3eb"
+  },
+  {
+   "name": "nasa_historic_mission_control",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/jsc2019m000564_HistoricMissionControl_FB_MP4~orig.mp4",
+   "start": 14.0,
+   "width": 1280,
+   "height": 720,
+   "rung_kbps": 500,
+   "motion": "indoor, people at desks and consoles",
+   "sha256": "13d913ba850d5e32e1cd6a9dfa9a8844508012b5e8464c9db15501547516a5b4"
+  },
+  {
+   "name": "noaa_bioluminescence",
+   "source": "/mldata/downloaded_datasets/other/noaa_ocean_exploration/bioluminescence-1920x1080-1.mp4",
+   "start": 20.0,
+   "width": 1280,
+   "height": 720,
+   "rung_kbps": 300,
+   "motion": "low light: dark water, faint moving subjects",
+   "sha256": "7e175a61803263ec4751e2fb464fb98d6328b864cd71005d82c9adea53e1302d"
+  },
+  {
+   "name": "nasa_crs22_launch_view",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/KSC-20210603-MH-AJW01-0001-SpaceX_CRS_22_Isolated_Launch_Views_4K_WON_3276923~orig.mp4",
+   "start": 15.0,
+   "width": 1280,
+   "height": 720,
+   "rung_kbps": 1200,
+   "motion": "static camera, wind-blown flag, fine distant detail",
+   "sha256": "c088567f52a55fb9c26b635c21f3d2e25838f335c6cbee6ace11acb7c7e37972"
+  },
+  {
+   "name": "nasa_solar_energy_center",
+   "source": "/mldata/downloaded_datasets/other/nasa_videos/KSC-20210527-MH-GEB01-0001-Discovery_Solar_Energy_Center-3276334~orig.mp4",
+   "start": 20.0,
+   "width": 1280,
+   "height": 720,
+   "rung_kbps": 800,
+   "motion": "forward motion from a moving vehicle, sky and panels",
+   "sha256": "e947bfcc461eafc433878ef3bc3b06497dd3f56e7c623e9a9f2cc882d2f96325"
+  },
+  {
+   "name": "noaa_ex2605_iridogorgia",
+   "source": "/mldata/downloaded_datasets/other/noaa_ocean_exploration/ex2605-dive02-iridogorgia-hd.mp4",
+   "start": 20.0,
+   "width": 640,
+   "height": 360,
+   "rung_kbps": 500,
+   "motion": "slow underwater camera drift, dark, textured rock",
+   "sha256": "5db9ce12de6d2f9ea4aa913fa232b48ff5f89af8a7d6c1ba07e8c8bda1a6ccd4"
+  }
+ ]
+}

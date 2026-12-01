@@ -1,5 +1,5 @@
-// Shared helpers of the results pages: loading the generated data (data/*.json,
-// written by `python3 -m nceval.site` from docs/results), number formatting, and
+// Shared helpers of the results pages: loading their data (data/*.json, written by
+// tools/bench/preview.py from the benchmark reports), number formatting, and
 // building DOM. Every figure a page shows passes through here from that data;
 // the pages' HTML holds none of its own. Text from the data is inserted with
 // textContent, never as HTML.
@@ -87,16 +87,6 @@ export function sources(paths) {
   ]));
 }
 
-/** The "Measured on" line of a table or chart: the date, our builds with their released
- * crate versions, the machines and the references (nceval.site writes the caption from
- * docs/results/provenance.json and the charts' build records); `bufferNote` (a CBR chart's
- * {caption, link, href}) adds the buffer line, its heading linked to the buffer page. */
-export function measuredNote(caption, bufferNote = null) {
-  return el('p', { class: 'note measured' }, caption,
-    bufferNote && [` ${bufferNote.caption.slice(0, -bufferNote.link.length - 1)}`,
-      el('a', { href: bufferNote.href }, bufferNote.link), '.']);
-}
-
 /** Report a page that could not load its data, instead of failing silently. */
 export function fail(container, error) {
   container.replaceChildren(el('p', { class: 'disclaimer', role: 'alert' },
@@ -108,9 +98,3 @@ export function fail(container, error) {
 export const CODEC_NAMES = { h264: 'H.264', hevc: 'HEVC', vvc: 'VVC', av1: 'AV1', vp9: 'VP9', av2: 'AV2' };
 export const METRIC_NAMES = { j: 'BD-J (PSNR-YUV, VMAF v1, MS-SSIM)', psnr: 'BD-PSNR-YUV', vmaf: 'BD-VMAF v1', ms_ssim: 'BD-MS-SSIM' };
 export const METRIC_SHORT = { j: 'J', psnr: 'PSNR-YUV', vmaf: 'VMAF v1', ms_ssim: 'MS-SSIM' };
-/** Shown where a view records a metric but this encoder's points do not have it yet. */
-export const NOT_MEASURED = 'not measured';
-export const ZERO_NAMES = {
-  'x264-medium~psnr': 'x264 medium --tune zerolatency,psnr',
-  'x264-medium': 'x264 medium, default tuning',
-};

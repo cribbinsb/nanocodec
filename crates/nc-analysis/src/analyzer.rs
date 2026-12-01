@@ -22,6 +22,7 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::{Downsample, Pyramid};
+use crate::row_sample::RowSample;
 use crate::still::{StillConfig, StillMap, StillTracker};
 
 /// Luma border of the internal frame copies: one SB, which an SB overhanging
@@ -96,6 +97,8 @@ pub struct MotionAnalysis {
     pub global: GlobalMotion,
     /// How much searching this frame took.
     pub effort: MotionEffort,
+    /// The superblock rows the frame-level values below read.
+    pub sample: RowSample,
 }
 
 impl MotionAnalysis {
@@ -108,7 +111,7 @@ impl MotionAnalysis {
     #[must_use]
     pub fn compensable_share(&self) -> f32 {
         let (mut zero, mut best) = (0u64, 0u64);
-        for stats in self.sb.cells() {
+        for stats in self.sample.cells(&self.sb, SB) {
             zero += u64::from(stats.zz_sad);
             best += u64::from(stats.me_dist[0].min(stats.zz_sad));
         }
@@ -118,17 +121,20 @@ impl MotionAnalysis {
             (zero - best) as f32 / zero as f32
         }
     }
-}
 
-impl MotionAnalysis {
     /// Mean best-match SAD per luma sample over the 8x8 field: the frame
     /// difference that motion compensation leaves (temporal noise in a
     /// still scene). Hierarchical-P structure choice reads it.
     #[must_use]
     pub fn residual_per_sample(&self) -> f32 {
-        let cells = self.fine.cells();
-        let total: u64 = cells.iter().map(|block| u64::from(block.sad)).sum();
-        total as f32 / (cells.len().max(1) * BLOCK * BLOCK) as f32
+        let total: u64 = self.sampled_fine().map(|block| u64::from(block.sad)).sum();
+        let count = self.sample.count(&self.fine, BLOCK);
+        total as f32 / (count.max(1) * BLOCK * BLOCK) as f32
+    }
+
+    /// The 8x8 field's blocks in the sampled rows, in raster order.
+    pub fn sampled_fine(&self) -> impl Iterator<Item = &MotionBlock> {
+        self.sample.cells(&self.fine, BLOCK)
     }
 
     /// Mean over superblocks of the summed best 8x8 SADs (SVT's
@@ -136,9 +142,12 @@ impl MotionAnalysis {
     /// predicts the frame.
     #[must_use]
     pub fn mean_me_dist(&self) -> f32 {
-        let cells = self.sb.cells();
-        let total: u64 = cells.iter().map(|stats| u64::from(stats.me_dist[0])).sum();
-        total as f32 / cells.len().max(1) as f32
+        let total: u64 = self
+            .sample
+            .cells(&self.sb, SB)
+            .map(|stats| u64::from(stats.me_dist[0]))
+            .sum();
+        total as f32 / self.sample.count(&self.sb, SB).max(1) as f32
     }
 }
 
@@ -204,6 +213,8 @@ pub struct Analyzer {
     still_config: StillConfig,
     /// Which rows pre-analysis' statistics read.
     stat_rows: preanalysis::StatRows,
+    /// Which superblock rows the frame-level values read.
+    frame_sample: RowSample,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
@@ -271,6 +282,7 @@ impl Analyzer {
             ),
             still_config: StillConfig::default(),
             stat_rows: preanalysis::StatRows::All,
+            frame_sample: RowSample::ALL,
             detect_repeats: false,
             external_hme_seeded: false,
             pending: None,
@@ -332,6 +344,13 @@ impl Analyzer {
         for frame in &mut self.frames {
             frame.pyramid.set_downsample(downsample);
         }
+    }
+
+    /// Which superblock rows the frame-level values (static share, mean
+    /// luma, noise estimate, global motion, motion shares, stillness share,
+    /// repeat detection) read (default: every row).
+    pub fn set_frame_sample(&mut self, sample: RowSample) {
+        self.frame_sample = sample;
     }
 
     /// Set how strict the stillness test is (default
@@ -453,6 +472,7 @@ impl Analyzer {
         }
         let builds_pyramid = !skip_pyramid;
         let stat_rows = self.stat_rows;
+        let frame_sample = self.frame_sample;
         let noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let dsp = &self.dsp;
         let reference = self.slots[link.reference.slot];
@@ -474,6 +494,7 @@ impl Analyzer {
         let half = builds_pyramid.then(|| (next.pyramid.half_to_fill(), downsample));
         timed(timer, Stage::PreAnalysis, || {
             preanalysis::analyze(dsp, &next.picture, prev, noise_hint, half, stat_rows)
+                .with_sample(frame_sample)
         })
     }
 
@@ -661,6 +682,7 @@ impl Analyzer {
                     &pre.blocks,
                     cur.picture.width(),
                     cur.picture.height(),
+                    self.frame_sample,
                 )
             });
             MotionAnalysis {
@@ -670,18 +692,15 @@ impl Analyzer {
                 aggregated: fields.aggregated,
                 global,
                 effort,
+                sample: self.frame_sample,
             }
         });
-        // The noise model reads flat blocks' best-match SADs as sensor noise;
-        // over a longer distance real change adds to them, so only frames
-        // matched against their immediate predecessor update it.
-        let noise_sigma = match (&motion, prev.is_some()) {
-            (Some(m), _) if link.reference.distance == 1 => {
-                noise::update(noise_hint, &pre.blocks, &m.fine)
-            }
-            (_, true) => noise_hint,
-            (_, false) => noise::first_frame(&pre.blocks),
-        };
+        let noise_sigma = frame_noise(
+            noise_hint,
+            &pre,
+            motion.as_ref().filter(|_| link.reference.distance == 1),
+            prev.is_some(),
+        );
         let still = self.still.update(&pre, self.still_config);
         for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
             if link.refresh.contains(slot) {
@@ -764,6 +783,28 @@ impl<'a> TemporalSeeds<'a> {
                 global: *global,
             },
         }
+    }
+}
+
+/// The running noise estimate after a frame with pre-analysis `pre`, from
+/// its sampled rows. The noise model reads flat blocks' best-match SADs as
+/// sensor noise; over a longer distance real change adds to them, so only a
+/// frame matched against its immediate predecessor (`adjacent_motion`)
+/// updates it; a first frame (no reference) starts it.
+fn frame_noise(
+    noise_hint: f32,
+    pre: &PreAnalysis,
+    adjacent_motion: Option<&MotionAnalysis>,
+    has_reference: bool,
+) -> f32 {
+    match (adjacent_motion, has_reference) {
+        (Some(m), _) => noise::update(
+            noise_hint,
+            &pre.sample.slice(&pre.blocks, BLOCK),
+            &pre.sample.slice(&m.fine, BLOCK),
+        ),
+        (None, true) => noise_hint,
+        (None, false) => noise::first_frame(&pre.sample.slice(&pre.blocks, BLOCK)),
     }
 }
 
