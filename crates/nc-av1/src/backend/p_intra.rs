@@ -20,7 +20,10 @@ use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
-use super::{Av1Backend, Prediction, intra_inter_context, size_group, to_av1_mv};
+use super::mode_syntax::intra_inter_context;
+use super::mode_syntax::size_group;
+use super::prediction::Prediction;
+use super::{Av1Backend, to_av1_mv};
 use crate::intra::LumaIntra;
 use crate::modeinfo::Av1Mv;
 use crate::predict::IntraMode;

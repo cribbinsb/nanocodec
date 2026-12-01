@@ -68,7 +68,7 @@ struct Snapshot {
     coeff_contexts: [Vec<u8>; 3],
     txfm_contexts: Vec<u8>,
     cdef_coded: Vec<u8>,
-    cdef_slot: Option<super::CdefIndexSlots>,
+    cdef_slot: Option<super::loop_filters::CdefIndexSlots>,
     segment_ids: Vec<u8>,
     delta_q: DeltaQ,
     /// The symbol log's length at the trial's start.

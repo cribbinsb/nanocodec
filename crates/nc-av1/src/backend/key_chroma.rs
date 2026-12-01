@@ -22,7 +22,9 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, CodecBackend};
 
-use super::{Av1Backend, FrameKind, Prediction, uv_mode_alphabet};
+use super::mode_syntax::uv_mode_alphabet;
+use super::prediction::Prediction;
+use super::{Av1Backend, FrameKind};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::LumaIntra;
 use crate::predict::IntraMode;

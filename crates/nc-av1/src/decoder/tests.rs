@@ -897,7 +897,10 @@ mod rate_control_header_tests {
         encoder.request_keyframe();
         let packet = encoder.encode(&source);
         let header = decoder.peek_header(&packet.data);
-        assert_eq!(header.base_q_idx, crate::backend::scaled_qindex(180, 0.24));
+        assert_eq!(
+            header.base_q_idx,
+            crate::backend::quantizer::scaled_qindex(180, 0.24)
+        );
         assert_eq!(packet.metadata.quantizer, 180);
         assert!(encoder.rate_control_stats().is_none());
     }

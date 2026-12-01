@@ -16,7 +16,9 @@ use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, InterpFilterSearch, cheapest_filter_symbol};
 
-use super::{Av1Backend, CachedLuma, Prediction};
+use super::Av1Backend;
+use super::prediction::CachedLuma;
+use super::prediction::Prediction;
 use crate::inter;
 use crate::modeinfo::{Av1Mv, InterRefs, ModeInfo};
 

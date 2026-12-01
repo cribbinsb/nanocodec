@@ -25,10 +25,12 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, DebugRng};
 
-use super::{
-    Av1Backend, CompoundInterMode, DELTA_Q_MAX, DELTA_Q_MIN, InterMode, MAX_NEAR_INDEX,
-    PlaneResidual, Prediction, uv_mode_alphabet,
-};
+use super::mode_syntax::CompoundInterMode;
+use super::mode_syntax::InterMode;
+use super::mode_syntax::uv_mode_alphabet;
+use super::prediction::Prediction;
+use super::residual::PlaneResidual;
+use super::{Av1Backend, DELTA_Q_MAX, DELTA_Q_MIN, MAX_NEAR_INDEX};
 use crate::cdef::{self, CdefParams};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::{LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed};

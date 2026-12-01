@@ -36,7 +36,9 @@ use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::av1_mc::warp::av1_warp;
 use nc_encoder::{Block, CodecBackend, FrameType};
 
-use super::{Av1Backend, CoefficientRate, FrameKind, Prediction, WarpedPrediction};
+use super::prediction::Prediction;
+use super::prediction::WarpedPrediction;
+use super::{Av1Backend, CoefficientRate, FrameKind};
 use crate::block_size::BlockSize as MiSize;
 use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo};
 use crate::mvref::has_top_right;
