@@ -266,7 +266,10 @@ impl ReconLevels {
             .expect("one pyramid more than slots, so one is always free");
         self.pyramids[index].invalidate();
         self.frames[index] = frame;
-        for (slot, held) in self.slots.iter_mut().enumerate() {
+        // Slots past the ones in use are never read (a key's mask names
+        // them all).
+        let slot_count = self.pyramids.len() - 1;
+        for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
             if refresh.contains(slot) {
                 *held = Some(index);
             }

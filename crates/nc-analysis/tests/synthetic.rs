@@ -433,21 +433,52 @@ fn a_lossless_reconstruction_matches_like_the_source() {
         assert_eq!(got.motion, expected.motion);
         assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
         recon.reconstruction_refreshed(SlotMask::ALL);
-        // The encoder's reconstruction: coded 16 samples larger, borders
-        // extended.
-        let mut coded = Picture::new(WIDTH + 16, HEIGHT + 16, 64).unwrap();
-        for plane in PlaneIndex::ALL {
-            let (w, h) = (frame.plane(plane).width(), frame.plane(plane).height());
-            let mut dst = coded.plane_mut(plane).view_mut();
-            let src = frame.plane(plane).view();
-            for y in 0..dst.height() {
-                let row = src.row(y.min(h - 1));
-                for (x, s) in dst.row_mut(y).iter_mut().enumerate() {
-                    *s = row[x.min(w - 1)];
-                }
-            }
-        }
-        coded.extend_borders();
+        // The encoder's reconstruction: coded 16 samples larger.
+        let coded = as_reconstruction(frame, 16);
         reference = Some(coded);
     }
+}
+
+/// A key frame's refresh names every slot; later refreshes of one slot
+/// still find a free pyramid.
+#[test]
+fn reconstruction_slots_follow_key_and_inter_refreshes() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let reconstruction = as_reconstruction(&frame, 0);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    refs[0] = Some(&reconstruction);
+    for refresh in [
+        SlotMask::ALL,
+        SlotMask::only(0),
+        SlotMask::only(0),
+        SlotMask::ALL,
+    ] {
+        analyzer.write_next(&frame);
+        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        analyzer.reconstruction_refreshed(refresh);
+    }
+}
+
+/// `frame` as the encoder keeps a reconstruction: coded `pad` samples
+/// larger (the edge replicated), with extended borders.
+fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
+    let mut coded = Picture::new(WIDTH + pad, HEIGHT + pad, 64).unwrap();
+    for plane in PlaneIndex::ALL {
+        let (w, h) = (frame.plane(plane).width(), frame.plane(plane).height());
+        let src = frame.plane(plane).view();
+        let mut dst = coded.plane_mut(plane).view_mut();
+        for y in 0..dst.height() {
+            let row = src.row(y.min(h - 1));
+            for (x, s) in dst.row_mut(y).iter_mut().enumerate() {
+                *s = row[x.min(w - 1)];
+            }
+        }
+    }
+    coded.extend_borders();
+    coded
 }
