@@ -237,6 +237,9 @@ are needed: each worker has its own ordinary WASM memory.
   panes of A, B and the original are now the views themselves, with Original as a
   version choice; its "pin" kept the magnified region fixed while the pointer moved,
   which the zoom does by itself.)
+- **Showcases (`showcases.js`):** beside the title, one click sets up both views (and
+  analysis) for one thing the demo does: x264 against nanocodec, packet loss with
+  long-term-reference repair, AV1 spatial SVC, and the block and PSNR maps.
 - **Comparing in one place (`mirror.js`, `deltas.js`):** hold 1 and both views show
   A, hold 2 and both show B (a quick tap keeps it until the next tap): flick to see
   what changes. Under B's metrics, how B compares with A ("vs A: −12 %", "1.4×

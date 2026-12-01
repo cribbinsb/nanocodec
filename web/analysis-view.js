@@ -127,6 +127,12 @@ export class AnalysisController {
     }
     this.showControls(); this.redraw();
   }
+  /** Show exactly `layers` (LAYERS names; a showcase): at most one heat map, the first given. */
+  showLayers(layers) {
+    this.layers = new Set();
+    for (const layer of layers) if (!HEAT_LAYERS.includes(layer) || ![...this.layers].some(l => HEAT_LAYERS.includes(l))) this.layers.add(layer);
+    this.showControls(); this.redraw();
+  }
   /** The views' zoom changed: redraw the layers through the new mapping. */
   zoomChanged() { this.showControls(); this.redraw(); }
   /** A tap or click on `panel`'s view (view-zoom.js): pin or unpin its hover record. */

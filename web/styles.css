@@ -1568,3 +1568,42 @@ body.dropping .versions {
   outline-offset: 6px;
   border-radius: 12px;
 }
+/* One-click showcases (showcases.js), beside the title. */
+.intro-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.showcases {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.showcase {
+  padding: 5px 9px;
+  white-space: nowrap;
+  border: 1px solid #ccd2c8;
+  border-radius: 14px;
+  background: #fff;
+  color: #2c3932;
+  font-size: 12px;
+}
+.showcase:hover {
+  background: var(--accent);
+}
+@media(max-width:700px) {
+  .intro {
+    flex-wrap: wrap;
+  }
+  .intro-side {
+    align-items: flex-start;
+  }
+  .showcases {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}

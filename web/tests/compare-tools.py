@@ -6,7 +6,8 @@
   B in both until the next tap (mirror.js);
 - the wipe layout: B over A right of a divider that drags, at any zoom;
 - each view's − / + / fullscreen buttons, and the zoom chip;
-- a video file dropped on the page becomes the source.
+- a video file dropped on the page becomes the source;
+- the one-click showcases (showcases.js) set up both views and analysis.
 
   python3 web/tests/compare-tools.py
 """
@@ -85,6 +86,13 @@ def main():
           document.querySelector('#versions').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); }""", data)
         page.wait_for_function("document.querySelector('#source-name').textContent === 'dropped.mp4'", timeout=20000)
         page.wait_for_function("/^\\d+ frames compared/.test(document.querySelector('#session-stats').textContent)", timeout=START_MS)
+        # Showcases: packet loss puts B over the lossy link on the clip; the analysis one turns on the PSNR map.
+        page.get_by_role('button', name='Packet loss + LTR').click()
+        page.wait_for_function("document.querySelectorAll('.link-monitor')[1].hidden === false && document.querySelector('#summary').textContent.includes('on the clip')", timeout=START_MS)
+        page.get_by_role('button', name='Blocks & PSNR map').click()
+        page.wait_for_function("document.querySelector('#analysis-toggle').getAttribute('aria-pressed') === 'true'"
+                               " && document.querySelector('[data-layer=psnr]').getAttribute('aria-pressed') === 'true'"
+                               " && document.querySelectorAll('.frame-badge')[0].textContent.includes('PRE-ENCODED')", timeout=START_MS)
         browser.close()
     server.shutdown()
     assert not errors, errors
