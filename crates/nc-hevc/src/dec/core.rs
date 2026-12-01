@@ -12,7 +12,9 @@ use nc_common::PlaneIndex;
 use nc_common::decode::{DecodeError, unescape_rbsp};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, ColourInfo, OutputPicture, Picture, PictureRecycler, ShownPicture};
+use nc_common::{
+    BitDepths, ChromaFormat, ColourInfo, OutputPicture, Picture, PictureRecycler, ShownPicture,
+};
 use nc_dsp::{Dsp, Pixel};
 
 use super::ctu::{self, Carry, Scratch, SliceContext};
@@ -108,6 +110,17 @@ struct ReferenceSet {
     before: Vec<usize>,
     after: Vec<usize>,
     long_term: Vec<usize>,
+}
+
+impl ReferenceSet {
+    /// Every DPB index of the set.
+    fn all(&self) -> impl Iterator<Item = usize> + '_ {
+        self.before
+            .iter()
+            .chain(&self.after)
+            .chain(&self.long_term)
+            .copied()
+    }
 }
 
 /// The picture being decoded.
@@ -513,6 +526,19 @@ impl<T: Pixel> Core<T> {
         let sps = self.sps[pps.sps_id]
             .clone()
             .ok_or(DecodeError::Malformed("missing SPS"))?;
+        // Every segment of a picture names its PPS (§7.4.7.1); a later one
+        // naming another would be parsed and addressed by a different
+        // picture geometry than the one being decoded.
+        if !first
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|current| !Rc::ptr_eq(&current.pps, &pps))
+        {
+            return Err(DecodeError::Malformed(
+                "slice segment PPS differs from the picture's",
+            ));
+        }
         let segment = slice::parse(rbsp, nal_type, &sps, &pps)?;
         if first {
             let header = segment
@@ -572,7 +598,8 @@ impl<T: Pixel> Core<T> {
             sps: &current.sps,
             pps: &current.pps,
             header: &header,
-            slice: slice_index as u16,
+            slice: u16::try_from(slice_index)
+                .map_err(|_| DecodeError::Malformed("more slices than slice addresses"))?,
             refs,
             col,
             poc: current.poc,
@@ -655,6 +682,27 @@ impl<T: Pixel> Core<T> {
             }
         }
         let set = ids.indices(&self.dpb)?;
+        // An SPS is activated only at an IRAP picture that empties the DPB
+        // (§7.4.3.2.1), so every reference shares the picture's geometry:
+        // motion compensation and TMVP index references by the current
+        // picture's size.
+        let geometry = |f: &Frame<T>| {
+            (
+                f.samples.width(),
+                f.samples.height(),
+                f.samples.chroma_format(),
+                f.depths,
+            )
+        };
+        let expected = (
+            sps.width,
+            sps.height,
+            sps.chroma.unwrap_or(ChromaFormat::Yuv420),
+            sps.depths,
+        );
+        if set.all().any(|i| geometry(&self.dpb[i]) != expected) {
+            return Err(DecodeError::Malformed("reference picture geometry differs"));
+        }
         self.colour = Some(sps.colour);
         self.monochrome = sps.chroma.is_none();
         let layout = match &self.layout {

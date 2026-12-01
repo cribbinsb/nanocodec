@@ -338,7 +338,7 @@ fn independent(
             .ok_or(DecodeError::Malformed("five_minus_max_num_merge_cand"))?;
     }
     // SliceQpY lies in −QpBdOffsetY..=51 (§7.4.7.1).
-    let qp = pps.init_qp + r.read_se()?;
+    let qp = pps.init_qp.saturating_add(r.read_se()?);
     if !(-qp_bd_offset(sps.depths.luma)..=MAX_QP).contains(&qp) {
         return Err(DecodeError::Malformed("slice_qp_delta"));
     }

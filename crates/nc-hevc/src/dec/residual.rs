@@ -376,7 +376,11 @@ fn remaining_limited(e: &mut Engine<'_>, rice: u32, log2_range: u32) -> Result<u
     if suffix + rice > MAX_SUFFIX + RICE_PREFIX {
         return Err(DecodeError::Malformed("coefficient remainder suffix"));
     }
-    Ok((((1 << length) - 1 + RICE_PREFIX) << rice) + e.bypass_bits(suffix + rice))
+    // The longest codes reach past 2^32, far beyond any coefficient
+    // (CoeffMaxY is below 2^22, §7.4.9.11): computed wide, then rejected.
+    let base = ((1u64 << length) - 1 + u64::from(RICE_PREFIX)) << rice;
+    u32::try_from(base + u64::from(e.bypass_bits(suffix + rice)))
+        .map_err(|_| DecodeError::Malformed("coefficient remainder"))
 }
 
 /// `coeff_abs_level_remaining` with Rice parameter `rice` (§9.3.3.11): a
@@ -546,4 +550,32 @@ fn sub_block_levels<T: Pixel, const EXT: bool, F: FnMut(u8, i32)>(
         store(index, level);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cabac::CabacWriter;
+
+    /// An extended-precision remainder whose prefix stops one short of the
+    /// longest and whose suffix is all ones reaches past 2^32: it used to
+    /// overflow `u32` (a panic in debug builds, a wrapped level otherwise).
+    #[test]
+    fn oversized_limited_remainder_is_malformed() {
+        const LOG2_RANGE: u32 = 15;
+        const RICE: u32 = 18;
+        let prefix = u32::BITS - LOG2_RANGE - 1;
+        let mut w = CabacWriter::new();
+        w.encode_bypass(((1 << prefix) - 1) << 1, prefix + 1); // ones, then the stop
+        w.encode_bypass(u32::MAX >> 1, prefix - RICE_PREFIX + RICE); // suffix
+        w.encode_terminate(true);
+        let mut bits = w.finish();
+        bits.trailing_bits();
+        let bytes = bits.into_bytes();
+        let mut e = Engine::new(&bytes, 0).unwrap();
+        assert_eq!(
+            remaining_limited(&mut e, RICE, LOG2_RANGE),
+            Err(DecodeError::Malformed("coefficient remainder"))
+        );
+    }
 }
