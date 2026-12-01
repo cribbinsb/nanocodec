@@ -39,7 +39,9 @@ window.runPass = async ({ codec, warmUp, delayMs }) => {
       else if (data.type === 'error') reject(new Error(data.message));
     };
   });
-  worker.postMessage({ type: 'init', codec, port: channel.port1, warmUp }, [channel.port1]);
+  // The stream's picture size (the warm-up streams are 256x144).
+  worker.postMessage({ type: 'init', codec, port: channel.port1, warmUp, streamSize: { width: 256, height: 144 } },
+    [channel.port1]);
   await ready;
   if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
   const hashes = [];
