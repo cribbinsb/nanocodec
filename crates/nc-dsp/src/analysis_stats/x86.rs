@@ -60,14 +60,17 @@ impl Lanes for Avx2 {
     }
     #[inline(always)]
     fn shl16(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm256_slli_epi32::<16>(self.0) })
     }
     #[inline(always)]
     fn shl31(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm256_slli_epi32::<31>(self.0) })
     }
     #[inline(always)]
     fn sign_bit(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm256_srli_epi32::<31>(self.0) })
     }
     #[inline(always)]
@@ -184,18 +187,22 @@ impl Lanes for Icl {
     }
     #[inline(always)]
     fn shl16(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm512_slli_epi32::<16>(self.0) })
     }
     #[inline(always)]
     fn shl31(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm512_slli_epi32::<31>(self.0) })
     }
     #[inline(always)]
     fn sign_bit(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { _mm512_srli_epi32::<31>(self.0) })
     }
     #[inline(always)]
     fn sum(self) -> u32 {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         unsafe { _mm512_reduce_add_epi32(self.0) as u32 }
     }
     #[inline(always)]

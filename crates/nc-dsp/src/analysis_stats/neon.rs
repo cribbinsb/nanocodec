@@ -53,18 +53,22 @@ impl Lanes for Neon {
     }
     #[inline(always)]
     fn shl16(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { vshlq_n_s32::<16>(self.0) })
     }
     #[inline(always)]
     fn shl31(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { vshlq_n_s32::<31>(self.0) })
     }
     #[inline(always)]
     fn sign_bit(self) -> Self {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         Self(unsafe { vreinterpretq_s32_u32(vshrq_n_u32::<31>(vreinterpretq_u32_s32(self.0))) })
     }
     #[inline(always)]
     fn sum(self) -> u32 {
+        // SAFETY: only instantiated inside the matching feature wrapper.
         unsafe { vaddvq_s32(self.0) as u32 }
     }
     #[inline(always)]
