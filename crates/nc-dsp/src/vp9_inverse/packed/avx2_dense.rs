@@ -20,6 +20,7 @@ const SIDE: usize = 16;
 struct Words(__m256i);
 
 impl InverseLanes for Words {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: all callers run within the AVX2 transform.
@@ -69,7 +70,7 @@ impl InverseLanes for Words {
     }
 
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -84,7 +85,7 @@ unsafe fn dct16_pass(block: &mut [__m256i; SIDE]) {
         *word = Words(vector);
     }
     let mut output = [input[0]; SIDE];
-    dct::idct16(&input, &mut output, &COSINE, COS_BITS);
+    dct::idct16(&input, &mut output, &COSINE, COS_BITS, ());
     for (vector, word) in block.iter_mut().zip(output) {
         *vector = word.0;
     }

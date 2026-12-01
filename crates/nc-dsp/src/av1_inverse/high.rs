@@ -21,6 +21,7 @@
 
 use nc_common::{BitDepth, Sample};
 
+use super::generic::StageBounds;
 use super::one_d::{iadst4, iadst8, iadst16, identity};
 use super::{
     AV1_MAX_CODED_SIDE, Av1TxSize, Av1TxType, COLUMN_SHIFT, COS_BIT, INV_SQRT2, Kernel1d,
@@ -30,21 +31,15 @@ use crate::txfm::COSPI_12;
 use crate::txfm::dct;
 use crate::txfm::inverse_lanes::InverseLanes;
 
-/// One 32-bit value whose add/sub stages saturate to `BITS` signed bits
-/// (libaom `clamp_value(x, stage_range)`).
+/// One 32-bit value whose add/sub stages saturate to the pass's stage
+/// range (libaom `clamp_value(x, stage_range)`), passed at run time so that
+/// one instantiation serves every depth and pass.
 #[derive(Debug, Clone, Copy, Default)]
-struct Lane<const BITS: u32>(i32);
+struct Lane(i32);
 
-impl<const BITS: u32> Lane<BITS> {
-    const MIN: i32 = -(1 << (BITS - 1));
-    const MAX: i32 = (1 << (BITS - 1)) - 1;
+impl InverseLanes for Lane {
+    type Range = StageBounds<i32>;
 
-    fn clamped(value: i32) -> Self {
-        Self(value.clamp(Self::MIN, Self::MAX))
-    }
-}
-
-impl<const BITS: u32> InverseLanes for Lane<BITS> {
     fn splat(value: i32) -> Self {
         Self(value)
     }
@@ -67,9 +62,8 @@ impl<const BITS: u32> InverseLanes for Lane<BITS> {
         Self(round_shift(i64::from(w) * i64::from(a.0), bit))
     }
 
-    /// The stage clamp, at this lane's range rather than 16 bits.
-    fn clamp16(self) -> Self {
-        Self::clamped(self.0)
+    fn clamp_stage(self, range: StageBounds<i32>) -> Self {
+        Self(range.clamp(self.0))
     }
 }
 
@@ -93,14 +87,16 @@ fn fixed_mut<V, const M: usize>(x: &mut [V]) -> &mut [V; M] {
 
 /// The `n`-point 1-D inverse `kind` of `x` into `y` (no flip). For `n ==
 /// 64` the upper 32 inputs are zero (§7.13.3 zero-out).
-fn transform_1d<const BITS: u32>(kind: Kernel1d, x: &[Lane<BITS>], y: &mut [Lane<BITS>]) {
+fn transform_1d(kind: Kernel1d, x: &[Lane], y: &mut [Lane], range: StageBounds<i32>) {
     let n = x.len();
     match (kind, n) {
-        (Kernel1d::Dct, 4) => dct::idct4(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 8) => dct::idct8(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 16) => dct::idct16(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 32) => dct::idct32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 64) => dct::idct64_low32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT),
+        (Kernel1d::Dct, 4) => dct::idct4(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 8) => dct::idct8(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 16) => dct::idct16(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 32) => dct::idct32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 64) => {
+            dct::idct64_low32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range);
+        }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 4) => {
             // ADST4 has no stage clamps (libaom `av1_iadst4`).
             let input: [i32; 4] = core::array::from_fn(|i| x[i].0);
@@ -111,10 +107,10 @@ fn transform_1d<const BITS: u32>(kind: Kernel1d, x: &[Lane<BITS>], y: &mut [Lane
             }
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 8) => {
-            iadst8(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT);
+            iadst8(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range);
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 16) => {
-            iadst16(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT);
+            iadst16(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range);
         }
         (Kernel1d::Identity, 4) => identity::<_, 4>(fixed(x), fixed_mut(y)),
         (Kernel1d::Identity, 8) => identity::<_, 8>(fixed(x), fixed_mut(y)),
@@ -140,18 +136,18 @@ pub(crate) fn inverse_add_at<T: Sample>(
     stride: usize,
     depth: BitDepth,
 ) {
-    match depth.bits() {
-        8 => by_size::<T, 16, 16>(tx, kind, coeffs, (dst, stride), depth),
-        10 => by_size::<T, 18, 16>(tx, kind, coeffs, (dst, stride), depth),
-        12 => by_size::<T, 20, 18>(tx, kind, coeffs, (dst, stride), depth),
-        bits => panic!("no AV1 inverse transform at {bits} bits"),
-    }
+    let bits = depth.bits();
+    assert!(
+        matches!(bits, 8 | 10 | 12),
+        "no AV1 inverse transform at {bits} bits"
+    );
+    by_size::<T>(tx, kind, coeffs, (dst, stride), depth);
 }
 
 /// [`inverse_add`] instantiated for `tx`'s sides, so that its buffers are
 /// exactly the block's size (a 64x64 buffer zeroed for every 4x4 block was
 /// a third of a 10-bit decode's instructions).
-fn by_size<T: Sample, const ROW: u32, const COL: u32>(
+fn by_size<T: Sample>(
     tx: Av1TxSize,
     kind: Av1TxType,
     coeffs: &[i32],
@@ -161,7 +157,7 @@ fn by_size<T: Sample, const ROW: u32, const COL: u32>(
     macro_rules! sides {
         ($(($w:literal, $h:literal)),*) => {
             match (tx.width(), tx.height()) {
-                $(($w, $h) => inverse_add::<T, ROW, COL, $w, $h>(tx, kind, coeffs, dst, depth),)*
+                $(($w, $h) => inverse_add::<T, $w, $h>(tx, kind, coeffs, dst, depth),)*
                 _ => panic!("not an AV1 transform size: {tx:?}"),
             }
         };
@@ -189,9 +185,8 @@ fn by_size<T: Sample, const ROW: u32, const COL: u32>(
     );
 }
 
-/// [`inverse_add_at`] of a `W`x`H` transform with the row range `ROW`
-/// (`BitDepth + 8`) and the column range `COL` (`Max(BitDepth + 6, 16)`).
-fn inverse_add<T: Sample, const ROW: u32, const COL: u32, const W: usize, const H: usize>(
+/// [`inverse_add_at`] of a `W`x`H` transform.
+fn inverse_add<T: Sample, const W: usize, const H: usize>(
     tx: Av1TxSize,
     kind: Av1TxType,
     coeffs: &[i32],
@@ -199,17 +194,13 @@ fn inverse_add<T: Sample, const ROW: u32, const COL: u32, const W: usize, const 
     depth: BitDepth,
 ) {
     assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
-    inverse_add_kernels::<T, ROW, COL, W, H>(tx, kind.kernels(), coeffs, dst, depth);
+    inverse_add_kernels::<T, W, H>(tx, kind.kernels(), coeffs, dst, depth);
 }
 
-/// Scalar 64-bit inverse transform given pre-resolved `(vertical, horizontal)` kernels.
-pub(crate) fn inverse_add_kernels<
-    T: Sample,
-    const ROW: u32,
-    const COL: u32,
-    const W: usize,
-    const H: usize,
->(
+/// Scalar 64-bit inverse transform given pre-resolved `(vertical, horizontal)`
+/// kernels, with the row range `BitDepth + 8` and the column range
+/// `Max(BitDepth + 6, 16)` of `depth`.
+pub(crate) fn inverse_add_kernels<T: Sample, const W: usize, const H: usize>(
     tx: Av1TxSize,
     (vertical, horizontal): (Kernel1d, Kernel1d),
     coeffs: &[i32],
@@ -219,12 +210,14 @@ pub(crate) fn inverse_add_kernels<
     let (coded_w, coded_h) = (tx.coded_width(), tx.coded_height());
     let coeffs = &coeffs[..coded_w * coded_h];
     let row_shift = tx.row_shift();
+    let row_range = StageBounds::<i32>::of_bits(depth.bits() + 8);
+    let col_range = StageBounds::<i32>::of_bits((depth.bits() + 6).max(16));
 
     // Row pass: row r's outputs at `rows[r]`; rows beyond the coded height
     // (64-sample columns) are zero and never stored.
     let mut rows = [[0i32; W]; H];
-    let mut x = [Lane::<ROW>::default(); W];
-    let mut y = [Lane::<ROW>::default(); W];
+    let mut x = [Lane::default(); W];
+    let mut y = [Lane::default(); W];
     debug_assert!(coded_h <= AV1_MAX_CODED_SIDE);
     for (r, out) in rows.iter_mut().take(coded_h).enumerate() {
         for (c, lane) in x.iter_mut().enumerate() {
@@ -238,9 +231,9 @@ pub(crate) fn inverse_add_kernels<
             } else {
                 value
             };
-            *lane = Lane::clamped(value);
+            *lane = Lane(row_range.clamp(value));
         }
-        transform_1d(horizontal, &x, &mut y);
+        transform_1d(horizontal, &x, &mut y, row_range);
         for (c, value) in out.iter_mut().enumerate() {
             let source = if horizontal == Kernel1d::FlipAdst {
                 W - 1 - c
@@ -252,13 +245,13 @@ pub(crate) fn inverse_add_kernels<
     }
 
     // Column pass.
-    let mut x = [Lane::<COL>::default(); H];
-    let mut y = [Lane::<COL>::default(); H];
+    let mut x = [Lane::default(); H];
+    let mut y = [Lane::default(); H];
     for c in 0..W {
         for (lane, row) in x.iter_mut().zip(&rows) {
-            *lane = Lane::clamped(row[c]);
+            *lane = Lane(col_range.clamp(row[c]));
         }
-        transform_1d(vertical, &x, &mut y);
+        transform_1d(vertical, &x, &mut y, col_range);
         for r in 0..H {
             let source = if vertical == Kernel1d::FlipAdst {
                 H - 1 - r

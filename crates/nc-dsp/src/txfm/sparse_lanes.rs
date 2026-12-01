@@ -41,6 +41,8 @@ impl<V: InverseLanes> Sparse<V> {
 }
 
 impl<V: InverseLanes> InverseLanes for Sparse<V> {
+    type Range = V::Range;
+
     #[inline(always)]
     fn splat(value: i32) -> Self {
         if value == 0 {
@@ -86,10 +88,10 @@ impl<V: InverseLanes> InverseLanes for Sparse<V> {
     }
 
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, range: V::Range) -> Self {
         match self {
             Self::Zero => Self::Zero,
-            Self::Lanes(v) => Self::Lanes(v.clamp16()),
+            Self::Lanes(v) => Self::Lanes(v.clamp_stage(range)),
         }
     }
 }
@@ -122,22 +124,46 @@ mod tests {
                     }
                 });
                 let mut expected = [0; 32];
-                dct::idct32(&full, &mut expected, &COSPI_12, 12);
+                dct::idct32(&full, &mut expected, &COSPI_12, 12, ());
                 let mut actual = [Sparse::Zero; 32];
-                dct::idct32(&sparse, &mut actual, &COSPI_12, 12);
+                dct::idct32(&sparse, &mut actual, &COSPI_12, 12, ());
                 assert_eq!(expected, actual.map(Sparse::get), "idct32 k={k}");
                 if k <= 16 {
                     let mut expected = [0; 16];
-                    dct::idct16(full.first_chunk().unwrap(), &mut expected, &COSPI_12, 12);
+                    dct::idct16(
+                        full.first_chunk().unwrap(),
+                        &mut expected,
+                        &COSPI_12,
+                        12,
+                        (),
+                    );
                     let mut actual = [Sparse::Zero; 16];
-                    dct::idct16(sparse.first_chunk().unwrap(), &mut actual, &COSPI_12, 12);
+                    dct::idct16(
+                        sparse.first_chunk().unwrap(),
+                        &mut actual,
+                        &COSPI_12,
+                        12,
+                        (),
+                    );
                     assert_eq!(expected, actual.map(Sparse::get), "idct16 k={k}");
                 }
                 if k <= 8 {
                     let mut expected = [0; 8];
-                    dct::idct8(full.first_chunk().unwrap(), &mut expected, &COSPI_12, 12);
+                    dct::idct8(
+                        full.first_chunk().unwrap(),
+                        &mut expected,
+                        &COSPI_12,
+                        12,
+                        (),
+                    );
                     let mut actual = [Sparse::Zero; 8];
-                    dct::idct8(sparse.first_chunk().unwrap(), &mut actual, &COSPI_12, 12);
+                    dct::idct8(
+                        sparse.first_chunk().unwrap(),
+                        &mut actual,
+                        &COSPI_12,
+                        12,
+                        (),
+                    );
                     assert_eq!(expected, actual.map(Sparse::get), "idct8 k={k}");
                 }
             }

@@ -63,6 +63,7 @@ fn round_narrow<const VNNI: bool>(low: __m128i, high: __m128i) -> Narrow<VNNI> {
 }
 
 impl<const VNNI: bool> InverseLanes for Narrow<VNNI> {
+    type Range = ();
     #[inline(always)]
     fn splat(value: i32) -> Self {
         // SAFETY: AVX2 entry points only; the graphs splat only zero.
@@ -139,7 +140,7 @@ impl<const VNNI: bool> InverseLanes for Narrow<VNNI> {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -325,11 +326,12 @@ fn round_narrow16<const VNNI: bool>(low: __m256i, high: __m256i) -> Narrow16<VNN
 }
 
 impl<const VNNI: bool> InverseLanes for Narrow16<VNNI> {
+    type Range = ();
     /// Complete the independent odd/even halves separately to shorten live
     /// ranges. Existing row/column guards and wide fallbacks are unchanged.
     #[inline(always)]
-    fn idct32(input: &[Self; 32], output: &mut [Self; 32], cospi: &[i32; 64], bit: u32) {
-        super::dct::idct32_half_scheduled(input, output, cospi, bit);
+    fn idct32(input: &[Self; 32], output: &mut [Self; 32], cospi: &[i32; 64], bit: u32, range: ()) {
+        super::dct::idct32_half_scheduled(input, output, cospi, bit, range);
     }
 
     #[inline(always)]
@@ -403,7 +405,7 @@ impl<const VNNI: bool> InverseLanes for Narrow16<VNNI> {
 
     /// Inside the guard every node already fits 16 bits.
     #[inline(always)]
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -670,9 +672,9 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut first = rows;
     if LOW4 {
-        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT);
+        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
-        narrow_inverse::transform(horizontal, &rows, &mut first, GROUP);
+        narrow_inverse::transform(horizontal, &rows, &mut first, GROUP, ());
     }
     let columns =
         Words::transpose(first.map(Words::round_shift::<{ narrow_inverse::ROW_SHIFT_1 }>));
@@ -681,9 +683,9 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut second = columns;
     if LOW4 {
-        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT);
+        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
-        narrow_inverse::transform(vertical, &columns, &mut second, GROUP);
+        narrow_inverse::transform(vertical, &columns, &mut second, GROUP, ());
     }
     let span = (GROUP - 1)
         .checked_mul(stride)
@@ -792,7 +794,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut rows = initial;
-    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT);
+    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT, ());
     let shifted = rows.map(Rows::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
     let left = Rows::transpose(core::array::from_fn(|i| shifted[i]));
     let right = Rows::transpose(core::array::from_fn(|i| shifted[i + GROUP]));
@@ -804,7 +806,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut output = columns;
-    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT);
+    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT, ());
     let dst = &mut dst[..(SIDE - 1) * stride + SIDE];
     for (row, value) in output.into_iter().enumerate() {
         // SAFETY: the checked destination span covers sixteen writable
@@ -937,7 +939,7 @@ pub(crate) unsafe fn try_av1_inverse16_icl<C: NarrowCoefficient, const DCT: bool
         return false;
     }
     let mut rows = first;
-    narrow_inverse::transform(kind, &first, &mut rows, SIDE);
+    narrow_inverse::transform(kind, &first, &mut rows, SIDE, ());
     if !DCT && horizontal_flip {
         rows.reverse();
     }
@@ -952,7 +954,7 @@ pub(crate) unsafe fn try_av1_inverse16_icl<C: NarrowCoefficient, const DCT: bool
         return false;
     }
     let mut result = columns;
-    narrow_inverse::transform(kind, &columns, &mut result, SIDE);
+    narrow_inverse::transform(kind, &columns, &mut result, SIDE, ());
     let span = (SIDE - 1)
         .checked_mul(stride)
         .and_then(|last| last.checked_add(SIDE))

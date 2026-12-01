@@ -89,7 +89,8 @@ macro_rules! all_sizes {
     };
 }
 
-fn scalar_add_10<const W: usize, const H: usize>(
+/// The scalar inverse at 10 and 12 bits alike: the stage ranges follow `depth`.
+fn scalar_add<const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
@@ -98,25 +99,7 @@ fn scalar_add_10<const W: usize, const H: usize>(
     dst_stride: usize,
     depth: BitDepth,
 ) {
-    inverse_add_kernels::<u16, 18, 16, W, H>(
-        sides::<W, H>(),
-        (vertical, horizontal),
-        coeffs,
-        (dst, dst_stride),
-        depth,
-    );
-}
-
-fn scalar_add_12<const W: usize, const H: usize>(
-    vertical: Kernel1d,
-    horizontal: Kernel1d,
-    coeffs: &[i32],
-    _nonzero_rows: usize,
-    dst: &mut [u16],
-    dst_stride: usize,
-    depth: BitDepth,
-) {
-    inverse_add_kernels::<u16, 20, 18, W, H>(
+    inverse_add_kernels::<u16, W, H>(
         sides::<W, H>(),
         (vertical, horizontal),
         coeffs,
@@ -144,8 +127,8 @@ fn scalar_constant_add(
 
 impl HighAv1InverseFns {
     pub const SCALAR: Self = Self {
-        add_10: all_sizes!(scalar_add_10),
-        add_12: all_sizes!(scalar_add_12),
+        add_10: all_sizes!(scalar_add),
+        add_12: all_sizes!(scalar_add),
         dc: scalar_constant_add,
     };
 
@@ -212,7 +195,7 @@ unsafe fn simd_add_12<V: I32Lanes, const W: usize, const H: usize>(
             );
         }
     } else {
-        inverse_add_kernels::<u16, 20, 18, W, H>(
+        inverse_add_kernels::<u16, W, H>(
             size,
             (vertical, horizontal),
             coeffs,

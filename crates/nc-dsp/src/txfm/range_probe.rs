@@ -133,6 +133,7 @@ impl ForwardLanes for Gain {
 }
 
 impl InverseLanes for Gain {
+    type Range = ();
     fn splat(v: i32) -> Self {
         assert_eq!(v, 0);
         Self::zero()
@@ -151,7 +152,7 @@ impl InverseLanes for Gain {
     }
     /// Within the proven limit every node fits 16 bits, so the clamp is the
     /// identity; the node's own limit was recorded when it was computed.
-    fn clamp16(self) -> Self {
+    fn clamp_stage(self, (): ()) -> Self {
         self
     }
 }
@@ -226,39 +227,39 @@ fn inverse_graphs_fit_i16_for_l1_at_most_the_inverse_limit() {
         let limits = [
             (
                 "idct8",
-                output_limit::<8>(|x, y| dct::idct8(x, y, &COSPI_12, bit), 8),
+                output_limit::<8>(|x, y| dct::idct8(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 "idct16",
-                output_limit::<16>(|x, y| dct::idct16(x, y, &COSPI_12, bit), 16),
+                output_limit::<16>(|x, y| dct::idct16(x, y, &COSPI_12, bit, ()), 16),
             ),
             (
                 "idct32",
-                output_limit::<32>(|x, y| dct::idct32(x, y, &COSPI_12, bit), 32),
+                output_limit::<32>(|x, y| dct::idct32(x, y, &COSPI_12, bit, ()), 32),
             ),
             (
                 "idct32_low8",
-                output_limit::<32>(|x, y| dct::idct32_low8(x, y, &COSPI_12, bit), 8),
+                output_limit::<32>(|x, y| dct::idct32_low8(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 "idct32_low16",
-                output_limit::<32>(|x, y| dct::idct32_low16(x, y, &COSPI_12, bit), 16),
+                output_limit::<32>(|x, y| dct::idct32_low16(x, y, &COSPI_12, bit, ()), 16),
             ),
             (
                 "idct64",
-                output_limit::<64>(|x, y| dct::idct64(x, y, &COSPI_12, bit), 32),
+                output_limit::<64>(|x, y| dct::idct64(x, y, &COSPI_12, bit, ()), 32),
             ),
             (
                 "idct64_low8",
-                output_limit::<64>(|x, y| dct::idct64_low8(x, y, &COSPI_12, bit), 8),
+                output_limit::<64>(|x, y| dct::idct64_low8(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 "idct64_low16",
-                output_limit::<64>(|x, y| dct::idct64_low16(x, y, &COSPI_12, bit), 16),
+                output_limit::<64>(|x, y| dct::idct64_low16(x, y, &COSPI_12, bit, ()), 16),
             ),
             (
                 "idct64_low32",
-                output_limit::<64>(|x, y| dct::idct64_low32(x, y, &COSPI_12, bit), 32),
+                output_limit::<64>(|x, y| dct::idct64_low32(x, y, &COSPI_12, bit, ()), 32),
             ),
         ];
         for (name, limit) in limits {
@@ -449,12 +450,12 @@ fn typed_graphs_fit_i16_for_l1_at_most_their_limits() {
             (
                 Kernel1d::Adst,
                 8,
-                output_limit::<8>(|x, y| iadst8(x, y, &COSPI_12, bit), 8),
+                output_limit::<8>(|x, y| iadst8(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 Kernel1d::Adst,
                 16,
-                output_limit::<16>(|x, y| iadst16(x, y, &COSPI_12, bit), 16),
+                output_limit::<16>(|x, y| iadst16(x, y, &COSPI_12, bit, ()), 16),
             ),
             (Kernel1d::Identity, 8, output_limit::<8>(identity, 8)),
             (Kernel1d::Identity, 16, output_limit::<16>(identity, 16)),

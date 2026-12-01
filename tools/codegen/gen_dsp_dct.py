@@ -23,9 +23,12 @@ Translation rules:
   - `a + b`, `a - b`, `-a + b` become lane `add` / `sub`;
   - `half_btf(w0, a, w1, b, cos_bit)` becomes `V::half_btf` with `cospi[k]`
     taken from the table argument;
-  - `clamp_value(x, stage_range[stage])` becomes `V::clamp16`: at 8-bit depth
-    every inverse stage range is 16 bits (libaom `av1_gen_inv_stage_range`:
-    row `bd + 8`, column `max(bd + 6, 16)`);
+  - `clamp_value(x, stage_range[stage])` becomes `V::clamp_stage(x, range)`,
+    with `range` an argument of every inverse graph: the lane type's own
+    stage range (`()` for the fixed 16-bit clamp of 8-bit depth, the bounds
+    at higher depths; libaom `av1_gen_inv_stage_range`: row `bd + 8`,
+    column `max(bd + 6, 16)`), so one graph instantiation per lane type
+    serves every depth;
   - in the sparse (`_lowN`) inverse graphs, a `half_btf` whose second input is
     a structural zero becomes `V::mul_round(w, a, cos_bit)`;
   - range checks, stage counters and declarations are dropped.
@@ -88,7 +91,7 @@ def lane_ref(name: str, index: str, alias: dict[str, str | None]) -> str:
 def translate_expr(expr: str, alias: dict[str, str | None]) -> str:
     expr = expr.strip()
     if m := CLAMP.match(expr):
-        return f"V::clamp16({translate_expr(m.group(1), alias)})"
+        return f"V::clamp_stage({translate_expr(m.group(1), alias)}, range)"
     if m := HALF_BTF.match(expr):
         s0, k0, n0, i0, s1, k1, n1, i1 = m.groups()
         a = lane_ref(n0, i0, alias)
@@ -116,7 +119,7 @@ def translate_sparse_expr(expr: str, alias: dict[str, str | None], zeros: set[st
         return None if value in zeros else value
     if m := CLAMP.match(expr):
         value = translate_sparse_expr(m.group(1), alias, zeros)
-        return None if value is None else f"V::clamp16({value})"
+        return None if value is None else f"V::clamp_stage({value}, range)"
     if m := HALF_BTF.match(expr):
         s0,k0,n0,i0,s1,k1,n1,i1 = m.groups()
         a,b = ref(n0,i0),ref(n1,i1)
@@ -181,8 +184,10 @@ def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None =
         f"    output: &mut [V; {size}],",
         "    cospi: &[i32; 64],",
         "    cos_bit: u32,",
-        ") {",
     ]
+    if lane_trait.endswith("InverseLanes"):
+        head.append("    range: V::Range,")
+    head.append(") {")
     if uses_step:
         head.append(f"    let mut step = [V::splat(0); {size}];")
     return "\n".join(head + body + ["}"])
@@ -397,8 +402,9 @@ def main() -> None:
         "//!",
         "//! Each function applies one libaom 1-D DCT independently to every lane of",
         "//! its input vectors: `input[i]` holds element `i` of `V::LANES` separate",
-        "//! transforms. The inverse transforms clamp every stage to 16 bits, the",
-        "//! 8-bit stage range.",
+        "//! transforms. The inverse transforms clamp every add/sub stage with the",
+        "//! lane type's `clamp_stage` at the caller's `range` (16 bits at 8-bit",
+        "//! depth; `InverseLanes::Range`).",
         "",
         "#![allow(clippy::too_many_lines, clippy::inline_always)]",
         "",

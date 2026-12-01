@@ -72,14 +72,42 @@ pub(crate) fn clamp_bits<V: I32Lanes, const BITS: u32>(v: V) -> V {
     }
 }
 
-/// Transparent adapter giving an [`I32Lanes`] vector a `BITS`-bit stage clamp
-/// (`16` at 8-bit and 10-bit column pass, `18` at 10-bit row / 12-bit column,
-/// `20` at 12-bit row).
+/// Signed `bits`-bit bounds (`[-2^(bits-1), 2^(bits-1)-1]`), splatted: the
+/// stage range a [`RangeClamped`] graph call carries.
+#[derive(Clone, Copy)]
+pub(crate) struct StageBounds<V> {
+    min: V,
+    max: V,
+}
+
+impl<V: I32Lanes> StageBounds<V> {
+    #[inline(always)]
+    pub(crate) fn of_bits(bits: u32) -> Self {
+        Self {
+            min: V::splat(-(1i32 << (bits - 1))),
+            max: V::splat((1i32 << (bits - 1)) - 1),
+        }
+    }
+
+    /// `v` with every lane clamped to the bounds.
+    #[inline(always)]
+    pub(crate) fn clamp(self, v: V) -> V {
+        v.max(self.min).min(self.max)
+    }
+}
+
+/// Transparent adapter giving an [`I32Lanes`] vector the stage clamp of a
+/// high bit depth (18 bits at the 10-bit row / 12-bit column pass, 20 at
+/// the 12-bit row pass), its bounds passed at run time. One graph
+/// instantiation serves both ranges: the two bounds are splats held beside
+/// the graph's vectors, where a `BITS` const generic built every 32- and
+/// 64-point graph once per range (`docs/handoff/build-speed.md`).
 #[repr(transparent)]
 #[derive(Clone, Copy)]
-pub(crate) struct Clamped<V, const BITS: u32>(V);
+pub(crate) struct RangeClamped<V>(V);
 
-impl<V: I32Lanes, const BITS: u32> InverseLanes for Clamped<V, BITS> {
+impl<V: I32Lanes> InverseLanes for RangeClamped<V> {
+    type Range = StageBounds<V>;
     #[inline]
     fn splat(value: i32) -> Self {
         Self(V::splat(value))
@@ -101,24 +129,72 @@ impl<V: I32Lanes, const BITS: u32> InverseLanes for Clamped<V, BITS> {
         Self(a.0.mul_scalar(w).round_shift(bit))
     }
     #[inline]
-    fn clamp16(self) -> Self {
-        Self(clamp_bits::<V, BITS>(self.0))
+    fn clamp_stage(self, bounds: StageBounds<V>) -> Self {
+        Self(bounds.clamp(self.0))
     }
 }
 
 #[inline(always)]
-pub(crate) fn as_clamped<V, const BITS: u32, const N: usize>(x: &[V; N]) -> &[Clamped<V, BITS>; N] {
-    // SAFETY: `Clamped<V, BITS>` is `#[repr(transparent)]` over `V`.
-    unsafe { &*x.as_ptr().cast::<[Clamped<V, BITS>; N]>() }
+pub(crate) fn as_range_clamped<V, const N: usize>(x: &[V; N]) -> &[RangeClamped<V>; N] {
+    // SAFETY: `RangeClamped<V>` is `#[repr(transparent)]` over `V`.
+    unsafe { &*x.as_ptr().cast::<[RangeClamped<V>; N]>() }
 }
 
 #[inline(always)]
-pub(crate) fn as_clamped_mut<V, const BITS: u32, const N: usize>(
-    y: &mut [V; N],
-) -> &mut [Clamped<V, BITS>; N] {
-    // SAFETY: `Clamped<V, BITS>` is `#[repr(transparent)]` over `V`.
-    unsafe { &mut *y.as_mut_ptr().cast::<[Clamped<V, BITS>; N]>() }
+pub(crate) fn as_range_clamped_mut<V, const N: usize>(y: &mut [V; N]) -> &mut [RangeClamped<V>; N] {
+    // SAFETY: `RangeClamped<V>` is `#[repr(transparent)]` over `V`.
+    unsafe { &mut *y.as_mut_ptr().cast::<[RangeClamped<V>; N]>() }
 }
+
+/// A stage range known at compile time, `BITS` signed bits.
+pub(crate) struct StageBits<const BITS: u32>;
+
+/// How the 1-D graphs run at a stage range: 16 bits on the lane type itself
+/// (its fixed `clamp16`, the 8-bit path), wider ranges on [`RangeClamped`]
+/// with the bounds at run time, so 18 and 20 bits share one instantiation.
+pub(crate) trait StageClamp {
+    fn transform_1d<V: I32Lanes, const N: usize>(
+        kind: Kernel1d,
+        active: usize,
+        x: &[V; N],
+        y: &mut [V; N],
+    );
+}
+
+impl StageClamp for StageBits<16> {
+    #[inline(always)]
+    fn transform_1d<V: I32Lanes, const N: usize>(
+        kind: Kernel1d,
+        active: usize,
+        x: &[V; N],
+        y: &mut [V; N],
+    ) {
+        transform_1d_lanes(kind, active, x, y, ());
+    }
+}
+
+macro_rules! wide_stage_clamp {
+    ($($bits:literal),*) => {$(
+        impl StageClamp for StageBits<$bits> {
+            #[inline(always)]
+            fn transform_1d<V: I32Lanes, const N: usize>(
+                kind: Kernel1d,
+                active: usize,
+                x: &[V; N],
+                y: &mut [V; N],
+            ) {
+                transform_1d_lanes(
+                    kind,
+                    active,
+                    as_range_clamped(x),
+                    as_range_clamped_mut(y),
+                    StageBounds::of_bits($bits),
+                );
+            }
+        }
+    )*};
+}
+wide_stage_clamp!(18, 20);
 
 /// The `N`-point 1-D inverse `kind` of every lane of `x` into `y`, with
 /// stage clamps of `BITS` signed bits, pruning 32- and 64-point `DCT` passes
@@ -129,40 +205,53 @@ pub(crate) fn transform_1d_clamped<V: I32Lanes, const BITS: u32, const N: usize>
     active: usize,
     x: &[V; N],
     y: &mut [V; N],
-) {
+) where
+    StageBits<BITS>: StageClamp,
+{
     if matches!(kind, Kernel1d::Adst | Kernel1d::FlipAdst) && N == 4 {
         iadst4(fixed(x), fixed_mut(y), COS_BIT);
         return;
     }
-    let xc = as_clamped::<V, BITS, N>(x);
-    let yc = as_clamped_mut::<V, BITS, N>(y);
+    StageBits::<BITS>::transform_1d(kind, active, x, y);
+}
+
+/// [`transform_1d_clamped`] on any lane type, at its stage `range`; ADST4
+/// (no stage clamps, 32-bit lanes only) is the caller's.
+#[inline(always)]
+fn transform_1d_lanes<L: InverseLanes, const N: usize>(
+    kind: Kernel1d,
+    active: usize,
+    xc: &[L; N],
+    yc: &mut [L; N],
+    range: L::Range,
+) {
     match (kind, N) {
-        (Kernel1d::Dct, 4) => dct::idct4(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 8) => dct::idct8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT),
-        (Kernel1d::Dct, 16) => dct::idct16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT),
+        (Kernel1d::Dct, 4) => dct::idct4(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 8) => dct::idct8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range),
+        (Kernel1d::Dct, 16) => dct::idct16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range),
         (Kernel1d::Dct, 32) => {
             if active <= 8 {
-                dct::idct32_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct32_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else if active <= 16 {
-                dct::idct32_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct32_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else {
-                dct::idct32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             }
         }
         (Kernel1d::Dct, 64) => {
             if active <= 8 {
-                dct::idct64_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct64_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else if active <= 16 {
-                dct::idct64_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct64_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else {
-                dct::idct64_low32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+                dct::idct64_low32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             }
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 8) => {
-            iadst8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+            iadst8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 16) => {
-            iadst16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT);
+            iadst16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
         }
         (Kernel1d::Identity, 4 | 8 | 16 | 32) => identity(xc, yc),
         _ => unreachable!("no {N}-point {kind:?} (checked by Av1TxType::fits)"),
@@ -208,7 +297,10 @@ pub(super) unsafe fn inverse_add_lanes<
     dst: &mut [S],
     dst_stride: usize,
     max_val: i32,
-) {
+) where
+    StageBits<ROW>: StageClamp,
+    StageBits<COL>: StageClamp,
+{
     let size = sides::<W, H>();
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
     let rows_bound = nonzero_rows.clamp(1, coded_h);
