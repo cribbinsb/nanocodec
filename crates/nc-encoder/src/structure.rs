@@ -239,15 +239,34 @@ pub const NOISE_RESIDUAL_OFF: f32 = 64.0;
 /// off.
 pub const INHERITANCE_LOSS_OFF: f32 = 4.0;
 
+/// A running average of one signal ([`TREND_WEIGHT`]), started by its first value: each
+/// signal starts on its own, since a frame may carry only some of them.
+#[derive(Debug, Clone, Copy, Default)]
+struct Average(Option<f32>);
+
+impl Average {
+    fn add(&mut self, value: f32) {
+        self.0 = Some(
+            self.0
+                .map_or(value, |old| old + TREND_WEIGHT * (value - old)),
+        );
+    }
+
+    /// The average (0 before any value).
+    fn value(self) -> f32 {
+        self.0.unwrap_or(0.0)
+    }
+}
+
 /// Running averages of the motion signal.
 #[derive(Debug, Clone, Copy, Default)]
 struct MotionTrend {
-    camera_motion: f32,
-    compensable: f32,
-    still_fraction: f32,
-    repeat_share: f32,
-    static_fraction: f32,
-    residual: f32,
+    camera_motion: Average,
+    compensable: Average,
+    still_fraction: Average,
+    repeat_share: Average,
+    static_fraction: Average,
+    residual: Average,
     /// `None` until two distance-1 frames two apart have been seen (the
     /// jitter gate keeps the stream flat until then).
     camera_jitter: Option<f32>,
@@ -362,17 +381,10 @@ impl TemporalStructure {
     /// Feed the motion of the frame just analysed (adaptive structures).
     pub fn observe(&mut self, signal: MotionSignal) {
         let trend = &mut self.trend;
-        let blend = |old: f32, new: f32| {
-            if trend.seen {
-                old + TREND_WEIGHT * (new - old)
-            } else {
-                new
-            }
-        };
-        trend.camera_motion = blend(trend.camera_motion, signal.camera_motion);
-        trend.still_fraction = blend(trend.still_fraction, signal.still_fraction);
+        trend.camera_motion.add(signal.camera_motion);
+        trend.still_fraction.add(signal.still_fraction);
         if let Some(share) = signal.compensable {
-            trend.compensable = blend(trend.compensable, share);
+            trend.compensable.add(share);
             // Only distance-1 frames carry a compensable share.
             if let Some(older) = trend.adjacent_camera[1] {
                 let jitter = (signal.camera_motion - older).abs();
@@ -385,13 +397,13 @@ impl TemporalStructure {
             trend.adjacent_camera = [Some(signal.camera_motion), trend.adjacent_camera[0]];
         }
         if let Some(fraction) = signal.static_fraction {
-            trend.static_fraction = blend(trend.static_fraction, fraction);
+            trend.static_fraction.add(fraction);
         }
         if let Some(residual) = signal.residual {
-            trend.residual = blend(trend.residual, residual);
+            trend.residual.add(residual);
         }
         if let Some(repeat) = signal.repeat {
-            trend.repeat_share = blend(trend.repeat_share, if repeat { 1.0 } else { 0.0 });
+            trend.repeat_share.add(if repeat { 1.0 } else { 0.0 });
         }
         trend.seen = true;
     }
@@ -420,14 +432,14 @@ impl TemporalStructure {
                 // A limit of 1 on a fraction is off (no margin either).
                 let below = |value: f32, limit: f32| limit >= 1.0 || value <= limit * scale;
                 let noisy_still = rule.max_noise_residual < NOISE_RESIDUAL_OFF
-                    && self.trend.compensable < rule.noise_compensable
-                    && self.trend.residual > rule.max_noise_residual * scale;
+                    && self.trend.compensable.value() < rule.noise_compensable
+                    && self.trend.residual.value() > rule.max_noise_residual * scale;
                 let layered = self.trend.seen
-                    && self.trend.camera_motion <= rule.max_camera_motion * scale
-                    && self.trend.compensable <= rule.max_compensable * scale
-                    && self.trend.still_fraction * scale >= rule.min_still
-                    && below(self.trend.repeat_share, rule.max_repeat_share)
-                    && below(self.trend.static_fraction, rule.max_static)
+                    && self.trend.camera_motion.value() <= rule.max_camera_motion * scale
+                    && self.trend.compensable.value() <= rule.max_compensable * scale
+                    && self.trend.still_fraction.value() * scale >= rule.min_still
+                    && below(self.trend.repeat_share.value(), rule.max_repeat_share)
+                    && below(self.trend.static_fraction.value(), rule.max_static)
                     && (rule.max_camera_jitter >= CAMERA_JITTER_OFF
                         || self
                             .trend
@@ -1033,5 +1045,30 @@ mod tests {
         assert_eq!(positions, [0, 1, 0, 0, 1, 0]);
         assert_eq!(refs[3].refresh, SlotMask::ALL);
         assert_eq!(refs[5].reference.distance, 2);
+    }
+
+    #[test]
+    fn a_signal_missing_from_the_first_frame_starts_at_its_first_value() {
+        // A held first frame (distance 2): no compensable share.
+        let far = MotionSignal {
+            camera_motion: 0.0,
+            compensable: None,
+            still_fraction: 0.5,
+            repeat: None,
+            static_fraction: None,
+            residual: None,
+        };
+        let near = MotionSignal {
+            compensable: Some(0.8),
+            static_fraction: Some(0.6),
+            residual: Some(2.0),
+            ..far
+        };
+        let mut s = TemporalStructure::new(1);
+        s.observe(far);
+        s.observe(near);
+        assert_eq!(s.trend.compensable.value(), 0.8);
+        assert_eq!(s.trend.static_fraction.value(), 0.6);
+        assert_eq!(s.trend.residual.value(), 2.0);
     }
 }

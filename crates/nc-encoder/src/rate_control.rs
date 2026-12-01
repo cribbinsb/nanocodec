@@ -2834,6 +2834,11 @@ impl RateController {
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
     }
+    /// The nominal frames per second untimed frames are budgeted at.
+    #[cfg(test)]
+    pub(crate) fn nominal_fps(&self) -> f64 {
+        self.fps
+    }
     /// Whether the next inter frame should be skipped: frame dropping is on
     /// and, even at the maximum quantizer, the frame plus the `protected`
     /// frames that must follow it before the next droppable one (lower
@@ -3108,6 +3113,7 @@ impl RateController {
         // actual size instead cost J_real +0.8% AV1 / +0.3% H.264 on the
         // TRAIN proxy: an undershooting first key no longer handed its
         // unspent budget to the frames after it.)
+        let mut reschedule = false;
         if self.last_key {
             let carried = self.scheduled_key_debt;
             self.last_key_step = Some(self.steps[self.current as usize]);
@@ -3139,13 +3145,16 @@ impl RateController {
             let extra = (bits as f64 - uniform).max(0.);
             let net_extra = (extra - std::mem::take(&mut self.first_key_loan_credit)).max(0.);
             self.scheduled_key_debt = (self.scheduled_key_debt + net_extra - (uniform - p)).max(0.);
-            if net_extra > 0. {
-                self.reschedule_key_loan(uniform);
-            }
+            reschedule = net_extra > 0.;
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
         self.frames_since_key = self.frames_since_key.saturating_add(1);
+        if reschedule {
+            // Over the frames after this one (counted, as `record_loss_coded` does): this
+            // frame's own repayment is taken above.
+            self.reschedule_key_loan(uniform);
+        }
         if self.quality_capped {
             // The target is a ceiling: bits a capped frame left unspent are
             // banked only up to the correction's full response (one buffer
@@ -4561,6 +4570,25 @@ mod tests {
         }
         // A quarter of the new (smaller) buffer, not of the old one.
         assert!(r.excess() >= -0.25 * r.settings.capacity - 1e-6);
+    }
+
+    #[test]
+    fn a_refined_frames_extra_is_repaid_by_the_frames_after_it() {
+        let mut r = controller_with(300_000, &[("rate.startup_temporal_ref", 0.)]);
+        r.period = 30;
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(r.uniform_budget() as u64 * 4);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.last_refine_applied = true;
+        r.feedback(r.uniform_budget() as u64 * 6);
+        // The loan left, spread evenly over the phase's frames still to code.
+        let frames = f64::from(r.repay_frames() - r.frames_since_key);
+        let repayment = r.uniform_budget() - r.loan_inter_budget();
+        assert!(
+            (repayment * frames - r.scheduled_key_debt).abs() < 1e-6 * r.scheduled_key_debt,
+            "{repayment} x {frames} against {}",
+            r.scheduled_key_debt
+        );
     }
 
     #[test]

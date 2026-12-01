@@ -751,7 +751,7 @@ impl<B: CodecBackend> Encoder<B> {
         let budgets = split_rate_control(
             config,
             &spatial.config.layer_rate_shares,
-            self.config.frame_rate,
+            self.nominal_rate,
             self.config.intra_period,
             spatial.config.enhancement_interval,
             spatial.config.inter_layer,
@@ -794,7 +794,7 @@ impl<B: CodecBackend> Encoder<B> {
             spatial.combined_cbr = Some(
                 CombinedCbrBuffer::with_share_caps(
                     config,
-                    self.config.frame_rate,
+                    self.nominal_rate,
                     &spatial.config.layer_rate_shares,
                 )
                 .with_inter_layer(spatial.config.inter_layer),

@@ -498,17 +498,21 @@ impl InFrameRate {
     }
 
     /// The coding is done: hold its bits until the frame is committed (the last coding of a
-    /// frame is the one kept).
+    /// frame is the one kept). An unwatched or incomplete coding holds nothing, so that an
+    /// earlier, discarded coding of the same frame is never what [`Self::commit`] keeps.
     pub(crate) fn finish(&mut self) {
-        let Some(c) = self.coding.take() else { return };
-        self.finished = (c.bits.len() == c.cumulative.len()).then(|| {
-            let past = Past {
-                bits: c.bits,
-                weights: c.weights,
-                step: c.step,
-            };
-            (c.kind, past)
-        });
+        self.finished = self
+            .coding
+            .take()
+            .filter(|c| c.bits.len() == c.cumulative.len())
+            .map(|c| {
+                let past = Past {
+                    bits: c.bits,
+                    weights: c.weights,
+                    step: c.step,
+                };
+                (c.kind, past)
+            });
     }
 
     /// The frame is committed: its kept coding's bits become the history of its kind, for the
@@ -727,6 +731,28 @@ mod tests {
             r.offset_qp()
         };
         assert_eq!(coded(true), coded(false));
+    }
+
+    #[test]
+    fn a_discarded_coding_is_not_kept_when_the_kept_one_is_unwatched() {
+        // A watched first coding that is re-coded, the re-code not watched (`skip_frame`): the
+        // frame commits no history, not the discarded coding's.
+        let history = |recoded: bool| {
+            let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
+            r.begin(&frame(&[1.; 8], 1000., 1e6));
+            for unit in 0..8 {
+                r.end_superblock(unit, 1e5 * (unit + 1) as f64, true);
+            }
+            r.finish();
+            if recoded {
+                r.skip_frame();
+                r.finish();
+            }
+            r.commit();
+            r.past[0].bits.clone()
+        };
+        assert_eq!(history(false).len(), 8);
+        assert_eq!(history(true), [] as [f64; 0]);
     }
 
     #[test]

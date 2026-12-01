@@ -443,6 +443,16 @@ fn sum_of(parts: [Variance; 4]) -> Variance {
         })
 }
 
+/// Which square plan of a node won, for its rectangular shapes to compete
+/// against ([`Planner::or_shape`]).
+#[derive(Debug, Clone, Copy)]
+enum Winner {
+    /// The leaf, of this variance cost.
+    Leaf(f32),
+    /// The split.
+    Split,
+}
+
 /// Per-superblock limits derived from the motion statistics.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -634,7 +644,8 @@ impl<B: CodecBackend> Planner<'_, B> {
         if !can_split {
             return match leaf {
                 Some((cost, stats)) => {
-                    self.or_shape(&node, limits, cost, (cost, Partition::Leaf(Some(stats))))
+                    let leaf = (cost, Partition::Leaf(Some(stats)));
+                    self.or_shape(&node, limits, Winner::Leaf(cost), leaf)
                 }
                 None => (0.0, Partition::Leaf(None)),
             };
@@ -695,7 +706,7 @@ impl<B: CodecBackend> Planner<'_, B> {
                     );
                     let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
                     let best = self.unless_zeroed_out(&node, can_split, best);
-                    return self.or_shape(&node, limits, cost, best);
+                    return self.or_shape(&node, limits, Winner::Leaf(cost), best);
                 }
             }
             if child.x >= self.width || child.y >= self.height {
@@ -720,30 +731,18 @@ impl<B: CodecBackend> Planner<'_, B> {
             Some(cost) if leaf_wins => {
                 let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
                 let best = self.unless_zeroed_out(&node, can_split, best);
-                self.or_shape(&node, limits, cost, best)
+                self.or_shape(&node, limits, Winner::Leaf(cost), best)
             }
-            Some(cost) => self.or_shape(
+            Some(_) => self.or_shape(
                 &node,
                 limits,
-                cost,
+                Winner::Split,
                 (split_cost, Partition::Split(Box::new(children))),
             ),
             None => (split_cost, Partition::Split(Box::new(children))),
         }
     }
 
-    /// The noise split: whether `node` is a still node (every cell trusted
-    /// by the noise map) that fails the noise skip's test while some of its
-    /// quarters pass it. As one leaf it would be coded whole, quarters that
-    /// are within the camera's noise included; split, those quarters skip.
-    ///
-    /// What it skips: large leaves on noisy still content, which the noise
-    /// skip rejects for one changing 8x8 cell (a still webcam at 1 Mbps:
-    /// 45% of AV1's area failed, 77% of it in 64x64 leaves, and the 16x16
-    /// quarters of a third of that would pass). Why safe: it only adds
-    /// partition bits on still nodes where at least one quarter then codes
-    /// nothing; nodes that pass whole or fail in every quarter are planned
-    /// as before.
     /// Whether `node`, at the frame's inter floor, may be split once more:
     /// two of its quadrants' motion-search vectors differ by at least
     /// `planner.inter_floor_motion_gate` whole samples (module docs,
@@ -791,6 +790,18 @@ impl<B: CodecBackend> Planner<'_, B> {
         })
     }
 
+    /// The noise split: whether `node` is a still node (every cell trusted
+    /// by the noise map) that fails the noise skip's test while some of its
+    /// quarters pass it. As one leaf it would be coded whole, quarters that
+    /// are within the camera's noise included; split, those quarters skip.
+    ///
+    /// What it skips: large leaves on noisy still content, which the noise
+    /// skip rejects for one changing 8x8 cell (a still webcam at 1 Mbps:
+    /// 45% of AV1's area failed, 77% of it in 64x64 leaves, and the 16x16
+    /// quarters of a third of that would pass). Why safe: it only adds
+    /// partition bits on still nodes where at least one quarter then codes
+    /// nothing; nodes that pass whole or fail in every quarter are planned
+    /// as before.
     fn noise_quarters_disagree(&self, node: &Block) -> bool {
         let Some(noise) = self.noise else {
             return false;
@@ -874,14 +885,14 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
     }
 
-    /// `best`, the square plan of leaf-capable `node` (whose leaf costs
-    /// `leaf_cost`), or the cheapest rectangular shape of the node that
-    /// beats it (module docs, "Rectangular shapes").
+    /// `best`, the square plan of leaf-capable `node` that `winner` chose,
+    /// or the cheapest rectangular shape of the node that beats it (module
+    /// docs, "Rectangular shapes").
     fn or_shape(
         &self,
         node: &Block,
         limits: Limits,
-        leaf_cost: f32,
+        winner: Winner,
         best: (f32, Partition),
     ) -> (f32, Partition) {
         if !B::RECTANGULAR_LEAVES || !self.shapes {
@@ -892,11 +903,13 @@ impl<B: CodecBackend> Planner<'_, B> {
             return best;
         }
         // A shape competes like a split: against the leaf with the parent
-        // bias, or against the split's own cost.
-        let mut bound = match best.1 {
-            Partition::Leaf(_) if self.params.rect_against_leaf < 0.5 => return best,
-            Partition::Leaf(_) => limits.bias * leaf_cost / 1000.0,
-            _ => best.0,
+        // bias, or against the split's own cost. A leaf that won stays the
+        // rival when it is planned as its quadrants (`unless_zeroed_out`,
+        // whose plan keeps the leaf's cost, unbiased).
+        let mut bound = match winner {
+            Winner::Leaf(_) if self.params.rect_against_leaf < 0.5 => return best,
+            Winner::Leaf(leaf_cost) => limits.bias * leaf_cost / 1000.0,
+            Winner::Split => best.0,
         };
         let lambda = self.backend.lambda() * self.params.lambda_scale;
         let bias = self.params.rect_bias / 1000.0;
@@ -1447,17 +1460,29 @@ mod tests {
     /// The plan of a 32x32 block whose residual against the reference is
     /// +40 in its top half and -40 in its bottom half.
     fn plan_of_two_halves(shapes: bool, rect_coded_cost: Option<f32>) -> Partition {
-        let source = picture_with(|r, c| (100 + (r * 3 + c * 5) % 17) as u8);
-        let reference = picture_with(|r, c| {
-            let s = 100 + (r * 3 + c * 5) % 17;
-            (if r < 16 { s - 40 } else { s + 40 }) as u8
-        });
         let params = PlannerParams {
             rect_motion_gate: 0.0,
             inter_min_log2: 3.0,
             rect_rd: if rect_coded_cost.is_some() { 1.0 } else { 0.0 },
             ..PlannerParams::default()
         };
+        with_two_halves(shapes, rect_coded_cost, &params, |planner| {
+            planner.plan(Block::square(0, 0, 5), false)
+        })
+    }
+
+    /// `run` on a planner of the 32x32 picture of [`plan_of_two_halves`].
+    fn with_two_halves<T>(
+        shapes: bool,
+        rect_coded_cost: Option<f32>,
+        params: &PlannerParams,
+        run: impl FnOnce(&Planner<'_, ShapeBackend>) -> T,
+    ) -> T {
+        let source = picture_with(|r, c| (100 + (r * 3 + c * 5) % 17) as u8);
+        let reference = picture_with(|r, c| {
+            let s = 100 + (r * 3 + c * 5) % 17;
+            (if r < 16 { s - 40 } else { s + 40 }) as u8
+        });
         let planner = Planner {
             dsp: &Dsp::new(),
             backend: &ShapeBackend {
@@ -1471,7 +1496,7 @@ mod tests {
             noise: None,
             width: 32,
             height: 32,
-            params: &params,
+            params,
             shapes: true,
             lambda_headroom: 1.0,
             step: 1.0,
@@ -1483,7 +1508,31 @@ mod tests {
             owed: None,
             survey: Cell::new(None),
         };
-        planner.plan(Block::square(0, 0, 5), false)
+        run(&planner)
+    }
+
+    #[test]
+    fn a_zeroed_out_leaf_stays_the_rival_of_its_shapes() {
+        // The leaf won and is planned as its quadrants (`unless_zeroed_out`): with
+        // `planner.rect_against_leaf` off, no shape competes with it.
+        let params = PlannerParams {
+            rect_motion_gate: 0.0,
+            inter_min_log2: 3.0,
+            rect_against_leaf: 0.0,
+            ..PlannerParams::default()
+        };
+        let node = Block::square(0, 0, 5);
+        let limits = Limits {
+            max_log2: 5,
+            min_log2: 3,
+            bias: 1000.0,
+        };
+        let quadrants = Partition::Split(Box::new(std::array::from_fn(|_| Partition::Leaf(None))));
+        let (cost, plan) = with_two_halves(true, None, &params, |planner| {
+            planner.or_shape(&node, limits, Winner::Leaf(1e9), (1e9, quadrants))
+        });
+        assert_eq!(cost, 1e9);
+        assert!(matches!(plan, Partition::Split(_)));
     }
 
     #[test]

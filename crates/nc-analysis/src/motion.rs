@@ -770,7 +770,14 @@ impl SbSearchContext<'_, '_> {
                 .dsp
                 .sad_even_rows_at(size, &src, &self.full.reference, zero)
         };
-        let per_pixel = zz_sad as f32 / (SB * SB) as f32;
+        // Pre-analysis sums only the blocks inside the picture (a measured SAD
+        // also reads the replicated border): per pixel of those.
+        let pixels = if from_pre {
+            self.visible_blocks() * BLOCK * BLOCK
+        } else {
+            SB * SB
+        };
+        let per_pixel = zz_sad as f32 / pixels.max(1) as f32;
 
         let config = self.inputs.config;
         let gate_inputs = (config.gate_net.record_inputs || config.gate_net.network.is_some())
@@ -989,6 +996,15 @@ impl SbSearchContext<'_, '_> {
             .sum()
     }
 
+    /// The SB's 8x8 blocks inside the picture.
+    fn visible_blocks(&self) -> usize {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        let cols = blocks.cols().saturating_sub(c0).min(BLOCKS_PER_SB);
+        let rows = blocks.rows().saturating_sub(r0).min(BLOCKS_PER_SB);
+        cols * rows
+    }
+
     /// The SB's zero-vector grid from pre-analysis' 8x8 SADs (blocks outside
     /// the grid count as zero, as in [`Self::evaluate`]); larger blocks sum
     /// their 8x8 blocks.
@@ -1045,7 +1061,10 @@ impl SbSearchContext<'_, '_> {
 
     /// The window centre of a hierarchical SB: an external HME seed when
     /// supplied, else the previous frame's (rescaled) HME vector with
-    /// `hme_from_seed`, else a new HME search.
+    /// `hme_from_seed`, else a new HME search. A seed is held within the
+    /// HME's own reach: rescaled to a longer distance or a larger layer it
+    /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
+    /// positions onto the limit (the same one measured many times).
     fn hme_or_seed(&self, effort: &mut MotionEffort) -> Mv {
         let seed = self
             .inputs
@@ -1057,7 +1076,7 @@ impl SbSearchContext<'_, '_> {
             })
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
         match seed {
-            Some(&mv) => mv,
+            Some(&mv) => mv.clamped(HME_REACH),
             None => self.hme(effort),
         }
     }

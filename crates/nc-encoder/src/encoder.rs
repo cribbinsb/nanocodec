@@ -281,6 +281,9 @@ pub struct Encoder<B: CodecBackend> {
     next_index: u64,
     /// Frame timestamps and the intervals rate control budgets.
     timeline: Timeline,
+    /// The nominal rate untimed frames are coded at: the configured one until
+    /// [`Encoder::set_frame_rate`]. Rate control built later is built at it.
+    nominal_rate: FrameRate,
     /// The time of the frame being coded (set before its type is chosen).
     frame_time: FrameTime,
     /// The periodic key schedule, restarted by every unscheduled key
@@ -681,6 +684,7 @@ impl<B: CodecBackend> Encoder<B> {
             None => None,
         };
         let timeline = Timeline::new(config.frame_rate);
+        let nominal_rate = config.frame_rate;
         let key_clock = KeyClock::new(timeline.nominal_us());
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
@@ -727,6 +731,7 @@ impl<B: CodecBackend> Encoder<B> {
             dsp: Dsp::new(),
             next_index: 0,
             timeline,
+            nominal_rate,
             frame_time: FrameTime {
                 timestamp_us: 0,
                 interval: None,
@@ -904,7 +909,7 @@ impl<B: CodecBackend> Encoder<B> {
             let mut controller = RateController::new(
                 config,
                 model,
-                self.config.frame_rate,
+                self.nominal_rate,
                 u32::try_from(self.key_period()).unwrap_or(u32::MAX),
                 self.config.quantizer,
                 steps,
@@ -1310,8 +1315,7 @@ impl<B: CodecBackend> Encoder<B> {
         if !self.layer.aq.as_ref().is_some_and(BlockAq::propagates) {
             return 0.;
         }
-        let fps = f64::from(self.config.frame_rate.num) / f64::from(self.config.frame_rate.den);
-        f64::from(RateParams::from_overrides(&self.config.params).prekey_quiet) * fps
+        f64::from(RateParams::from_overrides(&self.config.params).prekey_quiet) * self.nominal_fps()
     }
 
     /// Frames from `index` to the next scheduled key frame (`None` when no
@@ -1412,8 +1416,12 @@ impl<B: CodecBackend> Encoder<B> {
     /// every key restarts the schedule (`key_clock.rs`), so each serves the
     /// key period.
     fn key_ln_interval(&self) -> f64 {
-        let fps = f64::from(self.config.frame_rate.num) / f64::from(self.config.frame_rate.den);
-        crate::key_interval::ln_interval(self.key_period(), fps)
+        crate::key_interval::ln_interval(self.key_period(), self.nominal_fps())
+    }
+
+    /// Frames per second of the nominal rate in force (`nominal_rate`).
+    fn nominal_fps(&self) -> f64 {
+        f64::from(self.nominal_rate.num) / f64::from(self.nominal_rate.den)
     }
 
     /// Frames between scheduled key frames (effectively never with intra
@@ -1442,6 +1450,7 @@ impl<B: CodecBackend> Encoder<B> {
             return Err(ConfigError::FrameRate);
         }
         self.timeline.set_rate(rate);
+        self.nominal_rate = rate;
         self.key_clock.set_nominal(self.timeline.nominal_us());
         if let Some(spatial) = self.spatial.as_mut() {
             spatial.set_frame_rate(&mut self.layer, rate);
@@ -6171,6 +6180,23 @@ const fn min_quantizer(codec: Codec) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_control_started_after_a_frame_rate_change_runs_at_the_new_rate() {
+        let mut encoder = engine_trial::tests::encoder();
+        encoder
+            .set_frame_rate(FrameRate { num: 15, den: 1 })
+            .unwrap();
+        encoder
+            .set_rate_control(RateControlConfig::new(300_000))
+            .unwrap();
+        let controller = encoder
+            .layer
+            .rate_control
+            .as_ref()
+            .expect("rate control on");
+        assert_eq!(controller.nominal_fps(), 15.);
+    }
 
     #[test]
     fn a_scaled_seed_past_the_picture_is_held_at_its_edge() {

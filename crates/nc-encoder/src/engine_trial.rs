@@ -225,7 +225,7 @@ impl<B: CodecBackend> Encoder<B> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::{BlockDecision, FramePlan};
     use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal};
@@ -235,7 +235,7 @@ mod tests {
 
     /// A backend that codes nothing: the engine's own state is under test.
     #[derive(Debug)]
-    struct Inert;
+    pub(crate) struct Inert;
 
     impl CodecBackend for Inert {
         type LeafChoices = ();
@@ -266,7 +266,8 @@ mod tests {
         }
     }
 
-    fn encoder() -> Encoder<Inert> {
+    /// An encoder of a backend that codes nothing (64x64 HEVC at 30 fps, QP 30).
+    pub(crate) fn encoder() -> Encoder<Inert> {
         Encoder::new(EncoderConfig {
             codec: Codec::Hevc,
             width: 64,

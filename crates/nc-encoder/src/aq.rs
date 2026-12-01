@@ -317,6 +317,11 @@ impl BlockAq {
                 .map(|(row, col)| reuse[index(row, col)])
                 .sum();
             let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
+            if mean == 0. {
+                // Offsets that cancel (a held and a refined cell): the square stays at the
+                // frame quantizer and carries no offset.
+                continue;
+            }
             for row in row0..row1 {
                 self.offset[index(row, col0)..index(row, col1)].fill(mean);
                 self.nonzero.extend(index(row, col0)..index(row, col1));
@@ -443,11 +448,35 @@ impl BlockAq {
                 *dst += centered;
             }
         }
+        // Rate control reads the realised offsets against the whole frame's weight, which a
+        // frame planned without the heuristic terms did not compute (one or two frames a
+        // stream).
+        self.total_weight = pre_cells.iter().map(|&b| f64::from(bit_weight(b))).sum();
+        self.finish_offsets(pre_cells);
+        Some(-mean_delta)
+    }
+
+    /// `offset` on the codec's offset grid ([`heuristic_offset_step`]), where it has one.
+    fn coded_offset(&self, offset: f64) -> f64 {
+        self.offset_step
+            .map_or(offset, |step| (offset / step).round() * step)
+    }
+
+    /// The offsets of the frame are final: list the cells that carry one and give each its
+    /// expected bits weight from this frame's statistics `pre_cells` (a frame planned without
+    /// the heuristic terms holds no weights, or an earlier frame's).
+    fn finish_offsets(&mut self, pre_cells: &[BlockStats]) {
         self.nonzero.clear();
         self.nonzero
             .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
+        if self.bit_weight.len() != self.offset.len() {
+            self.bit_weight.clear();
+            self.bit_weight.resize(self.offset.len(), 0.);
+        }
+        for &cell in &self.nonzero {
+            self.bit_weight[cell] = bit_weight(pre_cells[cell]);
+        }
         self.active = !self.nonzero.is_empty();
-        Some(-mean_delta)
     }
 
     /// Zero-centered per-block MC-confidence QP concentration on cadence base
@@ -476,10 +505,6 @@ impl BlockAq {
             self.offset.clear();
             self.offset.resize(n, 0.);
             self.nonzero.clear();
-        }
-        if self.bit_weight.len() != n {
-            self.bit_weight.clear();
-            self.bit_weight.resize(n, 0.);
         }
         let mut w = vec![0.0_f64; n];
         let mut sum_w = 0.0_f64;
@@ -519,22 +544,14 @@ impl BlockAq {
             pool_units(&mut deltas, self.cols, self.unit_log2);
         }
         let mean_d = deltas.iter().sum::<f64>() / n as f64;
-        for i in 0..n {
-            let raw = (deltas[i] - mean_d).clamp(-self.max_offset, self.max_offset);
-            let centered = self
-                .offset_step
-                .map_or(raw, |step| (raw / step).round() * step);
+        for (i, &delta) in deltas.iter().enumerate() {
+            let centered =
+                self.coded_offset((delta - mean_d).clamp(-self.max_offset, self.max_offset));
             if centered.abs() > 1e-6 {
                 self.offset[i] += centered;
-                if self.bit_weight[i] == 0. {
-                    self.bit_weight[i] = bit_weight(pre_cells[i]);
-                }
             }
         }
-        self.nonzero.clear();
-        self.nonzero
-            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
-        self.active = !self.nonzero.is_empty();
+        self.finish_offsets(pre_cells);
     }
 
     /// Zero-centered per-block temporal-persistence QP concentration on
@@ -570,10 +587,6 @@ impl BlockAq {
             self.offset.clear();
             self.offset.resize(n, 0.);
             self.nonzero.clear();
-        }
-        if self.bit_weight.len() != n {
-            self.bit_weight.clear();
-            self.bit_weight.resize(n, 0.);
         }
         let mut w = vec![0.0_f64; n];
         let mut sum_w = 0.0_f64;
@@ -615,22 +628,13 @@ impl BlockAq {
         }
         let mean_d = deltas.iter().sum::<f64>() / n as f64;
         let max_pos = self.max_offset.min(2.0);
-        for i in 0..n {
-            let raw = (deltas[i] - mean_d).clamp(-self.max_offset, max_pos);
-            let centered = self
-                .offset_step
-                .map_or(raw, |step| (raw / step).round() * step);
+        for (i, &delta) in deltas.iter().enumerate() {
+            let centered = self.coded_offset((delta - mean_d).clamp(-self.max_offset, max_pos));
             if centered.abs() > 1e-6 {
                 self.offset[i] += centered;
-                if self.bit_weight[i] == 0. {
-                    self.bit_weight[i] = bit_weight(pre_cells[i]);
-                }
             }
         }
-        self.nonzero.clear();
-        self.nonzero
-            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
-        self.active = !self.nonzero.is_empty();
+        self.finish_offsets(pre_cells);
     }
 
     /// Whether the planned frame has any non-zero offset.
@@ -752,8 +756,6 @@ fn cell_extent(block: &Block) -> (usize, usize) {
     (cells(block.log2_width), cells(block.log2_height))
 }
 
-/// A QP-unit offset as a native quantizer offset from `quantizer`, within
-/// `bounds`, through the codec's step table.
 /// The grid step (QP units) that leaves the heuristic terms
 /// `max_offsets - RESERVED_REUSE_OFFSETS` distinct non-zero values, evenly
 /// either side of zero over `±max_offset`; `None` when the codec codes any
@@ -783,6 +785,8 @@ pub(crate) fn bits_weight(activity: f32) -> f32 {
     1. + activity.sqrt()
 }
 
+/// A QP-unit offset as a native quantizer offset from `quantizer`, within
+/// `bounds`, through the codec's step table.
 pub(crate) fn native_offset(steps: &[f64], bounds: (u32, u32), quantizer: u32, offset: f64) -> i16 {
     if offset == 0. {
         return 0;
@@ -931,6 +935,90 @@ mod tests {
         // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
         assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
         assert!(aq.offset_qp(&Block::square(8, 0, 3)).abs() < 1e-6);
+    }
+
+    /// Two frames, a static left 64x64 and a changing right one, and their analyses.
+    fn half_moving_frames() -> (nc_analysis::Analyzer, nc_analysis::FrameAnalysis) {
+        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
+        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
+        for y in 0..64 {
+            for x in 0..128 {
+                let v0 = (60 + (x % 64) * 2 + y) as u8;
+                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
+                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
+                    v0
+                } else {
+                    ((x * 37 + y * 59) % 200 + 20) as u8
+                };
+            }
+        }
+        let _ = analyzer.analyze(&p0);
+        let f1 = analyzer.analyze(&p1).clone();
+        (analyzer, f1)
+    }
+
+    #[test]
+    fn offsets_added_after_an_empty_plan_carry_this_frames_weights() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("rate.aq_max_offset", 6.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        let (_, f1) = half_moving_frames();
+        let motion = f1.motion.as_ref().unwrap();
+        // Nothing planned (no heuristic term, no reuse offset): no weights held.
+        aq.plan(&f1.pre, Some(motion), None);
+        assert!(!aq.active());
+        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
+        assert!(aq.active());
+        for (weight, _) in aq.offset_cells() {
+            assert!(weight >= 1., "{weight}");
+        }
+        // First-key refinement: its total weight is the frame's, not an earlier one's.
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        aq.plan(&f1.pre, Some(motion), None);
+        let plan = FirstKeyRefine {
+            refine_qp: 6.0,
+            from: 0.5,
+            full: 0.85,
+            mv_shoulder: 1.0,
+            mv_scale: 3.0,
+            cam_shoulder: 1.0,
+            cam_scale: 2.0,
+            camera_motion: 0.0,
+            pass: 0,
+        };
+        assert!(
+            aq.apply_first_key_mc_refine(&f1.pre, motion, &plan)
+                .is_some()
+        );
+        let total: f64 = f1
+            .pre
+            .blocks
+            .cells()
+            .iter()
+            .map(|&b| f64::from(bit_weight(b)))
+            .sum();
+        assert_eq!(aq.total_weight(), total);
+        assert!(aq.offset_cells().all(|(weight, _)| weight >= 1.));
+    }
+
+    #[test]
+    fn a_reuse_square_whose_offsets_cancel_carries_none() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("persist.reuse", 1.);
+        // 16x16 quantizer squares of 2x2 cells.
+        let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
+        let pre = PreAnalysis {
+            blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
+            static_fraction: 1.,
+            mean_luma: 128.,
+        };
+        aq.plan(&pre, None, Some(&[-4.0, 4.0, -4.0, 4.0]));
+        assert!(!aq.active());
+        assert_eq!(aq.offset_cells().count(), 0);
     }
 
     #[test]
