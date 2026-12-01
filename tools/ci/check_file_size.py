@@ -39,7 +39,6 @@ GENERATED = {
     "crates/nc-vp9/src/tables.rs": "libvpx probabilities and scans, tools/codegen/gen_vp9_tables.py",
     "crates/nc-dsp/src/quantizer_matrix/tables.rs": "dav2d quantizer matrices, tools/codegen/gen_av2_qm_tables.py",
     "crates/nc-dsp/src/av2_dec/gdf_tables.rs": "dav2d GDF parameters, tools/codegen/gen_av2_gdf_tables.py",
-    "crates/nc-dsp/src/txfm/dct.rs": "libaom DCT butterfly listings, tools/codegen/gen_dsp_dct.py (split the generator's output, not the file)",
     "crates/nc-dsp/src/av2_dec/stx_tables.rs": "dav2d secondary transform kernels, tools/codegen/gen_av2_dec_tables.py",
 }
 

@@ -54,7 +54,7 @@ Used in `crates/nc-analysis`:
   denoiser and Yule-Walker equations for the AR fit.
 
 Used in `crates/nc-dsp`:
-- `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,
+- `src/txfm/dct.rs` and `src/txfm/dct/`: the 1-D DCT butterflies (`av1_fdct4..64`,
   `av1_idct4..64`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
   `src/txfm/generic.rs`: the 2-D shift and cosine-bit configuration of
   `fwd_txfm2d` / `inv_txfm2d_add_c`.
