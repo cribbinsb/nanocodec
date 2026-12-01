@@ -11,9 +11,10 @@ this script. The stages, each resumable (a finished stage is recorded in the rel
 state file and skipped; `--from` redoes one and those after it) and idempotent;
 independent ones run side by side (STAGE_NEEDS: crates and github beside each other):
 
-  commit   The release commit: the newest commit of the integration branch that
-           passed both parts of `land.sh --verify` (run/verified-history, the
-           verified-head files, the verify logs), or --commit, which must have.
+  commit   The release commit: the newest commit of the integration branch whose
+           streams passed `land.sh --verify` (run/verified-history, the verified-head
+           files, the verify logs), or --commit, which must have; the tests part is
+           reported but never blocks a release (owner, 2026-12-01).
            In its own worktree: the workspace version bumped, the lockfile and
            the crate README's dependency line with it, and a CHANGELOG section
            drafted from the commit subjects since the last release for a human
@@ -318,20 +319,22 @@ def full_commit(commit: str) -> str | None:
 def pick_commit(requested: str | None) -> str:
     """The release's base: `requested`, or the newest integration commit that passed
     both verify parts; refused unless both passed it."""
+    # Only stream conformance gates a release (owner, 2026-12-01): a failing page or tooling
+    # test must never hold back shipping the codec; the tests part is reported, not required.
     verified = verified_commits()
-    both = verified["streams"] & verified["tests"]
     if requested:
         commit = full_commit(requested) or sys.exit(f"no commit {requested}")
-        missing = [p for p in ("streams", "tests") if commit not in verified[p]]
-        if missing:
-            sys.exit(f"{commit[:9]} has not passed land.sh --verify ({' and '.join(missing)}): "
-                     f"run `tools/dev/land.sh --verify` while it is the head, or pick a "
-                     f"verified one")
+        if commit not in verified["streams"]:
+            sys.exit(f"{commit[:9]} has not passed `land.sh --verify streams`: run it while "
+                     f"it is the head, or pick a verified one")
+        if commit not in verified["tests"]:
+            say(f"note: {commit[:9]} has not passed the tests part of land.sh --verify")
         return commit
     for commit in git("rev-list", "--first-parent", "-2000", INTEGRATION).split():
-        if commit in both:
+        if commit in verified["streams"]:
             return commit
-    sys.exit("no integration commit passed both verify parts: run tools/dev/land.sh --verify")
+    sys.exit("no integration commit passed stream verification: run "
+             "tools/dev/land.sh --verify streams")
 
 
 def last_release(base: str) -> tuple[str, str]:
@@ -516,7 +519,7 @@ class Release:
             sys.exit(f"{self.version} is not after the workspace's {current}")
         check_launch_tree(base)
         since, since_version = last_release(base)
-        say(f"release {self.version}: base {base[:9]} (verified: streams and tests), "
+        say(f"release {self.version}: base {base[:9]} (streams verified), "
             f"last release {since_version} at {since[:9]}")
         if self.real and git("tag", "-l", f"v{self.version}"):
             sys.exit(f"tag v{self.version} exists")

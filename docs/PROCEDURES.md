@@ -629,8 +629,8 @@ start once the PGO builds are checked; publish waits for both. The plan prints w
 stage should end and refuses a run over `MAX_RELEASE_MINUTES`.
 
 Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` runs syntax stress since 2a196c2c5; the suites below it does not):
-- the base passed both verify halves (`run/verified-history`; pass it as `--commit`: the
-  automatic pick is the newest commit both passed, which can be well behind head);
+- the base passed stream verification (`run/verified-history`; pass it as `--commit`). Only
+  streams gate a release; a failing page or tooling test never holds it back (owner, 2026-12-01);
 - `python3 tools/dev/retention.py verify-release` (every durable store the charts read);
 - `nc-remote run -- 'cargo build -q --release -p nanocodec-cli && python3 -I
   tools/ci/syntax_stress.py --quick'` at the base;
@@ -688,10 +688,10 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
   release created only if missing (0.5.0's resume pushed a second tag object,
   refused). A tag on another tree stops the stage.
 
-1. **commit.** The base is the newest integration commit that passed both
-   parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
-   appends to and nothing prunes; the verified-head files; the kept logs), or
-   `--commit`, refused unless both parts passed it. In its own worktree the
+1. **commit.** The base is the newest integration commit whose streams passed
+   `land.sh --verify` (`run/verified-history`, which `--verify` appends to and nothing
+   prunes; the verified-head files; the kept logs), or `--commit`, refused unless its
+   streams passed; the tests part is only reported. In its own worktree the
    workspace version, the lockfile, the crate README and a CHANGELOG section
    drafted from the commit subjects since the last release (`vX.Y.Z` tag, else
    the last `release X.Y.Z` commit) go into one commit on top, which may touch
