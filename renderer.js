@@ -135,15 +135,19 @@ class GlRenderer {
     this.setUp();
     // A context may be lost and restored (GPU process restart, driver reset):
     // frames are skipped meanwhile, and the CPU path takes over if it stays lost.
-    let fallBack = 0;
+    // `onLost` replaces this canvas (panel.js), so it is called at most once.
+    let fallBack = 0, fellBack = false;
+    const giveUp = () => { if (!fellBack) { fellBack = true; onLost(); } };
     canvas.addEventListener('webglcontextlost', event => {
       event.preventDefault(); // allows the restore
       this.lost = true;
-      fallBack = setTimeout(onLost, RESTORE_TIMEOUT_MS);
+      clearTimeout(fallBack);
+      fallBack = setTimeout(giveUp, RESTORE_TIMEOUT_MS);
     });
     canvas.addEventListener('webglcontextrestored', () => {
       clearTimeout(fallBack);
-      try { this.setUp(); this.lost = false; } catch { onLost(); }
+      if (fellBack) return;
+      try { this.setUp(); this.lost = false; } catch { giveUp(); }
     });
   }
   /** Create the program, the covering triangle and the three plane textures (also after a restore). */
@@ -212,6 +216,8 @@ function linkProgram(gl, vertexSource, fragmentSource) {
     gl.shaderSource(shader, source); gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
     gl.attachShader(program, shader);
+    // Flagged now, freed with the program: the linked program keeps what it needs.
+    gl.deleteShader(shader);
   }
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));

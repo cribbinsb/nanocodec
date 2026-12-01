@@ -15,7 +15,7 @@
 //   blocks or, zoomed in to FINE_GRID_ZOOM and beyond, 8x8 (fixed blocks rather
 //   than each codec's partition, so the two views compare block for block); the
 //   statistics show the frame's PSNR of each plane and the hover record the block's.
-import { ANALYSIS_CODECS, FIELD, PRECISION_NAMES, SHAPE_NAMES, HEAT_LAYERS, LAYERS, LAYER_LABELS, PRED_COLOURS, RunningSummary, describeBlock, shareCategories, differenceSummary, drawOverlay, recordsAt, summarise } from './analysis.js';
+import { ANALYSIS_CODECS, FIELD, PRECISION_NAMES, SHAPE_NAMES, INTRA_CLASS_NAMES, HEAT_LAYERS, LAYERS, LAYER_LABELS, PRED_COLOURS, RunningSummary, describeBlock, shareCategories, differenceSummary, drawOverlay, recordsAt, summarise } from './analysis.js';
 import { PLANES, PSNR_SCALE, YUV_WEIGHTS, describeError, errorPixels, formatPsnr, psnrColour, yuvPsnr } from './error-map.js';
 import { tickMs } from './timeline.js';
 
@@ -38,7 +38,6 @@ const ORIGINAL = 'The original is uncompressed: it has no coding tools to show.'
 // digits (styles.css) a share's width never changes with its value.
 const percent = value => `${(100 * value).toFixed(value < 0.1 ? 1 : 0)}%`;
 const PRED_ORDER = ['intra', 'inter', 'merge', 'skip'];
-const INTRA_ORDER = ['planar', 'DC', 'angular', 'other'];
 /** A category is listed once its mean share reaches this (0.5%), and stays listed: rare ones do not lengthen the line. */
 const LISTED_SHARE = 0.005;
 /**
@@ -56,6 +55,12 @@ function shareTexts(frame, mean, order, always, listed) {
   const keys = [...listed].sort((a, b) => (order ? order.indexOf(a) - order.indexOf(b) : (parseInt(b) || 0) - (parseInt(a) || 0) || a.localeCompare(b)));
   const text = map => keys.map(key => `${key} ${percent(map?.[key] ?? 0)}`).join(' · ') || '—';
   return [text(frame), text(mean)];
+}
+/** A running mean of scores: their sum and count only (a session can score for hours). */
+class MeanScore {
+  constructor() { this.sum = 0; this.count = 0; }
+  add(value) { this.sum += value; this.count++; }
+  get mean() { return this.sum / this.count; }
 }
 /** Set an element's text only when it changed (no needless layout or text-selection loss). */
 function setText(element, text) { if (element.textContent !== text) element.textContent = text; }
@@ -163,7 +168,7 @@ class AnalysisView {
     // and plane (made when first drawn), and the mean PSNR of each plane.
     this.errors = null; this.errorImage = null; this.errorImageKey = ''; this.psnr = new RunningSummary();
     // The latest MS-SSIM the metrics worker scored ({ tick, value }) and the scores so far.
-    this.msSsim = null; this.msSsimScores = [];
+    this.msSsim = null; this.msSsimScores = new MeanScore();
     this.drawRequested = false; this.statsShownAt = 0; this.statsTimer = 0; this.hover = null; this.pinned = false;
     this.built = false;
   }
@@ -178,6 +183,8 @@ class AnalysisView {
     this.fullscreen.className = 'analysis-fullscreen'; this.fullscreen.textContent = '⛶';
     this.fullscreen.setAttribute('aria-label', `Version ${panel.letter} fullscreen`);
     this.fullscreen.addEventListener('click', () => this.toggleFullscreen());
+    // The button's own pointer input is not a pan or a tap on the view (view-zoom.js), as the zoom chip's.
+    this.fullscreen.addEventListener('pointerdown', event => event.stopPropagation());
     panel.viewport.append(this.layer, this.tip, this.fullscreen);
     this.stats = document.createElement('div'); this.stats.className = 'analysis-stats';
     panel.viewport.after(this.stats);
@@ -191,14 +198,18 @@ class AnalysisView {
     for (const element of [this.layer, this.stats, this.fullscreen]) element.hidden = !on;
     this.panel.viewport.classList.toggle('analysing', on);
     if (!on) { this.records = null; this.errors = null; this.hideTip(); }
-    this.running.reset(); this.psnr.reset(); this.msSsim = null; this.msSsimScores = []; this.summary = null; this.listed = {}; this.state = on ? 'waiting' : 'off';
+    this.running.reset(); this.psnr.reset(); this.msSsim = null; this.msSsimScores = new MeanScore(); this.summary = null; this.listed = {}; this.state = on ? 'waiting' : 'off';
     this.place(); this.showStats();
   }
   /** A new comparison started: forget the previous stream's statistics. */
   reset() {
-    this.running.reset(); this.psnr.reset(); this.summary = null; this.records = null; this.errors = null; this.msSsim = null; this.msSsimScores = []; this.listed = {};
+    this.running.reset(); this.psnr.reset(); this.summary = null; this.records = null; this.errors = null; this.msSsim = null; this.msSsimScores = new MeanScore(); this.listed = {};
     this.state = this.enabled ? 'waiting' : 'off';
-    if (this.built) this.showStats();
+    if (!this.built) return;
+    // The previous stream's record and overlay go too: its blocks are not the new stream's.
+    clearTimeout(this.statsTimer); this.statsTimer = 0;
+    this.hideTip();
+    this.showStats();
   }
   /**
    * A decoded frame was shown for source tick `tick`: its records
@@ -211,6 +222,9 @@ class AnalysisView {
     this.state = result.analysisState ?? (ANALYSIS_CODECS.has(this.panel.current?.codec) ? 'waiting' : 'unsupported');
     if (result.analysis) {
       this.records = new Int16Array(result.analysis);
+      // Records are in the decoded picture's samples: a smaller spatial layer (or a
+      // frame coded smaller) is shown scaled up to the canvas, and so are they.
+      this.recordsSize = { width: result.width, height: result.height };
       this.summary = summarise(this.records, this.panel.current?.codec);
       this.running.add(this.summary);
     } else if (!result.repeat) {
@@ -224,17 +238,33 @@ class AnalysisView {
     }
     this.requestDraw();
     this.scheduleStats();
-    if (this.hover && this.pinned) this.showTip(this.hover);
+    // The record under the hovered or pinned point, in this frame's records (offsets
+    // into the previous frame's would describe other blocks, or none).
+    if (this.hover) {
+      if (!this.records) { this.hideTip(); return; }
+      this.hover = this.recordsAtPoint(this.hoverPoint);
+      if (this.pinned) this.showTip(this.hover);
+    }
   }
   /** The metrics worker scored the frame of `tick` (null: too small for five scales). */
   scoredMsSsim(tick, value) {
     if (!this.enabled) return;
     this.msSsim = { tick, value };
-    if (value !== null) this.msSsimScores.push(value);
+    if (value !== null) this.msSsimScores.add(value);
     this.scheduleStats();
   }
-  /** Picture size in samples: the canvas holds the decoded picture at its own size. */
+  /** Picture size in samples: the canvas holds the picture at the stream's size. */
   pictureSize() { return { width: this.panel.canvas.width, height: this.panel.canvas.height }; }
+  /** Picture samples per record sample, across and down (above 1 for a smaller spatial layer, scaled up). */
+  recordScale() {
+    const picture = this.pictureSize(), records = this.recordsSize ?? picture;
+    return { x: picture.width / records.width, y: picture.height / records.height };
+  }
+  /** The records of the blocks at picture point `point` (recordsAt, in the records' own samples). */
+  recordsAtPoint(point) {
+    const k = this.recordScale();
+    return recordsAt(this.records, point.x / k.x, point.y / k.y);
+  }
   /** The picture's mapping onto the viewport at the views' zoom (view-zoom.js). */
   mapping() { return this.controller.zoom.mapping(this.panel); }
   /** The zoom, layout or size changed: redraw the layer. */
@@ -261,10 +291,13 @@ class AnalysisView {
     if (!this.records) return;
     const scale = map.s * ratio;
     context.setTransform(scale, 0, 0, scale, map.ox * ratio, map.oy * ratio);
-    const clip = { x: -map.ox / map.s, y: -map.oy / map.s, width: map.box.width / map.s, height: map.box.height / map.s };
     this.drawErrors(context);
-    drawOverlay(context, this.records, { codec: this.panel.current?.codec, layers: this.controller.layers, scale, clip });
-    if (this.hover) this.outline(context, this.hover, scale);
+    // The records through their own scale onto the picture (recordScale).
+    const k = this.recordScale(), recordsScale = scale * Math.min(k.x, k.y);
+    context.setTransform(scale * k.x, 0, 0, scale * k.y, map.ox * ratio, map.oy * ratio);
+    const clip = { x: -map.ox / map.s / k.x, y: -map.oy / map.s / k.y, width: map.box.width / map.s / k.x, height: map.box.height / map.s / k.y };
+    drawOverlay(context, this.records, { codec: this.panel.current?.codec, layers: this.controller.layers, scale: recordsScale, clip });
+    if (this.hover) this.outline(context, this.hover, recordsScale);
   }
   /**
    * The PSNR map under the outlines, when its layer is on: one image pixel per
@@ -323,8 +356,8 @@ class AnalysisView {
   hoverAt(event) {
     const at = this.records && this.pictureAt(event);
     if (!at) { this.hideTip(); return; }
-    this.hover = recordsAt(this.records, at.x, at.y);
     this.hoverPoint = { x: at.x, y: at.y };
+    this.hover = this.recordsAtPoint(this.hoverPoint);
     this.tipAt = { x: event.clientX - at.map.box.left, y: event.clientY - at.map.box.top };
     this.showTip(this.hover);
     this.requestDraw();
@@ -365,14 +398,14 @@ class AnalysisView {
     const values = {
       psnr: [psnrText(this.errors && framePsnr(this.errors)), psnrText(psnrMean?.psnr)],
       msSsim: [this.msSsim ? `${this.msSsim.value === null ? 'too small' : this.msSsim.value.toFixed(5)} · tick ${this.msSsim.tick}` : '—',
-        this.msSsimScores.length ? `${(this.msSsimScores.reduce((a, b) => a + b, 0) / this.msSsimScores.length).toFixed(5)} over ${this.msSsimScores.length} scored` : '—'],
+        this.msSsimScores.count ? `${this.msSsimScores.mean.toFixed(5)} over ${this.msSsimScores.count} scored` : '—'],
       tick: [Number.isFinite(this.tick) ? `tick ${this.tick} · ${(tickMs(this.tick) / 1000).toFixed(3)} s` : '—', ''],
       rendition: [this.panel.current?.rendition ?? 'not a sample clip', ''],
       pred: shares('pred', PRED_ORDER), cbSize: shares('cbSize'), shape: shares('shape', SHAPE_NAMES), tbSize: shares('tbSize'),
       coded: [percent(now.coded), percent(mean.coded ?? 0)],
       mvPrecision: shares('mvPrecision', PRECISION_NAMES),
       zeroMv: [now.zeroMv == null ? '—' : percent(now.zeroMv), mean.zeroMv == null ? '—' : percent(mean.zeroMv)],
-      intraClass: shares('intraClass', INTRA_ORDER),
+      intraClass: shares('intraClass', INTRA_CLASS_NAMES),
       qp: [qp(now), mean.qp == null ? '—' : mean.qp.toFixed(1)],
       qpDeltas: [String(now.qpDeltas), mean.qpDeltas?.toFixed(0) ?? '—'],
       bitsPerPixel: [now.bitsPerPixel.toFixed(3), (mean.bitsPerPixel ?? 0).toFixed(3)],

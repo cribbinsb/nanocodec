@@ -30,6 +30,8 @@ const WIRE_WINDOW_MS = 1000;
  * and the top-layer frame that predicts from it (two).
  */
 const FREEZE_FRAMES = 3;
+/** The recovery times kept for the strip's mean (the most recent). */
+const RECOVERIES_KEPT = 20;
 /** The timeline's lanes, top to bottom (link-panel.js draws them). */
 export const TIMELINE_LANES = {
   network: { label: 'Packet lost', colour: '#b45a4f' },
@@ -126,6 +128,7 @@ export class RtpLink {
       this.counts.framesDecoded += 1;
       if (this.freezeStart !== null) {
         this.recoveries.push(now - this.freezeStart);
+        if (this.recoveries.length > RECOVERIES_KEPT) this.recoveries.shift();
         this.event('receiver', this.freezeStart, { until: now });
         this.freezeStart = null;
       }
@@ -186,6 +189,6 @@ export class RtpLink {
     if (this.freezeStart !== null) events.push({ lane: 'receiver', at: this.freezeStart, until: this.now });
     return { now: this.now, packetsSent: n.sent, packetsLost: n.lost + n.overflowed, packetsLate: this.receiver.late_packets,
       layerLoss: n.layers, wireKbps: wireBytes * 8 / WIRE_WINDOW_MS, frozen: this.freezeStart !== null, shownLayer,
-      recoveries: this.recoveries.slice(-20), ...this.counts, events };
+      recoveries: [...this.recoveries], ...this.counts, events };
   }
 }

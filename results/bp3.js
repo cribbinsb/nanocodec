@@ -1,4 +1,4 @@
-// Shared parts of the benchmark results pages (tools/bench/pages, assembled by
+// Shared parts of the results pages (web/results; their data written by
 // tools/bench/preview.py): the timing machine selector every page carries (kept in the URL),
 // the statement under every view (procedure, machine, dataset and clip counts, zero line,
 // phase), view lookup and number formats. Every figure comes from data/bp3.json,

@@ -10,24 +10,19 @@
 import { MODULE_URL } from './wasm.js';
 import { i420ToRgba } from './colour.js';
 import { ViewSourceFrame } from './view-source-frame.js';
+import { PixelPool } from './pixel-pool.js';
 
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(MODULE_URL);
 let viewSource = null, width = 0, height = 0;
 // Displayed pixel buffers the page has given back, reused by size (as decode-worker.js).
 const MAX_SPARE_PIXELS = 5;
-const sparePixels = [];
-
-/** A reused (or new) buffer of `length` bytes. */
-function pixelBuffer(length) {
-  const match = sparePixels.findIndex(p => p.length === length);
-  return match >= 0 ? sparePixels.splice(match, 1)[0] : new Uint8Array(length);
-}
+const sparePixels = new PixelPool(MAX_SPARE_PIXELS);
 /** The placed frame in the renderer's `display` format. */
 function displayed(source, colour, display) {
   const packed = new Uint8Array(source);
   if (display === 'i420') {
-    const pixels = pixelBuffer(packed.length);
+    const pixels = sparePixels.take(packed.length);
     pixels.set(packed);
     return { format: 'i420', pixels };
   }
@@ -56,7 +51,7 @@ self.onmessage = async ({ data: message }) => {
       message.port.onmessage = receiveCapture;
       self.postMessage({ type: 'ready' });
     } else if (message.type === 'recycle') {
-      if (sparePixels.length < MAX_SPARE_PIXELS) sparePixels.push(new Uint8Array(message.buffer));
+      sparePixels.give(message.buffer);
     }
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

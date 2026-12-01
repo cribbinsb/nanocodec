@@ -1,6 +1,7 @@
 // The overview (index.html): BD-rate against encode speed for every family of a benchmark
 // report, by timing machine, dataset and metric, on the common set, with the Pareto frontiers
 // of what is shown, and the same view as a table. Data: data/bp3.json (tools/bench/preview.py).
+import { chartFamily, demoQuery, manifestEncoder, parseResultsQuery } from '../deep-link.js';
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter, pinSwatch, swatch } from './chart.js';
 import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
@@ -14,6 +15,12 @@ const SHAPES = {
   libvpx: 'cross', libaom: 'plus', Kvazaar: 'pentagon', VVenC: 'hexagon',
 };
 const ALL = 'all';
+// The demo settings a point's "Try in the demo" link opens: a 720p30 clip at a rung of the
+// benchmark's ladder (nceval.rate_ladder).
+const DEMO_EXAMPLE = { width: 1280, height: 720, fps: 30, kbps: 500 };
+// The demo's pre-encoded streams (for a reference point's demo link), loaded on first use.
+const MANIFEST_URL = '../streams-ref/manifest.json';
+let manifest = null;
 const PIN_NOTE = 'points beyond the axes are pinned to the edge (arrow)';
 const state = {
   machine: null, dataset: null, metric: 'j', frontier: true, preset: ALL, codec: ALL,
@@ -115,14 +122,53 @@ function detail(data, view, family) {
     lost.length ? ['Lost clips and why', el('ul', {}, lost.map(([clip, why]) => el('li', {}, `${clip}: ${why}`)))] : null,
     ['Encode speed', `${speed(v.speed)} ${SPEED_UNIT} (${speedName(data, view.machine)}) over ${v.speed_clips} clips, normalised to the timing references (raw ${speed(v.speed_raw)})`],
     ['On the report’s front (common set, BD-J and speed, all families)', view.front.includes(family) ? 'yes' : 'no'],
-    c ? ['Rate compliance (one 1 s bucket for every encoder)', `at its own rate: ${share(c.own_rate.share_points_over_1)} of ${c.points} points over one buffer; peak median ${c.own_rate.median_peak_buffers.toFixed(2)}, 95th percentile ${c.own_rate.p95_peak_buffers.toFixed(2)}, worst ${c.own_rate.worst_peak_buffers.toFixed(2)} buffers. At the target rate: ${share(c.target_rate.share_points_over_1)} of points over one buffer, worst ${c.target_rate.worst_peak_buffers.toFixed(2)}. Rate ${c.mean_rate_over_target.toFixed(3)} of target (mean)${p.ours ? '. Ours holds the buffer by re-coding a frame that would overflow it (--strict-buffer): compliant by re-coding; the runs do not record the re-coded share' : ''}`] : null,
+    c ? ['Rate compliance (one 1 s bucket for every encoder)', `at its own rate: ${share(c.own_rate.share_points_over_1)} of ${c.points} points over one buffer; peak median ${c.own_rate.median_peak_buffers.toFixed(2)}, 95th percentile ${c.own_rate.p95_peak_buffers.toFixed(2)}, worst ${c.own_rate.worst_peak_buffers.toFixed(2)} buffers. At the target rate: ${share(c.target_rate.share_points_over_1)} of points over one buffer, worst ${c.target_rate.worst_peak_buffers.toFixed(2)}. Rate ${c.mean_rate_over_target.toFixed(3)} of target (mean)${p.ours ? '. Ours re-codes a frame that would overflow the buffer at the target rate (--strict-buffer); the runs do not record the re-coded share' : ''}`] : null,
     c ? ['First key frame', `${c.first_key_seconds.median.toFixed(2)} s of the channel at its own rate (median; 95th percentile ${c.first_key_seconds.p95.toFixed(2)}, worst ${c.first_key_seconds.worst.toFixed(2)})`] : null,
     x ? ['Exclusion check', `on its ${x.missing_clips} lost clips, rate ${ratio(x.rate_over_target_missing)} of target (kept clips ${ratio(x.rate_over_target_kept)})`] : null,
     Object.keys(v.envelope_dropped).length ? ['Points dropped by the monotone envelope', Object.entries(v.envelope_dropped).map(([m, n]) => `${SHORT[m]} ${n}`).join(', ')] : null,
   ].filter(Boolean);
   return el('section', { class: 'detail', 'aria-live': 'polite' },
     el('h3', {}, p.label),
+    el('p', { class: 'demo-link-slot' }),
     el('dl', {}, rows.flatMap(([k, val]) => [el('dt', {}, k), el('dd', {}, val)])));
+}
+
+/** The demo link of a point: our preset at DEMO_EXAMPLE, or a reference encoder's
+ * pre-encoded stream (preferring the example's size) beside nanocodec matched to it. */
+async function demoLink(data, family) {
+  const p = data.points[family];
+  const ex = DEMO_EXAMPLE;
+  if (p.ours) {
+    return { href: `../${demoQuery({ codec: p.codec, preset: p.preset.toLowerCase(), ...ex })}`,
+      text: `Try ${p.label} in the demo (${ex.width}×${ex.height}, ${ex.fps} fps, ${ex.kbps} kbps)` };
+  }
+  const encoder = manifestEncoder(family);
+  if (!encoder || p.drop) return null;
+  manifest ??= await fetch(MANIFEST_URL).then((r) => (r.ok ? r.json() : { streams: [] }), () => ({ streams: [] }));
+  const streams = manifest.streams.filter((s) => s.encoder === encoder);
+  const stream = streams.find((s) => s.chartConfiguration && s.width === ex.width) ?? streams[0];
+  if (!stream) return null;
+  return { href: `../${demoQuery({ codec: p.codec, stream: stream.id })}`,
+    text: `See a ${stream.label} stream in the demo, beside nanocodec matched to it` };
+}
+
+function fillDemoLink(data, family, root) {
+  demoLink(data, family).then((link) => {
+    const slot = root.querySelector('.demo-link-slot');
+    if (slot && link && state.selected === family) slot.replaceChildren(el('a', { href: link.href, class: 'demo-link' }, link.text));
+  });
+}
+
+/** A demo link (deep-link.js `resultsQuery`): filter to that codec and preset and select its point. */
+function applyLink(data) {
+  const link = parseResultsQuery(location.search);
+  if (!link || !data.codec_order.includes(link.codec)) return;
+  state.codec = link.codec;
+  const family = chartFamily(link);
+  if (data.points[family]) {
+    state.preset = data.points[family].preset;
+    state.selected = family;
+  }
 }
 
 function render(data, root) {
@@ -191,6 +237,7 @@ function render(data, root) {
   const chosen = state.selected && view.values[state.selected];
   slot.replaceChildren(chosen ? detail(data, view, state.selected)
     : el('p', { class: 'note' }, 'Select a point (click, tap or Enter) for every metric, its lost clips and its rate compliance.'));
+  if (chosen) fillDemoLink(data, state.selected, root);
 
   const rows = entries.map(([family, v]) => ({ family, v, p: data.points[family] }))
     .sort((a, b) => mean(a.v.bd[state.metric]) - mean(b.v.bd[state.metric]));
@@ -250,6 +297,7 @@ function pickMachine(data, root, machine) {
   state.selected = null;
   banner(data, machine);
   render(data, root);
+  headline(data, root);
 }
 
 function controls(data, root) {
@@ -282,14 +330,46 @@ function controls(data, root) {
   );
 }
 
+// The overview's headline: each format's Medium preset against x264 medium (the zero line) and
+// against that format's own reference, on the held-out set of the chosen machine; every figure
+// is the report's own (data/bp3.json). VC-1K is quoted beside H.264, where it differs most.
+const HEADLINE = [
+  { codec: 'av1', ours: 'nanocodec-av1@medium', ref: 'svtav1-m10' },
+  { codec: 'hevc', ours: 'nanocodec-hevc@medium', ref: 'x265-medium' },
+  { codec: 'h264', ours: 'nanocodec-h264@medium', ref: null, also: 'vc1k' },
+];
+const HEADLINE_DATASET = 'ours';
+
+function headline(data, root) {
+  const slot = document.querySelector('.headline');
+  const view = viewOf(data, HEADLINE_DATASET, state.machine);
+  if (!slot || !view) return;
+  const j = (v) => (v?.bd ? pct(mean(v.bd.j)) : '–');
+  const zero = view.values[view.zero_line.j];
+  slot.replaceChildren(...HEADLINE.filter((h) => view.values[h.ours]).map((h) => {
+    const ours = view.values[h.ours];
+    const ref = h.ref && view.values[h.ref];
+    const other = h.also && viewOf(data, h.also, state.machine)?.values[h.ours];
+    return el('div', { class: 'card' },
+      el('strong', {}, `${CODEC_NAMES[h.codec]} Medium: ${j(ours)} bits at ${speed(ours.speed)} ${SPEED_UNIT}`),
+      el('span', {}, ref ? `${data.points[h.ref].label}: ${j(ref)} at ${speed(ref.speed)}.`
+        : `x264 medium: ${speed(zero?.speed)} ${SPEED_UNIT}.`,
+      other ? ` On ${data.datasets[h.also].name}: ${j(other)}.` : ''));
+  }));
+  slot.prepend(el('p', { class: 'note' }, `BD-J against ${zeroName(view, 'j')} on the ${viewTitle(data, view)} (${view.common_clips} clips), `
+    + `single-thread low-delay CBR, speed on ${data.machines[state.machine].label}. Negative is fewer bits for the same quality.`));
+}
+
 async function main() {
   const root = document.getElementById('explorer');
   try {
     const data = await loadData('bp3');
     state.machine = chosenMachine(data.machines, data.views);
+    applyLink(data);
     banner(data, state.machine);
     legend(data, root);
     render(data, root);
+    headline(data, root);
     let width = root.clientWidth;
     new ResizeObserver(() => {
       if (Math.abs(root.clientWidth - width) > 8) { width = root.clientWidth; render(data, root); }

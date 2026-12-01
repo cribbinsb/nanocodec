@@ -164,6 +164,7 @@ async function receive({ data: message }) {
     } else if (message.type === 'decoder') {
       // The view's decoder was replaced (analysis switched, pipeline.js
       // `switchDecoders`): packets go to the new one from the next frame on.
+      decoderPort.close();
       decoderPort = message.port;
       decoderPort.onmessage = receiveFeedback;
       self.postMessage({ type: 'decoder-connected' });

@@ -71,10 +71,17 @@ export class ViewSources {
    */
   static async open(kind, urls, { fps, loops, scene }) {
     const distinct = [...new Set(urls)];
-    const sources = await Promise.all(distinct.map(url => ExactSource.open(kind, { url, fps, loops, scene })));
-    if (sources.some(source => !source)) { for (const source of sources) source?.close(); return null; }
-    const lengths = new Set(sources.map(source => source.loopLength));
-    if (lengths.size > 1) throw new Error(`The clip's renditions differ in length (${[...lengths].join(', ')} ticks)`);
+    // Every open settles before any fails the whole: the ones that opened are closed, not leaked.
+    const settled = await Promise.allSettled(distinct.map(url => ExactSource.open(kind, { url, fps, loops, scene })));
+    const sources = settled.map(result => (result.status === 'fulfilled' ? result.value : null));
+    const failed = settled.find(result => result.status === 'rejected');
+    const lengths = new Set(sources.filter(Boolean).map(source => source.loopLength));
+    if (failed || sources.some(source => !source) || lengths.size > 1) {
+      for (const source of sources) source?.close();
+      if (failed) throw failed.reason;
+      if (lengths.size > 1) throw new Error(`The clip's renditions differ in length (${[...lengths].join(', ')} ticks)`);
+      return null;
+    }
     return new ViewSources(distinct.map((url, i) => ({ url, source: sources[i], views: urls.flatMap((u, view) => (u === url ? [view] : [])) })));
   }
   constructor(entries) { this.entries = entries; }

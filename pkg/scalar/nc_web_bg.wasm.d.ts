@@ -32,6 +32,7 @@ export const browserdecoder_rgba_frame: (a: number, b: number, c: number, d: num
 export const browserdecoder_scored_luma: (a: number, b: number) => void;
 export const browserdecoder_set_analysis: (a: number, b: number) => number;
 export const browserdecoder_set_operating_point: (a: number, b: number, c: number) => void;
+export const browserdecoder_set_stream_size: (a: number, b: number, c: number) => void;
 export const browserdecoder_spatial_id: (a: number) => number;
 export const browserdecoder_stream_height: (a: number) => number;
 export const browserdecoder_stream_width: (a: number) => number;

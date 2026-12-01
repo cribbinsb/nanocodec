@@ -599,6 +599,16 @@ export class BrowserDecoder {
         return ret >>> 0;
     }
     /**
+     * Announce the stream's full size (the sender's configured picture
+     * size), so a smaller layer decoded first is scored and shown against
+     * it (`stream_width`, `psnr`) as it is once a full-size frame came.
+     * @param {number} width
+     * @param {number} height
+     */
+    set_stream_size(width, height) {
+        wasm.browserdecoder_set_stream_size(this.__wbg_ptr, width, height);
+    }
+    /**
      * Native chroma sample depth, or zero before the first frame. HEVC may
      * signal a different chroma depth from [`Self::bit_depth`].
      * @returns {number}

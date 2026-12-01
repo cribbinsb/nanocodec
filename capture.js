@@ -91,9 +91,13 @@ export class FrameSource {
     this.presented = null; this.loop = 0; this.lastMediaMs = -Infinity;
     this.waiting = null;
     this.started = performance.now();
+    this.release();
+    if (this.staging && !this.watching) this.watch();
+  }
+  /** Release the staged pictures (the comparison stopped; a restart stages new ones). */
+  release() {
     this.staged?.close(); this.staged = null;
     this.candidate?.picture.close(); this.candidate = null;
-    if (this.staging && !this.watching) this.watch();
   }
   /** Whether the source is a video with its own media timeline. */
   get timed() { return this.kind === 'clip' || this.kind === 'file'; }

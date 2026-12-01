@@ -15,6 +15,7 @@ export class ViewSourceFrame {
   place({ frame, width, height }) {
     if (this.size !== `${width}x${height}`) {
       this.frame?.free();
+      this.frame = null;
       this.frame = new this.module.SourceFrame(width, height);
       this.size = `${width}x${height}`;
     }

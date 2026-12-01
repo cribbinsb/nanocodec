@@ -116,6 +116,12 @@ export class BrowserDecoder {
    */
   analysis_frame(): number;
   /**
+   * Announce the stream's full size (the sender's configured picture
+   * size), so a smaller layer decoded first is scored and shown against
+   * it (`stream_width`, `psnr`) as it is once a full-size frame came.
+   */
+  set_stream_size(width: number, height: number): void;
+  /**
    * Native I420 samples as u16 words, retaining every significant bit.
    * At eight bits, words contain the original 0..255 values. For deep
    * conformance checks use this method; display methods return eight bits.
@@ -613,6 +619,7 @@ export interface InitOutput {
   readonly browserdecoder_scored_luma: (a: number, b: number) => void;
   readonly browserdecoder_set_analysis: (a: number, b: number) => number;
   readonly browserdecoder_set_operating_point: (a: number, b: number, c: number) => void;
+  readonly browserdecoder_set_stream_size: (a: number, b: number, c: number) => void;
   readonly browserdecoder_spatial_id: (a: number) => number;
   readonly browserdecoder_stream_height: (a: number) => number;
   readonly browserdecoder_stream_width: (a: number) => number;

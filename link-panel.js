@@ -33,7 +33,6 @@ const TIPS = {
   rtp: 'The encoder\'s output is packetized as RTP by nanocodec-rtp (RFC 6184 / 7798 / 9328, the AV1 and VP9 payload formats, with the Dependency Descriptor), sent over a perfect network, depacketized and decoded.',
   lossy: 'RTP over an emulated network in this page: loss, delay, jitter, reordering and a bandwidth cap, with the receiver\'s loss feedback back to the encoder one round trip later. The picture is what the decoder really outputs: a lost frame freezes it until a repair arrives (no concealment).',
   noRtp: 'AV2 has no RTP payload format yet (docs/handoff/rtp.md)',
-  vp9Spatial: 'This demo does not send VP9 spatial layers over RTP yet; nanocodec-rtp itself carries them (RFC 9628, docs/handoff/rtp.md). Temporal layers are.',
   ltr: `Long-term reference with loss feedback: the encoder marks a long-term reference every ${LTR_INTERVAL} frames; the receiver acknowledges the frames it decodes and reports the ones it lost, and the encoder repairs from the newest acknowledged long-term reference instead of a key frame (ltr.interval=${LTR_INTERVAL}).`,
   ltrSpatial: 'Long-term references are not combined with spatial layers. With spatial layers the receiver reports each lost layer picture anyway: a lost enhancement layer is repaired from the layer below (the base layer is shown meanwhile), a lost base layer by a key frame.',
   refresh: 'Intra refresh: a column of intra blocks sweeps the picture every second, so there are no large key frames. Our decoders refuse a frame whose reference was lost, so after a loss the repair still comes from the long-term reference or a key frame (docs/FAQ.md).',
@@ -152,7 +151,8 @@ export class LinkControls {
     try { this.supported = (await loadOptions()).codecOptions(codec); } catch { this.supported = null; }
     if (this.codec !== codec) return;
     const s = this.supported ?? {};
-    const rtpOff = !s.rtp ? TIPS.noRtp : codec === 'vp9' && spatialLayers > 1 ? TIPS.vp9Spatial : null;
+    // Every codec with a payload format carries its spatial and temporal layers (VP9 SVC since 2026-11-27, docs/handoff/rtp.md).
+    const rtpOff = !s.rtp ? TIPS.noRtp : null;
     for (const button of this.modeButtons.slice(1)) {
       button.disabled = Boolean(rtpOff);
       button.title = rtpOff ?? TIPS[button.dataset.link];
@@ -213,6 +213,25 @@ export class LinkControls {
   }
 }
 
+/** The timeline lane of freezes (rtp-link.js TIMELINE_LANES). */
+const FREEZE_LANE = 'receiver';
+
+/**
+ * The timeline's events at source time `now`: `kept` with a link state's new
+ * `events` (rtp-link.js `state`). A freeze still going on comes with every state,
+ * growing: it replaces the one kept from the same start rather than adding a bar
+ * per frame. An event leaves once its end is older than TIMELINE_MS, so a long
+ * freeze stays drawn while it lasts.
+ */
+export function timelineEvents(kept, events, now) {
+  const merged = [...kept];
+  for (const event of events) {
+    const same = event.lane === FREEZE_LANE ? merged.findIndex(e => e.lane === FREEZE_LANE && e.at === event.at) : -1;
+    if (same >= 0) merged[same] = event; else merged.push(event);
+  }
+  return merged.filter(e => (e.until ?? e.at) >= now - TIMELINE_MS);
+}
+
 /** The live statistics strip and the event timeline under a view's picture. */
 export class LinkMonitor {
   constructor() {
@@ -232,8 +251,7 @@ export class LinkMonitor {
   update(state) {
     if (!state) return;
     this.state = state; this.now = state.now;
-    this.events.push(...state.events);
-    this.events = this.events.filter(e => e.at >= this.now - TIMELINE_MS);
+    this.events = timelineEvents(this.events, state.events, this.now);
   }
   /** Redraw the strip and the timeline (as often as the panel's metrics). */
   draw() {
