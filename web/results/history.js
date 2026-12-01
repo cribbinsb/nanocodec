@@ -186,7 +186,8 @@ function frontChange(c) {
 function fillHead(root, data, index) {
   const day = data.days[index];
   setText(root, '.frame-day', `${day.date} · ${day.release ? `release ${day.release} · ` : ''}build ${day.commit}`);
-  setChildren(root, '.frame-caption', (day.caption || []).map((line) => el('li', {}, line)));
+  const caption = day.caption?.length ? day.caption : ['No main landing noted for this frame.'];
+  setChildren(root, '.frame-caption', caption.map((line) => el('li', {}, line)));
   setText(root, '.frame-activity', activityText(day));
   const name = view.codec === ALL ? 'Front' : `${CODEC_NAMES[view.codec]} front`;
   const base = baseDay(data);

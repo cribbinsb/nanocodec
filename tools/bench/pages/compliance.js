@@ -16,6 +16,23 @@ const state = { dataset: new URLSearchParams(location.search).get(DATASET_PARAM)
 const share = (value) => `${(100 * value).toFixed(1)}%`;
 const peak = (measure, key) => (measure ? measure[key].toFixed(2) : '–');
 const over = (measure) => (measure ? share(measure.share_points_over_1) : '–');
+
+/** What --strict-buffer holds, from our rows' own figures: the bound is at the target rate, so
+ * at a stream's own (lower) rate, the rate the charts judge it at, it can still pass one buffer. */
+function strictNote(rows) {
+  const ours = rows.filter((r) => r.p.ours && r.c.target_rate && r.c.own_rate);
+  if (!ours.length) return 'Ours runs with --strict-buffer: it re-codes any frame that would take the buffer past one second at the target rate.';
+  const range = (values, fmt) => {
+    const low = Math.min(...values), high = Math.max(...values);
+    return low === high ? fmt(low) : `${fmt(low)} to ${fmt(high)}`;
+  };
+  const fixed = (x) => x.toFixed(2);
+  return 'Ours runs with --strict-buffer: it re-codes any frame that would take the buffer past one second at the target '
+    + `rate, where our worst peaks are ${range(ours.map((r) => r.c.target_rate.worst_peak_buffers), fixed)} buffers. `
+    + 'At a stream\'s own rate, which is lower when it undershoots its target, our presets go over one buffer on '
+    + `${range(ours.map((r) => r.c.own_rate.share_points_over_1), share)} of points (worst peak `
+    + `${fixed(Math.max(...ours.map((r) => r.c.own_rate.worst_peak_buffers)))}).`;
+}
 const ratio = (value) => (value === null || value === undefined ? '–' : value.toFixed(3));
 
 function svg(tag, attrs = {}, text = null) {
@@ -76,7 +93,7 @@ function section(data, view) {
   return el('section', {},
     el('h2', { id: view.id }, viewTitle(data, view)),
     el('p', { class: 'note measured' }, statement(data, view)),
-    el('p', { class: 'note' }, 'Ours runs with --strict-buffer: it re-codes any frame that would take the buffer past one second, so its figures are "compliant by re-coding". The BP-4 runs do not record how many frames were re-coded. The references hold the same buffer by their own rate control. Every window starts with a full buffer, so a large first key (its size is the "First key" column) is paid from that start-up reserve: the Overview states its measured effect.'),
+    el('p', { class: 'note' }, `${strictNote(rows)} The BP-4 runs do not record how many frames were re-coded. The references hold the same buffer by their own rate control. Every window starts with a full buffer, so a large first key (its size is the "First key" column) is paid from that start-up reserve: the Overview states its measured effect.`),
     stripChart(charted, state.measure),
     el('details', { class: 'table-view' }, el('summary', {}, 'The figures as a table'),
       table([

@@ -21,12 +21,17 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
 
 ## Why it's interesting
 
-- **About a third fewer bits than x264.** At their `medium` presets our VVC, AV2, AV1 and HEVC encoders need
-  30–36 % fewer bits than x264 `medium` (tuned for PSNR) for the same quality on our held-out camera clips
-  (audited once, never tuned on), at a similar or higher
-  speed. ([All results](https://cribbinsb.github.io/nanocodec/results/))
-- **One engine, six formats.** Rate control, motion search and mode decisions are shared; each format adds
-  only its own syntax. An improvement lands once and every format gets it.
+- **About a third fewer bits than x264 in live, low-delay encoding.** In single-thread, low-delay CBR (1 s
+  buffer, 300–1200 kbps at 720p30, scaled per clip) on our 128 held-out camera clips (audited once, never tuned
+  on), our VVC, AV2, AV1 and HEVC `medium` presets need 30–36 % fewer bits than x264 `medium` (tuned for PSNR)
+  for the same quality (BD-rate on PSNR-YUV, VMAF and MS-SSIM), at a similar or higher speed on Graviton 4.
+  Against each format's own encoders in the same setting: x265 `medium` needs 15 % fewer bits than x264, at
+  about a quarter of our HEVC's speed; SVT-AV1 M10 7 % fewer, a little faster than our AV1; libvpx VP9 rt 7
+  about the same as x264, faster than our VP9 (29 % fewer).
+  ([All results](https://cribbinsb.github.io/nanocodec/results/))
+- **One engine, six formats.** Rate control, motion search and the mode-decision framework are shared; each
+  format plugs in its own syntax, transforms, prediction modes and loop filters, so an improvement to the
+  shared engine reaches every format at once.
 - **Plays in the browser.** All six decoders compile to WebAssembly, so a page can play HEVC, VVC or AV2
   without the browser's own codecs. Checked in headless Chromium 148, Firefox 150 and WebKit 26.4 (Safari's
   engine) on Linux: the official conformance streams and the demo, except 10-bit VVC in WebKit, which its
@@ -45,11 +50,13 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
   - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
     streams (field pictures, MBAFF) included. Its 4:2:2 / 4:4:4 sets (High 4:2:2, High 4:4:4
     Predictive, up to 14 bits, separate colour planes, lossless): 34/38, not yet the 4 MBAFF ones.
-  - AV1 and VP9: 242/242 libaom and 314/314 libvpx test vectors (encoder project vectors, not official
-    suites). AV1: all three profiles (27/27 High and Professional streams we made with aomenc, 4:2:2,
-    4:4:4, 12-bit, RGB). VP9: all four profiles.
-  - AV2 (a draft): 30 streams (12 dav2d vectors, 18 we made with avmenc); no suite exists. Not yet:
-    10-bit, monochrome, several tiles, reference scaling.
+  - AV1: 3343/3343 of the official AOM Argon conformance suite (profiles 0, 1 and 2; its 335 deliberately
+    invalid streams end without a crash, the rest match aomdec), and 242/242 libaom test vectors. Large-scale
+    tile decoding is not supported.
+  - VP9: 314/314 libvpx test vectors, all four profiles (encoder project vectors: VP9 has no official suite).
+  - AV2 (a draft; no suite exists): 117 of the 128 streams of our check corpus (dav2d vectors and streams
+    we made with avmenc; 8 and 10 bits, 4:2:0 and 4:0:0, several tiles, references of another size)
+    match avmdec. Not yet: 4:2:2, 4:4:4, extended layers.
 
   Work on the gaps is under way; full list: [Conformance](docs/FAQ.md#conformance).
   Every known gap and its status (in progress, open, or proposed exception): [decoder compliance register](docs/decoder-compliance.md).
@@ -71,9 +78,10 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
 - **Permissive licence.** BSD 3-Clause; safe Rust except the DSP crate (SIMD kernels, assembly and their dispatch) and the C
   API; every other crate has `#![forbid(unsafe_code)]`.
 
-**Where we're behind:** our H.264 is close to x264 rather than ahead of it, and the fastest settings of
-SVT-AV1, libvpx and openh264 run faster than any of our `medium` presets. These are our own measurements, not
-an independent benchmark.
+**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 11 % fewer bits on the held-out
+clips, 7 % more on the 94 VC-1K phone-call clips (our other formats save 25–35 % there too, but x265 `medium`
+edges our HEVC `medium` on them). The fastest settings of SVT-AV1, libvpx and openh264 run faster than any of
+our `medium` presets. These are our own measurements, not an independent benchmark.
 
 ## Quick start
 

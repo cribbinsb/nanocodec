@@ -23,7 +23,7 @@ function render(data, root) {
     kind: r.ours ? 'ours' : 'ref', shape: shapeOf(r), label: r.label, flagged: false, twin: null,
     priority: r.ours ? 2 : 1, aria: `${r.label}: ${pct(r.j)}, ${fps(r.fps[state.platform])} fps`,
   })), {
-    xLabel: `encode fps (estimated), one ${PLATFORMS[state.platform]} (log scale)`,
+    xLabel: `encode fps (a few estimated), one ${PLATFORMS[state.platform]} (log scale)`,
     yLabel: 'BD-J, 720p output (lower is better)',
     ariaLabel: 'SVC: bitrate saving against encode speed',
     selected: state.selected,

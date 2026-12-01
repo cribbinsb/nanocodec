@@ -15,12 +15,12 @@
   "caption": "Measured 2026-11-22 on nanocodec development build 4fc9a1de (crate version 0.5.0) for every preset but H.264 Medium and Veryfast; release 0.4.0 (c9cff89f) for H.264 Medium; release 0.5.0 (20d31869) for H.264 Veryfast. No new encodes: the stored frame sizes of the published CBR charts' points (encoded and scored for the 0.6.0 charts) replayed through the buffer. References: x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0, openh264 v2.7.0."
  },
  "heading": "Rate control and the buffer",
- "statement": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips of the 0.6.0 charts nanocodec exceeds one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.6.1 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer holds it to exactly one buffer. The CBR charts will be re-measured on 0.6.1; the Fixed QP charts have no rate control and are not affected. Against 0.6.0's buffer, on the medium presets, the 1.15-buffer default costs +0.49 to +0.99 % over 150 frames and -0.04 to +2.24 % over 600 frames in BD-J (bits at equal quality), and strict mode +1.23 to +1.92 % over 150 frames and +1.59 to +2.72 % over 600 frames (one run per arm, no confidence interval; medium presets only).",
+ "statement": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate; openh264 has no buffer setting. Measured at each stream's own achieved rate (the rate it is plotted at), on the 209 held-out clips of the 0.6.0 charts nanocodec exceeds one buffer on 25-38 % of points, the other references on 2-12 % and openh264 on 42 %. From 0.7.0 nanocodec re-codes any frame that would leave more than 1.15 buffers queued, and --strict-buffer at more than 1 (its buffer peaked at 1.02 buffers at the target in our runs, at up to 2.18 at a stream's own rate). The CBR charts were measured before 0.7.0, with the earlier buffer; the Fixed QP charts have no rate control and are not affected. Against 0.6.0's buffer, on the medium presets, the 1.15-buffer default costs +0.49 to +0.99 % over 150 frames and -0.04 to +2.24 % over 600 frames in BD-J (bits at equal quality), and strict mode +1.23 to +1.92 % over 150 frames and +1.59 to +2.72 % over 600 frames (one run per arm, no confidence interval; medium presets only).",
  "buffer_ms": 1000,
  "position": {
   "release_before": "0.6.0",
   "ceiling_before": 1.4,
-  "release": "0.6.1",
+  "release": "0.7.0",
   "ceiling": 1.15,
   "key_cap": 0.8,
   "strict_ceiling": 1.0,
@@ -42,7 +42,7 @@
   },
   "arms": {
    "before": "0.6.0: re-code ceiling 1.4 buffers, no key cap (AV2 also rate.recode_overflow_inter 1.1)",
-   "ceiling": "0.6.1 default: re-code ceiling 1.15 buffers, key cap 0.8 of a buffer",
+   "ceiling": "the default from 0.7.0 (measured as the planned 0.6.1): re-code ceiling 1.15 buffers, key cap 0.8 of a buffer",
    "strict": "--strict-buffer: ceiling 1.0 buffer for every frame"
   },
   "runs": "One run per arm, no confidence interval; medium presets only",
@@ -580,7 +580,7 @@
    "encoders": "libaom, libvpx",
    "family": "libaom-av1-cpu8",
    "note": "real-time CBR with a 1 s buffer.",
-   "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --aq-mode=3 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
+   "command": "aomenc --rt --passes=1 --lag-in-frames=0 --error-resilient=0 --threads=1 --cpu-used=8 --end-usage=cbr --target-bitrate=600 --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600 --kf-min-dist=300 --kf-max-dist=300 --i420 --width=1280 --height=720 --fps=30/1 --limit=150 --ivf -o out.bin input.yuv",
    "label": "libaom rt 8"
   },
   {

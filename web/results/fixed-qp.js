@@ -69,7 +69,9 @@ async function main() {
   try {
     root.querySelector('.run').textContent = `${measured ? measured.caption : `Build ${data.build_commit}.`} Condition ${data.condition}.`;
     root.querySelector('.controls').append(control('Metric', segmented('Metric',
-      Object.keys(METRICS).map((value) => ({ value, label: value === 'weighted' ? 'Weighted' : METRICS[value].split(' (')[0] })),
+      // a metric no row has (XPSNR before it was recorded) is not offered
+      Object.keys(METRICS).filter((m) => data.rows.some((r) => r[m] !== null && r[m] !== undefined))
+        .map((value) => ({ value, label: value === 'weighted' ? 'Weighted' : METRICS[value].split(' (')[0] })),
       state.metric, (v) => { state.metric = v; render(data, names, root); })));
     render(data, names, root);
   } catch (error) {

@@ -29,12 +29,13 @@ UNBOUNDED_REFERENCES = ("openh264-baseline",)
 OURS_PREFIX = "nanocodec-"
 
 #: Our rate control's buffer settings, before and after (docs/handoff/rate-control.md,
-#: "Buffer as a hard bound (0.6.1)"): the re-code ceiling `rate.recode_overflow` (a frame
+#: "Buffer as a hard bound (0.6.1)"; planned for 0.6.1, which was never tagged, and first
+#: released in 0.7.0): the re-code ceiling `rate.recode_overflow` (a frame
 #: is re-coded when it would leave more than this many buffers queued), the key cap
 #: `rate.key_cap_buffer`, and the strict mode's flag.
 POSITION = {
     "release_before": "0.6.0", "ceiling_before": 1.4,
-    "release": "0.6.1", "ceiling": 1.15, "key_cap": 0.8,
+    "release": "0.7.0", "ceiling": 1.15, "key_cap": 0.8,
     "strict_ceiling": 1.0, "strict_flag": "--strict-buffer", "strict_c_field": "strict_buffer",
     "parameter": "rate.recode_overflow", "key_parameter": "rate.key_cap_buffer",
 }
@@ -51,7 +52,7 @@ REQUESTS = (
                                       "setting."),
 )
 
-#: The quality the 0.6.1 settings cost against 0.6.0's, and each arm's buffer peaks
+#: The quality the 0.7.0 settings cost against 0.6.0's, and each arm's buffer peaks
 #: (nceval.rc_oracle on the medium presets; docs/handoff/rate-control.md, "Default 1.15
 #: buffers, strict 1.0 as an option").
 COST_GLOB = "cbr-buffer-cost-*.json"
@@ -83,7 +84,7 @@ def bd_range(values: list[float]) -> str:
 
 
 def cost_sentence() -> str:
-    """What the 0.6.1 default and strict mode cost against 0.6.0's buffer, per window."""
+    """What the 0.7.0 default and strict mode cost against 0.6.0's buffer, per window."""
     record = cost()
     windows = sorted({r["frames"] for r in record["rows"]})
     per = lambda key: " and ".join(  # noqa: E731
@@ -92,6 +93,12 @@ def cost_sentence() -> str:
     return (f"Against 0.6.0's buffer, on the {record['preset']} presets, the "
             f"{POSITION['ceiling']:g}-buffer default costs {per('j_ceiling')} in BD-J (bits at "
             f"equal quality), and strict mode {per('j_strict')} ({record['runs'][0].lower()}{record['runs'][1:]}).")
+
+
+def strict_peak(measure: str) -> str:
+    """Strict mode's highest buffer peak in the cost record, at the target or at each
+    stream's own rate ("at_target" / "at_own_rate")."""
+    return f"{max(r[measure]['strict']['max'] for r in cost()['rows']):.2f}"
 
 
 def view(view_id: str) -> dict:
@@ -134,8 +141,11 @@ def statement() -> str:
         f"references on {over_one(STATEMENT_VIEW, 'bounded')} and openh264 on "
         f"{over_one(STATEMENT_VIEW, 'unbounded')}. From {p['release']} nanocodec re-codes any "
         f"frame that would leave more than {p['ceiling']:g} buffers queued, and "
-        f"{p['strict_flag']} holds it to exactly one buffer. The CBR charts will be re-measured "
-        f"on {p['release']}; the Fixed QP charts have no rate control and are not affected.")
+        f"{p['strict_flag']} at more than {p['strict_ceiling']:g} (its buffer peaked at "
+        f"{strict_peak('at_target')} buffers at the target in our runs, at up to "
+        f"{strict_peak('at_own_rate')} at a stream's own rate). The CBR charts were measured before "
+        f"{p['release']}, with the earlier buffer; the Fixed QP charts have no rate control and are "
+        "not affected.")
     return f"{text} {cost_sentence()}"
 
 

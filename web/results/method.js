@@ -2,7 +2,7 @@
 // command lines from data/chart.json, and the window-length comparison from
 // data/window.json, all filled in from the generated data.
 import {
-  METRIC_SHORT, ZERO_NAMES, control, el, fail, loadData, measuredNote, pct, segmented, sources, table,
+  METRIC_SHORT, ZERO_NAMES, control, el, fail, loadData, measuredNote, pct, segmented, sources, table, timedOn,
 } from './common.js';
 
 const WINDOW_METRICS = { j: 'j', psnr: 'psnr_yuv', vmaf: 'vmaf_v1', ms_ssim: 'ms_ssim' };
@@ -21,6 +21,7 @@ function facts(chart, root) {
     el('li', {}, el('strong', {}, text.split(':')[0]), `: ${text.split(':').slice(1).join(':').trim()}; ${counts[id]}.`)));
   root.querySelector('.ladder').textContent = `Rates: CBR at ${chart.ladder_kbps.join(', ')} kbps for 720p at 30 fps, scaled to each clip's pixel rate, plus ${chart.low_ladder_kbps.join(' and ')} kbps on the clips where some curve has no reliable overlap with the zero line otherwise (for every encoder alike). ${chart.frames} frames per clip. A clip where some point still has no overlap is left out for every point.`;
   root.querySelector('.buffer').textContent = `a ${chart.buffer_ms} ms buffer`;
+  root.querySelector('.timed-on').textContent = timedOn(chart.timed_on);
   root.querySelector('.machines').replaceChildren(...[
     el('li', {}, el('strong', {}, 'Arm: '), chart.platforms.jetson, ' (NVIDIA Jetson Orin Nano).'),
     el('li', {}, el('strong', {}, 'x86: '), chart.platforms.x86, ' (AMD).'),
@@ -30,7 +31,8 @@ function facts(chart, root) {
   const chartViews = chart.views.filter((v) => v.tools);
   root.querySelector('.versions').replaceChildren(table([
     { label: 'Chart', cell: (v) => `${chart.clipsets[v.clipset].split(':')[0]}, zero line ${ZERO_NAMES[v.zero]}` },
-    { label: 'nanocodec build', cell: (v) => v.builds[v.base_build] || v.base_build },
+    // the builds of the plotted presets (the view's base build may code none of them)
+    { label: 'nanocodec build', cell: (v) => v.measured.builds.join('; ') },
     { label: 'References', cell: (v) => Object.entries(v.tools).map(([k, ver]) => `${k} ${ver}`).join(', ') },
   ], chartViews), el('p', { class: 'note' }, 'Also: ',
     Object.entries(chart.other_tools).map(([k, ver]) => `${k} ${ver}`).join(', '),
@@ -43,7 +45,7 @@ function facts(chart, root) {
       const p = chart.points[f];
       return el('details', {}, el('summary', {}, p.label),
         el('code', { class: 'command' }, p.cbr_command),
-        p.timing ? el('p', { class: 'note' }, `Timed in the same CBR mode${p.timing_is_twin ? ' (as its default-tuned twin)' : ''}:`) : null,
+        p.timing ? el('p', { class: 'note' }, `Timed on its own CBR quality encode${p.timing_is_twin ? ' (as its default-tuned twin)' : ''}:`) : null,
         p.timing ? el('code', { class: 'command' }, p.timing.command) : null);
     }),
     sources(['docs/results/bd-vs-speed-plan.json', 'eval/nceval/cbr.py']));

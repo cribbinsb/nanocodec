@@ -25,16 +25,18 @@
 </div>
 <main>
   <h1>Rust API</h1>
-  <p class="lede">In Rust, an encoder is <code>nc_encoder::Encoder&lt;B&gt;</code>, the shared engine, driving one
-    codec's backend <code>B</code>: <code>nc_h264::H264Backend</code>, <code>nc_hevc::HevcBackend</code>,
-    <code>nc_vvc::VvcBackend</code>, <code>nc_av1::Av1Backend</code>, <code>nc_vp9::Vp9Backend</code> or
-    <code>nc_av2::Av2Backend</code>. Each codec crate also has its decoder (<code>nc_h264::Decoder</code>, ...).
-    The crates are not published on crates.io; depend on them by git or path.</p>
-<pre><code># Cargo.toml
-[dependencies]
-nc-common = { git = "https://github.com/cribbinsb/nanocodec" }
-nc-encoder = { git = "https://github.com/cribbinsb/nanocodec" }
-nc-h264 = { git = "https://github.com/cribbinsb/nanocodec" }</code></pre>
+  <p class="lede">Depend on the <code>nanocodec</code> crate from
+    <a href="https://crates.io/crates/nanocodec">crates.io</a> (<code>cargo add nanocodec</code>;
+    <a href="https://docs.rs/nanocodec">API documentation</a>). An encoder is <code>nanocodec::Encoder&lt;B&gt;</code>,
+    the shared engine, driving one codec's backend <code>B</code>: <code>h264::H264Backend</code>,
+    <code>hevc::HevcBackend</code>, <code>vvc::VvcBackend</code>, <code>av1::Av1Backend</code>,
+    <code>vp9::Vp9Backend</code> or <code>av2::Av2Backend</code>. Each codec module also has its decoder
+    (<code>h264::Decoder</code>, ...) and is a cargo feature of the same name (all on by default);
+    <code>nanocodec::rtp</code> has the RTP packetizers and depacketizers. The engine, each codec and the RTP
+    code are also published as their own crates (<code>nanocodec-encoder</code>, <code>nanocodec-h264</code>,
+    <code>nanocodec-rtp</code>, ...; in Rust they are <code>nc_encoder</code>, <code>nc_h264</code>, ...).</p>
+<pre class="run"><code>cargo add nanocodec                                          # all six codecs
+cargo add nanocodec --no-default-features --features h264   # H.264 only</code></pre>
 
   <h2 id="encoder">The encoder</h2>
   <ul>

@@ -40,10 +40,10 @@
       How much, per codec and machine, is on the <a href="../results/codecs.html">results by codec</a>.</li>
     <li>The names are relative to our own Default for each codec: our <code>veryfast</code> is not as fast as
       x264's, nor our <code>medium</code> as slow as x264's.</li>
-    <li>The slowest rung (<code>veryslow</code> for HEVC, <code>slower</code> for the others; 0.5.0 named it
-      <code>slow</code>) is the quality-first rung: Default plus the work the Default limits for speed (a
-      second reference, wider trellis and refinement searches), at a measured cost of about 1.5x Default's CPU for H.264, 1.6x for HEVC, 1.5x for AV1, 1.2x for VP9,
-      1.7x (Jetson) to 1.9x (PC) for AV2 and 1.2x for VVC (held-out clips, build bad14976, 2026-11-15: before the 2026-11-21 ladder rework, not re-measured since). It stays
+    <li>The slowest rung (<code>veryslow</code> for HEVC and VVC, <code>slower</code> for the others) is the
+      quality-first rung: Default plus the work the Default limits for speed (a second reference, wider trellis
+      and refinement searches). Its CPU cost against Default, per codec and machine, is on the
+      <a href="../results/codecs.html">results by codec</a>. It stays
       low delay: P frames only, no lookahead.</li>
   </ul>
 

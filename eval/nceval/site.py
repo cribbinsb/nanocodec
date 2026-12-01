@@ -38,7 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import buffer_note, fairness
-from .cbr import ANCHOR_PRESET_PREFIXES, ANCHOR_TOOLS, BUFFER_MS, Family, preset_anchor
+from .cbr import (ANCHOR_PRESET_PREFIXES, ANCHOR_TOOLS, BUFFER_MS, RT_CYCLIC_AQ, Family,
+                  preset_anchor)
 from .chart import LENS_REFERENCES, LOW_LADDER_KBPS, OURS, RATE_REGIMES, UPPER_LADDER_KBPS
 from .clips import Clip
 from .codecs import Codec
@@ -58,6 +59,10 @@ SITE_DATA = REPO / "web" / "results" / "data"
 CHART_LADDER_KBPS = (150, 300, 600, 1200)
 #: The conditions the published pre-BP-3 charts coded ours under: the shipped defaults.
 CHART_CONDITIONS = fairness.SHIPPED_DEFAULTS
+#: The published CBR charts' libvpx and libaom points were coded before their real-time
+#: families gained cyclic-refresh AQ (cbr.RT_CYCLIC_AQ, 2026-11-23), with AQ off: the pages
+#: show their commands as they ran. Drop this when the charts are re-measured.
+CHART_REFS_WITHOUT_CYCLIC_AQ = True
 DOCS_EXAMPLES = REPO / "web" / "docs" / "examples"
 #: The sources the usage pages show: crates/nc-capi/examples/roundtrip.c is built
 #: and run by tools/ci/capi_check.sh, the Rust example by the workspace tests.
@@ -379,6 +384,8 @@ def cbr_command(family: str) -> str | None:
         return None  # ffmpeg with a GPU encoder: described in the method, not a CPU command
     argv = chart_family(family).command(EXAMPLE_CLIP, DEFAULT_FRAMES, EXAMPLE_INTRA_PERIOD,
                                         EXAMPLE_OUTPUT, None, kbps=EXAMPLE_KBPS)
+    if CHART_REFS_WITHOUT_CYCLIC_AQ:
+        argv = [a for a in argv if a != RT_CYCLIC_AQ]
     return " ".join(argv)
 
 
@@ -830,7 +837,11 @@ def chart_data() -> dict:
     sample_views = [qp for qp in SAMPLE_QP_VIEWS if shown(qp.clipset)]
     views += [v for v in (fixed_qp_view(), *map(sample_qp_view, sample_views)) if v]
     plan = json.loads((RESULTS / TIMING_PLAN).read_text())
-    timing = timing_commands(plan)
+    # The plan is the next timing's: its commands describe the published speeds only when
+    # the published records timed the same mode (2026-12-01: the pages showed the plan's CBR
+    # commands as "the same CBR mode" beside speeds timed at fixed QP).
+    published = timed_on(cbr_timing()["x86"])
+    timing = timing_commands(plan) if plan.get("rate_mode") == published["rate_mode"] else {}
     families = sorted({f for v in views for f in v["values"]})
     points = {}
     for family in families:
@@ -872,7 +883,7 @@ def chart_data() -> dict:
                     "height": EXAMPLE_CLIP.height, "fps": EXAMPLE_CLIP.fps},
         "timing_clips_kbps": plan["clips"], "timing_frames": plan["frames"],
         # what the published speed records actually timed (the plan above is the next timing's)
-        "timed_on": timed_on(cbr_timing()["x86"]),
+        "timed_on": published,
         "other_tools": other_tool_versions(),
     }
 

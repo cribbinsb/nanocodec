@@ -321,14 +321,14 @@ reconstruct, entropy-code), filters the frame and returns the packet. Default
 methods let a codec opt out of capabilities it does not have (temporal
 layers, long-term references, intra-leaf costs).
 
-| Codec | Profile and tools (encoder) | Decoder |
+| Codec | Profile and tools (encoder) | Decoder (suites passed and every gap: [FAQ](FAQ.md#conformance)) |
 |---|---|---|
-| H.264 (`nc-h264`) | High, CABAC; 16x16 to 8x8 inter partitions, intra 4x4/16x16, 8x8 transform; quarter-sample MC; trellis; deblocking | progressive CB/Main/High/High 10: 110/190 official H.264.1 streams; not yet interlace (field, MBAFF), sizes above level 5.2 |
-| HEVC (`nc-hevc`) | Main; CTU 64, 2Nx2N CUs 8–64 (NxN intra at 8x8), angular intra, merge/AMVP/TMVP, transform trees to 4x4 with DST; deblocking + SAO edge offset | Main / Main 10 / Main Still Picture, MD5-exact on the official JCT-VC HEVC_v1 suite (147/147); no known gap |
-| AV1 (`nc-av1`) | Main 8-bit 4:2:0; SB64 with square and rectangular partitions; directional intra with angle deltas, filter intra, CfL; single-reference inter plus LTR slot; adaptive CDFs; trellis on P frames; deblocking + CDEF | Main 8/10-bit: libaom test vectors 242/242 (not an official suite); not yet: quantizer matrices, loop-filter deltas, segment features other than the quantizer, mixed lossless segments, odd sizes, switch frames |
-| VP9 (`nc-vp9`) | Profile 0; 64x64 to 8x8 partitions, DC intra, single-reference inter, transforms to 32x32, deblocking | profiles 0 and 2: libvpx test vectors 305/305 (no official suite); not yet profiles 1 and 3 |
-| AV2 (`nc-av2`) | 8-bit 4:2:0 I/P; intra modes except CfL, skip, quarter-pel motion | 8-bit single-tile AVM v1.0.0 streams (30/30 foreign, no suite); not yet 10-bit, monochrome, tiles, reference scaling |
-| VVC (`nc-vvc`) | 8-bit 4:2:0 quadtree, 67 intra modes, skip/merge/AMVP, DCT-II, deblocking + SAO | Main 10: 226/283 official H.266.1 streams; not yet: reserved NAL types and layer ids above 0 ignored |
+| H.264 (`nc-h264`) | High, CABAC; 16x16 to 8x8 inter partitions, intra 4x4/16x16, 8x8 transform; quarter-sample MC; trellis; deblocking | Baseline to High 4:4:4 Predictive, 8 to 14 bits, progressive and interlaced |
+| HEVC (`nc-hevc`) | Main; CTU 64, 2Nx2N CUs 8–64 (NxN intra at 8x8), angular intra, merge/AMVP/TMVP, transform trees to 4x4 with DST; deblocking + SAO edge offset | Main / Main 10 / Main Still Picture and the range extensions |
+| AV1 (`nc-av1`) | Main 8-bit 4:2:0; SB64 with square and rectangular partitions; directional intra with angle deltas, filter intra, CfL; single-reference inter plus LTR slot; adaptive CDFs; trellis on P frames; deblocking + CDEF | Main, High and Professional; not large-scale tile decoding |
+| VP9 (`nc-vp9`) | Profile 0; 64x64 to 8x8 partitions, DC intra, single-reference inter, transforms to 32x32, deblocking | profiles 0 to 3 |
+| AV2 (`nc-av2`) | 8-bit 4:2:0 I/P; intra modes except CfL, skip, quarter-pel motion | AVM v1.0.0 draft: 8 and 10 bits, 4:2:0 and 4:0:0; not yet 4:2:2, 4:4:4, extended layers |
+| VVC (`nc-vvc`) | 8-bit 4:2:0 quadtree, 67 intra modes, skip/merge/AMVP, DCT-II, deblocking + SAO | single layer: Main 10, Main 10 4:4:4, 12-bit range extensions |
 
 Each backend keeps its own reconstructed references, since reconstruction
 differs per codec. Per-codec detail and supported subsets live in each

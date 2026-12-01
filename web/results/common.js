@@ -98,6 +98,14 @@ export function measuredNote(caption, bufferNote = null) {
 }
 
 /** Report a page that could not load its data, instead of failing silently. */
+// What the published speed records timed (chart.timed_on): a fixed-QP run or the CBR quality encodes.
+export function timedOn(t) {
+  if (t.rate_mode === 'qp') {
+    return `Speed is measured at a fixed quantizer near the ${t.rung_kbps} kbps rung on ${t.clips} development clips of ${t.frames} frames, which a CBR encode costs our encoders slightly more than.`;
+  }
+  return `Speed is timed on the CBR quality encodes themselves: ${t.encodes} encodes of ${t.clips} clips, ${t.frames} frames each.`;
+}
+
 export function fail(container, error) {
   container.replaceChildren(el('p', { class: 'disclaimer', role: 'alert' },
     `Could not load the results data (${error.message}). `,

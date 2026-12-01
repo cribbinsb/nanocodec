@@ -101,8 +101,22 @@ function highest(data, arm) {
   return Math.max(...data.cost.rows.map((r) => r.at_target[arm].max));
 }
 
+/** The highest peak at the stream's own rate of one arm of the cost measurement. */
+function highestOwn(data, arm) {
+  return Math.max(...data.cost.rows.map((r) => r.at_own_rate[arm].max));
+}
+
+/** The range of one arm's 95th-percentile peak at the target in the cost measurement. */
+function p95Range(data, arm) {
+  const values = data.cost.rows.map((r) => r.at_target[arm].p95);
+  return `${peak(Math.min(...values))}–${peak(Math.max(...values))}`;
+}
+
 function position(data, root) {
   const p = data.position;
+  const v = data.views.find((x) => x.view === state.view);
+  const bounded = Object.keys(v.rows).filter((f) => !isOurs(f) && !data.unbounded.includes(f));
+  const refP95 = bounded.map((f) => v.rows[f].target_p95);
   root.querySelector('.position').replaceChildren(
     el('li', {}, el('strong', {}, `Up to ${p.release_before}: `),
       `nanocodec treated its buffer as a target: a frame was re-coded only when it would leave more than ${p.ceiling_before} `
@@ -110,19 +124,21 @@ function position(data, root) {
       + 'loosest buffer of the encoders with a buffer setting (the table above), which is worth quality in a short window.'),
     el('li', {}, el('strong', {}, `From ${p.release}: `),
       `the default re-codes any frame that would leave more than ${p.ceiling} buffers queued (${p.parameter}) and caps a key `
-      + `frame at ${p.key_cap} of a buffer (${p.key_parameter}). That is about where SVT-AV1, libaom, libvpx and x264 are on `
-      + `their worst points in the table above. Measured at the target, our highest peak in the measurement below is `
-      + `${peak(highest(data, 'ceiling'))} buffers; measured at our own rate, a stream that ends under its target fills higher `
-      + '(the table below), as the references\' do.'),
+      + `frame at ${p.key_cap} of a buffer (${p.key_parameter}). Measured at the target, our 95th-percentile peak in the `
+      + `measurement below is ${p95Range(data, 'ceiling')} buffers and our highest ${peak(highest(data, 'ceiling'))}; the references `
+      + `with a buffer setting use less of theirs on most points (95th-percentile peaks at the target of `
+      + `${peak(Math.min(...refP95))}–${peak(Math.max(...refP95))} buffers on ${v.title}, the table above). Measured at our own `
+      + 'rate, a stream that ends under its target fills higher (the table below), as the references\' do.'),
     el('li', {}, el('strong', {}, 'Strict mode: '),
       `${p.strict_flag} (the C API's ${p.strict_c_field}) re-codes any frame that would leave more than ${p.strict_ceiling} `
-      + `buffer queued, for a receiver that needs a hard VBV (highest peak at the target below: ${peak(highest(data, 'strict'))}).`),
+      + `buffer queued, for a receiver that needs a hard VBV: its highest peak at the target below is `
+      + `${peak(highest(data, 'strict'))} buffers, and at a stream's own rate up to ${peak(highestOwn(data, 'strict'))}.`),
     el('li', {}, el('strong', {}, 'Why a ceiling, not a rule that drops points: '),
       'the charts could instead leave out every point that breaks a buffer limit. That would make the comparison depend on '
       + 'which encoder loses which points, a selection that can favour one side, so every point stays on its curve and we '
       + 'hold our own buffer instead.'),
     el('li', {}, el('strong', {}, 'What it costs: '), data.cost_sentence,
-      ` The CBR charts will be re-measured on ${p.release}.`),
+      ` The CBR charts on these pages were measured before ${p.release}, with the earlier buffer.`),
   );
   costTable(data, root);
 }

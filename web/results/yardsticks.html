@@ -39,10 +39,10 @@
           <tr><td>Native encode speed per preset, Arm and x86</td><td>x264, x265, SVT-AV1, libaom, libvpx and openh264 at their real-time settings, on the same machines (references timed in earlier sessions than ours; see the method page); NVENC for scale</td></tr>
           <tr><td>H.264 and HEVC decode</td><td>FFmpeg's decoders</td></tr>
           <tr><td>AV1 decode</td><td>dav1d (VideoLAN), through libavcodec, timed in process</td></tr>
-          <tr><td>VP9 decode</td><td>FFmpeg's VP9 decoder, timed in process (vpxdec has no in-process harness yet)</td></tr>
-          <tr><td>VVC decode</td><td>FFmpeg's VVC decoder, timed in process (VVdeC has no in-process harness yet)</td></tr>
-          <tr><td>AV2 decode</td><td>avmdec, the research reference decoder (not built for speed)</td></tr>
-          <tr><td>WebAssembly decode and encode</td><td>the official single-thread ffmpeg.wasm <span class="version">0.12.10</span> (a weak yardstick: FFmpeg <span class="version">5.1.4</span> built without its hand-written SIMD kernels, and with no AV1 or VVC decoder)</td></tr>
+          <tr><td>VP9 decode</td><td>libvpx (vpxdec's library), with FFmpeg's VP9 decoder beside it, both timed in process</td></tr>
+          <tr><td>VVC decode</td><td>VVdeC, with FFmpeg's VVC decoder beside it, both timed in process</td></tr>
+          <tr><td>AV2 decode</td><td>AVM (avmdec's library), the research reference decoder (not built for speed), with dav2d (with its assembly) beside it, both timed in process</td></tr>
+          <tr><td>WebAssembly decode and encode</td><td>the official single-thread ffmpeg.wasm <span class="version">0.12.10</span> (a weak yardstick: FFmpeg <span class="version">5.1.4</span> built without its hand-written SIMD kernels, and with no AV1, VVC or AV2 decoder)</td></tr>
           <tr><td>Colour conversion and the demo's display path</td><td>libyuv</td></tr>
           <tr><td>Time to the first packet, memory</td><td>the same reference encoders and decoders, measured the same way</td></tr>
         </tbody>
@@ -52,8 +52,9 @@
     <ul>
       <li>Every decoder and encoder runs with one thread, including the references, which are normally run
         multi-threaded and are faster that way.</li>
-      <li>x86 encode times come from a rented AWS c8a.large (AMD EPYC 9R45), one session per batch of points;
-        ours are scaled per clip to an earlier session's x264 <code>medium</code> time, so points of different
+      <li>Encode times come from three rented AWS machines, an AMD Zen 5 (c8a.large), an AMD Zen 3 without
+        AVX-512 (c6a.large) and a Graviton4 (c8g.large), one session per batch of points; ours
+        are scaled per clip to an earlier session's x264 <code>medium</code> time, so points of different
         sessions share one axis. The Jetson runs on one core at a locked clock.</li>
       <li>Our decoders are first checked to produce the same pictures as the reference decoder on every
         third-party stream used.</li>
@@ -62,7 +63,7 @@
     <h2>Read the measurements</h2>
     <ul>
       <li><a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/competitor-yardsticks.md">Speed claims against independent yardsticks</a>: every claim, its yardstick, the measurements and the worst gaps.</li>
-      <li><a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/decoder-speed-2026-11-23/README.md">Decoder speed</a>: our decoders against FFmpeg and dav1d, timed in process on x86, natively and in the browser (2026-11-23).</li>
+      <li><a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/decoder-speed-2026-11-23/README.md">Decoder speed</a>: our decoders against FFmpeg, dav1d, libvpx, VVdeC, AVM and dav2d, timed in process on x86 and on the Jetson, and in the browser against ffmpeg.wasm (2026-11-23).</li>
       <li><a href="speed.html">Speed</a>: the encode, browser, decoder and hardware tables, generated from the repository's data.</li>
     </ul>
     <p>We thank the FFmpeg, dav1d, libvpx, VVdeC, AVM, libyuv, x264, x265, SVT-AV1, libaom and openh264 projects:

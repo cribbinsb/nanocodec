@@ -7,7 +7,7 @@ import {
 } from './common.js';
 
 const TUNED_ZERO = 'x264-medium~psnr';
-const PRESET_ORDER = ['Slow', 'Medium', 'Fast', 'Faster', 'Veryfast'];
+const PRESET_ORDER = ['Veryslow', 'Slower', 'Slow', 'Medium', 'Fast', 'Faster', 'Veryfast'];
 const state = { zero: TUNED_ZERO, metric: 'j' };
 
 function views(data) {

@@ -5,7 +5,9 @@
 // and the hardware encoders
 // (data/hardware.json).
 import { drawRatioBars } from './chart.js';
-import { CODEC_NAMES, control, el, fail, fps, loadData, measuredNote, pct, ratio, segmented, sources, table } from './common.js';
+import {
+  CODEC_NAMES, control, el, fail, fps, loadData, measuredNote, pct, ratio, segmented, sources, table, timedOn,
+} from './common.js';
 
 const SPEED_VIEW = 'fresh-psnr'; // every view carries the same timing record
 
@@ -98,7 +100,6 @@ function decoders(native, browser, root) {
 function wasmEncode(data, root) {
   // Speed only: these encodes have no quality measure of their own (data/wasm-yardstick.json).
   const ours = (r) => r.module !== 'ffmpeg.wasm';
-  root.querySelector('.wasm-encode-chart').replaceChildren();
   root.querySelector('.wasm-encode-table').replaceChildren(table([
     { label: 'Encoder', cell: (r) => [el('span', { class: `swatch ${ours(r) ? 'ours' : 'ref'}` }), r.label] },
     { label: 'Module', cell: (r) => (ours(r) ? 'ours' : 'ffmpeg.wasm, --disable-asm') },
@@ -114,7 +115,9 @@ function hardware(data, root) {
     { label: 'BD-J vs x264 medium', num: true, cell: (r) => pct(r.j) + (r.chained ? ' ‡' : '') },
     { label: 'Aggregate fps', num: true, cell: (r) => `${fps(r.fps_aggregate)} (${r.aggregate_streams} streams)` },
     { label: 'One-stream fps', num: true, cell: (r) => fps(r.fps_1stream) },
-  ], data.rows), el('p', { class: 'note' }, '‡ one clip chained through an intermediate encoder (no direct overlap with the zero line).'),
+  ], data.rows), ...(data.rows.some((r) => r.chained)
+    ? [el('p', { class: 'note' }, '‡ some clips chained through an intermediate encoder (no direct overlap with the zero line).')]
+    : []),
   measuredNote(data.measured.caption), sources(data.source));
 }
 
@@ -124,6 +127,7 @@ async function main() {
     const [chart, wasmData, dec, browser, hw] = await Promise.all([
       loadData('chart'), loadData('wasm'), loadData('decoders'), loadData('wasm-yardstick'), loadData('hardware')]);
     encode(chart, root);
+    root.querySelector('.timed-on').textContent = timedOn(chart.timed_on);
     wasm(wasmData, root);
     wasmEncode(browser, root);
     root.querySelector('.decoder-controls').append(control('Platform', segmented('Platform',

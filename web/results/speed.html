@@ -33,8 +33,7 @@
     established ones.</p>
   <div id="speed">
     <h2 id="encode">Encode, one core</h2>
-    <p class="prose">Encode CPU time per frame at 720p, one thread, at a fixed quantizer chosen for each encoder to
-      land near the chart's middle rung on three development clips; real-time CBR costs our encoders slightly more.
+    <p class="prose">Encode CPU time per frame at 720p, one thread. <span class="timed-on"></span>
       The Jetson core's clock is locked; on x86 (a rented AMD EPYC 9R45, Zen 5, and a rented AMD EPYC 7R13, Zen 3,
       which has no AVX-512, so every encoder runs its AVX2 code) and on server Arm (a rented AWS Graviton4, Neoverse
       V2) each run is paired with an x264 run in the same round, one pair at a time. Our times are then scaled per
@@ -58,10 +57,6 @@ measured on.</p>
       clip and were not scored, so no quality is shown for them. <strong>ffmpeg.wasm <span class="version">0.12.10</span> is FFmpeg <span class="version">5.1.4</span>
       built with <code>--disable-asm</code></strong>: the compiler emits WASM SIMD128, but x264's and FFmpeg's
       hand-written SIMD kernels are off, so it is a weak yardstick for what a hand-vectorised port would reach.</p>
-    <div class="chart-card">
-      <div class="chart wasm-encode-chart"></div>
-      <div class="tooltip" role="tooltip" hidden></div>
-    </div>
     <div class="wasm-encode-table"></div>
     <h2 id="decoders">Decoders against the established ones</h2>
     <p class="prose">Our decoders' time per frame, natively on one x86 core (AWS c8a.large, AMD EPYC 9R45) and on

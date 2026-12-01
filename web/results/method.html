@@ -98,8 +98,7 @@
     </ul>
     <h2 id="machines">Machines</h2>
     <ul class="machines"></ul>
-    <p>Speed is measured at a fixed quantizer near the middle rung on three development clips, which a CBR
-      encode costs our encoders slightly more than. The x86 machine is a rented AMD EPYC 9R45 (Zen 5; its SIMD extensions are listed under Machines),
+    <p><span class="timed-on"></span> The x86 machine is a rented AMD EPYC 9R45 (Zen 5; its SIMD extensions are listed under Machines),
       timing one encode pair at a time on a core of its own. Our times there are scaled per clip to an earlier
       session's x264 medium time (the raw times are kept in the timing file), and the references keep their own
       earlier sessions' times, so points from different sessions share one axis. The timing clips are not the
@@ -107,14 +106,15 @@
     <h2 id="versions">Builds and versions</h2>
     <div class="versions"></div>
     <h2 id="commands">Command lines</h2>
-    <p>Each encoder's real-time CBR command at the example rung (the harness writes these; tool paths shortened
-      to program names), and the fixed-QP command its speed was timed with.</p>
+    <p>Each encoder's real-time CBR command at the example rung, as the charts' points were coded (the harness
+      writes these; tool paths shortened to program names).</p>
     <div class="commands"></div>
     <h2 id="window">Window length</h2>
     <p>The headline windows are 150 frames with one key frame (5 s at 30 fps), and our presets were tuned on such
-      windows. A short window favours an encoder that invests in its first key frame, as ours do. The same build
-      was therefore also measured over 600 frames with a key frame every 10 s, on held-out sources long enough
-      for it. In brackets, 95% bootstrap intervals.</p>
+      windows. A short window favours an encoder that invests in its first key frame, as ours do. One build was
+      therefore measured both ways, over 150 frames and over 600 frames with a key frame every 10 s, on held-out
+      sources long enough for it; it is an earlier build than the charts' (named under the table). In brackets,
+      95% bootstrap intervals.</p>
     <div class="controls window-controls"></div>
     <div class="window"></div>
   </div>

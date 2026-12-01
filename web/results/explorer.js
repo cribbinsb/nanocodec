@@ -124,7 +124,7 @@ function detail(data, view, family) {
     v.iqr && v.iqr[0] !== null && family !== view.zero ? ['Per-clip spread (J)', `${pct(v.iqr[0])} to ${pct(v.iqr[1])} (interquartile)`] : null,
     v.clips_scored ? ['Clips scored', String(v.clips_scored)] : null,
     v.rate_points ? ['Rate checks (same rule for every encoder)', `${v.over_buffer_points}/${v.rate_points} points over one buffer, ${v.over_target_points} more than 10% over target (kept on their curves)`] : null,
-    v.rate_invalid_points ? ['Rate-invalid points (old rule)', `${v.rate_invalid_points} (kept on their curves)`] : null,
+    v.rate_invalid_points ? ['Rate-invalid points (earlier rate rule)', `${v.rate_invalid_points} (kept on their curves)`] : null,
     v.chained ? ['Chained clips', `${v.chained} (through one intermediate encoder)`] : null,
     ['Encode speed', PLATFORMS.filter((m) => v.fps[m]).map((m) => `${fps(v.fps[m])} fps on one ${PLATFORM_LABELS[m]}`).join(', ') || 'not timed'],
   ].filter(Boolean);
@@ -378,7 +378,9 @@ function controls(data, root) {
     control('Rate mode', segmented('Rate mode', [
       { value: 'cbr', label: 'CBR' }, { value: 'qp', label: 'Fixed QP' },
     ], state.mode, (v) => { state.mode = v; state.metric = DEFAULT_METRIC[v]; rerender(); })),
-    control('Metric', withData('metric', segmented('Metric', Object.keys(SHORT).map((m) => ({ value: m, label: SHORT[m] })),
+    // only the metrics some view has (a metric no chart records yet would be a dead button)
+    control('Metric', withData('metric', segmented('Metric', Object.keys(SHORT)
+      .filter((m) => data.views.some((v) => v.metrics.includes(m))).map((m) => ({ value: m, label: SHORT[m] })),
       state.metric, (v) => { state.metric = v; rerender(); }))),
     control('Speed on', withData('platform', segmented('Platform', [
       { value: 'jetson', label: 'Jetson (Arm)' }, { value: 'x86', label: 'x86 (Zen 5)' },
