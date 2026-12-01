@@ -244,7 +244,6 @@ rate.key_cap_buffer_still = 0.8
 # 2026-11-29 on the 11-23 baseline. Timed dev screen (12 clips, CBR ladder, c8i / c8g, k from
 # nceval.front_k): dJ -0.25 / -0.25 %, dCPU -1.45 / -1.44 %, score -1.08 / -1.07.
 adapt.quarter = 1
-adapt.quarter_target = 0.02
 decision.subpel_quarter_predict = 2
 # The Default's 2026-11-29 replays not taken here (not screened, or rejected;
 # docs/analysis/remediation-2026-11-28.md, AV1 replay chain): the 11-23 values.

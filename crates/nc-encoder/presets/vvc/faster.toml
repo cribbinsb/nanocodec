@@ -109,8 +109,9 @@ planner.depth_removal_th_16_8 = 50
 # +0.05 %; L3 (78 clips, dCPU -2.0 % at k 0.6) J -1.10 % [-1.29, -0.90]
 # BETTER; fixed-QP lens Weighted / J -6.9 / -16.5 -> -6.7 / -16.3.
 adapt.subpel = 1
-adapt.rank = 1
-adapt.probe = 1
+# adapt.rank and adapt.probe dropped 2026-12-01 (docs/analysis/adaptive-thresholds-2026-12-01.md):
+# the exact-rank margin is 1.0 (it prunes nothing) and the integer-probe gate 0 here, so they
+# had nothing to scale (streams identical).
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0

@@ -2717,10 +2717,10 @@ impl<B: CodecBackend> Encoder<B> {
         self.last_relative_quantizer = Some(relative_quantizer);
         self.structure.observe_quantizer(relative_quantizer);
         if !key
-            && let (Some(motion), Some(search)) = (motion, self.search_config(role))
+            && let Some(motion) = motion
             && self.decision_scratch.evidence.gathers(Tool::Motion)
         {
-            record_motion_evidence(motion, &search, &mut self.decision_scratch.evidence);
+            record_motion_evidence(motion, &mut self.decision_scratch.evidence);
         }
         if let (Some(control), false) = (self.threshold_control.as_mut(), key) {
             control.observe(
@@ -5881,17 +5881,16 @@ fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> Q
 }
 
 /// The motion search's band evidence (`threshold_control.rs`, `adapt.motion`):
-/// each superblock that searched past the one-position exit `search` set is a
-/// run when the zero-vector SAD per sample the gates judged was just above that
-/// exit, and a win
-/// when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of the
-/// zero vector's SAD, which the exit would have kept.
-fn record_motion_evidence(
-    motion: &MotionAnalysis,
-    search: &SearchConfig,
-    evidence: &mut FrameEvidence,
-) {
-    let threshold = search.gates.one_position_per_pixel;
+/// each superblock that searched past its one-position exit is a run when the
+/// zero-vector SAD per sample the gates judged was just above that exit, and a
+/// win when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of
+/// the zero vector's SAD, which the exit would have kept. The exit is the one
+/// the superblock was judged against ([`SbStats::one_position_gate`]): with
+/// the zero-gate shifts (H.264, HEVC, VVC) it differs per superblock from the
+/// configured one.
+///
+/// [`SbStats::one_position_gate`]: nc_analysis::motion::SbStats::one_position_gate
+fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut FrameEvidence) {
     for stats in motion.sb.cells() {
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
             continue;
@@ -5901,7 +5900,7 @@ fn record_motion_evidence(
         evidence.record_above(
             Tool::Motion,
             stats.gated_per_pixel,
-            threshold,
+            stats.one_position_gate,
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );
     }

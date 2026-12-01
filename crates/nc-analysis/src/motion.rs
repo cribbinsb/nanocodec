@@ -383,6 +383,11 @@ pub struct SbStats {
     /// The zz SAD per pixel the gates judged: the SB average, or its worst
     /// cell's ([`GateCell`]).
     pub gated_per_pixel: f32,
+    /// The one-position exit `gated_per_pixel` was judged against: the
+    /// configured exit times this superblock's zero-gate shift
+    /// (`analysis.zero_gate_shift_*`, the gate network), so that what the
+    /// exit decided can be told apart afterwards (`adapt.motion`'s band).
+    pub one_position_gate: f32,
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
     /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
     pub me_dist: [u32; 4],
@@ -826,6 +831,7 @@ impl SbSearchContext<'_, '_> {
             zz_sad,
             search,
             gated_per_pixel: gated,
+            one_position_gate: gates.one_position_per_pixel,
             me_dist: best.me_dist(),
             cost_variance_8x8: best.cost_variance_8x8(),
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),

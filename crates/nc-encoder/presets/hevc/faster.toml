@@ -130,7 +130,8 @@ decision.refine_cheap_min_lambdas = 0.05
 # BETTER; fixed-QP lens Weighted / J +17.4 / +4.8 -> +16.2 / +3.4.
 adapt.subpel = 1
 adapt.rank = 1
-adapt.probe = 1
+# adapt.probe dropped 2026-12-01 (docs/analysis/adaptive-thresholds-2026-12-01.md): the
+# integer-probe gate is 0 here, so it had nothing to scale (streams identical).
 # Whole-CU pricing of intra leaves (Default, 2026-11-19) was not screened here.
 decision.cu_price_intra_lambdas = 0
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default

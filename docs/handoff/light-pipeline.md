@@ -244,6 +244,13 @@ x1.07 new Fast's time) is not closed by re-mixing existing levers.
 
 ## Adaptive tool thresholds (branch `adaptive-thresholds`, 2026-11-17)
 
+**Current state (2026-12-01): `docs/analysis/adaptive-thresholds-2026-12-01.md`.** Live at AV1
+veryfast (quarter) and faster (six tools), HEVC faster (subpel, rank) and VVC fast / faster
+(subpel); HEVC fast had no live tool and its lines are gone. The motion band now uses each
+superblock's shifted exit (`SbStats::one_position_gate`). Depth, rank and motion sit at a bound
+on most clips (stale targets). Free numbers and the proposed H.264 / AV2 / AV1 screens are
+there; the sections below are the 11-17 history.
+
 Owner direction (2026-11-17): carry the frame-role line further. (1) Non-base frames may drop
 tools of the preset that earn little, paying for richer base frames. (2) Instead of on/off, move
 each gated tool's threshold by what the encoder observes while coding: per tool and per clip, how

@@ -335,3 +335,21 @@ fn a_small_mover_on_a_still_background_is_searched() {
             .all(|&(col, row)| fine.get(col, row).mv == Mv::ZERO)
     );
 }
+
+#[test]
+fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x + 2.0, y));
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut search = SearchConfig::default();
+    let configured = search.gates.one_position_per_pixel;
+    // A bias of +0.5 scales every zero-vector gate by 1.5 (no features).
+    search.zero_gate_shift = nc_analysis::linear_threshold::LinearThreshold::new(0.5, [0.0; 2]);
+    analyzer.set_search_config(search);
+    analyzer.analyze(&first);
+    let analysis = analyzer.analyze(&second).clone();
+    let motion = analysis.motion.as_ref().unwrap();
+    for stats in motion.sb.cells() {
+        assert!((stats.one_position_gate - 1.5 * configured).abs() < 1e-6);
+    }
+}

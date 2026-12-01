@@ -219,7 +219,6 @@ adapt.motion = 1
 # score -0.46 / -0.59.
 adapt.depth = 1
 adapt.quarter = 1
-adapt.quarter_target = 0.02
 decision.subpel_quarter_predict = 2
 # The zero-vector gates judge each superblock's worst 16x16 cell (f4d740dc2; the value maps
 # 16..63 to the 16x16 cell). Timed dev screen on top of the above (c8i / c8g): dJ -0.06 / -0.06 %,

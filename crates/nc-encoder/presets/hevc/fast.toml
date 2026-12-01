@@ -153,17 +153,10 @@ planner.split_rate_factor = 2.2625
 effort.regular_fraction = 0.174
 effort.light_nonbase_only = 1
 
-# Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md
-# "Adaptive tool thresholds"): the sub-pel seed gate and the exact-rank
-# margin (the light values above) move per clip and frame role towards
-# the engine's target win rates. Against HEVC Fast (draw 2026-11-17): x86
-# callgrind x0.980 (chart clips, CBR 600); L1 quality J +0.23 %; L3 (78
-# clips, dCPU -2.0 % at k 0.6) J -1.12 % [-1.39, -0.86] BETTER (the L1
-# drone-class guard clears at L3); fixed-QP lens Weighted / J -6.0 / -15.5
-# unchanged.
-adapt.subpel = 0
-adapt.rank = 1
-adapt.probe = 1
+# No adaptive tool thresholds (2026-12-01, docs/analysis/adaptive-thresholds-2026-12-01.md):
+# the 2026-11-17 adoption adapted the light seed gate and exact-rank margin, but since the
+# base-only split the seed controller is off here and both margins are 0 and the probe gate 0,
+# so adapt.rank and adapt.probe had nothing to scale (streams identical without them).
 # Whole-CU pricing of intra leaves (Default, 2026-11-19) was not screened here.
 decision.cu_price_intra_lambdas = 0.0032
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default

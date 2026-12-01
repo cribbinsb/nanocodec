@@ -2020,11 +2020,14 @@ param_group! {
             "share of superblocks just above the one-position exit whose search must find a 64x64 prediction clearly better than the zero vector for the exits to stay where they are: higher searches fewer superblocks (faster)",
         refine: 0.0, [0.0, 1.0],
             "1 adapts the gate below which the bilinear ranking does not refine its winner (`decision.winner_refine_gate_scale`; the codecs and rungs that rank on bilinear predictions) per clip and frame role",
-        refine_target: 0.01, [0.0, 1.0],
+        // The refine and quarter targets are the values every rung that ran them was screened
+        // at (adapt.refine: H.264 veryfast, VP9 faster; adapt.quarter: AV1 veryfast, faster),
+        // so they are the engine's (docs/analysis/adaptive-thresholds-2026-12-01.md).
+        refine_target: 0.02, [0.0, 1.0],
             "share of the cost of the winners just above that gate that their refinement must save for the gate to stay where it is: higher refines fewer winners (faster)",
         quarter: 0.0, [0.0, 1.0],
             "1 switches the sub-sample walk's quarter stage after a half stage that did not move (`decision.subpel_walk` above 0) per clip and frame role between running it and the step the half stage's costs predict (`decision.subpel_quarter_predict`; 0: no step)",
-        quarter_target: 0.005, [0.0, 1.0],
+        quarter_target: 0.02, [0.0, 1.0],
             "share of the cost of the refinements whose half stage did not move that the quarter stage must save over its cheap alternative to keep running: higher runs it on fewer clips (faster)",
         probe_period: 8.0, [1.0, 256.0],
             "while a switched tool's cheap alternative runs, one opportunity in this many runs the tool itself as a probe: lower notices sooner that the tool pays again, saves less",
