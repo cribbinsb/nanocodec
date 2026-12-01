@@ -59,6 +59,7 @@ mod recycle;
 mod rng;
 mod sample;
 mod shown;
+mod source;
 #[cfg(feature = "analysis")]
 pub mod stream_stats;
 mod view;
@@ -77,4 +78,5 @@ pub use recycle::PictureRecycler;
 pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
+pub use source::{Source, SourceEdges, SourcePlane};
 pub use view::{PlaneView, PlaneViewMut, copy_row};

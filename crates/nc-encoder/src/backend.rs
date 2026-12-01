@@ -29,7 +29,7 @@
 //! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
 //! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
@@ -571,7 +571,7 @@ pub trait CodecBackend {
     /// when the backend cannot price it.
     fn pair_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         references: [&Picture; 2],
         block: &Block,
         (first_mv, pair): (Mv, ReferenceChoice),
@@ -1035,7 +1035,7 @@ pub trait CodecBackend {
     /// a backend can reuse its coefficient scratch; it must not change coded
     /// state. `None` exactly when [`CodecBackend::supports_intra_leaf_cost`]
     /// is false (the default).
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &Source<'_>, block: &Block) -> Option<f32> {
         let _ = (source, block);
         None
     }
@@ -1048,7 +1048,7 @@ pub trait CodecBackend {
     /// (the default) without such an estimate.
     fn inter_leaf_cost(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         mv: Mv,
@@ -1085,7 +1085,7 @@ pub trait CodecBackend {
     /// intra to the ranking's own test.
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
@@ -1101,7 +1101,7 @@ pub trait CodecBackend {
     /// coded state. `None` (the default) without such a pricing.
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -1124,7 +1124,7 @@ pub trait CodecBackend {
     /// coded it: squared error of every plane (chroma weighted as the
     /// codec's rate-distortion decisions weigh it) plus
     /// [`CodecBackend::lambda`] times its estimated bits.
-    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    fn cu_trial_cost(&mut self, block: &Block, source: &Source<'_>, recon: &Picture) -> f32 {
         let _ = (block, source, recon);
         f32::INFINITY
     }
@@ -1157,7 +1157,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
         let _ = (block, decision, source, recon);
@@ -1204,7 +1204,7 @@ pub trait CodecBackend {
     /// weighted as in [`CodecBackend::cu_trial_cost`]) plus
     /// [`CodecBackend::lambda`] times the estimated bits of its partition
     /// flags and CUs.
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
         let _ = (source, recon);
         f32::INFINITY
     }
@@ -1234,7 +1234,7 @@ pub trait CodecBackend {
     /// [`CodecBackend::node_trial_cost`] combines them (`None` where the
     /// backend does not split it): what a learned gate reads after the first
     /// candidate (`labels.rs`).
-    fn node_trial_parts(&mut self, source: &Picture, recon: &Picture) -> Option<NodeTrialParts> {
+    fn node_trial_parts(&mut self, source: &Source<'_>, recon: &Picture) -> Option<NodeTrialParts> {
         let _ = (source, recon);
         None
     }
@@ -1308,7 +1308,7 @@ pub trait CodecBackend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -1388,7 +1388,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     );
@@ -1405,7 +1405,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         primary_reference: &Picture,
         secondary_reference: &Picture,
         recon: &mut Picture,
@@ -1434,7 +1434,7 @@ pub trait CodecBackend {
     /// for filters whose strength the encoder chooses by measuring
     /// distortion (AV1 CDEF). The default ignores the source and calls
     /// `loop_filter_frame`.
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+    fn filter_frame(&mut self, source: &Source<'_>, recon: &mut Picture) {
         let _ = source;
         self.loop_filter_frame(recon);
     }
