@@ -137,7 +137,7 @@ So depth, rank and motion have targets (or win definitions) that the evidence no
 anywhere: they act as fixed offsets. Re-targeting them is a per-tool change for the paid screen,
 not done here.
 
-## 5. Proposed uniform setup and its screen
+## 5. Proposed uniform setup and its screen (screened: section 6)
 
 One controller configuration (engine `adapt.*` defaults: band 2, step 1.25, hysteresis 1.5,
 period 4, min_runs 64, bounds 0.5-4; targets the engine's), presets differing only in which
@@ -155,3 +155,23 @@ At the guide's $0.4-0.7 per arm coded at 64 clips on both chips (veryfast cheape
 arms are about $2.5-4 and 20-30 min on warm pools. Not launched: they need the coordinator's
 approval. Lower priority, not proposed: AV1 fast `adapt.motion` (-0.17), VP9 (no tool clears
 its rung), HEVC / VVC medium (all positive).
+
+## 6. The adoption screens (2026-12-01, approved by the owner)
+
+`nceval.quick` at d2ff46a62, draw 2026-12-01, both chips (score c8i / c8g; box spend about
+$0.20 over all six arms; the PC crash at 07:42 interrupted the drivers, finished with `--resume`):
+
+| arm | rung | clips | dJ | dCPU | score | verdict |
+|---|---|---:|---:|---:|---:|---|
+| `adapt.motion` + `adapt.refine` | H.264 veryfast | 16 | -0.04 % | +1.09 / +1.24 % | +0.34 / +0.39 | does not improve |
+| | H.264 faster | 16 | +0.11 % | +1.05 / +0.92 % | +0.41 / +0.37 | does not improve |
+| | H.264 fast | 16 | -0.10 % | +0.80 / +0.65 % | +0.12 / +0.08 | does not improve |
+| `adapt.depth` + `motion` + `quarter` | AV2 faster | 60 | -0.33 % | -0.10 / +0.09 % | -0.35 [-0.55, -0.16] / -0.32 [-0.54, -0.11] | **IMPROVES**, landed 19234e6c7 |
+| | AV2 fast | 16 | +0.07 % | -0.03 / +0.52 % | +0.07 / +0.17 | does not improve |
+| without `adapt.motion`, `adapt.subpel` | AV1 faster | 16 | +1.21 % | -1.22 % | +0.69 / +0.69 | does not improve (both pay) |
+
+The free proxy (section 3) got two of the three wrong: H.264 veryfast's motion gain (-0.91 %
+PSNR-BD, -1.1 % user CPU on one box) did not hold in J with timed CPU, and at AV1 faster the
+motion and subpel controllers are worth +1.2 % in J together, not a loss. PSNR-only BD on 150
+frames with untimed CPU is not a reliable ranking for these tools; the next round should rank on
+the fast loop (`--fast-loop`, timed, J) instead.
