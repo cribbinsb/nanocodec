@@ -319,7 +319,8 @@ input[type=range] {
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4,1fr);
+  /* minmax(0,…): the columns never size to their text, so a metric does not move as its values change. */
+  grid-template-columns: repeat(4,minmax(0,1fr));
   padding: 19px 20px 15px;
   gap: 7px;
 }
@@ -1561,6 +1562,10 @@ footer {
 }
 /* A phone has room for the session line's note ("running at 0.6× real time…") only on a second line: it is kept, empty or not. */
 @media(max-width:700px) {
+  /* A phone's quarter-width column (73 px at 390 px) holds "vs A: −0.21 dB" only at this size. */
+  .metric .delta {
+    font-size: 9px;
+  }
   #session-stats {
     min-height: 3em;
   }
@@ -1568,7 +1573,7 @@ footer {
 /* The smallest phones (320 px): the four metrics in two rows, and the view's source buttons may wrap. */
 @media(max-width:360px) {
   .metrics {
-    grid-template-columns: repeat(2,1fr);
+    grid-template-columns: repeat(2,minmax(0,1fr));
   }
   .view-source {
     flex-wrap: wrap;
