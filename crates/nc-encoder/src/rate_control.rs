@@ -585,23 +585,14 @@ impl Complexity {
                 residual_sigma: None,
                 motion: None,
             },
-            |pre| {
-                pre.blocks.cells().iter().fold(
-                    Self {
-                        spatial: 0.,
-                        temporal: 0.,
-                        static_fraction: f64::from(pre.static_fraction),
-                        block_qp_offset: 0.,
-                        key_reuse_offset: 0.,
-                        residual_sigma: None,
-                        motion: None,
-                    },
-                    |mut sum, b| {
-                        sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
-                        sum.temporal += 1. + f64::from(b.sad_prev().unwrap_or(0)).sqrt();
-                        sum
-                    },
-                )
+            |pre| Self {
+                spatial: pre.frame_sum(|b| 1. + f64::from(b.sum_sq_dev).sqrt()),
+                temporal: pre.frame_sum(|b| 1. + f64::from(b.sad_prev().unwrap_or(0)).sqrt()),
+                static_fraction: f64::from(pre.static_fraction),
+                block_qp_offset: 0.,
+                key_reuse_offset: 0.,
+                residual_sigma: None,
+                motion: None,
             },
         )
     }

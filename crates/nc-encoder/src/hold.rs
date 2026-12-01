@@ -275,6 +275,9 @@ impl FrameHold {
         if last_step > step * self.coarser_ratio {
             return false;
         }
+        // Every block, never the frame-level row sample
+        // (`PreAnalysis::sample`): a held frame shows the last picture, so
+        // motion in an unsampled row would freeze on screen.
         let (blocks, before) = (next.blocks.cells(), last.pre.blocks.cells());
         if last.referenced {
             let limit = (self.change * step).min(self.max_block_sad);
@@ -332,6 +335,7 @@ mod tests {
             blocks: Grid::from_cells(blocks.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,
+            sample: nc_analysis::RowSample::ALL,
         }
     }
 

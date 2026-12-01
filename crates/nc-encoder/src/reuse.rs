@@ -1039,6 +1039,7 @@ mod tests {
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,
+            sample: nc_analysis::RowSample::ALL,
         }
     }
 

@@ -2,11 +2,14 @@
 //!
 //! ```text
 //! cargo run --release -p nanocodec-analysis --example analyze -- \
-//!     clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X] [--verbose]
+//!     clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X]
+//!     [--frame-sample N] [--verbose]
 //! ```
 //!
 //! `--gate-cell` picks what the zero-vector gates judge (`GateCell::from_side`)
-//! and `--gate-scale` multiplies their thresholds.
+//! and `--gate-scale` multiplies their thresholds. `--frame-sample N` reads
+//! the frame-level values from every N-th superblock row (`RowSample`);
+//! `--verbose` prints them per frame, to compare samples.
 //!
 //! For meaningful timings pin to one core (`taskset -c 3 ...`). Timings are
 //! wall clock per stage, summed over frames 2..N (frame 1 has no motion).
@@ -20,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use nc_analysis::effort::MotionEffort;
 use nc_analysis::motion::{GateCell, SearchConfig};
-use nc_analysis::{Analyzer, FrameAnalysis, FrameLink, Stage, StageTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, FrameLink, RowSample, Stage, StageTimer};
 use nc_common::yuv;
 use nc_dsp::Dsp;
 
@@ -50,12 +53,14 @@ struct Args {
     gate_cell: GateCell,
     /// Multiple of the default zero-vector gate thresholds.
     gate_scale: f32,
+    /// Superblock row step of the frame-level values.
+    frame_sample: usize,
     verbose: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: analyze clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X] [--verbose]";
+    let usage = "usage: analyze clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X] [--frame-sample N] [--verbose]";
     if raw.len() < 3 {
         return Err(usage.into());
     }
@@ -70,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
         frames: usize::MAX,
         gate_cell: GateCell::default(),
         gate_scale: 1.0,
+        frame_sample: 1,
         verbose: false,
     };
     let mut rest = raw[3..].iter();
@@ -86,6 +92,7 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| usage.to_owned())?;
             }
+            "--frame-sample" => args.frame_sample = number(rest.next().ok_or(usage)?)?,
             "--verbose" => args.verbose = true,
             other => return Err(format!("unknown argument '{other}'\n{usage}")),
         }
@@ -95,16 +102,20 @@ fn parse_args() -> Result<Args, String> {
 
 fn summary_line(index: usize, a: &FrameAnalysis) -> String {
     let mut line = format!(
-        "frame {index:4}: static {:5.1}%  noise {:4.2}",
+        "frame {index:4}: static {:5.1}%  noise {:4.2}  luma {:6.2}  variance {:8.2}  still {:5.1}%",
         100.0 * a.pre.static_fraction,
-        a.noise_sigma
+        a.noise_sigma,
+        a.pre.mean_luma,
+        a.pre.mean_variance(),
+        100.0 * a.still.fraction
     );
     if let Some(m) = &a.motion {
         let mean_sad = m.residual_per_sample();
         let _ = write!(
             line,
-            "  sad/px {mean_sad:5.2}  compensable {:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \
+            "  sad/px {mean_sad:5.2}  me_dist {:8.1}  compensable {:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \
              SB paths {:?}",
+            m.mean_me_dist(),
             m.compensable_share(),
             m.global.tx,
             m.global.ty,
@@ -127,6 +138,7 @@ fn run(args: &Args) -> Result<(), String> {
     search.gates.one_position_per_pixel *= args.gate_scale;
     search.gates.skip_hme_per_pixel *= args.gate_scale;
     analyzer.set_search_config(search);
+    analyzer.set_frame_sample(RowSample::every(args.frame_sample));
     let mut clock = WallClock::default();
     let mut effort = MotionEffort::default();
     let mut sad_8x8_total = 0.0;

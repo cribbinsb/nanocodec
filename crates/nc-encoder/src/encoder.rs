@@ -1131,7 +1131,9 @@ impl<B: CodecBackend> Encoder<B> {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             if controller.wants_temporal_noise() {
-                hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
+                hint.residual_sigma = motion.and_then(|m| {
+                    residual_sigma(&m.sample.slice(&m.fine, nc_analysis::preanalysis::BLOCK))
+                });
             }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
@@ -3603,15 +3605,15 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, planned.reference.distance, width))
             .map_or(0.0, |hint| hint.camera_motion);
-        let cells = analysis.pre.blocks.cells();
-        let dark_share = if cells.is_empty() {
+        let pre = &analysis.pre;
+        let sampled = pre.sampled_count();
+        let dark_share = if sampled == 0 {
             0.0
         } else {
-            cells
-                .iter()
+            pre.sampled_blocks()
                 .filter(|cell| cell.mean() < DARK_CELL_MEAN)
                 .count() as f64
-                / cells.len() as f64
+                / sampled as f64
         };
         inheritance.observe_frame_features(
             f64::from(analysis.pre.static_fraction),
@@ -5988,6 +5990,7 @@ fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -
     let analysis = AnalysisParams::from_overrides(&config.params);
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
+    analyzer.set_frame_sample(analysis.frame_sample());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)
 }

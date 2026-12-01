@@ -354,6 +354,7 @@ mod tests {
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             mean_luma: 128.,
+            sample: nc_analysis::RowSample::ALL,
         };
         let mv = Mv { x: 1, y: 0 };
         (pre, Grid::filled(cols, rows, MotionBlock { mv, sad: best }))

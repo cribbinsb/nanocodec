@@ -12,9 +12,9 @@
 //! floor relative to the temporal noise of the still part of the picture,
 //! so a noisy still camera stops coding its noise.
 
+use nc_analysis::Mv;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
-use nc_analysis::{Grid, Mv};
 
 use crate::bpp_curve;
 use crate::params::RateParams;
@@ -178,14 +178,14 @@ impl NoiseFloor {
 /// compressed sources leave clean), it also sees the grain and coding
 /// flicker of textured areas (`static_otw_homes390` 1.7, `lowlight_pp22_004`
 /// 0.9, `static_cam22` 0.1). `None` when too few blocks are still to tell.
-pub(crate) fn residual_sigma(fine: &Grid<MotionBlock>) -> Option<f64> {
+/// `fine` is the 8x8 field's blocks: the whole frame or its sampled rows.
+pub(crate) fn residual_sigma(fine: &[MotionBlock]) -> Option<f64> {
     let mut sads: Vec<u32> = fine
-        .cells()
         .iter()
         .filter(|b| b.mv == Mv::ZERO)
         .map(|b| b.sad)
         .collect();
-    if sads.is_empty() || (sads.len() as f64) < MIN_STILL_FRACTION * fine.cells().len() as f64 {
+    if sads.is_empty() || (sads.len() as f64) < MIN_STILL_FRACTION * fine.len() as f64 {
         return None;
     }
     let middle = sads.len() / 2;
@@ -275,9 +275,9 @@ mod tests {
         };
         let mut cells = vec![still; 30];
         cells.extend(vec![moving; 70]);
-        let sigma = residual_sigma(&Grid::from_cells(10, 10, cells)).unwrap();
+        let sigma = residual_sigma(&cells).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
-        let few = Grid::from_cells(10, 1, vec![moving; 10]);
+        let few = vec![moving; 10];
         assert!(residual_sigma(&few).is_none());
     }
 }

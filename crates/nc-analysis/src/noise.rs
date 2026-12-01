@@ -27,7 +27,6 @@
 
 use core::cmp::Ordering;
 
-use crate::grid::Grid;
 use crate::motion::MotionBlock;
 use crate::preanalysis::BlockStats;
 
@@ -72,9 +71,10 @@ const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 
 /// The running noise estimate after a frame with motion analysis: `previous`
 /// updated with this frame's flat blocks (`stats`) and their best matches
-/// (`matches`, the 8x8 motion field on the same grid).
+/// (`matches`, the 8x8 motion field's blocks in the same order): the whole
+/// frame or its sampled rows (`RowSample::slice`).
 #[must_use]
-pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBlock>) -> f32 {
+pub fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f32 {
     // The flattest blocks are those with the smallest (variance, SAD)
     // pairs among the flat ones. Count the blocks per variance bucket
     // (textured blocks into one bucket of their own, no branch), then gather
@@ -85,7 +85,6 @@ pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBloc
     // vectorises, and read again by the gathering pass below (evaluated in
     // both passes, the test was a third of the estimate's instructions).
     let buckets: Vec<u8> = stats
-        .cells()
         .iter()
         .map(|s| {
             if s.sum_sq_dev <= FLAT_MAX_SUM_SQ_DEV {
@@ -99,8 +98,8 @@ pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBloc
     for &bucket in &buckets {
         counts[usize::from(bucket)] += 1;
     }
-    let flat_count = stats.cells().len() - counts[TEXTURED_BUCKET] as usize;
-    let wanted = (stats.cells().len() as f32 * FLAT_FRACTION) as usize;
+    let flat_count = stats.len() - counts[TEXTURED_BUCKET] as usize;
+    let wanted = (stats.len() as f32 * FLAT_FRACTION) as usize;
     let count = wanted.min(flat_count);
     if count < MIN_FLAT_BLOCKS {
         return previous;
@@ -110,7 +109,7 @@ pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBloc
     // (variance, SAD) packed into one integer that orders exactly as the
     // pair does.
     let mut edge_keys: Vec<u64> = Vec::with_capacity(counts[edge] as usize);
-    for ((s, m), &bucket) in stats.cells().iter().zip(matches.cells()).zip(&buckets) {
+    for ((s, m), &bucket) in stats.iter().zip(matches).zip(&buckets) {
         match usize::from(bucket).cmp(&edge) {
             Ordering::Less => flat_sads.push(m.sad),
             Ordering::Equal => edge_keys.push((u64::from(s.sum_sq_dev) << 32) | u64::from(m.sad)),
@@ -141,8 +140,8 @@ fn bucket_of_rank(counts: &[u32], k: usize) -> (usize, usize) {
 
 /// The first frame's estimate, from the variance of its flattest blocks.
 #[must_use]
-pub fn first_frame(stats: &Grid<BlockStats>) -> f32 {
-    let mut variances: Vec<u32> = stats.cells().iter().map(|b| b.sum_sq_dev).collect();
+pub fn first_frame(stats: &[BlockStats]) -> f32 {
+    let mut variances: Vec<u32> = stats.iter().map(|b| b.sum_sq_dev).collect();
     let flat = ((variances.len() as f32 * FIRST_FRAME_FLAT_FRACTION) as usize).max(1);
     variances.select_nth_unstable(flat - 1);
     let mean_sum_sq_dev =
@@ -185,7 +184,7 @@ mod tests {
         // Converges towards 2 from 0.
         let mut sigma = 0.0;
         for _ in 0..40 {
-            sigma = update(sigma, &stats, &matches);
+            sigma = update(sigma, stats.cells(), matches.cells());
         }
         assert!((sigma - 2.0).abs() < 0.05, "{sigma}");
     }
@@ -194,7 +193,7 @@ mod tests {
     fn too_few_flat_blocks_keep_the_previous_estimate() {
         let stats = Grid::from_cells(4, 1, vec![stats(64 * 400); 4]);
         let matches = Grid::from_cells(4, 1, vec![matched(1000); 4]);
-        assert!((update(1.5, &stats, &matches) - 1.5).abs() < f32::EPSILON);
+        assert!((update(1.5, stats.cells(), matches.cells()) - 1.5).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -203,7 +202,7 @@ mod tests {
         let mut cells = vec![stats(4 * 64); 10];
         cells.extend(vec![stats(64 * 1000); 90]);
         let grid = Grid::from_cells(10, 10, cells);
-        assert!((first_frame(&grid) - 2.0).abs() < 0.01);
+        assert!((first_frame(grid.cells()) - 2.0).abs() < 0.01);
     }
 
     /// The estimate by one full selection over every flat block's
@@ -251,7 +250,7 @@ mod tests {
                 Grid::from_cells(cols, rows, sads),
             );
             let (got, want) = (
-                update(1.25, &stats, &matches),
+                update(1.25, stats.cells(), matches.cells()),
                 update_by_full_selection(1.25, &stats, &matches),
             );
             assert!(got.to_bits() == want.to_bits(), "{got} vs {want}");

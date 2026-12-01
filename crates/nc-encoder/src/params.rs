@@ -1002,6 +1002,13 @@ param_group! {
         // `nc_analysis::pyramid::Downsample`): each halves the luma rows its
         // pass reads; the pre-analysis pass is memory-bound on the
         // Cortex-A78. Measured in docs/handoff/lean-preanalysis.md.
+        // The frame-level scalars read before coding (scene cut, rate
+        // complexity, noise estimate, global motion, motion shares, still and
+        // static shares, hold/repeat detection, skip-intra mean distance)
+        // read every n-th superblock row (`nc_analysis::RowSample`), the
+        // up-front pass a row-pipelined analysis would run.
+        frame_sample_rows: 1.0, [1.0, 8.0],
+            "frame-level scalars read every n-th superblock row (1 = whole frame): fewer rows is a smaller up-front pass, noisier scalars",
         preanalysis_rows: 0.0, [0.0, 1.0],
             "1 takes pre-analysis' statistics (moments, change against the previous frame, chroma) from even rows only, scaled: faster, noisier statistics",
         pyramid_downsample: 0.0, [0.0, 2.0],
@@ -1202,6 +1209,12 @@ impl DecisionParams {
 }
 
 impl AnalysisParams {
+    /// Which superblock rows the frame-level scalars read.
+    #[must_use]
+    pub fn frame_sample(&self) -> nc_analysis::RowSample {
+        nc_analysis::RowSample::every(self.frame_sample_rows.round() as usize)
+    }
+
     /// Which rows pre-analysis' statistics read.
     #[must_use]
     pub fn stat_rows(&self) -> nc_analysis::preanalysis::StatRows {

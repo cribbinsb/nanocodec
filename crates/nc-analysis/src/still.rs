@@ -22,7 +22,7 @@
 //! operations per block. Its state is per instance (one per stream).
 
 use crate::grid::Grid;
-use crate::preanalysis::PreAnalysis;
+use crate::preanalysis::{BLOCK, PreAnalysis};
 
 /// How strict the stillness test is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,14 @@ impl StillTracker {
             .zip(&self.moving)
             .map(|(&run, &moving)| moving == 0 && run >= config.min_run)
             .collect();
-        let count = still.iter().filter(|&&s| s).count();
+        // The share reads the frame's sampled rows (`PreAnalysis::sample`).
+        let count: usize = still
+            .chunks(self.cols.max(1))
+            .enumerate()
+            .filter(|&(row, _)| pre.sample.keeps(row, BLOCK))
+            .map(|(_, run)| run.iter().filter(|&&s| s).count())
+            .sum();
+        let total = pre.sampled_count();
         let runs = self
             .runs
             .iter()
@@ -128,7 +135,7 @@ impl StillTracker {
             .collect();
         let rows = still.len() / self.cols.max(1);
         StillMap {
-            fraction: count as f32 / still.len().max(1) as f32,
+            fraction: count as f32 / total.max(1) as f32,
             blocks: Grid::from_cells(self.cols, rows, still),
             runs: Grid::from_cells(self.cols, rows, runs),
             static_runs: Grid::from_cells(self.cols, rows, self.runs.clone()),
@@ -175,6 +182,7 @@ mod tests {
             blocks,
             static_fraction: 0.0,
             mean_luma: 0.0,
+            sample: crate::row_sample::RowSample::ALL,
         }
     }
 

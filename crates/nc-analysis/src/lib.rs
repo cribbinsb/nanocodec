@@ -13,6 +13,7 @@
 //!   of the texture coding removed.
 //! - [`still`]: persistent stillness (static runs plus a calm
 //!   neighbourhood) for the static-content levers.
+//! - [`row_sample`]: the superblock rows frame-level scalars read.
 //! - [`link`]: which earlier source frame a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
 //!
@@ -38,9 +39,11 @@ pub mod net_inputs;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod row_sample;
 pub mod still;
 
 pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use mv::Mv;
+pub use row_sample::RowSample;

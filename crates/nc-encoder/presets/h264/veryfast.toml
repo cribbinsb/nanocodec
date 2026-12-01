@@ -206,3 +206,9 @@ key.h264.intra8x8_all_modes = 1
 decision.intra_split_key_scale = 0.7
 key.h264.deblock_alpha_offset = -2
 key.h264.deblock_beta_offset = -2
+# Frame-level scalars from every 4th superblock row (analysis.frame_sample_rows; the up-front
+# pass of a row-pipelined analysis). Local screen 2026-12-01 (draw 2026-12-01, 60 clips, PC):
+# IMPROVES, dJ -0.27 %, dCPU -1.49 %, score -0.79 [-1.49, -0.11]; instructions -2.46 % on the
+# callgrind subset. Screened at this rung only (the fast end of a CPU-saving lever); the other
+# rungs keep the whole frame until screened.
+analysis.frame_sample_rows = 4
