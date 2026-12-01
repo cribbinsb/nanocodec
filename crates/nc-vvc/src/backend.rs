@@ -243,16 +243,16 @@ nc_encoder::param_group! {
 /// was -2.2% but tripped the worst-1% NEG guard (+2.3).
 const DEFAULT_CTU_SIZE: f32 = 64.;
 
-/// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of the QP itself
-/// (chroma up to 6 QP finer than luma above QP 43, as HEVC with no
-/// offset). Staged TRAIN (18 clips, 150 f, k 0.1) vs +3, after SAO merges:
-/// BETTER, `J_real` -0.9% (full -0.8 / low -0.9; PSNR-YUV -5.6%, NEG +1.6%,
-/// MS-SSIM +1.5%, worst-1% Y +1.3%, worst-1% NEG +1.5%), no guard, periodic
-/// pulse -0.05 dB: chroma bits come from luma, and PSNR-YUV gains more
-/// than the luma metrics lose. -3 (HEVC Default's) trips the worst-1% luma
-/// guards (proxy-6: Y +4.1%, NEG +4.3%). Earlier, before SAO merges and sign
-/// hiding, +3 had won over the identity (6) and over 0.
-const CHROMA_QP_OFFSET: f32 = 0.;
+/// Default `vvc.chroma_qp_offset`: -3, as H.264's and HEVC's (2026-12-01,
+/// docs/handoff/key-frame-size.md "AV2 and VVC keys"). Against -1, the
+/// adoption screen (draw 2026-12-01, both chips): medium 60 clips IMPROVES
+/// THE FRONT, mean -1.18 [upper bound -0.70], dJ -1.20 %, dCPU -0.07 /
+/// +0.00 %; faster -0.44 and veryslow -0.83 (stage 1, 16 clips). Free
+/// windows (30 clips x 4 rates): PSNR-YUV -2.6 %, VMAF -2.9 %, MS-SSIM
+/// +2.3 %: chroma bits come from luma, and J gains more than MS-SSIM loses.
+/// The 11-13 study's worst-1 % luma guards, which had stopped -3, are no
+/// longer part of the adoption rule.
+const CHROMA_QP_OFFSET: f32 = -3.;
 
 /// The SPS chroma QP table of `vvc.chroma_qp_offset` and its ramp.
 fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
@@ -791,11 +791,10 @@ impl CodecBackend for VvcBackend {
         ("vvc.intra_rounding", 196.0),
         ("vvc.chroma_inter_rounding", 170.0),
         // Jointly re-tuned (equal-CPU study vvc-default-eq2-2026-11-11,
-        // trial #3, with `vvc.alf_detail_weight` 0.125 and
-        // `vvc.chroma_qp_offset` -1 below): less luma SAO smoothing, 1.4 ->
-        // 2.1. Evidence in the commit and docs/handoff/tuning.md.
+        // trial #3, with `vvc.alf_detail_weight` 0.125 and the chroma QP
+        // offset then -1): less luma SAO smoothing, 1.4 -> 2.1. Evidence in
+        // the commit and docs/handoff/tuning.md.
         ("vvc.sao_luma_lambda_scale", 2.1),
-        ("vvc.chroma_qp_offset", -1.0),
         ("vvc.shave_gap", 9.0),
         // The per-unit keep/drop check (`drops_residual`) on P-picture units
         // with at most 4 levels, at half the λ. Fixed QP, matched QP

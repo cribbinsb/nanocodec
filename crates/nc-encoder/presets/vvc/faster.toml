@@ -87,7 +87,6 @@ vvc.tx64 = 1
 # study vvc-default-eq2-2026-11-11 trial #3), so Fast stays byte-identical;
 # Fast has its own study.
 vvc.sao_luma_lambda_scale = 1.4
-vvc.chroma_qp_offset = -1
 # Pinned at the values before VVC Default's 2026-11-13 CPU cut (study
 # vvc-default-speed-2026-11-13 trial #2), so Fast stays byte-identical.
 decision.lambda_scale = 0.8

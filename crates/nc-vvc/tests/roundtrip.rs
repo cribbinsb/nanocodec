@@ -342,11 +342,15 @@ fn large_transforms_roundtrip_and_code_smooth_pictures_in_fewer_bytes() {
     // above frequency 32 that a 64-point unit zeroes out (H.266 §7.4.11.x),
     // so the planner prices the zero-out and the streams cost about the same
     // (1720 against 1711 bytes): it must round-trip, but need not be smaller.
-    // Before 2026-11-19 a QP floor kept 64-point units off at QP 4 and 22;
-    // QP 22 now codes them and must save bytes.
-    let near_lossless = 4;
-    stream_bytes(1., 64., near_lossless);
-    for qp in [22, 37, 51] {
+    // Before 2026-11-19 a QP floor kept 64-point units off at QP 4 and 22.
+    // QP 22 codes them but, since the chroma QP offset -3 (2026-12-01), need
+    // not save bytes on this gradient either: its finer chroma makes the 64x64
+    // CU's chroma cost more than the 64-point luma unit saves (813 against
+    // 802 bytes); QP 37 and 51 still save (313 against 366, 262 against 275).
+    for qp in [4, 22] {
+        stream_bytes(1., 64., qp);
+    }
+    for qp in [37, 51] {
         assert!(
             stream_bytes(1., 64., qp) < stream_bytes(0., 64., qp),
             "qp {qp}"

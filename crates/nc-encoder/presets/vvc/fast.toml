@@ -29,7 +29,6 @@ decision.exact_rank_margin = 1.0
 decision.intra_directional = 0
 vvc.tx64 = 1
 vvc.sao_luma_lambda_scale = 1.4
-vvc.chroma_qp_offset = -1
 decision.lambda_scale = 0.8
 vvc.inter_rounding = 95
 vvc.unit_zero_rd = 0
