@@ -39,6 +39,7 @@ import { Comparison } from './pipeline.js';
 import { ViewZoom } from './view-zoom.js';
 import { Layout } from './layout.js';
 import { PictureMirror } from './mirror.js';
+import { OPENING_STREAM, SHOWCASES } from './showcases.js';
 import { AnalysisController } from './analysis-view.js';
 import { FrameSource } from './capture.js';
 import { ViewSources } from './exact-source.js';
@@ -70,9 +71,7 @@ const video = $('#input-video'), notice = $('#notice');
 $('#build-note').hidden = SIMD128;
 // A change restarts the comparison this long after the last change of a burst.
 const RESTART_DELAY_MS = 300;
-// The opening comparison: a pre-encoded x264 stream in A, and B matched to it
-// live (nanocodec H.264 Default at its size, frame rate and bitrate).
-const OPENING_STREAM = 'xiph-four-people-x264-medium-854x480-30fps-400k';
+// The opening comparison: x264 medium in A, B matched to it live (showcases.js OPENING_STREAM).
 // `?views=live` opens instead on two live views at the panels' defaults (H.264
 // and AV1, 854x480, 15 fps, 300 kbps) on DEFAULT_CLIP: the page tests that
 // measure live encoders start there.
@@ -926,6 +925,38 @@ async function openLink() {
   // Without a stream, A shows the original at B's linked size and rate, so the two compare directly.
   if (!shown) panels[0].showOriginal(panels[1].config());
   return true;
+}
+/**
+ * Set up showcase `showcase` (showcases.js): both views, analysis and its layers, on a
+ * sample clip (a stream's own); then the comparison restarts on it, as any change does.
+ */
+async function applyShowcase(showcase) {
+  trace('showcase', showcase.id);
+  for (const [i, view] of showcase.views.entries()) {
+    const panel = panels[i];
+    if (view.stream) {
+      await panel.showStream(view.stream);
+      clip = clipById(panel.reference.clip); clipPicker.value = clip.id;
+    } else if (view.original) panel.showOriginal();
+    else if (view.live) {
+      panel.applyLink(view.live);
+      panel.useSpatialLayers(view.live.spatialLayers ?? 1);
+      panel.useLinkMode(view.live.link ?? 'bitstream');
+    }
+  }
+  showcase.views.forEach((view, i) => { if (view.match) panels[i].match(matchingSettings(panels[1 - i].reference)); });
+  const layers = showcase.analysis ?? [];
+  if (layers.length) analysis.showLayers(layers);
+  if (analysis.enabled !== Boolean(layers.length)) analysis.setEnabled(Boolean(layers.length));
+  // On a sample clip: the one of a stream shown, else the clip picked.
+  sourceChanged('clip');
+}
+const showcaseBar = $('#showcases');
+for (const showcase of SHOWCASES) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = 'showcase'; button.textContent = showcase.label; button.title = showcase.tip;
+  button.addEventListener('click', () => applyShowcase(showcase).catch(error => message(`Showcase: ${error.message}`)));
+  showcaseBar.append(button);
 }
 /** The opening comparison (a results link, else OPENING_STREAM), then the first start. */
 async function openPage() {

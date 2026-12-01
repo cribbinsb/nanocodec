@@ -395,6 +395,17 @@ export class Panel {
       this.showRateMode();
     }
   }
+  /** Code `count` spatial layers (1: none), where the codec and preset offer them (a showcase). */
+  useSpatialLayers(count) {
+    const option = this.spatialLayers.querySelector(`option[value="${count}"]`);
+    if (option && !option.disabled) { this.spatialLayers.value = String(count); this.updateChoices(); }
+  }
+  /** Send this live view's packets over `mode` (link-panel.js LINK_MODES; a showcase), where the codec allows it. */
+  useLinkMode(mode) {
+    const button = this.link.element.querySelector(`[data-link="${mode}"]`);
+    if (!button || button.disabled || this.link.mode === mode) return;
+    this.link.setMode(mode); this.updateLink();
+  }
   /** The link to this codec and preset on the results overview (spatial layers: the overview itself). */
   updateCompareLink() {
     const preset = this.preset.value;
