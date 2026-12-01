@@ -84,11 +84,30 @@ enum Direction {
     Horizontal,
 }
 
+/// A slice's deblocking: the slice header's control and the thresholds it
+/// gives with the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of each
+/// side), derived once per slice rather than per row.
+#[derive(Debug, Clone)]
+pub struct Deblocking {
+    /// The slice header's deblocking control.
+    pub control: DeblockControl,
+    thresholds: ThresholdTable,
+}
+
+impl Deblocking {
+    /// The deblocking of a slice with `control` and the PPS
+    /// `chroma_qp_index_offset` `chroma_offset`.
+    pub fn new(control: DeblockControl, chroma_offset: i8) -> Self {
+        Self {
+            control,
+            thresholds: ThresholdTable::new(control, chroma_offset),
+        }
+    }
+}
+
 /// Deblock macroblock row `row` of `recon` (coded size, `mb_cols`
-/// macroblocks wide) in place, using the per-macroblock state `mbs`,
-/// including each macroblock's `QP_Y`. `chroma_offset` is the PPS
-/// `chroma_qp_index_offset` (§8.7.2.2: `QPc` of each side); `control` the
-/// slice header's deblocking control.
+/// macroblocks wide) in place with the slice's `deblocking`, using the
+/// per-macroblock state `mbs`, including each macroblock's `QP_Y`.
 ///
 /// Rows filtered in order, each once every macroblock of the row and of
 /// the row above is coded, give the picture's raster-order filtering: a
@@ -99,13 +118,12 @@ pub fn deblock_mb_row(
     recon: &mut Picture,
     (mbs, mb_cols): (&[Option<MbInfo>], usize),
     row: usize,
-    chroma_offset: i8,
-    control: DeblockControl,
+    deblocking: &Deblocking,
 ) {
-    if !control.filters() {
+    if !deblocking.control.filters() {
         return;
     }
-    let thresholds = ThresholdTable::new(control, chroma_offset);
+    let thresholds = &deblocking.thresholds;
     let [y_plane, u_plane, v_plane] = recon.planes_mut();
     let (mut luma, mut u, mut v) = (y_plane.view_mut(), u_plane.view_mut(), v_plane.view_mut());
     // Planes do not interact, and within each plane raster order (vertical
@@ -126,11 +144,11 @@ pub fn deblock_mb_row(
         };
         let left_qp = left.map_or(mb.qp, |n| n.qp);
         let above_qp = above.map_or(mb.qp, |n| n.qp);
-        let l_edges = luma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
+        let l_edges = luma_edges(&bs, mb.qp, (left_qp, above_qp), thresholds);
         if l_edges.mask != 0 {
             dsp.h264_deblock_mb_luma(&mut luma, (col * MB_SIZE, y_pos), &l_edges);
         }
-        let c_edges = chroma_edges(&bs, mb.qp, (left_qp, above_qp), &thresholds);
+        let c_edges = chroma_edges(&bs, mb.qp, (left_qp, above_qp), thresholds);
         if c_edges.mask != 0 {
             dsp.h264_deblock_mb_chroma(&mut u, &mut v, (col * MB_CHROMA_SIZE, uv_y), &c_edges);
         }
@@ -362,6 +380,7 @@ const QP_COUNT: usize = 52;
 /// [`Thresholds`] of every `qPav` and `QPc` of every `QP_Y` for one slice's
 /// deblocking control, built once per picture: each macroblock looks its
 /// edges' thresholds up instead of clipping indices into three tables.
+#[derive(Debug, Clone)]
 struct ThresholdTable {
     by_qp: [Thresholds; QP_COUNT],
     /// `QPc` of each `QP_Y` with the PPS `chroma_qp_index_offset`.

@@ -27,7 +27,7 @@ use nc_encoder::{
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
 use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
-use crate::deblock::{self, DeblockControl, deblock_mb_row};
+use crate::deblock::{self, DeblockControl, Deblocking, deblock_mb_row};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
@@ -543,10 +543,9 @@ pub struct H264Backend {
     light: Option<LightTuning>,
     /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
     refresh: Option<RefreshWindow>,
-    /// The current slice's `cabac_init_idc` and deblocking control (0 and
-    /// the default except in the syntax stress test).
+    /// The slice's `cabac_init_idc` and deblocking (0, default but in stress tests).
     cabac_init_idc: u8,
-    deblock: DeblockControl,
+    deblock: Deblocking,
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
@@ -3104,7 +3103,7 @@ impl CodecBackend for H264Backend {
             screened_intra: None,
             exact_luma: Cell::new(None),
             cabac_init_idc: 0,
-            deblock: DeblockControl::DEFAULT,
+            deblock: Deblocking::new(DeblockControl::DEFAULT, chroma_offset),
             random: None,
             psy_rd: None,
             psy_source: std::cell::RefCell::default(),
@@ -3524,11 +3523,12 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
-        self.deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
+        let mut deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
-            self.deblock = random.deblock_control();
+            deblock = random.deblock_control();
         }
+        self.deblock = Deblocking::new(deblock, self.chroma_offset);
         let entropy = self.tuning.entropy();
         let header = match plan.frame_type {
             FrameType::Key => {
@@ -3538,7 +3538,7 @@ impl CodecBackend for H264Backend {
                     self.idr_pic_id,
                     &refs.marking,
                     self.qp,
-                    self.deblock,
+                    deblock,
                     entropy,
                 );
                 self.slice = SliceKind::I;
@@ -3546,7 +3546,7 @@ impl CodecBackend for H264Backend {
             }
             FrameType::Inter => {
                 let init_idc = (entropy == Entropy::Cabac).then_some(self.cabac_init_idc);
-                let header = p_slice_header(pps, &refs, self.qp, init_idc, self.deblock);
+                let header = p_slice_header(pps, &refs, self.qp, init_idc, deblock);
                 self.slice = SliceKind::P;
                 header
             }
@@ -3612,7 +3612,7 @@ impl CodecBackend for H264Backend {
 
     fn filter_superblock_row(&mut self, _: &Picture, recon: &mut Picture, row: usize) {
         let mbs = (&self.mbs[..], self.params.mb_cols);
-        deblock_mb_row(&self.dsp, recon, mbs, row, self.chroma_offset, self.deblock);
+        deblock_mb_row(&self.dsp, recon, mbs, row, &self.deblock);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
