@@ -39,6 +39,8 @@ use crate::txfm::generic::store_pass_sat16;
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) use forward_pass::forward;
+#[cfg(target_arch = "x86_64")]
+pub(super) use forward_pass::forward_with_dots;
 
 /// Each level's odd matrix (`codec_txfm::butterfly`).
 const ODD2: [[i32; 1]; 1] = Av2Basis::ODD2;
@@ -285,16 +287,36 @@ mod forward_pass {
     const FORWARD32: [[i32; 16]; 16] = forward_weights(&ODD32);
     const FORWARD64: [[i32; 32]; 32] = forward_weights(&ODD64);
 
+    /// Independent accumulators for the longer, already word-bounded dots.
+    #[inline(always)]
+    fn independent_dot<V: WordPairLanes, const H: usize, const CHAINS: usize>(
+        pairs: &[V::Pairs; H],
+        weights: &[i32; H],
+        dot_add: impl Fn(V, V::Pairs, i32) -> V,
+    ) -> V {
+        debug_assert!(CHAINS > 0 && H / 2 >= CHAINS && (H / 2).is_multiple_of(CHAINS));
+        let mut chains: [V; CHAINS] = core::array::from_fn(|p| V::pair_dot(pairs[p], weights[p]));
+        for start in (CHAINS..H / 2).step_by(CHAINS) {
+            for (p, sum) in chains.iter_mut().enumerate() {
+                *sum = dot_add(*sum, pairs[start + p], weights[start + p]);
+            }
+        }
+        chains[1..]
+            .iter()
+            .fold(chains[0], |sum, &chain| sum.add(chain))
+    }
+
     /// `generic::forward_level`, with paired products when `PAIRED` and
     /// `H >= 2` (`packed` from [`forward_weights`]).
     #[inline(always)]
-    fn forward_level<V: WordPairLanes, const H: usize, const PAIRED: bool>(
+    fn forward_level<V: WordPairLanes, const H: usize, const PAIRED: bool, const FUSED: bool>(
         odd_matrix: &[[i32; H]; H],
         packed: &[[i32; H]; H],
         sums: &mut [V],
         step: usize,
         outputs: usize,
         y: &mut [V],
+        dot_add: impl Fn(V, V::Pairs, i32) -> V,
     ) {
         let mut differences = [V::splat(0); H];
         for (i, difference) in differences.iter_mut().enumerate() {
@@ -315,7 +337,13 @@ mod forward_pass {
                 if k >= outputs {
                     break;
                 }
-                y[k] = paired_dot::<V, H>(&pairs, weights, H / 2, add_pair_dot::<V>);
+                y[k] = match (FUSED, H) {
+                    // These are the levels reached often enough to benefit
+                    // from independent VNNI chains on Ice Lake.
+                    (true, 32) => independent_dot::<V, H, 4>(&pairs, weights, &dot_add),
+                    (true, 16) => independent_dot::<V, H, 2>(&pairs, weights, &dot_add),
+                    _ => paired_dot::<V, H>(&pairs, weights, H / 2, add_pair_dot::<V>),
+                };
             }
             return;
         }
@@ -334,28 +362,77 @@ mod forward_pass {
 
     /// `butterfly::forward_dct`, paired when `PAIRED`.
     #[inline(always)]
-    fn forward_dct<V: WordPairLanes, const N: usize, const PAIRED: bool>(
+    fn forward_dct<V: WordPairLanes, const N: usize, const PAIRED: bool, const FUSED: bool>(
         x: &[V; N],
         y: &mut [V; N],
         outputs: usize,
+        dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
     ) {
         let mut sums = *x;
         if N >= 64 {
-            forward_level::<V, 32, PAIRED>(&ODD64, &FORWARD64, &mut sums, N / 64, outputs, y);
+            forward_level::<V, 32, PAIRED, FUSED>(
+                &ODD64,
+                &FORWARD64,
+                &mut sums,
+                N / 64,
+                outputs,
+                y,
+                dot_add,
+            );
         }
         if N >= 32 {
-            forward_level::<V, 16, PAIRED>(&ODD32, &FORWARD32, &mut sums, N / 32, outputs, y);
+            forward_level::<V, 16, PAIRED, FUSED>(
+                &ODD32,
+                &FORWARD32,
+                &mut sums,
+                N / 32,
+                outputs,
+                y,
+                dot_add,
+            );
         }
         if N >= 16 {
-            forward_level::<V, 8, PAIRED>(&ODD16, &FORWARD16, &mut sums, N / 16, outputs, y);
+            forward_level::<V, 8, PAIRED, FUSED>(
+                &ODD16,
+                &FORWARD16,
+                &mut sums,
+                N / 16,
+                outputs,
+                y,
+                dot_add,
+            );
         }
         if N >= 8 {
-            forward_level::<V, 4, PAIRED>(&ODD8, &FORWARD8, &mut sums, N / 8, outputs, y);
+            forward_level::<V, 4, PAIRED, FUSED>(
+                &ODD8,
+                &FORWARD8,
+                &mut sums,
+                N / 8,
+                outputs,
+                y,
+                dot_add,
+            );
         }
         if N >= 4 {
-            forward_level::<V, 2, PAIRED>(&ODD4, &FORWARD4, &mut sums, N / 4, outputs, y);
+            forward_level::<V, 2, PAIRED, FUSED>(
+                &ODD4,
+                &FORWARD4,
+                &mut sums,
+                N / 4,
+                outputs,
+                y,
+                dot_add,
+            );
         }
-        forward_level::<V, 1, PAIRED>(&ODD2, &NO_PAIRS, &mut sums, N / 2, outputs, y);
+        forward_level::<V, 1, PAIRED, FUSED>(
+            &ODD2,
+            &NO_PAIRS,
+            &mut sums,
+            N / 2,
+            outputs,
+            y,
+            dot_add,
+        );
         y[0] = sums[0].mul_scalar(DC_WEIGHT);
     }
 
@@ -372,6 +449,29 @@ mod forward_pass {
         shifts: (u32, u32),
         out: &mut [i32],
     ) {
+        // SAFETY: the wrapper has the same ISA and row extent contract.
+        unsafe {
+            forward_with_dots::<V, N, C, false>(residual, stride, shifts, out, add_pair_dot::<V>);
+        }
+    }
+
+    /// The same passes with optional fused word-dot accumulation.
+    ///
+    /// # Safety
+    /// Same input contract as `forward`. The ISA must support `dot_add`.
+    #[inline(always)]
+    pub(crate) unsafe fn forward_with_dots<
+        V: WordPairLanes,
+        const N: usize,
+        const C: usize,
+        const FUSED: bool,
+    >(
+        residual: &[i16],
+        stride: usize,
+        shifts: (u32, u32),
+        out: &mut [i32],
+        dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
+    ) {
         const { assert!(V::LANES <= C && N.is_multiple_of(V::LANES)) };
         let lanes = V::LANES;
         let mut x = [V::splat(0); N];
@@ -385,7 +485,7 @@ mod forward_pass {
                 let row = unsafe { residual.get_unchecked(start..start + lanes) };
                 *lane = V::load_i16(row);
             }
-            forward_dct::<V, N, true>(&x, &mut y, C);
+            forward_dct::<V, N, true, FUSED>(&x, &mut y, C, dot_add);
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shifts.0);
             }
@@ -393,6 +493,9 @@ mod forward_pass {
         }
         // SAFETY: rows x0..x0 + LANES of `g` were written for every x0.
         let g = unsafe { written(g, N * C) };
+        #[cfg(not(target_arch = "wasm32"))]
+        forward_rows::<V, N, C, FUSED>(g, shifts.1, out, dot_add);
+        #[cfg(target_arch = "wasm32")]
         forward_rows::<V, N, C>(g, shifts.1, out);
     }
 
@@ -401,10 +504,11 @@ mod forward_pass {
     /// ([`WordPairLanes::checked_word_pairs`]).
     #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
-    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize>(
+    fn forward_rows<V: WordPairLanes, const N: usize, const C: usize, const FUSED: bool>(
         columns: &[i32],
         shift: u32,
         out: &mut [i32],
+        dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
     ) {
         use crate::codec_txfm::generic::as_uninit;
 
@@ -415,7 +519,7 @@ mod forward_pass {
             for (column, lane) in x.iter_mut().enumerate() {
                 *lane = V::load(&columns[column * C + k0..]);
             }
-            forward_dct::<V, N, false>(&x, &mut y, C);
+            forward_dct::<V, N, false, FUSED>(&x, &mut y, C, dot_add);
             for lane in &mut y[..C] {
                 *lane = lane.round_shift(shift);
             }
