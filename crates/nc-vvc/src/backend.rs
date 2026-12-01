@@ -218,8 +218,8 @@ nc_encoder::param_group! {
             "with vvc.pairwise_merge_reach, 1 confirms an off-grid merge candidate that beats the engine's vector by SATD with luma rate-distortion costs of both; 0 takes it on SATD alone: faster, a few worse choices",
         amvr_search: 0.0, [0.0, 2.0],
             "adaptive motion vector resolution search (AMVR, §7.4.11.5): besides the engine's quarter-sample vector, each AMVP CU also ranks it rounded to whole samples (1), and to four samples (2), by luma SATD plus sqrt(lambda) x bits, confirmed by luma rate-distortion cost (motion_choice.rs); 0 codes AMVR only where the vector already lies on the coarse grid",
-        amvr_search_gate: 0.0, [0.0, 1.0],
-            "with vvc.amvr_search, the coarse vectors are tried only where the vector's motion bits are more than this fraction of its SATD-domain cost (sqrt(lambda) x bits over SATD plus that): 0 tries every AMVP CU, higher skips CUs whose bits a coarser vector cannot save much of, faster",
+        amvr_search_min_mvd: 0.0, [0.0, 64.0],
+            "with vvc.amvr_search, the coarse vectors are searched only where the vector's quarter-sample AMVP difference (from the nearer predictor) is at least this many whole samples long (|x| + |y|): 0 searches every AMVP CU, higher skips short differences, where a coarser precision saves few bits, faster",
         pairwise_merge_sure_ratio: 0.0, [0.0, 1.0],
             "with vvc.pairwise_merge_check, an off-grid merge candidate whose SATD cost is at most this fraction of the engine vector's is taken without the luma rate-distortion check; 0 always checks: higher is faster",
         early_merge_lambdas: 0.0, [0.0, 1.0],
@@ -529,9 +529,9 @@ pub struct VvcBackend {
     /// `vvc.amvr_search`: the coarse precisions the motion choice tries
     /// (none, whole samples, or whole and four samples).
     amvr_precisions: &'static [crate::motion::Amvr],
-    /// `vvc.amvr_search_gate`: the share of the vector's SATD-domain cost
-    /// its bits must exceed for the coarse precisions to be tried.
-    amvr_search_gate: f32,
+    /// `vvc.amvr_search_min_mvd`: the AMVP difference length (whole
+    /// samples) from which the coarse precisions are searched.
+    amvr_search_min_mvd: f32,
     /// `vvc.early_merge_lambdas` (`CodecBackend::prefer_cached_inter`).
     early_merge_lambdas: f32,
     /// How dependent quantisation searches (`vvc.dep_quant_*`).
@@ -1305,7 +1305,7 @@ impl CodecBackend for VvcBackend {
             pairwise_merge_check: params.pairwise_merge_check >= 0.5,
             pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
             amvr_precisions: crate::motion::Amvr::searched(params.amvr_search.round() as u8),
-            amvr_search_gate: params.amvr_search_gate,
+            amvr_search_min_mvd: params.amvr_search_min_mvd,
             early_merge_lambdas: params.early_merge_lambdas,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),

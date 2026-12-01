@@ -2,13 +2,14 @@
 
 ## AMVR search (toolsearch, 2026-12-01): `vvc.amvr_search`, landed off
 
-Until now AMVR was signalling only (a vector already on the whole- or four-sample grid coded
-`amvr_flag`). `vvc.amvr_search` 1 (whole samples) or 2 (whole and four) adds the engine's
-vector rounded to each coarse grid (§8.5.2.14 rounding) as a candidate of the motion choice
-(`crates/nc-vvc/src/backend/motion_choice.rs`): ranked by luma SATD plus sqrt(lambda) x bits, then
-confirmed by luma RD cost against the vector. `vvc.amvr_search_gate` (0 = every AMVP CU) tries
-it only where the vector's bits exceed that share of its SATD-domain cost. Off by default;
-streams unchanged (`preset_identity` 54/54); conformance arm `amvr` in landing_conformance.
+Until 2026-12-01 AMVR was signalling only (a vector already on the whole- or four-sample grid
+coded `amvr_flag`). `vvc.amvr_search` 1 (whole samples) or 2 (whole and four) adds a
+coarse-precision candidate to the motion choice (`crates/nc-vvc/src/backend/motion_choice.rs`):
+per precision, the engine's vector rounded to the grid (§8.5.2.14), then a cross search on that
+grid (one step each way, up to two moves), ranked by luma SATD plus sqrt(lambda) x bits and
+confirmed by luma RD against the vector. `vvc.amvr_search_min_mvd` (whole samples, |x| + |y|
+of the quarter-sample AMVP difference from the nearer predictor; 0 = every AMVP CU) gates it.
+Off by default; streams unchanged; conformance arm `amvr` in landing_conformance.
 
 **Free window measurement** (30 history clips, 150-frame CBR windows, benchmark ladder and
 conditions; J median [mean], negative better; instructions = callgrind, two 960x540 clips, 30
@@ -16,19 +17,21 @@ frames incl. the key):
 
 | rung | arm | J | PSNR / VMAF / MS-SSIM | instructions |
 |---|---|---|---|---|
-| faster | 2 | -0.73 [-0.88] | -0.75 / -1.11 / -0.77 | x1.080 |
-| faster | 2, gate 0.1 | -0.22 [-0.22] | | x1.029 |
-| medium | 1 | -0.05 [-0.05] | | x1.017 |
-| medium | 2 | -0.26 [-0.19] | -0.30 / -0.18 / -0.09 | x1.023 |
-| medium | 2, gate 0.1 / 0.25 | +0.01 / +0.01 | | x1.008 |
-| slower | 2 | -0.46 [-0.49] | -0.42 / -0.58 / -0.46 | x1.023 |
-| slower | 2, gate 0.1 | -0.07 [-0.05] | | x1.007 |
+| faster | 2 | -1.80 [-2.47] | -2.28 / -2.54 / -2.58 | x1.441 |
+| faster | 2, min_mvd 1 | -1.19 [-1.77] | -1.56 / -2.11 / -1.64 | x1.123 |
+| medium | 1 | -0.74 [-0.87] | -0.82 / -0.73 / -1.07 | x1.103 |
+| medium | 2 | -0.94 [-1.12] | -1.04 / -1.13 / -1.19 | x1.182 |
+| medium | 2, min_mvd 1 | -0.64 [-0.57] | -0.63 / -0.62 / -0.47 | x1.031 |
+| medium | 2, min_mvd 2 | -0.27 [-0.39] | -0.47 / -0.35 / -0.35 | (time x1.00) |
+| slower | 2 | -1.15 [-1.34] | -1.11 / -1.56 / -1.36 | x1.190 |
+| slower | 2, min_mvd 1 | -0.90 [-0.95] | -0.84 / -1.23 / -0.78 | x1.026 |
 
-Reading: far below VVenC's +3.0..+4.8 (its AMVR runs a full integer-precision motion search per
-precision; ours only rounds the quarter-sample winner), and the bits-share gate keeps the cost
-but drops the gain (the wrong measure). Not proposed for any rung as is. Next: a whole-sample
-search around the rounded vector (the engine's integer stage already has the SADs) and a gate on
-the MVD length instead of the bits share.
+The first version (rounding only, a bits-share gate) gave medium -0.26 [-0.19]: the cross search
+is what finds the grid points that predict well. Every metric agrees. Proposed: setting 2 with
+`vvc.amvr_search_min_mvd` 1 from medium to veryslow (a CPU-costing feature on from medium to the
+slow end); faster and veryfast pay +12 % or more on their cheap base, so they wait for the sized
+screen at a higher gate. Further cuts: the cross search repeats SATDs of the same points across
+precisions (whole-sample points are also four-sample-grid neighbours).
 
 ## Intra tools (vvc-intra-tools, 2026-12-01): dependent quantisation, LFNST, CCLM, MIP; all off
 

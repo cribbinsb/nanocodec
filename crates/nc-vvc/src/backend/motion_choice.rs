@@ -30,11 +30,31 @@ use super::{VvcBackend, merge_position};
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
-use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
+use crate::motion::{Amvr, Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
 use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
 use std::borrow::Cow;
+
+/// Cross-search moves on each coarse AMVR grid around the rounded vector
+/// (`coarse_vector`): two reach a point two grid steps away, beyond which a
+/// coarser vector rarely still predicts as well as the engine's.
+const AMVR_REFINE_STEPS: usize = 2;
+
+/// The length (|x| + |y|, whole samples) of the AMVP difference `mv` codes
+/// against the nearer of its quarter-sample predictors: the bits a coarser
+/// precision can save grow with it.
+fn amvp_difference_samples(p: &Predictors, mv: Mv16) -> f32 {
+    p.amvp[Amvr::Quarter as usize]
+        .iter()
+        .map(|pred| (mv.x - pred.x).abs() + (mv.y - pred.y).abs())
+        .min()
+        .unwrap_or(0) as f32
+        / SIXTEENTHS_PER_SAMPLE
+}
+
+/// Mv16 units per sample.
+const SIXTEENTHS_PER_SAMPLE: f32 = 16.0;
 
 /// What the searches of one CU share.
 struct Search<'a> {
@@ -110,8 +130,7 @@ impl VvcBackend {
             keep_cheapest(&mut best, Motion::Affine(model), cost);
         }
         if coarse
-            && search.vector_cost - search.vector_satd as f32
-                > self.amvr_search_gate * search.vector_cost
+            && amvp_difference_samples(&search.p, mv) >= self.amvr_search_min_mvd
             && let Some((coarse_mv, cost)) = self.coarse_vector(&search)
         {
             keep_cheapest(&mut best, Motion::Vector(coarse_mv), cost);
@@ -213,27 +232,49 @@ impl VvcBackend {
         best
     }
 
-    /// The cheapest of the vector rounded to each searched AMVR precision
-    /// (`vvc.amvr_search`), by SATD plus √λ-weighted bits: a coarser vector
-    /// codes a shorter MVD (§7.4.11.5 `AmvrShift`) for a little more
-    /// prediction error. `VVenC` values AMVR at +3.0 to +4.8 % bits in flat-P
-    /// coding (docs/analysis/tool-coverage-2026-12-01.md, #3). Its
-    /// prediction goes through `amvr_prediction`, so the off-grid merge
+    /// The cheapest coarse-precision vector (`vvc.amvr_search`) by SATD plus
+    /// √λ-weighted bits: for each searched precision, the vector rounded to
+    /// its grid, then a cross search on that grid (one grid step each way,
+    /// moving to the best, up to [`AMVR_REFINE_STEPS`] times). A coarser
+    /// vector codes a shorter MVD (§7.4.11.5 `AmvrShift`); the cross search
+    /// finds the grid point that predicts best, not just the nearest one, as
+    /// `VVenC`'s per-precision search does (it values AMVR at +3.0 to +4.8 %
+    /// bits in flat-P coding, docs/analysis/tool-coverage-2026-12-01.md #3).
+    /// Whole-sample predictions are copies, so the steps are cheap. Its
+    /// predictions go through `amvr_prediction`, so the off-grid merge
     /// candidate's kept prediction survives for its confirmation.
     fn coarse_vector(&self, s: &Search<'_>) -> Option<(Mv16, f32)> {
         let mut best = None;
         let mut prediction = self.amvr_prediction.borrow_mut();
-        let mut tried = [s.mv; 2];
-        for (slot, &precision) in self.amvr_precisions.iter().enumerate() {
-            let candidate = precision.round(s.mv);
-            if tried[..slot].contains(&candidate) || candidate == s.mv {
-                continue;
-            }
-            tried[slot] = candidate;
+        let mut cost_of = |candidate: Mv16| {
             let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
             vector_prediction(&s.frame, candidate, &mut prediction);
-            let cost = s.frame.satd(&prediction) as f32 + s.satd_lambda * bits;
-            keep_cheapest(&mut best, candidate, cost);
+            s.frame.satd(&prediction) as f32 + s.satd_lambda * bits
+        };
+        for &precision in self.amvr_precisions {
+            let step = 1 << precision.shift();
+            let mut centre = precision.round(s.mv);
+            let mut centre_cost = cost_of(centre);
+            for _ in 0..AMVR_REFINE_STEPS {
+                let mut moved = None;
+                for (dx, dy) in [(step, 0), (-step, 0), (0, step), (0, -step)] {
+                    let candidate = Mv16 {
+                        x: centre.x + dx,
+                        y: centre.y + dy,
+                    };
+                    let cost = cost_of(candidate);
+                    if cost < moved.map_or(centre_cost, |(_, c)| c) {
+                        moved = Some((candidate, cost));
+                    }
+                }
+                let Some((candidate, cost)) = moved else {
+                    break;
+                };
+                (centre, centre_cost) = (candidate, cost);
+            }
+            if centre != s.mv {
+                keep_cheapest(&mut best, centre, centre_cost);
+            }
         }
         best
     }

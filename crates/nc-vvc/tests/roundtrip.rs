@@ -604,7 +604,7 @@ fn amvr_search_streams_reconstruct_exactly() {
     for params in [
         &[("vvc.amvr_search", 1.0)][..],
         &[("vvc.amvr_search", 2.0)],
-        &[("vvc.amvr_search", 2.0), ("vvc.amvr_search_gate", 0.2)],
+        &[("vvc.amvr_search", 2.0), ("vvc.amvr_search_min_mvd", 1.0)],
     ] {
         for qp in [30, 45] {
             let mut c = config(w, h, qp);
