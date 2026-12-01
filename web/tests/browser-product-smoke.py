@@ -254,7 +254,9 @@ try:
         assert summary.startswith('Comparing x264 medium, pre-encoded H.264') and 'nanocodec H.264 Medium, encoding live (854×480, 30 fps, 400 kbps)' in summary, summary
         # The top bar has the source, the clip and one Pause button; nothing to start or stop.
         assert page.locator('#start').count() == 0 and page.locator('#original').count() == 0
-        assert page.locator('#step').is_hidden() and page.locator('#keyframe').is_hidden()
+        # Step buttons and Keys sit beside Pause; key frames are in the More menu.
+        assert page.locator('#step').is_visible() and page.locator('#step-back').is_visible() and page.locator('#keys').is_visible()
+        assert page.locator('#keyframe').is_hidden()
         # A sample clip is decoded frame by frame for the comparison (exact-source.js), not played.
         assert page.evaluate("document.querySelector('#input-video').paused")
         # Live H.264 under CBR holds frame 0 back for the start-up lookahead, then
@@ -414,11 +416,11 @@ try:
         page.wait_for_timeout(300)
         paused_ticks = page.evaluate(badge_ticks)
         assert paused_ticks[0] == paused_ticks[1] and paused_ticks[0] % 2 == 0, paused_ticks
-        # Step is in the More menu.
-        page.locator('details.more > summary').click()
+        # Step › beside Pause moves both views on; ‹ moves them back (an exact source).
         page.locator('#step').click()
         page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0] + 2})", timeout=30000)
-        assert not page.locator('details.more').evaluate('d => d.open'), 'a menu item closes the menu'
+        page.locator('#step-back').click()
+        page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0]})", timeout=60000)
         page.locator('#pause').click()
         page.locator('.view-source [data-view-source="live"]').nth(1).click()
         # B restarts live (its frames resume) before the webcam run is configured.

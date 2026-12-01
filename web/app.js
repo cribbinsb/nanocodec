@@ -58,7 +58,12 @@ import { SpeedHint } from './speed-hint.js';
 // the one compile; a failure is retried at the start, which reports it).
 compiledModule().catch(() => {});
 const $ = selector => document.querySelector(selector);
-const pauseButton = $('#pause'), stepButton = $('#step');
+const pauseButton = $('#pause'), stepButton = $('#step'), stepBackButton = $('#step-back'), keysButton = $('#keys');
+/** Enable or disable the step buttons; a step back only on an exact source (a live one cannot rewind). */
+function setStepDisabled(disabled) {
+  stepButton.disabled = disabled;
+  stepBackButton.disabled = disabled || !exact;
+}
 const video = $('#input-video'), notice = $('#notice');
 // The scalar module (wasm.js) works everywhere but is much slower: say why the page is slow.
 $('#build-note').hidden = SIMD128;
@@ -227,7 +232,7 @@ function stop(keepSource = false) {
   // The staged video pictures are released; a restart on a sampled source stages new ones.
   frames.release();
   running = false; preparing = false; paused = false; pausing = false; ended = false; seekTo = null;
-  pauseButton.disabled = true; setPauseButton('Pause', false); stepButton.disabled = true;
+  pauseButton.disabled = true; setPauseButton('Pause', false); setStepDisabled(true);
   $("#keyframe").disabled = true;
   document.body.classList.remove('running');
   $('#runtime-label').textContent = 'WASM encode + decode';
@@ -246,7 +251,7 @@ function enterPause() {
   pausing = false; paused = true; seekTo = null; pausedAt = performance.now(); clearTimeout(timer);
   if (!exact && kind !== 'scene') video.pause();
   showPlayback();
-  stepButton.disabled = !exact && !frames.canStep;
+  setStepDisabled(!exact && !frames.canStep);
 }
 /** Play on: from the paused instant, or from where a seek has got to (a step back still to start is dropped). */
 async function resume() {
@@ -254,7 +259,7 @@ async function resume() {
   pendingSeek = null;
   if (seekTo !== null) { seekTo = null; showPlayback(); return; }
   if (!paused) return;
-  pauseButton.disabled = true; stepButton.disabled = true;
+  pauseButton.disabled = true; setStepDisabled(true);
   await play(pausedAt);
 }
 /** Play on from the instant on screen, held since `heldAt` (performance.now()). */
@@ -268,7 +273,7 @@ async function play(heldAt) {
     // Wall-clock sources continue from the instant on screen.
     frames.started = now - tickMs(lastTick + 1);
     paused = false; nextDeadline = now;
-    pauseButton.disabled = false; showPlayback();
+    pauseButton.disabled = false; setStepDisabled(false); showPlayback();
     scheduleFrame(token);
   } catch (error) { if (token === generation) fail(error); }
 }
@@ -283,7 +288,7 @@ function analysisSwitched() {
   if (!comparison.canSwitchDecoders) { trace('analysis switch restarts: a view is past its re-decode limit'); settingsChanged('analysis'); return; }
   trace('analysis switch', analysis.enabled ? 'on' : 'off', paused ? 'paused' : 'playing');
   switchWanted = true;
-  pauseButton.disabled = true; stepButton.disabled = true;
+  pauseButton.disabled = true; setStepDisabled(true);
   $('#runtime-label').textContent = 'Switching decoders…';
   switchDecodersWhenIdle();
 }
@@ -308,7 +313,7 @@ async function switchDecodersWhenIdle() {
   switchWanted = comparison.decodersStale;
   if (switchWanted) { switchDecodersWhenIdle(); return; }
   if (playing) { await play(heldAt); return; }
-  pauseButton.disabled = false; stepButton.disabled = !exact && !frames.canStep;
+  pauseButton.disabled = false; setStepDisabled(!exact && !frames.canStep);
   $('#runtime-label').textContent = 'Paused';
 }
 /**
@@ -390,13 +395,13 @@ function seek(target) {
 async function stepLive(target) {
   if (!paused || stepping || comparison.full || !frames.canStep) return;
   const token = generation;
-  stepping = true; stepButton.disabled = true;
+  stepping = true; setStepDisabled(true);
   try {
     const shown = await frames.advanceTo(target);
     if (token === generation) capture(shown);
   } catch (error) { if (token === generation) fail(error); }
   stepping = false;
-  if (token === generation && paused && !switchWanted) stepButton.disabled = false;
+  if (token === generation && paused && !switchWanted) setStepDisabled(false);
   switchDecodersWhenIdle();
 }
 /** Back to the source's start (paused: its first instant every view shows), else playing from it. */
@@ -614,7 +619,8 @@ async function start() {
     await comparison.start();
     if (token !== generation) return;
     pendingRateChange = false;
-    $("#keyframe").disabled = false; pauseButton.disabled = false;
+    // The step buttons work while playing too: the first press pauses (as → does).
+    $("#keyframe").disabled = false; pauseButton.disabled = false; setStepDisabled(false);
     running = true; preparing = false; delivered = 0; firstDeliveredAt = 0; lastTick = -1; nextDeadline = clockOrigin = performance.now();
     if (seekTo !== null) { seekTo = seekTarget(seekTo); trace('seek', seekTo, 'after restart'); }
     document.body.classList.add('running'); showPlayback();
@@ -809,6 +815,7 @@ window.addEventListener('error', event => trace('page error', event.message));
 window.addEventListener('unhandledrejection', event => trace('unhandled rejection', event.reason?.message ?? String(event.reason)));
 pauseButton.addEventListener('click', togglePlayback);
 stepButton.addEventListener('click', () => stepBy(1));
+stepBackButton.addEventListener('click', () => stepBy(-1));
 // Keyboard shortcuts (shortcuts.js), listed by `?` and in the Pause button's tooltip.
 const keysHelp = $('#keys-help');
 keysHelp.innerHTML = SHORTCUTS.map(({ keys, help }) => `<span>${keys.map(key => `<kbd>${key}</kbd>`).join(' ')} ${help}</span>`).join('');
@@ -825,8 +832,9 @@ const SHORTCUT_ACTIONS = {
     layoutPicker.dispatchEvent(new Event('change'));
   },
   analysis: () => $('#analysis-toggle').click(),
-  help: () => { keysHelp.hidden = !keysHelp.hidden; },
+  help: () => { keysHelp.hidden = !keysHelp.hidden; keysButton.setAttribute('aria-expanded', String(!keysHelp.hidden)); },
 };
+keysButton.addEventListener('click', () => SHORTCUT_ACTIONS.help());
 document.addEventListener('keydown', event => {
   const action = document.querySelector('dialog[open]') ? null : shortcutFor(event);
   if (!action) return;
