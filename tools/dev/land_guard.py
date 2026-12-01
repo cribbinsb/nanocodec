@@ -81,6 +81,16 @@ def git(*args: str, check: bool = True) -> str:
                           errors="replace").stdout
 
 
+#: A Rust visibility prefix: a line moved into a child module often gains one
+#: (`fn f` becomes `pub(super) fn f`), and is still the same line moved.
+VISIBILITY = re.compile(r"^pub(\([^)]*\))?\s+")
+
+
+def moved_form(line: str) -> str:
+    """`line` as compared when looking for a moved line: stripped, visibility removed."""
+    return VISIBILITY.sub("", line.strip())
+
+
 def substantive(line: str) -> bool:
     """Whether a line says something: blank and punctuation-only lines match anywhere."""
     return any(ch.isalnum() for ch in line)
@@ -175,7 +185,7 @@ class Candidate:
         self._blame: dict[str, list[tuple[str, int]]] = {}
         added = git("diff", "-U0", "--no-color", "--no-ext-diff", base, head)
         # Every line the candidate adds, in any file: a deleted line found here moved.
-        self.added_anywhere = {line[1:].strip() for line in added.splitlines()
+        self.added_anywhere = {moved_form(line[1:]) for line in added.splitlines()
                                if line.startswith("+") and not line.startswith("+++")}
 
     def hunks(self, path: str) -> list[Hunk]:
@@ -238,7 +248,7 @@ def addition_undone(candidate: Candidate, path: str, survivors: list[int], hunk:
         return False  # some of it is kept: an edit, not a revert
     base_text = file_lines(candidate.base, path)
     deleted = [base_text[n - 1].strip() for n in survivors if substantive(base_text[n - 1])]
-    if all(line in candidate.added_anywhere for line in deleted):
+    if all(moved_form(line) in candidate.added_anywhere for line in deleted):
         return False  # the lines moved
     put_back = [line for h in replacing for line in h.new]
     if hunk.old and contains_run(put_back, list(hunk.old)):
