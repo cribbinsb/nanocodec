@@ -304,6 +304,26 @@ and chroma mode SATDs) and CABAC residual writing next (10 M).
 **Not proposed:** the key RD search re-screen (section 3), the temporal filter, the noise floor
 and superres (section 5), `Intra_4x4` RD candidates 1 on P frames (section 4.5).
 
+**The fast end, stage-1 screens** (`nceval.quick --stage1-only`, commit 121a74dcd, draw
+2026-12-01, 16 clips, c8i / c8g, about $1):
+
+| rung, arm | verdict | score [upper] | dJ | dCPU c8i / c8g | k |
+|---|---|---|---|---|---|
+| veryfast: deblock -2 + all modes ranked (no trellis, gate as the stream's) | STAGE 1 PASS | -0.05 [+0.11] | -0.19 % | +0.17 / +0.65 % | 0.349 |
+| faster: K1 + estimate | DOES NOT IMPROVE | +0.43 [+0.74] | +0.10 % | +1.13 / +1.16 % | 0.285 |
+| faster: the same with the gate scale at 0.7 | DOES NOT IMPROVE | +0.34 [+0.65] | +0.12 % | +0.74 / +0.74 % | 0.285 |
+| fast: K1 + estimate | DOES NOT IMPROVE | +0.22 [+0.55] | -0.08 % | +0.70 / +1.40 % | 0.276 |
+| fast: the same with the gate scale at 0.7 | DOES NOT IMPROVE | +0.06 [+0.31] | -0.05 % | +0.47 / +0.27 % | 0.276 |
+
+- Faster and fast fail on the key's CPU at either gate; their quality change on 16 clips is
+  within noise of zero (the 30 history clips' windows said -0.4..-0.8 %).
+- Veryfast's cheap form passes stage 1 by 0.05 with one chip above zero: not an adoption, and not
+  worth its stage 2 (the full rule needs each chip below zero). Nothing changes on the fast
+  rungs: they keep their earlier key until the kernel work makes the key path cheaper (a fused
+  nine-mode predict-and-SATD, the Hadamard-linearity SATD for `Intra_16x16` and chroma, an
+  integer trellis fast path and trellising only the winning type: another agent's from
+  2026-12-01), then full K1 is re-screened from veryfast up.
+
 **Exact speed-ups of the key path** (2026-12-01, streams identical, 54/54 H.264 preset streams;
 instructions of one 960x540 key at QP 32, same-machine builds): with one RD candidate per block
 (the key setting) the ranked choices are scanned for their cheapest instead of sorted by value,

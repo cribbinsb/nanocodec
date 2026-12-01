@@ -870,6 +870,13 @@ Detail: `docs/analysis/cheaper-keys-2026-12-01.md`. Harness (reusable, kept):
   stage 1 -0.20 (upper +0.05), dCPU +1.49 / +1.00 %. **Veryfast fails on CPU** (+0.29: dJ
   -0.30 %, dCPU +1.32 / +2.04 %): the key set makes its key x1.56. Veryfast, faster and fast pin
   the earlier key until the key path is cheaper.
+- **The fast end, stage 1** (16 clips, both chips): faster K1 +0.43 (gate 0.7: +0.34), fast K1
+  +0.22 (gate 0.7: +0.06), all on the key's CPU (+0.3..+1.4 %) with dJ within noise of zero;
+  veryfast with only deblock -2 and all modes ranked passes stage 1 at -0.05 (c8g +0.03), not an
+  adoption. The fast rungs wait for the kernel agent's cheaper key path, then full K1 is
+  re-screened from veryfast up.
+- **Exact key-path speed-ups landed** (6f2cc9fe8): one RD candidate scans instead of sorting,
+  `Intra_8x8` RD squared error through the nc-dsp kernel: medium key -2.3 % instructions.
 - **Measure key CPU as key-frame time** (the rate log's frame 0, or callgrind of one key frame):
   the single-frame loop's whole-process time said 1.05x where the key was x1.3-1.6.
 - **Landed default off** (441d56b0d, 387/387 identical): `decision.intra_split_key_scale`, and
