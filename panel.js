@@ -14,6 +14,7 @@ import { trace } from './trace.js';
 import { CHART_PRESETS, resultsQuery } from './deep-link.js';
 import { BITRATE_FORMULA, PSNR_FORMULA, shownNumbers } from './debug-report.js';
 import { BUFFER_CHOICES_MS, DEFAULT_FPS, DEFAULT_RESOLUTION, GOP_SECONDS, KEY_AT_CLIP_START, PEAK_TO_TARGET, RATE_LIMITS_KBPS, RESOLUTIONS, clipStartKeys, overSourceShare } from './view-settings.js';
+import { escapeHtml, options } from './html.js';
 
 // Statistics cover this many recent coded frames.
 const HISTORY_FRAMES = 90;
@@ -60,8 +61,6 @@ function inapplicable(box, controls, off, why) {
   box.classList.toggle('inapplicable', off);
   box.title = off ? why : '';
 }
-const escapeHtml = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const options = (items, selected) => items.map(([value, label]) => `<option value="${value}"${String(value) === String(selected) ? ' selected' : ''}>${label}</option>`).join('');
 const rateInput = (name, value) => `<input class="${name}" type="number" required min="${RATE_LIMITS_KBPS.min}" max="${RATE_LIMITS_KBPS.max}" step="${RATE_LIMITS_KBPS.step}" value="${value}">`;
 
 export class Panel {
