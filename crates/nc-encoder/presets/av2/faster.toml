@@ -7,7 +7,6 @@
 # time and CBR pool levels in the handoff and the lever ledger (base fast).
 #
 # AV2 Fast, listed so these streams do not move with it:
-decision.refine_cheap_vector = 0
 light.decision.exact_rank_margin = 1.1
 nonbase.decision.codec_subpel_seed_lambdas = 0.1
 nonbase.decision.subpel_move_bias = 1.1
@@ -171,3 +170,28 @@ rate.key_cap_buffer = 0.6
 adapt.depth = 1
 adapt.motion = 1
 adapt.quarter = 1
+
+# AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): AV1 faster's motion search: the
+# cheap-vector refinement with its seed gate on key and base frames (not on light frames), the
+# adaptive sub-sample, exact-rank and probe gates with AV1 faster's probe floor, the parabola
+# quarter step and the zero-vector gates' worst 16x16 cell; the cadence's odd-position penalty 2
+# and in-frame rate steering (the Default's). The Default's cadence depth and 8x8 inter floor are
+# not AV1 faster's: pinned off. Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
+# J -1.35 [-1.17], callgrind instructions x1.015 (3 clips).
+# Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES, mean -1.06 [upper -0.76];
+# dJ -1.00 %, dCPU -0.39 / -0.53 % (c8i / c8g).
+decision.refine_cheap_vector = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+adapt.subpel = 1
+adapt.rank = 1
+adapt.probe = 1
+decision.codec_fullpel_probe_min_lambdas = 0.0094
+decision.subpel_quarter_predict = 2
+analysis.zero_gate_cell = 32
+structure.depth_max = 1
+structure.depth_deep_max_noise = 1.5
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0

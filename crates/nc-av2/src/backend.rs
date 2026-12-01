@@ -976,7 +976,8 @@ impl CodecBackend for Av2Backend {
     /// AV1's 48/128 (`av2.inter_chroma_rounding_delta_q7` 16; luma keeps
     /// 32) paying for their quality: exact-rank pruning at margin 1.1 and
     /// no cheap-vector refinement (x86 instructions -1.3% and -3.8% alone;
-    /// proxy-4 `J_real` +0.1% and +0.4%). The bundle against the Default:
+    /// proxy-4 `J_real` +0.1% and +0.4%; the refinement is back since the
+    /// 2026-12-01 AV1 parity bundle, below). The bundle against the Default:
     /// x86 instructions -4.1% (crowd / bodycam / static -4.9 / -5.7 /
     /// -1.7%), `J_real` TRAIN -1.8% and VAL -1.8% BETTER; see
     /// docs/handoff/av2.md "Chroma rounding and speed arms". Coarse frames
@@ -1043,7 +1044,34 @@ impl CodecBackend for Av2Backend {
         // fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J +0.5 %
         // [+0.2, +0.9], n 24.
         ("decision.winner_walk_keeps_skip", 0.0),
-        ("decision.refine_cheap_vector", 0.0),
+        // AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the
+        // engine's cheap-vector refinement (`decision.refine_cheap_vector`,
+        // engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11)
+        // with AV1's seed gate, the cadence's odd-position penalty, AV1's
+        // cadence depth on inherited scenes, the 8x8 inter floor with its
+        // motion-gain gate, and in-frame rate steering, all at AV1's values.
+        // Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
+        // the bundle J -1.76 [-1.89], callgrind instructions x1.035 (3 clips).
+        // Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES,
+        // mean -1.03 [upper -0.58]; dJ -1.42 %, dCPU +3.40 / +2.38 %.
+        ("decision.seed_refine_ratio", 1.1),
+        ("rate.cadence_leaf_penalty", 2.0),
+        ("structure.depth_max", 1.35),
+        ("structure.depth_deep_max_noise", 0.75),
+        ("planner.inter_min_log2", 3.0),
+        ("planner.fine_floor_bias", -0.05),
+        ("planner.fine_floor_motion_gain", 1.0),
+        ("planner.fine_floor_camera", -1.0),
+        ("rate.in_frame", 1.0),
+        ("rate.in_frame_proactive", 1.0),
+        // AV1 values that measured worse here, so AV2 keeps its own (same
+        // windows, J median [mean] against head): `decision.intra_test_dc` 0
+        // (AV1's) faster +0.12 [+0.69], medium -0.17 [+0.15]: the engine's 1;
+        // `quant.trellis_lambda_scale` 0.8 medium +0.45, slower +0.42: 1;
+        // `av2.pre_tx_skip` 1 (AV1 medium's) +0.83 [+1.28]: 0; the
+        // directional P-frame intra estimate with the core modes +0.19
+        // [+0.74]: off below slower; key RD candidates 3 -0.01 [+0.01]: 2
+        // below slow.
         ("av2.inter_rounding_q7", 36.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
         // av2-default-eq2-2026-11-11, equal x86 CPU): chroma rounding delta

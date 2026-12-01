@@ -93,3 +93,12 @@ rate.key_level_finer = 2
 # 62 clips, c8i and c8g timed): +0.17, upper bound +0.29.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+
+# AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the Default's parity bundle plus AV1
+# slower's wider key-frame RD candidates (4, AV2's most; AV1 takes 8) and the directional
+# estimate that sends textured P-frame blocks to the intra search. Free windows (150 f CBR, 20
+# dev clips x 4 rates, J BD vs head): J -1.81 [-1.91], callgrind instructions x0.982 (3 clips).
+# Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES, mean -1.80 [upper -1.24];
+# dJ -2.06 %, dCPU +3.77 / +3.19 %.
+av2.intra_rd_candidates = 4
+decision.intra_directional = 1
