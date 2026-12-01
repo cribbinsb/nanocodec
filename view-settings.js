@@ -7,7 +7,7 @@ import { CODECS } from './codecs.js';
 import { FRAME_RATES } from './timeline.js';
 
 /** Picture sizes a view can run at, smallest first. */
-export const RESOLUTIONS = [[384, 216], [640, 360], [854, 480], [1280, 720]];
+export const RESOLUTIONS = [[384, 216], [640, 360], [854, 480], [960, 540], [1280, 720], [1920, 1080]];
 export const DEFAULT_RESOLUTION = [854, 480];
 export const DEFAULT_FPS = 15;
 /** The target and peak bitrate inputs' range, in kbps. */

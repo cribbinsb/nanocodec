@@ -729,7 +729,8 @@ function finishFrame(token, results, originals, tick) {
   const session = $('#session-stats');
   session.textContent = `${delivered} frames compared · ${deliveryRate.toFixed(1)} fps${exact ? pace(deliveryRate) : limit(deliveryRate)}${
     exact || kind === 'camera' ? '' : ` · ${APPROXIMATE}`}`;
-  if (deliveryRate) session.title = stageLine(deliveryRate);
+  // The full line too: a wide screen shows it on one line, cut short where it is long (styles.css).
+  session.title = deliveryRate ? `${session.textContent}\n${stageLine(deliveryRate)}` : session.textContent;
   speedHint.update(panels.map(panel => ({ letter: panel.letter, config: panel.current, encodeMs: panel.stageTimes().encode, frames: panel.count })),
     Boolean(exact));
   scheduleFrame(token);
@@ -793,7 +794,7 @@ function sourceChanged(next, now = false) {
   const speed = clip.speed ? ` · plays ${clip.speed.toFixed(2)}× real time (retimed to 30 fps)` : '';
   const scene = sceneById(sceneId);
   const names = { clip: `${clip.film} · ${clip.title}${speed}`, scene: `${scene.name} · ${scene.tip}`, camera: 'Webcam', file: file?.name || 'Choose a local video file' };
-  $('#source-name').textContent = names[kind];
+  $('#source-name').textContent = names[kind]; $('#source-name').title = names[kind];
   // Only the chosen source's picker shows; each keeps its choice while hidden, and keeps its
   // space (styles.css .clip-choice), so the views do not move.
   for (const [element, shown] of [[clipPicker, kind === 'clip'], [scenePicker, kind === 'scene'], [clipCredit, kind === 'clip']]) {

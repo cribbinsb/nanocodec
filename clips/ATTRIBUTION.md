@@ -5,8 +5,9 @@ freely redistributable video, redistributed here under their terms; each excerpt
 carries the licence or terms of its source. The demo is non-commercial and no fee
 is charged for any of these files. Every
 clip ships in two sizes, `<id>-360p.mp4` (640×360, read at the demo's 384×216 and
-640×360 settings) and `<id>-720p.mp4` (1280×720, read at 1280×720); the 1.9:1
-Netflix clips are 640×338 and 1280×676.
+640×360 settings) and `<id>-720p.mp4` (1280×720, read at 854×480 to 1280×720); the 1.9:1
+Netflix clips are 640×338 and 1280×676. The NASA clips also ship `<id>-1080p.mp4`
+(1920×1080, read at 1920×1080).
 
 Changes made to every clip: cut to the segment below, audio removed, scaled with
 a Lanczos filter, and encoded with ffmpeg/libx264 (`-preset veryslow`, the CRF
@@ -37,6 +38,27 @@ timestamps only, no re-encoding (`tools/web/retime-clips.py`).
 
 The Tears of Steel soundtrack is under a different licence (CC BY-ND 3.0); no
 audio is included.
+
+## NASA Image and Video Library (public domain, U.S. Government works)
+
+These excerpts come from videos in NASA's Image and Video Library
+(<https://images.nasa.gov>). NASA material is generally not subject to copyright in
+the United States; it is used here under NASA's media usage guidelines
+(<https://www.nasa.gov/nasa-brand-center/images-and-media/>): credited to NASA, with
+no endorsement by NASA implied. The NASA insignia seen on the aircraft is part of
+the footage, not a mark of this project. None of these sequences is used to tune or
+measure the encoder.
+
+Additional changes: one shot of each video's UHD original (3840×2160, H.264), downscaled
+to 1920×1080, 1280×720 and 640×360; the 59.94 fps originals keep every second frame and
+the 29.97 fps one every frame, each played at 30 fps (0.1 % faster than real time)
+(`tools/web/recut-clips.py`).
+
+| Files | Video (NASA id) | Credit | Segment | CRF 360p / 720p / 1080p |
+|---|---|---|---|---|
+| `nasa-lc49-scrub-*.mp4` | Launch Complex 49 Development Area B-Roll (`KSC-20211220-MH-GEB01-0001-Launch_Complex_49-3293626`) | NASA/Glenn Benson | 0:30.0–0:40.0 (10 s) | 20 / 19 / 28 |
+| `nasa-x59-taxi-*.mp4` | X-59 Second Flight B-Roll (`AFRC-2026-14579-X-59_Flight2_B-Roll_V2_3-20-26`) | NASA | 1:12.0–1:22.0 (10 s) | 17 / 27 / 17 |
+| `nasa-sls-rollout-*.mp4` | NASA's SLS Rocket and Orion Spacecraft Second Rollout to Launch Pad 39B broll (`KSC_SLS_ART II Rollout 2 to Pad broll 16-9`) | NASA/Sam Lott | 3:25.0–3:35.0 (10 s) | 16 / 25 / 17 |
 
 ## SVT Open Content Video Test Suite 2022 – Natural Complexity (CC BY 4.0)
 

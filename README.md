@@ -87,14 +87,16 @@ are needed: each worker has its own ordinary WASM memory.
   Multi Format set (its own terms; its PDF ships alongside), SVT's 2022 Natural
   Complexity suite (CC BY 4.0), Tears of Steel / Big Buck Bunny (CC BY 3.0) and
   MOTChallenge MOT17-11, MOT17-04 and MOT20-05 (crowds; CC BY-NC-SA 3.0, made from the
-  original JPEGs by `tools/web/make-mot-clips.py`). Every clip plays each source frame
+  original JPEGs by `tools/web/make-mot-clips.py`), and three NASA b-roll shots (public
+  domain; UHD originals, none used to tune or measure the encoder). Every clip plays each source frame
   once on the page's 30 Hz timeline: 24 and 25 fps sources are **retimed to 30 fps**
   (1.25x / 1.2x real time, timestamps only, `tools/web/retime-clips.py`; the source line
   says so), since repeated frames would judder and be nearly free to code
   (`tests/clip-cadence.py` checks one distinct frame per tick). They are loaded by relative URL, listed in `clips.js` and credited next to the
   picker; a clip's file is fetched only when it is selected. Each clip has a 360p
-  file (used at 384×216 and 640×360) and a 720p file (854×480, the default, and
-  1280×720); each version codes, and is scored against, the file for its own size
+  file (used at 384×216 and 640×360) and a 720p file (854×480, the default, 960×540 and
+  1280×720); the NASA clips also a 1080p file (1920×1080; other clips' 1080p views
+  scale their 720p file up, `web/tests/full-hd.py` checks a 1080p comparison); each version codes, and is scored against, the file for its own size
   (the rendition the pre-encoded streams of that size were made from; two files are
   decoded when the versions straddle 360p, `exact-source.js` `ViewSources`), and the
   analysis statistics name it. Without WebCodecs the one playing video is the larger
@@ -104,7 +106,8 @@ are needed: each worker has its own ordinary WASM memory.
 - **Two versions:** each shows **nanocodec live** (H.264, HEVC, AV1, VVC, VP9 or AV2,
   independently), a **Pre-encoded reference** stream (below), or the **Original
   (uncompressed)** source. A live version shows only Codec, Preset, Resolution
-  (384×216 to 1280×720), Frame rate (30, 15, 10, 6 or 5 fps) and Bitrate (kbps);
+  (384×216 to 1920×1080: 216p, 360p, 480p, 540p, 720p, 1080p; the source is scaled
+  to it before encoding), Frame rate (30, 15, 10, 6 or 5 fps) and Bitrate (kbps);
   everything else is under its collapsed Advanced section. Both are shown at the
   same on-screen size, so the views and their zoom line up.
 - **Original (uncompressed)** (`original-worker.js`, pipeline.js `OriginalView`): the
@@ -144,8 +147,10 @@ are needed: each worker has its own ordinary WASM memory.
   PSNR is against the same captured source frames as a live version's. **Match nanocodec to
   this stream** sets the other version live to the stream's size, frame rate,
   target (peak 2×), 1 s buffer and key interval, starting with the same codec (the
-  preset is yours). The 53 streams (every clip has 3 or more, several at one size and rate
-  across encoders; Xiph, Blender, SVT 2022 and MOTChallenge clips, the MOT streams under
+  preset is yours). The 77 streams (every clip has 3 or more, several at one size and rate
+  across encoders; every preset of the benchmark's x264, x265 and SVT-AV1 ladders on
+  Four People at 480p30 400 kbps; 1080p and 540p on the NASA clips; Xiph, Blender, SVT
+  2022, NASA and MOTChallenge clips, the MOT streams under
   CC BY-NC-SA 3.0 with that notice in their panel; none from Netflix clips) and their commands are listed in
   [`docs/results/reference-streams.md`](../docs/results/reference-streams.md);
   `tools/web/make-reference-streams.py` regenerates them all and that table.

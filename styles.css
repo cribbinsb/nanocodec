@@ -1092,6 +1092,21 @@ footer {
   margin-left: auto;
   text-align: right;
 }
+/* On a wide screen the source and session lines keep one width and one line each (the full
+   text is their tooltip), so a changing pace note or a long source name never wraps the
+   row and moves the views (tests/layout-stability.py, tests/test-scenes.py). */
+@media(min-width:701px) {
+  .session-facts {
+    width: 44ch;
+    min-width: 0;
+  }
+  .session-facts>span {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 .layout-control {
   flex-direction: row;
   align-items: center;
