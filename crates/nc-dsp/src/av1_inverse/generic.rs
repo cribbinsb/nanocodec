@@ -36,7 +36,7 @@ use crate::txfm::inverse_lanes::InverseLanes;
 use crate::txfm::narrow_inverse::NarrowCoefficient;
 
 /// Largest row-pass buffer: 32 coded rows of 64 outputs.
-const MAX_BUFFER: usize = AV1_MAX_CODED_SIDE * 64;
+pub(super) const MAX_BUFFER: usize = AV1_MAX_CODED_SIDE * 64;
 
 /// Largest `|x|` for which `x * INV_SQRT2 + 2048` fits signed `i32`, while
 /// exceeding the 20-bit (12-bit video) stage clamp after `>> 12`:
@@ -278,7 +278,8 @@ impl InverseSink for u16 {
 }
 
 /// Shared 2-D inverse driver for `u8` (`ROW=16, COL=16`) and `u16`
-/// (`ROW=18, COL=16` at 10-bit; `ROW=20, COL=18` at 12-bit).
+/// (`ROW=18, COL=16` at 10-bit; `ROW=20, COL=18` at 12-bit): [`row_pass`],
+/// then [`column_pass`], both inlined, so every extent is a constant.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn inverse_add_lanes<
@@ -301,15 +302,148 @@ pub(super) unsafe fn inverse_add_lanes<
     StageBits<ROW>: StageClamp,
     StageBits<COL>: StageClamp,
 {
+    let mut buf = [MaybeUninit::<i32>::uninit(); MAX_BUFFER];
     let size = sides::<W, H>();
+    // SAFETY: forwarded contract.
+    unsafe {
+        let rows = row_pass::<V, C, ROW, W>(horizontal, coeffs, nonzero_rows, size, &mut buf);
+        column_pass::<V, S, COL, H>(vertical, rows, nonzero_rows, W, (dst, dst_stride), max_val);
+    }
+}
+
+/// [`inverse_add_lanes`] with each pass a call to an out-of-line function
+/// (`rows`, `columns`: [`row_pass`] and [`column_pass`] compiled for `V`'s
+/// ISA), so one copy of each 1-D graph serves every block size that has its
+/// length; the block's other side is a run-time value. For the rare paths
+/// (scalar, 12-bit), where the inlined driver's per-size copies of the
+/// 32- and 64-point graphs cost compile time and no speed is at stake.
+///
+/// # Safety
+///
+/// `rows` and `columns` must be safe to call here (their ISA available).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn inverse_add_passes<
+    C: NarrowCoefficient,
+    S: InverseSink,
+    const W: usize,
+    const H: usize,
+>(
+    vertical: Kernel1d,
+    horizontal: Kernel1d,
+    coeffs: &[C],
+    nonzero_rows: usize,
+    dst: &mut [S],
+    dst_stride: usize,
+    max_val: i32,
+    (rows, columns): (RowPassFn<C>, ColumnPassFn<S>),
+) {
+    let mut buf = [MaybeUninit::<i32>::uninit(); MAX_BUFFER];
+    let size = sides::<W, H>();
+    // SAFETY: forwarded contract; `W` and `H` are `size`'s sides.
+    unsafe {
+        let rows = rows(horizontal, coeffs, nonzero_rows, size, &mut buf);
+        columns(vertical, rows, nonzero_rows, W, (dst, dst_stride), max_val);
+    }
+}
+
+/// An out-of-line [`row_pass`]: returns the initialised row-major prefix.
+pub(super) type RowPassFn<C> = for<'a> unsafe fn(
+    Kernel1d,
+    &[C],
+    usize,
+    Av1TxSize,
+    &'a mut [MaybeUninit<i32>; MAX_BUFFER],
+) -> &'a [i32];
+
+/// An out-of-line [`column_pass`].
+pub(super) type ColumnPassFn<S> = unsafe fn(Kernel1d, &[i32], usize, usize, (&mut [S], usize), i32);
+
+/// [`row_pass`] out of line, for lane types whose ISA the whole build
+/// enables (the scalar `i32` lane).
+///
+/// # Safety
+///
+/// As [`row_pass`].
+#[inline(never)]
+pub(super) unsafe fn outlined_row_pass<
+    'a,
+    V: I32Lanes,
+    C: NarrowCoefficient,
+    const ROW: u32,
+    const W: usize,
+>(
+    horizontal: Kernel1d,
+    coeffs: &[C],
+    nonzero_rows: usize,
+    size: Av1TxSize,
+    buf: &'a mut [MaybeUninit<i32>; MAX_BUFFER],
+) -> &'a [i32]
+where
+    StageBits<ROW>: StageClamp,
+{
+    // SAFETY: forwarded contract.
+    unsafe { row_pass::<V, C, ROW, W>(horizontal, coeffs, nonzero_rows, size, buf) }
+}
+
+/// [`column_pass`] out of line; as [`outlined_row_pass`].
+///
+/// # Safety
+///
+/// As [`column_pass`].
+#[inline(never)]
+pub(super) unsafe fn outlined_column_pass<
+    V: I32Lanes,
+    S: InverseSink,
+    const COL: u32,
+    const H: usize,
+>(
+    vertical: Kernel1d,
+    rows: &[i32],
+    nonzero_rows: usize,
+    width: usize,
+    dst: (&mut [S], usize),
+    max_val: i32,
+) where
+    StageBits<COL>: StageClamp,
+{
+    // SAFETY: forwarded contract.
+    unsafe { column_pass::<V, S, COL, H>(vertical, rows, nonzero_rows, width, dst, max_val) }
+}
+
+/// The row pass of the 2-D inverse: every coded row's `W`-point transform
+/// with `ROW`-bit stage clamps, rounded by `size`'s row shift and stored
+/// row-major into `buf`; returns the rows written (`nonzero_rows` rounded up
+/// to `V::LANES`, at most the coded height).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available, `V::LANES` must divide `W` and `size`'s
+/// height, and `W` must be `size`'s width.
+#[inline(always)]
+pub(super) unsafe fn row_pass<
+    'a,
+    V: I32Lanes,
+    C: NarrowCoefficient,
+    const ROW: u32,
+    const W: usize,
+>(
+    horizontal: Kernel1d,
+    coeffs: &[C],
+    nonzero_rows: usize,
+    size: Av1TxSize,
+    buf: &'a mut [MaybeUninit<i32>; MAX_BUFFER],
+) -> &'a [i32]
+where
+    StageBits<ROW>: StageClamp,
+{
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
     let rows_bound = nonzero_rows.clamp(1, coded_h);
     let active_h = (rows_bound.div_ceil(V::LANES) * V::LANES).min(coded_h);
-    let row_shift = const { sides::<W, H>().row_shift() };
+    let row_shift = size.row_shift();
     let scale_rows = size.is_two_to_one();
     let coeffs = &coeffs[..coded_w * coded_h];
 
-    let mut buf = [MaybeUninit::<i32>::uninit(); MAX_BUFFER];
     let mut x = [V::splat(0); W];
     let mut y = [V::splat(0); W];
     for r0 in (0..active_h).step_by(V::LANES) {
@@ -365,16 +499,37 @@ pub(super) unsafe fn inverse_add_lanes<
                 y.reverse();
             }
         }
-        store_pass::<V>(&y, r0, W, &mut buf);
+        store_pass::<V>(&y, r0, W, buf);
     }
     // SAFETY: the loop above initialized `active_h` complete rows of `W` `i32`s.
-    let rows: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast(), active_h * W) };
+    unsafe { core::slice::from_raw_parts(buf.as_ptr().cast(), active_h * W) }
+}
 
+/// The column pass of the 2-D inverse: the `H`-point transforms of the
+/// `width` columns of `rows` (row-major, `width` apart; rows from
+/// `nonzero_rows` on are zero) with `COL`-bit stage clamps, rounded and
+/// added to `dst`.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available, and `V::LANES` must divide `width` and `H`.
+#[inline(always)]
+pub(super) unsafe fn column_pass<V: I32Lanes, S: InverseSink, const COL: u32, const H: usize>(
+    vertical: Kernel1d,
+    rows: &[i32],
+    nonzero_rows: usize,
+    width: usize,
+    (dst, dst_stride): (&mut [S], usize),
+    max_val: i32,
+) where
+    StageBits<COL>: StageClamp,
+{
+    let rows_bound = nonzero_rows.clamp(1, H.min(AV1_MAX_CODED_SIDE));
     let mut x = [V::splat(0); H];
     let mut y = [V::splat(0); H];
-    for c0 in (0..W).step_by(V::LANES) {
+    for c0 in (0..width).step_by(V::LANES) {
         for (r, lane) in x[..rows_bound].iter_mut().enumerate() {
-            *lane = clamp_bits::<V, COL>(V::load(&rows[r * W + c0..]));
+            *lane = clamp_bits::<V, COL>(V::load(&rows[r * width + c0..]));
         }
         transform_1d_clamped::<V, COL, H>(vertical, rows_bound, &x, &mut y);
         let flip = vertical == Kernel1d::FlipAdst;
