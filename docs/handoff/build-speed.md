@@ -28,6 +28,7 @@ instantiations. All times are wall clock, cold target, `-p nanocodec-cli` unless
 |---|---|---|
 | `gate-test`: `panic = "unwind"` | abf2b2742 | cold workspace test build 560 s -> 372 s wall, 4,114 -> 2,727 CPU-s (PC, -j8) |
 | nc-dsp in 16 codegen units in `release` and every profile inheriting it | b6a7cc057 | release (box, -j8) 869 s -> 617 s (nc-dsp 563 -> 226 s); three web modules (box) 408 s -> 177 s |
+| nc-dsp AV1 inverse: one runtime-range clamp lane; rare paths' 1-D passes out of line (below) | the four `nc-dsp:` commits of 2026-12-01 | nc-dsp cold gate build (PC quiet, -j8, two rounds) 98.0 s -> 82.4 s wall (-16 %), 381 -> 342 CPU-s; nc-dsp machine code 2.95M -> 2.50M instructions (-15 %); checkasm binary 18.5 -> 16.6 MB |
 
 - **Why gate-test built everything twice:** test harnesses always unwind; with the
   `panic = "abort"` inherited from `release`, one `cargo test` built every library once
@@ -75,39 +76,47 @@ instantiations. All times are wall clock, cold target, `-p nanocodec-cli` unless
   the background beside the tests build would hide most of it on the build box's cores
   (not done).
 
-## Next: nc-dsp instantiations (brief)
+## nc-dsp instantiations (2026-12-01)
 
-**Goal:** cut nc-dsp's code by 15-25 % of its IR, with identical streams and no slower
-kernels, shortening every cold build, gate-test build and LTO link.
+**What drives the optimised build is machine code, not `llvm-lines`.** `cargo llvm-lines`
+counts unoptimised IR per *definition* (a debug build). In the gate and release builds the
+`#[inline(always)]` 1-D graphs (`txfm::dct`) are inlined into every entry point that uses
+them, so LLVM's work follows the number of *inlined copies*: one per block size per pass,
+not one per lane type. Measure a change by the optimised code it removes: disassemble the
+gate rlib (`objdump -d` of `libnc_dsp-*.rlib`'s objects) and sum instructions per function
+family, as below. 2.95M instructions before these steps; the AV1 inverse family was ~30 %.
 
-**Breakdown** (llvm-lines, unoptimised IR; shares overlap):
+**Done** (streams identical: `preset_identity` 387/387; checkasm AVX2 + AVX-512 (c6i
+box), NEON (Jetson, plus nc-dsp tests), SIMD128 (node); clippy x86/aarch64/wasm32):
 
-| Dimension | Share of IR | Note |
+| Step | llvm-lines (debug IR) | gate machine code | gate time (PC, -j8) |
+|---|---:|---:|---:|
+| base f3715c47c | 3,891,612 / 44,288 copies | 2,946,733 instr | 98.0 s, 381 CPU-s |
+| 1. `Clamped<V, 16/18/20>` -> plain `V` (16) and one `RangeClamped<V>` (18, 20; bounds passed as `InverseLanes::Range`, generated into every inverse graph); scalar `high::Lane` likewise; 10- and 12-bit scalar tables share one | 3,672,441 (-5.6 %) | 2,910,006 (-1.2 %) | no change within noise |
+| 2a. narrow inverse's wide fallback (`wide_rows` / `wide_columns`): the other side at run time | | | |
+| 2b. scalar 8-bit and 12-bit SIMD (`add_12`, `add_12_512`): row and column passes out of line per transform length (`generic::row_pass` / `column_pass`, `inverse_add_passes`) | 3,587,273 (-7.8 % total) | 2,501,979 (-15.1 % total) | 82.4 s (-16 %), 342 CPU-s (-10 %) |
+
+- **Runtime:** the 8- and 10-bit SIMD paths keep their inlined per-size code; only rare
+  paths moved (wide fallback above the L1 guard, 12-bit, the scalar reference).
+  Callgrind, gate CLI, 30 frames 720p CBR 1000, encode / decode: H.264 +0.06 / -0.00 %,
+  HEVC +0.06 / +0.00 %, AV1 +0.18 / -0.02 %, VP9 +0.14 / -0.03 %, AV2 -0.04 / -0.00 %,
+  VVC -0.14 / -0.11 %. Repartitioning the codegen units changes LLVM's inlining in
+  unrelated kernels: it first cost VVC +0.75 % (an iterator sum in
+  `vvc_intra::rectangular::render` left out of line), fixed by writing the 4-tap sum
+  out. The AV1 inverse kernel bench (Zen 3, three interleaved rounds) moved -15 % to
+  +18 % on kernels whose code is unchanged (layout); the wide-fallback rows now shift by
+  a run-time count (`vpsrad xmm`), +3 % static instructions in that cold function.
+- Steps 2a and 2b were timed together (the PC was loaded for the per-step rounds).
+
+**Next candidates** (gate machine code after these steps, 2.50M):
+
+| Family | Instr | Note |
 |---|---:|---|
-| Const block size or width (1-128 `usize`) | 48 % | `txfm::dct` alone 18.7 %: `idct64_low32/low16/low8`, `idct32`, `fdct32/64` at 5-13k lines a copy, ~10-21 copies each |
-| AVX-512 tier | 22 % | owner: keep every tier |
-| AV1 stage clamp `Clamped<V, 16/18/20>` | 7.4 % | 8/10/12-bit; mostly the dct family |
-| MC rounding/bit-depth consts (7/9/11, `PrepSink`, `Rounding`) | ~8 % | `av1_mc::high_mc` 4.5 % (1,253 copies) |
-| `core::array::from_fn` closures | 5.7 % | 1,405 copies |
-| 16-bit lanes (high bit depth) | ~25 % | decoders only; needed for conformance |
+| `avx2_inverse::av1_inverse_add` + `_u16` (8/10-bit narrow drivers) | 212k (8.5 %) | hot: each size inlines its row and column graphs, square DCTs three times (low 8/16/full); outlining needs a kernel bench and decode callgrind, the module notes 0.4-0.6 % decode for a runtime limit |
+| `high_depth::{scalar,vector::avx2,avx512}::{prep,bi,predict}` | ~257k (10 %) | 25 copies each: 5 tap families x widths 4-64; widths 16/32/64 run the same vector loop (brief step 4) |
+| `avx2_inverse::wide_rows` / `wide_columns` | 108k | per lane type x coefficient type x pixel type x length; the `V` dimension (Narrow vs Narrow16) only narrows the output |
+| `av2_dec::itx::rect_simd::add` | 25k | same pattern as the AV1 12-bit path |
+| MC rounding variants (`av1_mc::high_mc`) | (brief step 3) | not started |
 
-**Steps, each one landing on its own:**
-1. `Clamped<V, 18>` and `Clamped<V, 20>` -> one runtime-clamp lane type (bounds as
-   two splatted vectors); keep `16` on its cheaper `clamp16`. Cuts a third of the
-   clamp copies (~2.5 % of IR). Check the idct64 hot loops' disassembly for new spills
-   (two more live vectors) on AVX2 and AVX-512.
-2. The dct family's lane types: `Narrow` and `Narrow16`, and the AVX2 `I32x8` beside its
-   `Clamped` forms, instantiate the same 32/64-point graphs. Share one instantiation per
-   arithmetic where the lane type only renames the same operations.
-3. `av1_mc::high_mc`: make the rounding shifts (7/9/11) runtime arguments inside the
-   already width-specialised SIMD loop (AVX2 shifts by an xmm count, `vpsrad`/`vpsraw`,
-   instead of an immediate; confirm in the bench that it costs nothing measurable).
-4. Width const generics in kernels whose inner loop is already SIMD-width-specialised:
-   make the block width a runtime trip count, keeping a const only where the whole
-   block lives in registers (the 4/8-wide transforms).
-
-**Per-step checks:** `nc-checkasm` (bit-exactness, every tier) and its bench for the
-kernels touched, no slower; the hot loops' disassembly before and after (CLAUDE.md:
-spills, reloads, bounds checks, calls); `cargo llvm-lines -p nanocodec-dsp --lib` and
-nc-dsp's cold gate build time at -j8 before and after; streams by `preset_identity`
-once per landed step.
+The brief's step 2 (sharing `Narrow` / `Narrow16`) does not apply as written: they are
+different register widths (xmm / ymm), not renamed operations.
