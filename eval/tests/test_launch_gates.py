@@ -188,3 +188,40 @@ def test_on_a_box_the_pcs_gate_already_planned_the_job(tmp_path, monkeypatch):
     job = beat(tmp_path, Clock())
     launch.gate("the screen aws_measure runs on the box", 30, beat=job)
     assert job.snapshot()["expected_wall_seconds"] == 30 * 60
+
+
+# --- spend over ATTEST_USD needs a signed attestation (owner, 2026-12-01) ---------------
+
+GOOD_ATTEST = ("cheaper: the local screen cannot time SIMD tiers here; "
+               "likely: free windows gave -1.2 percent J on 30 clips; "
+               "minimal: one rung on the stage one subset only")
+
+
+def test_spend_over_fifty_cents_needs_an_attestation(tmp_path, monkeypatch):
+    monkeypatch.delenv(launch.ATTEST_ENV, raising=False)
+    monkeypatch.delenv(launch.PLANNED_ENV, raising=False)
+    with pytest.raises(launch.Refused, match="attestation"):
+        launch.gate("screen", 5, 0.6, beat=beat(tmp_path, Clock()))
+
+
+def test_an_attestation_must_answer_every_part(tmp_path, monkeypatch):
+    monkeypatch.delenv(launch.PLANNED_ENV, raising=False)
+    monkeypatch.setenv(launch.ATTEST_ENV, "cheaper: no; likely: yes")
+    with pytest.raises(launch.Refused, match="minimal"):
+        launch.gate("screen", 5, 0.6, beat=beat(tmp_path, Clock()))
+
+
+def test_a_signed_spend_launches_and_is_recorded(tmp_path, monkeypatch):
+    monkeypatch.delenv(launch.PLANNED_ENV, raising=False)
+    monkeypatch.setenv(launch.ATTEST_ENV, GOOD_ATTEST)
+    monkeypatch.setattr(heartbeat, "heartbeat_dir", lambda: tmp_path)
+    launch.gate("screen", 5, 0.6, beat=beat(tmp_path, Clock()))
+    line = json.loads((tmp_path / launch.LEDGER_NAME).read_text().splitlines()[-1])
+    assert line["attest"] == GOOD_ATTEST
+
+
+def test_free_and_cheap_jobs_need_no_attestation(tmp_path, monkeypatch):
+    monkeypatch.delenv(launch.ATTEST_ENV, raising=False)
+    monkeypatch.delenv(launch.PLANNED_ENV, raising=False)
+    launch.gate("local screen", 5, 0.0, beat=beat(tmp_path, Clock()))
+    launch.gate("small", 5, 0.4, beat=beat(tmp_path, Clock()))

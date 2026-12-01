@@ -23,6 +23,13 @@
 > job runs past twice its expectation. Anything expected over 15 min or $2 gets a
 > one-line justification of why a smaller check will not do.
 >
+> **Signed spend (owner, 2026-12-01, mandatory).** Nothing expected to cost more than $0.50
+> launches without a signed attestation (`NC_ATTEST="cheaper: ...; likely: ...; minimal:
+> ..."`, enforced by `nceval.launch.gate`, recorded in the launch ledger): why no free or
+> cheaper check (the local screen, a clip subset, one rung, free windows) answers it; the
+> free evidence that it is likely to pass; why this scope is the smallest that decides. No
+> mega screens: one likely arm on a subset first, expand only likely passes.
+>
 > **Pace targets (owner, 2026-11-28).** An idea's first answer comes in about 2 minutes
 > (direct build-box loop, small and parallel); a decision in about 15 minutes; a winner is
 > landed within about 30 minutes of the idea. A step that cannot meet these is a tooling
