@@ -297,6 +297,7 @@ function pickMachine(data, root, machine) {
   state.selected = null;
   banner(data, machine);
   render(data, root);
+  headline(data, root);
 }
 
 function controls(data, root) {
@@ -329,6 +330,36 @@ function controls(data, root) {
   );
 }
 
+// The overview's headline: each format's Medium preset against x264 medium (the zero line) and
+// against that format's own reference, on the held-out set of the chosen machine; every figure
+// is the report's own (data/bp3.json). VC-1K is quoted beside H.264, where it differs most.
+const HEADLINE = [
+  { codec: 'av1', ours: 'nanocodec-av1@medium', ref: 'svtav1-m10' },
+  { codec: 'hevc', ours: 'nanocodec-hevc@medium', ref: 'x265-medium' },
+  { codec: 'h264', ours: 'nanocodec-h264@medium', ref: null, also: 'vc1k' },
+];
+const HEADLINE_DATASET = 'ours';
+
+function headline(data, root) {
+  const slot = document.querySelector('.headline');
+  const view = viewOf(data, HEADLINE_DATASET, state.machine);
+  if (!slot || !view) return;
+  const j = (v) => (v?.bd ? pct(mean(v.bd.j)) : '–');
+  const zero = view.values[view.zero_line.j];
+  slot.replaceChildren(...HEADLINE.filter((h) => view.values[h.ours]).map((h) => {
+    const ours = view.values[h.ours];
+    const ref = h.ref && view.values[h.ref];
+    const other = h.also && viewOf(data, h.also, state.machine)?.values[h.ours];
+    return el('div', { class: 'card' },
+      el('strong', {}, `${CODEC_NAMES[h.codec]} Medium: ${j(ours)} bits at ${speed(ours.speed)} ${SPEED_UNIT}`),
+      el('span', {}, ref ? `${data.points[h.ref].label}: ${j(ref)} at ${speed(ref.speed)}.`
+        : `x264 medium: ${speed(zero?.speed)} ${SPEED_UNIT}.`,
+      other ? ` On ${data.datasets[h.also].name}: ${j(other)}.` : ''));
+  }));
+  slot.prepend(el('p', { class: 'note' }, `BD-J against ${zeroName(view, 'j')} on the ${viewTitle(data, view)} (${view.common_clips} clips), `
+    + `single-thread low-delay CBR, speed on ${data.machines[state.machine].label}. Negative is fewer bits for the same quality.`));
+}
+
 async function main() {
   const root = document.getElementById('explorer');
   try {
@@ -338,6 +369,7 @@ async function main() {
     banner(data, state.machine);
     legend(data, root);
     render(data, root);
+    headline(data, root);
     let width = root.clientWidth;
     new ResizeObserver(() => {
       if (Math.abs(root.clientWidth - width) > 8) { width = root.clientWidth; render(data, root); }

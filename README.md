@@ -2,64 +2,59 @@
 
 [![crates.io](https://img.shields.io/crates/v/nanocodec.svg)](https://crates.io/crates/nanocodec) [![docs.rs](https://img.shields.io/docsrs/nanocodec)](https://docs.rs/nanocodec) [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
-**Six video formats, one encoder engine, written in Rust by AI agents.**
+**One low-latency video encoder engine for six formats: H.264, HEVC, VVC, AV1, VP9 and AV2.**
 
-nanocodec encodes and decodes **H.264, HEVC, VVC, AV1, VP9 and AV2** for live, low-delay camera video:
-cameras, drones and robots streaming at low bitrate to the cloud or straight into a browser.
+For live camera video (drones, robots, cameras) streamed at low bitrate to the cloud or straight into a
+browser, where all six decoders run in WebAssembly. Rust, BSD-3-Clause, written by AI coding agents under
+one person's direction.
 
 **[Try it in your browser](https://cribbinsb.github.io/nanocodec/)** · **[Interactive results](https://cribbinsb.github.io/nanocodec/results/)** ·
 [Docs](https://cribbinsb.github.io/nanocodec/docs/) · [FAQ](docs/FAQ.md)
 
 ![Bitrate vs encode speed on the held-out clips (audited once, never tuned on), Arm (Graviton 4)](docs/images/bd-vs-speed-bp4.svg)
 
-*Lower = fewer bits for the same picture quality; right = faster. Blue is nanocodec, orange the established
-encoders, all in the same low-delay, single-thread live setting, timed on Arm (AWS Graviton 4); x86 is on the
-results pages ([how we measured](https://cribbinsb.github.io/nanocodec/results/method.html); the procedure's
-[known limitations](https://cribbinsb.github.io/nanocodec/results/#limitations) are listed beside the results). The held-out clips
-are "audited once, never tuned on"; rate compliance and each family's own-clip figure are on the results pages.
-Ours is development build 23c962d8b, measured before 0.7.0's last encoder changes.*
+*Lower = fewer bits for the same quality; right = faster. Blue is nanocodec, orange the established encoders,
+all single-thread, low-delay CBR, timed on Arm (AWS Graviton 4); x86 and the other datasets are on the
+[results pages](https://cribbinsb.github.io/nanocodec/results/), with
+[how we measured](https://cribbinsb.github.io/nanocodec/results/method.html) and the
+[known limitations](https://cribbinsb.github.io/nanocodec/results/#limitations). Ours: development build
+23c962d8b.*
 
 ## Why it's interesting
 
+<!-- readme_chart.py headline -->
 - **About a third fewer bits than x264 in live, low-delay encoding.** In single-thread, low-delay CBR (1 s
-  buffer, 300–1200 kbps at 720p30, scaled per clip) on our 128 held-out camera clips (audited once, never tuned
-  on), our VVC, AV2, AV1 and HEVC `medium` presets need 30–36 % fewer bits than x264 `medium` (tuned for PSNR)
-  for the same quality (BD-rate on PSNR-YUV, VMAF and MS-SSIM), at a similar or higher speed on Graviton 4.
+  buffer, 300–1200 kbps at 720p30, scaled per clip) on our 128 held-out camera clips (audited once, never
+  tuned on), our VVC, AV2, AV1 and HEVC `medium` presets need 30–36 % fewer bits than x264 `medium` (tuned for
+  PSNR) for the same quality (BD-rate on PSNR-YUV, VMAF and MS-SSIM), at 1.0–1.9× its speed on Graviton 4.
   Against each format's own encoders in the same setting: x265 `medium` needs 15 % fewer bits than x264, at
-  about a quarter of our HEVC's speed; SVT-AV1 M10 7 % fewer, a little faster than our AV1; libvpx VP9 rt 7
-  about the same as x264, faster than our VP9 (29 % fewer).
-  ([All results](https://cribbinsb.github.io/nanocodec/results/))
+  0.23× our HEVC's speed; SVT-AV1 M10 7 % fewer bits than x264, at 1.17× our AV1's speed; libvpx VP9 rt 7
+  about the same bits as x264, at 1.36× our VP9's speed (our VP9: 29 % fewer bits than x264). ([All
+  results](https://cribbinsb.github.io/nanocodec/results/))
+<!-- /readme_chart.py -->
 - **One engine, six formats.** Rate control, motion search and the mode-decision framework are shared; each
   format plugs in its own syntax, transforms, prediction modes and loop filters, so an improvement to the
   shared engine reaches every format at once.
 - **Plays in the browser.** All six decoders compile to WebAssembly, so a page can play HEVC, VVC or AV2
-  without the browser's own codecs. Checked in headless Chromium 148, Firefox 150 and WebKit 26.4 (Safari's
-  engine) on Linux: the official conformance streams and the demo, except 10-bit VVC in WebKit, which its
-  JIT miscompiles (not fixed yet; [record](docs/results/browser-engines-2026-11-27/)); browsers without WebAssembly SIMD (before Chrome/Edge
-  91, Firefox 89, Safari 16.4) get a scalar build, about 4-6 times slower.
+  without the browser's own codecs. Checked in headless Chromium, Firefox and WebKit (Safari's engine) on the
+  official conformance streams of five formats, with one known gap (10-bit VVC in WebKit); browsers without WebAssembly SIMD
+  get a slower scalar build ([details](https://cribbinsb.github.io/nanocodec/docs/browser.html)).
 - **Standard streams, checked.** After every landing, short test streams of every shipped preset of every
   format (layers, holds, intra refresh, starved keys and the main coding tools) must decode bit-exactly in
   two independent decoders per format and in ours. That checks the presets' coding paths, not every stream
   an encoder can make; the benchmark itself does not cross-decode. Our decoders also decode other encoders'
-  streams, but not yet every valid one:
-  - HEVC: 147/147 of the official ITU-T/ISO HEVC_v1 suite (Main, Main 10); no known gap in those profiles.
-    Range extensions (4:0:0, 4:2:2, 4:4:4, up to 16 bits): 49/49 of the JCT-VC RExt set.
-  - VVC: 272/283 of the official H.266.1 suite (Main 10 and Main 10 4:4:4: 4:2:2, 4:4:4, palette and
-    ACT included; all its single-layer streams but two); not its nine multilayer streams (other
-    profiles). Range extensions: 72/116 of the second-edition set (every 12-bit stream; 16-bit not yet).
-  - H.264: 190/190 of the official H.264.1 suite (its AVCv1, FRExt and High 10 sets), interlaced
-    streams (field pictures, MBAFF) included. Its 4:2:2 / 4:4:4 sets (High 4:2:2, High 4:4:4
-    Predictive, up to 14 bits, separate colour planes, lossless): 34/38, not yet the 4 MBAFF ones.
-  - AV1: 3343/3343 of the official AOM Argon conformance suite (profiles 0, 1 and 2; its 335 deliberately
-    invalid streams end without a crash, the rest match aomdec), and 242/242 libaom test vectors. Large-scale
-    tile decoding is not supported.
-  - VP9: 314/314 libvpx test vectors, all four profiles (encoder project vectors: VP9 has no official suite).
-  - AV2 (a draft; no suite exists): 117 of the 128 streams of our check corpus (dav2d vectors and streams
-    we made with avmenc; 8 and 10 bits, 4:2:0 and 4:0:0, several tiles, references of another size)
-    match avmdec. Not yet: 4:2:2, 4:4:4, extended layers.
+  streams, but not yet every valid one ([counts and every gap](docs/FAQ.md#conformance)):
 
-  Work on the gaps is under way; full list: [Conformance](docs/FAQ.md#conformance).
-  Every known gap and its status (in progress, open, or proposed exception): [decoder compliance register](docs/decoder-compliance.md).
+  | Format | Suite passed | Not yet |
+  |---|---|---|
+  | HEVC | official HEVC_v1 (Main, Main 10) and the RExt set | inter prediction above 12 bits |
+  | VVC | official H.266.1: every single-layer stream but two; its 12-bit RExt streams | 16-bit; reserved NAL types are refused, not ignored; multilayer |
+  | H.264 | official H.264.1, interlaced included; its 4:2:2 / 4:4:4 sets but the 4 MBAFF streams | MBAFF in 4:2:2 / 4:4:4 |
+  | AV1 | official AOM Argon (profiles 0, 1, 2) and the libaom vectors | large-scale tiles |
+  | VP9 | libvpx vectors, all four profiles (no official suite exists) | |
+  | AV2 (draft) | our check corpus (no suite exists) | 4:2:2, 4:4:4, extended layers |
+
+  Every known gap and its status: [decoder compliance register](docs/decoder-compliance.md).
 - **Scalable video (SVC).** Spatial and temporal layers for AV1 and VP9 in the WebRTC-SVC modes (L1T1–L3T3
   and K-SVC), so one stream can serve viewers at different resolutions and bitrates; every layer is checked in
   the standard decoders.
@@ -78,10 +73,13 @@ Ours is development build 23c962d8b, measured before 0.7.0's last encoder change
 - **Permissive licence.** BSD 3-Clause; safe Rust except the DSP crate (SIMD kernels, assembly and their dispatch) and the C
   API; every other crate has `#![forbid(unsafe_code)]`.
 
-**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 11 % fewer bits on the held-out
-clips, 7 % more on the 94 VC-1K phone-call clips (our other formats save 25–35 % there too, but x265 `medium`
-edges our HEVC `medium` on them). The fastest settings of SVT-AV1, libvpx and openh264 run faster than any of
-our `medium` presets. These are our own measurements, not an independent benchmark.
+<!-- readme_chart.py behind -->
+**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 11 % fewer bits than x264 on the
+held-out clips, 7 % more bits than x264 on the 94 VC-1K phone-call clips (our other formats save 25–35 % there
+too; x265 `medium` edges our HEVC `medium` there, -27.3 % against -26.6 %). The fastest settings of SVT-AV1,
+libvpx and openh264 run faster than any of our `medium` presets. These are our own measurements, not an
+independent benchmark.
+<!-- /readme_chart.py -->
 
 ## Quick start
 
