@@ -13,11 +13,15 @@
 //! bits among the modes with the lowest SATD cost (as `Intra_4x4` chooses
 //! with `h264.intra_rd`). Its levels may be trellis-quantised.
 
+use core::cmp::Ordering;
+
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, H264Intra8x8Edges, H264Intra8x8Refs, H264Quantizer};
 
 use crate::cabac::BitCounter;
-use crate::intra_nxn::{Choice, DC, MODE_COUNT, best_of_all_modes, best_of_shortlist, mode_bits};
+use crate::intra_nxn::{
+    Choice, DC, MODE_COUNT, best_of_all_modes, best_of_shortlist, cheapest, mode_bits,
+};
 use crate::macroblock::{all_zero, scale_8x8};
 use crate::residual::trellis::{RateModel, TrellisBlock, TrellisQuantizer};
 use crate::residual::write_luma_8x8_block;
@@ -195,18 +199,52 @@ impl Intra8x8Rdo<'_, '_> {
         quantizer: &H264Quantizer,
         (lambda, candidates): (f32, usize),
     ) -> (u8, f32, CodedBlock) {
+        let allowed = (0..MODE_COUNT).filter(|&m| refs.allows(m));
+        let mut best: Option<(u8, f32, CodedBlock)> = None;
+        let price = |rdo: &mut Self, m: u8, pred: &[u8; AREA]| {
+            let coded = rdo.code(dsp, src, pred, quantizer);
+            let cost =
+                block_sse(dsp, src, &coded.1) + lambda * rdo.bits(dsp, m, predicted, &coded.0);
+            (cost, coded)
+        };
+        if candidates >= allowed.clone().count() {
+            // Every allowed mode is coded, so the SATD ranking only breaks
+            // ties of cost: the modes are coded in mode order and SATD is
+            // measured for tied ones alone, as `Intra_4x4` does
+            // (`intra4x4::Intra4x4Rdo::best_mode`). Exact.
+            let satd_cost = |m| evaluate_mode(dsp, src, refs, (predicted, satd_lambda), m).2;
+            for m in allowed {
+                let mut pred = [0u8; AREA];
+                dsp.h264_intra_8x8(refs, m, &mut pred);
+                let (cost, coded) = price(self, m, &pred);
+                let wins = best
+                    .as_ref()
+                    .is_none_or(|&(b, c, _)| match cost.total_cmp(&c) {
+                        Ordering::Less => true,
+                        Ordering::Equal => satd_cost(m) < satd_cost(b),
+                        Ordering::Greater => false,
+                    });
+                if wins {
+                    best = Some((m, cost, coded));
+                }
+            }
+            return best.expect("DC is always allowed");
+        }
         let mut ranked = [(DC, [0; AREA], f32::INFINITY); MODE_COUNT as usize];
         let mut count = 0;
-        for m in (0..MODE_COUNT).filter(|&m| refs.allows(m)) {
+        for m in allowed {
             ranked[count] = evaluate_mode(dsp, src, refs, (predicted, satd_lambda), m);
             count += 1;
         }
         let ranked = &mut ranked[..count];
+        if candidates <= 1 {
+            let (m, pred, _) = &ranked[cheapest(ranked)];
+            let (cost, coded) = price(self, *m, pred);
+            return (*m, cost, coded);
+        }
         ranked.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let mut best: Option<(u8, f32, CodedBlock)> = None;
-        for (m, pred, _) in ranked.iter().take(candidates.max(1)) {
-            let coded = self.code(dsp, src, pred, quantizer);
-            let cost = block_sse(src, &coded.1) + lambda * self.bits(dsp, *m, predicted, &coded.0);
+        for (m, pred, _) in ranked.iter().take(candidates) {
+            let (cost, coded) = price(self, *m, pred);
             if best.as_ref().is_none_or(|&(_, c, _)| cost < c) {
                 best = Some((*m, cost, coded));
             }
@@ -227,19 +265,9 @@ impl Intra8x8Rdo<'_, '_> {
 }
 
 /// Squared error between one source block and its reconstruction (raster).
-fn block_sse(src: &PlaneView<'_>, recon: &[u8; AREA]) -> f32 {
-    let sse: u32 = recon
-        .as_chunks::<SIDE>()
-        .0
-        .iter()
-        .enumerate()
-        .flat_map(|(r, row)| src.row(r)[..SIDE].iter().zip(row))
-        .map(|(&s, &p)| {
-            let d = i32::from(s) - i32::from(p);
-            (d * d) as u32
-        })
-        .sum();
-    sse as f32
+fn block_sse(dsp: &Dsp, src: &PlaneView<'_>, recon: &[u8; AREA]) -> f32 {
+    let recon = PlaneView::new(recon, SIDE, SIDE, SIDE).expect("reconstruction covers the block");
+    dsp.sse(src, &recon) as f32
 }
 
 /// The prediction of one block in mode `m`, and its SATD plus `lambda`

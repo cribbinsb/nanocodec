@@ -26,7 +26,7 @@ use crate::tables::ZIGZAG_4X4;
 use crate::intra_nxn::mode_bits;
 use crate::intra_nxn::{
     DC, DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT, HORIZONTAL, HORIZONTAL_DOWN, HORIZONTAL_UP,
-    MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT,
+    MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT, cheapest,
 };
 
 /// `(x, y)` in 4x4 units within the macroblock of block `luma4x4BlkIdx`.
@@ -276,8 +276,21 @@ impl Intra4x4Rdo<'_, '_> {
             count += 1;
         }
         let ranked = &mut ranked[..count];
+        if rd.candidates <= 1 {
+            let (m, pred, _) = ranked[cheapest(ranked)];
+            let (cost, coded) = self.rd_cost(
+                dsp,
+                src,
+                (m, &pred),
+                predicted,
+                quantizer,
+                cbf_ctx_inc,
+                rd.lambda,
+            );
+            return (m, cost, coded);
+        }
         ranked.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for &(m, pred, _) in ranked.iter().take(rd.candidates.max(1)) {
+        for &(m, pred, _) in ranked.iter().take(rd.candidates) {
             let (cost, coded) = self.rd_cost(
                 dsp,
                 src,

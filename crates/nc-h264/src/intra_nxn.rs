@@ -34,6 +34,22 @@ pub(crate) fn mode_bits(mode: u8, predicted: u8) -> f32 {
 /// A block's mode, its prediction `P` and its cost.
 pub(crate) type Choice<P> = (u8, P, f32);
 
+/// The index of the cheapest of `choices`, the first on a tie: what a
+/// stable sort by cost puts first, without sorting. With one candidate per
+/// block wanted (the key frames' setting), sorting the nine ranked
+/// `Intra_4x4` choices by value to take one was 3.7 % of an H.264 medium key
+/// frame's instructions; several candidates still sort (at five, repeated
+/// scans measured dearer than the sort).
+pub(crate) fn cheapest<P>(choices: &[Choice<P>]) -> usize {
+    let mut cheapest = 0;
+    for (i, choice) in choices.iter().enumerate().skip(1) {
+        if choice.2 < choices[cheapest].2 {
+            cheapest = i;
+        }
+    }
+    cheapest
+}
+
 /// The cheaper of two choices (the first on a tie).
 fn better<P>(a: Choice<P>, b: Choice<P>) -> Choice<P> {
     if b.2 < a.2 { b } else { a }
@@ -75,4 +91,17 @@ pub(crate) fn best_of_shortlist<P>(
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cheapest_choice_is_the_first_of_a_stable_sort() {
+        let mut choices = [(0u8, (), 3.0f32), (1, (), 1.0), (2, (), 2.0), (3, (), 1.0)];
+        assert_eq!(cheapest(&choices), 1);
+        choices.sort_by(|a, b| a.2.total_cmp(&b.2));
+        assert_eq!(choices[0].0, 1);
+    }
 }

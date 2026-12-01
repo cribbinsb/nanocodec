@@ -304,6 +304,17 @@ and chroma mode SATDs) and CABAC residual writing next (10 M).
 **Not proposed:** the key RD search re-screen (section 3), the temporal filter, the noise floor
 and superres (section 5), `Intra_4x4` RD candidates 1 on P frames (section 4.5).
 
+**Exact speed-ups of the key path** (2026-12-01, streams identical, 54/54 H.264 preset streams;
+instructions of one 960x540 key at QP 32, same-machine builds): with one RD candidate per block
+(the key setting) the ranked choices are scanned for their cheapest instead of sorted by value,
+and `Intra8x8Rdo::best_mode` takes its squared error from the nc-dsp kernel and codes every mode
+without ranking when all are candidates (as `Intra_4x4` does). Medium key 206.7 M -> 202.0 M
+(-2.3 %), slower 394.2 M -> 386.5 M (-2.0 %), fast with K1 185.0 M -> 180.8 M (-2.3 %); arms
+that do not take these paths move within +-0.5 %. Two ideas measured and dropped: sorting indices
+instead of choices (+2.4 % at medium: the comparator's indexed loads cost more than the moves it
+saves), and skipping a mode whose signalling alone cannot beat the best cost (exact, but it
+almost never fires at key quantizers and its test cost +1.1 % of a veryfast all-modes key).
+
 ## 8. Open
 
 - **Our H.264 key still takes 1.6x x264 medium's CPU** for the same efficiency. Where the time
