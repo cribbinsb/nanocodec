@@ -6,7 +6,8 @@
 //! the left macroblock it reaches (Table 6-4); the top edge in field rows
 //! (a frame macroblock under a field pair twice, once per field, §8.7.1).
 //! Such edges take bS 1 where neither side is intra or coded, and
-//! horizontal intra ones bS 3.
+//! horizontal intra ones bS 3. Macroblocks of SP and SI slices filter as
+//! intra ones (§8.7.2.1).
 //!
 //! Rare enough to stay scalar where it differs: the mixed left edges go
 //! through the per-line reference filters of nc-dsp.
@@ -20,6 +21,7 @@ use super::{
     BS_COEFFICIENTS, BS_INTRA, BS_INTRA_MB_EDGE, CHROMA_EDGES, DEBLOCK_IDC_NO_SLICE_EDGES,
     DeblockContext, LUMA_EDGES, SliceFilter, Strengths, Thresholds, column_bits,
     direction_strengths, edge_strengths, filter_qp, is_uniform_inter, mb_edges, row_bits,
+    switching_strengths,
 };
 
 /// bS of a mixed edge between inter macroblocks without coefficients.
@@ -121,6 +123,13 @@ fn filter_mb<const BI: bool, const FIELD: bool, T: Pixel>(
     };
     if let Some(p) = above_alike {
         bs[1][0] = edge_strengths::<1, BI, FIELD, T>(p, mb, 0);
+    }
+    if ctx.slices.iter().any(|s| s.switching) {
+        switching_strengths::<FIELD>(
+            &mut bs,
+            (mb, [left_alike, above_alike]),
+            (ctx.first_slice, ctx.slices),
+        );
     }
     let qp = filter_qp(mb);
     let neighbour_qp = [left_alike, above_alike].map(|n| n.map_or(0, filter_qp));
@@ -231,6 +240,12 @@ impl Edges<'_> {
         }
     }
 
+    /// Whether `m` filters as an intra macroblock: intra, or in an SP or
+    /// SI slice (§8.7.2.1).
+    fn intra_like(&self, m: &MbState) -> bool {
+        m.is_intra() || self.ctx.slices[(m.slice - self.ctx.first_slice) as usize].switching
+    }
+
     /// The left edge between this macroblock and a pair coded the other
     /// way (`left`), line by line (Table 6-4 gives each line's macroblock
     /// and row; bS 4 by intra, 2 by coefficients, else 1).
@@ -258,7 +273,7 @@ impl Edges<'_> {
         };
         let luma_bs = |k: usize| -> (u8, &MbState) {
             let (p, row) = left_of(k, LUMA_LINES);
-            let bs = if p.is_intra() || mb.is_intra() {
+            let bs = if self.intra_like(p) || self.intra_like(mb) {
                 BS_INTRA_MB_EDGE
             } else if (column_bits(mb.nonzero, 0) >> (k / 4)) & 1 != 0
                 || (column_bits(p.nonzero, 3) >> (row / 4)) & 1 != 0
@@ -314,7 +329,7 @@ impl Edges<'_> {
         let mb = self.mb;
         let coded = row_bits(mb.nonzero, 0) | row_bits(p.nonzero, 3);
         let segment: [u8; 4] = core::array::from_fn(|seg| {
-            if p.is_intra() || mb.is_intra() {
+            if self.intra_like(p) || self.intra_like(mb) {
                 BS_INTRA
             } else if (coded >> seg) & 1 != 0 {
                 BS_COEFFICIENTS

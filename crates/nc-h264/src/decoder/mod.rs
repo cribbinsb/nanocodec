@@ -557,11 +557,16 @@ impl Decoder {
                 return Err(DecodeError::MissingKey);
             }
             self.flush();
+            // The analysis being collected carries over to the new depth.
+            #[cfg(feature = "analysis")]
+            let stats = with_core!(&mut self.instance, core => core.stats.take());
             self.instance = if deep {
                 Instance::High(Box::new(Core::new()))
             } else {
                 Instance::Eight(Box::new(Core::new()))
             };
+            #[cfg(feature = "analysis")]
+            with_core!(&mut self.instance, core => core.stats = stats);
         }
         let params = (sps, pps);
         let ready = &mut self.ready;

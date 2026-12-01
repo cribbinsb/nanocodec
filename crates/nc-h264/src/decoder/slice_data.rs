@@ -214,7 +214,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
     #[inline(never)]
     pub fn cabac_pairs(&mut self, syntax: &mut CabacSyntax<'_, T>, first_mb: usize) -> Result<()> {
         let slice_type = self.params.slice_type;
-        let inter = slice_type != SliceType::I;
+        let inter = !slice_type.is_intra();
         let mut top = first_mb;
         loop {
             self.check_pair(top)?;
@@ -284,7 +284,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
         let mut addr = first_mb;
         let mut field = false;
         loop {
-            if self.params.slice_type != SliceType::I {
+            if !self.params.slice_type.is_intra() {
                 let run = syntax.mb_skip_run()? as usize;
                 if run > self.mbs.len() {
                     return Err(DecodeError::Malformed("mb_skip_run"));

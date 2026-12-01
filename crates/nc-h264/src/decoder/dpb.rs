@@ -765,12 +765,11 @@ impl<T: Sample> Dpb<T> {
             }
             return Ok(());
         }
-        if long_term_idx.is_none() {
-            // A non-conforming stream can exceed max_num_ref_frames after
-            // adaptive marking; the oldest short-term frame goes first.
-            while self.frames.len() >= self.max_frames {
-                self.remove_oldest_short_term(frame_num)?;
-            }
+        // A non-conforming stream can exceed max_num_ref_frames after
+        // adaptive marking (also when the current picture becomes
+        // long-term); the oldest short-term frame goes first.
+        while self.frames.len() >= self.max_frames {
+            self.remove_oldest_short_term(frame_num)?;
         }
         let (marks, decoded, motion) = match current.structure {
             Structure::Frame => {
@@ -856,6 +855,15 @@ impl<T: Sample> Dpb<T> {
                 self.set_mark(entry, Mark::LongTerm(long_term_frame_idx));
             }
             Mmco::MaxLongTermFrameIdx(plus1) => {
+                // §7.4.3.3: at most max_num_ref_frames. Unchecked, distinct
+                // indices let operation 6 keep every picture as a long-term
+                // reference (`mark` evicts only short-term ones): unbounded
+                // memory on a malformed stream.
+                if plus1 as usize > self.max_frames {
+                    return Err(DecodeError::Malformed(
+                        "max_long_term_frame_idx_plus1 above max_num_ref_frames",
+                    ));
+                }
                 self.max_long_term_frame_idx = plus1.checked_sub(1);
                 let max = self.max_long_term_frame_idx;
                 for frame in &mut self.frames {
@@ -1078,6 +1086,27 @@ mod tests {
         dpb.mark(4, picture(4), &Marking::Adaptive(vec![Mmco::ReleaseAll]))
             .unwrap();
         assert_eq!(ids(&dpb.ref_list(&frame(1), 1, &[]).unwrap()), [Some(4)]);
+    }
+
+    #[test]
+    fn long_term_indices_stay_within_the_reference_count() {
+        let mut dpb = dpb(4);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
+            .unwrap();
+        let too_many = Marking::Adaptive(vec![Mmco::MaxLongTermFrameIdx(5)]);
+        assert!(dpb.mark(1, picture(1), &too_many).is_err());
+        let huge = Marking::Adaptive(vec![Mmco::MaxLongTermFrameIdx(u32::MAX)]);
+        assert!(dpb.mark(1, picture(1), &huge).is_err());
+        // Every picture long-term at the largest index allowed: the
+        // indices recycle, so the stores stay bounded.
+        let mut first = vec![Mmco::MaxLongTermFrameIdx(4)];
+        for n in 1..40u32 {
+            let mut ops = std::mem::take(&mut first);
+            ops.push(Mmco::CurrentToLongTerm(n % 4));
+            dpb.mark(n % 16, picture(n), &Marking::Adaptive(ops))
+                .unwrap();
+            assert!(dpb.frames.len() <= 4);
+        }
     }
 
     #[test]
