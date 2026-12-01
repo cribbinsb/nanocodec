@@ -125,7 +125,8 @@
 //! (docs/analysis/intra-cheap-2026-11-21.md).
 
 use super::leaf_rd::LeafSearch;
-use super::{Encoder, FrameInputs, FramePictures, search_vector};
+use super::search_seeds::search_vector;
+use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::labels;
