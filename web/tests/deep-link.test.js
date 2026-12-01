@@ -9,7 +9,7 @@ import {
 } from '../deep-link.js';
 
 const web = new URL('../', import.meta.url);
-const chart = JSON.parse(readFileSync(new URL('results/data/chart.json', web)));
+const chart = JSON.parse(readFileSync(new URL('results/data/bp3.json', web)));
 const manifest = JSON.parse(readFileSync(new URL('streams-ref/manifest.json', web)));
 
 test('a demo link reads back as written', () => {
@@ -23,7 +23,7 @@ test('a results link reads back as written, and names a chart family', () => {
   for (const preset of CHART_PRESETS) {
     assert.deepEqual(parseResultsQuery(resultsQuery({ codec: 'hevc', preset })), { codec: 'hevc', preset });
   }
-  assert.equal(chartFamily({ codec: 'hevc', preset: 'medium' }), 'nanocodec-hevc');
+  assert.equal(chartFamily({ codec: 'hevc', preset: 'medium' }), 'nanocodec-hevc@medium');
   assert.equal(chartFamily({ codec: 'h264', preset: 'veryfast' }), 'nanocodec-h264@veryfast');
 });
 

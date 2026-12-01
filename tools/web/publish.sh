@@ -73,10 +73,9 @@ if [[ $smoke == 1 ]]; then
 fi
 
 stage "pushing to gh-pages"
-# results/ is the benchmark site, published on its own from the BP-4 reports (its "Site:"
-# commits on gh-pages); main's web/results is the older generator's. A demo publish must
-# never touch it: 2026-11-28's demo publishes replaced the BP-4 pages with Zen 3 ones.
-rsync -a --delete --exclude .git --exclude .nojekyll --exclude tests --exclude /results/ \
+# web/ is the whole site: the demo, the usage docs and the results pages with their data
+# (web/results/data, written by tools/bench/preview.py and committed).
+rsync -a --delete --exclude .git --exclude .nojekyll --exclude tests \
   "$tree/web/" "$pages/"
 cd "$pages"
 git add -A

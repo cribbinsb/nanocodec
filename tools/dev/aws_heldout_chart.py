@@ -51,7 +51,7 @@ chart's render does (a session of a few families judged on those alone left the 
 clips' low rungs to the render, which scores without XPSNR). With `--session I/N` only
 those clips' streams and seed results go up; `--region` runs a session in a second
 region's spot quota. `--low-clips A,B` gives the low rungs to those clips instead of the chart's
-rule (the history page's fixed basis, tools/dev/history_chart.py).
+rule (the pre-BP-3 history page's fixed basis).
 
 The independent test (docs/results/independent-*.md) runs the same stages with
 `--build DIR` (a scoring build of the commit under test instead of the

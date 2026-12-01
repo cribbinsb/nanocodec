@@ -1,15 +1,9 @@
-"""VVenC as a fixed-QP reference: its tool switches and picture structures (nceval.cbr),
-and its commands as tools/dev/fixedqp_timing.py times them (no encodes run)."""
-import importlib.util
+"""VVenC as a fixed-QP reference: its tool switches and picture structures (nceval.cbr)
+(no encodes run)."""
 from pathlib import Path
 
 from nceval.cbr import preset_anchor
 from nceval.clips import Clip
-
-TOOL = Path(__file__).resolve().parents[2] / "tools" / "dev" / "fixedqp_timing.py"
-spec = importlib.util.spec_from_file_location("fixedqp_timing", TOOL)
-fixedqp_timing = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fixedqp_timing)
 
 PREFIX = Path("/anchors")
 CLIP = Clip("c", Path("/IN.yuv"), 640, 360, 30, 300, 2000, "static", "val")
@@ -46,16 +40,6 @@ def test_switches_follow_the_configuration_files():
 def test_a_structure_file_is_staged_with_the_program():
     assert family("vvenc-ld-faster~flat4").program_files[-1] == \
         PREFIX / "share/vvenc/cfg/nanocodec/structure-flat4.cfg"
-
-
-def test_timing_names_the_program_and_its_files_by_placeholder():
-    f = family("vvenc-ld-faster~flat+BIM=0")
-    argv, tools, cfgs = fixedqp_timing.placeholder_argv(command(f.name), f)
-    assert argv[:5] == ["sh", "-c", argv[2], "{INPUT}", "{BIN}/vvencFFapp"]
-    assert configs(argv) == ["{CFG}/lowdelay_faster.cfg", "{CFG}/structure-flat.cfg"]
-    assert "{OUTPUT}" in argv
-    assert set(tools) == {"vvencFFapp"}
-    assert set(cfgs) == {"lowdelay_faster.cfg", "structure-flat.cfg"}
 
 
 def test_a_non_standard_rate_is_given_as_the_nearest_standard_one():

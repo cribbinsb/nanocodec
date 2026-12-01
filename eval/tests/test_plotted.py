@@ -2,11 +2,10 @@
 view and tool that plots families takes it from there (a hand-kept copy lost AV1
 Veryfast and AV2 Faster from some views)."""
 
-import json
 import sys
 from pathlib import Path
 
-from nceval import chart, plotted, rows, site
+from nceval import chart, plotted, rows
 from nceval.codecs import Codec
 from nceval.ctc import conditions
 from nceval.encoders.nanocodec import PRESETS_DIR, shipped_presets
@@ -66,18 +65,6 @@ def test_a_new_preset_file_is_plotted_without_another_edit(tmp_path):
 
 def test_layered_presets_are_not_chart_points():
     assert not [n for n in plotted.own_names() if "@l2-" in n or "@l3-" in n]
-
-
-def test_site_check_wants_every_shipped_preset_in_every_view():
-    chart_data = json.loads((site.SITE_DATA / "chart.json").read_text())
-    assert site.coverage_problems(chart_data) == []
-    view = next(v for v in chart_data["views"] if v["id"] == "dev-psnr")
-    marked = next(iter(view["not_measured"]), None)
-    view["not_measured"] = {}
-    if marked:  # an unmarked missing preset is a problem
-        assert any(marked in p for p in site.coverage_problems(chart_data))
-    view["not_measured"] = {"nanocodec-h264": "stale"}  # a mark on a measured one too
-    assert any("nanocodec-h264 is marked" in p for p in site.coverage_problems(chart_data))
 
 
 def test_release_and_chart_refresh_take_every_shipped_preset():

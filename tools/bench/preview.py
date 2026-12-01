@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""The benchmark results pages: the benchmark reports as the results site's data, and a local preview.
+"""The results site's data: the benchmark reports as web/results/data/*.json.
 
-    python3 tools/bench/preview.py --out /abs/dir     # every report found under --reports
+    python3 tools/bench/preview.py              # every report found under --reports
+    python3 -m http.server -d web               # then open /results/ to look at it
 
 Reads the report stage's JSON of each dataset on each timing machine, `<dataset>-<machine>.json`
 (tools/bench/report.py; docs/benchmark-procedure.md sections 8-9; CBR only since BP-4), and
-writes one data file, `results/data/bp3.json`, with both machines' views (the pages show one
-machine at a time and switch between them), that the pages in tools/bench/pages/ render with
-the results site's own chart, table and style code (web/results/chart.js, common.js,
-frontier.js, domain.js, site.css), copied beside them. Nothing is measured, averaged or rounded
-here: every figure is a report's, and a report that is not there yet is listed as missing, so a
-later run of the same command adds it.
+writes the data the pages in web/results/ render: `bp3.json`, with every machine's views (the
+pages show one machine at a time and switch between them), and the history, decoders, clips and
+SVC pages' files. Nothing is measured, averaged or rounded here: every figure is a report's, and
+a report that is not there yet is listed as missing, so a later run of the same command adds it.
 
-The output is a local, self-contained directory (no clip, frame or stream; numbers only). It
-is the results section of the site (web/ with this directory as results/): nothing here
-publishes; the owner decides when it is published (2026-11-27: BP-4 published).
+This is the one generator of the published results: the files it writes are committed, land
+like any change and are published with the rest of web/ (tools/web/publish.sh). Numbers only:
+no clip, frame or stream.
 """
 
 from __future__ import annotations
@@ -23,7 +22,6 @@ import argparse
 import json
 import math
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,15 +31,12 @@ import preview_history
 import preview_pages
 
 REPO = Path(__file__).resolve().parents[2]
-PAGES = REPO / "tools" / "bench" / "pages"
-SITE = REPO / "web" / "results"
+#: Where the site's data goes: the pages in web/results/ read it.
+SITE_DATA = REPO / "web" / "results" / "data"
 PROCEDURE_DOC = REPO / "docs" / "benchmark-procedure.md"
 PROCEDURE_VERSION = re.compile(r"^# Benchmark procedure \((BP-[\d.]+),")
 #: Where the report stage writes this round's reports, one `<dataset>-<machine>.json` each.
 DEFAULT_REPORTS = Path.home() / "nanocodec-data" / "bench" / "bp4-prep" / "reports"
-#: The results site's own modules and styles the pages use unchanged.
-SHARED_ASSETS = ("chart.js", "common.js", "domain.js", "frontier.js", "site.css")
-ROOT_ASSETS = ("site-header.css", "icon.svg")
 DATA_NAME = "bp3.json"
 NOT_RECORDED = "not recorded"
 #: Procedure section 16's heading: the known limitations the pages list (D17).
@@ -437,32 +432,21 @@ def site_data(reports: Path) -> dict:
 
 def write_site(data: dict, out: Path, history: dict | None = None,
                decoders: dict | None = None, pages: dict[str, dict | None] | None = None) -> Path:
-    """The preview directory: the pages, the shared site assets and the data (`pages`: the
-    other pages' data files by name, preview_pages; None: not measured yet)."""
-    results = out / "results"
-    (results / "data").mkdir(parents=True, exist_ok=True)
-    for page in sorted(PAGES.iterdir()):
-        shutil.copyfile(page, results / page.name)
-    for name in SHARED_ASSETS:
-        shutil.copyfile(SITE / name, results / name)
-    for name in ROOT_ASSETS:
-        shutil.copyfile(SITE.parent / name, out / name)
-    (results / "data" / DATA_NAME).write_text(json.dumps(data, indent=1, allow_nan=False) + "\n")
-    if history is not None:
-        (results / "data" / preview_history.DATA_NAME).write_text(
-            json.dumps(history, indent=1, allow_nan=False) + "\n")
-    if decoders is not None:
-        (results / "data" / preview_decoders.DATA_NAME).write_text(
-            json.dumps(decoders, indent=1, allow_nan=False) + "\n")
-    for name, page in (pages or {}).items():
-        if page is not None:
-            (results / "data" / f"{name}.json").write_text(json.dumps(page, indent=1) + "\n")
-    return results / "index.html"
+    """The site's data files in `out` (`pages`: the other pages' data files by name,
+    preview_pages; None: not measured yet). Returns the main data file."""
+    out.mkdir(parents=True, exist_ok=True)
+    files = {DATA_NAME: data, preview_history.DATA_NAME: history,
+             preview_decoders.DATA_NAME: decoders, **{f"{n}.json": d for n, d in (pages or {}).items()}}
+    for name, content in files.items():
+        if content is not None:
+            (out / name).write_text(json.dumps(content, indent=1, allow_nan=False) + "\n")
+    return out / DATA_NAME
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", type=Path, required=True, help="the preview directory (absolute)")
+    ap.add_argument("--out", type=Path, default=SITE_DATA,
+                    help="where the data files go (absolute; default web/results/data)")
     ap.add_argument("--reports", type=Path, default=DEFAULT_REPORTS,
                     help="where the <dataset>-<machine>.json reports are")
     ap.add_argument("--days", type=Path, default=preview_history.DEFAULT_DAYS,
@@ -482,7 +466,7 @@ def main(argv: list[str] | None = None) -> None:
     decoders = preview_decoders.decoder_data(a.decoders)
     pages = {"clips": preview_pages.clips_data(a.reports, DATASETS, report_path),
              "svc": preview_pages.svc_data(machines(AWS_MACHINES))}
-    index = write_site(data, a.out, history, decoders, pages)
+    written = write_site(data, a.out, history, decoders, pages)
     print(f"decoders: {', '.join(decoders['machines']) or 'no machine'} measured"
           + (f", missing {', '.join(decoders['missing'])}" if decoders["missing"] else ""))
     for machine, h in history["views"].items():
@@ -503,7 +487,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"  nanocodec build: {own['commit'] + ', ' + str(own['date']) if own else 'NOT RECORDED'}")
     for m in data["missing"]:
         print(f"{m['id']}: no report found ({m['path']})")
-    print(f"wrote {index}")
+    print(f"wrote {written.parent}")
 
 
 if __name__ == "__main__":

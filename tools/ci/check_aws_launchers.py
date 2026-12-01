@@ -48,7 +48,6 @@ ON_DEMAND = {
                                  "series is kept for it (optional, never a default)",
     "tools/dev/aws_timing.py": "the charts' timing sessions: a reclaimed spot box loses the "
                                "timing (four c8a.large spot sessions reclaimed within 6 min)",
-    "tools/dev/fixedqp_timing.py": "timing, as aws_timing",
     "tools/dev/aws_decode_speed.py": "the c8a.large choice only (the 2026-11-23 records' box: "
                                      "c8a has no eu-north-1 spot offering); c8i / c8g are spot",
     "eval/distill/box_run.py": "the study's approved fallback after spot was reclaimed twice "
@@ -76,7 +75,6 @@ RECLAIM_TESTS = {
     "eval/nceval/gpuscore.py": "eval/tests/test_gpuscore.py::"
                                "test_a_reclaim_mid_round_loses_only_the_points_in_flight",
     "tools/dev/aws_timing.py": "on demand only (timing): no spot reclaim",
-    "tools/dev/fixedqp_timing.py": "on demand only (timing): no spot reclaim",
     "tools/dev/aws_decode_speed.py": "one timing session of minutes per machine: Session.pulling "
                                      "copies each finished round off, a lost box is rerun whole; "
                                      "no simulated-reclaim test",

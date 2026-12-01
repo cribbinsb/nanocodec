@@ -57,9 +57,7 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
                under jetson-timed.sh, which retries until the board is quiet),
                merged into bd-vs-speed-timing.json.
   render       nceval.chart render of both charts, every family on its build, and the
-               hardware encoders (NVENC, on this PC's GPU) beside them; then nceval.site
-               regenerates the results site's data (web/results/data) and the README's
-               headline facts from them.
+               hardware encoders (NVENC, on this PC's GPU) beside them (docs/results).
   check        tools/dev/chart_sanity.py on the refreshed families' codecs: flags a
                preset whose x86/Jetson fps ratio is off its codec's other presets, or
                whose x86 speed contradicts its callgrind instruction count. Warnings,
@@ -129,6 +127,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 # The sibling tools in tools/dev, also when this file is loaded by path (eval/tests).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -186,11 +185,29 @@ PLAN_TOOLS = (DATA / "work/ratecontrol/bin", DATA / "anchors/x86_64/bin",
               DATA / "anchors/vp9-av2/bin")
 #: The main chart's clips as a clip-set file for the rented machines (under WORK).
 MAIN_CLIPSET = "main-val.json"
-#: The charts on other clip sets than the main chart's are the results site's chart
-#: views (nceval.site.CHART_VIEWS: `clipset_views`, `clipset_chains`), refreshed after
-#: the main chart with --heldout, each also rendered against the PSNR-tuned x264 zero
-#: line the site and the README quote.
+#: The charts on other clip sets than the main chart's (`clipset_views`,
+#: `clipset_chains`), refreshed after the main chart with --heldout, each also rendered
+#: against the PSNR-tuned x264 zero line.
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
+
+
+class ClipsetChart(NamedTuple):
+    """A pre-BP-4 CBR chart on a clip set of its own (docs/results/bd-vs-speed-*)."""
+    #: The clip set file the chart measured (in the clips directory).
+    clips: str
+    #: The chart's title after "Bitrate vs encode speed, " (the render's).
+    heading: str
+    #: The metric-tuned references coded on this clip set (nceval.chart render --tuned);
+    #: None: every one (cbr TUNED).
+    tuned: str | None = None
+
+
+#: VC-1K's metric-tuned twins were never coded (only the tuned zero line).
+CLIPSET_CHARTS = (
+    ClipsetChart("independent_fresh_2026-11-13.json", "held-out clips"),
+    ClipsetChart("independent_2026-11-13.json", "held-out clips"),
+    ClipsetChart("vc1k_2026-11-18.json", "VC-1K phone video calls", tuned=HELDOUT_TUNED_ANCHOR),
+)
 #: Families whose streams are compared at once (each check encodes on one CPU).
 STREAM_CHECK_WORKERS = 3
 #: The USD cap of each rented session (heldout_fleet.py: a c7a.24xlarge for ~10 minutes,
@@ -946,8 +963,6 @@ class Refresh:
                       *([] if self.on_boxes() else ["--measure-missing"]),
                       "--workers", str(self.args.workers)], "render.log", REPO / "eval",
                      scope=True)
-        # The results site's data follows the new charts.
-        self.run(["python3", "-m", "nceval.site"], "site.log", REPO / "eval")
 
     def check(self) -> None:
         """chart_sanity.py on the refreshed families' codecs: flags printed, never fatal."""
@@ -1048,12 +1063,10 @@ def main_references() -> list[str]:
     return list(dict.fromkeys([ANCHOR, HELDOUT_TUNED_ANCHOR, *(n for n, _ in REFERENCES)]))
 
 
-def clipset_views() -> list:
-    """The results site's chart views on clip sets of their own (nceval.site.CHART_VIEWS),
-    one per clip set: every chart a release refreshes besides the main one."""
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.site import CHART_VIEWS
-    return list({view.clips: view for view in CHART_VIEWS if view.clips}.values())
+def clipset_views() -> list[ClipsetChart]:
+    """The charts on clip sets of their own, one per clip set: every chart --heldout
+    refreshes besides the main one."""
+    return list(CLIPSET_CHARTS)
 
 
 def clipset_path(view) -> Path:
@@ -1063,10 +1076,10 @@ def clipset_path(view) -> Path:
 
 
 def clipset_view(clipset: str):
-    """The site's chart view of the clip set file `clipset`."""
+    """The chart of the clip set file `clipset`."""
     view = next((v for v in clipset_views() if v.clips == Path(clipset).name), None)
     if view is None:
-        raise SystemExit(f"{clipset} is no chart view's clip set (nceval.site.CHART_VIEWS)")
+        raise SystemExit(f"{clipset} is no chart's clip set (CLIPSET_CHARTS)")
     return view
 
 

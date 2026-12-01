@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Make one nanocodec release: version, PGO builds, charts, crates, GitHub, mirror.
+"""Make one nanocodec release: version, PGO builds, crates, GitHub, mirror and site.
 
     python3 tools/release/release.py VERSION [--commit SHA] [--from STAGE] [--only STAGE]
         [--pipe-clean] [--real [--yes-publish]]
 
 Day-to-day builds stay plain release builds; only a published version gets
-profile-guided (PGO) builds, and the published charts change only at a
-release (docs/PROCEDURES.md "Release"). The stages, each resumable (a finished
-stage is recorded in the release's state file and skipped; `--from` redoes one
-and those after it) and idempotent; independent ones run side by side
-(STAGE_NEEDS: the charts' quality-only chains beside the PGO builds, crates and
-github beside the charts):
+profile-guided (PGO) builds (docs/PROCEDURES.md "Release"). The published results come
+from the benchmark reports (tools/bench/preview.py writes web/results/data), not from
+this script. The stages, each resumable (a finished stage is recorded in the release's
+state file and skipped; `--from` redoes one and those after it) and idempotent;
+independent ones run side by side (STAGE_NEEDS: crates and github beside each other):
 
   commit   The release commit: the newest commit of the integration branch that
            passed both parts of `land.sh --verify` (run/verified-history, the
@@ -27,7 +26,7 @@ github beside the charts):
   pgo      PGO builds of that commit, cached by commit: x86_64 on the remote build
            box (nc-remote), aarch64 on the Jetson (its own toolchain), each the CLI
            plus the C API's static and shared libraries, trained on public
-           clips (TRAINING_CLIPS: never the charts' or the lens's) and built
+           clips (TRAINING_CLIPS: never a benchmark dataset's) and built
            beside a plain release build of the same commit. Every shipped
            preset of every codec must code byte-identical streams in both
            (tools/dev/preset_identity.py: on the PC for x86, on the board for
@@ -37,23 +36,6 @@ github beside the charts):
            busy timing; no cycle count there). WASM stays a plain build: PGO needs
            the profile run on the target, and the browser module is built by
            tools/web/build.sh as before.
-  charts   --real: in a worktree of the integration head, docs/results/release.json
-           names the release (the site's speed captions read "release X.Y.Z,
-           PGO build (commit)"), tools/dev/chart_refresh.py --pgo re-measures
-           and re-times every family of ours (c8a Zen 5 and Jetson, held-out
-           charts too), the CBR zero lines are re-measured with XPSNR on
-           (nceval.chart measure; the held-out ones by aws_heldout_chart.py),
-           the Graviton4 (c8g) and Zen 3 (c6a) CBR series by aws_timing.py and
-           anchor_chart_timing.py merge, and the Fixed QP lens's encoders of
-           ours re-timed on c8a, c6a, c8g and the Jetson (fixedqp_timing.py
-           plan/run/record/merge, SVT-AV1 M10/M12/M13 as the same-session check);
-           then committed and landed. Dry run: the full refresh is printed
-           (chart_refresh --dry-run, aws_timing --dry-run) and a pipe-clean
-           runs: the Fixed QP lens timing of one encoder on one sequence on
-           each machine, and the Jetson's CBR timing of one family, into
-           this release's directory only. The CBR chart's timing clips are
-           private: they go to rented machines only in a real release, as
-           chart_refresh does today.
   crates   tools/release/publish_crates.sh at the release commit: its dry run
            (every crate packaged and built, on the build box) unless
            --yes-publish. crates.io carries source, so PGO never reaches crate
@@ -66,15 +48,14 @@ github beside the charts):
            the public head and reachable from the tag alone. Executed only
            with --yes-publish.
   publish  --real: the mirror (overnight ref, mirror.py, publish_public.py) and the
-           results site (tools/web/publish.sh from its own worktree). Dry run:
+           site, web/ with the results pages (tools/web/publish.sh from its own worktree). Dry run:
            publish_public.py --dry-run.
 
 Modes. The default is a dry run: every stage does its work in this release's
 own directory (RELEASE_ROOT/vX.Y.Z-dry) and worktree, and nothing outside them
-changes: no tag, branch, landing, docs/results write, upload or push.
-`--pipe-clean` trains PGO on one codec and keeps stage 3 to its pipe-clean, to
-prove the plumbing quickly. `--real` makes the release (tag, landings,
-charts, mirror); `--yes-publish`, which only the owner gives, per release,
+changes: no tag, branch, landing, upload or push.
+`--pipe-clean` trains PGO on one codec, to prove the plumbing quickly. `--real` makes
+the release (tag, landing, mirror, site); `--yes-publish`, which only the owner gives, per release,
 uploads (crates.io, the GitHub release and its tag). A published crate
 version can never be removed.
 """
@@ -83,7 +64,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import functools
 import hashlib
 import importlib.util
 import json
@@ -126,104 +106,21 @@ DEMO_PUBLISH_TREE = WORKTREES / "demo-publish"
 PUBLIC_REF = "refs/heads/public"
 #: The demo site and results pages are published from this worktree (PROCEDURES "Publishing").
 
-STAGES = ("commit", "pgo", "charts", "crates", "github", "publish")
+STAGES = ("commit", "pgo", "crates", "github", "publish")
 #: The stages each stage waits for; the others run side by side (owner, 2026-11-18:
-#: independent stages in parallel). The charts stage starts with the commit: its
-#: clip-set charts' chains measure quality only, on the commit's scoring build, so they
-#: run beside the PGO builds, and only its timing chains wait for them (Release.wait_for;
-#: a dry run's pipe-clean times them too). crates and github need the PGO builds checked
-#: (and github the binaries), never the charts.
-STAGE_NEEDS = {"commit": (), "pgo": ("commit",), "charts": ("commit",), "crates": ("pgo",),
-               "github": ("pgo",), "publish": ("charts", "crates", "github")}
+#: independent stages in parallel). crates and github need the PGO builds checked (and
+#: github the binaries).
+STAGE_NEEDS = {"commit": (), "pgo": ("commit",), "crates": ("pgo",), "github": ("pgo",),
+               "publish": ("crates", "github")}
 #: A real release's expected wall time per stage, minutes, from 0.3.0 (2026-11-18): the
 #: commit with its landing; both PGO builds side by side (x86 23.5 on the build box,
 #: aarch64 30.7 on the Jetson) and their identity checks; the crates' dry run (2.2 cold;
-#: the upload, --yes-publish, took 11.1); the GitHub files; the mirror and site. The charts
-#: stage is its slowest chain (CHART_CHAIN_MINUTES), then the site, commit and landing; a
-#: dry run's pipe-clean took 4.4.
+#: the upload, --yes-publish, took 11.1); the GitHub files; the mirror and site.
 STAGE_MINUTES = {"commit": 2, "pgo": 34, "crates": 3, "github": 1, "publish": 6}
 CRATES_UPLOAD_MINUTES = 11
-#: The charts stage's site data, commit and landing after its chains (0.3.0: 35 s).
-CHARTS_LAND_MINUTES = 1
-#: Each chart chain's minutes, from 0.3.0 unless said: main (zero line 0.6, refresh 16.2
-#: with the c8a and Jetson CBR timing), CBR c6a 24.9 and c8g 18.8, lens c8a 18.4, c6a
-#: 29.0, c8g 24.2, and the Jetson's lens at two of six points (a third of its 92 min at
-#: six) after the main chain's Jetson CBR timing on the same lock (15.4). The clip-set
-#: chains depend on N, the families whose streams changed since their recorded builds
-#: (chart_refresh's verify; 0.3.0: 6), and are priced at N = 14 (0.4.0's commit subjects:
-#: H.264 Default, HEVC and VVC (shared SAO), AV2, AV1 Faster), with the scoring sessions
-#: of 0.3.0's sessions:
-#: - all held out, then fresh (its clips cached): coding ~8, scoring 11 of session
-#:   overhead + 1.7 c7a.metal-min per family on 1 session (0.3.0: 3,232 points of
-#:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 1.7 N;
-#: - VC-1K (0.92 Mpx): coding ~13, scoring 11 + 5.1 metal-min per family (437 points at
-#:   85/min, 2026-11-18) over 3 sessions, renders ~8: 32 + 1.7 N.
-#: Each chain as measured at 0.5.0 (2026-11-20, state.json: every command's minutes summed
-#: per chain, 26 families of ours), times 35/26 for 0.6.0's 35 families (2026-11-21: the
-#: renamed and new rungs), rounded up. The estimates above (from 0.3.0) were far under it:
-#: 0.5.0's main chain took 85 (priced 17), held out 137 (62), VC-1K 90 (56), the Fixed QP
-#: gaps 87-89 (26-36). The main chain's point cache (work/realuse/f150-ip300) was empty at
-#: 0.6.0, so all its 1,554 points are coded again on this PC (Runner.price: ~51 min at 8
-#: workers for the measure alone).
-#: 0.6.0 (2026-11-21) moved the main chart's measure and scan and the Fixed QP gaps to
-#: rented machines (measured on 3 VAL clips x 40 families: 680 encodes in 0.7 min on a
-#: c7a.24xlarge, its 440 points scored at ~60/min a clip shard; a 2-clip gap 0.35 min of
-#: box time; a 3-family scan 19 s on the build box): the main chain after the PGO builds
-#: is the scan, both timings (the Jetson's ~25) and the render (its quality ~20 min runs
-#: from the release commit, MAIN_BEFORE_PGO), and each Fixed QP gap part one box.
-#: The clip-set chains measure in a fleet (heldout_fleet.py, CLIPSET_CLOUD_BOXES boxes),
-#: at its rates from 0.6.0's run (1,300 encodes and 150 points per box-minute at 720p):
-#: all held out (209 clips at 0.64 of 720p; 39,468 encodes of ours, ~15,900 tuned side
-#: points, every one scored at worst) ~27 encode and ~236 scoring box-min, on 4 boxes
-#: ~66 min with the sessions' overhead, then renders that only read (~10) and the fresh
-#: set (cached): ~90; VC-1K (100 clips at 1.0) ~60 measure, ~75 in all.
-CHART_CHAIN_MINUTES = {"main": 45, "heldout-independent_2026-11-13": 90,
-                       "heldout-vc1k_2026-11-18": 75, "cbr-zen3": 37,
-                       "cbr-graviton": 30, "lens-x86": 34, "lens-zen3": 44,
-                       "lens-graviton": 44, "lens-jetson": 39, "qp-vc1k": 35,
-                       "qp-fresh": 30, "lens-quality": 29}
-#: Our presets in a tree (the release commit's: its PGO build's own).
-PRESETS = "crates/nc-encoder/presets"
-#: The Fixed QP sample views' chains (qp_commands) start with the PGO builds: our 26
-#: families' gap on this PC, then their c8a timing. 2026-11-18's VC-1K runs (one
-#: 8-worker gap, this PC at load 50-67): 2.5-2.8 min a family (5 min for two, 2.8 for
-#: one), so 26 in 3 parts ~22 min; held-out fresh at 0.42 of VC-1K's pixels ~12 in 2;
-#: the c8a timing 8-12 min on 16 instances (VC-1K), a plan and a record in seconds.
-QP_PARTS = {"qp-vc1k": 3}
-QP_DEFAULT_PARTS = 2
-QP_WORKERS = 8
-#: A Fixed QP gap part's box budget, USD (aws_measure.py --budget).
-QP_BOX_BUDGET = 3.0
-QP_TIMING_PARALLEL = 16
-#: The Fixed QP lens's quality chain (lens_quality_commands): every lens row of ours
-#: (0.4.0: 49 variants of 26 presets) on the build box, LENS_BOX_JOBS slots side by side
-#: with 8 workers each. 0.3.0: 110 s a variant on one slot once built (492 s with the
-#: build); here 7 variants a slot: ~14 min, plus the syncs, compare and rows: ~20.
-LENS_QUALITY_CHAIN = "lens-quality"
-LENS_SITE_DATA = "web/results/data/fixed-qp-lens.json"
-LENS_BOX_JOBS = 7
-LENS_BOX_WORKERS = 8
-#: The lens's public sequences on the box, under its home (PROCEDURES "Remote build box").
-LENS_BOX_SOURCES = "nanocodec-data/ctc-sources"
-#: Chains that need no PGO build (the clip-set charts: quality only).
-QUALITY_CHAIN_PREFIX = "heldout-"
-DRY_CHARTS_MINUTES = 5
 #: A release refuses to start when its stages are expected to take longer (owner,
 #: 2026-11-18), unless --over-budget.
 MAX_RELEASE_MINUTES = 90
-#: The charts stage's pre-flight: the space a whole stage needs under the work budget
-#: (nceval.diskguard), with room to spare (2026-11-19: chains measured at 102 of 100 GiB).
-#: A resumed stage needs the share of it of the chains with data-writing commands left
-#: (Release.charts_work_gib; 2026-11-20 it refused twice with only renders left).
-CHARTS_WORK_HEADROOM_GIB = 25
-#: Chart commands that write next to nothing under work/ (renders from cached points,
-#: merges and records of small JSON files, plans, the site's data): by name suffix.
-LIGHT_CHART_COMMANDS = ("-psnr", "-merge", "-record", "-plan", "-site", "-compare", "-rows")
-#: A failed chart command is retried once (unless --no-chain-retry) after this wait: its
-#: rented sessions fall back through other instance types already (aws_session), and
-#: spot capacity comes back within minutes as often as not (2026-11-20: none at 14:17,
-#: a c7a.24xlarge at once at 16:33).
-CHAIN_RETRY_WAIT_S = 120
 SHORT = 8
 
 # --- the release commit -------------------------------------------------------------------
@@ -238,9 +135,9 @@ RELEASE_SUBJECT = re.compile(r"^release (\d+\.\d+\.\d+)\b")
 INTERNAL_AREAS = {"docs", "eval", "tools", "ci", "record", "claude.md", "procedures",
                   "status", "readme", "land.sh", "web", "coordinator", "other"}
 SPEED_NOTE = (
-    "- **Speed figures.** The results site's speeds are measured on this release's "
-    "profile-guided (PGO) builds of the command-line tool and C API (x86_64 and aarch64, "
-    "attached to the GitHub release). crates.io carries source: a crate built by cargo is a "
+    "- **Speed figures.** The results site times profile-guided (PGO) builds, like this "
+    "release's command-line tool and C API attached to the GitHub release (x86_64 and "
+    "aarch64). crates.io carries source: a crate built by cargo is a "
     "plain release build, which took 1.4-3.2 % more CPU on x86 than PGO (AV1, HEVC and H.264 "
     "Faster, 2026-11-11). The browser (WASM) module is a plain build.")
 
@@ -310,55 +207,6 @@ AWS_REMOTE = "release-aarch64"
 ARCHES = ("x86_64", "aarch64")
 ARTIFACTS = ("nanocodec", "libnanocodec.a", "libnanocodec.so")
 CAPI_HEADER = "crates/nc-capi/include/nanocodec.h"
-
-# --- charts -------------------------------------------------------------------------------
-
-#: The charts stage's worktree, one per version: a tree left by an earlier release would
-#: otherwise be reused at that release's branch and code (0.3.0's was still there).
-CHART_TREE = WORKTREES / "release-charts-v{version}"
-RESULTS = "docs/results"
-RELEASE_RECORD = f"{RESULTS}/release.json"
-BUILDS_RECORD = f"{RESULTS}/bd-vs-speed-builds.json"
-CHART_BUILDS = DATA / "charts" / "builds"
-JETSON_CHART_BUILDS = "nanocodec-data/charts/builds"
-PGO_TIMED_BINARY = "nanocodec-timed-pgo"
-JETSON_PGO_BINARY = "nanocodec-pgo"
-ZERO_LINES = ("x264-medium", "x264-medium~psnr")
-#: The held-out charts are also rendered against this zero line (chart_refresh.py).
-HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
-#: Rented sessions side by side per chart (chart_refresh --cloud-boxes, heldout_fleet.py:
-#: lanes of ~10 box-minutes on c7a.24xlarge, 96 vCPU). The main chart and the two clip-set
-#: chains measure at once, within eu-north-1's 1,200 spot vCPU less the build box's 96
-#: (aws_session.BUILD_BOX_VCPUS): 3 + 4 + 4 boxes; anything past that spills to another
-#: region with room (aws_session.SPILL_REGIONS) or waits a minute and tries again.
-MAIN_CLOUD_BOXES = 3
-CLIPSET_CLOUD_BOXES = 4
-FLEET_BOX_VCPUS = 96
-HOME_SPOT_VCPUS = 1200
-BUILD_BOX_VCPUS = 96
-#: The main chain's commands that need no PGO build (quality only, on rented machines):
-#: they start with the release commit, the rest of the chain after the PGO builds.
-MAIN_BEFORE_PGO = ("main-build", "main-quality")
-#: Fixed QP lens: per machine its timing record and how our build is named there.
-LENS_MACHINES = {"x86": "fixed-qp-timing-x86.json", "zen3": "fixed-qp-timing-zen3.json",
-                 "graviton": "fixed-qp-timing-graviton.json",
-                 "jetson": "fixed-qp-timing-jetson.json"}
-#: The Jetson times the lens at two of the six quantizer points of each encoder's scale
-#: (nceval.ctc.conditions.POINTS: QP 27/42, qindex 135/210, Q63 34/52): all six on its
-#: one timing core took 92 min at 0.3.0 (2,016 encodes). Positions, not QP values: the
-#: AV1/VP9/AV2 and SVT-AV1 scales have no QP 27 or 42 (2026-11-19: "27,42" planned none).
-JETSON_LENS_POINT_POSITIONS = (1, 4)
-#: SVT-AV1's lens rungs timed beside ours as the same-session check (PROCEDURES).
-LENS_CHECK = ("svtav1-m10", "svtav1-m12", "svtav1-m13")
-#: The rented CBR series beyond chart_refresh's c8a: instance, record, machine wording.
-CBR_SERIES = {"zen3": ("c6a.large", "bd-vs-speed-timing-zen3.json",
-                       "AWS c6a.large, Zen 3, one pair at a time"),
-              "graviton": ("c8g.large", "bd-vs-speed-timing-graviton.json",
-                           "AWS c8g.large, one pair at a time")}
-#: The pipe-clean's single encoder and sequence (Fixed QP) and family (Jetson CBR).
-PIPE_CLEAN_ENCODER = "nanocodec-av1@fast"
-PIPE_CLEAN_SEQUENCE = "Johnny_1280x720_60"
-PIPE_CLEAN_FAMILY = "nanocodec-av1@fast"
 
 # --- GitHub -------------------------------------------------------------------------------
 
@@ -616,7 +464,7 @@ class Release:
 
     @property
     def binary_commit(self) -> str:
-        """The commit the shipped and charted binaries are built from: the release
+        """The commit the shipped binaries are built from: the release
         commit, or an earlier one whose builds exist and from which it differs only in
         files no binary is built from (BINARY_NEUTRAL; reuse_binaries)."""
         return self.state.get("binary_commit") or self.commit
@@ -640,7 +488,7 @@ class Release:
         """Never rebuild for a change no binary is built from: an earlier release commit
         of this version with complete builds of both architectures, differing from the
         release commit only in BINARY_NEUTRAL files, provides the binaries (0.3.0: the
-        lockfile fixed after its builds were timed for the charts)."""
+        lockfile fixed after its builds were made)."""
         if self.state.get("binary_commit") or not BUILDS.is_dir():
             return
         for build in sorted(BUILDS.iterdir()):
@@ -743,10 +591,7 @@ class Release:
         prepare_training_clips()
         with ThreadPoolExecutor(2) as pool:
             jobs = {"x86_64": pool.submit(self.build_x86), "aarch64": pool.submit(self.build_aarch64)}
-            results = {arch: job.result() for arch, job in jobs.items()}
-        if self.real:
-            self.place_chart_builds()
-        return results
+            return {arch: job.result() for arch, job in jobs.items()}
 
     def training_env(self) -> str:
         """pgo_build.sh's training variables, run from the source tree (which holds the set)."""
@@ -1002,390 +847,7 @@ class Release:
         return " | ".join(line.strip() for line in log.read_text().splitlines()
                           if "nanocodec-" in line and "instr" in line)
 
-    def place_chart_builds(self) -> None:
-        """--real: the PGO builds where chart_refresh --pgo times them."""
-        target = CHART_BUILDS / self.binary_short
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.builds("x86_64") / "nanocodec", target / PGO_TIMED_BINARY)
-        if self.args.aarch64_on == "aws":
-            return  # the board has no copy of the aarch64 build to place
-        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.binary_short} && cp ~/{JETSON_ROOT}/{self.build_key}"
-               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.binary_short}/{JETSON_PGO_BINARY}")
-
-    # --- stage 3: charts ------------------------------------------------------------------
-
-    def stage_charts(self) -> dict:
-        if self.pipe_clean or not self.real:
-            return self.charts_dry()
-        return self.charts_real()
-
-    def our_families(self, tree: Path) -> list[str]:
-        """Every shipped single-layer preset of `tree` (nceval.plotted), so a preset
-        the chart record does not have yet is measured, not left out."""
-        sys.path.insert(0, str(REPO / "eval"))
-        from nceval.encoders.nanocodec import presets_in
-        from nceval.plotted import own_names
-        return own_names(presets_in(tree))
-
-    def chart_commands(self, tree: Path) -> list[tuple[str, list[str]]]:
-        """(log name, command) of a release's whole chart refresh, run in `tree`."""
-        families = ",".join(self.our_families(tree))
-        ours = [f for f in self.lens_encoders() if f.startswith("nanocodec-")]
-        refresh = ["python3", "tools/dev/chart_refresh.py", self.binary_short]
-        main_refresh = [*refresh, *(["--local"] if self.args.local_charts else
-                                    ["--cloud-boxes", str(MAIN_CLOUD_BOXES)])]
-        record = json.loads((tree / BUILDS_RECORD).read_text())
-        base = CHART_BUILDS / record["base"]
-        # the zero lines first, with XPSNR (a cached point lacking it is scored again), so
-        # every chart renders once, with them. Main chart: every family on its recorded
-        # build, as chart_refresh's measure gives them (low rungs are judged on every point)
-        builds = "".join(f" --binary-for {f}={CHART_BUILDS / b}/nanocodec --presets-for "
-                         f"{f}={CHART_BUILDS / b}/presets"
-                         for f, b in sorted(record["families"].items()))
-        if self.args.local_charts:  # the proven local commands (0.5.0), unchanged
-            commands = [("zero-line-xpsnr", [
-                "bash", "-c", f"cd eval && python3 -m nceval.chart measure --binary "
-                f"{base}/nanocodec --presets-dir {base}/presets{builds} --points "
-                f"{','.join(ZERO_LINES)} --workers 8 --over-budget"])]
-        else:
-            # on rented machines, from the release commit (MAIN_BEFORE_PGO): its scoring
-            # build on the build box (build_cache: the plain gate build codes the PGO
-            # build's streams), then every point of the chart, the references and zero
-            # lines with ours (chart_refresh measures the main chart on boxes); the
-            # refresh after the PGO builds finds them cached and only scans and times
-            commands = [("main-build", ["bash", "tools/dev/binary_for.sh", "--exact", self.binary_short]),
-                        ("main-quality", [*main_refresh, "--families", families,
-                                          "--metrics-only"])]
-        commands.append(("chart-refresh", [*main_refresh, "--families", families, "--pgo"]))
-        # each clip-set chart (every site chart view's, chart_refresh.clipset_chains): the
-        # refresh as chart_refresh --heldout runs it (refresh_heldout; its measure codes
-        # and scores every point the render reads, the zero lines and references with
-        # ours, in small sessions side by side), one command each so that a resumed stage
-        # does not redo a finished one
-        for clipset in [path for chain in clip_chains() for path in chain]:
-            held_out = [*refresh, "--clipset", str(clipset), "--families", families,
-                        "--cloud-boxes", str(CLIPSET_CLOUD_BOXES)]
-            name = f"heldout-{clipset.stem}"
-            commands += [
-                (name, [*held_out, "--metrics-only"]),
-                (f"{name}-psnr", [*held_out, "--from", "render",
-                                  "--anchor", HELDOUT_TUNED_ANCHOR])]
-        x86 = self.builds("x86_64") / "nanocodec"
-        arm = self.builds("aarch64") / "nanocodec"
-        for machine, (instance, record_file, wording) in CBR_SERIES.items():
-            binary = ["--binary", str(arm),
-                      "--expect-version", self.version_line()] if machine == "graviton" \
-                else ["--binary", str(x86)]
-            out = self.root / f"cbr-{machine}"
-            commands.append((f"cbr-{machine}", [
-                "python3", "tools/dev/aws_timing.py", "--instance-type", instance, *binary,
-                "--repeats", "1", "--points", families, "--purpose", "release-cbr-timing",
-                "--out", str(out)]))
-            commands.append((f"cbr-{machine}-merge", [
-                "bash", "-c", f"python3 tools/dev/anchor_chart_timing.py merge --machine "
-                f"{shlex.quote(wording)} --build {self.binary_short} --update --out {RESULTS}/{record_file} "
-                f"{out}/repeat-1/t-*.json"]))
-        for machine, record_file in LENS_MACHINES.items():
-            commands += self.lens_commands(machine, [*ours, *LENS_CHECK], ours,
-                                           f"{RESULTS}/{record_file}")
-        for view in qp_views():
-            commands += self.qp_commands(tree, view, self.our_families(tree))
-        commands += self.lens_quality_commands(tree, self.our_families(tree))
-        return commands
-
-    def lens_quality_commands(self, tree: Path, ours: list[str]) -> list[tuple[str, list[str]]]:
-        """The Fixed QP lens's quality (the overview's headline chart) of every row of ours
-        on the release's x86 PGO build: each (encoder, column) variant coded by `nceval.ctc
-        local` on the build box, LENS_BOX_JOBS jobs side by side (one slot each, 8 workers),
-        then compared here and written into the lens data and its CSV (nceval.ctc
-        lens-rows). Every row of ours, not only changed ones: the rows were on five builds."""
-        sys.path.insert(0, str(REPO / "eval"))
-        from nceval.ctc.lensrows import variants
-        data = tree / LENS_SITE_DATA
-        runs = variants(json.loads(data.read_text()), ours)
-        binaries = self.builds("x86_64")
-        on_box = f"$HOME/{binaries.relative_to(Path.home())}"
-        results = []
-        jobs = []
-        for index in range(LENS_BOX_JOBS):
-            mine = runs[index::LENS_BOX_JOBS]
-            if not mine:
-                continue
-            steps, fetch = [], []
-            for run_spec in mine:
-                run_dir = (f"remote-out/lens-rel/{run_spec['encoder'].removeprefix('nanocodec-')}"
-                           f"-{run_spec['label']}").replace("@", "-")
-                results.append(self.tree / run_dir / "out/results")
-                fetch += ["--fetch", f"{run_dir}/out/results"]
-                # paths in the box's home: $HOME left unquoted, to expand there
-                steps.append(f"(cd eval && NC_NANOCODEC_BIN={on_box} python3 -m nceval.ctc "
-                             f"local --source-dir $HOME/{LENS_BOX_SOURCES} " + shlex.join([
-                    "--run-dir", f"../{run_dir}", "--encoder", run_spec["encoder"],
-                    "--label", run_spec["label"],
-                    *(a for param in run_spec["params"] for a in ("--param", param)),
-                    "--workers", str(LENS_BOX_WORKERS)]) + ")")
-            jobs.append(shlex.join([str(NC_REMOTE), "run", *RELEASE_REMOTE_PLAN,
-                                    "--worktree", str(self.tree),
-                                    "--name", f"release-lens-{index + 1}",
-                                    "--sync", str(binaries), *fetch, "--",
-                                    " && ".join(steps)]))
-        compare = self.root / "lens-compare.json"
-        return [
-            ("lens-quality-box", ["bash", "-c", all_of(jobs)]),
-            ("lens-quality-compare", ["bash", "-c", "cd eval && " + shlex.join([
-                "python3", "-m", "nceval.ctc", "compare", "--results",
-                ",".join(map(str, results)), "--json", str(compare)])]),
-            ("lens-quality-rows", ["bash", "-c", "cd eval && " + shlex.join([
-                "python3", "-m", "nceval.ctc", "lens-rows", "--data", f"../{LENS_SITE_DATA}",
-                "--compare", str(compare), "--build", self.binary_short])])]
-
-    def qp_commands(self, tree: Path, view, ours: list[str]) -> list[tuple[str, list[str]]]:
-        """A Fixed QP sample view (nceval.site.SAMPLE_QP_VIEWS) on the release's x86 PGO
-        build: our families' quality by `nceval.fixedqp gap` on this PC, in parts side by
-        side (the references' rows are kept: their points are cached and their code is
-        unchanged), then their speed on those encodes on c8a (fixedqp_timing.py plan-pool,
-        x264 medium beside them as the same-session check), merged into the view's record."""
-        record = json.loads((tree / RESULTS / view.data).read_text())
-        sys.path.insert(0, str(REPO / "eval"))
-        from nceval.config import load_paths
-        clipset = load_paths().clips / record["clipset"]
-        binary, presets = self.builds("x86_64") / "nanocodec", self.tree / PRESETS
-        anchor = record["anchor"]
-        parts = [ours[i::QP_PARTS.get(view.id, QP_DEFAULT_PARTS)]
-                 for i in range(QP_PARTS.get(view.id, QP_DEFAULT_PARTS))]
-        gaps = [self.root / f"{view.id}-gap-{i + 1}.json" for i in range(len(parts))]
-        tool = ["python3", "tools/dev/fixedqp_timing.py"]
-        plan, out = self.root / f"{view.id}-timing-plan.json", self.root / f"{view.id}-timing"
-        scratch = self.root / f"{view.id}-timing-record.json"
-        # on a rented box each (tools/dev/aws_measure.py: the clip set's clips, the build,
-        # its presets and x264 go up, the result JSON comes back), or here (--local-charts)
-        box = ([] if self.args.local_charts else
-               ["python3", "../tools/dev/aws_measure.py", "--budget", str(QP_BOX_BUDGET), "--"])
-        gap = [shlex.join([*box, "python3", "-m", "nceval.fixedqp", "gap", "--binary", str(binary),
-                           "--presets-dir", str(presets), "--clipset", str(clipset),
-                           "--clips", str(len(record["clips"])),
-                           "--families", ",".join([anchor, *part]),
-                           "--pairs", ",".join(f"{anchor}:{f}" for f in part),
-                           "--workers", str(QP_WORKERS), "--json", str(json_path)])
-               for part, json_path in zip(parts, gaps)]
-        timing = view.timing["x86"]
-        return [
-            (f"{view.id}-gap", ["bash", "-c", all_of(gap, cwd="eval")]),
-            (f"{view.id}-site", ["bash", "-c", "cd eval && " + shlex.join([
-                "python3", "-m", "nceval.fixedqp", "site",
-                *(a for g in gaps for a in ("--gap", str(g))), "--build", self.binary_short,
-                "--keep-references", str(tree / RESULTS / view.data),
-                "--json", str(tree / RESULTS / view.data)])]),
-            (f"{view.id}-timing-plan", [*tool, "plan-pool", "--binary", str(binary),
-                                        "--presets-dir", str(presets),
-                                        *(a for g in gaps for a in ("--gap", str(g))),
-                                        "--out", str(plan)]),
-            (f"{view.id}-timing-run", [*tool, "run", "--plan", str(plan), "--out", str(out),
-                                       "--parallel", str(QP_TIMING_PARALLEL)]),
-            (f"{view.id}-timing-record", [*tool, "record", "--plan", str(plan), "--out",
-                                          str(out), "--build", self.binary_short,
-                                          "--record", str(scratch)]),
-            (f"{view.id}-timing-merge", [*tool, "merge", "--record", f"{RESULTS}/{timing}",
-                                         "--from", str(scratch), "--encoders", ",".join(ours)])]
-
-    def lens_env(self) -> dict[str, str]:
-        """The lens planner resolves our tool by NC_NANOCODEC_BIN: the x86 PGO build (an
-        aarch64 plan names its own binary, which runs only there)."""
-        return {"NC_NANOCODEC_BIN": str(self.builds("x86_64"))}
-
-    def lens_encoders(self) -> list[str]:
-        sys.path.insert(0, str(REPO / "tools" / "dev"))
-        sys.path.insert(0, str(REPO / "eval"))
-        fixedqp = load_module("fixedqp_timing", REPO / "tools/dev/fixedqp_timing.py")
-        return fixedqp.chart_encoders()
-
-    def lens_commands(self, machine: str, encoders: list[str], merged: list[str] | None,
-                      record: str, sequences: str | None = None) -> list[tuple[str, list[str]]]:
-        """Plan, run and record our lens encodes on `machine` (and merge `merged` into
-        `record`; None: `record` is the output itself)."""
-        tool = ["python3", "tools/dev/fixedqp_timing.py"]
-        plan, out = self.root / f"lens-{machine}.json", self.root / f"lens-{machine}"
-        if machine == "jetson":
-            binary = ["--binary", f"~/{JETSON_ROOT}/{self.build_key}/pgo/nanocodec", "--rounds", "1",
-                      "--points", jetson_lens_points()]
-        elif machine == "graviton":
-            binary = ["--binary", str(self.builds("aarch64") / "nanocodec"),
-                      "--expect-version", self.version_line()]
-        else:
-            binary = ["--binary", str(self.builds("x86_64") / "nanocodec")]
-        only = ["--sequences", sequences, "--rounds", "1"] if sequences else []
-        runner = ["run-jetson"] if machine == "jetson" else ["run"]
-        scratch = str(self.root / f"lens-{machine}-record.json") if merged else record
-        commands = [
-            (f"lens-{machine}-plan", [*tool, "plan", "--machine", machine, *binary,
-                                      "--encoders", ",".join(encoders), *only,
-                                      "--out", str(plan)]),
-            (f"lens-{machine}-run", [*tool, *runner, "--plan", str(plan), "--out", str(out)]),
-            (f"lens-{machine}-record", [*tool, "record", "--plan", str(plan), "--out", str(out),
-                                        "--build", self.binary_short, "--record", scratch])]
-        if merged:
-            commands.append((f"lens-{machine}-merge", [*tool, "merge", "--record", record,
-                                                       "--from", scratch,
-                                                       "--encoders", ",".join(merged)]))
-        return commands
-
-    def charts_dry(self) -> dict:
-        """The full refresh printed; the pipe-clean run on every machine into this
-        release's directory."""
-        self.wait_for("pgo")  # the pipe-clean times the PGO builds
-        results: dict[str, object] = {}
-        began = time.monotonic()
-        run(["python3", "tools/dev/chart_refresh.py", self.binary_short, "--families",
-             ",".join(self.our_families(self.tree)), "--pgo", "--dry-run"],
-            log=self.log("charts-refresh-dry-run"))
-        for machine, (instance, _, _) in CBR_SERIES.items():
-            arm = machine == "graviton"
-            binary = self.builds("aarch64" if arm else "x86_64") / "nanocodec"
-            extra = ["--expect-version", self.version_line()] if arm else []
-            run(["python3", "tools/dev/aws_timing.py", "--instance-type", instance,
-                 "--binary", str(binary), *extra, "--repeats", "1", "--points",
-                 PIPE_CLEAN_FAMILY, "--dry-run"], log=self.log(f"charts-cbr-{machine}-dry-run"))
-        results["printed_minutes"] = round((time.monotonic() - began) / 60, 1)
-        if not self.real:
-            self.stage_jetson_pgo_for_charts()
-        try:
-            with ThreadPoolExecutor(len(LENS_MACHINES)) as pool:
-                jobs = {m: pool.submit(self.lens_pipe_clean, m) for m in LENS_MACHINES}
-                jobs["jetson-cbr"] = pool.submit(self.cbr_jetson_pipe_clean)
-                for name, job in jobs.items():
-                    results[name] = job.result()
-        finally:
-            if not self.real:  # the dry run leaves no chart build behind on the board
-                placed = f"~/{JETSON_CHART_BUILDS}/{self.binary_short}"
-                jetson(f"rm -f -- {placed}/{JETSON_PGO_BINARY} && rmdir --ignore-fail-on-non-empty "
-                       f"-- {placed}")
-        return results
-
-    def lens_pipe_clean(self, machine: str) -> dict:
-        began = time.monotonic()
-        record = self.root / f"lens-{machine}-pipe-clean.json"
-        for name, command in self.lens_commands(machine, [PIPE_CLEAN_ENCODER], None,
-                                                str(record), PIPE_CLEAN_SEQUENCE):
-            run(command, log=self.log(f"charts-{name}"), env=self.lens_env())
-        point = json.loads(record.read_text())["points"][PIPE_CLEAN_ENCODER]
-        return {"minutes": round((time.monotonic() - began) / 60, 1),
-                "ms_per_frame": point["ms_per_frame"]}
-
-    def stage_jetson_pgo_for_charts(self) -> None:
-        """The dry run's Jetson CBR pipe-clean times the PGO build where chart_refresh
-        --pgo looks for it (no COMMIT marker: no tool takes it for a chart build)."""
-        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.binary_short} && cp ~/{JETSON_ROOT}/{self.build_key}"
-               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.binary_short}/{JETSON_PGO_BINARY}")
-
-    def cbr_jetson_pipe_clean(self) -> dict:
-        """chart_refresh's own Jetson timing of one family on the PGO build (its stream
-        check included), kept in this release's directory instead of merged."""
-        began = time.monotonic()
-        refresh_tool = load_module("chart_refresh", REPO / "tools/dev/chart_refresh.py")
-        args = argparse.Namespace(commit=self.binary_short, families=PIPE_CLEAN_FAMILY, retime="",
-                                  time_anchors="", clipset=None, seed=False, pgo=True,
-                                  dry_run=False, metrics_only=False)
-        refresh = refresh_tool.Refresh(args)
-        refresh.timed = [PIPE_CLEAN_FAMILY]
-        out = self.root / "cbr-jetson-pipe-clean"
-        refresh.jetson_records(out)
-        record = json.loads((out / f"t-{PIPE_CLEAN_FAMILY}.json").read_text())
-        return {"minutes": round((time.monotonic() - began) / 60, 1),
-                "ms_per_frame": {c: v["ms_per_frame"]["point"]
-                                 for c, v in record["clips"].items()}}
-
-    def charts_real(self) -> dict:
-        """--real: the whole refresh in a worktree of the integration head, landed."""
-        tree = Path(str(CHART_TREE).format(version=self.version))
-        branch = f"release-charts/v{self.version}"
-        if not (tree / ".git").exists():
-            run(["git", "worktree", "add", "-b", branch, str(tree), INTEGRATION])
-        elif git("branch", "--show-current", cwd=tree) != branch:
-            sys.exit(f"{tree} is not on {branch}: remove it or check it out")
-        (tree / RELEASE_RECORD).write_text(json.dumps(
-            {"version": self.version, "commit": self.binary_short, "build": "PGO",
-             # the day the charts were measured: the site's captions say it
-             "date": datetime.date.today().isoformat()}, indent=1) + "\n")
-        # a resumed stage skips the commands it finished (each one re-times or rents
-        # machines); the list is cleared when the stage is done
-        with self.state_lock:
-            timings = self.state.setdefault("charts_progress", {})
-        chains: dict[str, list[tuple[str, list[str]]]] = {}
-        for name, command in self.chart_commands(tree):
-            chains.setdefault(chart_chain(name), []).append((name, command))
-
-        # each machine's timing is its own rented session (or the Jetson's lock), and the
-        # quality refresh runs on this PC and its own sessions: the stage takes as long
-        # as its slowest chain (0.3.0 ran them one after another: ~2.5 h of timing)
-        with ThreadPoolExecutor(len(chains)) as pool:
-            jobs = {chain: pool.submit(self.run_chart_chain, chain, commands, tree, timings)
-                    for chain, commands in chains.items()}
-        failed = [chain for chain, job in jobs.items() if job.exception()]
-        if failed:
-            sys.exit(f"chart chain(s) failed: {', '.join(failed)} (each logged when it "
-                     f"failed); resume with --from charts")
-        run(["python3", "-m", "nceval.site"], cwd=tree / "eval", log=self.log("charts-site"))
-        run(["git", "add", "--", RESULTS, "web/results/data", "README.md"], cwd=tree)
-        run(["git", "commit", "-q", "-m", f"charts: release {self.version} (PGO builds of "
-             f"{self.binary_short}) on every chart machine"], cwd=tree)
-        run(["tools/dev/land.sh"], cwd=tree, log=self.log("charts-land"))
-        del self.state["charts_progress"]
-        return {"minutes": timings}
-
-    def run_chart_chain(self, chain: str, commands: list[tuple[str, list[str]]], tree: Path,
-                        timings: dict[str, float]) -> None:
-        """One chain's commands in order, each finished one recorded (a resume skips it)."""
-        for name, command in commands:
-            if not chain.startswith(QUALITY_CHAIN_PREFIX) and name not in MAIN_BEFORE_PGO:
-                self.wait_for("pgo")  # it times the PGO builds (or codes with them)
-            if name in timings:
-                say(f"charts: {name} done earlier ({timings[name]} min): skipped")
-                continue
-            began = time.monotonic()
-            self.run_chart_command(chain, name, command, tree)
-            with self.state_lock:
-                timings[name] = round((time.monotonic() - began) / 60, 1)
-                self.save()
-
-    def run_chart_command(self, chain: str, name: str, command: list[str], tree: Path) -> None:
-        """A chart command; its failure is announced at once in the run log and on stderr
-        (2026-11-20: a chain that died at 14:17 was reported at 16:28, when the last
-        chain ended), then the command is retried once (unless --no-chain-retry)."""
-        log = self.log(f"charts-{name}")
-        try:
-            run(command, cwd=tree, log=log, env=self.lens_env())
-            return
-        except SystemExit:
-            alarm(f"== charts chain {chain} FAILED: {log}")
-            if self.args.no_chain_retry:
-                raise
-        retry = self.log(f"charts-{name}-retry")
-        say(f"== charts chain {chain}: {name} retried once in {CHAIN_RETRY_WAIT_S} s "
-            f"[{retry}]")
-        time.sleep(CHAIN_RETRY_WAIT_S)
-        try:
-            run(command, cwd=tree, log=retry, env=self.lens_env())
-        except SystemExit:
-            alarm(f"== charts chain {chain} FAILED (after its retry): {retry}")
-            raise
-        say(f"== charts chain {chain}: {name} passed on its retry")
-
-    def charts_work_gib(self) -> float:
-        """The work/ headroom the charts stage still needs: CHARTS_WORK_HEADROOM_GIB
-        shared by the chains' minutes, counting only chains with a data-writing command
-        left (LIGHT_CHART_COMMANDS write next to nothing). A first run needs all of it;
-        a resume with only renders, the site and the landing left, none."""
-        progress = self.state.get("charts_progress")
-        tree = Path(str(CHART_TREE).format(version=self.version))
-        if not progress or not (tree / ".git").exists():
-            return CHARTS_WORK_HEADROOM_GIB
-        heavy_left = {chart_chain(name) for name, _ in self.chart_commands(tree)
-                      if name not in progress and not name.endswith(LIGHT_CHART_COMMANDS)}
-        minutes = chain_minutes()
-        return CHARTS_WORK_HEADROOM_GIB * sum(minutes.get(c, 0) for c in heavy_left) \
-            / sum(minutes.values())
-
-    # --- stage 4: crates ------------------------------------------------------------------
+    # --- stage 3: crates ------------------------------------------------------------------
 
     def stage_crates(self) -> dict:
         """The release tree's own script: it publishes the workspace it sits in (2026-11-20:
@@ -1404,7 +866,7 @@ class Release:
              "--", f"bash {script}"], log=self.log("crates-dry-run"))
         return {"published": False, "dry_run": "passed"}
 
-    # --- stage 5: GitHub release ----------------------------------------------------------
+    # --- stage 4: GitHub release ----------------------------------------------------------
 
     def stage_github(self) -> dict:
         out = self.root / "github"
@@ -1483,7 +945,7 @@ class Release:
                                      "GIT_COMMITTER_DATE": date})
         return result.stdout.strip()
 
-    # --- stage 6: mirror and site -----------------------------------------------------------
+    # --- stage 5: mirror and site -----------------------------------------------------------
 
     def stage_publish(self) -> dict:
         if not self.real:
@@ -1501,24 +963,10 @@ class Release:
     # --- driver ---------------------------------------------------------------------------
 
     def stage_estimate(self, stage: str) -> float:
-        """Expected wall minutes of `stage` in this mode, once the stages it needs are
-        done (charts: its own estimate, chart_finish)."""
+        """Expected wall minutes of `stage` in this mode, once the stages it needs are done."""
         if stage == "crates" and self.publish:
             return CRATES_UPLOAD_MINUTES
         return STAGE_MINUTES[stage]
-
-    def chart_finish(self, commit_done: float, pgo_done: float) -> float:
-        """When the charts stage ends, given when the commit and pgo stages end: its
-        quality chains start with the commit, its timing chains with the PGO builds;
-        then the site, commit and landing."""
-        if self.pipe_clean or not self.real:
-            return pgo_done + DRY_CHARTS_MINUTES
-        # a chain with a finished command counts as done: a conservative resume estimate
-        # would need each command's minutes, and a resume is rare
-        started = {chart_chain(name) for name in self.state.get("charts_progress", {})}
-        ends = [(commit_done if chain.startswith(QUALITY_CHAIN_PREFIX) else pgo_done) + minutes
-                for chain, minutes in chain_minutes().items() if chain not in started]
-        return max(ends, default=pgo_done) + CHARTS_LAND_MINUTES
 
     def plan(self, stages: list[str]) -> list[str]:
         """The stages to run, printed with when each is expected to end (independent
@@ -1530,17 +978,12 @@ class Release:
         for stage in STAGES:  # in order: every stage's needs come before it
             if stage not in todo:
                 ends[stage] = 0.0
-            elif stage == "charts":
-                ends[stage] = self.chart_finish(ends["commit"], ends["pgo"])
             else:
                 ends[stage] = (max((ends[need] for need in STAGE_NEEDS[stage]), default=0.0)
                                + self.stage_estimate(stage))
         for stage in stages:
             say(f"plan: {stage:8s} " + (f"ends at ~{ends[stage]:g} min" if stage in todo
                                          else "done earlier"))
-        if self.real and "charts" in todo and (
-                problems := charts_preflight(headroom_gib=self.charts_work_gib())):
-            sys.exit("charts pre-flight failed:\n" + "\n".join(f"  {p}" for p in problems))
         total = max(ends.values())
         say(f"plan: ~{total:g} min in all (limit {MAX_RELEASE_MINUTES})")
         if total > MAX_RELEASE_MINUTES and not self.args.over_budget:
@@ -1666,111 +1109,6 @@ def github_actions(remote_tree: str | None, public_tree: str, release_exists: bo
     return [] if release_exists else ["release"]
 
 
-def chart_chain(name: str) -> str:
-    """The chain a chart command runs in, in order within it: one per timing machine
-    and series (CBR or the Fixed QP lens), one per group of clip-set charts that share
-    clips (named after its first), one per Fixed QP sample view, and the main chart."""
-    if name.startswith(LENS_QUALITY_CHAIN):
-        return LENS_QUALITY_CHAIN
-    for view in qp_views():
-        if name == view.id or name.startswith(f"{view.id}-"):
-            return view.id
-    for series in ("cbr", "lens"):
-        for machine in (*CBR_SERIES, *LENS_MACHINES):
-            if name.startswith(f"{series}-{machine}"):
-                return f"{series}-{machine}"
-    for chain in clip_chains():
-        for clipset in chain:
-            if name == f"{QUALITY_CHAIN_PREFIX}{clipset.stem}" or name.startswith(
-                    f"{QUALITY_CHAIN_PREFIX}{clipset.stem}-"):
-                return f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}"
-    return "main"
-
-
-def all_of(commands: list[str], cwd: str | None = None) -> str:
-    """A shell line running `commands` side by side, each in `cwd` if given: it waits for
-    every one and fails if any did. The `cd` is its own statement: prefixed as
-    `cd DIR && ...` it joined the first command's background job, and the others ran
-    outside DIR (2026-11-19: parts 2 and 3 of the qp gaps found no `nceval`)."""
-    enter = f"cd {shlex.quote(cwd)} || exit 1; " if cwd else ""
-    return (enter + "".join(f"{command} & p{i}=$!; " for i, command in enumerate(commands))
-            + "status=0; " + "".join(f"wait $p{i} || status=1; " for i in range(len(commands)))
-            + "exit $status")
-
-
-def chart_tool_paths() -> list[Path]:
-    """What the chart chains read outside the repository, as their own modules name it:
-    the --bitrate openh264 driver (the CBR charts' openh264-baseline), the lens sources
-    and both platforms' anchor tools (fixedqp_timing.py)."""
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.realuse import OPENH264_HARNESS
-    timing = load_module("fixedqp_timing", REPO / "tools/dev/fixedqp_timing.py")
-    return [OPENH264_HARNESS, timing.DEFAULT_SOURCES, timing.ANCHOR_TOOLS, timing.GRAVITON_TOOLS]
-
-
-def charts_preflight(work: Path = DATA / "work", tools: list[Path] | None = None,
-                     headroom_gib: float = CHARTS_WORK_HEADROOM_GIB) -> list[str]:
-    """Why the charts stage would fail part-way, each named; empty when it can start.
-    2026-11-19 lost over an hour to all three: the work budget, a pruned openh264 driver
-    and a missing lens source directory. The work directory's size is measured afresh
-    before it refuses (2026-11-20: the shared cache, up to 30 min old, still said 75 GiB
-    after a prune)."""
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.diskguard import GIB, WORK_BUDGET_BYTES, measure_work_bytes, shared_work_bytes
-    problems = [f"missing (or empty): {path}" for path in
-                (tools if tools is not None else chart_tool_paths())
-                if not path.exists() or (path.is_dir() and not any(path.iterdir()))]
-    work.mkdir(parents=True, exist_ok=True)
-    headroom = (WORK_BUDGET_BYTES - shared_work_bytes(work)) / GIB
-    if headroom < headroom_gib:
-        say(f"{work}: {headroom:.0f} GiB left by the shared size cache; measuring afresh")
-        headroom = (WORK_BUDGET_BYTES - measure_work_bytes(work)) / GIB
-    if headroom < headroom_gib:
-        problems.append(f"{work} has {headroom:.0f} GiB left under its "
-                        f"{WORK_BUDGET_BYTES / GIB:.0f} GiB budget (need "
-                        f"{headroom_gib:.0f}): prune it first")
-    return problems
-
-
-def jetson_lens_points() -> str:
-    """`fixedqp_timing.py plan --points` for the Jetson: JETSON_LENS_POINT_POSITIONS of
-    every scale (the scales' points are disjoint, so each encoder keeps its own two)."""
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.ctc.conditions import POINTS
-    return ",".join(str(points[i]) for points in POINTS.values()
-                    for i in JETSON_LENS_POINT_POSITIONS)
-
-
-def qp_views() -> tuple:
-    """The Fixed QP views on clip-set samples a release re-measures: every one the
-    results site has (nceval.site.SAMPLE_QP_VIEWS), published or not."""
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.site import SAMPLE_QP_VIEWS
-    return SAMPLE_QP_VIEWS
-
-
-@functools.cache
-def clip_chains() -> tuple[tuple[Path, ...], ...]:
-    """The clip-set charts a release refreshes, in chains (chart_refresh.clipset_chains:
-    the results site's chart views, grouped by shared clips)."""
-    refresh = load_module("chart_refresh", REPO / "tools/dev/chart_refresh.py")
-    return tuple(tuple(chain) for chain in refresh.clipset_chains())
-
-
-def chain_minutes() -> dict[str, float]:
-    """Every chart chain's expected minutes; a chain without an estimate stops the plan
-    (a new chart view must be priced before a release runs it)."""
-    chains = ["main", *(f"{series}-{machine}" for series, machines in
-                        (("cbr", CBR_SERIES), ("lens", LENS_MACHINES)) for machine in machines),
-              *(f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}" for chain in clip_chains()),
-              *(view.id for view in qp_views()), LENS_QUALITY_CHAIN]
-    unpriced = [chain for chain in chains if chain not in CHART_CHAIN_MINUTES]
-    if unpriced:
-        sys.exit(f"no time estimate for chart chain(s) {', '.join(unpriced)}: add them to "
-                 f"CHART_CHAIN_MINUTES")
-    return {chain: CHART_CHAIN_MINUTES[chain] for chain in chains}
-
-
 def build_notes(version: str) -> str:
     return (f"Binaries: the `nanocodec` command-line tool and the C API (`libnanocodec.a`, "
             f"`libnanocodec.so`, `include/nanocodec.h`) for x86_64 and aarch64 Linux, "
@@ -1817,17 +1155,11 @@ def main() -> None:
                         help="redo this stage and every one after it")
     parser.add_argument("--only", choices=STAGES, help="redo this stage alone")
     parser.add_argument("--pipe-clean", action="store_true",
-                        help="PGO trained on one codec; stage 3 only its pipe-clean")
+                        help="PGO trained on one codec, to prove the plumbing")
     parser.add_argument("--real", action="store_true",
-                        help="make the release: tag, landings, charts, mirror (no uploads)")
+                        help="make the release: tag, landing, mirror and site (no uploads)")
     parser.add_argument("--over-budget", action="store_true",
                         help=f"run although the plan expects over {MAX_RELEASE_MINUTES} min")
-    parser.add_argument("--local-charts", action="store_true",
-                        help="measure the main chart and the Fixed QP gaps on this PC, as up "
-                             "to 0.5.0 (default: on rented machines)")
-    parser.add_argument("--no-chain-retry", action="store_true",
-                        help="a failed chart command is not retried (default: once, after "
-                             f"{CHAIN_RETRY_WAIT_S} s)")
     parser.add_argument("--aarch64-on", choices=("jetson", "aws"), default="jetson",
                         help="where the aarch64 PGO build and its identity check run "
                              f"(aws: a {AWS_ARM_TYPE} spot box, for when the Jetson is busy)")

@@ -5,8 +5,6 @@
     python3 -m nceval.fixedqp ab --codec av1 --binary BIN [--preset fast] \\
         --param a.b=1 [--anchor-param ...] [--rotation KEY] [--level quick] [--clips N]
     python3 -m nceval.fixedqp gap ... --clipset CHART_CLIPSET.json --clips 12
-    python3 -m nceval.fixedqp site --gap A.json [--gap B.json] [--build COMMIT]
-        [--keep-references OLD.json] --json OUT
 
 Rate control costs our encoders 10-22 % BD-J against their own fixed QP
 (nceval.rc_cost); this module measures the other half, each codec's pure coding
@@ -16,10 +14,8 @@ Clips come from the pool draw (nceval.pool) of a rotation key, by default
 `fixedqp-<UTC date>`: stratified and family-disjoint like the screens' levels,
 but a different draw from the day's adoption levels, so ranking ideas here does
 not spend the clips that later judge them. Nothing here picks clips by name.
-For the results site, `gap --clipset` instead takes --clips clips of a chart
-clip set (the CBR chart's held-out set) by a fixed rule (held_out_clips), and
-`site` turns such runs into the site's held-out Fixed QP data
-(nceval.site.SAMPLE_QP_VIEWS; its speed: tools/dev/fixedqp_timing.py plan-pool).
+`gap --clipset` instead takes --clips clips of a chart clip set (the CBR chart's
+held-out set) by a fixed rule (held_out_clips).
 
 Every family is coded at fixed QP (our `--qp`, one key frame; anchors in their
 fixed-quantiser modes, AQ off) at CURVE_POINTS quantizers per clip spanning the
@@ -309,8 +305,7 @@ def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
 
 def gap_families(names: list[str], binary: Path, paths: Paths, presets: Path,
                  key_share: float | None) -> list[Family]:
-    """The families of a gap run as it codes them (also tools/dev/fixedqp_timing.py's,
-    which times a run's own encodes): with `key_share`, ours code the key at the walk's
+    """The families of a gap run as it codes them: with `key_share`, ours code the key at the walk's
     quantizer (as `ab --key-share`)."""
     families = [family_of(n, binary, paths, presets) for n in names]
     if not key_share:
@@ -476,73 +471,6 @@ def record_levers(args: argparse.Namespace, result: dict) -> None:
                       "nceval.fixedqp cost")
 
 
-def common_clips(pairs: dict[str, dict], clips: list[str]) -> tuple[list[str], dict]:
-    """The clips on which every pair has a BD-J (one clip set for the whole view, as the
-    CBR charts: nceval.chart.common_clips), and for each other clip the tests without one."""
-    def scored(value: dict, clip: str) -> bool:
-        row = value["per_clip"].get(clip)
-        return row is not None and interval.clip_j(row, None, 0.0) is not None
-    unscored = {clip: sorted(pair.partition(" vs ")[0] for pair, value in pairs.items()
-                             if not scored(value, clip)) for clip in clips}
-    return [c for c in clips if not unscored[c]], {c: t for c, t in unscored.items() if t}
-
-
-def site_record(args: argparse.Namespace) -> dict:
-    """A results site Fixed QP view on a clip-set sample (nceval.site SAMPLE_QP_VIEWS) from `gap
-    --clipset` results sharing one clip set and anchor: each family's BD-rates against
-    the anchor, its interval and clip count, and the clips. Every family is scored on
-    the same clips (common_clips); the clips left out for all are listed with the
-    tests that had no BD-J there."""
-    from .chart import chart_clips
-    results = [json.loads(Path(f).read_text()) for f in args.gap]
-    clipset = results[0]["clipset"]
-    if not clipset or any(r["clipset"] != clipset for r in results):
-        raise SystemExit("the gap results must share one --clipset")
-    sizes = {c.name: (c.width, c.height) for c in chart_clips(clipset)}
-    pairs = {pair: value for result in results for pair, value in result["pairs"].items()}
-    used, excluded = common_clips(pairs, [c["clip"] for c in results[0]["clips"]])
-    if not used:
-        raise SystemExit("no clip on which every family has a BD-J")
-    families, anchors = {}, set()
-    for pair, value in pairs.items():
-        test, _, anchor = pair.partition(" vs ")
-        anchors.add(anchor)
-        row = summary({c: value["per_clip"][c] for c in used})
-        families[test] = {"j": round(row["j"], 2), "lo": round(row["lo"], 2),
-                          "hi": round(row["hi"], 2), "n": row["n"],
-                          **{m: None if row.get(m) is None else round(row[m], 2)
-                             for m in TERMS[2:]}}
-    if len(anchors) != 1:
-        raise SystemExit(f"one anchor expected, got {sorted(anchors)}")
-    commits = {r["binary_commit"] for r in results} - {None}
-    record = {"clipset": Path(clipset).name, "anchor": anchors.pop(),
-              "frames": results[0]["frames"], "points": CURVE_POINTS,
-              "build_commit": args.build or ",".join(sorted(commits)),
-              "clips": [{**c, "width": sizes[c["clip"]][0], "height": sizes[c["clip"]][1]}
-                        for c in results[0]["clips"] if c["clip"] in used],
-              "excluded": [{"clip": c, "unscored": tests} for c, tests in excluded.items()],
-              "families": families}
-    if args.keep_references:
-        keep_references(record, json.loads(Path(args.keep_references).read_text()))
-    record["families"] = dict(sorted(record["families"].items()))
-    return record
-
-
-def keep_references(record: dict, old: dict) -> None:
-    """The reference encoders' rows of an earlier record of the same view, where `record`
-    re-measured only ours (a release: the references' code did not change, and their
-    points are the same cached ones); our rows are never carried over, so none stays on
-    an older build."""
-    for key in ("clipset", "anchor", "frames", "points"):
-        if old[key] != record[key]:
-            raise SystemExit(f"--keep-references: the records differ in {key}")
-    if [c["clip"] for c in old["clips"]] != [c["clip"] for c in record["clips"]]:
-        raise SystemExit("--keep-references: the records' clips differ")
-    for family, row in old["families"].items():
-        if not family.startswith(OWN_PREFIX):
-            record["families"].setdefault(family, row)
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python3 -m nceval.fixedqp",
                                      description=__doc__.splitlines()[0])
@@ -585,19 +513,12 @@ def main(argv: list[str] | None = None) -> None:
     sub.choices["ab"].add_argument("--local", action="store_true",
                                    help="measure here (default: a warm rented box, nceval.cloud)")
     sub.choices["cost"].add_argument("--only", help="comma-separated candidate labels")
-    r = sub.add_parser("site", help="the site's held-out Fixed QP data from gap --clipset runs")
-    r.add_argument("--gap", action="append", required=True)
-    r.add_argument("--build", help="the commit our binary's code is (default: its stamp)")
-    r.add_argument("--keep-references", help="an earlier record of the view: its reference "
-                   "encoders' rows are kept where the gap runs measured only ours")
-    r.add_argument("--json", required=True)
     args = parser.parse_args(argv)
     if args.command == "ab" and not args.clipset and not cloud.runs_here(args.local):
         cloud.offload("nceval.fixedqp", list(argv if argv is not None else sys.argv[1:]),
                       args.json, cloud.default_json("fixedqp-ab"))
-    result = {"gap": gap, "ab": ab, "cost": cost, "site": site_record}[args.command](args)
-    if args.command != "site":
-        record_levers(args, result)
+    result = {"gap": gap, "ab": ab, "cost": cost}[args.command](args)
+    record_levers(args, result)
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=1) + "\n")
 

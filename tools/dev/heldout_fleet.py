@@ -7,8 +7,7 @@
 
 `measure` splits the clips that still have work into lanes (`plan_lanes`: each about
 --lane-minutes of box time, from the rates measured on 0.6.0's run, `ENCODES_PER_MINUTE`,
-`POINTS_PER_MINUTE`), the clips other consumers wait on first (--first, default the
-history page's slice: tools/dev/history_chart.py). Each lane is `aws_heldout_chart.py run
+`POINTS_PER_MINUTE`), the clips other consumers wait on first (--first). Each lane is `aws_heldout_chart.py run
 --clip-list` then `score-cloud --clip-list`, each its own small session (c7i.24xlarge:
 up in seconds), and --boxes lanes run side by side. A session that never launched (exit
 aws_heldout_chart.EXIT_NO_LAUNCH: no room within a minute, or nothing within budget) is
@@ -46,9 +45,6 @@ from aws_session import say  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 TOOL = Path(__file__).with_name("aws_heldout_chart.py")
-#: The clips the history page re-measures each day (history_chart.py's slice): they go
-#: first, so its frame is not held up behind a whole chart.
-HISTORY_DATA = REPO / "web" / "results" / "data" / "history.json"
 #: Box throughput in 720p 150-frame points per box-minute on a c7a.24xlarge (96 vCPU),
 #: from 0.6.0's held-out run (2026-11-21, 209 clips averaging 0.64 of a 720p point):
 #: 39,468 encodes in an 18.8-minute encode stage (1,340); four scoring sessions of
@@ -179,13 +175,6 @@ def expected_minutes(works: list[ClipWork], lanes: list[list[str]], boxes: int) 
         soonest = ends.index(min(ends))
         ends[soonest] += sum(by_name[n] for n in lane) + 2 * SESSION_OVERHEAD_MINUTES
     return max(ends, default=0.0)
-
-
-def history_slice() -> list[str]:
-    """The history page's slice clips (history_chart.py), none if it has no data yet."""
-    if not HISTORY_DATA.exists():
-        return []
-    return [c["name"] for c in json.loads(HISTORY_DATA.read_text())["slice"]["clips"]]
 
 
 class Fleet:
@@ -337,7 +326,7 @@ def measure(args: argparse.Namespace) -> None:
         say("[fleet] every encode and point is done: no session")
         return
     names = {w.name for w in works}
-    first = heldout.clip_names(args.first) if args.first else history_slice()
+    first = heldout.clip_names(args.first) if args.first else []
     first = [n for n in first if n in names]
     lanes = plan_lanes({w.name: w.minutes for w in works}, first, args.lane_minutes,
                        args.boxes)
@@ -383,8 +372,7 @@ def main(argv: list[str]) -> None:
     m.add_argument("--boxes", type=int, default=BOXES, help="lanes side by side")
     m.add_argument("--lane-minutes", type=float, default=LANE_MINUTES,
                    help="box-minutes of work per lane")
-    m.add_argument("--first", help="clips that go first: names or @FILE (default: the "
-                   "history page's slice)")
+    m.add_argument("--first", help="clips that go first: names or @FILE")
     m.add_argument("--budget", type=float, default=SESSION_BUDGET, help="USD cap a session")
     m.add_argument("--instance-type", default=INSTANCE)
     m.add_argument("--purpose", default="heldout-fleet", help="the sessions' Purpose prefix")

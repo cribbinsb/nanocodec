@@ -1,5 +1,6 @@
 """tools/bench/preview.py: a benchmark report as the results pages' data, figures unchanged."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -114,11 +115,18 @@ def test_families_are_described(family, owner, codec, tuned, drop):
     assert (p["owner"], p["codec"], p["metric_tuned"], p["drop"]) == (owner, codec, tuned, drop)
 
 
-def test_the_preview_directory_is_self_contained(tmp_path):
+def test_the_site_data_is_written_where_the_pages_read_it(tmp_path):
     write_report(tmp_path / "reports", "ours", FAMILIES)
-    index = bench_site.write_site(bench_site.site_data(tmp_path / "reports"), tmp_path / "out")
-    assert index.is_file() and (index.parent / "data" / bench_site.DATA_NAME).is_file()
-    assert all((index.parent / name).is_file() for name in bench_site.SHARED_ASSETS)
+    written = bench_site.write_site(bench_site.site_data(tmp_path / "reports"), tmp_path / "out")
+    assert written == tmp_path / "out" / bench_site.DATA_NAME and written.is_file()
+    assert bench_site.SITE_DATA == REPO / "web" / "results" / "data"
+
+
+def test_the_committed_site_data_is_the_committed_pages_data():
+    """Every data file a page loads is committed beside it (the one site, web/results)."""
+    pages = (REPO / "web" / "results").glob("*.js")
+    loaded = {m for page in pages for m in re.findall(r"loadData\('([\w-]+)'\)", page.read_text())}
+    assert loaded and all((bench_site.SITE_DATA / f"{name}.json").is_file() for name in loaded), loaded
 
 
 def test_the_build_is_the_reports_checked_provenance():

@@ -215,7 +215,7 @@ XPSNR_LIBRARIES = ("libvmaf.so.3", "libvmafx.so.1")
 def anchor_tools(paths: Paths) -> dict[str, Path]:
     """The anchors' programs by file name, each from the timed reference build
     (config.REFERENCE_BUILDS[QUALITY_MACHINE]) where that build has it, else the
-    anchors prefix: a reference's lens quality and its timing (fixedqp_timing) are one
+    anchors prefix: a reference's lens quality and its timing are one
     binary (owner rule 2026-11-23, as cbr.anchor_tool for the charts)."""
     tools = {p.name: p for p in (paths.anchors / "bin").iterdir()}
     timed = reference_bin(QUALITY_MACHINE, paths.data_root)

@@ -271,18 +271,17 @@ priced_guard() {
 
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).
 SITE_AUTHOR="land.sh <land.sh@nanocodec>"
-SITE_SUBJECT="site: regenerate the generated results data (python3 -m nceval.site)"
-#: What eval/nceval/site.py writes.
-SITE_OUTPUTS=(web/results/data web/docs/examples)
+SITE_SUBJECT="docs: refresh the usage pages' example copies (python3 -m nceval.site)"
+#: What eval/nceval/site.py writes. (The results pages' data, web/results/data, is
+#: tools/bench/preview.py's, committed by whoever adds a report: never regenerated here.)
+SITE_OUTPUTS=(web/docs/examples)
 
-# The generated site data (eval/nceval/site.py), rewritten
-# and committed on top of the branch when the branch changes one of their
-# inputs since base $1: they are generated at landing, never left stale for
-# the verifier to find (2026-11-15: a stale chart.json failed a 56-min verify).
-# A failure to generate only warns.
+# The usage pages' example copies (eval/nceval/site.py), rewritten and committed on top of
+# the branch when the branch changes their sources since base $1, so they are never left
+# stale for the verifier to find. A failure to copy only warns.
 regenerate_site() {
     [[ -f eval/nceval/site.py ]] || return 0
-    (cd eval && timed "site data" python3 -m nceval.site --changed-since "$1" >/dev/null) || {
+    (cd eval && timed "docs examples" python3 -m nceval.site --changed-since "$1" >/dev/null) || {
         printf '== WARNING: python3 -m nceval.site failed: generated files not refreshed\n'; return 0; }
     git add -A -- "${SITE_OUTPUTS[@]}"
     git diff --cached --quiet && return 0

@@ -11,7 +11,7 @@ front's own exchange rate around R, as `tune front` judges a between-rungs study
 The slopes come from one front of every shipped rung's BD-J against x264 medium and its
 speed, on one basis, through each codec's own front (`codec_fronts`): since BP-3.10 a
 benchmark report (tools/bench/report.py report.json: the "ours" CBR run's c8i series,
-`generate --report`), before that a history frame (tools/dev/history_chart.py) or a rendered
+`generate --report`), before that a history frame (docs/results/history-*/) or a rendered
 chart (c8a fps). For rung R:
 
   * between two front points: the chord from the nearest slower to the nearest
@@ -24,13 +24,13 @@ itself; a 1 % saving at the rung is (1 + J_R / 100) chart points, so
 k = -dJ_chart / ((1 + J_R / 100) * 100 * dln CPU), CPU = 1 / speed (fps, or a report's
 megapixels per CPU-second: only speed ratios enter k).
 
-The table is checked in (`TABLE`) and regenerated with each history frame
-(`python3 -m nceval.front_k generate`, also run by history_chart.py report) or
-preset change; every screen prints its source and date (`describe`).
+The table is checked in (`TABLE`) and regenerated from a benchmark report
+(`python3 -m nceval.front_k generate --report`) after a preset change; every screen prints
+its source and date (`describe`).
 
 One measurement per decision (owner, 2026-11-23): the screens judge CBR quality, so
 a slope is only taken from a front whose fps time CBR encodes, the chart's own quality
-encodes (tools/dev/history_chart.py records the timing plan's rate mode on each frame,
+encodes (the pre-BP-3 history frames record the timing plan's rate mode on each frame,
 `TIMING_MODE_KEY`). Frames timed at fixed QP (every frame before the CBR re-timing),
 or whose fps are chained by paired timing to such a frame (`CHAINED_KEY`), are refused
 when generating; a table that does not say it came from CBR timing is refused when
@@ -50,11 +50,12 @@ from .encoders.nanocodec import MEDIUM
 
 REPO = Path(__file__).resolve().parents[2]
 TABLE = REPO / "eval" / "configs" / "front_k.json"
-HISTORY = REPO / "web" / "results" / "data" / "history.json"
+#: The last frame record of the pre-BP-3 history page.
+HISTORY = REPO / "docs" / "results" / "history-2026-11-23" / "history.json"
 #: The k each rung used before front slopes (checkrun.PRESET_K then; reported only).
 FIXED_K_BEFORE = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
 FIXED_K_SPEED_RUNGS = 0.6
-#: A history frame's timing rate mode (history_chart.py new_day) and the frame its fps
+#: A history frame's timing rate mode and the frame its fps
 #: are chained to by paired timing; the table's record of the mode it came from.
 TIMING_MODE_KEY = "timing_rate_mode"
 CHAINED_KEY = "fps_chained_from"

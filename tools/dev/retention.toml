@@ -488,8 +488,8 @@ cap_gb = 4  # a few retries' streams (~0.5 GB each); prune_prebuilt (owner, 2026
 [[keep]]
 path = "work/history-anim"
 class = "cache"
-reader = "tools/dev/history_chart.py WORK"
-regen = "re-measured by history_chart.py"
+reader = "nothing since 2026-12-01 (the pre-BP-3 history page's tool, history_chart.py, is retired)"
+regen = "not needed"
 cap_gb = 2
 evicted_by = ["nceval.sweep"]
 
@@ -502,7 +502,7 @@ regen = "impossible: the mirror and public-publish scripts exist only here (not 
 [[keep]]
 path = "work/ctc-improve/src"
 class = "tool"
-reader = "tools/dev/fixedqp_timing.py DEFAULT_SOURCES"
+reader = "the CTC sources of nceval.ctc (the fixed-QP lens)"
 regen = "re-fetch the CTC sources"
 
 [[keep]]
@@ -535,7 +535,7 @@ release = true
 [[keep]]
 path = "charts/history-remeasure"
 class = "durable"
-reader = "tools/dev/history_remeasure.py: each history frame's every-encode timing plan, timing sessions (aws_timing --out), merged timing record and the report the history page is rebuilt from"
+reader = "nothing since 2026-12-01 (tools/dev/history_remeasure.py is retired); was: each history frame's every-encode timing plan, timing sessions (aws_timing --out), merged timing record and the report the history page is rebuilt from"
 regen = "re-plan on the build box and re-time every frame on rented c8a.large sessions: ~1 h wall, a few USD"
 
 [[keep]]
