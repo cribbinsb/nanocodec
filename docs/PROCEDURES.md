@@ -525,9 +525,10 @@ runs only what cannot wait, in your tree (~90 s: `cargo check --profile gate`
 of the touched crates and their dependents, the touched crates' unit tests, byte-compile of
 touched Python, `bash -n` of touched scripts), then lands with an atomic compare-and-swap
 (`git update-ref`). If someone landed meanwhile it rebases and retries, re-checking only when the
-arrivals touch your files. Nobody waits on anybody else's checks. The revert guard
-(`tools/dev/land_guard.py`) only warns: it adds a `Land-warning:` trailer to your commit. A rebase
-conflict or a failed pre-land check refuses (fix and rerun). The integration worktree is resynced
+arrivals touch your files. Nobody waits on anybody else's checks. The revert guards refuse a stale tree (below). A rebase
+conflict or a failed pre-land check refuses (fix and rerun). **Squash by rebasing or
+cherry-picking your own commits onto the current `main`, never by `git reset --soft` onto a
+`main` that has moved** (it commits your old tree and reverts everyone else's work). The integration worktree is resynced
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
 The pre-land cargo calls build into one of two shared, warm target dirs,
@@ -592,10 +593,12 @@ check itself check all six. The checkasm kernels run once, as the
 `nc-checkasm` binary (200 iterations); its 66 s duplicate `cargo test` was
 removed.
 
-The revert guard flags a candidate when it undoes at least half of a recent
-upstream commit's surviving hunks (the signature of a stale tree); a
-deliberate revert names the commit (`Reverts: <sha>`). A `Land-warning:`
-trailer on a landed commit is checked by the coordinator.
+Two revert guards refuse a stale tree, and both fail closed (a timeout or a crash refuses;
+2026-12-01: a 225-file stale squash landed past a `land_guard.py` timeout).
+`tools/dev/land_stale_tree.py` (two git calls, always fast) refuses any file the candidate
+puts back to its content before a recent `main` commit; `tools/dev/land_guard.py` then flags a
+candidate that undoes at least half of a recent upstream commit's surviving hunks. A
+deliberate revert names the commit (`Reverts: <sha>`, `land.sh --reverts SHA`).
 
 ### Release
 

@@ -67,7 +67,7 @@ LAND_MEM_HIGH=13G
 DEFAULT_CHECK_BUDGET=90
 DEFAULT_PYTEST_WORKERS=4
 #: Seconds the revert guard may take (git blame of the touched files).
-GUARD_TIMEOUT=60
+GUARD_TIMEOUT=${NC_LAND_GUARD_TIMEOUT:-60}
 #: Seconds between a waiting lander's tries for a free shared target slot.
 SLOT_POLL_SECONDS=2
 #: Seconds a lander waits to resync the integration worktree (a few git calls).
@@ -217,8 +217,6 @@ touches_same_files() {
     [[ -n "$(LC_ALL=C comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
 }
 
-# The revert guard, as a warning: its findings become a `Land-warning:`
-# trailer on HEAD's commit message.
 # The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the
 # old text of recently landed commits is refused, with the commits and files it would
 # revert and the fix (2026-11-21: twice in a day a `git reset --soft` squash onto a
@@ -226,19 +224,19 @@ touches_same_files() {
 # it; the guard only warned then). `land.sh --reverts SHA` lands a deliberate revert.
 revert_guard() {
     local found status=0
+    # Whole files put back first: two git calls, so it always finishes (2026-12-01: a
+    # 225-file stale squash got past a land_guard.py timeout).
+    python3 tools/dev/land_stale_tree.py "$1" ||
+        die "refused: this commit puts files back to older versions of $target (above)"
     found=$(timeout "$GUARD_TIMEOUT" python3 tools/dev/land_guard.py "$1" 2>&1 >/dev/null) ||
         status=$?
     ((status == 0)) && return 0
-    if ((status == 124)); then
-        printf '== WARNING: land_guard.py did not finish in %ss: landing unchecked\n' "$GUARD_TIMEOUT"
-        return 0
-    fi
-    if [[ $found != *"Fix: rebuild the commit"* ]]; then  # the guard itself failed
-        printf '%s\n== WARNING: land_guard.py failed (exit %s): landing unchecked\n' \
-            "$found" "$status" >&2
-        return 0
-    fi
+    # Fail closed: an unchecked candidate is not landed.
+    ((status == 124)) &&
+        die "refused: land_guard.py did not finish in ${GUARD_TIMEOUT}s (NC_LAND_GUARD_TIMEOUT=N to allow longer)"
     printf '%s\n' "$found" >&2
+    [[ $found == *"Fix: rebuild the commit"* ]] ||
+        die "refused: land_guard.py failed (exit $status): the candidate is unchecked"
     die "refused: this commit reverts other agents' work (above); see the fix"
 }
 
