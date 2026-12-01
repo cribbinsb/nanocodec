@@ -97,6 +97,50 @@ the directions. Luma modes 128+ stand for MIP predictions through the search, sy
 (`Mip::direction`); they count as planar for MPMs, the derived chroma and LFNST's set; MIP
 CUs code no ISP, take the DCT-II under implicit MTS, and code `lfnst_idx` only from 16x16.
 
+**Windows for LFNST and MIP** (150 frames, as for DQ; landed off at f701f9402):
+
+| arm | J median [mean] | time |
+|---|---|---|
+| medium LFNST | +0.22 [+0.28] | x1.00 |
+| medium MIP | -0.04 [-0.02] | x1.08 |
+| faster LFNST | -0.26 [-0.09] | x1.06 |
+| faster MIP | -0.32 [-0.32] | x1.05 |
+| faster LFNST + MIP | -0.40 [-0.53] | x1.05 |
+
+The key gains thin out over a window; neither is on the front at medium. Faster LFNST + MIP is a
+candidate for the adoption screen (not run: the owner holds paid screens).
+
+**How VVenC keeps DepQuant cheap** (read 2026-12-01 in v1.14.0 `CommonLib/DepQuant.cpp`,
+`x86/DepQuantX86.h`; the design for our next step):
+- It runs DepQuant for every RD quantisation, decisions included; there is no separate decision
+  quantiser. What keeps it cheap is the search itself, plus the selective-RDOQ gate
+  (`xNeedRDOQ`: a block the plain quantiser zeroes is not searched, as our gate) and its SATD
+  pre-selection of the few modes priced in full.
+- Integer costs (fractional bits, 15-bit scale, int64 RD costs). Per block, the context states
+  become tables: significance bits per state set and context, and per greater-than context the
+  first-pass bits of levels 1..5 combined (`CoeffFracBits`), plus Golomb-Rice tables.
+- Each state carries 48 bytes: the current group's 16 levels and, per position, a packed
+  template (`tplAcc`: first-pass sum in 5 bits, count in 3; `sumAbs`). A transition copies the
+  48 bytes; a decided level adds itself to the templates of the (at most five) positions that read
+  it (`invInPos`), so a template is one load. After each step a state stores pointers to its next
+  position's significance and level-bit tables: the candidates' costs are table reads.
+- One `preQuantCoeff` per position gives the two candidates of each quantiser and their integer
+  distortion change; near zero (`qIdx < 0`) only level 1 is tried beside zero. That is not a
+  zero-only cut, which cost us +2.3 %.
+- Group boundaries: a common context keeps each state's whole-block levels and group flags in
+  eight buffers (current, previous), copying only the span later templates read (`maxDist`), and
+  builds the next group's templates only when a neighbouring group is coded. Skip states hold the
+  group-skip alternative; a start pseudo-state the new last position.
+- The first position searched is the last coefficient above a threshold (`getLastThreshold`), as
+  our reach.
+- DQ raises the chroma distortion weight by 2^(0.1/3) to 2^(0.2/3) "to reduce bit rate shift
+  from chroma to luma": compare our `vvc.dep_quant_chroma_scale` (0.25).
+- SIMD: SSE4.1 over the four states (structure-of-arrays `StateMem`, shuffles for the
+  transitions), 1520 lines.
+- **Next for us:** reimplement this design (not the code) as an nc-dsp kernel (scalar
+  reference and SIMD over the four states, checkasm), then price the decisions by DQ everywhere
+  as VVenC does, aiming at <= 1.15x encode time at faster.
+
 **Our decoder:** streams with any of these tools fail the own-stream path's canonical SPS
 check and decode through the general path. Tests `lfnst_ / cclm_ / mip_ /
 dependent_quantization_matches_standard_decoders` (VVdeC, FFmpeg and ours bit-exact, DQ on
