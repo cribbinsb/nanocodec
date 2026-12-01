@@ -6098,7 +6098,7 @@ pub(crate) fn search_vector<B: CodecBackend>(motion: Option<&MotionAnalysis>, bl
 /// fit for ranking and gating, not as a coded cost. `None` elsewhere:
 /// rectangles, sizes the search does not report, cells outside the grids.
 fn analysis_sads<B: CodecBackend>(frame: &FrameInputs<'_>, block: &Block) -> Option<AnalysisSads> {
-    if !frame.on_reference || !(is_square_leaf::<B>(block) && block.is_square()) {
+    if !frame.on_reference || !is_square_leaf::<B>(block) || !block.is_square() {
         return None;
     }
     let (pre, motion) = (frame.pre?, frame.motion?);

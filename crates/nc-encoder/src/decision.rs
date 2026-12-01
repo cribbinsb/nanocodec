@@ -3490,7 +3490,7 @@ mod tests {
             Mv { x: 4, y: 0 },
             None,
             &mut DecisionScratch::default(),
-            (None, false),
+            (None, false, None),
             &params,
             None,
         );
