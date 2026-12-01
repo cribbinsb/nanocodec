@@ -127,6 +127,12 @@ pub(crate) const MIN_REGULAR_BUDGET: usize = 4;
 /// A group hides its first level's sign when its last and first nonzero
 /// scan positions are more than this apart (§7.3.11.11 `signHidden`).
 pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
+
+/// `CoeffMinY` and `CoeffMaxY` without extended precision (§7.4.11.11):
+/// `TransCoeffLevel` is a 16-bit value, so a level's magnitude reaches
+/// 32768 only when negative.
+const COEFF_MIN: i32 = i16::MIN as i32;
+const COEFF_MAX: i32 = i16::MAX as i32;
 /// The contexts (indices into `last_x` / `last_y`) of the bins of a
 /// last-position prefix of a transform block `side` samples along that
 /// coordinate (§9.3.4.2.4: luma `offsetY[log2 − 1]`, 64-point sides too),
@@ -620,7 +626,7 @@ fn signs<B: Bins, V: LevelValues>(
     for (i, &sp) in nonzero.iter().enumerate() {
         let p = scan[usize::from(sp)];
         let magnitude = values.get(p);
-        if magnitude > 32767 {
+        if magnitude > -COEFF_MIN {
             return Err(DecodeError::Malformed("VVC coefficient range"));
         }
         sum += magnitude.unsigned_abs();
@@ -631,6 +637,8 @@ fn signs<B: Bins, V: LevelValues>(
         };
         if negative {
             values.set(p, -magnitude);
+        } else if magnitude > COEFF_MAX {
+            return Err(DecodeError::Malformed("VVC coefficient range"));
         }
     }
     Ok(())
@@ -1095,6 +1103,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Code `source` (a 4x4 block's levels) and read it back.
+    fn read_back(source: &[i32]) -> Result<Vec<i32>> {
+        let mut writer = CabacWriter::new();
+        let mut contexts = CoeffContexts::new(37, true);
+        emit(&mut writer, &mut contexts, &Dsp::new(), source, 4, 0);
+        writer.encode_terminate(true);
+        let mut bits = writer.finish();
+        bits.trailing_bits();
+        let bytes = bits.into_bytes();
+        let mut reader = Reader::new(&bytes).unwrap();
+        let mut contexts = CoeffContexts::new(37, true);
+        code(&mut reader, &mut contexts, &[0; 16], 4, 0)
+    }
+
+    #[test]
+    fn levels_span_coeff_min_to_coeff_max() {
+        // TransCoeffLevel lies in CoeffMinY..=CoeffMaxY, −32768..=32767
+        // (H.266 §7.4.11.11): the magnitude 32768 is legal only negative.
+        let mut source = vec![0; 16];
+        source[0] = -32768;
+        assert_eq!(read_back(&source).unwrap(), source);
+        source[0] = 32768;
+        assert!(read_back(&source).is_err());
     }
 
     #[test]
