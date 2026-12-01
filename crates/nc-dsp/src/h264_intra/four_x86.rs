@@ -9,6 +9,7 @@ pub(super) const KERNELS: Kernels = Kernels {
     prepare,
     select,
     single,
+    satd_all: super::satd_x86::satd_all,
 };
 
 #[target_feature(enable = "avx2")]

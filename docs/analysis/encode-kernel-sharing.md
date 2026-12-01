@@ -154,7 +154,8 @@ crates, scalar.
 | Paeth (AV1, AV2) | `intra_prediction.rs:397` | AV1 S A2 N W; **AV2 S only** (`av2.rs:240`) | one row per vector | small | identical `paeth()` | **AV2 to use AV1's SIMD** |
 | Filter intra | `intra_prediction/filter.rs`, `av1_intra/` | S A2 N W | 4x2 patch per vector | AV1 0.6 | AV1 only | Keep |
 | H.264 8x8 diagonals | `h264_intra/rows.rs` | S A2 N W (autovec rows) | border + rows | H.264 0.5 | avg2/avg3 on filtered refs | **Merge with VP9 rows** |
-| H.264 4x4 diagonals | `nc-h264/src/intra4x4.rs:146` | **S**, per-sample `dyn Fn` | none | inside `code_intra_4x4_with` 6.7 / | same avg2/avg3 as VP9 side 4 | **Use VP9/H.264 rows module** |
+| H.264 4x4 diagonals | `h264_intra/four.rs`, `four_{x86,neon,wasm}.rs` | S A2 N W | prepared pair/triple table, one shuffle per prediction | in the 4x4 mode costs | same avg2/avg3 as VP9 side 4 | **Use VP9/H.264 rows module** |
+| H.264 4x4 mode costs (all nine SATDs) | `h264_intra/four.rs`, `four/satd_{x86,neon,wasm}.rs` | S A2 A5 N W | one mode per i16 lane, one register per sample position: lookups from the 48-byte border, butterflies between registers, the last stage as a max; AVX-512 gathers with VBMI `vpermi2b` | key 4x4 ranking 16.4 -> 5.7 M (veryfast K1 key, 2026-12-01) | the 4x4 SATD of `pixel`; DC scored on its own | Keep; the pattern (modes across lanes) fits any small-block multi-mode SATD |
 | VP9 D45..D207, TM | `vp9_intra/rows.rs`, `reference.rs` | S A2 N W (autovec) | border + rows | VP9 0.9 / 0.6 | fixed 8 angles; D45 tail and above-right padding differ from H.264 | **Merge with H.264** (padding rule parameter) |
 | H.264 plane, VP9 TM | `nc-h264/src/predict.rs:183`, `vp9_intra/rows.rs:66` | S | | small | unique | Keep |
 | [1 2 1] reference filter | `nc-hevc/src/predict.rs:241`, `nc-vvc/src/intra.rs:280` | S (codec crates) | | in HEVC `intra_refs` 1.6 / 1.8 | identical HEVC/VVC | **Move to nc-dsp, share** |

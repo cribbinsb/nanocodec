@@ -184,7 +184,7 @@ fn sad_quads<const HALF: usize>(
 }
 
 /// SATD of a `w` x `h` block as a sum of `T` x `T` tiles (`T` is 4 or 8).
-pub(super) fn satd_tiled<const T: usize>(
+pub(crate) fn satd_tiled<const T: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],

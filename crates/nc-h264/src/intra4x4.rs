@@ -15,7 +15,7 @@
 use core::cmp::Ordering;
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Intra4x4Edges, H264Intra4x4Refs, H264Quantizer};
+use nc_dsp::{Dsp, H264Intra4x4Edges, H264Intra4x4Refs, H264Quantizer};
 
 use crate::macroblock::{LumaTrellis, all_zero, scale_4x4};
 use crate::residual::trellis::{RateModel, TrellisBlock, TrellisQuantizer};
@@ -26,7 +26,7 @@ use crate::tables::ZIGZAG_4X4;
 use crate::intra_nxn::mode_bits;
 use crate::intra_nxn::{
     DC, DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT, HORIZONTAL, HORIZONTAL_DOWN, HORIZONTAL_UP,
-    MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT, cheapest,
+    MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT,
 };
 
 /// `(x, y)` in 4x4 units within the macroblock of block `luma4x4BlkIdx`.
@@ -236,7 +236,6 @@ impl Intra4x4Rdo<'_, '_> {
         rd: ModeRd,
     ) -> (u8, f32, CodedBlock) {
         let allowed = (0..MODE_COUNT).filter(|&m| neighbours.allows(m));
-        let satd_cost = |m| evaluate_mode(dsp, src, neighbours, (predicted, rd.satd_lambda), m).2;
         let mut best: Option<(u8, f32, CodedBlock)> = None;
         if rd.candidates >= allowed.clone().count() {
             // Every allowed mode is coded, so the SATD ranking only breaks
@@ -244,6 +243,7 @@ impl Intra4x4Rdo<'_, '_> {
             // measured for tied ones alone. Exact (the same mode wins as by
             // ranking them all first); no SATD for nine of nine modes per
             // block.
+            let mut tie_costs = None;
             for m in allowed {
                 let pred = neighbours.predict(dsp, m);
                 let (cost, coded) = self.rd_cost(
@@ -259,7 +259,12 @@ impl Intra4x4Rdo<'_, '_> {
                     .as_ref()
                     .is_none_or(|&(b, c, _)| match cost.total_cmp(&c) {
                         Ordering::Less => true,
-                        Ordering::Equal => satd_cost(m) < satd_cost(b),
+                        Ordering::Equal => {
+                            let satd_cost = tie_costs.get_or_insert_with(|| {
+                                mode_costs(dsp, src, neighbours, predicted, rd.satd_lambda)
+                            });
+                            satd_cost(m).1 < satd_cost(b).1
+                        }
                         Ordering::Greater => false,
                     });
                 if wins {
@@ -268,8 +273,8 @@ impl Intra4x4Rdo<'_, '_> {
             }
             return best.expect("DC is always allowed");
         }
-        let evaluate = mode_evaluator(dsp, src, neighbours, predicted, rd.satd_lambda);
-        let mut ranked = [(DC, [0; 16], f32::INFINITY); MODE_COUNT as usize];
+        let evaluate = mode_costs(dsp, src, neighbours, predicted, rd.satd_lambda);
+        let mut ranked = [(DC, f32::INFINITY); MODE_COUNT as usize];
         let mut count = 0;
         for m in allowed {
             ranked[count] = evaluate(m);
@@ -277,7 +282,12 @@ impl Intra4x4Rdo<'_, '_> {
         }
         let ranked = &mut ranked[..count];
         if rd.candidates <= 1 {
-            let (m, pred, _) = ranked[cheapest(ranked)];
+            // The cheapest ranked mode, the first of equal ones (as the
+            // stable sort would rank it).
+            let (m, _) = ranked[1..]
+                .iter()
+                .fold(ranked[0], |best, &c| better(best, c));
+            let pred = neighbours.predict(dsp, m);
             let (cost, coded) = self.rd_cost(
                 dsp,
                 src,
@@ -289,8 +299,9 @@ impl Intra4x4Rdo<'_, '_> {
             );
             return (m, cost, coded);
         }
-        ranked.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for &(m, pred, _) in ranked.iter().take(rd.candidates) {
+        ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for &(m, _) in ranked.iter().take(rd.candidates) {
+            let pred = neighbours.predict(dsp, m);
             let (cost, coded) = self.rd_cost(
                 dsp,
                 src,
@@ -500,52 +511,36 @@ pub(crate) fn code_intra_4x4_with(
     })
 }
 
-/// The prediction of one block in mode `m`, and its SATD plus `lambda`
-/// times its signalling bits.
-fn evaluate_mode(
+/// A block's mode and its SATD plus `lambda` times its signalling bits.
+type ModeCost = (u8, f32);
+
+/// Each mode's SATD plus `lambda` times its signalling bits, from one SATD
+/// call for all nine modes (`Dsp::h264_intra_4x4_satd_all`).
+#[inline]
+fn mode_costs(
     dsp: &Dsp,
     src: &PlaneView<'_>,
     neighbours: &Neighbours,
-    (predicted, lambda): (u8, f32),
-    m: u8,
-) -> ModeChoice {
-    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
-    let pred = neighbours.predict(dsp, m);
-    let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
-    let bits = mode_bits(m, predicted);
-    (m, pred, dsp.satd(block4, src, &view) as f32 + lambda * bits)
-}
-
-/// Evaluate the three basic modes together where supported. Keeping the
-/// order in the callers preserves the existing tie rules.
-#[inline]
-fn mode_evaluator<'a>(
-    dsp: &'a Dsp,
-    src: &'a PlaneView<'_>,
-    neighbours: &'a Neighbours,
     predicted: u8,
     lambda: f32,
-) -> impl Fn(u8) -> ModeChoice + 'a {
-    let basic = dsp.h264_intra_4x4_axial_satd(src, &neighbours.refs);
-    move |mode| {
-        if mode <= DC
-            && let Some(basic) = &basic
-        {
-            let prediction = neighbours.predict(dsp, mode);
-            let satd = basic[usize::from(mode)];
-            return (
-                mode,
-                prediction,
-                satd as f32 + lambda * mode_bits(mode, predicted),
-            );
-        }
-        evaluate_mode(dsp, src, neighbours, (predicted, lambda), mode)
+) -> impl Fn(u8) -> ModeCost + use<> {
+    let satd = dsp.h264_intra_4x4_satd_all(src, &neighbours.refs);
+    move |m| {
+        (
+            m,
+            satd[usize::from(m)] as f32 + lambda * mode_bits(m, predicted),
+        )
     }
 }
 
-/// The cheaper of two mode choices (the first on a tie).
-fn better(a: ModeChoice, b: ModeChoice) -> ModeChoice {
-    if b.2 < a.2 { b } else { a }
+/// The cheaper of two modes (the first on a tie).
+fn better(a: ModeCost, b: ModeCost) -> ModeCost {
+    if b.1 < a.1 { b } else { a }
+}
+
+/// The chosen mode with its prediction.
+fn predicted_choice(dsp: &Dsp, neighbours: &Neighbours, (m, cost): ModeCost) -> ModeChoice {
+    (m, neighbours.predict(dsp, m), cost)
 }
 
 /// The mode of one block with the lowest SATD plus `lambda` times its bits,
@@ -557,10 +552,11 @@ fn best_of_all_modes(
     predicted: u8,
     lambda: f32,
 ) -> ModeChoice {
-    let evaluate = mode_evaluator(dsp, src, neighbours, predicted, lambda);
-    (0..MODE_COUNT)
+    let evaluate = mode_costs(dsp, src, neighbours, predicted, lambda);
+    let best = (0..MODE_COUNT)
         .filter(|&m| m != DC && neighbours.allows(m))
-        .fold(evaluate(DC), |best, m| better(best, evaluate(m)))
+        .fold(evaluate(DC), |best, m| better(best, evaluate(m)));
+    predicted_choice(dsp, neighbours, best)
 }
 
 /// The mode of one block with the lowest SATD plus `lambda` times its bits,
@@ -572,7 +568,7 @@ fn best_mode(
     predicted: u8,
     lambda: f32,
 ) -> ModeChoice {
-    let evaluate = mode_evaluator(dsp, src, neighbours, predicted, lambda);
+    let evaluate = mode_costs(dsp, src, neighbours, predicted, lambda);
     // Shortlist: the three basic modes and the predicted one, then only
     // the diagonal modes next to the best basic direction.
     let mut best = evaluate(DC);
@@ -592,7 +588,7 @@ fn best_mode(
             best = better(best, evaluate(m));
         }
     }
-    best
+    predicted_choice(dsp, neighbours, best)
 }
 
 #[cfg(test)]

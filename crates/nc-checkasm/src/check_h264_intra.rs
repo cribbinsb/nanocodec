@@ -71,19 +71,25 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
             let mut src_pixels = [0; 4 * 29];
             let mut src_rng = rng.clone();
             src_pixels.fill_with(|| src_rng.byte());
+            // Extreme borders against the opposite extreme source: the
+            // largest differences the cost kernels must hold.
+            if pattern == RANDOM_EDGES {
+                src_pixels.fill(0);
+            } else if pattern == RANDOM_EDGES + 1 {
+                src_pixels.fill(u8::MAX);
+            }
             let src = PlaneView::new(&src_pixels, stride, 4, 4).unwrap();
-            if let Some(costs) = candidate.h264_intra_4x4_axial_satd(&src, &prepared) {
-                for (mode, satd) in (0..=h264_intra_8x8_mode::DC).zip(costs) {
-                    let expected = reference.h264_intra_4x4_single(edges4, mode);
-                    let pred = PlaneView::new(&expected, 4, 4, 4).unwrap();
-                    let expected_satd = reference.satd(BlockSize::new(4, 4).unwrap(), &src, &pred);
-                    report.cases += 1;
-                    if !(edges.has_top && edges.has_left) || satd != expected_satd {
-                        report.failures.push(format!(
-                            "{} h264_intra_4x4_axial_satd mode={mode} flags={flags:#06b} pattern={pattern}",
-                            candidate.isa()
-                        ));
-                    }
+            let costs = candidate.h264_intra_4x4_satd_all(&src, &prepared);
+            for (mode, satd) in (0..h264_intra_8x8_mode::COUNT).zip(costs) {
+                let expected = reference.h264_intra_4x4_single(edges4, mode);
+                let pred = PlaneView::new(&expected, 4, 4, 4).unwrap();
+                let expected_satd = reference.satd(BlockSize::new(4, 4).unwrap(), &src, &pred);
+                report.cases += 1;
+                if satd != expected_satd {
+                    report.failures.push(format!(
+                        "{} h264_intra_4x4_satd_all mode={mode} flags={flags:#06b} pattern={pattern}",
+                        candidate.isa()
+                    ));
                 }
             }
             let refs = edges.filtered();

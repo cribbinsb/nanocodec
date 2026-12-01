@@ -7268,21 +7268,23 @@ impl Dsp {
         self.h264_intra_4x4.predict(refs, mode)
     }
 
-    /// Score the vertical, horizontal and DC 4×4 predictions by SATD in
-    /// mode order. Returns `None` when the selected table has
-    /// no combined kernel or either border is unavailable.
+    /// The SATD of all nine H.264 4×4 intra predictions against the 4×4
+    /// source `src`, by `Intra4x4PredMode`: each equals [`Self::satd`] of
+    /// the mode's prediction ([`Self::h264_intra_4x4`]). One call per
+    /// block shares the border and the transform work across the modes.
+    /// Modes the neighbours do not allow get a value to ignore.
     ///
     /// # Panics
     ///
-    /// If a combined call is selected and the source is smaller than 4×4.
+    /// If `src` is smaller than 4×4.
     #[must_use]
     #[inline]
-    pub fn h264_intra_4x4_axial_satd(
+    pub fn h264_intra_4x4_satd_all(
         &self,
         src: &PlaneView<'_>,
         refs: &crate::H264Intra4x4Refs,
-    ) -> Option<[u32; 3]> {
-        crate::h264_intra::four::axial_satd(self.isa, src, refs)
+    ) -> [u32; 9] {
+        self.h264_intra_4x4.satd_all(src, refs)
     }
 
     /// Predict one H.264 4×4 intra mode from its raw border.
