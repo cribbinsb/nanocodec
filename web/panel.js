@@ -15,6 +15,7 @@ import { CHART_PRESETS, resultsQuery } from './deep-link.js';
 import { BITRATE_FORMULA, PSNR_FORMULA, shownNumbers } from './debug-report.js';
 import { BUFFER_CHOICES_MS, DEFAULT_FPS, DEFAULT_RESOLUTION, GOP_SECONDS, KEY_AT_CLIP_START, PEAK_TO_TARGET, RATE_LIMITS_KBPS, RESOLUTIONS, clipStartKeys, overSourceShare } from './view-settings.js';
 import { escapeHtml, options } from './html.js';
+import { comparable, metricDeltas } from './deltas.js';
 
 // Statistics cover this many recent coded frames.
 const HISTORY_FRAMES = 90;
@@ -83,7 +84,7 @@ export class Panel {
       <div class="version-top"><span class="version-letter">${letter}</span><h2>Version ${letter}</h2><div class="segmented view-source" role="group" aria-label="What version ${letter} shows"><button type="button" data-view-source="${SOURCES.live}" aria-pressed="true" title="Encoded and decoded live in your browser by nanocodec">nanocodec live</button><button type="button" data-view-source="${SOURCES.reference}" aria-pressed="false" title="A stream coded offline by another encoder, decoded here">Pre-encoded reference</button><button type="button" data-view-source="${SOURCES.original}" aria-pressed="false" title="The source pictures before any compression">Original (uncompressed)</button></div></div>
       <p class="source-unavailable" hidden>Pre-encoded reference streams exist for the sample clips only.</p>
       <div class="viewport"><canvas aria-label="Version ${letter} picture"></canvas><div class="empty-overlay"><div class="empty-symbol">◉</div><strong>The picture appears here</strong><span>Starting the comparison…</span></div><span class="frame-badge">STARTING</span></div>
-      <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p></div></div>
+      <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p><span class="delta" data-delta="bitrate"></span></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p><span class="delta" data-delta="encode"></span></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p><span class="delta" data-delta="decode"></span></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p><span class="delta" data-delta="psnr"></span></div></div>
       <div class="picture-options"><label class="compact-control live-only">Codec<select class="codec-picker" aria-label="Version ${letter} codec">${Object.entries(CODECS).map(([value, { label }]) => `<option value="${value}">${label}</option>`).join('')}</select></label><label class="compact-control live-only">Preset<select class="preset">${options(PRESETS, DEFAULT_PRESET)}</select></label><label class="compact-control live-only spatial-layers-control">Spatial layers<select class="spatial-layers">${options(SPATIAL_LAYERS, 1)}</select></label><label class="compact-control">Resolution<select class="resolution">${options(RESOLUTIONS.map(([w, h]) => [`${w}x${h}`, `${w} × ${h}`]), DEFAULT_RESOLUTION.join('x'))}</select></label><label class="compact-control">Frame rate<select class="fps">${options(FRAME_RATES.map(fps => [fps, `${fps} fps`]), DEFAULT_FPS)}</select></label><label class="compact-control live-only target-option">Bitrate (kbps)${rateInput('target-rate', DEFAULT_TARGET_KBPS)}</label><div class="quality-option live-only"><label class="quality-label" for="qp-${letter}">Fixed quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div></div>
       <p class="compare-link live-only"><a href="results/">How does this preset compare?</a></p>
       <div class="reference-options" hidden><label class="compact-control">Stream (encoder · codec · size · rate · bitrate)<select class="stream-picker"></select></label><p class="reference-hint" hidden>This clip has no reference streams: the list shows other sample clips’ streams, and choosing one switches the page to that clip.</p><p class="reference-status" role="status"></p><button type="button" class="match">Match nanocodec to this stream</button><p class="match-note">Sets the other version to live nanocodec at this stream’s codec, size, frame rate and bitrate.</p><details class="reference-about"><summary>About this stream</summary><p class="reference-label"></p><dl class="reference-facts"></dl><p class="reference-version"></p></details></div>
@@ -505,6 +506,8 @@ export class Panel {
   }
   reset(config) {
     this.current = config; this.frames = []; this.history = []; this.bytes = 0; this.full = false; this.count = 0;
+    // The numbers the other view's deltas compare with (showDeltas), from this run's first metrics on.
+    this.metricValues = null;
     // Over RTP: the receiver's decoded pictures ({ psnr, decode }), which the PSNR and decode time average.
     this.received = [];
     this.monitor.reset(config.link);
@@ -598,6 +601,8 @@ export class Panel {
     for (const [key, value] of Object.entries(values)) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value === null ? 'n/a' : value.toFixed(key === 'bitrate' ? 0 : 1);
     }
+    this.metricValues = values;
+    this.showDeltas();
     this.element.querySelector('.frame-count').textContent = original ? `${this.count} source frames shown${this.skipNote()}`
       : this.current.entry ? `${this.count} stream frames decoded · stream ${(this.current.entry.bytes / 1024).toFixed(0)} KiB`
         : `${this.count} frames · ${(this.bytes / 1024).toFixed(0)} KiB saved${this.full ? ' · buffer full' : ''}${this.skipNote()}`;
@@ -605,6 +610,24 @@ export class Panel {
     this.drawHistory();
     this.monitor.draw();
     this.describeSettings();
+  }
+  /**
+   * Under each metric, this view against the view it is compared with (`compareTo`, set
+   * by the page for view B; deltas.js), when the two code the same size and rate. The
+   * line keeps its height when empty, so the metrics never move.
+   */
+  showDeltas() {
+    const other = this.compareTo, ok = comparable(other?.current, this.current) && other.metricValues && this.metricValues;
+    const deltas = ok ? metricDeltas(other.metricValues, this.metricValues) : {};
+    for (const element of this.element.querySelectorAll('[data-delta]')) {
+      const delta = deltas[element.dataset.delta];
+      const text = delta ? `vs ${other.letter}: ${delta.text}` : '';
+      if (element.textContent !== text) element.textContent = text;
+      element.classList.toggle('better', Boolean(delta?.better));
+      element.classList.toggle('worse', Boolean(delta) && !delta.better);
+    }
+    this.element.querySelector('.metrics').title = this.compareTo && !ok && this.current && other?.current
+      ? `No comparison with ${other.letter}: the views differ in size or frame rate, or one shows the original` : '';
   }
   /** The badge: what is shown, the frame type, its number in this view and its source time. */
   label(result) {

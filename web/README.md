@@ -230,13 +230,21 @@ are needed: each worker has its own ordinary WASM memory.
   and the arrow keys pan. Both views share one state in normalised picture
   coordinates, so they always show the same region, and once a picture pixel covers
   more than one screen pixel it is drawn nearest-neighbour, so blocking and ringing
-  stay visible. While zoomed each view shows a "2.4× · Reset" chip; the chip, a
-  double-click or Escape returns to the whole picture. At fit, scrolling down and
+  stay visible. Each view has − / + / fullscreen buttons in its top right corner,
+  and while zoomed a "2.4× · Reset" chip; the chip, a double-click or Escape returns
+  to the whole picture. At fit, scrolling down and
   touch drags scroll the page. (This replaces the magnifier, whose side-by-side
   panes of A, B and the original are now the views themselves, with Original as a
   version choice; its "pin" kept the magnified region fixed while the pointer moved,
   which the zoom does by itself.)
-- **Layout (`layout.js`):** side by side, stacked, A large or B large, with or
+- **Comparing in one place (`mirror.js`, `deltas.js`):** hold 1 and both views show
+  A, hold 2 and both show B (a quick tap keeps it until the next tap): flick to see
+  what changes. Under B's metrics, how B compares with A ("vs A: −12 %", "1.4×
+  faster", "+0.80 dB"; green better, red worse), when both code the same size and
+  frame rate. A video file dropped on the page becomes the source.
+  `web/tests/compare-tools.py` checks these, the wipe and the view buttons.
+- **Layout (`layout.js`):** side by side, stacked, A large, B large, or the wipe (one
+  large picture, A left and B right of a divider you drag, at any zoom), with or
   without analysis; remembered per viewer in localStorage (the page works the same
   where storage is refused); without a remembered choice a narrow screen opens
   stacked. `web/tests/view-layout.py` checks each layout, with and without analysis,

@@ -9,7 +9,6 @@
 // - zoom and pan are the views' own (view-zoom.js, shared by both views and
 //   on without analysis too): the layer draws through the same mapping;
 // - hovering a block (or tapping it) shows its record;
-// - each view can go fullscreen;
 // - the PSNR map (error-map.js) colours each block of a fixed grid by its PSNR
 //   against the source the view coded, for one plane at a time, at 16x16 luma
 //   blocks or, zoomed in to FINE_GRID_ZOOM and beyond, 8x8 (fixed blocks rather
@@ -172,20 +171,14 @@ class AnalysisView {
     this.drawRequested = false; this.statsShownAt = 0; this.statsTimer = 0; this.hover = null; this.pinned = false;
     this.built = false;
   }
-  /** The layer, tip, fullscreen button and statistics, made when analysis is first switched on (the page is unchanged until then). */
+  /** The layer, tip and statistics, made when analysis is first switched on (the page is unchanged until then). */
   build() {
     if (this.built) return;
     this.built = true;
     const panel = this.panel;
     this.layer = document.createElement('canvas'); this.layer.className = 'analysis-layer';
     this.tip = document.createElement('div'); this.tip.className = 'analysis-tip'; this.tip.hidden = true;
-    this.fullscreen = document.createElement('button');
-    this.fullscreen.className = 'analysis-fullscreen'; this.fullscreen.textContent = '⛶';
-    this.fullscreen.setAttribute('aria-label', `Version ${panel.letter} fullscreen`);
-    this.fullscreen.addEventListener('click', () => this.toggleFullscreen());
-    // The button's own pointer input is not a pan or a tap on the view (view-zoom.js), as the zoom chip's.
-    this.fullscreen.addEventListener('pointerdown', event => event.stopPropagation());
-    panel.viewport.append(this.layer, this.tip, this.fullscreen);
+    panel.viewport.append(this.layer, this.tip);
     this.stats = document.createElement('div'); this.stats.className = 'analysis-stats';
     panel.viewport.after(this.stats);
     new ResizeObserver(() => this.place()).observe(panel.viewport);
@@ -195,7 +188,7 @@ class AnalysisView {
   setEnabled(on) {
     if (on) this.build();
     if (!this.built) return;
-    for (const element of [this.layer, this.stats, this.fullscreen]) element.hidden = !on;
+    for (const element of [this.layer, this.stats]) element.hidden = !on;
     this.panel.viewport.classList.toggle('analysing', on);
     if (!on) { this.records = null; this.errors = null; this.hideTip(); }
     this.running.reset(); this.psnr.reset(); this.msSsim = null; this.msSsimScores = new MeanScore(); this.summary = null; this.listed = {}; this.state = on ? 'waiting' : 'off';
@@ -374,10 +367,6 @@ class AnalysisView {
     Object.assign(this.tip.style, { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` });
   }
   hideTip() { this.tip.hidden = true; this.hover = null; this.pinned = false; this.requestDraw(); }
-  toggleFullscreen() {
-    if (document.fullscreenElement === this.panel.viewport) document.exitFullscreen();
-    else this.panel.viewport.requestFullscreen?.();
-  }
   scheduleStats() {
     if (this.statsTimer) return;
     const wait = this.statsShownAt + STATS_INTERVAL_MS - performance.now();

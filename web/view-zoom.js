@@ -8,8 +8,9 @@
 //
 // Input on a view: wheel or pinch zooms about the pointer, drag pans,
 // double-click resets; with the view focused, + and - zoom, the arrow keys pan,
-// 0 or Escape resets. While the views are not at the default fit, each shows a
-// chip ("2.5× · Reset") that resets them when pressed.
+// 0 or Escape resets. Each view has buttons in its top right corner: − and +
+// zoom about the centre, ⛶ puts the view fullscreen, and while the views are not at
+// the default fit a chip ("2.5× · Reset") resets them.
 
 const MIN_ZOOM = 1, MAX_ZOOM = 32;
 // One wheel notch (deltaY 100) zooms by this factor.
@@ -21,6 +22,12 @@ const TAP_SLOP_PX = 6;
 const FIT = Object.freeze({ scale: MIN_ZOOM, u: 0.5, v: 0.5 });
 const KEY_PANS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
+/** Put `element` fullscreen, or leave fullscreen if it is. */
+function toggleFullscreen(element) {
+  if (document.fullscreenElement === element) document.exitFullscreen();
+  else element.requestFullscreen?.();
+}
+
 export class ViewZoom {
   /**
    * `panels`: the views (panel.js; each has `viewport` and `canvas`). `onChange()`:
@@ -31,12 +38,25 @@ export class ViewZoom {
     this.panels = panels; this.onChange = onChange; this.onTap = onTap;
     this.state = { ...FIT };
     this.chips = panels.map(panel => {
-      const chip = document.createElement('button');
-      chip.type = 'button'; chip.className = 'zoom-chip'; chip.hidden = true;
-      chip.addEventListener('click', event => { event.stopPropagation(); this.reset(); });
-      // The chip's own pointer input is not a pan or tap on the view.
-      chip.addEventListener('pointerdown', event => event.stopPropagation());
-      panel.viewport.append(chip);
+      const controls = document.createElement('div');
+      controls.className = 'view-controls';
+      const button = (className, text, label, action) => {
+        const element = document.createElement('button');
+        element.type = 'button'; element.className = className; element.textContent = text;
+        if (label) element.setAttribute('aria-label', label);
+        element.addEventListener('click', event => { event.stopPropagation(); action(); });
+        return element;
+      };
+      const chip = button('zoom-chip', '', null, () => this.reset());
+      chip.hidden = true;
+      controls.append(chip,
+        button('view-button', '−', `Version ${panel.letter}: zoom out`, () => this.zoomBy(1 / KEY_ZOOM)),
+        button('view-button', '+', `Version ${panel.letter}: zoom in`, () => this.zoomBy(KEY_ZOOM)),
+        button('view-button view-fullscreen', '⛶', `Version ${panel.letter} fullscreen`, () => toggleFullscreen(panel.viewport)));
+      // The buttons' own pointer input is not a pan or tap on the view.
+      controls.addEventListener('pointerdown', event => event.stopPropagation());
+      controls.addEventListener('dblclick', event => event.stopPropagation());
+      panel.viewport.append(controls);
       return chip;
     });
     for (const panel of panels) this.listen(panel);

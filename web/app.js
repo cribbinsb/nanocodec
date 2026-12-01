@@ -38,6 +38,7 @@ import { Panel } from './panel.js';
 import { Comparison } from './pipeline.js';
 import { ViewZoom } from './view-zoom.js';
 import { Layout } from './layout.js';
+import { PictureMirror } from './mirror.js';
 import { AnalysisController } from './analysis-view.js';
 import { FrameSource } from './capture.js';
 import { ViewSources } from './exact-source.js';
@@ -128,10 +129,41 @@ const panels = ['A', 'B'].map((letter, i) => {
   }, display);
   return panel;
 });
+// B's metrics say how it compares with A's (deltas.js).
+panels[1].compareTo = panels[0];
 const speedHint = new SpeedHint($('#speed-hint'), applyLighter);
 // Zoom and pan shared by both views (view-zoom.js); the analysis layers draw through it.
 const zoom = new ViewZoom(panels, { onChange: () => analysis.zoomChanged(), onTap: (panel, event) => analysis.tapped(panel, event) });
-const layout = new Layout($('#layout'), $('#versions'), () => zoom.show());
+// Each view can show the other's picture over its own (mirror.js): the A/B flip and the wipe.
+const mirrors = panels.map(panel => new PictureMirror(panel));
+// The A/B flip: null, or the letter both views show ('A' or 'B'); `flipKey`: the key held and when it went down.
+let flip = null, flipKey = null;
+/** A key press shorter than this (ms) keeps the flip on until the next tap; a longer one is a hold. */
+const FLIP_TAP_MS = 250;
+/** Show the flip, else the wipe (B over A right of the divider), else each view's own picture. */
+function showMirrors() {
+  const [a, b] = panels, [onA, onB] = mirrors;
+  if (flip === 'A') { onB.show(a, { label: 'Showing A' }); onA.hide(); return; }
+  if (flip === 'B') { onA.show(b, { label: 'Showing B' }); onB.hide(); return; }
+  onB.hide();
+  // The layout's class, not `layout`: the Layout calls this while it is being made.
+  if ($('#versions').classList.contains('layout-wipe')) onA.show(b, { wipe: true, label: 'B' }); else onA.hide();
+}
+/** A 1 or 2 key went down: flip to that letter (a second tap of a kept flip ends it). */
+function flipDown(letter, event) {
+  if (event.repeat) return;
+  flipKey = { letter, at: performance.now(), kept: flip === letter };
+  flip = letter; showMirrors();
+}
+/** The flip key came up: a hold ends; a tap keeps the flip, or ends one already kept. */
+function flipUp(event) {
+  const letter = { 1: 'A', 2: 'B' }[event.key];
+  if (!flipKey || letter !== flipKey.letter) return;
+  const tap = performance.now() - flipKey.at < FLIP_TAP_MS;
+  if (!tap || flipKey.kept) flip = null;
+  flipKey = null; showMirrors();
+}
+const layout = new Layout($('#layout'), $('#versions'), () => { zoom.show(); showMirrors(); });
 // Coding-tool overlays and statistics (analysis-view.js); off until switched on.
 const analysis = new AnalysisController($('#analysis-toggle'), $('#analysis'), $('#versions'), panels, {
   onEnabled: () => analysisSwitched(), zoom,
@@ -793,6 +825,21 @@ const scenePicker = $('#scene');
 for (const { id, name, tip } of SCENES) { const option = new Option(name, id, false, id === sceneId); option.title = tip; scenePicker.append(option); }
 scenePicker.addEventListener('change', () => { sceneId = sceneById(scenePicker.value).id; sourceChanged('scene'); });
 $('#file').addEventListener('change', event => { const selected = event.target.files[0]; if (selected) { file = selected; sourceChanged('file'); } });
+// A video file dropped anywhere on the page becomes the source, as the file chooser's.
+const droppedVideo = event => [...(event.dataTransfer?.items ?? [])].some(item => item.kind === 'file' && item.type.startsWith('video/'));
+document.addEventListener('dragover', event => {
+  if (!droppedVideo(event)) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', event => { if (!event.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', event => {
+  document.body.classList.remove('dropping');
+  const dropped = [...(event.dataTransfer?.files ?? [])].find(f => f.type.startsWith('video/'));
+  if (!dropped) return;
+  event.preventDefault();
+  file = dropped; sourceChanged('file');
+});
 $('#keyframe').addEventListener('click', () => {
   if (!running) return;
   comparison.requestKeyframes();
@@ -832,6 +879,7 @@ const SHORTCUT_ACTIONS = {
     layoutPicker.dispatchEvent(new Event('change'));
   },
   analysis: () => $('#analysis-toggle').click(),
+  flipA: event => flipDown('A', event), flipB: event => flipDown('B', event),
   help: () => { keysHelp.hidden = !keysHelp.hidden; keysButton.setAttribute('aria-expanded', String(!keysHelp.hidden)); },
 };
 keysButton.addEventListener('click', () => SHORTCUT_ACTIONS.help());
@@ -839,8 +887,11 @@ document.addEventListener('keydown', event => {
   const action = document.querySelector('dialog[open]') ? null : shortcutFor(event);
   if (!action) return;
   event.preventDefault();
-  SHORTCUT_ACTIONS[action]();
+  SHORTCUT_ACTIONS[action](event);
 });
+document.addEventListener('keyup', flipUp);
+// A flip held while the page loses focus never sees its key come up: it ends.
+window.addEventListener('blur', () => { if (flipKey) { flip = null; flipKey = null; showMirrors(); } });
 video.addEventListener('error', () => { if (running) fail('The input video could not be read.'); });
 window.addEventListener('pagehide', () => { stop(); if (fileUrl) URL.revokeObjectURL(fileUrl); });
 // A hidden tab stops the comparison (and the camera); it restarts when shown again.
