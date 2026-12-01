@@ -1,0 +1,587 @@
+//! The block quantizer: per-block settings, quantizer matrices, plane
+//! rounding, trellis lambdas and parity conformance.
+
+use super::{
+    CoderOptions, Forward, ForwardSlot, MAX_PLANE_AREA, Output, RateSource, TEXTURE_ZERO_MIN_SIDE,
+    pixel_step,
+};
+use crate::coeff::tcq::{TcqQuantizer, TcqSearch};
+use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
+use crate::coeff::{LevelCoding, LevelStats};
+use crate::coeff_trim::Trim;
+use crate::transform::{Dequantizer, PlaneQindex, Qindices};
+use crate::tx_size::TxSize;
+use crate::tx_type::TxType;
+use crate::{coeff, transform};
+use nc_common::decode::Result;
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::{BlockSize, Dsp, Residual16};
+use nc_encoder::residual_quantises_to_zero;
+
+/// The trellis of one frame: λ (sample SSE per bit) per plane kind.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TrellisLambdas {
+    luma: f32,
+    /// `None` leaves chroma to the plain quantiser.
+    chroma: Option<f32>,
+    max_states: usize,
+    csf_tilt: f32,
+}
+
+/// Quantizer rounding offsets by transform size, for luma and for chroma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneRounding {
+    pub luma: [transform::Rounding; TxSize::ALL.len()],
+    pub chroma: [transform::Rounding; TxSize::ALL.len()],
+}
+
+impl PlaneRounding {
+    /// The offsets of `plane`'s transforms of size `tx`.
+    fn of(&self, plane: PlaneIndex, tx: TxSize) -> transform::Rounding {
+        match plane {
+            PlaneIndex::Y => self.luma[tx.index()],
+            PlaneIndex::U | PlaneIndex::V => self.chroma[tx.index()],
+        }
+    }
+}
+
+impl TrellisLambdas {
+    /// The λ of `plane`, or `None` when it is not trellised.
+    pub(super) fn of(self, plane: PlaneIndex) -> Option<f32> {
+        match plane {
+            PlaneIndex::Y => Some(self.luma),
+            PlaneIndex::U | PlaneIndex::V => self.chroma,
+        }
+    }
+}
+
+/// The quantizer-dependent tools of one qindex: its per-plane quantizers
+/// and the Lagrange multipliers of trimming, the trellis, parity hiding and
+/// TCQ, which scale with its step ([`quantizer_settings`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct QuantizerSettings {
+    pub(super) qindex: PlaneQindex,
+    pub(super) trim: Option<Trim>,
+    pub(super) trellis: Option<TrellisLambdas>,
+    pub(super) parity_hiding: Option<f64>,
+    pub(super) tcq: Option<TcqSearch>,
+}
+
+/// The [`QuantizerSettings`] of a block coded at `qindex` in a frame with
+/// `options`.
+pub(super) fn quantizer_settings(options: &CoderOptions, qindex: u8) -> QuantizerSettings {
+    let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
+    let chroma_weight = options.chroma_weight;
+    QuantizerSettings {
+        qindex: PlaneQindex::new(qindex, options.quant_deltas),
+        trim: options.trim.map(|trim| Trim {
+            lambda,
+            chroma_weight,
+            options: trim,
+        }),
+        trellis: options
+            .trellis
+            .map(|trellis| trellis_lambdas(trellis, lambda, chroma_weight)),
+        parity_hiding: (options.levels == LevelCoding::ParityHiding).then_some(lambda),
+        tcq: (options.levels == LevelCoding::Tcq).then(|| TcqSearch {
+            lambda: lambda as f32 * options.trellis.map_or(1.0, |t| t.lambda_scale),
+            prune_bits: options.tcq_prune_bits,
+        }),
+    }
+}
+
+/// Quantizer matrix weights for `(plane, tx, tx_type)` (`None` for flat 15,
+/// lossless, or `IDTX` where AV2 does not apply QM).
+fn qm_for(
+    qm_levels: [u8; 2],
+    plane: PlaneIndex,
+    tx: TxSize,
+    tx_type: TxType,
+    qindex: Qindices,
+) -> Option<&'static [u8]> {
+    if qindex.ac == 0 || tx_type == TxType::Idtx {
+        return None;
+    }
+    let chroma = plane != PlaneIndex::Y;
+    let level = qm_levels[usize::from(chroma)];
+    transform::qm_table(level, chroma, tx)
+}
+
+/// Forward and inverse transform of one transform block, with its scratch.
+#[derive(Debug)]
+pub(super) struct Quantizer {
+    pub(super) dsp: Dsp,
+    /// The frame's base qindex, which selects the coefficient models.
+    frame_qindex: u8,
+    /// The quantizer of the block being coded, per plane.
+    pub(super) qindex: PlaneQindex,
+    /// Frame quantizer matrix levels `[qm_y, qm_uv]` (15 = flat/off).
+    qm_levels: [u8; 2],
+    rounding: PlaneRounding,
+    trim: Option<Trim>,
+    pub(super) trellis: Option<TrellisLambdas>,
+    /// The trellis's search buffers.
+    search: TrellisQuantizer,
+    /// Settle provably all-zero `DCT_DCT` transforms from the residual's
+    /// SSE before transforming ([`transform::dct_quantizes_to_zero`]). On
+    /// for P frames, where most transforms quantize to zero: `crowd_mot17_09`
+    /// 720p q180 P −5.1% instructions; on key frames the extra SSE pass
+    /// costs more than it saves (+0.4%).
+    zero_test: bool,
+    /// Exact SSE cutoffs by plane and transform size at the active qindex.
+    pub(super) zero_sse: [[u64; TxSize::ALL.len()]; 3],
+    /// The frame hides luma DC parities: luma levels are made to conform
+    /// ([`coeff::parity::conform`]) at this λ (sample SSE per bit).
+    parity_hiding: Option<f64>,
+    /// The frame trellis-codes lossy luma: every luma transform's levels
+    /// are chosen by the TCQ search ([`TcqQuantizer`]) with these
+    /// parameters.
+    tcq: Option<TcqSearch>,
+    /// The TCQ search's buffers.
+    tcq_search: TcqQuantizer,
+    /// The texture-aware zero test ([`nc_encoder::residual_quantises_to_zero`]
+    /// at this AC energy allowance) on `DCT_DCT` transforms of at least
+    /// [`TEXTURE_ZERO_MIN_SIDE`] that the exact test could not settle, or
+    /// `None` for none (`av2.zero_test_texture_scale`).
+    texture_zero_scale: Option<f32>,
+    residual: Vec<i16>,
+    /// Unquantized coefficients of a transform coded without a
+    /// [`ForwardSlot`].
+    coefficients: Vec<i32>,
+    /// Dequantized coefficients for the reconstruction.
+    dequantized: Vec<i16>,
+    inverse: Vec<i16>,
+}
+
+impl Quantizer {
+    pub(super) fn new(
+        frame_qindex: u8,
+        rounding: PlaneRounding,
+        settings: QuantizerSettings,
+        zero_test: bool,
+        texture_zero_scale: Option<f32>,
+        qm_levels: [u8; 2],
+    ) -> Self {
+        let mut quantizer = Self {
+            dsp: Dsp::new(),
+            frame_qindex,
+            qindex: settings.qindex,
+            qm_levels,
+            rounding,
+            trim: None,
+            trellis: None,
+            search: TrellisQuantizer::default(),
+            zero_test,
+            zero_sse: [[0; TxSize::ALL.len()]; 3],
+            parity_hiding: None,
+            tcq: None,
+            tcq_search: TcqQuantizer::default(),
+            texture_zero_scale,
+            residual: vec![0; MAX_PLANE_AREA],
+            coefficients: vec![0; TxSize::Tx64.coded_len()],
+            dequantized: vec![0; TxSize::Tx64.coded_len()],
+            inverse: vec![0; MAX_PLANE_AREA],
+        };
+        quantizer.configure(settings);
+        quantizer
+    }
+
+    /// Whether a `DCT_DCT` transform of `plane` whose residual squared
+    /// error is below [`Self::zero_sse`] is known to quantize to zero
+    /// levels: the bounds assume the flat quantizer (a matrix weight below
+    /// 32 shrinks a step under them) and a lossy one.
+    pub(super) fn sse_zero_test_applies(&self, plane: PlaneIndex) -> bool {
+        self.zero_test
+            && self.qindex.of(plane).ac != 0
+            && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= transform::FLAT_QM_LEVEL
+    }
+
+    /// Quantize at `settings` from now on (a block's own qindex).
+    pub(super) fn configure(&mut self, settings: QuantizerSettings) {
+        let QuantizerSettings {
+            qindex,
+            trim,
+            trellis,
+            parity_hiding,
+            tcq,
+        } = settings;
+        let lossy = qindex.luma.ac != 0;
+        self.qindex = qindex;
+        if self.zero_test {
+            self.zero_sse = PlaneIndex::ALL.map(|plane| {
+                TxSize::ALL.map(|tx| {
+                    transform::dct_zero_sse_limit(tx, qindex.of(plane), self.rounding.of(plane, tx))
+                })
+            });
+        }
+        self.trim = trim.filter(|_| lossy);
+        self.trellis = trellis.filter(|_| lossy);
+        self.parity_hiding = parity_hiding;
+        self.tcq = tcq.filter(|_| lossy);
+    }
+
+    /// Quantize the difference between `source` (`plane` at `position`) and
+    /// `predicted` for one transform of type `tx_type` into `levels`, and
+    /// reconstruct it or estimate its distortion as `output` says. With a
+    /// `rate` source the frame's trellis chooses the levels of a trellised
+    /// plane; otherwise the plain quantiser does, followed by trimming
+    /// where it is on. A `forward` slot keeps the forward transform, or
+    /// supplies it when it already holds this type's.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one transform's quantization pipeline, in order"
+    )]
+    pub(super) fn code(
+        &mut self,
+        source: (&Picture, PlaneIndex, (usize, usize)),
+        (tx, tx_type): (TxSize, TxType),
+        (prediction, mut prediction_sse): (&PlaneView<'_>, Option<u32>),
+        (levels, output): (&mut [i32], Output<'_, '_>),
+        rate: Option<RateSource<'_>>,
+        forward: Option<ForwardSlot<'_>>,
+    ) -> Result<LevelStats> {
+        let (picture, plane, (x, y)) = source;
+        let qindex = self.qindex.of(plane);
+        let rounding = self.rounding.of(plane, tx);
+        // Every coding of TCQ luma, trials included, is a TCQ search: mode
+        // decision then weighs the levels that will be coded (trials of
+        // plain levels cost 0.2-0.9 dB luma at equal rate).
+        let tcq = self.tcq_search_of(plane);
+        let dequantizer = self.dequantizer(plane);
+        let side = tx.width();
+        let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
+        let source = picture
+            .plane(plane)
+            .view()
+            .sub_view(x, y, side, side)
+            .expect("transforms lie inside the picture");
+        let known = forward
+            .as_ref()
+            .map(|slot| *slot.state)
+            .filter(|state| state.tx_type() == Some(tx_type));
+        let zero = match known {
+            Some(state) => state == Forward::Zero(tx_type),
+            None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
+                let sse = prediction_sse
+                    .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
+                u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
+                    || self.texture_zero(tx, (qindex, rounding), (&source, prediction))
+            }
+            None => false,
+        };
+        let (state, coefficients) = match forward {
+            Some(slot) => (Some(slot.state), slot.coefficients),
+            None => (None, &mut self.coefficients[..tx.coded_len()]),
+        };
+        if known.is_none() && !zero {
+            let residual = &mut self.residual[..side * side];
+            self.dsp
+                .residual(block, &source, prediction, residual, side);
+            transform::forward_samples(
+                &self.dsp,
+                (tx, tx_type),
+                residual,
+                qindex.ac,
+                coefficients,
+            )?;
+        }
+        if let Some(state) = state {
+            *state = if zero {
+                Forward::Zero(tx_type)
+            } else {
+                Forward::Transformed(tx_type)
+            };
+        }
+        if zero {
+            levels.fill(0);
+            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
+            return Ok(LevelStats::EMPTY);
+        }
+        let qm = qm_for(self.qm_levels, plane, tx, tx_type, qindex);
+        // The trellis and trimming start from the plain end of block and
+        // return their own if they alter the levels.
+        let plain_eob = if qm.is_some() {
+            let nonzero = transform::quantize_with_qm(
+                &self.dsp,
+                tx,
+                coefficients,
+                (qindex, rounding),
+                qm,
+                levels,
+            );
+            coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
+        } else if cfg!(target_arch = "aarch64")
+            || (self.dsp.isa() == nc_dsp::Isa::Avx512 && tx.coded_len() >= 64)
+        {
+            transform::quantize_eob(&self.dsp, tx, coefficients, (qindex, rounding), levels)
+        } else {
+            let nonzero =
+                transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
+            coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
+        };
+        // TCQ luma takes the rate source; the trellis, trimming and parity
+        // hiding see plain levels only.
+        let (tcq_rate, rate) = match tcq {
+            Some(_) => (rate, None),
+            None => (None, rate),
+        };
+        let trellis = self
+            .trellis
+            .and_then(|t| Some((t.of(plane)?, t.max_states, t.csf_tilt)))
+            .zip(rate);
+        let eob = if let Some((search, rate)) = tcq.zip(tcq_rate) {
+            let block = CodedBlock {
+                tx,
+                context: rate.context,
+                qindex: self.frame_qindex,
+                steps: qindex,
+                kind: coeff::Kind {
+                    set: rate.set,
+                    tx_type,
+                    levels: LevelCoding::Tcq,
+                },
+            };
+            self.tcq_search.quantize(
+                rate.writer,
+                block,
+                search,
+                qm,
+                coefficients,
+                (levels, plain_eob),
+            )
+        } else if tcq.is_some() {
+            // Every TCQ luma coding has a rate source (`prices_levels`);
+            // plain levels would still decode under TCQ.
+            plain_eob
+        } else if let Some((lambda_states, rate)) = trellis {
+            let block = CodedBlock {
+                tx,
+                context: rate.context,
+                qindex: self.frame_qindex,
+                steps: qindex,
+                kind: coeff::Kind {
+                    set: rate.set,
+                    tx_type,
+                    levels: if self.parity_hiding.is_some() {
+                        LevelCoding::ParityHiding
+                    } else {
+                        LevelCoding::Plain
+                    },
+                },
+            };
+            let eob = self.search.quantize(
+                rate.writer,
+                block,
+                lambda_states,
+                qm,
+                coefficients,
+                (levels, plain_eob),
+            );
+            conform_parity(
+                self.parity_hiding,
+                (plane, qindex),
+                (tx, tx_type),
+                (levels, coefficients),
+                eob,
+            )
+        } else {
+            let eob = match self.trim {
+                Some(trim) => {
+                    let luma = plane == PlaneIndex::Y;
+                    trim.apply(luma, tx, qindex, coefficients, (levels, plain_eob))
+                }
+                None => plain_eob,
+            };
+            conform_parity(
+                self.parity_hiding,
+                (plane, qindex),
+                (tx, tx_type),
+                (levels, coefficients),
+                eob,
+            )
+        };
+        let stats = LevelStats::quantized(levels, tx, eob);
+        if stats.eob() == 0 {
+            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
+            return Ok(stats);
+        }
+        match output {
+            Output::Reconstruct(reconstructed) => {
+                self.reconstruct(
+                    (plane, dequantizer),
+                    (tx, tx_type),
+                    (levels, stats),
+                    prediction,
+                    reconstructed,
+                )?;
+            }
+            Output::Measure(reconstructed, distortion) => {
+                self.reconstruct(
+                    (plane, dequantizer),
+                    (tx, tx_type),
+                    (levels, stats),
+                    prediction,
+                    reconstructed,
+                )?;
+                *distortion += u64::from(
+                    self.dsp
+                        .variance(block, &source, &reconstructed.as_view())
+                        .sse,
+                );
+            }
+            Output::Estimate(change) => {
+                *change += match dequantizer {
+                    Dequantizer::Plain => {
+                        transform::estimated_error_change(tx, levels, qindex, qm, coefficients)
+                    }
+                    Dequantizer::Tcq => transform::estimated_error_from_change(
+                        tx,
+                        coeff::tcq::error_change(
+                            tx,
+                            (levels, stats.eob()),
+                            qindex,
+                            qm,
+                            coefficients,
+                        ),
+                    ),
+                };
+            }
+        }
+        Ok(stats)
+    }
+
+    /// The TCQ search's parameters when `plane`'s transforms are
+    /// trellis-coded.
+    pub(super) fn tcq_search_of(&self, plane: PlaneIndex) -> Option<TcqSearch> {
+        self.tcq.filter(|_| plane == PlaneIndex::Y)
+    }
+
+    /// How `plane`'s levels dequantize: every luma level of a TCQ frame is
+    /// a TCQ level.
+    pub(super) fn dequantizer(&self, plane: PlaneIndex) -> Dequantizer {
+        if self.tcq_search_of(plane).is_some() {
+            Dequantizer::Tcq
+        } else {
+            Dequantizer::Plain
+        }
+    }
+
+    /// Reconstruct one transform of `plane` coded as `levels` (with their
+    /// `stats`) over `prediction` into `reconstructed`.
+    pub(super) fn reconstruct(
+        &mut self,
+        (plane, dequantizer): (PlaneIndex, Dequantizer),
+        (tx, tx_type): (TxSize, TxType),
+        (levels, stats): (&[i32], LevelStats),
+        prediction: &PlaneView<'_>,
+        reconstructed: &mut PlaneViewMut<'_>,
+    ) -> Result<()> {
+        if stats.eob() == 0 {
+            self.dsp.copy_plane(prediction, reconstructed);
+            return Ok(());
+        }
+        let side = tx.width();
+        let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
+        let qindex = self.qindex.of(plane);
+        let qm = qm_for(self.qm_levels, plane, tx, tx_type, qindex);
+        if let Some(residual) = transform::dc_only_residual_with_qm(
+            (tx, tx_type),
+            (levels, stats.eob(), dequantizer),
+            qindex,
+            qm,
+        ) {
+            self.dsp.reconstruct_i16(
+                block,
+                prediction,
+                Residual16::Constant(residual),
+                reconstructed,
+            );
+            return Ok(());
+        }
+        let inverse = &mut self.inverse[..side * side];
+        transform::reconstruct_quantized_with_qm(
+            &self.dsp,
+            (tx, tx_type),
+            (levels, stats, dequantizer),
+            qindex,
+            qm,
+            &mut self.dequantized,
+            inverse,
+        )?;
+        self.dsp.reconstruct_i16(
+            block,
+            prediction,
+            Residual16::Samples(inverse),
+            reconstructed,
+        );
+        Ok(())
+    }
+
+    /// The texture-aware zero test for a `DCT_DCT` residual whose SSE did
+    /// not already settle it.
+    fn texture_zero(
+        &self,
+        tx: TxSize,
+        (qindex, rounding): (Qindices, transform::Rounding),
+        (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+    ) -> bool {
+        let side = tx.width();
+        self.texture_zero_scale
+            .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
+            .is_some_and(|scale| {
+                residual_quantises_to_zero(
+                    &self.dsp,
+                    side,
+                    source,
+                    prediction,
+                    crate::pre_tx_skip::zero_limits(qindex, rounding),
+                    scale,
+                )
+            })
+    }
+}
+
+/// The trellis λ per plane kind of a frame whose mode-decision λ is
+/// `lambda`, with chroma squared error weighted by `chroma_weight`
+/// ([`crate::chroma_weight`]). With the step-derived weight, the chroma λ
+/// scales with the chroma step squared, as x264 and HM scale chroma λ by
+/// the chroma QP offset (nc-av1's trellis, where the luma λ crushed chroma:
+/// −2.9 dB U on crowd).
+fn trellis_lambdas(
+    options: nc_encoder::TrellisSettings,
+    lambda: f64,
+    chroma_weight: f64,
+) -> TrellisLambdas {
+    let luma = lambda as f32 * options.lambda_scale;
+    TrellisLambdas {
+        luma,
+        chroma: options
+            .chroma_scale
+            .map(|scale| luma * scale / chroma_weight as f32),
+        max_states: options.max_states,
+        csf_tilt: options.csf_tilt,
+    }
+}
+
+/// The end of block of `plane`'s quantized `levels` of a `(tx, tx_type)`
+/// transform at `qindex` after making them decodable under the frame's
+/// parity hiding at λ `hiding` ([`coeff::parity::conform`]; luma of lossy
+/// frames only, unchanged otherwise).
+fn conform_parity(
+    hiding: Option<f64>,
+    (plane, qindex): (PlaneIndex, transform::Qindices),
+    (tx, tx_type): (TxSize, TxType),
+    (levels, coefficients): (&mut [i32], &[i32]),
+    eob: usize,
+) -> usize {
+    match hiding {
+        Some(lambda) if plane == PlaneIndex::Y && qindex.ac != 0 => coeff::parity::conform(
+            (levels, coefficients),
+            tx,
+            (tx_type, eob),
+            lambda,
+            (qindex.dc, qindex.ac),
+        ),
+        _ => eob,
+    }
+}
