@@ -162,3 +162,13 @@ rate.cadence_startup_period = 8
 # scenes. Timed front gate 2026-11-29 on the accepted faster state, c8i / c8g: dJ +0.40 %, dCPU
 # -0.97 / -0.83 %, score +0.24 / +0.26 (the key-frame exception, at most +0.3).
 rate.key_cap_buffer = 0.6
+
+# Adaptive tool thresholds (threshold_control.rs, docs/analysis/adaptive-thresholds-2026-12-01.md):
+# depth removal, the motion search's zero-vector exits and the walk's quarter stage adapt per
+# clip and frame role, as at AV1 faster. Adoption screen 2026-12-01 (draw 2026-12-01, 60 clips,
+# k 0.166): dJ -0.33 %, dCPU -0.10 / +0.09 %, score -0.35 [-0.55, -0.16] / -0.32 [-0.54, -0.11]
+# (c8i / c8g): IMPROVES. At fast the same bundle scored +0.07 / +0.17 (stage 1), so it stays off
+# there (on from the fast end of the ladder to faster).
+adapt.depth = 1
+adapt.motion = 1
+adapt.quarter = 1
