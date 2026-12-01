@@ -105,7 +105,9 @@ pub struct PreAnalysis {
     /// Each 8x8 luma block's zero-vector SAD against the previous *input*
     /// frame (raster order on the `blocks` grid), when `blocks`' change was
     /// measured against the encoder's reconstruction instead
-    /// ([`source_sads`]); `None` when it was measured against a source frame.
+    /// ([`SourceChange`]: a rotating share of the rows is measured each
+    /// frame, the rest keep their last measurement); `None` when it was
+    /// measured against a source frame.
     pub source_sads: Option<Vec<u16>>,
 }
 
@@ -193,6 +195,43 @@ impl StaticLimits {
     }
 }
 
+/// The source's own change ([`PreAnalysis::source_sads`]), measured in the
+/// pre-analysis pass while each block row of the input is in cache: the
+/// rows `row % period == phase` of `sads` (the persistent grid, raster
+/// order) take their zero-vector SAD against `previous`, the input before.
+/// Sampling a share of the rows keeps the previous input's reads to that
+/// share: the noise estimates it feeds change slowly.
+#[derive(Debug)]
+pub struct SourceChange<'a> {
+    /// The previous input frame.
+    pub previous: &'a Picture,
+    /// One SAD per block, updated in the measured rows.
+    pub sads: &'a mut [u16],
+    /// Every `period`-th block row is measured ...
+    pub period: usize,
+    /// ... starting at this one.
+    pub phase: usize,
+}
+
+impl SourceChange<'_> {
+    /// Measure block row `row` (`luma`, its 8 input rows) if it is one of
+    /// this frame's: `quads` is scratch of one entry per block.
+    fn measure_row(&mut self, dsp: &Dsp, luma: &PlaneView<'_>, row: usize, quads: &mut [[u16; 4]]) {
+        if row % self.period != self.phase {
+            return;
+        }
+        let cols = quads.len();
+        dsp.sad_quads_8x8_row(luma, &luma_row(self.previous, row, cols), quads);
+        // Four 4x4 SADs of at most 16 * 255 sum to at most 64 * 255.
+        for (sad, q) in self.sads[row * cols..(row + 1) * cols]
+            .iter_mut()
+            .zip(quads.iter())
+        {
+            *sad = q.iter().sum();
+        }
+    }
+}
+
 /// The noise sigma whose static limits ([`analyze`]) are at least
 /// `floor_per_pixel` SAD per pixel: `noise_sigma`, or more where the floor
 /// asks. Against a reconstruction, a block whose difference stays under
@@ -253,6 +292,7 @@ pub fn analyze(
     noise_sigma: f32,
     mut half_level: Option<(&mut Plane, Downsample)>,
     stat_rows: StatRows,
+    mut source_change: Option<SourceChange<'_>>,
 ) -> PreAnalysis {
     let cols = cur.width().div_ceil(BLOCK);
     let rows = cur.height().div_ceil(BLOCK);
@@ -264,6 +304,7 @@ pub fn analyze(
     // Kernels work on a whole row of blocks per call.
     let mut moments = vec![Moments::default(); cols];
     let mut quads = vec![[0u16; 4]; cols];
+    let mut source_quads = vec![[0u16; 4]; if source_change.is_some() { cols } else { 0 }];
     let mut chroma = [
         vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
         vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
@@ -319,6 +360,9 @@ pub fn analyze(
             if let Some((level, downsample)) = half_level.as_mut() {
                 downscale_block_row(dsp, &luma, row, level, *downsample);
             }
+            if let Some(change) = source_change.as_mut() {
+                change.measure_row(dsp, &luma, row, &mut source_quads);
+            }
             let Some(prev) = prev else {
                 luma_sum += dsp.analysis_stats_row(&moments, None, out).mean_sum;
                 continue;
@@ -352,28 +396,6 @@ pub fn analyze(
         mean_luma: mean_luma as f32,
         source_sads: None,
     }
-}
-
-/// Each 8x8 luma block's zero-vector SAD of `cur` against `previous` (the
-/// previous input frame), raster order, for [`PreAnalysis::source_sads`]:
-/// one quadrant-SAD call per block row. Both pictures need borders of one
-/// block, as for [`analyze`].
-#[must_use]
-pub fn source_sads(dsp: &Dsp, cur: &Picture, previous: &Picture) -> Vec<u16> {
-    let cols = cur.width().div_ceil(BLOCK);
-    let rows = cur.height().div_ceil(BLOCK);
-    let mut quads = vec![[0u16; 4]; cols];
-    let mut sads = Vec::with_capacity(cols * rows);
-    for row in 0..rows {
-        dsp.sad_quads_8x8_row(
-            &luma_row(cur, row, cols),
-            &luma_row(previous, row, cols),
-            &mut quads,
-        );
-        // Four 4x4 SADs of at most 16 * 255 sum to at most 64 * 255: u16.
-        sads.extend(quads.iter().map(|q| q.iter().sum::<u16>()));
-    }
-    sads
 }
 
 /// Luma block rows (and columns) per 8x8 chroma block in 4:2:0.
@@ -530,7 +552,7 @@ mod tests {
                 v.row_mut(y)[16..20].fill(255);
             }
         }
-        let first = analyze(&dsp, &a, None, 0.0, None, StatRows::All);
+        let first = analyze(&dsp, &a, None, 0.0, None, StatRows::All, None);
         assert!(
             first
                 .blocks
@@ -539,11 +561,11 @@ mod tests {
                 .all(|s| s.sad_prev().is_none() && !s.is_static())
         );
 
-        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
+        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All, None);
         assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
-        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
+        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All, None);
         assert!(!changed.blocks.get(2, 1).is_static());
         assert!(changed.blocks.get(3, 1).is_static());
     }
@@ -560,13 +582,13 @@ mod tests {
                 v.row_mut(y)[16..20].fill(255);
             }
         }
-        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
+        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even, None);
         assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         // An odd number of chroma strips (the last has no partner).
         let odd = textured(64, 40, 0);
-        let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
+        let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even, None);
         assert!(odd_same.blocks.cells().iter().all(BlockStats::is_static));
-        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
+        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even, None);
         assert!(!changed.blocks.get(2, 1).is_static());
         assert!(changed.blocks.get(3, 1).is_static());
         // A vertically constant picture has the same moments either way.
@@ -579,8 +601,8 @@ mod tests {
             }
         }
         flat_rows.extend_borders();
-        let all = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::All);
-        let even = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::Even);
+        let all = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::All, None);
+        let even = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::Even, None);
         assert_eq!(all.blocks, even.blocks);
     }
 
@@ -588,7 +610,7 @@ mod tests {
     fn luma_energy_matches_the_variance_kernel() {
         let dsp = Dsp::new();
         let picture = textured(64, 32, 5);
-        let pre = analyze(&dsp, &picture, None, 0.0, None, StatRows::All);
+        let pre = analyze(&dsp, &picture, None, 0.0, None, StatRows::All, None);
         let zeros = [0u8; 32 * 32];
         for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (32, 0, 5)] {
             let n = 1usize << log2_size;
@@ -610,9 +632,33 @@ mod tests {
     #[test]
     fn a_duplicated_frame_repeats_and_a_moved_one_does_not() {
         let dsp = Dsp::new();
-        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
-        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
-        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
+        let first = analyze(
+            &dsp,
+            &textured(64, 48, 0),
+            None,
+            0.0,
+            None,
+            StatRows::All,
+            None,
+        );
+        let again = analyze(
+            &dsp,
+            &textured(64, 48, 0),
+            None,
+            0.0,
+            None,
+            StatRows::All,
+            None,
+        );
+        let moved = analyze(
+            &dsp,
+            &textured(64, 48, 1),
+            None,
+            0.0,
+            None,
+            StatRows::All,
+            None,
+        );
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
     }

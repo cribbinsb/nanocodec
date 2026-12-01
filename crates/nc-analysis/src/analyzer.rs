@@ -46,6 +46,11 @@ const LUMA_BORDER: usize = SB;
 /// default, made the border extension write ~0.5 MB more per 720p frame.)
 const CHROMA_BORDER: usize = 8;
 
+/// Against the reconstruction, every this many frames each block row's
+/// source change is measured again ([`preanalysis::SourceChange`]): a
+/// quarter of the previous input's luma is read per frame.
+const SOURCE_CHANGE_PERIOD: usize = 4;
+
 /// Source frames kept when matching against the reconstruction: the input
 /// being analysed and the one before (its source change,
 /// [`PreAnalysis::source_change`]).
@@ -256,10 +261,11 @@ impl ReconLevels {
         })
     }
 
-    /// The reconstruction of frame `frame` now fills every slot in `refresh`.
-    fn refresh(&mut self, refresh: SlotMask, frame: u64) {
+    /// The reconstruction of frame `frame` now fills every slot in
+    /// `refresh`: the index of their (invalidated) pyramid, if any.
+    fn refresh(&mut self, refresh: SlotMask, frame: u64) -> Option<usize> {
         if refresh.is_empty() {
-            return;
+            return None;
         }
         let index = (0..self.pyramids.len())
             .find(|i| !self.slots.contains(&Some(*i)))
@@ -274,6 +280,7 @@ impl ReconLevels {
                 *held = Some(index);
             }
         }
+        Some(index)
     }
 
     /// The frame whose reconstruction `slot` holds, if any.
@@ -327,6 +334,9 @@ pub struct Analyzer {
     slots_kept: usize,
     /// Frames analysed so far: the serial of the most recent one.
     serial: u64,
+    /// Against the reconstruction: each block's last measured source change
+    /// ([`PreAnalysis::source_sads`]).
+    source_change: Vec<u16>,
     /// Against the reconstruction: the least static limit, as SAD per pixel
     /// ([`Analyzer::set_static_floor`]).
     static_floor: f32,
@@ -402,6 +412,7 @@ impl Analyzer {
             slots_kept: slots,
             serial: 0,
             static_floor: 0.0,
+            source_change: Vec::new(),
             next: 0,
             current: 0,
             last: None,
@@ -535,8 +546,18 @@ impl Analyzer {
     /// follow each frame's [`FrameLink`].
     pub fn reconstruction_refreshed(&mut self, refresh: SlotMask) {
         let serial = self.serial;
-        if let Some(recon) = self.recon.as_mut() {
-            recon.refresh(refresh, serial);
+        let Some(recon) = self.recon.as_mut() else {
+            return;
+        };
+        // The coded frame's own levels, built from its input in its
+        // pre-analysis pass, become the slot's coarse levels: no pass reads
+        // the reconstruction to build them. Levels the frame did not build
+        // are built from the reconstruction if a search needs them.
+        if let Some(index) = recon.refresh(refresh, serial) {
+            std::mem::swap(
+                &mut recon.pyramids[index],
+                &mut self.frames[self.current].pyramid,
+            );
         }
     }
 
@@ -720,16 +741,47 @@ impl Analyzer {
                 None => (&mut self.frames[self.next], None, None),
             },
         };
+        let against_recon = self.recon.is_some();
         timed(timer, Stage::Ingest, || {
-            next.picture.extend_borders();
+            if against_recon {
+                replicate_edges(&mut next.picture);
+            } else {
+                next.picture.extend_borders();
+            }
         });
         let downsample = next.pyramid.downsample();
         let half = builds_pyramid.then(|| (next.pyramid.half_to_fill(), downsample));
+        let cells = next.picture.width().div_ceil(preanalysis::BLOCK)
+            * next.picture.height().div_ceil(preanalysis::BLOCK);
+        // A new grid measures every row once; then a rotating share.
+        let (period, phase) = if self.source_change.len() == cells {
+            (
+                SOURCE_CHANGE_PERIOD,
+                (self.serial % SOURCE_CHANGE_PERIOD as u64) as usize,
+            )
+        } else {
+            self.source_change = vec![0; cells];
+            (1, 0)
+        };
+        let source_change = &mut self.source_change;
         timed(timer, Stage::PreAnalysis, || {
-            let mut pre =
-                preanalysis::analyze(dsp, &next.picture, prev, noise_hint, half, stat_rows);
-            pre.source_sads =
-                previous_input.map(|before| preanalysis::source_sads(dsp, &next.picture, before));
+            let change = previous_input.map(|previous| preanalysis::SourceChange {
+                previous,
+                sads: source_change.as_mut_slice(),
+                period,
+                phase,
+            });
+            let measured_change = change.is_some();
+            let mut pre = preanalysis::analyze(
+                dsp,
+                &next.picture,
+                prev,
+                noise_hint,
+                half,
+                stat_rows,
+                change,
+            );
+            pre.source_sads = measured_change.then(|| source_change.clone());
             pre
         })
     }
@@ -1033,6 +1085,44 @@ impl Analyzer {
             repeat,
             reconstruction_slot,
         })
+    }
+}
+
+/// Replicate the right and bottom edges of `picture` out to whole
+/// superblocks (luma) and whole 8x8 blocks (chroma): the only samples past
+/// the picture that the analysis of the current frame reads (an SB or a
+/// block overhanging its edge; searches read past the *reference's* edge,
+/// never the current frame's), and the coded area of every codec (coded
+/// sizes round up to at most an SB). Against the reconstruction this
+/// replaces the full border extension, about half a frame of stores at 720p.
+fn replicate_edges(picture: &mut Picture) {
+    for plane in PlaneIndex::ALL {
+        let block = if plane == PlaneIndex::Y {
+            SB
+        } else {
+            CHROMA_BORDER
+        };
+        let plane = picture.plane_mut(plane);
+        let (width, height) = (plane.width(), plane.height());
+        let (to_width, to_height) = (
+            width.next_multiple_of(block),
+            height.next_multiple_of(block),
+        );
+        if (to_width, to_height) == (width, height) {
+            continue;
+        }
+        let mut view = plane
+            .region_mut(0, 0, to_width, to_height)
+            .expect("the border holds a whole block");
+        for y in 0..height {
+            let row = view.row_mut(y);
+            let edge = row[width - 1];
+            row[width..].fill(edge);
+        }
+        let last = view.row_mut(height - 1).to_vec();
+        for y in height..to_height {
+            view.row_mut(y).copy_from_slice(&last);
+        }
     }
 }
 
