@@ -133,7 +133,7 @@ impl NoiseMap {
     }
 
     /// Learn from a frame's pre-analysis (each cell's zero-motion SAD
-    /// against the previous source) and its motion analysis: cells the zero
+    /// against the previous source, [`PreAnalysis::source_change`]) and its motion analysis: cells the zero
     /// vector predicts about as well as the best match ([`zero_explains`])
     /// update their variance from the zero-motion SAD, other cells forget
     /// theirs. A frame whose camera moves (`camera_still` false,
@@ -157,13 +157,14 @@ impl NoiseMap {
         // order (a row at a time: no per-cell position iterator).
         self.still.clear();
         for row in 0..blocks.rows() {
-            let pre_row = blocks.row_run(0, row, blocks.cols());
-            self.still
-                .extend(pre_row.iter().enumerate().map(|(col, block)| {
-                    let zero = u32::from(block.sad_prev()?);
-                    let best = fine.try_get(col as isize, row as isize)?;
-                    zero_explains(zero, best.sad).then_some(zero)
-                }));
+            let cols = blocks.cols();
+            self.still.extend((0..cols).map(|col| {
+                // The source's own change: against a reconstruction the
+                // zero-vector difference also holds the coding error.
+                let zero = u32::from(pre.source_change(row * cols + col)?);
+                let best = fine.try_get(col as isize, row as isize)?;
+                zero_explains(zero, best.sad).then_some(zero)
+            }));
         }
         self.samples.clear();
         self.samples
@@ -351,6 +352,7 @@ mod tests {
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
+            source_sads: None,
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             mean_luma: 128.,

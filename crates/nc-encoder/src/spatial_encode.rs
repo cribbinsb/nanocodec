@@ -231,7 +231,7 @@ fn spatial_layer_state<B: CodecBackend>(
     let (references, padding) = frame_buffers(&layer_cfg, coded, pool_slots).map_err(bad_dims)?;
     let analyzer = backend
         .supports_inter()
-        .then(|| source_analyzer(&layer_cfg, pool_slots, reads_repeats))
+        .then(|| source_analyzer(&layer_cfg, pool_slots, reads_repeats, false))
         .flatten();
     let input = analyzer
         .is_none()

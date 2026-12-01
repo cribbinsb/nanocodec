@@ -40,7 +40,10 @@ pub mod preanalysis;
 pub mod pyramid;
 pub mod still;
 
-pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
+pub use analyzer::{
+    Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
+    ReferenceSource, Stage, StageTimer,
+};
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use mv::Mv;

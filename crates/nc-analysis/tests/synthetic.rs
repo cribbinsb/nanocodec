@@ -401,3 +401,53 @@ fn zero_sads_from_pre_analysis_are_per_visible_pixel_at_the_edge() {
     let ratio = gated(ZeroSads::PreAnalysis) / gated(ZeroSads::Measured);
     assert!((0.8..1.25).contains(&ratio), "{ratio}");
 }
+
+/// Matched against a reconstruction that equals the previous source (a
+/// lossless coding, here coded at a padded size), the analysis is the one
+/// against the source frame: the same changes, stillness and vectors.
+#[test]
+fn a_lossless_reconstruction_matches_like_the_source() {
+    use nc_analysis::{ReferenceSource, SlotMask};
+    let shift = |dx: f64| picture(move |x, y| detailed(x - dx, y));
+    let frames = [shift(0.0), shift(3.0), shift(6.0)];
+    let mut source = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut recon = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    recon
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut reference: Option<Picture> = None;
+    for frame in &frames {
+        let expected = source.analyze(frame).clone();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        refs[0] = reference.as_ref();
+        recon.write_next(frame);
+        let got = recon
+            .analyze_written_against(
+                nc_analysis::FrameLink::PREVIOUS,
+                &refs,
+                &mut nc_analysis::NoTimer,
+            )
+            .clone();
+        assert_eq!(got.pre.blocks, expected.pre.blocks);
+        assert_eq!(got.still, expected.still);
+        assert_eq!(got.motion, expected.motion);
+        assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
+        recon.reconstruction_refreshed(SlotMask::ALL);
+        // The encoder's reconstruction: coded 16 samples larger, borders
+        // extended.
+        let mut coded = Picture::new(WIDTH + 16, HEIGHT + 16, 64).unwrap();
+        for plane in PlaneIndex::ALL {
+            let (w, h) = (frame.plane(plane).width(), frame.plane(plane).height());
+            let mut dst = coded.plane_mut(plane).view_mut();
+            let src = frame.plane(plane).view();
+            for y in 0..dst.height() {
+                let row = src.row(y.min(h - 1));
+                for (x, s) in dst.row_mut(y).iter_mut().enumerate() {
+                    *s = row[x.min(w - 1)];
+                }
+            }
+        }
+        coded.extend_borders();
+        reference = Some(coded);
+    }
+}

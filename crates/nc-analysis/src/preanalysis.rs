@@ -102,9 +102,27 @@ pub struct PreAnalysis {
     pub static_fraction: f32,
     /// Mean luma of the frame (for lighting/exposure-jump detection).
     pub mean_luma: f32,
+    /// Each 8x8 luma block's zero-vector SAD against the previous *input*
+    /// frame (raster order on the `blocks` grid), when `blocks`' change was
+    /// measured against the encoder's reconstruction instead
+    /// ([`source_sads`]); `None` when it was measured against a source frame.
+    pub source_sads: Option<Vec<u16>>,
 }
 
 impl PreAnalysis {
+    /// Block `cell`'s (raster index) zero-vector SAD against the previous
+    /// source frame: the source's own frame-to-frame change (sensor noise on
+    /// still content), which the noise estimates read. Against a
+    /// reconstruction the change also holds the coding error, so it cannot
+    /// stand in. `None` without a previous frame.
+    #[must_use]
+    pub fn source_change(&self, cell: usize) -> Option<u16> {
+        match &self.source_sads {
+            Some(sads) => sads.get(cell).copied(),
+            None => self.blocks.cells()[cell].sad_prev(),
+        }
+    }
+
     /// `n · variance` of the source luma of the `2^log2_size`-square block
     /// at (`x`, `y`) (multiples of 8), from the 8x8 moments: the same value
     /// as measuring the block with the variance kernel against zero. `None`
@@ -322,7 +340,30 @@ pub fn analyze(
         static_fraction: static_count as f32 / blocks.len() as f32,
         blocks: Grid::from_cells(cols, rows, blocks),
         mean_luma: mean_luma as f32,
+        source_sads: None,
     }
+}
+
+/// Each 8x8 luma block's zero-vector SAD of `cur` against `previous` (the
+/// previous input frame), raster order, for [`PreAnalysis::source_sads`]:
+/// one quadrant-SAD call per block row. Both pictures need borders of one
+/// block, as for [`analyze`].
+#[must_use]
+pub fn source_sads(dsp: &Dsp, cur: &Picture, previous: &Picture) -> Vec<u16> {
+    let cols = cur.width().div_ceil(BLOCK);
+    let rows = cur.height().div_ceil(BLOCK);
+    let mut quads = vec![[0u16; 4]; cols];
+    let mut sads = Vec::with_capacity(cols * rows);
+    for row in 0..rows {
+        dsp.sad_quads_8x8_row(
+            &luma_row(cur, row, cols),
+            &luma_row(previous, row, cols),
+            &mut quads,
+        );
+        // Four 4x4 SADs of at most 16 * 255 sum to at most 64 * 255: u16.
+        sads.extend(quads.iter().map(|q| q.iter().sum::<u16>()));
+    }
+    sads
 }
 
 /// Luma block rows (and columns) per 8x8 chroma block in 4:2:0.
@@ -569,6 +610,7 @@ mod tests {
     #[test]
     fn a_picture_resized_to_the_same_area_does_not_repeat() {
         let flat = |cols, rows| PreAnalysis {
+            source_sads: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
             mean_luma: 0.,

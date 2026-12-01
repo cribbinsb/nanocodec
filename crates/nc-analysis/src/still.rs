@@ -172,6 +172,7 @@ mod tests {
             *blocks.get_mut(c, r) = BlockStats::default();
         }
         PreAnalysis {
+            source_sads: None,
             blocks,
             static_fraction: 0.0,
             mean_luma: 0.0,

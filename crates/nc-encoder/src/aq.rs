@@ -813,6 +813,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -843,6 +844,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -873,6 +875,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                source_sads: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -895,6 +898,7 @@ mod tests {
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            source_sads: None,
             blocks: Grid::from_cells(
                 2,
                 1,
@@ -1012,6 +1016,7 @@ mod tests {
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            source_sads: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
             mean_luma: 128.,

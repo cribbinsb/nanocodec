@@ -329,6 +329,7 @@ mod tests {
             .map(|&(sad, sum)| BlockStats::new(sum, 0, Some(sad), false))
             .collect();
         PreAnalysis {
+            source_sads: None,
             blocks: Grid::from_cells(blocks.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,

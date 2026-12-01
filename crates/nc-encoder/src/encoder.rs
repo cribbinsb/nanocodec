@@ -13,7 +13,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use nc_analysis::motion::{SbSearch, SearchConfig};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer};
 use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 
@@ -240,6 +240,16 @@ pub(super) struct LayerState {
     /// Luma area the noise skip took in the frame being coded, for the
     /// skip-aware budget (`rate.skip_budget`).
     pub(super) noise_skipped_area: usize,
+}
+
+impl LayerState {
+    /// The reconstruction in each reference slot, for an analyzer matching
+    /// against them (none while a frame is being coded).
+    fn reference_pictures(&self) -> nc_analysis::ReferencePictures<'_> {
+        self.references
+            .as_ref()
+            .map_or(NO_REFERENCE_PICTURES, ReferencePool::slot_pictures)
+    }
 }
 
 /// The encoder: configuration, a codec backend and the reconstructions.
@@ -626,7 +636,7 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
             let analyzer = backend
                 .supports_inter()
-                .then(|| source_analyzer(&picture, slots, structure.reads_repeats()))
+                .then(|| source_analyzer(&picture, slots, structure.reads_repeats(), true))
                 .flatten();
             let input = analyzer
                 .is_none()
@@ -2280,7 +2290,8 @@ impl<B: CodecBackend> Encoder<B> {
         let own_input = self.layer.input.take();
         if let Some(a) = analyzer.as_mut() {
             self.apply_search_role(a, index, &planned, scheduled == FrameType::Key);
-            a.analyze_written_timed(planned.link(), &mut NoTimer);
+            let refs = self.layer.reference_pictures();
+            a.analyze_written_against(planned.link(), &refs, &mut NoTimer);
         }
         // A scene cut turns a scheduled inter frame into a key frame, which
         // refreshes every reference slot (the analyzer's sources too).
@@ -2698,6 +2709,9 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(references.refresh);
+        if let Some(a) = self.layer.analyzer.as_mut() {
+            a.reconstruction_refreshed(references.refresh);
+        }
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }
@@ -3842,7 +3856,12 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         // The frame's analysis reuses this pre-analysis if it is coded.
-        analyzer.pre_analyze_next(link);
+        let refs = self
+            .layer
+            .references
+            .as_ref()
+            .map_or(NO_REFERENCE_PICTURES, ReferencePool::slot_pictures);
+        analyzer.pre_analyze_next_against(link, &refs);
         let referenced = analyzer.references_last(link);
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => {
@@ -5982,13 +6001,24 @@ const ME_DIST_64X64: usize = 3;
 
 /// The source analyzer for `config`, keeping `slots` reference sources and
 /// detecting repeated inputs if the structure reads them; `None` when the
-/// picture is too small for the analysis pyramid.
-/// The source analyzer.
-fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -> Option<Analyzer> {
+/// picture is too small for the analysis pyramid. Only a single-layer
+/// stream matches against its reconstructions (`analysis.recon_reference`):
+/// the spatial layers' pools also hold upscaled proxies, not wired yet.
+fn source_analyzer(
+    config: &EncoderConfig,
+    slots: usize,
+    detect_repeats: bool,
+    single_layer: bool,
+) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
     analyzer.set_repeat_detection(detect_repeats);
     let analysis = AnalysisParams::from_overrides(&config.params);
+    if single_layer {
+        analyzer
+            .set_reference_source(analysis.reference_source())
+            .ok()?;
+    }
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());

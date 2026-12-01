@@ -1006,6 +1006,10 @@ param_group! {
             "1 takes pre-analysis' statistics (moments, change against the previous frame, chroma) from even rows only, scaled: faster, noisier statistics",
         pyramid_downsample: 0.0, [0.0, 2.0],
             "half-resolution search level: 0 2x2 box means, 1 even rows with horizontal pair means, 2 even rows and columns (decimated): higher reads fewer rows, aliases more",
+        // The analysis-on-reconstruction programme
+        // (`feature/analysis-on-recon`): off until measured.
+        recon_reference: 0.0, [0.0, 1.0],
+            "1 matches pre-analysis and motion search against the encoder's reconstructed reference instead of the previous source frame (`nc_analysis::ReferenceSource`): no source ring; the noise estimates keep the source's own change against the input before",
         zero_sads_from_pre: 0.0, [0.0, 1.0],
             "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
     }
@@ -1234,6 +1238,16 @@ impl AnalysisParams {
             nc_analysis::preanalysis::StatRows::Even
         } else {
             nc_analysis::preanalysis::StatRows::All
+        }
+    }
+
+    /// What the analysis matches each frame against.
+    #[must_use]
+    pub fn reference_source(&self) -> nc_analysis::ReferenceSource {
+        if self.recon_reference >= 0.5 {
+            nc_analysis::ReferenceSource::Reconstruction
+        } else {
+            nc_analysis::ReferenceSource::Source
         }
     }
 

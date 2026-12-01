@@ -137,6 +137,16 @@ impl Pyramid {
     ///
     /// If `luma` is not the size this pyramid was created for.
     pub fn build(&mut self, dsp: &Dsp, luma: &Plane) {
+        self.build_view(dsp, &luma.view());
+    }
+
+    /// [`Self::build`] from a view of the luma: the visible area of a larger
+    /// picture (a reconstruction coded at a padded size).
+    ///
+    /// # Panics
+    ///
+    /// If `luma` is not the size this pyramid was created for.
+    pub fn build_view(&mut self, dsp: &Dsp, luma: &PlaneView<'_>) {
         if self.built == Levels::Both {
             return;
         }
@@ -146,8 +156,7 @@ impl Pyramid {
                 (self.half.width(), self.half.height()),
                 "pyramid built from a plane of a different size"
             );
-            self.downsample
-                .fill(dsp, &luma.view(), &mut self.half.view_mut());
+            self.downsample.fill(dsp, luma, &mut self.half.view_mut());
             self.half_border = false;
         }
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
