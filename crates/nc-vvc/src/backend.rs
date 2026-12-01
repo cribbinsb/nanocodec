@@ -1389,7 +1389,9 @@ impl CodecBackend for VvcBackend {
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        self.prices_final_candidates()
+        // The screen predicts and measures whole square CUs; a multi-type
+        // tree leaf (`vvc.mtt`) has none, as `begin_cu_trial` has no trial.
+        (self.prices_final_candidates() && block.is_square())
             .then(|| self.screen_intra(source, recon, block))
     }
 
@@ -1618,6 +1620,10 @@ impl CodecBackend for VvcBackend {
         self.motion.reset(self.temporal_mvp());
         self.current = None;
         self.cached_luma = None;
+        // The engine codes every accepted static skip at once; a picture
+        // starts with none pending and no intra screen of its own.
+        self.repeat_block = None;
+        self.final_screen.begin_picture();
     }
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.items.push(syntax::Item::Ctu { x, y });

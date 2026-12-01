@@ -458,6 +458,33 @@ fn rd_split_streams_reconstruct_exactly_and_differ() {
 }
 
 #[test]
+fn cu_pricing_screens_rectangular_leaves_without_panicking() {
+    // The CU pricing's intra screen (`decision.cu_price_screen_ratio`) runs
+    // before the trial that rejects multi-type tree leaves: the backend's
+    // screen must decline rectangular CUs instead of measuring a square.
+    let (w, h) = (192, 136);
+    for mtt in [1., 2.] {
+        let mut c = config(w, h, 32);
+        c.intra_period = 8;
+        c.params.set("vvc.mtt", mtt);
+        c.params.set("decision.cu_price_error_lambdas", 0.01);
+        c.params.set("decision.cu_price_intra_ratio", 0.);
+        c.params.set("decision.cu_price_screen_ratio", 8.);
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+        let mut decoder = Decoder::new();
+        for frame in 0..4 {
+            let packet = encoder.encode(&shearing_texture(w, h, frame));
+            let decoded = decoder.decode(&packet.data).unwrap();
+            assert_eq!(
+                bytes(&decoded),
+                bytes(encoder.reconstruction()),
+                "mtt {mtt} frame {frame}"
+            );
+        }
+    }
+}
+
+#[test]
 fn block_qp_streams_reconstruct_exactly_and_differ() {
     let (w, h) = (192, 136);
     for (qp, intra_period) in [(4, 1), (30, 3), (49, 3)] {
