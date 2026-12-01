@@ -1094,6 +1094,11 @@ impl<B: CodecBackend> Encoder<B> {
                 scene.reset();
             }
         }
+        if cut {
+            // A scene-cut key restarts the periodic schedule, as for a single
+            // layer (`key_clock.rs`); spatial units count frames, untimed.
+            self.key_clock.restart(tu_index, None);
+        }
         if let (true, Some(a)) = (cut, s0_analyzer.as_mut()) {
             a.refresh_current(nc_analysis::link::SlotMask::ALL);
         }
@@ -1816,11 +1821,18 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon: &mut *recon,
         };
+        // Each coding counts its blocks' reference choices: a re-code counts
+        // the kept coding's alone, as the inter-layer hit rate and
+        // `--spatial-stats` read them.
+        let ref_stats = self.spatial.as_ref().map(|s| s.step_ref_stats);
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
         let mut data = self.code_whole_picture(&first, pictures, inter, planner_params);
         let mut codings = 1;
         while let Some(recode) = self.spatial_recode_plan(plan, bit_count(&data), codings) {
+            if let (Some(spatial), Some(stats)) = (self.spatial.as_mut(), ref_stats) {
+                spatial.step_ref_stats = stats;
+            }
             codings += 1;
             plan = recode;
             self.frame_quantizer = plan.quantizer;

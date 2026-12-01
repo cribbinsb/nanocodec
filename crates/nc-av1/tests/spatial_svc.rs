@@ -784,3 +784,32 @@ fn set_resolution_keeps_spatial_rate_control() {
         );
     }
 }
+
+/// A re-coded enhancement layer counts its reference choices once: under
+/// `debug.recode_identity` every layer picture is coded twice, and the
+/// counts (`--spatial-stats`, the inter-layer hit rate) and the stream match
+/// a single coding's.
+#[test]
+fn recoded_layers_count_their_reference_choices_once() {
+    let (width, height) = (160, 96);
+    let run = |recode_identity: f32| {
+        let mut params = ParamOverrides::default();
+        params.set("spatial.layers", 2.0);
+        params.set("debug.recode_identity", recode_identity);
+        let config = make_config(width, height, 1, 30, params);
+        let mut encoder = Encoder::<Av1Backend>::new(config).expect("valid spatial config");
+        let stream: Vec<Vec<u8>> = (0..8)
+            .map(|frame| encoder.encode(&synthetic_frame(width, height, frame)).data)
+            .collect();
+        (stream, encoder.layer_reference_stats(1))
+    };
+    let (once, once_stats) = run(0.0);
+    let (twice, twice_stats) = run(1.0);
+    assert_eq!(once, twice, "recode identity");
+    let stats = once_stats.expect("S1 statistics");
+    assert!(
+        stats.inter_layer_blocks + stats.temporal_blocks > 0,
+        "nothing counted"
+    );
+    assert_eq!(twice_stats, once_stats);
+}
