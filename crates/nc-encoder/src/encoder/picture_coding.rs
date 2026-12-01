@@ -2,6 +2,7 @@
 //! own pipeline) with in-frame rate control, decision replay and the row
 //! filter behind it (`row_filter.rs`).
 
+use super::FrameDecision;
 use super::decision_replay::Coding;
 use super::frame_end::record_depth_evidence;
 use super::frame_schedule::camera_displacement;
@@ -20,10 +21,86 @@ use crate::row_filter::FilterPass;
 use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
+use nc_analysis::FrameAnalysis;
 use nc_common::Picture;
 use std::cell::{Cell, OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Code the frame at `plan` into `pictures.recon`, and again, coarser,
+    /// while rate control finds it past its room (or a coding stopped
+    /// part-way); a repeat frame is coded once, as a copy. Returns the plan
+    /// the kept coding used and its unit, not yet committed.
+    pub(super) fn code_frame(
+        &mut self,
+        mut plan: FramePlan,
+        mut pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        planner_params: &PlannerParams,
+    ) -> (FramePlan, Vec<u8>) {
+        self.leaf_split_override = SplitOverride::of(planner_params);
+        let data = if self.repeating {
+            self.code_repeat_picture(&plan, pictures, inter)
+        } else {
+            let first = self.identity_trial(plan).unwrap_or(plan);
+            self.frame_quantizer = first.quantizer;
+            self.begin_second_usage();
+            let mut coded = self.code_picture(
+                &first,
+                pictures.reborrow(),
+                inter,
+                planner_params,
+                (self.first_stop, Coding::First),
+            );
+            let mut codings = 1;
+            loop {
+                let (bits, stopped) = match &coded {
+                    Ok(data) => (bit_count(data), false),
+                    Err(stopped) => (stopped.bits as u64, true),
+                };
+                let recode = self.recode_plan(plan, (bits, stopped), codings);
+                // A re-code replays the last coding's decisions where they
+                // are recorded, unless that coding was the recode identity
+                // test's throw-away one (`decision_replay.rs`).
+                let replays = !(self.recode_identity && codings == 1);
+                // A stopped coding has no stream to keep: it is always coded
+                // again, at its own plan if rate control would keep it.
+                let recode = match recode {
+                    Some(recode) => recode,
+                    None if stopped => plan,
+                    None => break,
+                };
+                codings += 1;
+                let replays = replays && self.replay_spans(self.frame_quantizer, recode.quantizer);
+                // The frame would overflow the buffer: code it again,
+                // coarser (`RateController::recode_quantizer`).
+                plan = recode;
+                self.frame_quantizer = plan.quantizer;
+                self.block_offsets.clear();
+                self.in_frame_offsets.clear();
+                self.begin_second_usage();
+                coded = self.code_picture(
+                    &plan,
+                    pictures.reborrow(),
+                    inter,
+                    planner_params,
+                    (
+                        StopRule::InFrame,
+                        if replays {
+                            Coding::ReplayedRecode
+                        } else {
+                            Coding::FullRecode
+                        },
+                    ),
+                );
+            }
+            let Ok(data) = coded else {
+                unreachable!("a stopped coding is always coded again");
+            };
+            data
+        };
+        (plan, data)
+    }
+
     /// [`Self::code_picture`] of a coding that is never stopped (spatial
     /// layers, which have no in-frame rate control).
     pub(super) fn code_whole_picture(
@@ -458,6 +535,28 @@ impl<B: CodecBackend> Encoder<B> {
             second.begin_usage();
         }
     }
+}
+
+/// The analysis an inter frame's blocks are coded from (`None` on a key).
+pub(super) fn frame_inputs<'a>(
+    analysis: Option<&'a FrameAnalysis>,
+    decision: &FrameDecision,
+) -> Option<FrameInputs<'a>> {
+    let motion = analysis.and_then(|a| a.motion.as_ref());
+    // Static detection compares with the reference's source frame, so it
+    // means nothing on the first frame.
+    let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+    let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
+    let references = &decision.references;
+    let secondary_ratio = references
+        .secondary
+        .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
+    (decision.frame_type == FrameType::Inter).then_some(FrameInputs {
+        motion,
+        pre,
+        still,
+        secondary_ratio,
+    })
 }
 
 /// Bits of a coded unit.

@@ -3,19 +3,142 @@
 //! and the frame's decision and planner parameters.
 
 use super::{Encoder, FrameLight};
+use super::{FrameDecision, FrameSchedule, FrameTools};
 use crate::backend::CodecBackend;
+use crate::backend::FrameType;
 use crate::effort_class::{Classifier, KeyClassifier, LightParams};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
 use crate::frame_role::FrameRole;
+use crate::noise_skip::camera_is_still;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
+use crate::psy_rd::PsyRd;
 use crate::rate_control::RateController;
 use crate::structure::FrameReferences;
 use crate::threshold_control::ThresholdControl;
+use nc_analysis::NoTimer;
 use nc_analysis::link::SlotMask;
 use nc_analysis::motion::SearchConfig;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis};
 
 impl<B: CodecBackend> Encoder<B> {
+    /// The frame-level pre-pass: the source analysis (motion search against
+    /// the planned references' sources) at the frame role's search settings.
+    /// It runs on every frame, so that the next frame always has its
+    /// reference's source to search against.
+    pub(super) fn pre_pass(
+        &self,
+        analyzer: Option<&mut Analyzer>,
+        index: u64,
+        schedule: &FrameSchedule,
+    ) {
+        if let Some(a) = analyzer {
+            self.apply_search_role(
+                a,
+                index,
+                &schedule.planned,
+                schedule.scheduled == FrameType::Key,
+            );
+            a.analyze_written_timed(schedule.planned.link(), &mut NoTimer);
+        }
+    }
+
+    /// The coding tools of the decided frame: its role's decision and planner
+    /// parameters, the texture-energy term, the backend's role, light and
+    /// filter settings, the noise skip's map, and the intra-refresh window.
+    pub(super) fn configure_frame_tools(
+        &mut self,
+        index: u64,
+        decision: &FrameDecision,
+        analysis: Option<&FrameAnalysis>,
+    ) -> FrameTools {
+        let FrameDecision {
+            frame_type,
+            key,
+            recovery,
+            references,
+            ..
+        } = *decision;
+        let motion = analysis.and_then(|a| a.motion.as_ref());
+        // Static detection compares with the reference's source frame, so it
+        // means nothing on the first frame.
+        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+        let role = self.frame_role(index, &references, key);
+        let (decision_params, planner_params) =
+            self.frame_params(index, &references, (role, key), analysis);
+        self.frame_decision_params = decision_params;
+        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
+        self.backend.set_psy_rd(self.frame_psy_rd);
+        self.psy_source.clear();
+        self.apply_backend_role(role, key);
+        self.apply_light_role(index, &references, (role, key), analysis);
+        self.note_label_overrides(role, key);
+        let inter_frame = frame_type == FrameType::Inter;
+        if self.repeating {
+            self.backend.set_filter_effort(FilterEffort::REPEAT);
+            // A repeat frame is not the first key's refinement frame, even
+            // when it follows one.
+            self.backend.set_first_key_refine(false);
+        } else {
+            self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
+            let r1_active = inter_frame
+                && self
+                    .layer
+                    .rate_control
+                    .as_ref()
+                    .is_some_and(|rc| rc.refine_tool_overrides().is_some());
+            self.backend.set_first_key_refine(r1_active);
+        }
+        if decision_params.noise_skip > 0.
+            && let (Some(pre), Some(motion)) = (pre, motion)
+        {
+            let still = camera_is_still(
+                motion,
+                (self.layer.width, self.layer.height),
+                decision_params.noise_skip_still_translation >= 0.5,
+            );
+            self.layer.noise_map.update(pre, &motion.fine, still);
+        }
+
+        self.backend
+            .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        if let Some(inheritance) = self.layer.inheritance.as_mut() {
+            inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
+        }
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
+        }
+        // The sweep assumes each frame with a window references the
+        // previous one: only base-layer frames code one. Upper-layer frames
+        // (of a fixed layered structure, or of a layered mini-GOP still in
+        // progress when an adaptive structure was held flat) leave the sweep
+        // where it is; they predict only from frames of their own mini-GOP
+        // and its T0 frame, and no base-layer frame predicts from them, so
+        // they are clean once the base layer is.
+        let base = references.position.layer == 0;
+        self.window = match (self.refresh.as_mut(), frame_type) {
+            (Some(sweep), FrameType::Inter) if base => {
+                // A recovery frame predicts from the long-term reference,
+                // coded earlier in the sweep or before it: a receiver that
+                // never lost a frame may hold it partly dirty, so the sweep
+                // starts again from the recovery frame.
+                if recovery {
+                    sweep.restart();
+                }
+                Some(sweep.next_window())
+            }
+            (Some(sweep), FrameType::Key) => {
+                sweep.restart();
+                None
+            }
+            _ => None,
+        };
+        self.backend.set_refresh(self.window.as_ref());
+        FrameTools {
+            role,
+            planner_params,
+        }
+    }
+
     /// The effort role of frame `index` (`frame_role.rs`): key frames and
     /// cadence base frames are base, and with
     /// `decision.nonbase_disposable_only` so is every referenced frame.

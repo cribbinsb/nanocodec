@@ -3,18 +3,83 @@
 //! stream), the look-ahead frame, and the padded source and cropped
 //! reconstruction of a codec that codes a larger picture than it shows.
 
+use super::FrameStart;
 use super::{EncodedFrame, Encoder};
 use crate::backend::CodecBackend;
 use crate::config::EncoderConfig;
+use crate::hold::FrameHold;
 use crate::input::write_raw;
 use crate::rate_control::RateController;
 use crate::source_scale::scale_source_picture;
+use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::{Analyzer, FrameAnalysis};
 use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Stage the frame's input: resampled when pictures are coded smaller
+    /// than the stream, and written into the analyzer's buffer. Returns the
+    /// input still to code from (`None` once it was resampled).
+    pub(super) fn stage_input<'i>(&mut self, input: Option<&'i Picture>) -> Option<&'i Picture> {
+        let input = if self.scaler.is_some() {
+            self.scale_source(input);
+            None
+        } else {
+            input
+        };
+        if let (Some(source), Some(a)) = (input, self.layer.analyzer.as_mut()) {
+            a.write_next(source);
+        }
+        input
+    }
+
+    /// Start the staged frame: its time, and its index unless it is not
+    /// coded. A frame held (`hold.rs`, unless it is coded as a repeat) or
+    /// dropped by rate control is finished here, returned as the error.
+    pub(super) fn begin_frame(
+        &mut self,
+        timestamp_us: Option<i64>,
+    ) -> Result<FrameStart, EncodedFrame> {
+        let held = self.hold_due();
+        if held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats) {
+            return Err(self.hold_frame(timestamp_us));
+        }
+        self.switched_recon = None;
+        let index = self.next_index;
+        let time = self.timeline.next(timestamp_us);
+        self.frame_time = time;
+        let frames_to_key = self.frames_to_next_key(index);
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            controller.set_frame_interval(time.interval);
+            controller.set_frames_to_key(frames_to_key);
+        }
+        if self.drop_due(index) {
+            return Err(self.drop_frame(index, time));
+        }
+        self.next_index += 1;
+        Ok(FrameStart { index, time, held })
+    }
+
+    /// The startup look-ahead: the first frame's `source` and the second
+    /// frame, handed over before it, profile the opening scene for the
+    /// moving-camera structure and rate control.
+    pub(super) fn observe_startup_scene(&mut self, source: &Picture) {
+        if let Some(next) = self.lookahead.take()
+            && let Some((peak, still)) = startup_scene_profile(
+                &self.config,
+                (self.layer.width, self.layer.height),
+                source,
+                &next,
+            )
+        {
+            self.moving_camera.observe_startup(peak, f64::from(still));
+            if let Some(controller) = self.layer.rate_control.as_mut() {
+                controller.observe_startup_scene(peak, f64::from(still));
+            }
+        }
+    }
+
     /// Encode one frame, timed one nominal frame after the previous one.
     /// `source` must match the configured dimensions.
     pub fn encode(&mut self, source: &Picture) -> EncodedFrame {

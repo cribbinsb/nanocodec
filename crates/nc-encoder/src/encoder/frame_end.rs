@@ -4,8 +4,11 @@
 
 use super::Encoder;
 use super::picture_coding::bit_count;
+use super::staging::Padding;
 use super::staging::visible_luma;
+use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
 use crate::backend::CodecBackend;
+use crate::backend::{FramePlan, FrameType};
 use crate::filter_outcome::OutcomeRole;
 use crate::frame_role::FrameRole;
 use crate::inheritance::Tier;
@@ -14,16 +17,90 @@ use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 use crate::rate_control::RateController;
+use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
 use crate::reuse::CodedFrame;
 use crate::second_reference::SecondReference;
 use crate::structure::FrameReferences;
 use crate::threshold_control::{FrameEvidence, Tool};
+use crate::timeline::FrameTime;
+use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::SbSearch;
 use nc_common::Picture;
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Frame-end measurements of the coded frame: the unit committed, what
+    /// its decisions and quality tell the adaptive tools (a repeat frame
+    /// keeps the last coded frame's), rate control and receiver feedback, and
+    /// the adaptive resolution's evidence.
+    pub(super) fn measure_coded_frame(
+        &mut self,
+        (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
+        (plan, data): (&FramePlan, &[u8]),
+        analysis: Option<&FrameAnalysis>,
+        (stream_input, coded_source, recon): (Option<&Picture>, &Picture, &Picture),
+    ) {
+        let index = start.index;
+        let FrameDecision {
+            frame_type,
+            key,
+            references,
+            ..
+        } = *decision;
+        let motion = analysis.and_then(|a| a.motion.as_ref());
+        self.backend.commit_frame();
+        if let Some(control) = self.in_frame.as_mut() {
+            control.commit();
+        }
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.finish_frame();
+        }
+        if self.repeating {
+            // A repeat frame decided nothing: the adaptive tools and the
+            // statistics the next frames read keep the last coded frame's.
+            self.depths.hold();
+        } else {
+            self.observe_coded_decisions((key, tools.role), motion);
+            self.observe_hq_quality(index, key, &references, (coded_source, recon));
+        }
+        self.depths.commit();
+        self.finish_coded_frame_feedback(
+            index,
+            key,
+            references.position,
+            reuse_frame,
+            plan.quantizer,
+            analysis,
+            (coded_source, recon),
+            data,
+        );
+        if frame_type == FrameType::Inter && !self.repeating {
+            self.gather_resolution_evidence(stream_input, coded_source, recon);
+        }
+    }
+
+    /// The reference update: the coded picture goes into the slots it
+    /// refreshes (borders extended unless the row filter did it), the
+    /// buffers return to the layer, and the coded resolution may adapt.
+    pub(super) fn update_references(
+        &mut self,
+        mut pool: ReferencePool,
+        mut padding: Option<Padding>,
+        decision: &FrameDecision,
+    ) {
+        pool.finish(decision.references.refresh, self.backend.row_filter());
+        if let Some(p) = padding.as_mut() {
+            p.reconstructed();
+        }
+        self.layer.references = Some(pool);
+        self.layer.padding = padding;
+        if decision.frame_type == FrameType::Inter && !self.repeating {
+            self.adapt_coded_resolution();
+        }
+        self.repeating = false;
+    }
+
     /// What a coded frame's decisions tell the adaptive tools: the filter
     /// outcomes, the second reference's usage, the skip share the next
     /// frame's filter effort reads, and the evidence of threshold control.
@@ -170,6 +247,29 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut() {
             second.hq_coded(references, error);
         }
+    }
+}
+
+/// The coded frame's unit and metadata.
+pub(super) fn coded_frame(
+    data: Vec<u8>,
+    plan: &FramePlan,
+    decision: &FrameDecision,
+    time: FrameTime,
+) -> EncodedFrame {
+    EncodedFrame {
+        data,
+        metadata: FrameMetadata {
+            index: plan.index,
+            frame_type: plan.frame_type,
+            temporal_layer: decision.references.position.layer,
+            timestamp_us: time.timestamp_us,
+            dropped: false,
+            held: false,
+            quantizer: plan.quantizer,
+            references: decision.referenced,
+        },
+        layers: Vec::new(),
     }
 }
 

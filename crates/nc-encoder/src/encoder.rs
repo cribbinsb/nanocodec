@@ -1,17 +1,31 @@
 //! The frame loop: drives a [`CodecBackend`] over every frame and block.
 //!
-//! Per frame: choose the frame type (a key frame every `intra_period`
-//! frames, inter frames in between when the backend supports them) and its
-//! place in the temporal structure (`structure.rs`: which reference slot it
-//! predicts from, which slots it refreshes), run source analysis (motion
-//! search against the reference's *source* frame), walk the partition,
-//! decide each leaf's mode, and keep the reconstruction in the slots it
-//! refreshes.
+//! `Encoder::encode_frame` codes a frame as a sequence of stages, each in
+//! its own module:
+//!
+//! 1. input and staging (`staging.rs`): the source buffer, frame hold and
+//!    rate control's drops (`held_frames.rs`);
+//! 2. frame decisions on structure (`frame_schedule.rs`) around the
+//!    frame-level pre-pass, the source analysis at the frame role's search
+//!    settings (`frame_tools.rs`): the frame type, its place in the temporal
+//!    structure (`structure.rs`: which slots it predicts from and refreshes),
+//!    long-term and second references;
+//! 3. per-block analysis (`block_plan.rs`): the reuse term and block AQ;
+//! 4. frame decisions on rate (`rate_plan.rs`): quantizer and rate plan;
+//! 5. the frame's tool settings from its role (`frame_tools.rs`);
+//! 6. coding (`picture_coding.rs`, `block_walk.rs`, `inter_leaf.rs`,
+//!    `reference_choice.rs`): the superblock walk with the row filter behind
+//!    it (`row_filter.rs`), re-coded while rate control finds it too big;
+//! 7. frame-end measurements and the reference update (`frame_end.rs`).
+//!
+//! Construction (`construct.rs`), the caller's controls (`controls.rs`,
+//! `receiver_reports.rs`) and mid-stream changes (`reconfigure.rs`) live
+//! beside the loop.
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
-use nc_common::{Picture, PlaneIndex};
+use nc_analysis::{Analyzer, MotionAnalysis};
+use nc_common::Picture;
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
@@ -22,42 +36,39 @@ use crate::depth_context::DepthContext;
 use crate::effort_class::{LightOverlay, LightParams};
 use crate::encoder_info::EncoderInfo;
 use crate::feedback::{LossFeedback, ReferencedFrames};
-use crate::filter_effort::FilterEffort;
 use crate::filter_outcome::FilterOutcomeStats;
 use crate::frame_role::{EffortOverlay, FrameRole};
 use crate::hold::FrameHold;
 use crate::in_frame_rate::InFrameRate;
 use crate::inheritance::Inheritance;
 use crate::key_clock::KeyClock;
-use crate::key_oracle::with_key_map;
 use crate::labels::Labeller;
-use crate::layer_propagation::{LayerFrame, Period};
 use crate::ltr::{LongTermReference, LtrAction};
 use crate::moving_camera::MovingCamera;
-use crate::noise_skip::{NoiseMap, camera_is_still};
+use crate::noise_skip::NoiseMap;
 use crate::params::{AnalysisParams, DecisionParams, EffortParams, FilterParams, PlannerParams};
 use crate::partition_plan::NodeMargins;
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, PsyRd, SourceEnergies};
 use crate::qp_cadence::{LayerLadder, QpCadence};
 use crate::random_decisions::RandomDecisions;
-use crate::rate_control::{ForcedQuantizer, LayerShare, RateController};
+use crate::rate_control::{ForcedQuantizer, RateController};
 use crate::references::ReferencePool;
 use crate::refresh::{RefreshSweep, RefreshWindow};
 use crate::resolution::ResolutionPolicy;
 use crate::resolution_evidence::HalfSizeProbe;
-use crate::reuse::{ReuseFrame, ReuseTerm};
+use crate::reuse::ReuseTerm;
 use crate::scene::SceneDetector;
 use crate::second_reference::SecondReference;
 use crate::source_scale::SourceScaler;
 use crate::split_override::SplitOverride;
-use crate::startup_lookahead::{StartupLookahead, startup_scene_profile};
+use crate::startup_lookahead::StartupLookahead;
 use crate::still_plan::StillPlan;
-use crate::structure::TemporalStructure;
+use crate::structure::{FrameReferences, TemporalStructure};
 use crate::threshold_control::ThresholdControl;
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::Transplant;
-use decision_replay::{Coding, DecisionReplay};
+use decision_replay::DecisionReplay;
 use leaf_rd::LeafSearch;
 use rd_split::LeafTally;
 
@@ -89,9 +100,8 @@ mod search_seeds;
 mod spatial_encode;
 mod staging;
 mod static_skip;
-use block_plan::on_reuse_chain;
-use frame_schedule::{cadence_motion_hint, motion_signal};
-use picture_coding::bit_count;
+use frame_end::coded_frame;
+use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
 pub(crate) use search_seeds::{MAX_TILING_SQUARES, search_vector, search_vectors};
 use staging::{Padding, analyzed_frame, coded_source};
@@ -427,6 +437,56 @@ pub struct Encoder<B: CodecBackend> {
     spatial: Option<Box<SpatialSession>>,
 }
 
+/// A frame past staging that will be coded: neither held nor dropped
+/// (`staging.rs`).
+struct FrameStart {
+    index: u64,
+    time: FrameTime,
+    /// Frame hold found the frame unchanged: it may be coded as a repeat.
+    held: bool,
+}
+
+/// The structure planned before analysis (`frame_schedule.rs`): what the
+/// motion search measures against.
+struct FrameSchedule {
+    /// The type the key schedule and long-term references ask for, before
+    /// scene-cut detection.
+    scheduled: FrameType,
+    ltr_action: LtrAction,
+    /// The key schedule asks for a key at this frame.
+    on_schedule: bool,
+    /// A recovery frame restarts the layer pattern, as a key frame does.
+    recovery: bool,
+    /// The references the frame would code with: the analysis searches them.
+    planned: FrameReferences,
+}
+
+/// The frame's structure decisions once analysed (`frame_schedule.rs`).
+struct FrameDecision {
+    frame_type: FrameType,
+    key: bool,
+    recovery: bool,
+    references: FrameReferences,
+    /// The cadence depth of an analysed frame (`block_plan.rs`).
+    depth: Option<f64>,
+    /// The coded frames this one predicts from (`FrameMetadata::references`).
+    referenced: ReferencedFrames,
+}
+
+/// What the per-block analysis decided for the frame (`block_plan.rs`).
+struct BlockPlan {
+    /// The frame is on the reuse term's chain ([`on_reuse_chain`]).
+    reuse_frame: bool,
+    /// Without block quantizers, the reuse term of a key as one frame offset.
+    key_reuse_offset: f64,
+}
+
+/// The frame's tool settings the coding reads (`frame_tools.rs`).
+struct FrameTools {
+    role: FrameRole,
+    planner_params: PlannerParams,
+}
+
 /// The light superblocks of one frame (`effort_class.rs`).
 #[derive(Debug, Clone)]
 struct FrameLight {
@@ -439,274 +499,44 @@ struct FrameLight {
 impl<B: CodecBackend> Encoder<B> {
     /// Encode `input`, or the frame written into [`Encoder::source_mut`],
     /// captured at `timestamp_us` if known.
-    #[allow(clippy::too_many_lines)]
     fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
         if self.spatial.is_some() {
             return self.encode_spatial_tu(input, timestamp_us);
         }
-        // The input goes into the analyzer's buffer first (resampled when
-        // frames are coded smaller than the stream): frame hold decides
-        // from its pre-analysis.
+        // Input and staging: the input goes into the analyzer's buffer first
+        // (resampled when frames are coded smaller than the stream): frame
+        // hold decides from its pre-analysis.
         let stream_input = input;
-        let input = if self.scaler.is_some() {
-            self.scale_source(input);
-            None
-        } else {
-            input
+        let input = self.stage_input(input);
+        let start = match self.begin_frame(timestamp_us) {
+            Ok(start) => start,
+            Err(not_coded) => return not_coded,
         };
-        if let (Some(source), Some(a)) = (input, self.layer.analyzer.as_mut()) {
-            a.write_next(source);
-        }
-        let held = self.hold_due();
-        if held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats) {
-            return self.hold_frame(timestamp_us);
-        }
-        self.switched_recon = None;
-        let index = self.next_index;
-        let time = self.timeline.next(timestamp_us);
-        self.frame_time = time;
-        let frames_to_key = self.frames_to_next_key(index);
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_frame_interval(time.interval);
-            controller.set_frames_to_key(frames_to_key);
-        }
-        if self.drop_due(index) {
-            return self.drop_frame(index, time);
-        }
-        self.next_index += 1;
-        let (scheduled, ltr_action) = self.ltr_plan(index);
-        let on_schedule = self.periodic_key(index);
-        if time.timed {
-            self.key_clock.coded(time.timestamp_us, self.key_period());
-        }
-        // A recovery frame restarts the layer pattern, as a key frame does.
-        let recovery = ltr_action == LtrAction::Recover;
-        let planned = self.with_ltr(
-            ltr_action,
-            index,
-            self.structure
-                .peek(index, scheduled == FrameType::Key || recovery),
-        );
-        let planned = self.with_second(index, planned, (scheduled == FrameType::Key, None));
-        // Shared analysis, when enabled, runs on every frame so that the
-        // next frame always has its reference's source to search against.
-        // The analyzer is moved out of `self` for the frame so its results
-        // can be borrowed while the partition walk mutates the encoder.
+        // Frame decisions on structure, around the frame-level pre-pass. The
+        // analyzer is moved out of `self` for the frame so its results can be
+        // borrowed while the partition walk mutates the encoder.
+        let schedule = self.schedule_frame(&start);
         let mut analyzer = self.layer.analyzer.take();
         let own_input = self.layer.input.take();
-        if let Some(a) = analyzer.as_mut() {
-            self.apply_search_role(a, index, &planned, scheduled == FrameType::Key);
-            a.analyze_written_timed(planned.link(), &mut NoTimer);
-        }
-        // A scene cut turns a scheduled inter frame into a key frame, which
-        // refreshes every reference slot (the analyzer's sources too).
-        let cut =
-            scheduled == FrameType::Inter && self.is_scene_cut(index, &planned, analyzer.as_ref());
-        let frame_type = if cut { FrameType::Key } else { scheduled };
-        if frame_type == FrameType::Key {
-            self.layer.last_key_index = index;
-            if !on_schedule {
-                self.key_clock
-                    .restart(index, time.timed.then_some(time.timestamp_us));
-            }
-            if let Some(scene) = self.scene.as_mut() {
-                scene.reset();
-            }
-        }
-        let key = frame_type == FrameType::Key;
-        if let Some(inheritance) = self.layer.inheritance.as_ref() {
-            self.structure
-                .observe_inheritance(inheritance.loss().map(|loss| loss as f32));
-        }
-        let references = self.structure.next(index, key || recovery);
-        let ltr_action = if key { LtrAction::None } else { ltr_action };
-        let references = self.with_ltr(ltr_action, index, references);
-        // The motion was measured against the planned reference.
-        if let Some(a) = analyzer.as_ref().and_then(Analyzer::analysis)
-            && let Some(hint) = a
-                .motion
-                .as_ref()
-                .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
-        {
-            self.moving_camera
-                .observe(hint.camera_motion, f64::from(a.pre.static_fraction));
-        }
-        if let Some(second) = self.layer.second.as_mut() {
-            second.camera_moving(self.moving_camera.moving());
-        }
-        self.observe_depth_model_features(analyzer.as_ref(), &planned);
-        let depth = analyzer
-            .as_ref()
-            .and_then(Analyzer::analysis)
-            .map(|a| self.cadence_depth(index, a, &references));
-        let references = self.with_second(index, references, (key, depth));
-        // A held frame is coded as a copy of the frame just before it, the
-        // picture the receiver shows (`hold.rs` "Repeat frames").
-        self.repeating =
-            held && !key && references.reference.distance == 1 && self.refresh.is_none();
-        if let Some(ltr) = self.ltr.as_mut() {
-            ltr.coded(index, key, ltr_action);
-        }
-        if let Some(second) = self.layer.second.as_mut() {
-            second.coded(index, &references);
-        }
-        let referenced = self.feedback.coded(index, (key, recovery), &references);
-        if let (true, Some(a)) = (cut, analyzer.as_mut()) {
-            a.refresh_current(references.refresh);
-        }
+        self.pre_pass(analyzer.as_mut(), start.index, &schedule);
+        let decision = self.decide_structure(&start, &schedule, analyzer.as_mut());
         let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
-        // The motion was measured against the planned reference.
-        if let Some(analysis) = analysis
-            && let Some(motion) = &analysis.motion
-        {
-            let distance = planned.reference.distance;
-            self.structure.observe(motion_signal(
-                motion,
-                Some(analysis),
-                distance,
-                self.layer.width,
-            ));
-        }
+        self.observe_planned_motion(analysis, &schedule.planned);
         let input = input.or(own_input.as_ref());
         let source = analyzed
             .as_deref()
             .or(input)
             .expect("the encoder has an input buffer");
-        if let Some(next) = self.lookahead.take()
-            && let Some((peak, still)) = startup_scene_profile(
-                &self.config,
-                (self.layer.width, self.layer.height),
-                source,
-                &next,
-            )
-        {
-            self.moving_camera.observe_startup(peak, f64::from(still));
-            if let Some(controller) = self.layer.rate_control.as_mut() {
-                controller.observe_startup_scene(peak, f64::from(still));
-            }
-        }
-        let motion = analysis.and_then(|a| a.motion.as_ref());
-        // Static detection compares with the reference's source frame, so it
-        // means nothing on the first frame.
-        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
-        let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
-
-        let mut key_reuse_offset = 0.;
-        let reuse_frame = on_reuse_chain(key, &references);
-        self.reuse_frame = reuse_frame.then_some(index);
-        if let Some(analysis) = analysis {
-            let key_bound = key && self.reuse_key_bound(index, &analysis.pre, &LayerShare::WHOLE);
-            let frame = ReuseFrame {
-                still: &analysis.still,
-                pre: &analysis.pre,
-                key,
-                horizon: self.frames_to_next_key(index),
-                sample_step: self.reuse_sample_step(),
-                role_offset: self.reuse_role_offset(index, key, &references, depth),
-                key_bound,
-            };
-            // The term's state is the frame before, or on a layered stream
-            // the previous base frame (the last one it saw).
-            let reference_index = index.checked_sub(u64::from(references.reference.distance));
-            let follows = references.reference.distance == 1
-                || (reference_index.is_some() && reference_index == self.layer.reuse_last_frame);
-            self.still.without_offsets = false;
-            if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
-                term.plan(&frame);
-                term.set_reference(!key && follows);
-                let flat = references.position.is_flat() && follows;
-                let strength = self
-                    .layer
-                    .rate_control
-                    .as_ref()
-                    .map_or(1., RateController::prekey_quiet_strength);
-                self.still.plan(term, &frame, flat, strength);
-            }
-            let offsets = self
-                .layer
-                .reuse
-                .as_ref()
-                .filter(|_| reuse_frame)
-                .map(ReuseTerm::offsets);
-            let cells = analysis.pre.blocks.cells().len();
-            let key_map = self.key_offsets.take().filter(|m| key && m.len() == cells);
-            let keyed = key_map.as_deref().map(|map| with_key_map(offsets, map));
-            let offsets = keyed.as_deref().or(offsets);
-            let window = self.prekey_window();
-            let before_key = window > 0.
-                && self
-                    .frames_to_next_key(index)
-                    .is_some_and(|frames| frames as f64 <= window);
-            let (layer, top_offset) = self.propagation_role(index, &references, depth);
-            if self.decision_params.ssim_rd_strength > 0.0 {
-                self.activity_map
-                    .plan(&analysis.pre, self.decision_params.ssim_rd_strength);
-            }
-            if let Some(aq) = self.layer.aq.as_mut() {
-                aq.plan_layer(&LayerFrame {
-                    index,
-                    reference: index.saturating_sub(u64::from(references.reference.distance)),
-                    key,
-                    period: if !references.position.is_flat() {
-                        Period::Layered
-                    } else if self.layer.cadence.is_flat() {
-                        Period::None
-                    } else {
-                        Period::Cadence
-                    },
-                    layer,
-                    top_offset,
-                    before_key,
-                    pre: &analysis.pre,
-                    motion,
-                });
-                aq.plan(&analysis.pre, motion, offsets);
-                if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.
-                {
-                    aq.apply_periodic_key_aq(
-                        &analysis.pre,
-                        &analysis.still,
-                        self.layer.key_aq_qp,
-                        self.layer.last_camera_motion,
-                    );
-                }
-            } else if key {
-                // Without block quantizers a key carries the reuse term as
-                // one frame offset.
-                key_reuse_offset = self
-                    .layer
-                    .reuse
-                    .as_ref()
-                    .map_or(0., ReuseTerm::frame_offset);
-            }
-        }
-        self.block_offsets.clear();
-        self.in_frame_offsets.clear();
-        if key
-            && !self.repeating
-            && let Some(controller) = self.layer.rate_control.as_mut()
-            && controller.wants_first_key_picture()
-        {
-            let q = crate::params::QuantParams::from_overrides(&self.config.params);
-            let key_trellis_off = q.trellis < 0.5 || q.trellis_key < 0.5;
-            controller
-                .observe_first_key_picture(source.plane(PlaneIndex::Y).view(), key_trellis_off);
-        }
-        let mut plan = if self.repeating {
-            self.repeat_plan(index, references)
-        } else {
-            self.frame_plan(
-                index,
-                frame_type,
-                references,
-                analysis.map(|a| &a.pre),
-                motion,
-                key_reuse_offset,
-            )
-        };
-        self.frame_quantizer = plan.quantizer;
-        self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
-
+        self.observe_startup_scene(source);
+        // Per-block analysis, then the frame's quantizer and rate plan.
+        let blocks = self.plan_blocks(start.index, &decision, analysis);
+        let plan = self.plan_rate(
+            start.index,
+            &decision,
+            analysis,
+            source,
+            blocks.key_reuse_offset,
+        );
         let mut padding = self.layer.padding.take();
         let source_for_coding = coded_source(
             analyzed,
@@ -715,225 +545,40 @@ impl<B: CodecBackend> Encoder<B> {
             (self.layer.coded_width, self.layer.coded_height),
         );
         let coded_source = &*source_for_coding;
-        let secondary_ratio = references
-            .secondary
-            .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
-        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs {
-            motion,
-            pre,
-            still,
-            secondary_ratio,
-        });
-        let role = self.frame_role(index, &references, key);
-        let (decision_params, planner_params) =
-            self.frame_params(index, &references, (role, key), analysis);
-        self.frame_decision_params = decision_params;
-        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
-        self.backend.set_psy_rd(self.frame_psy_rd);
-        self.psy_source.clear();
-        self.apply_backend_role(role, key);
-        self.apply_light_role(index, &references, (role, key), analysis);
-        self.note_label_overrides(role, key);
-        let inter_frame = frame_type == FrameType::Inter;
-        if self.repeating {
-            self.backend.set_filter_effort(FilterEffort::REPEAT);
-            // A repeat frame is not the first key's refinement frame, even
-            // when it follows one.
-            self.backend.set_first_key_refine(false);
-        } else {
-            self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
-            let r1_active = inter_frame
-                && self
-                    .layer
-                    .rate_control
-                    .as_ref()
-                    .is_some_and(|rc| rc.refine_tool_overrides().is_some());
-            self.backend.set_first_key_refine(r1_active);
-        }
-        if decision_params.noise_skip > 0.
-            && let (Some(pre), Some(motion)) = (pre, motion)
-        {
-            let still = camera_is_still(
-                motion,
-                (self.layer.width, self.layer.height),
-                decision_params.noise_skip_still_translation >= 0.5,
-            );
-            self.layer.noise_map.update(pre, &motion.fine, still);
-        }
-
-        self.backend
-            .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
-        if let Some(inheritance) = self.layer.inheritance.as_mut() {
-            inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
-        }
-        if let Some(labeller) = self.labels.as_mut() {
-            labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
-        }
-        // The sweep assumes each frame with a window references the
-        // previous one: only base-layer frames code one. Upper-layer frames
-        // (of a fixed layered structure, or of a layered mini-GOP still in
-        // progress when an adaptive structure was held flat) leave the sweep
-        // where it is; they predict only from frames of their own mini-GOP
-        // and its T0 frame, and no base-layer frame predicts from them, so
-        // they are clean once the base layer is.
-        let base = references.position.layer == 0;
-        self.window = match (self.refresh.as_mut(), frame_type) {
-            (Some(sweep), FrameType::Inter) if base => {
-                // A recovery frame predicts from the long-term reference,
-                // coded earlier in the sweep or before it: a receiver that
-                // never lost a frame may hold it partly dirty, so the sweep
-                // starts again from the recovery frame.
-                if recovery {
-                    sweep.restart();
-                }
-                Some(sweep.next_window())
-            }
-            (Some(sweep), FrameType::Key) => {
-                sweep.restart();
-                None
-            }
-            _ => None,
-        };
-        self.backend.set_refresh(self.window.as_ref());
+        let inter = frame_inputs(analysis, &decision);
+        let tools = self.configure_frame_tools(start.index, &decision, analysis);
+        // Coding, with the row filter behind it (`row_filter.rs`).
         let mut pool = self
             .layer
             .references
             .take()
             .expect("references are present between frames");
-        let secondary_slot = references
+        let secondary_slot = decision
+            .references
             .secondary
-            .filter(|_| frame_type == FrameType::Inter)
+            .filter(|_| decision.frame_type == FrameType::Inter)
             .map(|link| link.slot);
-        let (reference, secondary, recon) = pool.frames(references.reference.slot, secondary_slot);
+        let (reference, secondary, recon) =
+            pool.frames(decision.references.reference.slot, secondary_slot);
         let pictures = FramePictures {
             source: coded_source,
             reference,
             secondary,
-            recon,
+            recon: &mut *recon,
         };
-        self.leaf_split_override = SplitOverride::of(&planner_params);
-        let data = if self.repeating {
-            self.code_repeat_picture(&plan, pictures, inter.as_ref())
-        } else {
-            let first = self.identity_trial(plan).unwrap_or(plan);
-            self.frame_quantizer = first.quantizer;
-            self.begin_second_usage();
-            let mut coded = self.code_picture(
-                &first,
-                pictures,
-                inter.as_ref(),
-                &planner_params,
-                (self.first_stop, Coding::First),
-            );
-            let mut codings = 1;
-            loop {
-                let (bits, stopped) = match &coded {
-                    Ok(data) => (bit_count(data), false),
-                    Err(stopped) => (stopped.bits as u64, true),
-                };
-                let recode = self.recode_plan(plan, (bits, stopped), codings);
-                // A re-code replays the last coding's decisions where they
-                // are recorded, unless that coding was the recode identity
-                // test's throw-away one (`decision_replay.rs`).
-                let replays = !(self.recode_identity && codings == 1);
-                // A stopped coding has no stream to keep: it is always coded
-                // again, at its own plan if rate control would keep it.
-                let recode = match recode {
-                    Some(recode) => recode,
-                    None if stopped => plan,
-                    None => break,
-                };
-                codings += 1;
-                let replays = replays && self.replay_spans(self.frame_quantizer, recode.quantizer);
-                // The frame would overflow the buffer: code it again,
-                // coarser (`RateController::recode_quantizer`).
-                plan = recode;
-                self.frame_quantizer = plan.quantizer;
-                self.block_offsets.clear();
-                self.in_frame_offsets.clear();
-                let pictures = FramePictures {
-                    source: coded_source,
-                    reference,
-                    secondary,
-                    recon: &mut *recon,
-                };
-                self.begin_second_usage();
-                coded = self.code_picture(
-                    &plan,
-                    pictures,
-                    inter.as_ref(),
-                    &planner_params,
-                    (
-                        StopRule::InFrame,
-                        if replays {
-                            Coding::ReplayedRecode
-                        } else {
-                            Coding::FullRecode
-                        },
-                    ),
-                );
-            }
-            let Ok(data) = coded else {
-                unreachable!("a stopped coding is always coded again");
-            };
-            data
-        };
-        self.backend.commit_frame();
-        if let Some(control) = self.in_frame.as_mut() {
-            control.commit();
-        }
-        if let Some(labeller) = self.labels.as_mut() {
-            labeller.finish_frame();
-        }
-        if self.repeating {
-            // A repeat frame decided nothing: the adaptive tools and the
-            // statistics the next frames read keep the last coded frame's.
-            self.depths.hold();
-        } else {
-            self.observe_coded_decisions((key, role), motion);
-            self.observe_hq_quality(index, key, &references, (coded_source, &*recon));
-        }
-        self.depths.commit();
-        self.finish_coded_frame_feedback(
-            index,
-            key,
-            references.position,
-            reuse_frame,
-            plan.quantizer,
+        let (plan, data) = self.code_frame(plan, pictures, inter.as_ref(), &tools.planner_params);
+        // Frame-end measurements and the reference update.
+        self.measure_coded_frame(
+            (&start, &decision, &tools, blocks.reuse_frame),
+            (&plan, &data),
             analysis,
-            (coded_source, recon),
-            &data,
+            (stream_input, coded_source, &*recon),
         );
-        if frame_type == FrameType::Inter && !self.repeating {
-            self.gather_resolution_evidence(stream_input, coded_source, recon);
-        }
         drop(source_for_coding);
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
-        pool.finish(references.refresh, self.backend.row_filter());
-        if let Some(p) = padding.as_mut() {
-            p.reconstructed();
-        }
-        self.layer.references = Some(pool);
-        self.layer.padding = padding;
-        if frame_type == FrameType::Inter && !self.repeating {
-            self.adapt_coded_resolution();
-        }
-        self.repeating = false;
-        EncodedFrame {
-            data,
-            metadata: FrameMetadata {
-                index: plan.index,
-                frame_type: plan.frame_type,
-                temporal_layer: references.position.layer,
-                timestamp_us: time.timestamp_us,
-                dropped: false,
-                held: false,
-                quantizer: plan.quantizer,
-                references: referenced,
-            },
-            layers: Vec::new(),
-        }
+        self.update_references(pool, padding, &decision);
+        coded_frame(data, &plan, &decision, start.time)
     }
 }
 

@@ -4,6 +4,7 @@
 //! block offset rate control learns from.
 
 use super::Encoder;
+use super::FrameDecision;
 use super::construct::{max_quantizer, min_quantizer};
 use super::frame_schedule::cadence_motion_hint;
 use crate::aq::BlockAq;
@@ -14,10 +15,59 @@ use crate::qp_cadence::{nearest_quantizer, step_ratio};
 use crate::quality_cap::residual_sigma;
 use crate::rate_control::{Complexity, LayerShare};
 use crate::structure::FrameReferences;
+use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_common::{Picture, PlaneIndex};
 
 impl<B: CodecBackend> Encoder<B> {
+    /// The decided frame's quantizer and rate plan (a repeat frame's own
+    /// plan), with the first key's picture shown to rate control and the
+    /// in-frame rate control's weights set.
+    pub(super) fn plan_rate(
+        &mut self,
+        index: u64,
+        decision: &FrameDecision,
+        analysis: Option<&FrameAnalysis>,
+        source: &Picture,
+        key_reuse_offset: f64,
+    ) -> FramePlan {
+        let FrameDecision {
+            frame_type,
+            key,
+            references,
+            ..
+        } = *decision;
+        let motion = analysis.and_then(|a| a.motion.as_ref());
+        self.block_offsets.clear();
+        self.in_frame_offsets.clear();
+        if key
+            && !self.repeating
+            && let Some(controller) = self.layer.rate_control.as_mut()
+            && controller.wants_first_key_picture()
+        {
+            let q = crate::params::QuantParams::from_overrides(&self.config.params);
+            let key_trellis_off = q.trellis < 0.5 || q.trellis_key < 0.5;
+            controller
+                .observe_first_key_picture(source.plane(PlaneIndex::Y).view(), key_trellis_off);
+        }
+        let plan = if self.repeating {
+            self.repeat_plan(index, references)
+        } else {
+            self.frame_plan(
+                index,
+                frame_type,
+                references,
+                analysis.map(|a| &a.pre),
+                motion,
+                key_reuse_offset,
+            )
+        };
+        self.frame_quantizer = plan.quantizer;
+        self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
+        plan
+    }
+
     /// `motion`: the frame's analysis, whose temporal noise only rate
     /// control reads (measured here, so fixed QP skips it).
     pub(super) fn frame_plan(
