@@ -512,6 +512,7 @@ impl TileDecoder<'_> {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
+                chroma_from_luma: false,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -636,6 +637,7 @@ impl TileDecoder<'_> {
                     BlockMotion::Single { reference, .. } => reference,
                     BlockMotion::Compound(_) => 0,
                 },
+                chroma_from_luma: false,
             },
         );
         #[cfg(feature = "analysis")]

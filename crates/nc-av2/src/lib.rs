@@ -36,6 +36,7 @@ pub mod partition;
 mod backend;
 mod block_coder;
 mod block_state;
+mod cfl;
 mod chroma_weight;
 mod level;
 mod packet;

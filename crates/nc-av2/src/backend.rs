@@ -2,8 +2,9 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, EstimateModels, FilterSearch, FinishedTile,
-    InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy, TrialDistortion,
+    self, BlockCoder, CdefMode, CflSearch, CoderOptions, EstimateModels, FilterSearch,
+    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy,
+    TrialDistortion,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
@@ -44,6 +45,8 @@ nc_encoder::param_group! {
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         deblock_delta: 0.0, [-2.0, 1.0], "with av2.deblock, the qindex offset of every filtered channel's thresholds in DF_DELTA_SCALE (8) units, rounded (the frame header's two-bit deltas, AV2 setup_loopfilter): higher filters more edges and corrects them more",
         deblock_chroma: 1.0, [0.0, 1.0], "with av2.deblock, also deblock the chroma planes (1) or luma only (0; apply_deblocking_filter_u/v off). AV2 Fast takes 0: the chroma channels' edge walk and filters are 2.8% of its x86 instructions (bodycam / lowlight / crowd 720p CBR 600) and 2.7% of its Jetson time, for PSNR-YUV +2.0% but VMAF v1 -1.4%, MS-SSIM 0.0% (pool L2); J_real k 0.6 L2+L3 -1.14% BETTER, no guard",
+        cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off (the sequence disables it, our subset decoder path); 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block and sends the stream down the general decoder path (crate::cfl)",
+        cfl_trial_gate: 0.0, [0.0, 4.0], "with av2.cfl, a chroma block codes its chroma-from-luma trial only where the prediction improves on the flat edge DC by more than this many times λ x its bits (AV1 keyframe_cfl's rule at 1); 0 codes a trial wherever a candidate exists",
         ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), one strength set probed per plane type among off, the quantiser model's and a short shared ladder on sampled rows (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
         cdef_check_row_period: 4.0, [1.0, 16.0], "the CDEF probe (cdef=1) measures its candidates on every n-th row of 8x8 units: higher checks faster on a smaller sample; rounded. AV2 Fast takes 16: x86 instructions -1.0% at 8 and -1.4% at 16 (bodycam / lowlight / crowd 720p CBR 600; crowd and bodycam streams identical, the check reaches the same verdicts), Jetson time -1.6%; pool L2 quality 0.0%, J_real k 0.6 L2+L3 -0.95% BETTER, no guard",
@@ -560,6 +563,16 @@ fn reference_lists(params: &ToolParams) -> ListConfig {
 }
 
 #[inline]
+/// Which chroma-from-luma candidates intra blocks try (`av2.cfl`); `None`
+/// when the sequence disables the tool.
+fn cfl_search(params: &ToolParams) -> Option<CflSearch> {
+    match params.cfl.round() as u8 {
+        0 => None,
+        1 => Some(CflSearch::Explicit),
+        _ => Some(CflSearch::WithImplicit),
+    }
+}
+
 fn inter_mode_bits(type_bits: f32, candidates: Option<mv_refs::Candidates>, mv: Mv) -> f32 {
     let Some(candidates) = candidates else {
         return type_bits;
@@ -1265,11 +1278,12 @@ impl CodecBackend for Av2Backend {
             (config.width, config.height),
             layering(config),
             reference_lists(&params),
-            (
-                params.parity_hiding >= 0.5,
-                params.tcq >= 0.5,
-                params.ccso >= 0.5,
-            ),
+            packet::SequenceTools {
+                parity_hiding: params.parity_hiding >= 0.5,
+                tcq: params.tcq >= 0.5,
+                ccso: params.ccso >= 0.5,
+                chroma_from_luma: params.cfl >= 0.5,
+            },
             if nc_encoder::holds_second_reference(&config.params) {
                 packet::LONG_ORDER_HINT_BITS
             } else {
@@ -1714,6 +1728,8 @@ impl CodecBackend for Av2Backend {
             split,
             intra_split,
             intra_type_retry,
+            cfl: cfl_search(&self.params),
+            cfl_trial_gate: f64::from(self.params.cfl_trial_gate),
             estimates: if self.params.estimate_adaptation >= 0.5 {
                 EstimateModels::Adapting
             } else if self.params.coeff_rate_model >= 0.5 {

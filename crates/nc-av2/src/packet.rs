@@ -68,9 +68,15 @@ pub fn sequence_header(
     (width, height): (usize, usize),
     layering: sequence::Layering,
     reference_lists: ListConfig,
-    (parity_hiding, tcq, ccso): (bool, bool, bool),
+    tools: SequenceTools,
     order_hint_bits: u8,
 ) -> sequence::SequenceHeader {
+    let SequenceTools {
+        parity_hiding,
+        tcq,
+        ccso,
+        chroma_from_luma,
+    } = tools;
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
         id: 0,
@@ -95,8 +101,23 @@ pub fn sequence_header(
         },
         reference_lists,
         ccso,
+        chroma_from_luma,
         variants: sequence::Variants::OURS,
     }
+}
+
+/// The optional tools a sequence enables (see [`sequence::SequenceHeader`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the header's tool flags")]
+pub struct SequenceTools {
+    /// `enable_parity_hiding`.
+    pub parity_hiding: bool,
+    /// `enable_tcq` (frames signal it).
+    pub tcq: bool,
+    /// `enable_ccso`.
+    pub ccso: bool,
+    /// `enable_cfl_intra`.
+    pub chroma_from_luma: bool,
 }
 
 fn base_header(obu_type: u8) -> obu::Header {

@@ -962,6 +962,37 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
 - **Recommended order:** CfL first, then the per-transform type choice, then the edge filter. No
   AVM encoder is in the anchors, so each tool can only be sized by building it.
 
+**Chroma from luma on AV2, built and landed default off** (`feature/av2-cfl`, `av2.cfl`,
+`av2.cfl_trial_gate`; 12-01):
+- **What it is:** `enable_cfl_intra` with the 2x2 mean filter. After an intra block's final luma
+  coding, its chroma tries chroma from luma: the best signalled slopes (up to 8/8 per plane, by
+  prediction error through the shared `nc_dsp::cfl_sse` kernels, now bounded per codec), or with
+  `av2.cfl` 2 also the implicit fit. The best candidate by error + λ x bits is coded once and kept
+  if the block's estimated bits and chroma error beat the chosen chroma mode. The gate is AV1's
+  rule: only where the prediction gains on the flat edge DC by more than gate x λ x its bits.
+  Prediction: the decoders' kernel for the implicit fit; signalled slopes through the shared
+  rounding on an AC computed once per block (`crates/nc-av2/src/cfl.rs`, tested against the kernel).
+- **Checks:** off, every AV1 and AV2 preset is identical (135/135); on (1 and 2), landing
+  conformance 46/46 bit-exact in avmdec, dav2d and ours.
+- **Keys alone** (30 clips x 8 quantizers, medium; median [mean]; key instructions by callgrind of
+  frame 0, 3 clips):
+
+  | arm | key bits at equal J | key instructions |
+  |---|---|---|
+  | `av2.cfl` 1, gate 0.5 | -0.6 [-0.8] | x1.05 |
+  | `av2.cfl` 1 | -0.5 [-0.7] | x1.09 |
+  | `av2.cfl` 2 | -0.9 [-1.5] | x1.155 |
+  | `av2.cfl` 2, gate 1 | -0.5 [-0.7] | |
+
+  The implicit fit's gain needs it ungated; its cost is the decoders' kernel (about 9 % of the key).
+- **Windows** (150 f CBR, 30 clips x 4 rates, priors recalibrated, first-key share 0.36 held):
+  `av2.cfl` 2 J **-0.30 [-0.32]** (still -0.60, moving -0.18); 1 with gate 0.5 -0.14 [-0.27].
+- **Our decoder:** at first the CfL flag sent every stream down our general decoder (x1.6 decode
+  instructions, 60 f, 2 clips: the path, not CfL itself). The fast (subset) path takes CfL since
+  Gemini's commit after this one: CfL streams decode in -0.06..+0.62 % of the instructions of
+  the same content without it.
+- **Status:** default off until a screen; the windows are re-run without the decoder penalty.
+
 **Leads noted (coordinator, 12-01):**
 - AV2 faster spends 8.9 % of its instructions in the CDEF search.
 - AV2 quantizer matrices (`av2.qm_*`, flat in every preset) have never been screened. The TCQ+QM

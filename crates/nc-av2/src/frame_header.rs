@@ -561,6 +561,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -644,6 +645,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -695,6 +697,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            chroma_from_luma: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -856,6 +859,7 @@ mod tests {
                 parity_hiding: false,
                 tcq: TcqFrames::Off,
                 ccso: false,
+                chroma_from_luma: false,
                 variants: crate::sequence::Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
@@ -932,6 +936,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    chroma_from_luma: false,
                     variants: crate::sequence::Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };

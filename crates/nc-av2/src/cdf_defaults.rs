@@ -9174,6 +9174,54 @@ pub(super) const UV_MODE: [Initial<8>; 2] = [
         rates: [2, 3, 5],
     },
 ];
+pub(super) const CFL: [Initial<2>; 3] = [
+    Initial {
+        inverse: [12327, 0],
+        rates: [1, 2, 4],
+    },
+    Initial {
+        inverse: [21158, 0],
+        rates: [2, 2, 3],
+    },
+    Initial {
+        inverse: [28125, 0],
+        rates: [2, 3, 4],
+    },
+];
+pub(super) const CFL_TYPE: Initial<2> = Initial {
+    inverse: [20261, 0],
+    rates: [1, 2, 4],
+};
+pub(super) const CFL_SIGN: Initial<8> = Initial {
+    inverse: [30347, 28436, 21512, 20002, 11382, 4043, 681, 0],
+    rates: [1, 2, 3],
+};
+pub(super) const CFL_ALPHA: [Initial<8>; 6] = [
+    Initial {
+        inverse: [11089, 7463, 2122, 1256, 231, 122, 72, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [24506, 16466, 8686, 3346, 1370, 482, 243, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [15533, 6602, 2390, 1463, 395, 219, 100, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [15150, 7036, 4903, 2430, 1643, 1246, 530, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [15226, 9702, 4861, 4040, 2066, 1603, 1333, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [15093, 7966, 2300, 1985, 927, 504, 346, 0],
+        rates: [1, 2, 3],
+    },
+];
 pub(super) const DPCM_Y: Initial<2> = Initial {
     inverse: [16384, 0],
     rates: [2, 3, 4],
@@ -14056,8 +14104,8 @@ pub(super) const BASE_LF_TCQ: [[[Initial<6>; 33]; 5]; 4] = [
 ];
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    6_510_467_895_187_620_877,
-    11_171_027_211_889_664_115,
-    7_934_375_269_201_769_355,
-    13_069_618_121_846_930_742,
+    3_709_552_299_391_606_082,
+    11_523_050_707_060_920_908,
+    10_839_147_269_658_430_220,
+    1_052_736_026_906_687_173,
 ];

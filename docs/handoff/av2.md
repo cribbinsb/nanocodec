@@ -7,6 +7,13 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## Chroma from luma (2026-12-01, `av2-cfl`)
+
+`av2.cfl` (default 0) enables `enable_cfl_intra` and an encoder search shared with AV1's CfL
+kernels (`crates/nc-av2/src/cfl.rs`, `BlockCoder::choose_cfl`). The fast (subset) decoder
+path decodes CfL streams (explicit and implicit, 2x2 mean filter). Numbers and status:
+[key-frame-size.md](key-frame-size.md), "Chroma from luma on AV2".
+
 ## RD partition search: node trials (2026-11-21, `rd-av2`)
 
 The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`) now runs on

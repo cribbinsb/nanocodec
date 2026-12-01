@@ -269,6 +269,7 @@ fn predictor(mode: Mode, luma: bool, (n_top, n_left): (usize, usize)) -> Av2Pred
             angle: mode.angle().expect("directional"),
             luma,
         },
+        Mode::ChromaFromLuma(_) => unreachable!("chroma from luma predicts through crate::cfl"),
     }
 }
 

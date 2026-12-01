@@ -35,6 +35,7 @@ const OUTSIDE: [u8; MAX_TX_UNITS] = [0; MAX_TX_UNITS];
 
 /// What a coded block leaves for its neighbours' contexts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the block's coded flags")]
 pub(crate) struct BlockInfo {
     pub is_inter: bool,
     pub skip: bool,
@@ -49,6 +50,9 @@ pub(crate) struct BlockInfo {
     /// block's is rank 0 for both vectors); 0 for intra blocks, which
     /// `is_inter` excludes wherever references are compared.
     pub reference: u8,
+    /// An intra block's chroma is predicted from luma (AVM `uv_mode ==
+    /// UV_CFL_PRED`, the chroma-from-luma flag's context).
+    pub chroma_from_luma: bool,
 }
 
 /// A block's position and side, the key of a memoised neighbour lookup.
@@ -293,6 +297,15 @@ impl BlockState {
             mode(self.info_at(x as isize + last, y as isize - 1)),
             mode(self.info_at(x as isize - 1, y as isize + last)),
         )
+    }
+
+    /// The chroma-from-luma flag's context of the block at `(x, y)`: how
+    /// many of the blocks above and to the left predict their chroma from
+    /// luma (AVM `get_cfl_ctx`; outside the picture counts as not).
+    pub fn cfl_context(&self, x: usize, y: usize) -> usize {
+        let cfl = |info: Option<BlockInfo>| usize::from(info.is_some_and(|i| i.chroma_from_luma));
+        cfl(self.info_at(x as isize, y as isize - 1))
+            + cfl(self.info_at(x as isize - 1, y as isize))
     }
 
     /// Record a coded block covering `size` x `size` samples at `(x, y)`.

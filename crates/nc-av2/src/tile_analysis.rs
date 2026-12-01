@@ -31,6 +31,8 @@ const SMOOTH_PRED: u8 = 9;
 const SMOOTH_V_PRED: u8 = 10;
 const SMOOTH_H_PRED: u8 = 11;
 const PAETH_PRED: u8 = 12;
+/// `UV_CFL_PRED`: chroma from luma.
+const UV_CFL_PRED: u8 = 13;
 
 /// A frame's analysis: where its records go (if anywhere) and the bits
 /// consumed when the current block started.
@@ -110,6 +112,7 @@ fn intra_mode(mode: Mode) -> (u8, IntraClass) {
         Mode::SmoothHorizontal => (SMOOTH_H_PRED, IntraClass::Planar),
         Mode::Paeth => (PAETH_PRED, IntraClass::Other),
         Mode::Directional { direction, .. } => (direction_number(direction), IntraClass::Angular),
+        Mode::ChromaFromLuma(_) => (UV_CFL_PRED, IntraClass::Other),
     }
 }
 
