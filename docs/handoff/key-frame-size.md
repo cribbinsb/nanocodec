@@ -499,6 +499,37 @@ one before, draw 2026-11-30, 15 clips, both chips; mean score):
 - The AV1 veryfast cost is the refinement's CPU (the old remediation row said +7.3 %); H.264
   veryfast's is quality.
 
+### Fast-front regressions of 12-01: VP9 fast end, VVC slow end
+
+The automatic fast front of 22c6bbbc6 against e20226f9b (30 clips, paired) flagged VP9 veryfast
+(dJ -0.65 %, dCPU +6.9 / +7.5 %) and faster (dJ +1.41 %), and VVC slow..veryslow (dJ +0.57 /
++0.85 / +0.41 %; VVC front BACK on both chips).
+
+- **Attribution** (free, the PC's timing cores: fast-front clips x 4 CBR rates, PSNR-YUV BD, CPU).
+  The head build with the reverted settings reproduces the e20226f9b streams byte for byte, so
+  these are the whole move:
+  - VP9 veryfast: the uniform first key costs PSNR +1.48 % (CPU +0.3 %); the non-base loop filter
+    removal (2756442cf) is the whole CPU rise (+6.3 %, PSNR -4.35 %).
+  - VP9 faster: the uniform first key +1.46 % PSNR (CPU -0.35 %); chroma -7 to -14 (c4567df0a)
+    -0.99 %; the filter change about 0.
+  - VVC slower: the uniform first key +0.97 % PSNR (CPU -0.84 %); replay +0.27 % (CPU -0.63 %).
+    Of the first key, the 12-frame cap is all of it (cap off: -1.30 %). The calibrated prior
+    0.066 is better than the old 0.08 (0.08: +0.48 %), so it is not a defect.
+- **Stage-1 end-rung checks** (`--key-size --stage1-only`, draw 2026-12-01, 16 clips, the uniform
+  setup against the earlier values, mean score c8i / c8g):
+  - VP9 faster +0.38 / +0.37 (dJ +0.29 %): fails. VP9 veryfast +0.11 / +0.17: passes alone.
+  - VVC slow -0.00 / +0.01, slower +0.15 / +0.16, veryslow +0.24 / +0.26 (dJ 0.00 / +0.15 /
+    +0.25 %): all pass under the +0.3 allowance.
+  - The VP9 non-base filter removal re-checked at veryfast (`--unify`): -0.58 / -0.78 (dJ
+    -3.95 %, dCPU +8.2 / +7.7 %). It stays.
+- **Landed** (fbbaacdf4): VP9 veryfast and faster keep the earlier first key (no cap, no
+  refinement, prior 0.03), as H.264 and AV1 veryfast do. The uniform setup costs VP9 CPU, so it
+  runs from fast to the slow end (monotone).
+- **VVC is not pinned.** Its slow-end loss is the 12-frame cap's quality cost, inside the owner's
+  key-size allowance on today's draw. The fast front read it larger (+0.85 % at slower against
+  the screen's +0.15 %). If the owner wants VVC's front back instead of the smaller key, pin
+  `rate.key_cap_frames_first = 0` at slow..veryslow (PSNR -1.30 % at slower, CPU +0.5 %).
+
 ### The allocation curve at the uniform setup (2026-11-30, free)
 
 - **Build and conditions:** the landed build fd8df4abe (VP9 with the bundle and its prior by
