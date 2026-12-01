@@ -21,7 +21,8 @@ use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, Predicted, Quantisation, plane_rect};
+use super::residual::plane_rect;
+use super::{HevcBackend, Predicted, Quantisation};
 use crate::syntax::{
     TransformUnit, TransformUnits, min_transform_log2, split_transform_flag_present,
 };

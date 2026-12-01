@@ -25,70 +25,57 @@
 //! deblocking filter and SAO run, and then the slice data is entropy coded
 //! with each CTU's SAO parameters in front of it.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
-use nc_dsp::{
-    BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcScaling, HevcTransform,
-    Residual16,
-};
-use nc_encoder::chroma_policy::ChromaPolicy;
-use nc_encoder::{
-    Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
-    FrameReferences, FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, StaticSkipTest, TrellisSettings,
-    ZeroLimits, copy_zero_vector_prediction, holds_second_reference, long_term_slot, luma_level,
-    reference_slots, uses_long_term_slot, zero_vector_residual_is_zero,
-};
-use nc_encoder::{ChromaRamp, IntraGate};
-
 use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
-use crate::dec::params::ScalingLists;
 use crate::grid::{Cell, Grid};
-use crate::headers::ReferenceSet;
-use crate::headers::{
-    CraPoc, KeptSlot, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, LONG_POC_LSB_BITS, LongTermEntry,
-    NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet,
-    StreamInfo, inter_slice_header, irap_slice_header, nal_header, pps, sps, vps,
-};
-use crate::inter::{Component, predict_bi_into, predict_chroma, predict_luma, predict_samples};
-use crate::mvpred::{
-    AMVP_CANDIDATES, DEFAULT_MERGE_CANDIDATES, List, ListMotion, MAX_MERGE_CANDIDATES, MergeList,
-    Motion, ReferenceDistances, SliceLists, amvp_candidates, candidate_lists,
-};
 use crate::predict::{Refs, most_probable};
-use crate::quant;
-use crate::quant::{
-    INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
-    shave_isolated_ones,
-};
 use crate::rate::BinCosts;
-use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::sao::{self, CtbTypes, PictureSao};
-use crate::scan::{Scan, ScanKind, Scans, coded_sub_blocks_counted};
-use crate::syntax::{
-    AmvpList, CuKind, CuRecord, Item, LevelStore, MAX_TUS, MVD_EG_ORDER, PlaneResidual,
-    TransformSyntax, TransformUnit, TransformUnits, TuRange, split_ctx_inc, split_flag_present,
-    write_slice_data,
+use crate::scan::Scans;
+use crate::transform::MAX_COEFFS;
+use block_qp::BlockQp;
+use inter_coding::EarlyMergeHint;
+use nc_common::{Picture, PlaneIndex};
+use nc_encoder::chroma_policy::ChromaPolicy;
+use nc_encoder::{ChromaRamp, IntraGate};
+use quantization::{DefaultScaling, FrameQuantization};
+use references::{BSchedule, L1Amvp, PredictorCache};
+use residual::TrellisQuant;
+use std::cell::RefCell;
+use std::rc::Rc;
+use stress::RandomSyntax;
+
+use nc_dsp::{Dsp, HevcForwardMode, HevcForwardStaging};
+use nc_encoder::{
+    Block, EncoderConfig, FrameReferences, MAX_REFERENCE_SLOTS, QuantParams, RefreshWindow,
+    holds_second_reference, luma_level, uses_long_term_slot,
 };
-use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
+
+use crate::headers::{
+    KeptSlot, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, LONG_POC_LSB_BITS, POC_LSB_BITS, SliceDeblocking,
+    StreamInfo,
+};
+use crate::mvpred::{DEFAULT_MERGE_CANDIDATES, MAX_MERGE_CANDIDATES, Motion, ReferenceDistances};
+use crate::quant::{INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS};
+use crate::syntax::{CuKind, CuRecord, Item, LevelStore, TransformUnit, TuRange};
 
 mod block_qp;
+mod codec_backend;
 mod coded_snapshot;
 mod cu_trial;
 mod final_cost;
+mod inter_coding;
 mod inter_tree;
 mod intra;
 mod key_cost;
 mod leaf_alternatives;
 mod loop_filter;
 mod node_trial;
+mod quantization;
 mod rd;
+mod references;
+mod residual;
 mod stress;
-use block_qp::{BlockQp, QuantizationSettings};
-use stress::RandomSyntax;
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
@@ -170,269 +157,6 @@ mod cost {
     }
 }
 
-/// Predictor lists of the block the engine is currently deciding: the
-/// merge list, and the AMVP list of reference `ref_idx`.
-#[derive(Debug, Clone, Copy)]
-struct Predictors {
-    x: usize,
-    y: usize,
-    log2: u8,
-    ref_idx: u8,
-    merge: MergeList,
-    amvp: [Mv; AMVP_CANDIDATES],
-}
-
-impl Predictors {
-    /// Whether these are the lists of `block` predicted from `ref_idx`.
-    fn of(&self, block: &Block, ref_idx: u8) -> bool {
-        (self.x, self.y, self.log2, self.ref_idx) == (block.x, block.y, block.log2_size(), ref_idx)
-    }
-}
-
-/// The predictor lists of the block being decided, one per reference
-/// index: the engine switches references within a block
-/// (`CodecBackend::select_reference`) and back, and each switch would
-/// otherwise derive the lists again.
-#[derive(Debug, Clone, Copy, Default)]
-struct PredictorCache {
-    entries: [Option<Predictors>; crate::collocated::MAX_REF_IDX],
-    /// The reference index last stored.
-    last: Option<u8>,
-}
-
-impl PredictorCache {
-    /// The lists of `block` for `ref_idx`, if cached.
-    fn get(&self, block: &Block, ref_idx: u8) -> Option<Predictors> {
-        self.entries[usize::from(ref_idx)].filter(|p| p.of(block, ref_idx))
-    }
-
-    /// As [`Self::get`], by reference.
-    fn get_ref(&self, block: &Block, ref_idx: u8) -> Option<&Predictors> {
-        self.entries[usize::from(ref_idx)]
-            .as_ref()
-            .filter(|p| p.of(block, ref_idx))
-    }
-
-    /// The lists last stored.
-    fn latest(&self) -> Option<Predictors> {
-        self.last.and_then(|r| self.entries[usize::from(r)])
-    }
-
-    /// Keep `p`; lists of another block are dropped.
-    fn set(&mut self, p: Predictors) {
-        for entry in &mut self.entries {
-            if entry.is_some_and(|e| (e.x, e.y, e.log2) != (p.x, p.y, p.log2)) {
-                *entry = None;
-            }
-        }
-        self.entries[usize::from(p.ref_idx)] = Some(p);
-        self.last = Some(p.ref_idx);
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-
-/// Frame-constant quantisation and decision weights. A plane has one QP;
-/// intra/inter dead zones and four transform sizes are prepared once.
-/// Exact bodycam/crowd P instruction savings:0.23%/0.33% at QP28/39.
-#[derive(Debug)]
-struct FrameQuantization {
-    lambda: f32,
-    sqrt_lambda: f32,
-    planes: [PlaneQuantization; 2],
-}
-
-#[derive(Debug)]
-struct PlaneQuantization {
-    qp: i32,
-    transforms: [[TransformQuantization; 4]; 2],
-    /// Largest orthonormal inter coefficient that quantises to zero
-    /// (`hevc.still_skip`'s zero test).
-    inter_zero_limit: f32,
-}
-
-#[derive(Debug, Clone)]
-struct TransformQuantization {
-    quantizer: HevcQuantizer,
-    /// The default scaling list's steps (`hevc.scaling_list`), `None` while
-    /// flat (also for 4x4 blocks, whose default list is flat, Table 7-5).
-    scaling: Option<Rc<HevcScaling>>,
-    zero_limit: u64,
-    pre_transform_sad_limit: u32,
-    column_zero_limit: u32,
-    /// Smallest level kept: 1 normally; past QP 51 the smallest level a
-    /// quantiser at the planned step (`headroom_step` times the coded one,
-    /// `FramePlan::lambda_scale`) would keep, `ceil((1 − rounding) ·
-    /// headroom_step)`.
-    planned_min_level: i32,
-}
-
-impl TransformQuantization {
-    /// Quantise `coeffs` into `levels` with the dead zone of the planned
-    /// step (past QP 51); returns the number of non-zero levels. The coding
-    /// path and the key-frame cost estimate share it, so decisions are
-    /// priced as blocks are coded.
-    fn quantize(&self, dsp: &Dsp, coeffs: &[i16], levels: &mut [i16]) -> u32 {
-        let nonzero = match self.scaling.as_deref() {
-            Some(scaling) => dsp.hevc_quantize_scaled(coeffs, &self.quantizer, scaling, levels),
-            None => dsp.hevc_quantize_from(coeffs, &self.quantizer, levels),
-        };
-        if self.planned_min_level > 1 && nonzero > 0 {
-            nc_encoder::apply_planned_dead_zone(levels, self.planned_min_level) as u32
-        } else {
-            nonzero
-        }
-    }
-
-    /// Scale `levels` into `scaled` (§8.6.3), under the scaling list if any.
-    fn dequantize(&self, dsp: &Dsp, levels: &[i16], scaled: &mut [i16]) {
-        match self.scaling.as_deref() {
-            Some(scaling) => dsp.hevc_dequantize_scaled(levels, &self.quantizer, scaling, scaled),
-            None => dsp.hevc_dequantize(levels, &self.quantizer, scaled),
-        }
-    }
-}
-
-impl FrameQuantization {
-    /// The quantisation of `params` at `qp` for a frame planned at its
-    /// coded quantizer (no λ headroom).
-    fn without_headroom(
-        qp: i32,
-        chroma_offset: i32,
-        rounding: [(i32, i32); 2],
-        params: &HevcParams,
-        scaling: Option<&DefaultScaling>,
-    ) -> Self {
-        Self::new(
-            qp,
-            chroma_offset,
-            rounding,
-            params.lambda_scale,
-            params.column_zero_scale,
-            params.pre_transform_zero_scale,
-            1.0,
-            scaling,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        qp: i32,
-        chroma_offset: i32,
-        rounding: [(i32, i32); 2],
-        lambda_scale: f32,
-        column_zero_scale: f32,
-        pre_transform_zero_scale: f32,
-        headroom_step: f32,
-        scaling: Option<&DefaultScaling>,
-    ) -> Self {
-        let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
-        Self {
-            lambda,
-            sqrt_lambda: lambda.sqrt(),
-            planes: [
-                (qp, rounding[0]),
-                (chroma_qp(qp + chroma_offset), rounding[1]),
-            ]
-            .map(|(qp, rounding)| PlaneQuantization {
-                qp,
-                inter_zero_limit: quant::orthonormal_zero_limit(qp, rounding.1),
-                transforms: std::array::from_fn(|intra| {
-                    let rounding = [rounding.1, rounding.0][intra];
-                    std::array::from_fn(|index| {
-                        let log2 = index as u8 + 2;
-                        let zero_limit = largest_zero_coefficient(qp, log2, rounding);
-                        let keep = 1.0 - rounding as f32 / ROUNDING_UNITS_PER_STEP;
-                        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
-                        TransformQuantization {
-                            planned_min_level: nc_encoder::planned_min_level(keep, headroom_step),
-                            column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
-                            scaling: scaling.and_then(|s| s.at(qp, intra != 0, log2)),
-                            quantizer,
-                            zero_limit,
-                            pre_transform_sad_limit: crate::transform::forward_zero_sad_limit(
-                                log2,
-                                if intra == 0 {
-                                    (zero_limit as f64 * f64::from(pre_transform_zero_scale)) as u64
-                                } else {
-                                    zero_limit
-                                },
-                            ),
-                        }
-                    })
-                }),
-            }),
-        }
-    }
-}
-
-/// The default scaling lists' steps (`hevc.scaling_list`) of every
-/// `qP % 6`, prediction and transform size, built once per stream: a
-/// step depends on the QP only through `qP % 6` (`quantScale`,
-/// `levelScale`).
-#[derive(Debug)]
-struct DefaultScaling {
-    /// By `qP % 6`, intra (0 inter, 1 intra) and `log2 − 2`; `None` where
-    /// the list is flat (4x4, Table 7-5).
-    steps: [[[Option<Rc<HevcScaling>>; 4]; 2]; QP_PERIOD],
-}
-
-/// QPs over which the quantiser step doubles (§8.6.3: `levelScale[qP % 6]`).
-const QP_PERIOD: usize = 6;
-
-impl DefaultScaling {
-    fn new() -> Self {
-        let lists = ScalingLists::default_lists();
-        Self {
-            steps: std::array::from_fn(|rem| {
-                std::array::from_fn(|intra| {
-                    std::array::from_fn(|index| {
-                        let log2 = index as u8 + 2;
-                        let weights = lists.factors(log2, default_matrix(intra != 0));
-                        weights.iter().any(|&m| m != nc_dsp::FLAT_WEIGHT).then(|| {
-                            // Only `qP % 6` matters to the steps; the
-                            // rounding is the caller's.
-                            let q = HevcQuantizer::new(rem as u8, log2, intra != 0);
-                            Rc::new(HevcScaling::new(&q, weights))
-                        })
-                    })
-                })
-            }),
-        }
-    }
-
-    /// The steps at `qp` of a `2^log2` block, if its list is not flat.
-    fn at(&self, qp: i32, intra: bool, log2: u8) -> Option<Rc<HevcScaling>> {
-        self.steps[qp as usize % QP_PERIOD][usize::from(intra)][usize::from(log2 - 2)].clone()
-    }
-}
-
-/// The `matrixId` of a default scaling list (§7.3.4: 0 intra luma, 3 inter
-/// luma). The default chroma lists equal the luma ones (Table 7-6 gives one
-/// list per prediction), so both planes take these.
-fn default_matrix(intra: bool) -> usize {
-    if intra {
-        INTRA_LUMA_MATRIX
-    } else {
-        INTER_LUMA_MATRIX
-    }
-}
-
-const INTRA_LUMA_MATRIX: usize = 0;
-const INTER_LUMA_MATRIX: usize = 3;
-
-/// The forward quantiser rounding offsets (`hevc.*_rounding`), intra and
-/// inter, for luma and for chroma.
-fn rounding_of(params: &HevcParams) -> [(i32, i32); 2] {
-    let intra = params.intra_rounding.round() as i32;
-    [
-        (intra, params.inter_rounding.round() as i32),
-        (intra, params.chroma_inter_rounding.round() as i32),
-    ]
-}
-
 /// The SAO components and their decision settings (`hevc.sao_*`).
 fn sao_components_of(params: &HevcParams) -> sao::Components {
     sao::Components {
@@ -464,62 +188,6 @@ fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
     } else {
         SliceKind::Predicted
     }
-}
-
-/// The per-picture slice type of a stream with B slices (`hevc.b_slice_*`):
-/// P pictures where bi-prediction did not pay in the last B picture.
-#[derive(Debug, Clone, Copy)]
-struct BSchedule {
-    min_share: f32,
-    retry: u32,
-    /// P pictures still to code before the next B picture.
-    p_left: u32,
-}
-
-impl BSchedule {
-    fn new(params: &HevcParams) -> Self {
-        let mut schedule = Self {
-            min_share: 0.0,
-            retry: 0,
-            p_left: 0,
-        };
-        schedule.configure(params);
-        schedule
-    }
-
-    fn configure(&mut self, params: &HevcParams) {
-        self.min_share = params.b_slice_min_share;
-        self.retry = params.b_slice_retry.round() as u32;
-    }
-
-    /// The next inter picture's slice type, for a stream coding `inter`.
-    fn slice(&self, inter: SliceKind) -> SliceKind {
-        if inter == SliceKind::Bi && self.p_left > 0 {
-            SliceKind::Predicted
-        } else {
-            inter
-        }
-    }
-
-    /// An inter picture of a B stream was committed as `slice`, with
-    /// `bi_share` of its inter area bi-predicted.
-    fn coded(&mut self, slice: SliceKind, bi_share: f32) {
-        if slice == SliceKind::Bi {
-            if bi_share < self.min_share {
-                self.p_left = self.retry;
-            }
-        } else {
-            self.p_left = self.p_left.saturating_sub(1);
-        }
-    }
-}
-
-/// List 1's AMVP list of one block and reference index.
-#[derive(Debug, Clone, Copy)]
-struct L1Amvp {
-    /// The block's `(x, y, log2)` and `ref_idx_l1`.
-    key: (usize, usize, u8, u8),
-    list: [Mv; AMVP_CANDIDATES],
 }
 
 fn still_skip_limit_scale(params: &HevcParams) -> f32 {
@@ -861,23 +529,6 @@ pub(super) enum Quantisation {
 /// HEVC §8.6.2 with flat scaling lists).
 const QSTEP_UNIT_QP: i32 = 4;
 
-/// The registered trellis controls (`nc_encoder::QuantParams`) and the
-/// search's buffers.
-#[derive(Debug)]
-struct TrellisQuant {
-    settings: TrellisSettings,
-    search: RefCell<TrellisQuantizer>,
-}
-
-impl TrellisQuant {
-    fn from_params(quant: &QuantParams) -> Option<Self> {
-        TrellisSettings::from_params(quant).map(|settings| Self {
-            settings,
-            search: RefCell::default(),
-        })
-    }
-}
-
 /// Where a transform block's prediction comes from, and so what an
 /// uncoded block's reconstruction needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -967,21 +618,6 @@ impl CodingTools {
             inter_tu_split_spread: params.inter_tu_split_spread,
             inter_tu_split_min_cost: params.inter_tu_split_min_cost,
         }
-    }
-}
-
-/// A confidence hint belongs to exactly one integer merge prediction.
-#[derive(Debug, Clone, Copy)]
-struct EarlyMergeHint {
-    frame_index: u64,
-    block: Block,
-    motion: Motion,
-    sse_per_sample: f32,
-}
-
-impl EarlyMergeHint {
-    fn matches(self, frame_index: u64, block: &Block, motion: Motion) -> bool {
-        self.frame_index == frame_index && self.block == *block && self.motion == motion
     }
 }
 
@@ -1244,1657 +880,341 @@ nc_encoder::param_group! {
     }
 }
 
-impl CodecBackend for HevcBackend {
-    type LeafChoices = ();
-
-    // A long-held second reference widens the POC LSBs to 16 bits
-    // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
-    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
-    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
-        self.sao_outcome
-            .frame()
-            .map(|outcome| (nc_encoder::FilterTool::Sao, outcome))
-            .into_iter()
-            .collect()
-    }
-
-    // λ and the zero-residual bounds follow the planned step (`begin_frame`).
-    // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
-    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
-    // cu_qp_delta (§7.3.8.14), one per CTB quantization group.
-    const SUPPORTS_BLOCK_QP: bool = true;
-    const BLOCK_QP_LOG2: u8 = LOG2_CTB as u8;
-
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
-    /// The `hevc.*` heuristics are re-read per frame (`set_frame_params`),
-    /// so frames nothing references can run cheaper ones
-    /// (`nonbase.hevc.*`, `decision.nonbase_disposable_only`).
-    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
-    /// Parameter-set syntax (SPS/PPS: transform sizes and depths, chroma QP
-    /// and deblocking offsets) and key-frame settings, read once.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
-        "hevc.max_transform_log2",
-        "hevc.scaling_list",
-        "hevc.tu16_chroma_concentration",
-        "hevc.chroma_qp_offset",
-        "hevc.chroma_qp_offset_coarse",
-        "hevc.chroma_qp_offset_coarse_start",
-        "hevc.chroma_qp_offset_coarse_end",
-        "hevc.deblock_beta_offset",
-        "hevc.deblock_tc_offset",
-        "hevc.key_qp_offset_delta",
-        "hevc.key_intra_coarse",
-        "hevc.intra_rd_candidates",
-        "hevc.intra_leaf_cost",
-        "hevc.intra_nxn",
-        "hevc.intra_tu_depth",
-        "hevc.intra_tu_split_spread",
-        "hevc.intra_tu_split_min_cost",
-        "hevc.inter_tu_split",
-        "hevc.inter_tu_split_min_cost",
-        "hevc.inter_tu_split_spread",
-        "hevc.trial_full_intra",
-    ];
-    /// Read per CU (`BlockSettings`); transform trees and `NxN` intra can only
-    /// be switched off, as the parameter sets allow them or not.
-    const SUPERBLOCK_PARAMS: &'static [&'static str] = &[
-        "hevc.inter_tu_split",
-        "hevc.inter_tu_split_spread",
-        "hevc.inter_tu_split_min_cost",
-        "hevc.intra_nxn",
-        "hevc.fast_forward16",
-        "hevc.fast_forward32",
-        "hevc.fast_forward32_columns",
-        "hevc.forward_zero_columns",
-        "hevc.partial_forward",
-        "hevc.column_zero_scale",
-        "hevc.pre_transform_zero_scale",
-        "hevc.shave_gap",
-        "hevc.early_merge_lambdas",
-        "hevc.coarse_inter_intra",
-        "hevc.inter_intra_dc_only",
-        "hevc.inter_intra_dc_only_max_log2",
-        "hevc.inter_intra_smooth",
-        "quant.trellis",
-        "quant.trellis_lambda_scale",
-    ];
-    /// `begin_frame` derives the picture from its plan; the collocated
-    /// motion and the slots' POCs are committed in `commit_frame`.
-    const RECODE: bool = true;
-    // Intra refresh: dirty-edge CUs keep to DC and TMVP is off under it
-    // (`slice_temporal_mvp_enabled_flag`, HEVC §7.4.7.1).
-    const INTRA_REFRESH: bool = true;
-    const NODE_TRIALS: bool = true;
-
-    /// Shared decision values for HEVC:
-    /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
-    ///   on every inter block adds to its gain (TRAIN 150f PSNR-YUV/VMAF v1
-    ///   BD vs the test alone -1.6%/-0.5%, +1.5% instructions).
-    /// - `codec_subpel_seed_lambdas` 0.05 (as HEVC Fast): skips NEW sub-pel
-    ///   refinement when the seed residual is already small. On Default,
-    ///   full TRAIN 150f +0.87%/+0.97% BD for -6.7% instructions (crowd09
-    ///   Q47 / city Q42): J = -3.1.
-    /// - `refine_cheap_vector` 1 (gate 0.05) and `codec_fullpel_probe` 1
-    ///   (now the engine defaults), as AV1's quality-first Default: under coherent camera motion the
-    ///   merge/AMVP predictor refined to sub-sample precision beats the
-    ///   source search vector. `J_real` 15-clip TRAIN (CBR ladder, 150f):
-    ///   quality -2.4% full / -2.5% low, pan -3.7%, worst-1% Y -3.3%, one
-    ///   clip worse (homes432 +0.2%), for +11% instructions (crowd09 / bc1
-    ///   Q42): BETTER at k 0.2. Fast keeps both off.
-    /// - sub-pel move margins 1.1: the legacy engine values, kept until a
-    ///   screen measures HEVC at the engine's 1.0.
-    /// - `planner.depth_removal_min_quantizer` 0.86: no depth removal at
-    ///   QP <= 43, so fine texture can split below 32x32. `J_real` TRAIN
-    ///   (18 clips incl. texture): BETTER, quality -1.7% full / -0.0% low,
-    ///   texture -2.1% / +1.4%, no guards, +3.1% instructions (crowd09 /
-    ///   bc1 Q42). Removal off at every QP lost the low half (+0.4%).
-    ///
-    /// See docs/handoff/hevc.md.
-    // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
-    // frame, a static per-position pattern as the standards' test conditions
-    // use, instead of scaling it by each frame's still-block share. Fixed QP,
-    // matched QP (nceval.fixedqp, two pool draws of 15 clips): J -1.1%
-    // [-2.1, +0.1] and -1.0% [-2.0, -0.2]; CPU unchanged.
-    // docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
-    // With it, the full mode decision against the unified plan's second
-    // reference (at full cadence strength every high-quality frame already
-    // carries it): two draws of 15-16 clips J -1.3% [-2.1, -0.6] and -1.7%
-    // [-3.0, -0.5]. The other HEVC presets pin the plan and the profile off.
-    //
-    // Under camera motion the key is 6 QP coarser (`rate.fixed_qp_moving_key`, now the engine default,
-    // engine `moving_camera.rs`): the profile's key, 15 QP finer than the P
-    // frames at a 10 s period, is inherited by a fixed camera's frames, not
-    // by a handheld or driving one's. Fixed QP, matched QP (nceval.fixedqp):
-    // the six worst VC-1K phone-call clips J -3.9 [-5.2, -2.7]; pool draw
-    // fixedqp-2026-11-18 quick (24 clips) -1.3 [-2.1, -0.6], adopt (45)
-    // -0.8 [-1.4, -0.4], one clip worse (+1.1 %) of the 23 that change;
-    // final (107) -0.8 [-1.0, -0.5]: pan -1.9, video call -1.9, bodycam
-    // -1.3, static +0.3 (`static_meva_hospital` +9.1 %, the worst of five
-    // clips worse). A long single key (450 f from a moving start): rate
-    // -6.0 %, P-frame PSNR unchanged. CBR is untouched. 12 coarser (x265's
-    // key offset): VC-1K -4.7, pool quick -1.2. HEVC Slow, Fast and Faster
+/// HEVC's values for shared engine parameters
+/// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
+/// this file, where the preset tools read them.
+const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // MC-confidence QP concentration on cadence base frames (e26b2447d), on
+    // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
+    // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
+    // faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 /
+    // +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold)
+    // takes it so the ladder has one band, medium to slower (owner,
+    // 2026-11-29: monotone on/off patterns; veryslow's break holds on both
+    // chips by over 0.3 against slower).
+    ("rate.base_mc_aq_qp", 4.0),
+    // Temporal-persistence QP concentration on non-initial keys (ec23bf15f),
+    // on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score
+    // -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15,
+    // -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster
+    // -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 /
+    // +0.01): one switch point (owner, 2026-11-29: monotone on/off
+    // patterns), on from medium to veryslow; faster and fast pin it off.
+    ("rate.key_aq_qp", 4.0),
+    // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in
+    // place of its 0.4, rising to 1.0 on fixed-camera scenes; the first key
+    // at 1.0. Timed front gate on the state above: medium dJ +0.34 %,
+    // dCPU -0.60 / -0.46 %, score +0.28 [+0.07, +0.52] / +0.29 [+0.10,
+    // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
+    // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
+    // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
+    // 0.85. The first key's setup is the engine's uniform one
+    // (docs/handoff/key-frame-size.md).
+    ("rate.key_cap_buffer", 0.7),
+    ("rate.key_cap_buffer_still", 1.0),
+    // Start-up QP cadence (period 8, base frames 6 QP finer, for the
+    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+    // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static
+    // -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7%
+    // (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse
+    // +0.27 dB against the 0.25 guard (coordinator: negligible, adopted);
+    // conference (adv12) BETTER -20.5%, worst-1% Y -5.6%, window flicker
+    // +0.12 dB, within the headroom below SVT-AV1 rtc. Long GOP (900 f,
+    // one key, CBR 300): chirla Y 37.66 -> 37.63 at -0.4% rate, pan_bdd
+    // 30.37 -> 30.40.
+    ("rate.cadence_startup_period", 8.0),
+    ("rate.cadence_startup_base_boost", 6.0),
+    ("rate.cadence_motion_gate", 1.0),
+    // The target as a ceiling over every key period (`rate.period_ceiling`,
+    // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+    // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+    // on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20%
+    // [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes
+    // unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per
+    // 1000 frames. (Before the quiet second: J -0.84%, static -3.4%,
+    // achieved/target max 1.008 -> 1.000.)
+    // Inert within one key period. The other HEVC presets pin it off.
+    ("rate.period_ceiling", 1.0),
+    // `rate.still_level_damping` (engine 0.5) off: its final-check (2026-11-19,
+    // 600 f, keys every 10 s) was J -0.36 % [-0.59, -0.14] with a pulse
+    // guard of +1.03 dB from a real loss on meva_hospital_g301 (75 kbps:
+    // key -0.93 dB, the 30 frames after it -1.42 dB, whole clip -0.19 dB).
+    ("rate.still_level_damping", 0.0),
+    // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
+    // times how still the scene is): its later frames inherit it. Pool levels,
+    // draw 2026-11-14: L1 -1.64% [-1.88, -0.28]; L2 -1.02% [-1.57, -0.52];
+    // 600-frame L3 (keys every 10 s) -0.42% [-0.90, -0.00], no guard; static
+    // -1.75%, crowd +0.07%, pan and lowlight unchanged; achieved/target max
+    // 0.993 -> 0.994; re-codes on the 22 static and crowd points 8.0 -> 10.6
+    // per 1000 frames. 6 QP (the other Defaults' value) trips the
+    // periodic-key pulse guard (+0.36 dB on draw 2026-11-14; landed on
+    // 2026-11-15 as a497b590 and reverted with the inheritance-sized key
+    // after the final-check showed HEVC keys pulsing at +1.61 dB).
+    // The other HEVC presets pin it off.
+    ("rate.key_still_boost", 4.0),
+    // The unified structure's reference plan (`structure.unified`,
+    // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
+    // (key, cadence base) also predict from the high-quality frame before
+    // them where the cadence strength is 0.75 or more. Build 78191a7a,
+    // pool levels of draw 2026-11-15: L1 -0.52% [-0.88, -0.19]; L2
+    // -0.35% [-0.66, -0.10]; L3 (ladder, 126 clips) J -0.33% [-0.62,
+    // -0.09], no guard; Jetson cycles +2.2% (lowlight +5.2, crowd +2.1,
+    // bodycam +0.2), instructions +1.6%. 600-frame final-check (27 clips,
+    // keys every 10 s): J -0.19% [-0.63, +0.25], no guard; crowd -1.2%,
+    // static -0.4%, lowlight +0.5%: a small gain. Landing conformance with it on:
+    // every stream bit-exact in HM, ffmpeg and ours. The other HEVC
+    // presets pin it off.
+    ("structure.unified", 1.0),
+    // The QP cadence at least as strong as the frames between measurably
+    // inherit the high-quality frame (`structure.inherited_depth`,
+    // `nc-encoder` `inheritance.rs`), beside the static share: it adds
+    // the cadence on moving content that inherits (pans, crowds) and
+    // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
+    // L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single
+    // point, 126 clips) J -1.33% [-2.74, -0.18], no guard (pan -3.4%,
+    // crowd -0.9%, lowlight -0.3%, static +0.1%, bodycam +0.3%, texture
+    // -7.1% on 4 clips, drone +1.7% on 3); 600-frame final (27 clips,
+    // keys every 10 s) J -0.49% [-0.74, -0.23], no guard. Jetson cycles
+    // -0.7% (instructions +0.4%). static_recovery passes; long single key
+    // (900 f): no drift, PSNR-Y per third +0.00 to +0.19 dB. A first
+    // version that gave unmeasured content the full cadence tripped the
+    // worst-1% guards on pans (`docs/handoff/unified-structure.md` 13.4).
+    // The other HEVC presets pin it off.
+    ("structure.inherited_depth", 1.0),
+    ("decision.intra_gate_variance", 0.0),
+    // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per
+    // sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was
+    // `hevc.intra_nxn_min_cost`). 2 vs 0 (with planned keys and intra
+    // depth 2): key-frame BD-YUV -7.61% vs -7.67% (6 clips, frame 0,
+    // QP 22-37) for -11% key instructions (crowd09 QP 42: 1184M ->
+    // 1049M). HEVC Slower pins 1, Veryslow 0.
+    ("decision.intra_split_lambdas", 2.0),
+    // Sub-sample refinement without its early exits (seed residual,
+    // negligible skip residual, cheap-vector residual): each skips
+    // refining blocks whose residual looked small, where HEVC's exact
+    // 8-tap ranking still finds better quarter-sample vectors. Fixed QP
+    // (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for
+    // +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw
+    // 2026-11-15): L1 J -0.93% [-1.28, -0.28] n 24, L2 -0.02% [-0.42,
+    // +0.40] n 48, L3 (600 f, ladder) -0.56% [-0.85, -0.30] n 27 BETTER,
+    // no guard. HEVC Fast and Faster pin the old values.
+    ("decision.codec_subpel_seed_lambdas", 0.0),
+    ("decision.skip_no_refine_lambdas", 0.0),
+    ("decision.refine_cheap_min_lambdas", 0.0),
+    ("decision.subpel_move_bias", 1.1),
+    ("decision.subpel_move_bias_nonzero", 1.1),
+    ("decision.subpel_fractional_bias", 1.1),
+    ("planner.depth_removal_min_quantizer", 0.86),
+    // Directional P-frame intra estimate (`decision.intra_directional`,
+    // engine `intra_estimate.rs`) with this backend's SATD fallback
+    // (`inter_fallback`), estimated only where DC intra costs under 2x
+    // inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4%
+    // full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18
+    // clips worse (lowlight_city_night +1.1%), no guard, periodic-key
+    // pulse -0.04 dB. Fixed QP 60 f (QP 41-51): Riverbed -4.3% PSNR-YUV
+    // / -3.4% VMAF, ParkJoy -1.0%, TreesAndGrass -0.3%. CPU: cost-clip P
+    // frames +1.8% mid / +1.4% hi, key frames 0. HEVC Fast keeps it off
+    // (its small P-frame intra CUs are DC only). docs/handoff/h264.md,
+    // "P-frame intra: directional estimate".
+    ("decision.intra_directional", 1.0),
+    ("decision.intra_directional_dc_ratio", 2.0),
+    // Tuned jointly (eval/nceval/tune_pool.py, study
+    // hevc-default-eq2-2026-11-11, equal x86 CPU): coarser quantiser
+    // rounding, a higher planner lambda with a cheaper split, less TU16
+    // chroma concentration. Study clips J -1.51%, fresh clips -0.94%,
+    // L3 of the study's draw -0.98% [-1.52, -0.49] (overfit gap +0.53);
+    // re-checked at head 7fd52f29 on the disjoint L3 (79 clips,
+    // single-point) J -0.89% [-1.43, -0.40], L2 (ladder) -0.60%, no
+    // guard; CPU x86 -2.0%, Jetson cycles -0.3%. HEVC Fast and Faster
+    // pin the previous values they do not set.
+    ("hevc.inter_rounding", 109.0),
+    ("hevc.intra_rounding", 209.0),
+    ("planner.lambda_scale", 2.581_25),
+    ("planner.split_rate_factor", 2.262_5),
+    // The zero-trial split selector at half its fitted shift (engine
+    // `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP
+    // J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%):
+    // L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER,
+    // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. The
+    // other HEVC presets pin it off until screened on their own.
+    ("planner.split_selector", 1.0),
+    ("planner.split_selector_scale", 0.5),
+    // The diffuse-chroma TU16 heuristic off: it predates the RD inter
+    // transform tree (`inter_tree.rs`), which now decides 32x32 against
+    // 16x16 by cost; forcing the split made 26-48 % of the inter transform
+    // area 16x16 on VC-1K phone calls (x265: 3-7 %). Six worst VC-1K
+    // clips (fixed QP) J -1.5 [-1.9, -1.1]; instructions -0.1 to -2.7 %.
+    // Pool (CBR, k 0.1, dCPU -1, draw 2026-11-19, head 3db6e2c1): L1
+    // -1.45 % [-1.99, -0.95], L2 -0.57 % [-1.31, +0.09] (drone +3.35),
+    // L3 -0.31 % [-0.69, +0.06] BETTER, no guard (videocall -1.57, drone
+    // +2.53, static +0.23); final-check (600 f, 36 clips) -0.68 % [-0.97,
+    // -0.38], no guard. docs/handoff/hevc.md "VC-1K phone video calls".
+    // Fast and Faster pin 0.5, Slow 0.35 (not screened).
+    ("hevc.tu16_chroma_concentration", 0.0),
+    // Four merge candidates (MaxNumMergeCand, `mvpred.rs`) and no depth
+    // removal (16x16 and 8x8 always on offer to the planner). What they
+    // add: the third spatial candidate and TMVP for skip and merge, and
+    // planned splits the motion-search costs had ruled out. Fixed QP,
+    // matched QP (nceval.fixedqp, 15 pool clips): merge 4 J -1.7%
+    // [-2.0, -1.0] (3: -1.3%, 5: -1.7%), no depth removal -0.4%. CPU: x86
+    // P instructions +2.2%, Jetson cycles +1.7%. Adoption screen (k 0.1,
+    // dCPU 2.2, the day's pool draw): L2 J -1.12% [-1.53, -0.75], L3
+    // (full ladder) BETTER, J -1.01% [-1.34, -0.72] (n 126, L2+L3
+    // pooled), no guard. docs/analysis/fixed-qp-gap-2026-11-14.md.
+    // HEVC Fast and Faster pin the old values. No depth removal is the
+    // engine default since 2026-11-15.
+    ("hevc.merge_candidates", 4.0),
+    // Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an
+    // intra leaf (not pre-analysis static) that beat inter by under 0.1
+    // λ per sample is also coded at merge candidate 0, and the cheaper
+    // coded CU (all planes) is kept; trial intra takes the full search.
+    // The shadow RD log found intra -> inter worth 1.2 % of the coded
+    // cost on the six worst VC-1K clips, 69 % of it within 0.05 λ.
+    // Worst six (fixed QP, matched QP) J -2.1 [-2.6, -1.7] (VMAF -3.2);
+    // instructions (QP 36, 30 f: Johnny / KristenAndSara /
+    // WestWindEasy / ControlledBurn) +0.5 / +1.0 / +6.8 / +3.3 %. Pool
+    // (draw 2026-11-19, k 0.1, dCPU 2.8): L1 -1.52 %, L2 -1.23 %, L3
+    // (single point, n 108) -1.00 % [-1.39, -0.61]; the periodic-key
+    // pulse guard (+0.56 dB, external_otw_square_native) comes from a
+    // better key (rate control gave it more bits: key +2.9 dB, P frames
+    // before and after it better). final-check (36 clips, 600 f, keys
+    // every 10 s) J -0.80 % [-0.96, -0.64], no guard.
+    // docs/handoff/hevc.md "VC-1K: shadow
+    // RD ceiling and whole-CU pricing". The other HEVC presets pin it off.
+    ("decision.cu_price_intra_lambdas", 0.1),
+    // SAO decisions from every second row's statistics (the registered
+    // 4 samples a quarter): edge classes and offsets fit the CTB better.
+    // Fixed QP (draw fixedqp-2026-11-21, 23 clips) J -1.0 % [-1.2,
+    // -0.6] at +2.6 % P instructions (every row: -1.2 % at +7.9 %);
+    // whole encode (chart timing commands, callgrind) +2.75 %. Quick
+    // (k 0.1) L1 -0.75 % [-1.22, -0.28], probe -0.36 %; nceval.train
+    // (k 0.1): L3 (n 108) -0.43 % [-0.68, -0.19] BETTER, final-check
+    // (n 34, 600 f) -0.94 % [-1.11, -0.65] BETTER, no guard
+    // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
+    // Slow sets 1.
+    ("hevc.sao_stats_row_step", 2.0),
+    // P-frame CTUs whose CUs are all skipped (they copy filtered
+    // reference samples) keep SAO off without gathering statistics, as
+    // Fast and Faster do: the SAO decision is 6-7 % of the encode
+    // (callgrind, crowd / static 720p) and these CTUs rarely take it.
+    // Fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5
+    // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
+    // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
+    // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
+    // (docs/analysis/unused-tools-2026-11-21.md); Veryslow too (k 0:
+    // docs/handoff/filter-effort.md).
+    ("hevc.sao_skip_unchanged", 1.0),
+    // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
+    // P frames, CTUs coded as skip over at least 3/4 of their area keep SAO
+    // off without statistics (each CTU refreshed every 8 frames). HEVC
+    // reason: its SAO is wired to the gate (with VVC's SAO and ALF).
+    // nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.17 % [-0.44,
+    // +0.09] BETTER, final-check (n 34) -0.01 % [-0.15, +0.19] AMBIGUOUS;
+    // whole encode cycles Graviton3 -0.34 %, Graviton4 -0.48 %, Zen 5
+    // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
+    // Slower and Veryslow pin 0.
+    ("filter.usage_quiet_share", 0.75),
+    // Periodic keys planned 2 QP units finer than the inter level, adopted
+    // with the key-frame RD partition search (3ebca4466). The search itself
+    // is off at medium (reverted 2026-11-22): on the published front's chart
+    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
+    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
+    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
+    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
+    // and stays (coordinator decision); a screen of it alone is queued.
+    ("rate.key_level_finer", 2.0),
+    // The key-frame RD partition search in its cheap form: only nodes whose
+    // key-plan margin is under 1.85 try the alternative (margin gate,
+    // depths one level either way). Found by a long-window tune study at
+    // two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300,
+    // keys every 5 s at 1 in 150; front k), judged held out (long-window L3
+    // at 1 key in 150 and in 300 frames, CPU per share on Graviton 3/4 and
+    // Zen 5 at the rung's front k): J -0.68 % [-1.26, -0.10] at 1/150, -0.25 % [-0.64, +0.25] at 1/300, mean -0.47 % [-0.82, -0.08] BETTER (n 68), CPU +1.89 / +0.93 %. Fast and faster pin it off;
+    // slow and slower search more (margins 1.1-1.5), so the ladder stays
+    // monotonic. The margin narrowed to 1.3 in the timed front gate replay
+    // (2026-11-29, a repair of 3d8150112, which turned the search off: score
+    // +0.02 / +0.03): on the R2 first key, dJ -0.30 %, dCPU -0.12 / -0.28 %,
+    // score -0.31 [-0.78, +0.05] (c8i) / -0.33 [-0.79, +0.03] (c8g), k 0.106.
+    ("planner.key_rd_split", 1.0),
+    ("planner.key_rd_margin", 1.3),
+    // Motion and sub-pel exits as linear threshold shifts (G2,
+    // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
+    // exits looser on non-base frames, zero-vector seeds and noisy
+    // sources, base frames slightly stricter. Tuned for HEVC medium on
+    // 600 f windows (trial hevc_600f_t15); other codecs: AV1 medium's
+    // tuned point was flat (held-out L3 +0.01 %, 600 f -0.05 %). Judged
+    // at the front slope k 0.1827, with Zen 5 cycles (Graviton 4 saves
+    // more: -2.32 / -1.65 %): CPU 1/150 -1.96 %, 1/300 -1.19 %; final
+    // check (2026-11-22 draw) 1/150 J -0.42 % [-0.65, -0.19] (n 39),
+    // 1/300 J -0.27 % [-0.54, -0.01] (n 29); L3 150 f J -0.40 %
+    // [-0.68, -0.13] (n 108); quality alone -0.06 / -0.05 / -0.04 %; key
+    // pulse guarded <= +0.03 dB. Fast, Faster, Slow, Slower and Veryslow
     // pin 0 (not screened).
-    // docs/handoff/hevc.md "VC-1K phone video calls".
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
-        ("rate.cadence_static_scaling", 0.0),
-        ("refs.second_full", 1.0),
-    ];
-
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // MC-confidence QP concentration on cadence base frames (e26b2447d), on
-        // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
-        // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
-        // faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 /
-        // +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold)
-        // takes it so the ladder has one band, medium to slower (owner,
-        // 2026-11-29: monotone on/off patterns; veryslow's break holds on both
-        // chips by over 0.3 against slower).
-        ("rate.base_mc_aq_qp", 4.0),
-        // Temporal-persistence QP concentration on non-initial keys (ec23bf15f),
-        // on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score
-        // -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15,
-        // -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster
-        // -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 /
-        // +0.01): one switch point (owner, 2026-11-29: monotone on/off
-        // patterns), on from medium to veryslow; faster and fast pin it off.
-        ("rate.key_aq_qp", 4.0),
-        // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in
-        // place of its 0.4, rising to 1.0 on fixed-camera scenes; the first key
-        // at 1.0. Timed front gate on the state above: medium dJ +0.34 %,
-        // dCPU -0.60 / -0.46 %, score +0.28 [+0.07, +0.52] / +0.29 [+0.10,
-        // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
-        // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
-        // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
-        // 0.85. The first key's setup is the engine's uniform one
-        // (docs/handoff/key-frame-size.md).
-        ("rate.key_cap_buffer", 0.7),
-        ("rate.key_cap_buffer_still", 1.0),
-        // Start-up QP cadence (period 8, base frames 6 QP finer, for the
-        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-        // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static
-        // -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7%
-        // (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse
-        // +0.27 dB against the 0.25 guard (coordinator: negligible, adopted);
-        // conference (adv12) BETTER -20.5%, worst-1% Y -5.6%, window flicker
-        // +0.12 dB, within the headroom below SVT-AV1 rtc. Long GOP (900 f,
-        // one key, CBR 300): chirla Y 37.66 -> 37.63 at -0.4% rate, pan_bdd
-        // 30.37 -> 30.40.
-        ("rate.cadence_startup_period", 8.0),
-        ("rate.cadence_startup_base_boost", 6.0),
-        ("rate.cadence_motion_gate", 1.0),
-        // The target as a ceiling over every key period (`rate.period_ceiling`,
-        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
-        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
-        // on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20%
-        // [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes
-        // unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per
-        // 1000 frames. (Before the quiet second: J -0.84%, static -3.4%,
-        // achieved/target max 1.008 -> 1.000.)
-        // Inert within one key period. The other HEVC presets pin it off.
-        ("rate.period_ceiling", 1.0),
-        // `rate.still_level_damping` (engine 0.5) off: its final-check (2026-11-19,
-        // 600 f, keys every 10 s) was J -0.36 % [-0.59, -0.14] with a pulse
-        // guard of +1.03 dB from a real loss on meva_hospital_g301 (75 kbps:
-        // key -0.93 dB, the 30 frames after it -1.42 dB, whole clip -0.19 dB).
-        ("rate.still_level_damping", 0.0),
-        // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
-        // times how still the scene is): its later frames inherit it. Pool levels,
-        // draw 2026-11-14: L1 -1.64% [-1.88, -0.28]; L2 -1.02% [-1.57, -0.52];
-        // 600-frame L3 (keys every 10 s) -0.42% [-0.90, -0.00], no guard; static
-        // -1.75%, crowd +0.07%, pan and lowlight unchanged; achieved/target max
-        // 0.993 -> 0.994; re-codes on the 22 static and crowd points 8.0 -> 10.6
-        // per 1000 frames. 6 QP (the other Defaults' value) trips the
-        // periodic-key pulse guard (+0.36 dB on draw 2026-11-14; landed on
-        // 2026-11-15 as a497b590 and reverted with the inheritance-sized key
-        // after the final-check showed HEVC keys pulsing at +1.61 dB).
-        // The other HEVC presets pin it off.
-        ("rate.key_still_boost", 4.0),
-        // The unified structure's reference plan (`structure.unified`,
-        // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
-        // (key, cadence base) also predict from the high-quality frame before
-        // them where the cadence strength is 0.75 or more. Build 78191a7a,
-        // pool levels of draw 2026-11-15: L1 -0.52% [-0.88, -0.19]; L2
-        // -0.35% [-0.66, -0.10]; L3 (ladder, 126 clips) J -0.33% [-0.62,
-        // -0.09], no guard; Jetson cycles +2.2% (lowlight +5.2, crowd +2.1,
-        // bodycam +0.2), instructions +1.6%. 600-frame final-check (27 clips,
-        // keys every 10 s): J -0.19% [-0.63, +0.25], no guard; crowd -1.2%,
-        // static -0.4%, lowlight +0.5%: a small gain. Landing conformance with it on:
-        // every stream bit-exact in HM, ffmpeg and ours. The other HEVC
-        // presets pin it off.
-        ("structure.unified", 1.0),
-        // The QP cadence at least as strong as the frames between measurably
-        // inherit the high-quality frame (`structure.inherited_depth`,
-        // `nc-encoder` `inheritance.rs`), beside the static share: it adds
-        // the cadence on moving content that inherits (pans, crowds) and
-        // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
-        // L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single
-        // point, 126 clips) J -1.33% [-2.74, -0.18], no guard (pan -3.4%,
-        // crowd -0.9%, lowlight -0.3%, static +0.1%, bodycam +0.3%, texture
-        // -7.1% on 4 clips, drone +1.7% on 3); 600-frame final (27 clips,
-        // keys every 10 s) J -0.49% [-0.74, -0.23], no guard. Jetson cycles
-        // -0.7% (instructions +0.4%). static_recovery passes; long single key
-        // (900 f): no drift, PSNR-Y per third +0.00 to +0.19 dB. A first
-        // version that gave unmeasured content the full cadence tripped the
-        // worst-1% guards on pans (`docs/handoff/unified-structure.md` 13.4).
-        // The other HEVC presets pin it off.
-        ("structure.inherited_depth", 1.0),
-        ("decision.intra_gate_variance", 0.0),
-        // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per
-        // sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was
-        // `hevc.intra_nxn_min_cost`). 2 vs 0 (with planned keys and intra
-        // depth 2): key-frame BD-YUV -7.61% vs -7.67% (6 clips, frame 0,
-        // QP 22-37) for -11% key instructions (crowd09 QP 42: 1184M ->
-        // 1049M). HEVC Slower pins 1, Veryslow 0.
-        ("decision.intra_split_lambdas", 2.0),
-        // Sub-sample refinement without its early exits (seed residual,
-        // negligible skip residual, cheap-vector residual): each skips
-        // refining blocks whose residual looked small, where HEVC's exact
-        // 8-tap ranking still finds better quarter-sample vectors. Fixed QP
-        // (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for
-        // +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw
-        // 2026-11-15): L1 J -0.93% [-1.28, -0.28] n 24, L2 -0.02% [-0.42,
-        // +0.40] n 48, L3 (600 f, ladder) -0.56% [-0.85, -0.30] n 27 BETTER,
-        // no guard. HEVC Fast and Faster pin the old values.
-        ("decision.codec_subpel_seed_lambdas", 0.0),
-        ("decision.skip_no_refine_lambdas", 0.0),
-        ("decision.refine_cheap_min_lambdas", 0.0),
-        ("decision.subpel_move_bias", 1.1),
-        ("decision.subpel_move_bias_nonzero", 1.1),
-        ("decision.subpel_fractional_bias", 1.1),
-        ("planner.depth_removal_min_quantizer", 0.86),
-        // Directional P-frame intra estimate (`decision.intra_directional`,
-        // engine `intra_estimate.rs`) with this backend's SATD fallback
-        // (`inter_fallback`), estimated only where DC intra costs under 2x
-        // inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4%
-        // full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18
-        // clips worse (lowlight_city_night +1.1%), no guard, periodic-key
-        // pulse -0.04 dB. Fixed QP 60 f (QP 41-51): Riverbed -4.3% PSNR-YUV
-        // / -3.4% VMAF, ParkJoy -1.0%, TreesAndGrass -0.3%. CPU: cost-clip P
-        // frames +1.8% mid / +1.4% hi, key frames 0. HEVC Fast keeps it off
-        // (its small P-frame intra CUs are DC only). docs/handoff/h264.md,
-        // "P-frame intra: directional estimate".
-        ("decision.intra_directional", 1.0),
-        ("decision.intra_directional_dc_ratio", 2.0),
-        // Tuned jointly (eval/nceval/tune_pool.py, study
-        // hevc-default-eq2-2026-11-11, equal x86 CPU): coarser quantiser
-        // rounding, a higher planner lambda with a cheaper split, less TU16
-        // chroma concentration. Study clips J -1.51%, fresh clips -0.94%,
-        // L3 of the study's draw -0.98% [-1.52, -0.49] (overfit gap +0.53);
-        // re-checked at head 7fd52f29 on the disjoint L3 (79 clips,
-        // single-point) J -0.89% [-1.43, -0.40], L2 (ladder) -0.60%, no
-        // guard; CPU x86 -2.0%, Jetson cycles -0.3%. HEVC Fast and Faster
-        // pin the previous values they do not set.
-        ("hevc.inter_rounding", 109.0),
-        ("hevc.intra_rounding", 209.0),
-        ("planner.lambda_scale", 2.581_25),
-        ("planner.split_rate_factor", 2.262_5),
-        // The zero-trial split selector at half its fitted shift (engine
-        // `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP
-        // J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%):
-        // L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER,
-        // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. The
-        // other HEVC presets pin it off until screened on their own.
-        ("planner.split_selector", 1.0),
-        ("planner.split_selector_scale", 0.5),
-        // The diffuse-chroma TU16 heuristic off: it predates the RD inter
-        // transform tree (`inter_tree.rs`), which now decides 32x32 against
-        // 16x16 by cost; forcing the split made 26-48 % of the inter transform
-        // area 16x16 on VC-1K phone calls (x265: 3-7 %). Six worst VC-1K
-        // clips (fixed QP) J -1.5 [-1.9, -1.1]; instructions -0.1 to -2.7 %.
-        // Pool (CBR, k 0.1, dCPU -1, draw 2026-11-19, head 3db6e2c1): L1
-        // -1.45 % [-1.99, -0.95], L2 -0.57 % [-1.31, +0.09] (drone +3.35),
-        // L3 -0.31 % [-0.69, +0.06] BETTER, no guard (videocall -1.57, drone
-        // +2.53, static +0.23); final-check (600 f, 36 clips) -0.68 % [-0.97,
-        // -0.38], no guard. docs/handoff/hevc.md "VC-1K phone video calls".
-        // Fast and Faster pin 0.5, Slow 0.35 (not screened).
-        ("hevc.tu16_chroma_concentration", 0.0),
-        // Four merge candidates (MaxNumMergeCand, `mvpred.rs`) and no depth
-        // removal (16x16 and 8x8 always on offer to the planner). What they
-        // add: the third spatial candidate and TMVP for skip and merge, and
-        // planned splits the motion-search costs had ruled out. Fixed QP,
-        // matched QP (nceval.fixedqp, 15 pool clips): merge 4 J -1.7%
-        // [-2.0, -1.0] (3: -1.3%, 5: -1.7%), no depth removal -0.4%. CPU: x86
-        // P instructions +2.2%, Jetson cycles +1.7%. Adoption screen (k 0.1,
-        // dCPU 2.2, the day's pool draw): L2 J -1.12% [-1.53, -0.75], L3
-        // (full ladder) BETTER, J -1.01% [-1.34, -0.72] (n 126, L2+L3
-        // pooled), no guard. docs/analysis/fixed-qp-gap-2026-11-14.md.
-        // HEVC Fast and Faster pin the old values. No depth removal is the
-        // engine default since 2026-11-15.
-        ("hevc.merge_candidates", 4.0),
-        // Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an
-        // intra leaf (not pre-analysis static) that beat inter by under 0.1
-        // λ per sample is also coded at merge candidate 0, and the cheaper
-        // coded CU (all planes) is kept; trial intra takes the full search.
-        // The shadow RD log found intra -> inter worth 1.2 % of the coded
-        // cost on the six worst VC-1K clips, 69 % of it within 0.05 λ.
-        // Worst six (fixed QP, matched QP) J -2.1 [-2.6, -1.7] (VMAF -3.2);
-        // instructions (QP 36, 30 f: Johnny / KristenAndSara /
-        // WestWindEasy / ControlledBurn) +0.5 / +1.0 / +6.8 / +3.3 %. Pool
-        // (draw 2026-11-19, k 0.1, dCPU 2.8): L1 -1.52 %, L2 -1.23 %, L3
-        // (single point, n 108) -1.00 % [-1.39, -0.61]; the periodic-key
-        // pulse guard (+0.56 dB, external_otw_square_native) comes from a
-        // better key (rate control gave it more bits: key +2.9 dB, P frames
-        // before and after it better). final-check (36 clips, 600 f, keys
-        // every 10 s) J -0.80 % [-0.96, -0.64], no guard.
-        // docs/handoff/hevc.md "VC-1K: shadow
-        // RD ceiling and whole-CU pricing". The other HEVC presets pin it off.
-        ("decision.cu_price_intra_lambdas", 0.1),
-        // SAO decisions from every second row's statistics (the registered
-        // 4 samples a quarter): edge classes and offsets fit the CTB better.
-        // Fixed QP (draw fixedqp-2026-11-21, 23 clips) J -1.0 % [-1.2,
-        // -0.6] at +2.6 % P instructions (every row: -1.2 % at +7.9 %);
-        // whole encode (chart timing commands, callgrind) +2.75 %. Quick
-        // (k 0.1) L1 -0.75 % [-1.22, -0.28], probe -0.36 %; nceval.train
-        // (k 0.1): L3 (n 108) -0.43 % [-0.68, -0.19] BETTER, final-check
-        // (n 34, 600 f) -0.94 % [-1.11, -0.65] BETTER, no guard
-        // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
-        // Slow sets 1.
-        ("hevc.sao_stats_row_step", 2.0),
-        // P-frame CTUs whose CUs are all skipped (they copy filtered
-        // reference samples) keep SAO off without gathering statistics, as
-        // Fast and Faster do: the SAO decision is 6-7 % of the encode
-        // (callgrind, crowd / static 720p) and these CTUs rarely take it.
-        // Fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5
-        // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
-        // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
-        // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
-        // (docs/analysis/unused-tools-2026-11-21.md); Veryslow too (k 0:
-        // docs/handoff/filter-effort.md).
-        ("hevc.sao_skip_unchanged", 1.0),
-        // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
-        // P frames, CTUs coded as skip over at least 3/4 of their area keep SAO
-        // off without statistics (each CTU refreshed every 8 frames). HEVC
-        // reason: its SAO is wired to the gate (with VVC's SAO and ALF).
-        // nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.17 % [-0.44,
-        // +0.09] BETTER, final-check (n 34) -0.01 % [-0.15, +0.19] AMBIGUOUS;
-        // whole encode cycles Graviton3 -0.34 %, Graviton4 -0.48 %, Zen 5
-        // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
-        // Slower and Veryslow pin 0.
-        ("filter.usage_quiet_share", 0.75),
-        // Periodic keys planned 2 QP units finer than the inter level, adopted
-        // with the key-frame RD partition search (3ebca4466). The search itself
-        // is off at medium (reverted 2026-11-22): on the published front's chart
-        // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-        // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-        // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-        // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-        // and stays (coordinator decision); a screen of it alone is queued.
-        ("rate.key_level_finer", 2.0),
-        // The key-frame RD partition search in its cheap form: only nodes whose
-        // key-plan margin is under 1.85 try the alternative (margin gate,
-        // depths one level either way). Found by a long-window tune study at
-        // two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300,
-        // keys every 5 s at 1 in 150; front k), judged held out (long-window L3
-        // at 1 key in 150 and in 300 frames, CPU per share on Graviton 3/4 and
-        // Zen 5 at the rung's front k): J -0.68 % [-1.26, -0.10] at 1/150, -0.25 % [-0.64, +0.25] at 1/300, mean -0.47 % [-0.82, -0.08] BETTER (n 68), CPU +1.89 / +0.93 %. Fast and faster pin it off;
-        // slow and slower search more (margins 1.1-1.5), so the ladder stays
-        // monotonic. The margin narrowed to 1.3 in the timed front gate replay
-        // (2026-11-29, a repair of 3d8150112, which turned the search off: score
-        // +0.02 / +0.03): on the R2 first key, dJ -0.30 %, dCPU -0.12 / -0.28 %,
-        // score -0.31 [-0.78, +0.05] (c8i) / -0.33 [-0.79, +0.03] (c8g), k 0.106.
-        ("planner.key_rd_split", 1.0),
-        ("planner.key_rd_margin", 1.3),
-        // Motion and sub-pel exits as linear threshold shifts (G2,
-        // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
-        // exits looser on non-base frames, zero-vector seeds and noisy
-        // sources, base frames slightly stricter. Tuned for HEVC medium on
-        // 600 f windows (trial hevc_600f_t15); other codecs: AV1 medium's
-        // tuned point was flat (held-out L3 +0.01 %, 600 f -0.05 %). Judged
-        // at the front slope k 0.1827, with Zen 5 cycles (Graviton 4 saves
-        // more: -2.32 / -1.65 %): CPU 1/150 -1.96 %, 1/300 -1.19 %; final
-        // check (2026-11-22 draw) 1/150 J -0.42 % [-0.65, -0.19] (n 39),
-        // 1/300 J -0.27 % [-0.54, -0.01] (n 29); L3 150 f J -0.40 %
-        // [-0.68, -0.13] (n 108); quality alone -0.06 / -0.05 / -0.04 %; key
-        // pulse guarded <= +0.03 dB. Fast, Faster, Slow, Slower and Veryslow
-        // pin 0 (not screened).
-        ("analysis.window_exit_shift_bias", -0.103_662),
-        ("analysis.window_exit_shift_lambda", -0.291_233),
-        ("analysis.window_exit_shift_noise", 0.394_298),
-        ("analysis.window_exit_shift_nonbase", 0.444_587),
-        ("analysis.zero_gate_shift_bias", -0.020_961_7),
-        ("analysis.zero_gate_shift_lambda", 0.233_67),
-        ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
-        ("analysis.zero_gate_shift_noise", -0.521_622),
-        ("analysis.zero_gate_shift_nonbase", 0.749_672),
-        ("decision.skip_no_refine_shift_bias", 0.049_152_1),
-        ("decision.skip_no_refine_shift_lambda", -0.042_977_6),
-        ("decision.skip_no_refine_shift_noise", 0.021_140_3),
-        ("decision.skip_no_refine_shift_nonbase", -0.056_853_5),
-        ("decision.subpel_seed_shift_bias", -0.015_777_7),
-        ("decision.subpel_seed_shift_lambda", -0.028_532),
-        ("decision.subpel_seed_shift_noise", 0.011_911_3),
-        ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
-        ("decision.subpel_seed_shift_size", -0.005_502_83),
-        ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
-        // 8x8 inter CUs where finer motion pays (`fine_floor.rs`, keyed on the motion
-        // search's own evidence): per superblock the floor is 8x8 where the 8x8 vectors' SAD
-        // is at least 5 % under the 16x16 vectors' (motion gain 1, bias -0.05), less the
-        // camera's motion (camera -1: a moving camera keeps 16x16), else 16x16. The 11-24 gate
-        // on camera motion and static share opened on every fixed camera, so still scenes and
-        // phone calls lost (slower, 63 clips: +0.54 upper bound; otw399 +4.6 %, vc1k +3.4..+4.0 %)
-        // beside the crowd and surveillance gains; the motion gain separates them
-        // (docs/analysis/salvage-review-2026-11-29.md). Adoption screens on families the
-        // failed screen did not code (draw 2026-11-29, both chips, score dJ + k dCPU):
-        // medium (61 clips, k 0.106) dJ -1.25 %, dCPU +3.10 / +2.83 %, -0.92 / -0.95, upper
-        // bound -0.41; slower (61 clips, k 0.097) dJ -1.76 %, dCPU +4.17 / +3.06 %,
-        // -1.36 / -1.47, upper bound -0.74. Slow, between them, takes it unscreened (monotone
-        // ladder); faster and fast pin the plain 16x16 floor (not screened), veryslow its
-        // ungated 8x8 floor.
-        ("planner.inter_min_log2", 3.0),
-        ("planner.fine_floor_bias", -0.05),
-        ("planner.fine_floor_motion_gain", 1.0),
-        ("planner.fine_floor_camera", -1.0),
-    ];
-
-    // A flat field-by-field initialisation of the backend's state.
-    #[allow(clippy::too_many_lines)]
-    fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
-        if !(QP_MIN..=QP_MAX).contains(&config.quantizer) {
-            return Err(ConfigError::Quantizer {
-                value: config.quantizer,
-                min: QP_MIN,
-                max: QP_MAX,
-            });
-        }
-        if !(LOG2_MIN_CB as u8..=MAX_BLOCK_LOG2).contains(&config.block_log2) {
-            return Err(ConfigError::BlockSize(config.block_log2));
-        }
-        let qp = config.quantizer as i32;
-        let params = HevcParams::from_overrides(&config.params);
-        let info = stream_info(config, &params);
-        let (width, height) = (info.width, info.height);
-        let rounding = rounding_of(&params);
-        let default_scaling = info.scaling_list.then(|| Rc::new(DefaultScaling::new()));
-        let frame_quantization = Box::new(FrameQuantization::without_headroom(
-            qp,
-            info.chroma_qp_offset,
-            rounding,
-            &params,
-            default_scaling.as_deref(),
-        ));
-        Ok(Self {
-            default_scaling,
-            info,
-            slice: SliceKind::Intra,
-            qp,
-            poc: 0,
-            key_index: 0,
-            sequence_sets: None,
-            idr: true,
-            frame_index: 0,
-            refresh: None,
-            scans: Scans::new(),
-            contexts: Contexts::for_slice(SliceKind::Intra, qp),
-            items: Vec::new(),
-            item_pricing: None,
-            sao: None,
-            sao_classes: Vec::new(),
-            pending_sao_classes: None,
-            sao_outcome: nc_encoder::OutcomeTracker::default(),
-            sao_rows: None,
-            sao_filter: sao::RowApply::default(),
-            sao_usage: None,
-            grid: Grid::new(width, height),
-            motion: MotionStore::new(
-                width,
-                height,
-                if info.kept_slot.is_kept() {
-                    long_term_slot(config.temporal_layers) + 1
-                } else {
-                    reference_slots(config.temporal_layers)
-                },
-            ),
-            references: FrameReferences::FLAT,
-            reference_list: ReferenceDistances::one(1),
-            active_ref: 0,
-            inter_slice: inter_slice_of(&config.params),
-            l1_amvp: None,
-            bi_first: Vec::new(),
-            slot_poc: [0; MAX_REFERENCE_SLOTS],
-            long_term_slot: long_term_slot(config.temporal_layers),
-            long_term_poc: None,
-            next_cu: 0,
-            next_tu: 0,
-            current: PredictorCache::default(),
-            rate_control_enabled: false,
-            key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
-                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
-                    + params.key_qp_offset_delta.round() as i32
-            }),
-            rounding,
-            frame_quantization,
-            block_qp: None,
-            column_zero_scale: params.column_zero_scale,
-            fast_forward: FastForward::new(&params),
-            pre_transform_zero_scale: params.pre_transform_zero_scale,
-            tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
-                as u32,
-            shave_gap: params.shave_gap.round() as usize,
-            lambda_scale: params.lambda_scale,
-            sao_components: sao_components_of(&params),
-            dsp: Dsp::new(),
-            inter_pred: [
-                vec![0; CTU_SAMPLES],
-                vec![0; CTU_SAMPLES / 4],
-                vec![0; CTU_SAMPLES / 4],
-            ],
-            cached_luma: None,
-            key_luma_ranking: None,
-            early_merge_lambdas: params.early_merge_lambdas,
-            inter_intra: InterIntraSearch::new(&params),
-            key_intra: InterIntraSearch::key(&params),
-            early_merge: None,
-            still_skip_limit_scale: still_skip_limit_scale(&params),
-            still_skipped: None,
-            encoder_info: None,
-            scratch: RefCell::default(),
-            level_store: RefCell::default(),
-            tu_store: Vec::new(),
-            deblocking: SliceDeblocking::Fixed,
-            deblock_inter: params.deblock_inter >= 0.5,
-            b_schedule: BSchedule::new(&params),
-            random: None,
-            psy_rd: None,
-            final_scratch: final_cost::FinalScratch::default(),
-            bin_costs: BinCosts::new(),
-            tools: CodingTools::new(
-                &params,
-                &nc_encoder::DecisionParams::from_overrides(&config.params),
-            ),
-            trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
-            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            alternate: None,
-            cu_trial: cu_trial::CuTrial::default(),
-            node_trials: node_trial::NodeTrials::default(),
-            trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
-            intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
-            gates: nc_encoder::GateParams::from_overrides(&config.params),
-        })
-    }
-
-    fn superblock_log2(&self) -> u8 {
-        LOG2_CTB as u8
-    }
-
-    fn min_block_log2(&self) -> u8 {
-        LOG2_MIN_CB as u8
-    }
-
-    fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
-    }
-
-    fn supports_inter(&self) -> bool {
-        true
-    }
-
-    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
-        coded_picture_size(width, height)
-    }
-
-    fn supports_temporal_layers(&self) -> bool {
-        true
-    }
-
-    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
-        self.enable_random_syntax(rng);
-    }
-
-    /// `cu_qp_delta_enabled_flag` from the next PPS (every key frame
-    /// repeats it; this is called before the first).
-    fn enable_block_qp(&mut self) {
-        self.info.block_qp = true;
-        self.block_qp = Some(BlockQp::new());
-    }
-
-    /// An estimate: the slice is entropy coded only at `end_frame`, so the
-    /// recorded items are priced as the coding will adapt its contexts,
-    /// from where the last reading stopped (afresh when a node trial cut
-    /// them back past it).
-    fn coded_bits(&mut self) -> Option<f64> {
-        let mut pricing = self
-            .item_pricing
-            .take()
-            .filter(|p| p.next <= self.items.len())
-            .unwrap_or_else(|| ItemPricing {
-                next: 0,
-                bits: 0.,
-                contexts: self.contexts.clone(),
-            });
-        let added = self.estimated_item_bits(&self.items[pricing.next..], &mut pricing.contexts);
-        pricing.bits += f64::from(added);
-        pricing.next = self.items.len();
-        let bits = pricing.bits;
-        self.item_pricing = Some(pricing);
-        Some(bits)
-    }
-
-    /// Slices then carry explicit reference picture sets keeping the
-    /// long-term picture (`long_term_set`).
-    fn supports_long_term_reference(&self) -> bool {
-        true
-    }
-
-    /// The second reference (`refs.second`) is a second short-term entry of
-    /// the slice's reference picture set and list (`ref_idx_l0` 1, HEVC
-    /// §7.3.7, §8.3.2), chosen per prediction unit.
-    fn supports_second_reference(&self) -> bool {
-        true
-    }
-
-    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
-        self.active_ref = reference.single_index();
-    }
-
-    /// Generalised B slices code bi-prediction from the previous picture at
-    /// two vectors (list 0 and list 1 `ref_idx` 0).
-    fn supports_primary_pair(&self) -> bool {
-        self.slice == SliceKind::Bi
-    }
-
-    /// In a generalised B slice with the second reference, list 0's first
-    /// picture and list 1's second (`ref_idx_l1` 1) average.
-    fn supports_compound_reference(&self) -> bool {
-        self.slice == SliceKind::Bi && self.reference_list.count() > 1
-    }
-
-    /// The merge list's genuinely bi-predicted candidates whose list 0 half
-    /// is the first reference: list 1 at `ref_idx` 0 is a primary pair, at
-    /// 1 (the second reference) a compound.
-    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
-        let merge = self
-            .current
-            .get(block, 0)
-            .unwrap_or_else(|| self.predictors_for(block, 0))
-            .merge;
-        for candidate in merge.motions() {
-            let Some(l1) = candidate.l1.filter(|_| candidate.as_uni().is_none()) else {
-                continue;
-            };
-            let second = match (candidate.ref_idx, l1.ref_idx) {
-                (0, 0) => ReferenceChoice::PrimaryPair { second_mv: l1.mv },
-                (0, 1) => ReferenceChoice::Compound {
-                    secondary_mv: l1.mv,
-                },
-                _ => continue,
-            };
-            out.push((candidate.mv, second));
-        }
-    }
-
-    fn pair_coded_cost(
-        &mut self,
-        source: &Picture,
-        references: [&Picture; 2],
-        block: &Block,
-        pair: (Mv, ReferenceChoice),
-    ) -> Option<f32> {
-        self.price_pair(source, references, block, pair)
-    }
-
-    fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
-        self.bi_mode_bits(block, bi_motion(first_mv, (second_mv, 0)))
-    }
-
-    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
-        self.bi_mode_bits(block, bi_motion(primary_mv, (secondary_mv, 1)))
-    }
-
-    fn encode_compound_block(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &Picture,
-        primary_reference: &Picture,
-        secondary_reference: &Picture,
-        recon: &mut Picture,
-    ) {
-        let (second_mv, l1_ref) = match decision.reference {
-            ReferenceChoice::PrimaryPair { second_mv } => (second_mv, 0),
-            ReferenceChoice::Compound { secondary_mv } => (secondary_mv, 1),
-            ReferenceChoice::Primary | ReferenceChoice::Secondary => {
-                unreachable!("the engine codes single-reference blocks with encode_block")
-            }
-        };
-        let PredictionMode::Inter(first_mv) = decision.mode else {
-            unreachable!("two-hypothesis blocks are inter")
-        };
-        self.begin_block_qp(decision.qp_offset);
-        self.active_ref = 0;
-        self.encode_bi_cu(
-            block,
-            bi_motion(first_mv, (second_mv, l1_ref)),
-            source,
-            [primary_reference, secondary_reference],
-            recon,
-        );
-        self.end_block_qp();
-        self.current.clear();
-        self.cached_luma = None;
-        self.early_merge = None;
-    }
-
-    /// Rank inter candidates with HEVC's own 8-tap luma filter (the engine's
-    /// SVT light-PD1 flow). Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12
-    /// (fast check): −3.0% → −4.9%.
-    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        Some(nc_dsp::Filter::HevcLuma)
-    }
-
-    // Exact candidate ranking has already filtered the winning fractional luma.
-    // Keep those pixels in inter_pred; the following CU predicts chroma normally.
-    // With selector0.5/SAO row2, five native paired runs save1.89% bodycam
-    // and0.57% crowd CPU. Streams are identical, so quality is unchanged.
-    const CACHE_EXACT_LUMA: bool = true;
-
-    fn cache_exact_luma(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        filter: nc_dsp::Filter,
-        prediction: &[u8],
-        _stats: nc_dsp::Variance,
-    ) {
-        let area = block.size() * block.size();
-        self.inter_pred[0][..area].copy_from_slice(prediction);
-        self.cached_luma = Some(CachedLuma {
-            block: *block,
-            motion: Motion::uni(mv, self.active_ref),
-            filter,
-            frame_index: self.frame_index,
-        });
-    }
-
-    fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(overrides);
-        self.gates = nc_encoder::GateParams::from_overrides(overrides);
-        let params = HevcParams::from_overrides(overrides);
-        // The frame's quantisation is derived from these in `begin_frame`.
-        self.rounding = rounding_of(&params);
-        self.lambda_scale = params.lambda_scale;
-        self.column_zero_scale = params.column_zero_scale;
-        self.pre_transform_zero_scale = params.pre_transform_zero_scale;
-        self.fast_forward = FastForward::new(&params);
-        self.shave_gap = params.shave_gap.round() as usize;
-        self.sao_components = sao_components_of(&params);
-        self.early_merge_lambdas = params.early_merge_lambdas;
-        self.inter_intra = InterIntraSearch::new(&params);
-        self.still_skip_limit_scale = still_skip_limit_scale(&params);
-        // Switching the filter off needs the PPS override flag, which
-        // `stream_info` sets when any frame's settings do.
-        self.deblock_inter = params.deblock_inter >= 0.5;
-        self.b_schedule.configure(&params);
-        self.inter_slice = inter_slice_of(overrides);
-    }
-
-    fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
-        debug_assert!(
-            self.alternate.as_ref().is_none_or(|a| !a.light_in_use),
-            "set between frames, regular settings in use"
-        );
-        self.alternate = params.map(|overrides| Alternate {
-            settings: BlockSettings::light(overrides, &self.tools),
-            light_in_use: false,
-        });
-    }
-
-    fn use_light_params(&mut self, light: bool) {
-        let Some(other) = self.alternate.as_mut().filter(|a| a.light_in_use != light) else {
-            return;
-        };
-        let theirs = &mut other.settings;
-        std::mem::swap(&mut self.tools, &mut theirs.tools);
-        std::mem::swap(&mut self.trellis, &mut theirs.trellis);
-        std::mem::swap(&mut self.fast_forward, &mut theirs.fast_forward);
-        std::mem::swap(&mut self.column_zero_scale, &mut theirs.column_zero_scale);
-        std::mem::swap(
-            &mut self.pre_transform_zero_scale,
-            &mut theirs.pre_transform_zero_scale,
-        );
-        std::mem::swap(&mut self.shave_gap, &mut theirs.shave_gap);
-        std::mem::swap(
-            &mut self.early_merge_lambdas,
-            &mut theirs.early_merge_lambdas,
-        );
-        std::mem::swap(&mut self.inter_intra, &mut theirs.inter_intra);
-        other.light_in_use = light;
-    }
-
-    fn lambda(&self) -> f32 {
-        self.frame_quantization.lambda
-    }
-
-    fn prefer_cached_inter(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        stats: nc_dsp::Variance,
-        lambda: f32,
-    ) -> bool {
-        self.early_merge = None;
-        let motion = Motion::uni(mv, self.active_ref);
-        if self.early_merge_lambdas <= 0.0
-            || !self.slice.is_inter()
-            || !mv.is_full_pel()
-            || self
-                .current
-                .latest()
-                .is_none_or(|p| p.merge.get(0).as_uni() != Some(motion))
-        {
-            return false;
-        }
-        let limit = self.early_merge_lambdas * lambda;
-        if stats.sse as f32 > limit * (block.size() * block.size()) as f32 {
-            return false;
-        }
-        self.early_merge = Some(EarlyMergeHint {
-            frame_index: self.frame_index,
-            block: *block,
-            motion,
-            sse_per_sample: limit,
-        });
-        true
-    }
-
-    fn relative_quantizer(&self) -> f32 {
-        self.qp as f32 / QP_MAX as f32
-    }
-
-    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
-        if split_flag_present(&self.grid, node) {
-            self.contexts.split_cu_flag[split_ctx_inc(&self.grid, node)].bits(split)
-        } else {
-            0.0
-        }
-    }
-
-    fn supports_intra_leaf_cost(&self) -> bool {
-        self.tools.intra_leaf_cost
-    }
-
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
-        self.tools
-            .intra_leaf_cost
-            .then(|| self.key_leaf_cost(source, block))
-    }
-
-    fn begin_cu_trial(&mut self, block: &Block, recon: &Picture) -> bool {
-        self.save_cu_trial(block, recon)
-    }
-
-    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
-        self.coded_cu_cost(block, source, recon)
-    }
-
-    fn undo_cu_trial(&mut self, recon: &mut Picture) {
-        self.restore_cu_trial(recon);
-    }
-
-    fn end_cu_trial(&mut self) {
-        self.finish_cu_trial();
-    }
-
-    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
-        self.open_node_trial(node, recon);
-    }
-
-    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
-        self.open_node_pricing(node);
-    }
-
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
-        self.node_trial_price(source, recon)
-    }
-
-    fn node_trial_parts(
-        &mut self,
-        source: &Picture,
-        recon: &Picture,
-    ) -> Option<nc_encoder::NodeTrialParts> {
-        Some(self.node_trial_split_price(source, recon))
-    }
-
-    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
-        Some(self.node_trial_coded_summary())
-    }
-
-    fn undo_node_trial(&mut self, recon: &mut Picture) {
-        self.undo_node(recon);
-    }
-
-    fn keep_node_candidate(&mut self, recon: &Picture) {
-        self.keep_node(recon);
-    }
-
-    fn restore_node_candidate(&mut self, recon: &mut Picture) {
-        self.restore_kept_node(recon);
-    }
-
-    fn end_node_trial(&mut self) {
-        self.close_node_trial();
-    }
-
-    fn last_cu_skipped(&self) -> bool {
-        self.last_cu_was_skip()
-    }
-
-    fn final_intra_screen(
-        &mut self,
-        source: &Picture,
-        recon: &Picture,
-        block: &Block,
-    ) -> Option<(f32, f32)> {
-        Some(self.screen_intra_cu(source, recon, block))
-    }
-
-    fn final_coded_cost(
-        &mut self,
-        source: &Picture,
-        reference: &Picture,
-        block: &Block,
-        candidate: nc_encoder::FinalCandidate,
-    ) -> Option<f32> {
-        self.prices_final_candidates()
-            .then(|| self.price_final(source, reference, block, candidate))
-            .flatten()
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
-    /// Random decisions bypass the pricing.
-    fn prices_final_candidates(&self) -> bool {
-        self.random.is_none()
-    }
-
-    /// Merge candidate 0 (`final_cost.rs`): the winner walk keeps it, and
-    /// the final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.merge_skip_vector(block)
-    }
-
-    fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.first_merge_vector(block)
-    }
-
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip, which needs no
-        // `hevc.still_skip`.
-        Some(Mv::ZERO)
-    }
-
-    /// `hevc.still_skip`: a still CU whose zero-vector residual would
-    /// quantise to zero in every plane is coded as the zero vector with no
-    /// residual (`nc_encoder::still_skip`); so is one the engine's noise
-    /// skip passes (`test.within_noise`).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        source: &Picture,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> bool {
-        if self.random.is_some() {
-            return false;
-        }
-        let accepted = test.within_noise
-            || test.repeat
-            || (test.still && self.still_skip_limit_scale > 0.0 && {
-                let [luma, chroma] =
-                    self.frame_quantization
-                        .planes
-                        .each_ref()
-                        .map(|plane| ZeroLimits {
-                            dc: plane.inter_zero_limit,
-                            ac: plane.inter_zero_limit,
-                        });
-                let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
-                zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
-            });
-        if accepted {
-            copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-            self.still_skipped = Some((block.x, block.y));
-        }
-        accepted
-    }
-
-    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        self.ranking_vectors(block, out);
-    }
-
-    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
-        let p = self.predictors(block);
-        self.current.set(p);
-        // Merge candidates cost almost nothing to signal; AMVP predictors
-        // cost only a zero vector difference. With a second reference, a
-        // merge vector of the other reference is still a likely vector:
-        // `mode_bits` prices it as AMVP.
-        out.extend(p.merge.vectors().iter().chain(&p.amvp).copied());
-        p.merge
-            .get(0)
-            .as_uni()
-            .filter(|first| first.ref_idx == self.active_ref)
-            .map(|first| first.mv)
-    }
-
-    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let min_size = block.log2_size() == LOG2_MIN_CB as u8;
-        match *mode {
-            PredictionMode::IntraDc => {
-                // part_mode is only coded for minimum-size intra CUs.
-                let part = if min_size { 0.0 } else { -1.0 };
-                cost::SKIP_FLAG + cost::MODE_AND_PART + cost::INTRA_DC + part
-            }
-            PredictionMode::Inter(mv) => {
-                let fallback;
-                let p = if let Some(p) = self.current.get_ref(block, self.active_ref) {
-                    p
-                } else {
-                    fallback = self.predictors(block);
-                    &fallback
-                };
-                let motion = Motion::uni(mv, self.active_ref);
-                if let Some((idx, _)) = p.merge.predicting(motion) {
-                    // Skip, or merge with residual.
-                    cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates)
-                } else {
-                    let mvd = p
-                        .amvp
-                        .iter()
-                        .map(|&pred| mvd_bits(mv, pred))
-                        .fold(f32::INFINITY, f32::min);
-                    cost::SKIP_FLAG
-                        + cost::MODE_AND_PART
-                        + 2.0 * cost::FLAG
-                        + self.uni_inter_pred_idc_bits()
-                        + self.ref_idx_bits()
-                        + mvd
-                }
-            }
-        }
-    }
-
-    fn set_rate_control_enabled(&mut self, enabled: bool) {
-        self.rate_control_enabled = enabled;
-    }
-
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
-        self.sao_usage = effort.usage;
-    }
-
-    /// A `user_data_unregistered` SEI (§D.2.7) after the IRAP pictures'
-    /// parameter sets.
-    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
-        self.encoder_info =
-            payload.map(|payload| nal::sei_rbsp(nal::SEI_USER_DATA_UNREGISTERED, &payload));
-    }
-
-    /// The VPS and SPS level from the next IRAP picture on covers `rate`.
-    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
-        let info = &mut self.info;
-        info.level_idc = luma_level(info.width, info.height, info.frame_rate, rate).hevc_idc();
-    }
-
-    fn begin_frame(&mut self, plan: &FramePlan) {
-        self.pending_sao_classes = None;
-        self.sao_outcome.begin_picture();
-        self.references = plan.references;
-        self.active_ref = 0;
-        self.frame_index = plan.index;
-        self.cached_luma = None;
-        match plan.frame_type {
-            FrameType::Key => {
-                self.slice = SliceKind::Intra;
-                // Recoding repeats begin_frame: the sets are committed with
-                // the frame (`commit_frame`).
-                self.idr = self.sequence_sets.as_ref() != Some(&self.sequence_set_bytes());
-                if self.idr {
-                    self.key_index = plan.index;
-                }
-                self.poc = self.picture_order_count(plan.index);
-                self.reference_list = ReferenceDistances::one(1);
-            }
-            FrameType::Inter => {
-                self.slice = self.b_schedule.slice(self.inter_slice);
-                self.poc = self.picture_order_count(plan.index);
-                self.reference_list = self.slice_reference_list();
-            }
-        }
-        self.qp = match plan.frame_type {
-            FrameType::Key if !self.rate_control_enabled => {
-                nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, QP_MIN, QP_MAX)
-                    as i32
-            }
-            _ => plan.quantizer as i32,
-        };
-        // Planned past QP 51 (`FramePlan::lambda_scale`): λ follows the
-        // planned step, and residual is proven zero against it (√ of the λ
-        // scale times the coded step), as if quantised there.
-        let headroom_step = plan.lambda_scale.sqrt();
-        let settings = QuantizationSettings {
-            chroma_offset: self.chroma_offset(),
-            rounding: self.rounding,
-            lambda_scale: self.lambda_scale * plan.lambda_scale,
-            column_zero_scale: self.column_zero_scale * headroom_step,
-            pre_transform_zero_scale: self.pre_transform_zero_scale * headroom_step,
-            headroom_step,
-            scaling: self.default_scaling.clone(),
-        };
-        *self.frame_quantization = settings.at(self.qp);
-        if let Some(block_qp) = self.block_qp.as_mut() {
-            block_qp.begin_frame(self.qp, settings);
-        }
-        // Contexts are initialised at the start of every slice (§9.3.2.2).
-        self.contexts = Contexts::for_slice(self.slice, self.qp);
-        self.items.clear();
-        self.item_pricing = None;
-        self.level_store.get_mut().clear();
-        self.tu_store.clear();
-        self.sao = None;
-        self.grid.reset();
-        self.next_cu = 0;
-        self.next_tu = 0;
-        self.current.clear();
-        self.l1_amvp = None;
-        self.early_merge = None;
-        // Per-CU hand-offs of the last picture, never meant to outlive it.
-        self.still_skipped = None;
-        self.key_luma_ranking = None;
-        if let Some(random) = self.random.as_mut() {
-            self.deblocking = random.slice_deblocking();
-        } else if !self.deblock_inter {
-            self.deblocking = match self.slice {
-                SliceKind::Intra => SliceDeblocking::Inherited,
-                SliceKind::Predicted | SliceKind::Bi => SliceDeblocking::Override {
-                    disabled: true,
-                    beta_offset_div2: 0,
-                    tc_offset_div2: 0,
-                },
-            };
-        } else if self.info.deblock_override {
-            // A frame of a stream whose other frames switch the filter off
-            // (`nonbase.hevc.deblock_inter`): the PPS settings.
-            self.deblocking = SliceDeblocking::Inherited;
-        }
-    }
-
-    fn begin_superblock(&mut self, x: usize, y: usize) {
-        if let Some(block_qp) = self.block_qp.as_mut() {
-            block_qp.begin_group();
-        }
-        self.items.push(Item::Ctu { x, y });
-    }
-
-    fn write_partition(&mut self, node: &Block, split: bool) {
-        self.items.push(Item::Split { node: *node, split });
-    }
-
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        _decision: &BlockDecision,
-        source: &Picture,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        self.key_intra_alternatives(block, source, recon)
-    }
-
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        self.key_alternative_estimate(rank)
-    }
-
-    fn encode_block(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &Picture,
-        reference: Option<&Picture>,
-        recon: &mut Picture,
-    ) {
-        self.begin_block_qp(decision.qp_offset);
-        self.active_ref = decision.reference.single_index();
-        match decision.mode {
-            mode if self.random.is_some() => {
-                self.encode_random_cu(block, mode, source, reference, recon);
-            }
-            PredictionMode::IntraDc => {
-                let fallback = decision.intra_fallback;
-                match self.inter_fallback(block, fallback, source, reference, recon) {
-                    Ok((mv, reference)) => {
-                        self.encode_inter_cu(block, mv, source, reference, recon);
-                    }
-                    Err(searched) => {
-                        let choice = self.leaf_alternative(block, decision.intra, searched);
-                        self.encode_intra_cu(block, source, recon, choice);
-                    }
-                }
-            }
-            PredictionMode::Inter(mv) => {
-                let reference = reference.expect("inter blocks need a reference picture");
-                self.encode_inter_cu(block, mv, source, reference, recon);
-            }
-        }
-        self.end_block_qp();
-        self.current.clear();
-        self.cached_luma = None;
-        self.early_merge = None;
-        // The next CU's decision starts on the structure's reference.
-        self.active_ref = 0;
-    }
-
-    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
-        Some(self.loop_filter_rows())
-    }
-
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
-        self.filter_ctb_row(source, recon, row);
-    }
-
-    fn end_frame(&mut self) -> Vec<u8> {
-        let data = write_slice_data(
-            &self.items,
-            (self.level_store.get_mut(), &self.tu_store),
-            self.slice,
-            self.qp,
-            self.info.block_qp,
-            &self.grid,
-            TransformSyntax {
-                scans: &self.scans,
-                max_log2: self.info.max_transform_log2,
-                inter_depth: self.info.inter_transform_depth,
-                intra_depth: self.info.intra_transform_depth,
-            },
-            self.sao.as_ref().map(|sao| (sao, self.sao_components)),
-            self.info.merge_candidates,
-        );
-
-        let qp = SliceQp {
-            delta: self.qp - self.info.init_qp,
-            chroma_offset: self
-                .info
-                .slice_chroma_offsets()
-                .then(|| self.chroma_offset() - self.info.chroma_qp_offset),
-        };
-        let mut header = BitWriter::new();
-        let nal_type = match self.slice {
-            SliceKind::Intra => {
-                let cra = (!self.idr).then(|| CraPoc {
-                    lsb: self.poc & ((1 << self.info.poc_lsb_bits) - 1),
-                    lsb_bits: self.info.poc_lsb_bits,
-                    sps_sets: self.info.reference_sets().len(),
-                    long_term_refs: self.info.kept_slot.long_term_refs(),
-                });
-                irap_slice_header(&mut header, cra, qp, self.slice_sao(), self.deblocking);
-                if self.idr {
-                    NalType::IdrWRadl
-                } else {
-                    NalType::Cra
-                }
-            }
-            SliceKind::Predicted | SliceKind::Bi => {
-                let lsb = self.poc & ((1 << self.info.poc_lsb_bits) - 1);
-                let sets = self.info.reference_sets();
-                let (short_term, long_term) = if self.info.kept_slot.is_kept() {
-                    self.long_term_set()
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                let references = if self.info.kept_slot.is_kept() {
-                    SliceReferenceSet::Explicit {
-                        entries: &short_term,
-                        sps_count: sets.len(),
-                        long_term: self
-                            .info
-                            .kept_slot
-                            .long_term_refs()
-                            .then_some(&long_term[..]),
-                    }
-                } else {
-                    SliceReferenceSet::Sps {
-                        index: self.reference_set_index(sets),
-                        count: sets.len(),
-                    }
-                };
-                inter_slice_header(
-                    &mut header,
-                    (lsb, self.info.poc_lsb_bits),
-                    references,
-                    qp,
-                    self.slice_sao(),
-                    (self.temporal_mvp(), self.slice == SliceKind::Bi),
-                    (self.reference_list.count(), self.info.merge_candidates),
-                    self.deblocking,
-                );
-                if self.references.position.is_top_layer() {
-                    NalType::TrailN
-                } else {
-                    NalType::TrailR
-                }
-            }
-        };
-        let temporal_id = self.references.position.layer;
-        let mut rbsp = header.into_bytes();
-        rbsp.extend_from_slice(&data.into_bytes());
-
-        let mut unit = Vec::with_capacity(rbsp.len() + 128);
-        if self.slice == SliceKind::Intra {
-            nal::write_nal_unit(&nal_header(NalType::Vps, 0), &vps(&self.info), &mut unit);
-            nal::write_nal_unit(&nal_header(NalType::Sps, 0), &sps(&self.info), &mut unit);
-            nal::write_nal_unit(&nal_header(NalType::Pps, 0), &pps(&self.info), &mut unit);
-            // A prefix SEI precedes the picture's first slice (§7.4.2.4.4).
-            if let Some(sei) = &self.encoder_info {
-                nal::write_nal_unit(&nal_header(NalType::PrefixSei, 0), sei, &mut unit);
-            }
-        } else if let Some(sei) = self.recovery_point() {
-            nal::write_nal_unit(
-                &nal_header(NalType::PrefixSei, temporal_id),
-                &sei,
-                &mut unit,
-            );
-        }
-        nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
-        unit
-    }
-
-    fn commit_frame(&mut self) {
-        if let Some(classes) = self.pending_sao_classes.take() {
-            self.sao_classes = classes;
-        }
-        self.sao_outcome.commit();
-        if self.slice == SliceKind::Intra && self.idr {
-            self.sequence_sets = Some(self.sequence_set_bytes());
-        }
-        if self.inter_slice == SliceKind::Bi && self.slice.is_inter() {
-            self.b_schedule.coded(self.slice, self.grid.bi_share());
-        }
-        // The picture's motion becomes the collocated motion of the slots
-        // it refreshed (the grid is reset for the next picture).
-        self.motion.save(
-            &mut self.grid,
-            self.reference_list.by_index(),
-            self.references.refresh,
-        );
-        // A key frame's empty set releases every picture (§8.3.2).
-        self.long_term_poc = if self.slice.is_inter() && self.long_term_signalled() {
-            Some(self.slot_poc[self.long_term_slot])
-        } else if self.slice.is_inter() {
-            self.long_term_poc
-        } else {
-            None
-        };
-        for (slot, poc) in self.slot_poc.iter_mut().enumerate() {
-            if self.references.refresh.contains(slot) {
-                *poc = self.poc;
-            }
-        }
-    }
-}
+    ("analysis.window_exit_shift_bias", -0.103_662),
+    ("analysis.window_exit_shift_lambda", -0.291_233),
+    ("analysis.window_exit_shift_noise", 0.394_298),
+    ("analysis.window_exit_shift_nonbase", 0.444_587),
+    ("analysis.zero_gate_shift_bias", -0.020_961_7),
+    ("analysis.zero_gate_shift_lambda", 0.233_67),
+    ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
+    ("analysis.zero_gate_shift_noise", -0.521_622),
+    ("analysis.zero_gate_shift_nonbase", 0.749_672),
+    ("decision.skip_no_refine_shift_bias", 0.049_152_1),
+    ("decision.skip_no_refine_shift_lambda", -0.042_977_6),
+    ("decision.skip_no_refine_shift_noise", 0.021_140_3),
+    ("decision.skip_no_refine_shift_nonbase", -0.056_853_5),
+    ("decision.subpel_seed_shift_bias", -0.015_777_7),
+    ("decision.subpel_seed_shift_lambda", -0.028_532),
+    ("decision.subpel_seed_shift_noise", 0.011_911_3),
+    ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
+    ("decision.subpel_seed_shift_size", -0.005_502_83),
+    ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
+    // 8x8 inter CUs where finer motion pays (`fine_floor.rs`, keyed on the motion
+    // search's own evidence): per superblock the floor is 8x8 where the 8x8 vectors' SAD
+    // is at least 5 % under the 16x16 vectors' (motion gain 1, bias -0.05), less the
+    // camera's motion (camera -1: a moving camera keeps 16x16), else 16x16. The 11-24 gate
+    // on camera motion and static share opened on every fixed camera, so still scenes and
+    // phone calls lost (slower, 63 clips: +0.54 upper bound; otw399 +4.6 %, vc1k +3.4..+4.0 %)
+    // beside the crowd and surveillance gains; the motion gain separates them
+    // (docs/analysis/salvage-review-2026-11-29.md). Adoption screens on families the
+    // failed screen did not code (draw 2026-11-29, both chips, score dJ + k dCPU):
+    // medium (61 clips, k 0.106) dJ -1.25 %, dCPU +3.10 / +2.83 %, -0.92 / -0.95, upper
+    // bound -0.41; slower (61 clips, k 0.097) dJ -1.76 %, dCPU +4.17 / +3.06 %,
+    // -1.36 / -1.47, upper bound -0.74. Slow, between them, takes it unscreened (monotone
+    // ladder); faster and fast pin the plain 16x16 floor (not screened), veryslow its
+    // ungated 8x8 floor.
+    ("planner.inter_min_log2", 3.0),
+    ("planner.fine_floor_bias", -0.05),
+    ("planner.fine_floor_motion_gain", 1.0),
+    ("planner.fine_floor_camera", -1.0),
+];
+
+/// Read per CU (`BlockSettings`); transform trees and `NxN` intra can only
+/// be switched off, as the parameter sets allow them or not.
+const SUPERBLOCK_PARAMS: &[&str] = &[
+    "hevc.inter_tu_split",
+    "hevc.inter_tu_split_spread",
+    "hevc.inter_tu_split_min_cost",
+    "hevc.intra_nxn",
+    "hevc.fast_forward16",
+    "hevc.fast_forward32",
+    "hevc.fast_forward32_columns",
+    "hevc.forward_zero_columns",
+    "hevc.partial_forward",
+    "hevc.column_zero_scale",
+    "hevc.pre_transform_zero_scale",
+    "hevc.shave_gap",
+    "hevc.early_merge_lambdas",
+    "hevc.coarse_inter_intra",
+    "hevc.inter_intra_dc_only",
+    "hevc.inter_intra_dc_only_max_log2",
+    "hevc.inter_intra_smooth",
+    "quant.trellis",
+    "quant.trellis_lambda_scale",
+];
 
 impl HevcBackend {
-    /// The recovery point SEI (§D.2.8) of a picture starting an intra-refresh
-    /// sweep: decoding from it, pictures are exact from the one the sweep
-    /// completes on, `recovery_poc_cnt` pictures later (POC follows the
-    /// frame index, as the sweep's count does). None past the POC LSB range
-    /// the count must stay within (§D.3.8).
-    fn recovery_point(&self) -> Option<Vec<u8>> {
-        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
-        let frames = i32::try_from(window.recovery_frames).ok()?;
-        if frames >= 1 << (self.info.poc_lsb_bits - 1) {
-            return None;
-        }
-        let mut w = BitWriter::new();
-        w.put_se(frames); // recovery_poc_cnt
-        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
-        w.put_bit(false); // broken_link_flag
-        Some(nal::sei_rbsp(
-            nal::SEI_RECOVERY_POINT,
-            &nal::sei_payload_bytes(w),
-        ))
-    }
-
-    /// The VPS and SPS this picture's coded video sequence needs.
-    fn sequence_set_bytes(&self) -> Vec<u8> {
-        [vps(&self.info), sps(&self.info)].concat()
-    }
-
-    /// POC of frame `index`: its distance from the last IDR picture. POC
-    /// follows the frame index, not a count of coded pictures: when rate
-    /// control drops a top-layer picture its POC is simply absent, and the
-    /// SPS reference sets (POC deltas of the structure) stay valid.
-    fn picture_order_count(&self, index: u64) -> u32 {
-        u32::try_from(index - self.key_index)
-            .expect("a coded video sequence is shorter than 2^32 frames")
-    }
-
-    /// The slice reference set with a long-term slot (§7.4.8): the picture
-    /// this one predicts from (used), and, kept for later pictures unless
-    /// this one replaces them, slot 0's T0 picture and the long-term slot's
-    /// picture. A recovery picture (predicting from the long-term slot)
-    /// replaces every short-term slot, so the pictures it follows, which
-    /// the receiver may have lost, leave the set. Returns the short-term
-    /// entries (distance, used), nearest first, and the long-term ones.
-    ///
-    /// With an LTR ([`KeptSlot::LongTerm`]) the long-term slot's picture is a long-term
-    /// entry ([`Self::long_term_signalled`]), so its distance is not bound
-    /// by the POC LSBs (§8.3.2); otherwise (the second reference,
-    /// `refs.second`) it is one more short-term entry.
-    fn long_term_set(&self) -> (Vec<(u32, bool)>, Vec<LongTermEntry>) {
-        let distance = |slot: usize| self.poc - self.slot_poc[slot];
-        let is_long_term = |slot: usize| self.is_long_term(slot);
-        let mut set: Vec<(u32, bool)> = Vec::new();
-        let mut long_term = Vec::new();
-        let mut list = |slot: usize, used: bool| {
-            if is_long_term(slot) {
-                if long_term.is_empty() {
-                    long_term.push(LongTermEntry::new(
-                        self.slot_poc[slot],
-                        self.poc,
-                        self.info.poc_lsb_bits,
-                        used,
-                    ));
-                }
-            } else if set.iter().all(|&(listed, _)| listed != distance(slot)) {
-                set.push((distance(slot), used));
-            }
-        };
-        list(self.references.reference.slot, true);
-        // The second reference (`refs.second`) is the long-term slot's
-        // picture, used: its POC distance is larger than the first
-        // reference's, so the sorted set lists it second (`ref_idx_l0` 1).
-        if let Some(second) = self.references.secondary {
-            list(second.slot, true);
-        }
-        for kept in [0, self.long_term_slot] {
-            if !self.references.refresh.contains(kept) {
-                list(kept, false);
-            }
-        }
-        set.sort_unstable();
-        (set, long_term)
-    }
-
-    /// Whether the picture in `slot` is a long-term entry of the current
-    /// picture: the long-term slot's picture when it is signalled as one.
-    fn is_long_term(&self, slot: usize) -> bool {
-        self.long_term_signalled() && self.slot_poc[slot] == self.slot_poc[self.long_term_slot]
-    }
-
-    /// Whether the current picture names the long-term slot's picture as a
-    /// long-term entry (`long_term_ref_pics_present_flag`): with an LTR,
-    /// once an earlier picture has, or once neither the picture's reference
-    /// nor its kept T0 picture is that same picture. The pictures right
-    /// after it is marked predict from it as their short-term reference (or
-    /// keep it as T0) and list it so; a picture marked long-term never
-    /// returns to short-term (§8.3.2).
-    fn long_term_signalled(&self) -> bool {
-        if !self.info.kept_slot.long_term_refs() {
-            return false;
-        }
-        let held = self.slot_poc[self.long_term_slot];
-        if self.long_term_poc == Some(held) {
-            return true;
-        }
-        let slot = self.references.reference.slot;
-        let reference_is_held = slot != self.long_term_slot && self.slot_poc[slot] == held;
-        let t0_is_held = !self.references.refresh.contains(0) && self.slot_poc[0] == held;
-        !(reference_is_held || t0_is_held)
-    }
-
-    /// The SPS reference picture set of the current picture: its reference
-    /// (used), plus slot 0's T0 picture (kept, not used) when predicting from
-    /// another slot, since the next T0 predicts from it. Adaptive structures
-    /// change the T0 distance per mini-GOP; every combination is in the
-    /// stream's set list.
-    ///
-    /// # Panics
-    ///
-    /// If the engine's structure produced a set the SPS does not list.
-    fn reference_set_index(&self, sets: &[ReferenceSet]) -> usize {
-        let slot = self.references.reference.slot;
-        let used = (self.poc - self.slot_poc[slot], true);
-        let kept = (slot != 0).then(|| (self.poc - self.slot_poc[0], false));
-        let wanted = || std::iter::once(used).chain(kept);
-        sets.iter()
-            .position(|set| set.iter().copied().eq(wanted()))
-            .expect("the SPS lists every reference set the structure produces")
-    }
-
-    fn predictors(&self, block: &Block) -> Predictors {
-        self.predictors_for(block, self.active_ref)
-    }
-
-    /// The merge list of `block` and its list 0 AMVP list for `ref_idx`.
-    fn predictors_for(&self, block: &Block, ref_idx: u8) -> Predictors {
-        let size = block.size();
-        // The collocated picture is `ref_idx_l0` 0 (`collocated_ref_idx` 0).
-        let collocated = self.motion.collocated(self.references.reference.slot);
-        let collocated = self.temporal_mvp().then_some(&collocated);
-        let (merge, amvp) = candidate_lists(
-            &self.grid,
-            collocated,
-            (block.x, block.y, size),
-            (self.slice_lists(), ref_idx),
-        );
-        Predictors {
-            x: block.x,
-            y: block.y,
-            log2: block.log2_size(),
-            ref_idx,
-            merge,
-            amvp,
-        }
-    }
-
-    /// What the current slice's candidate lists depend on.
-    fn slice_lists(&self) -> SliceLists<'_> {
-        SliceLists {
-            merge_len: self.info.merge_candidates,
-            references: &self.reference_list,
-            bi: self.slice == SliceKind::Bi,
-        }
-    }
-
-    /// List 1's AMVP list of `block` for reference `ref_idx` (cached for the
-    /// block being priced).
-    fn l1_amvp(&mut self, block: &Block, ref_idx: u8) -> [Mv; AMVP_CANDIDATES] {
-        let key = (block.x, block.y, block.log2_size(), ref_idx);
-        if let Some(cached) = self.l1_amvp.filter(|c| c.key == key) {
-            return cached.list;
-        }
-        let collocated = self.motion.collocated(self.references.reference.slot);
-        let list = amvp_candidates(
-            &self.grid,
-            self.temporal_mvp().then_some(&collocated),
-            (block.x, block.y, block.size()),
-            &self.reference_list,
-            (List::L1, ref_idx),
-        );
-        self.l1_amvp = Some(L1Amvp { key, list });
-        list
-    }
-
-    /// Estimated bits of a bi-predicted unit of `block` with `motion`:
-    /// merge where a candidate is that motion, else AMVP of both lists.
-    fn bi_mode_bits(&mut self, block: &Block, motion: Motion) -> f32 {
-        let l1 = motion.l1.expect("bi-predicted motion");
-        let p = self
-            .current
-            .get(block, motion.ref_idx)
-            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
-        if let Some((idx, _)) = p.merge.predicting(motion) {
-            return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
-        }
-        let best = |mv: Mv, list: &[Mv]| {
-            list.iter()
-                .map(|&pred| mvd_bits(mv, pred))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let l1_amvp = self.l1_amvp(block, l1.ref_idx);
-        cost::SKIP_FLAG
-            + cost::MODE_AND_PART
-            + cost::FLAG
-            + cost::INTER_PRED_IDC_BI
-            + 2.0 * (cost::FLAG + self.ref_idx_bits())
-            + best(motion.mv, &p.amvp)
-            + best(l1.mv, &l1_amvp)
-    }
-
-    /// The reference list of the current P slice: the structure's reference,
-    /// and the second reference (`refs.second`) when the engine gave one, by
-    /// POC distance, and which is a long-term picture.
-    fn slice_reference_list(&self) -> ReferenceDistances {
-        let distance = |slot: usize| (self.poc - self.slot_poc[slot]) as i32;
-        let slot = self.references.reference.slot;
-        let primary = distance(slot);
-        let list = match self.references.secondary {
-            Some(second) => ReferenceDistances::two(primary, distance(second.slot)),
-            None => ReferenceDistances::one(primary),
-        };
-        // A recovery picture predicts from the long-term picture (§8.5.3.2:
-        // its vectors are never scaled).
-        if self.is_long_term(slot) {
-            list.with_long_term(0)
-        } else {
-            list
-        }
-    }
-
-    /// Estimated bits of a uni-predicted AMVP unit's `inter_pred_idc` (B
-    /// slices only).
-    fn uni_inter_pred_idc_bits(&self) -> f32 {
-        if self.slice == SliceKind::Bi {
-            cost::INTER_PRED_IDC_UNI
-        } else {
-            0.0
-        }
-    }
-
-    /// Estimated bits of `ref_idx_l0` in this slice (none with one
-    /// reference).
-    fn ref_idx_bits(&self) -> f32 {
-        if self.reference_list.count() > 1 {
-            cost::REF_IDX
-        } else {
-            0.0
-        }
-    }
-
-    /// Whether this picture uses temporal motion vector prediction (TMVP,
-    /// §8.5.3.2.8). Not under intra refresh: after a loss the decoder's
-    /// collocated motion differs from the encoder's, so a merge index would
-    /// select a different vector and the clean region would not recover.
-    fn temporal_mvp(&self) -> bool {
-        self.refresh.is_none()
-    }
-
     /// The candidate list (§8.4.2) of the prediction block at `(x, y)`.
     fn most_probable_modes(&self, x: usize, y: usize) -> [u8; 3] {
         let (left, above) = self.grid.neighbour_intra_modes(x, y);
@@ -2923,757 +1243,10 @@ impl HevcBackend {
         )
     }
 
-    /// Consume only a matching exact luma prediction. The one-reference frame
-    /// contract guarantees its reference pixels stay unchanged until this CU.
-    fn predict_inter_cu(&mut self, block: &Block, mv: Mv, reference: &Picture) {
-        let motion = Motion::uni(mv, self.active_ref);
-        let reuse_luma = self.cached_luma.take().is_some_and(|cached| {
-            cached.block == *block
-                && cached.motion == motion
-                && cached.filter == nc_dsp::Filter::HevcLuma
-                && cached.frame_index == self.frame_index
-        });
-        predict_cu(
-            &self.dsp,
-            block,
-            mv,
-            reference,
-            &mut self.inter_pred,
-            reuse_luma,
-        );
-    }
-
-    fn early_merge_chroma_confident(&self, block: &Block, source: &Picture, limit: f32) -> bool {
-        [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let source = source.plane(plane).view();
-            let src = source.sub_view(x, y, n, n).expect("CU inside picture");
-            let pred =
-                PlaneView::new(&self.inter_pred[plane as usize], n, n, n).expect("CU prediction");
-            let size = BlockSize::new(n, n).expect("chroma CU size");
-            self.dsp.variance(size, &src, &pred).sse as f32 <= limit * (n * n) as f32
-        })
-    }
-
-    /// An inter CU predicted with `mv` from `reference`.
-    fn encode_inter_cu(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        source: &Picture,
-        reference: &Picture,
-        recon: &mut Picture,
-    ) {
-        let predictors = self
-            .current
-            .get(block, self.active_ref)
-            .unwrap_or_else(|| self.predictors(block));
-        let motion = Motion::uni(mv, self.active_ref);
-        if self.still_skipped.take() == Some((block.x, block.y)) {
-            // `try_static_skip` wrote the reconstruction (the co-located
-            // reference samples); only the syntax remains.
-            let tus = self.uncoded_transform_units(block);
-            self.record_inter_cu(block, motion, &predictors, &tus);
-            return;
-        }
-        self.predict_inter_cu(block, mv, reference);
-        let hint = self
-            .early_merge
-            .take()
-            .filter(|hint| hint.matches(self.frame_index, block, motion));
-        if hint.is_some_and(|hint| {
-            self.early_merge_chroma_confident(block, source, hint.sse_per_sample)
-        }) {
-            // Prediction remains normative. Chroma must independently pass:
-            // quiet luma does not imply quiet colour residuals. A failed UV
-            // check retains normal residual coding for the early-selected MV.
-            self.place_prediction(block, recon);
-            let merged = predictors.merge.get(0);
-            self.record_cu(
-                block,
-                Cell {
-                    skip: true,
-                    mv,
-                    ref_idx: self.active_ref,
-                    l1: merged.l1,
-                    tu: u32::MAX,
-                    ..Cell::default()
-                },
-                &[],
-            );
-            self.push_cu(block, CuKind::Skip { merge_idx: 0 }, &[]);
-            return;
-        }
-        let tus = self.code_inter_residual(block, source, recon);
-        self.record_inter_cu(block, motion, &predictors, &tus);
-    }
-
-    /// A bi-predicted CU (B slices): `motion`'s list 0 half from
-    /// `references[0]`, its list 1 half from `references[1]`.
-    fn encode_bi_cu(
-        &mut self,
-        block: &Block,
-        motion: Motion,
-        source: &Picture,
-        references: [&Picture; 2],
-        recon: &mut Picture,
-    ) {
-        let predictors = self
-            .current
-            .get(block, motion.ref_idx)
-            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
-        predict_bi_cu(
-            &self.dsp,
-            block,
-            motion,
-            references,
-            (&mut self.bi_first, &mut self.inter_pred),
-        );
-        let tus = self.code_inter_residual(block, source, recon);
-        self.record_inter_cu(block, motion, &predictors, &tus);
-    }
-
-    /// Code the residual of an inter CU from its prediction (`inter_pred`)
-    /// and write its reconstruction.
-    fn code_inter_residual(
-        &mut self,
-        block: &Block,
-        source: &Picture,
-        recon: &mut Picture,
-    ) -> TransformUnits {
-        if self.tools.inter_tu_split {
-            self.code_inter_tree(block, source, recon)
-        } else {
-            // The whole CU's prediction is copied once (long rows); its
-            // uncoded transform blocks then need no copy of their own. Exact;
-            // HEVC Fast Jetson time -1.3% (4 clips), x86 P instructions
-            // 0.0% crowd09 / -1.3% lowlight_city_night.
-            self.place_prediction(block, recon);
-            let mut tus = TransformUnits::default();
-            for &position in self.inter_transform_units(block, source).as_slice() {
-                tus.push(self.code_inter_tu(block, position, source, recon));
-            }
-            tus
-        }
-    }
-
-    /// The transform units of an inter CU coded with no residual (as the
-    /// residual path lays them out, every block uncoded).
-    fn uncoded_transform_units(&self, block: &Block) -> TransformUnits {
-        let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
-            tus.push(TransformUnit {
-                x,
-                y,
-                log2,
-                luma: PlaneResidual::default(),
-                cb: PlaneResidual::default(),
-                cr: PlaneResidual::default(),
-            });
-        }
-        tus
-    }
-
-    /// Choose the syntax of an inter CU with `motion` and residual `tus`
-    /// (skip, merge or AMVP) and record it. `predictors` hold the AMVP list
-    /// of `motion`'s reference.
-    fn record_inter_cu(
-        &mut self,
-        block: &Block,
-        motion: Motion,
-        predictors: &Predictors,
-        tus: &TransformUnits,
-    ) {
-        debug_assert_eq!(predictors.ref_idx, motion.ref_idx);
-        let residual = tus.as_slice().iter().any(TransformUnit::coded);
-        // A merge candidate predicting the same samples is coded instead,
-        // and its motion is the unit's (what later units derive from).
-        let (merge_idx, motion) = match predictors.merge.predicting(motion) {
-            Some((index, candidate)) => (Some(index), candidate),
-            None => (None, motion),
-        };
-        let kind = match merge_idx {
-            Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
-            Some(merge_idx) => CuKind::Merge { merge_idx },
-            None => {
-                let l0 = self.amvp_choice(motion.mv, motion.ref_idx, &predictors.amvp);
-                let l1 = motion.l1.map(|l1| {
-                    let candidates = self.l1_amvp(block, l1.ref_idx);
-                    self.amvp_choice(l1.mv, l1.ref_idx, &candidates)
-                });
-                CuKind::Amvp { l0, l1 }
-            }
-        };
-        let skip = matches!(kind, CuKind::Skip { .. });
-        let cell = Cell {
-            skip,
-            mv: motion.mv,
-            ref_idx: motion.ref_idx,
-            l1: motion.l1,
-            ..Cell::default()
-        };
-        self.record_cu(block, cell, tus.as_slice());
-        self.push_cu(block, kind, tus.as_slice());
-    }
-
-    /// One list's AMVP syntax for `mv` into reference `ref_idx`: the
-    /// candidate of `candidates` with the cheapest difference.
-    fn amvp_choice(&self, mv: Mv, ref_idx: u8, candidates: &[Mv]) -> AmvpList {
-        let (mvp_idx, pred) = candidates
-            .iter()
-            .copied()
-            .enumerate()
-            .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
-            .expect("two AMVP candidates");
-        AmvpList {
-            mv,
-            ref_idx: (self.reference_list.count() > 1).then_some(ref_idx),
-            pred,
-            mvp_idx,
-        }
-    }
-
-    /// Copy the inter prediction of `block` (all planes) into `recon`.
-    fn place_prediction(&self, block: &Block, recon: &mut Picture) {
-        for plane in PlaneIndex::ALL {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let mut out = recon.plane_mut(plane).view_mut();
-            copy_square(&mut out, (x, y), n, &self.inter_pred[plane as usize], n);
-        }
-    }
-
-    /// Code the three planes of the inter transform unit `(x, y, log2)` of
-    /// `block` from the CU's prediction.
-    #[inline]
-    fn code_inter_tu(
-        &self,
-        block: &Block,
-        (x, y, log2): (usize, usize, u8),
-        source: &Picture,
-        recon: &mut Picture,
-    ) -> TransformUnit {
-        let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
-            self.code_inter_plane(
-                block,
-                plane,
-                (x, y, log2),
-                (source, recon),
-                Predicted::InterInPlace,
-                Quantisation::Final,
-            )
-        });
-        TransformUnit {
-            x,
-            y,
-            log2,
-            luma,
-            cb,
-            cr,
-        }
-    }
-
-    /// Code `plane` of the inter transform unit `(x, y, log2)` (luma
-    /// position and size) of `block` from the CU's prediction.
-    #[inline]
-    fn code_inter_plane(
-        &self,
-        block: &Block,
-        plane: PlaneIndex,
-        (x, y, log2): (usize, usize, u8),
-        (source, recon): (&Picture, &mut Picture),
-        predicted: Predicted,
-        quantisation: Quantisation,
-    ) -> PlaneResidual {
-        let (px, py, size) = plane_rect(plane, x, y, log2);
-        // The transform unit's part of the CU prediction.
-        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let start = (py - cu_y) * cu_n + px - cu_x;
-        let pred = &self.inter_pred[plane as usize][start..];
-        self.code_residual(
-            plane,
-            px,
-            py,
-            size,
-            (pred, cu_n),
-            source,
-            recon,
-            predicted,
-            ScanKind::Diagonal,
-            quantisation,
-        )
-    }
-
-    /// Preserve large chroma transforms for coherent residuals, while
-    /// allowing smaller/faster transforms for diffuse fine detail. This is an
-    /// approximate size decision; reconstruction and syntax remain normative.
-    /// Threshold0.5 saves12.36%/8.07% native CPU (bodycam/crowd). Full21 TRAIN
-    /// BD-rate is +0.104% PSNR/-1.199% VMAF v1; worst fixed-noise losses are
-    /// 0.0941dB/0.2411V1. Together with SAO row2, supported VAL improves
-    /// 0.562% PSNR/1.648% VMAF v1 and native CPU falls17.53%/12.82%;
-    /// one high-noise400kbps point loses0.246V1. This measured combination
-    /// is the default; both controls remain tunable.
-    fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
-        let base = transform_units(block, self.info.max_transform_log2);
-        if self.info.inter_transform_depth == 0 || block.log2_size() < 5 {
-            return base;
-        }
-        let mut out = TuPositions::default();
-        for &(x, y, log2) in base.as_slice() {
-            if log2 == 5 && self.prefer_tu16(block, source, x, y) {
-                for child in (Block::square(x, y, 5)).quadrants() {
-                    out.push((child.x, child.y, child.log2_size()));
-                }
-            } else {
-                out.push((x, y, log2));
-            }
-        }
-        out
-    }
-
-    fn prefer_tu16(&self, block: &Block, source: &Picture, x: usize, y: usize) -> bool {
-        let zero_limit = self.frame_quantization.planes[1].transforms[0][2].zero_limit;
-        // The four 8x8 quadrants' statistics of each plane: their SSEs add
-        // up to the 16x16 SSE of the zero bound, and their sums give the
-        // coarse energy. (One 16x16 variance per plane, then the quadrants
-        // for nearly every TU, measured 10 kernel calls and ~900
-        // instructions of glue per call; HEVC Faster.)
-        let quadrants = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
-            let (px, py, _) = plane_rect(plane, x, y, 5);
-            let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let offset = (py - cu_y) * stride + px - cu_x;
-            let src = source
-                .plane(plane)
-                .view()
-                .sub_view(px, py, 16, 16)
-                .expect("chroma TU");
-            let pred = PlaneView::new(&self.inter_pred[plane as usize][offset..], stride, 16, 16)
-                .expect("chroma prediction");
-            chroma_quadrants(&self.dsp, &src, &pred)
-        });
-        let negligible = quadrants.iter().all(|quads| {
-            let sse: u64 = quads.iter().map(|q| u64::from(q.sse)).sum();
-            // Cauchy bounds L1 by sqrt(area*SSE), so this avoids quadrant
-            // analysis for residuals whose large chroma transform is zero.
-            let squared_bound = sse * 256;
-            let root = squared_bound.isqrt();
-            let abs_bound = root + u64::from(root * root != squared_bound);
-            forward_bound(4, abs_bound) <= zero_limit
-        });
-        if negligible {
-            return false;
-        }
-        let (energy, squared_error) = quadrants
-            .iter()
-            .map(coarse_energy)
-            .fold((0, 0), |(e, s), (qe, qs)| (e + qe, s + qs));
-        energy * 65536 < squared_error * 64 * u64::from(self.tu16_chroma_concentration_q16)
-    }
-
-    // Optional staged rows approximate forward coefficients; normative inverse
-    // reconstruction is unchanged. Packed16+32 alone saved 3.28%/1.70% native
-    // bodycam/crowd CPU, with +0.05% PSNR/+0.10% V1 BD-rate on natural TRAIN.
-    // Evidence: docs/handoff/overnight.md (hevc-row-narrow-agent).
-    fn forward_residual(
-        &self,
-        transform: HevcTransform,
-        intra: bool,
-        residual: &[i16],
-        limit: u32,
-        out: &mut [i16],
-    ) -> bool {
-        let n = transform.side();
-        // Intra residuals and block-QP refinements (the reuse term restoring
-        // the detail a degraded reference lost) keep every frequency.
-        let partial = !intra
-            && !self.refining_block()
-            && nc_encoder::WorkGate::partial_transform(&self.gates)
-                .admits_quantizer(self.qp as f32 / QP_MAX as f32);
-        let mode = self.fast_forward.mode(n, partial);
-        if mode.staging != HevcForwardStaging::Exact || mode.low_frequencies {
-            self.dsp
-                .hevc_forward_staged_unless_zero(transform, residual, n, limit, mode, out)
-        } else if n >= 16 {
-            self.dsp
-                .hevc_forward_unless_zero(transform, residual, n, limit, out)
-        } else {
-            self.dsp.hevc_forward(transform, residual, n, out);
-            true
-        }
-    }
-
-    /// Transform, quantise and reconstruct one plane of a transform block
-    /// whose prediction is `pred` (samples, row stride). Scratch is reused;
-    /// a coded block's levels are appended to the picture's level store for
-    /// the syntax writer.
-    fn code_residual(
-        &self,
-        plane: PlaneIndex,
-        x: usize,
-        y: usize,
-        n: usize,
-        (pred, pred_stride): (&[u8], usize),
-        source: &Picture,
-        recon: &mut Picture,
-        predicted: Predicted,
-        scan: ScanKind,
-        quantisation: Quantisation,
-    ) -> PlaneResidual {
-        let intra = predicted == Predicted::Intra;
-        let log2 = n.trailing_zeros() as u8;
-        let quantization = &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)]
-            .transforms[usize::from(intra)][usize::from(log2 - 2)];
-        let size = BlockSize::new(n, n).expect("transform sizes 4..32");
-        let src = source.plane(plane).view();
-        let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
-        let pred_block =
-            PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
-        // Most blocks are proven zero by the SAD bound below, so the SAD is
-        // taken first and they return before any transform set-up (scratch,
-        // quantiser, reconstruction view): the zero path runs for most
-        // transform blocks of every P frame. Exact; HEVC Faster x86
-        // instructions -1.7% (callgrind, chart clips, fixed QP 150 f).
-        //
-        // On the default exact transform path, scale1 proves no coefficient
-        // survives quantisation. Larger inter thresholds deliberately discard
-        // near-zero detail. Scale2 together with packed rows and SAO row4 saved
-        // 12.71%/8.97% native bodycam/crowd CPU at +0.81% PSNR/+0.84% V1 BD-rate
-        // over natural TRAIN; these are joint, not isolated, threshold results.
-        // See docs/handoff/overnight.md (control-fulltrain).
-        let abs_sum = self.dsp.sad(size, &src_block, &pred_block);
-        if abs_sum < quantization.pre_transform_sad_limit {
-            if predicted != Predicted::InterInPlace {
-                let mut out = recon.plane_mut(plane).view_mut();
-                copy_square(&mut out, (x, y), n, pred, pred_stride);
-            }
-            return PlaneResidual {
-                log2,
-                scan,
-                ..PlaneResidual::default()
-            };
-        }
-        let qp = self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)].qp;
-        let mut scratch = self.scratch.borrow_mut();
-        let Scratch {
-            residual,
-            levels,
-            coeffs,
-            scaled,
-            decoded,
-            ..
-        } = &mut *scratch;
-        // 4x4 intra luma uses the DST (§8.6.4.2).
-        let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
-            .expect("transform sizes 4..32");
-        let levels = &mut levels[..n * n];
-        self.dsp
-            .residual(size, &src_block, &pred_block, &mut residual[..], n);
-        let residual = &residual[..n * n];
-        // A second exact bound after the row pass skips column work
-        // and quantisation on proven-zero blocks. Including the bound,
-        // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
-        let transformed = self.forward_residual(
-            transform,
-            intra,
-            residual,
-            quantization.column_zero_limit,
-            &mut coeffs[..n * n],
-        );
-        let (nonzero, sub_blocks) = if transformed {
-            self.quantise_levels(
-                plane,
-                (&coeffs[..n * n], levels),
-                quantization,
-                self.scans.get(log2, scan),
-                quantisation,
-            )
-        } else {
-            (0, CodedGroups::default())
-        };
-        let coded = nonzero > 0;
-        // Parity adjustment never zeroes or creates a coded block, so an
-        // all-zero block (most transformed inter blocks) skips it.
-        // A lone DC has no sign-hiding span and, under a DCT, reconstructs
-        // to a constant (the DST's first basis is not flat).
-        // Exact shortcut: bodycam/crowd P instructions fall 3.79%/0.99%
-        // at QP28/39, with unchanged streams and reconstruction.
-        let dc_only = nonzero == 1 && levels[0] != 0 && transform != HevcTransform::Dst4;
-        if coded && SIGN_DATA_HIDING && !dc_only {
-            hide_signs(
-                &coeffs[..n * n],
-                (levels, sub_blocks),
-                self.scans.get(log2, scan),
-                qp,
-                quantization.scaling.as_deref(),
-            );
-        }
-
-        let mut out = recon.plane_mut(plane).view_mut();
-        if coded {
-            let residual = self.decode_levels(
-                transform,
-                quantization,
-                levels,
-                dc_only,
-                (&mut scaled[..n * n], &mut decoded[..n * n]),
-            );
-            let mut block = out
-                .sub_view_mut(x, y, n, n)
-                .expect("block inside the picture");
-            self.dsp
-                .reconstruct_i16(size, &pred_block, residual, &mut block);
-        } else if predicted != Predicted::InterInPlace {
-            copy_square(&mut out, (x, y), n, pred, pred_stride);
-        }
-        let entry = coded.then(|| self.store_levels(levels, sub_blocks));
-        PlaneResidual {
-            log2,
-            scan,
-            levels: entry.unwrap_or(0),
-            coded,
-        }
-    }
-
-    /// Quantise a transformed block's `coeffs` into `levels` (the dead
-    /// zone, shaving and, for final blocks, the trellis); returns the
-    /// number of non-zero levels (or an upper bound once shaving dropped
-    /// some; 0 exactly when every level is zero) and the coded sub-blocks.
-    fn quantise_levels(
-        &self,
-        plane: PlaneIndex,
-        (coeffs, levels): (&[i16], &mut [i16]),
-        quantization: &TransformQuantization,
-        scan: &Scan,
-        quantisation: Quantisation,
-    ) -> (u32, CodedGroups) {
-        let mut nonzero = quantization.quantize(&self.dsp, coeffs, levels);
-        if nonzero == 0 {
-            return (0, CodedGroups::default());
-        }
-        let mut sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
-        // A lone level is the block's first and is never shaved;
-        // skipping the shave there (most coded inter blocks: a DC)
-        // saves its search for the last level. Exact: HEVC Faster x86
-        // instructions -0.6% (callgrind, chart clips, CBR 600).
-        if self.shave_gap > 0 && nonzero > 1 {
-            sub_blocks = shave_isolated_ones(levels, scan, sub_blocks, self.shave_gap);
-        }
-        let trellis = (quantisation == Quantisation::Final)
-            .then(|| self.trellis_for(plane))
-            .flatten();
-        if let Some(trellis) = trellis {
-            nonzero = self.trellis_quantize(
-                trellis,
-                plane,
-                coeffs,
-                scan.log2,
-                scan.kind,
-                quantization.scaling.as_deref(),
-                levels,
-            );
-            sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
-        } else if let Some(trim) = self
-            .rd_trim_for(plane)
-            .filter(|_| quantisation == Quantisation::Final)
-        {
-            nonzero = self.rate_trim(
-                trim,
-                coeffs,
-                (scan, quantization.scaling.as_deref()),
-                (levels, nonzero, sub_blocks),
-            );
-            sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
-        }
-        (nonzero, sub_blocks)
-    }
-
-    /// The rate-aware trimming for a transform block of `plane` in this
-    /// slice: luma only (chroma keeps the plain quantiser, as the trellis
-    /// does by default), and only while the trellis is off.
-    fn rd_trim_for(&self, plane: PlaneIndex) -> Option<&nc_encoder::RateTrim> {
-        if self.trellis.is_some() || plane != PlaneIndex::Y {
-            return None;
-        }
-        self.rd_trim
-            .as_ref()
-            .filter(|t| t.covers(self.slice == SliceKind::Intra))
-    }
-
-    /// `quant.rd_trim` on one luma block: the shared rules
-    /// (`nc_encoder::trim_levels`), with distortion in quantiser steps as
-    /// the trellis prices it (`trellis_quantize`), from the plain levels'
-    /// `nonzero` count (or bound) and coded sub-blocks. Returns the number
-    /// of non-zero levels, or a bound on it as `quantise_levels` does.
-    fn rate_trim(
-        &self,
-        trim: &nc_encoder::RateTrim,
-        coeffs: &[i16],
-        (scan, scaling): (&Scan, Option<&HevcScaling>),
-        (levels, nonzero, sub_blocks): (&mut [i16], u32, CodedGroups),
-    ) -> u32 {
-        // A lone DC above one is untouched by the ±1 rules: only the
-        // whole-block rule could change it.
-        if nonzero == 1 && levels[0].unsigned_abs() > 1 && !trim.block {
-            return nonzero;
-        }
-        let Some(last) = quant::previous_nonzero(levels, scan, sub_blocks, scan.positions.len())
-        else {
-            return 0;
-        };
-        let qp = self.frame_quantization.planes[0].qp;
-        let (qbits, scale) = quant::step_terms(qp, scan.log2);
-        let step_sse = 2f64.powf(f64::from(qp - QSTEP_UNIT_QP) / 3.0);
-        // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
-        let unit = 1.0 / (1_i64 << qbits) as f64;
-        let eob = nc_encoder::trim_levels(
-            trim,
-            levels,
-            &scan.positions,
-            last + 1,
-            f64::from(self.lambda()),
-            |p, magnitude| {
-                // In the position's own steps under a scaling list, as
-                // `trellis_quantize` prices them (`quant.rs` module docs).
-                let ratio = scaling.map_or(1.0, |s| s.step_ratio(p));
-                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit / ratio;
-                nc_encoder::level_removal_sse(value, magnitude, step_sse)
-            },
-        );
-        // A bound, as `quantise_levels` returns: trimming only removes
-        // levels, and an end of block of one is the DC alone.
-        match eob {
-            0 | 1 => eob as u32,
-            _ => nonzero,
-        }
-    }
-
-    /// The decoded residual of a coded block's `levels` (`scaled` and
-    /// `decoded` are scratch of the block's size). A lone DC (`dc_only`)
-    /// dequantises alone and decodes to one constant: exact, as the other
-    /// levels are zero and dequantise to zero, and it skips scaling and
-    /// filling the whole block for most coded inter blocks.
-    fn decode_levels<'a>(
-        &self,
-        transform: HevcTransform,
-        quantization: &TransformQuantization,
-        levels: &[i16],
-        dc_only: bool,
-        (scaled, decoded): (&mut [i16], &'a mut [i16]),
-    ) -> Residual16<'a> {
-        if dc_only {
-            self.dsp
-                .hevc_dequantize(&levels[..1], &quantization.quantizer, &mut scaled[..1]);
-            return Residual16::Constant(inverse_dc(scaled[0]));
-        }
-        quantization.dequantize(&self.dsp, levels, scaled);
-        self.dsp.hevc_inverse(transform, scaled, decoded);
-        Residual16::Samples(decoded)
-    }
-
-    /// Append a coded block's levels and coded sub-blocks to the picture's
-    /// level store; returns the block's entry.
-    ///
-    /// Levels are 16-bit throughout (§7.4.9.11): coefficients are at most
-    /// 2^15 in magnitude (`nc_dsp::codec_txfm` ranges), the quantiser scale
-    /// at most 2^15 and its shift at least 16 at 8 bits, so `|level| <=
-    /// 2^14`, and sign hiding and the trellis move a level by one.
-    fn store_levels(&self, levels: &[i16], sub_blocks: CodedGroups) -> u32 {
-        self.level_store.borrow_mut().push(levels, sub_blocks)
-    }
-
     /// `slice_sao_luma_flag` and `slice_sao_chroma_flag` of the current
     /// picture (the SPS always enables SAO).
     fn slice_sao(&self) -> (bool, bool) {
         (self.sao_components.luma, self.sao_components.chroma)
-    }
-
-    /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
-    /// offset, or the engine chroma policy's or the ramp's for the picture
-    /// QP (the PPS offset plus the slice offset).
-    fn chroma_offset(&self) -> i32 {
-        match (self.info.chroma_policy, self.info.chroma_ramp) {
-            (Some(policy), _) => policy_chroma_offset(policy, self.qp),
-            (None, Some(ramp)) => ramp_chroma_offset(ramp, self.info.chroma_qp_offset, self.qp),
-            (None, None) => self.info.chroma_qp_offset,
-        }
-    }
-
-    /// Chroma's λ over luma's for SAO decisions: the squared chroma step's
-    /// share, `2^((QpC − QpY) / 3)` (HM's chroma weight, as VVC's
-    /// `chroma_lambda`), so chroma offsets are priced at chroma's own step.
-    fn chroma_lambda_ratio(&self) -> f64 {
-        let chroma = chroma_qp(self.qp + self.chroma_offset());
-        2f64.powf(f64::from(chroma - self.qp) / 3.0)
-    }
-
-    /// The trellis settings for a transform block of `plane` in this
-    /// slice, with that plane's λ multiple, or `None` while it is off.
-    fn trellis_for(&self, plane: PlaneIndex) -> Option<(&TrellisQuant, f32)> {
-        let trellis = self
-            .trellis
-            .as_ref()
-            .filter(|t| t.settings.covers(self.slice == SliceKind::Intra))?;
-        let settings = &trellis.settings;
-        let base_scale = settings.lambda_scale_for(self.slice == SliceKind::Intra);
-        let scale = if plane == PlaneIndex::Y {
-            base_scale
-        } else if self.info.chroma_policy.is_some() {
-            // The policy weighs chroma error by the squared step ratio,
-            // 2^((QPy - QPc)/3) (as HM): chroma λ is luma's over it.
-            let [luma, chroma] = self
-                .frame_quantization
-                .planes
-                .each_ref()
-                .map(|plane| plane.qp);
-            base_scale
-                * settings.chroma_scale?
-                * 2f32.powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
-        } else {
-            base_scale * settings.chroma_scale?
-        };
-        Some((trellis, scale))
-    }
-
-    /// Trellis quantisation (`quant.trellis`) of one transform block's
-    /// coefficients `coeffs`, starting from the plain quantiser's `levels`
-    /// and priced with the slice's contexts as they stand. Returns the
-    /// number of non-zero levels. λ is per sample SSE, and a level step of
-    /// the plane's QP costs `Qstep² = 2^((qp − 4) / 3)` of it (HEVC
-    /// scaling keeps transform coefficients orthonormal in step units), so
-    /// chroma at its own QP is traded at its own step, as luma is.
-    #[allow(clippy::too_many_arguments)]
-    fn trellis_quantize(
-        &self,
-        (trellis, lambda_scale): (&TrellisQuant, f32),
-        plane: PlaneIndex,
-        coeffs: &[i16],
-        log2: u8,
-        scan: ScanKind,
-        scaling: Option<&HevcScaling>,
-        levels: &mut [i16],
-    ) -> u32 {
-        let luma = plane == PlaneIndex::Y;
-        let qp = self.frame_quantization.planes[usize::from(!luma)].qp;
-        let (qbits, scale) = quant::step_terms(qp, log2);
-        let quantizer = BlockQuantizer {
-            step_sse: 2f32.powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
-            scale,
-            qbits,
-            scaling,
-        };
-        let scan = self.scans.get(log2, scan);
-        let mut model = RateModel::new(&self.contexts, &self.bin_costs, scan, luma);
-        let lambda = self.lambda() * lambda_scale;
-        trellis.search.borrow_mut().quantize(
-            &mut model,
-            coeffs,
-            quantizer,
-            (
-                lambda,
-                trellis.settings.states_for(self.slice == SliceKind::Intra),
-                trellis.settings.csf_tilt,
-            ),
-            levels,
-        )
     }
 
     /// Store what later CUs and the deblocking filter need about a CU.
@@ -3703,268 +1276,6 @@ impl HevcBackend {
             self.next_tu += 1;
         }
     }
-}
-
-/// Fixed row lengths let the compiler use short vector copies rather than a
-/// dynamic memcpy call per row. This only changes all-zero TU reconstruction;
-/// prediction samples and the surrounding plane padding remain unchanged.
-/// Three native150f pairs save0.76% body/0.98% crowd/0.70% lowlight CPU with
-/// exact packets/reconstruction (docs/handoff/hevc.md). On x86 the per-row
-/// memcpy call measured ~35 instructions per row (callgrind, `lowlight_city_night`).
-/// Skipped CUs copy whole CU predictions the same way.
-#[inline]
-fn copy_square(
-    out: &mut PlaneViewMut<'_>,
-    (x, y): (usize, usize),
-    n: usize,
-    pred: &[u8],
-    stride: usize,
-) {
-    match n {
-        4 => copy_prediction::<4>(out, x, y, pred, stride),
-        8 => copy_prediction::<8>(out, x, y, pred, stride),
-        16 => copy_prediction::<16>(out, x, y, pred, stride),
-        32 => copy_prediction::<32>(out, x, y, pred, stride),
-        64 => copy_prediction::<64>(out, x, y, pred, stride),
-        _ => unreachable!("block sides are powers of two from 4 to 64"),
-    }
-}
-
-/// The coded sub-blocks of `levels` holding `nonzero` non-zero levels: a
-/// lone DC (most coded inter blocks) without a scan.
-fn quantised_sub_blocks(levels: &[i16], nonzero: u32, scan: &Scan) -> CodedGroups {
-    match nonzero {
-        0 => CodedGroups::default(),
-        1 if levels[0] != 0 => CodedGroups::FIRST,
-        _ => coded_sub_blocks_counted(levels, scan, nonzero),
-    }
-}
-
-/// One `N`x`N` copy through `nc_dsp::copy_square`: a single range check,
-/// then one fixed-size row move per row (the per-row slice checks here
-/// cost about as much as the copies; HEVC Faster x86 callgrind).
-#[inline]
-fn copy_prediction<const N: usize>(
-    out: &mut PlaneViewMut<'_>,
-    x: usize,
-    y: usize,
-    pred: &[u8],
-    stride: usize,
-) {
-    let mut dst = out.sub_view_mut(x, y, N, N).expect("block inside the view");
-    nc_dsp::copy_square::<N>(&mut dst, pred, stride);
-}
-
-/// The residual statistics of the four 8x8 quadrants of a 16x16 chroma TU,
-/// in raster order.
-fn chroma_quadrants(dsp: &Dsp, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> [nc_dsp::Variance; 4] {
-    let mut quads = [nc_dsp::Variance::default(); 4];
-    let (top, bottom) = quads.split_at_mut(2);
-    dsp.variance_8x8_row(src, pred, top);
-    let lower_src = src.sub_view(0, 8, 16, 8).expect("lower quadrants");
-    let lower_pred = pred.sub_view(0, 8, 16, 8).expect("lower quadrants");
-    dsp.variance_8x8_row(&lower_src, &lower_pred, bottom);
-    quads
-}
-
-/// Energy captured by the four 8x8 residual means of one 16x16 chroma TU
-/// (its [`chroma_quadrants`]), and the TU's SSE.
-fn coarse_energy(quads: &[nc_dsp::Variance; 4]) -> (u64, u64) {
-    quads.iter().fold((0, 0), |(coarse, sse), stats| {
-        let sum = i64::from(stats.sum);
-        (coarse + (sum * sum) as u64, sse + u64::from(stats.sse))
-    })
-}
-
-/// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
-/// (z) order.
-fn transform_units(block: &Block, max_log2: u8) -> TuPositions {
-    fn append(block: &Block, max_log2: u8, out: &mut TuPositions) {
-        if block.log2_size() <= max_log2 {
-            out.push((block.x, block.y, block.log2_size()));
-        } else {
-            for child in block.quadrants() {
-                append(&child, max_log2, out);
-            }
-        }
-    }
-    let mut out = TuPositions::default();
-    append(block, max_log2, &mut out);
-    out
-}
-
-/// Positions of a CU's transform units (no heap allocation).
-#[derive(Debug, Default)]
-struct TuPositions {
-    positions: [(usize, usize, u8); MAX_TUS],
-    len: usize,
-}
-
-impl TuPositions {
-    fn push(&mut self, position: (usize, usize, u8)) {
-        self.positions[self.len] = position;
-        self.len += 1;
-    }
-
-    fn as_slice(&self) -> &[(usize, usize, u8)] {
-        &self.positions[..self.len]
-    }
-}
-
-/// Position and side of a luma transform block's area in `plane`.
-fn plane_rect(plane: PlaneIndex, x: usize, y: usize, log2: u8) -> (usize, usize, usize) {
-    let shift = usize::from(plane != PlaneIndex::Y);
-    (x >> shift, y >> shift, 1 << (usize::from(log2) - shift))
-}
-
-/// A coded vector difference component lies in −2^15..2^15 − 1 quarter
-/// samples (HEVC §7.4.9.9, `lMvd`).
-const MVD_RANGE: std::ops::RangeInclusive<i32> = -(1 << 15)..=(1 << 15) - 1;
-
-/// Bits of `mvd_coding()` for `mv − pred` (exact count of its bins):
-/// infinite where a component is outside [`MVD_RANGE`], so that no mode
-/// decision chooses a difference the syntax cannot carry. Two engine vectors
-/// lie that far apart only on a picture over 4096 samples wide or tall (a
-/// second-reference seed at the picture's size against a predicted vector
-/// of the other sign; AV1's narrower range was passed at 1280 wide).
-fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
-    let difference = [
-        i32::from(mv.x) - i32::from(pred.x),
-        i32::from(mv.y) - i32::from(pred.y),
-    ];
-    if difference.iter().any(|d| !MVD_RANGE.contains(d)) {
-        return f32::INFINITY;
-    }
-    let component = |d: i32| -> u32 {
-        match d.unsigned_abs() {
-            0 => 1,
-            1 => 3, // greater0, greater1, sign
-            a => {
-                // The order-k tail adds two bins for every doubling of
-                // the quotient, as in VVC's order-one MVD estimate.
-                let prefix = (((a - 2) >> MVD_EG_ORDER) + 1).ilog2();
-                3 + 2 * prefix + 1 + MVD_EG_ORDER
-            }
-        }
-    };
-    (component(difference[0]) + component(difference[1])) as f32
-}
-
-/// Motion-compensated prediction of all three planes of `block` from
-/// `reference` with `mv`, into `planes` (row-major, one per plane, each at
-/// least the CU's size; reused across CUs).
-fn predict_cu(
-    dsp: &Dsp,
-    block: &Block,
-    mv: Mv,
-    reference: &Picture,
-    planes: &mut [Vec<u8>; 3],
-    reuse_luma: bool,
-) {
-    for (plane, pred) in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-        .into_iter()
-        .zip(planes)
-    {
-        if plane == PlaneIndex::Y && reuse_luma {
-            continue;
-        }
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let predict = if plane == PlaneIndex::Y {
-            predict_luma
-        } else {
-            predict_chroma
-        };
-        predict(
-            dsp,
-            reference.plane(plane),
-            x,
-            y,
-            n,
-            n,
-            mv,
-            &mut pred[..n * n],
-        );
-    }
-}
-
-/// Bi-prediction from list 0's first reference at `first_mv` and list 1's
-/// reference `ref_idx` at `mv`.
-fn bi_motion(first_mv: Mv, (mv, ref_idx): (Mv, u8)) -> Motion {
-    Motion {
-        mv: first_mv,
-        ref_idx: 0,
-        l1: Some(ListMotion { mv, ref_idx }),
-    }
-}
-
-/// Default-weight bi-prediction (HEVC eq. 8-251) of all three planes of
-/// `block`: list 0's half from `references[0]` at `motion.mv`, list 1's
-/// from `references[1]`, into `planes` (as [`predict_cu`]); `first` holds
-/// list 0's centred 14-bit samples (reused across CUs).
-fn predict_bi_cu(
-    dsp: &Dsp,
-    block: &Block,
-    motion: Motion,
-    references: [&Picture; 2],
-    (first, planes): (&mut Vec<i16>, &mut [Vec<u8>; 3]),
-) {
-    let l1 = motion.l1.expect("bi-predicted motion");
-    let kernels = dsp.at(nc_common::BitDepth::EIGHT);
-    for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let component = if plane == PlaneIndex::Y {
-            Component::Luma
-        } else {
-            Component::CHROMA_420
-        };
-        predict_samples(
-            kernels,
-            references[0].plane(plane),
-            (x, y),
-            (n, n),
-            motion.mv,
-            component,
-            first,
-        );
-        let mut dst = PlaneViewMut::new(&mut pred[..n * n], n, n, n).expect("CU prediction");
-        predict_bi_into(
-            kernels,
-            references[1].plane(plane),
-            (x, y),
-            l1.mv,
-            component,
-            &first[..n * n],
-            &mut dst,
-        );
-    }
-}
-
-/// The parameter-set contents of a stream for `config` with `params`.
-/// QP steps over which λ (a squared step) doubles.
-const QP_PER_LAMBDA_DOUBLING: f32 = 3.0;
-/// HEVC's chroma QP offset range (`pps_cb_qp_offset` + `slice_cb_qp_offset`, §7.4.7.1).
-const CHROMA_OFFSET_LIMIT: i32 = 12;
-
-/// The chroma QP offset (`qPiCb` − `QpY`) whose Table 8-10 chroma QP at
-/// luma QP `qp` is nearest the engine chroma policy's
-/// (`nc_encoder::chroma_policy`; HEVC QPs are its unit).
-fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
-    policy.closest_qp_offset(
-        -CHROMA_OFFSET_LIMIT..=CHROMA_OFFSET_LIMIT,
-        f64::from(qp),
-        |offset| f64::from(chroma_qp(qp + offset)),
-    )
-}
-
-/// The ramp's chroma QP offset at picture QP `qp`, within HEVC's range for
-/// the total and for the slice offset on top of `pps_offset` (§7.4.7.1).
-fn ramp_chroma_offset(ramp: ChromaRamp, pps_offset: i32, qp: i32) -> i32 {
-    (ramp.offset(qp as f32).round() as i32)
-        .clamp(-CHROMA_OFFSET_LIMIT, CHROMA_OFFSET_LIMIT)
-        .clamp(
-            pps_offset - CHROMA_OFFSET_LIMIT,
-            pps_offset + CHROMA_OFFSET_LIMIT,
-        )
 }
 
 fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
@@ -4048,7 +1359,8 @@ struct ItemPricing {
 
 #[cfg(test)]
 mod mvd_range_tests {
-    use super::{Mv, mvd_bits};
+    use super::inter_coding::mvd_bits;
+    use nc_encoder::Mv;
 
     #[test]
     fn a_difference_past_the_coded_range_costs_infinite_bits() {
@@ -4067,9 +1379,10 @@ mod mvd_range_tests {
 
 #[cfg(test)]
 mod frame_quantization_tests {
-    use super::{
-        FrameQuantization, HevcQuantizer, LAMBDA_AT_QP12, chroma_qp, largest_zero_coefficient,
-    };
+    use super::{FrameQuantization, LAMBDA_AT_QP12};
+    use crate::quant::chroma_qp;
+    use crate::quant::largest_zero_coefficient;
+    use nc_dsp::HevcQuantizer;
 
     #[test]
     fn scaled_pre_transform_bound_changes_only_inter_threshold() {
@@ -4160,7 +1473,7 @@ mod frame_quantization_tests {
 
 #[cfg(test)]
 mod transform_unit_tests {
-    use super::transform_units;
+    use super::residual::transform_units;
     use nc_encoder::Block;
 
     #[test]
@@ -4233,7 +1546,8 @@ mod transform_unit_tests {
 
 #[cfg(test)]
 mod selective_transform_tests {
-    use super::{chroma_quadrants, coarse_energy};
+    use super::residual::chroma_quadrants;
+    use super::residual::coarse_energy;
     use nc_common::PlaneView;
     use nc_dsp::Dsp;
 
@@ -4374,7 +1688,9 @@ mod mixed_transform_tests {
 
 #[cfg(test)]
 mod exact_prediction_cache_tests {
-    use super::{AMVP_CANDIDATES, Cell, HevcBackend, L1Amvp, predict_cu};
+    use super::inter_coding::predict_cu;
+    use super::{Cell, HevcBackend, L1Amvp};
+    use crate::mvpred::AMVP_CANDIDATES;
     use nc_common::{Picture, PlaneIndex};
     use nc_dsp::{Filter, Variance};
     use nc_encoder::{
@@ -4545,6 +1861,10 @@ mod exact_prediction_cache_tests {
 #[cfg(test)]
 mod early_merge_tests {
     use super::*;
+    use nc_encoder::CodecBackend;
+    use nc_encoder::FramePlan;
+    use nc_encoder::FrameType;
+    use nc_encoder::Mv;
     use nc_encoder::{Codec, FrameRate, ParamOverrides};
 
     fn backend() -> HevcBackend {

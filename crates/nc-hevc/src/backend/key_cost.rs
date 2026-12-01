@@ -17,7 +17,8 @@ use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, HevcTransform};
 use nc_encoder::{Block, PsyRd, ac_magnitude};
 
-use super::{HevcBackend, Scratch, transform_units};
+use super::residual::transform_units;
+use super::{HevcBackend, Scratch};
 use crate::headers::LOG2_MIN_CB;
 use crate::predict::{self, ModeCode};
 use crate::scan::{ScanKind, coded_sub_blocks};

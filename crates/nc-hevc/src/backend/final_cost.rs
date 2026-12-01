@@ -32,7 +32,9 @@ use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, ReferenceChoice};
 
-use super::{HevcBackend, bi_motion, cost, transform_units};
+use super::inter_coding::bi_motion;
+use super::residual::transform_units;
+use super::{HevcBackend, cost};
 use crate::inter::{Component, predict_bi_into, predict_luma, predict_samples};
 use crate::mvpred::Motion;
 use crate::predict::{self, ModeCode};

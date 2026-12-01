@@ -30,7 +30,8 @@ use nc_encoder::IntraModeSet;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation, plane_rect};
+use super::residual::plane_rect;
+use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation};
 use crate::contexts::SliceKind;
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};

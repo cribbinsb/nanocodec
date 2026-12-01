@@ -25,9 +25,11 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
-use super::{
-    HevcBackend, Predicted, Quantisation, TuPositions, copy_square, plane_rect, transform_units,
-};
+use super::residual::TuPositions;
+use super::residual::copy_square;
+use super::residual::plane_rect;
+use super::residual::transform_units;
+use super::{HevcBackend, Predicted, Quantisation};
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::mvpred::Motion;

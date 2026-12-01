@@ -25,7 +25,10 @@ use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
 use nc_encoder::trial_pixels::TrialPixels;
 
-use super::{EarlyMergeHint, HevcBackend, PredictorCache, plane_rect};
+use super::HevcBackend;
+use super::inter_coding::EarlyMergeHint;
+use super::references::PredictorCache;
+use super::residual::plane_rect;
 use crate::cabac::BinSink;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Cell;
