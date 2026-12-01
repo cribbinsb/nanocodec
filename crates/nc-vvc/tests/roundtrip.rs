@@ -474,16 +474,19 @@ fn intra_multi_type_tree_streams_reconstruct_exactly() {
     }) {
         let mut streams = Vec::new();
         // (seed, inter mtt, key RD search, its shapes everywhere, key-plan
-        // shape ratio): the search's shapes, planned shapes coded as
-        // planned, planned shapes under the search, random shapes.
-        let runs: [(f32, f32, f32, f32, f32); 5] = [
-            (0., 0., 1., 1., 0.),
-            (0., 2., 0., 0., 1.2),
-            (0., 0., 1., 0., 1.2),
-            (5., 0., 1., 1., 0.),
-            (9., 2., 1., 1., 0.),
+        // shape ratio, the cheap shape trials: inherited directions and the
+        // direction gate): the search's shapes, planned shapes coded as
+        // planned, planned shapes under the search, random shapes, cheap
+        // shape trials.
+        let runs: [(f32, f32, f32, f32, f32, bool); 6] = [
+            (0., 0., 1., 1., 0., false),
+            (0., 2., 0., 0., 1.2, false),
+            (0., 0., 1., 0., 1.2, false),
+            (5., 0., 1., 1., 0., false),
+            (9., 2., 1., 1., 0., false),
+            (0., 0., 1., 1., 0., true),
         ];
-        for (seed, mtt, rd, shapes, ratio) in runs {
+        for (seed, mtt, rd, shapes, ratio, cheap) in runs {
             let mut c = config(w, h, 32);
             c.intra_period = 2;
             c.params.set("vvc.ctu_size", ctu);
@@ -493,6 +496,12 @@ fn intra_multi_type_tree_streams_reconstruct_exactly() {
             c.params.set("planner.key_rd_split", rd);
             c.params.set("planner.key_rd_shapes", shapes);
             c.params.set("planner.key_shape_ratio", ratio);
+            if cheap {
+                c.params.set("vvc.shape_inherited_modes", 2.);
+                c.params.set("vvc.shape_rd_candidates", 3.);
+                c.params.set("vvc.split_inherited_modes", 2.);
+                c.params.set("planner.key_rd_shape_gradient", 1.);
+            }
             c.params.set("debug.random_decisions", seed);
             let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
             let mut decoder = Decoder::new();
@@ -503,7 +512,7 @@ fn intra_multi_type_tree_streams_reconstruct_exactly() {
                 assert_eq!(
                     bytes(&decoded),
                     bytes(encoder.reconstruction()),
-                    "{w}x{h} intra mtt {intra_mtt} ctu {ctu} seed {seed} mtt {mtt} rd {rd} ratio {ratio} frame {frame}"
+                    "{w}x{h} intra mtt {intra_mtt} ctu {ctu} seed {seed} mtt {mtt} rd {rd} ratio {ratio} cheap {cheap} frame {frame}"
                 );
                 stream.extend(packet.data);
             }
@@ -520,7 +529,7 @@ fn intra_multi_type_tree_streams_reconstruct_exactly() {
             .flat_map(|frame| encoder.encode(&shearing_texture(w, h, frame)).data)
             .collect();
         // The runs with the key RD search, against it without shapes.
-        for index in [0, 2] {
+        for index in [0, 2, 5] {
             assert_ne!(
                 streams[index], quadtree,
                 "{w}x{h} intra mtt {intra_mtt} ctu {ctu} run {index}: no shape was coded"

@@ -603,6 +603,48 @@ pub(crate) enum DirectionSearch {
     /// DC alone, the mode the engine's intra test priced, without RD: HEVC's
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
+    /// A key shape's part (`vvc.shape_inherited_modes`): planar, DC, the
+    /// part's MPMs and the best `modes` of the square leaf it splits,
+    /// without the angular sweep; with a non-zero `rd_candidates`, only that
+    /// many of them, the cheapest by the SATD proxy, get full RD.
+    Inherited {
+        modes: InheritedModes,
+        rd_candidates: usize,
+    },
+}
+
+/// The most directions a key leaf hands to the parts of its shapes.
+pub(crate) const MAX_INHERITED: usize = 4;
+
+/// A key leaf's best directions, cheapest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct InheritedModes {
+    modes: [u8; MAX_INHERITED],
+    len: u8,
+}
+
+impl InheritedModes {
+    /// The first `count` (at most [`MAX_INHERITED`]) of `choice`'s ranked
+    /// directions.
+    pub(crate) fn of(choice: &LumaChoice, count: usize) -> Self {
+        let len = count.min(usize::from(choice.ranked.len));
+        Self {
+            modes: choice.ranked.modes,
+            len: len as u8,
+        }
+    }
+
+    /// The first `count` of these directions.
+    pub(crate) fn first(self, count: usize) -> Self {
+        Self {
+            len: self.len.min(count as u8),
+            ..self
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.modes[..usize::from(self.len)]
+    }
 }
 
 /// First angular direction (2) and the number of intra modes (67).
@@ -866,6 +908,62 @@ impl<'a> DirectionProxy<'a> {
     }
 }
 
+/// The directions [`choose`] prices in full under `search`, for `block`
+/// with MPM list `candidates` and `references`.
+fn rd_directions(
+    dsp: &Dsp,
+    (references, source_luma): (&References, &nc_common::PlaneView<'_>),
+    contexts: &Contexts,
+    candidates: [u8; 6],
+    lambda: f32,
+    search: DirectionSearch,
+) -> Vec<u8> {
+    let (modes, rd_candidates) = match search {
+        DirectionSearch::DcOnly => return vec![DC],
+        DirectionSearch::Ranked {
+            angular_candidates,
+            coarse_step,
+            rd_candidates,
+            rd_margin_permille,
+        } => {
+            let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
+            return shortlist_directions(
+                angular_candidates,
+                coarse_step,
+                (rd_candidates, rd_margin_permille),
+                |m| proxy.cost(m, contexts, candidates),
+            );
+        }
+        DirectionSearch::Inherited {
+            modes: inherited,
+            rd_candidates,
+        } => {
+            let mut modes = vec![PLANAR, DC];
+            for &m in inherited.as_slice().iter().chain(&candidates) {
+                if !modes.contains(&m) {
+                    modes.push(m);
+                }
+            }
+            (modes, rd_candidates)
+        }
+        DirectionSearch::CoreAndMpm { rd_candidates } => {
+            let mut modes = CORE_MODES.to_vec();
+            modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
+            (modes, rd_candidates)
+        }
+    };
+    if rd_candidates == 0 || modes.len() <= rd_candidates {
+        return modes;
+    }
+    let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
+    nc_encoder::rank_intra(modes, rd_candidates, |m| {
+        proxy.cost(m, contexts, candidates)
+    })
+    .into_iter()
+    .map(|(m, _)| m)
+    .collect()
+}
+
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
 /// bit estimates. Chroma follows separately (`chroma::choose`).
 ///
@@ -909,38 +1007,14 @@ pub(crate) fn choose(
             block.height(),
         )
         .unwrap();
-    let selected = match search {
-        DirectionSearch::DcOnly => vec![DC],
-        DirectionSearch::CoreAndMpm { rd_candidates } => {
-            let mut modes = CORE_MODES.to_vec();
-            modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
-            if rd_candidates == 0 || modes.len() <= rd_candidates {
-                modes
-            } else {
-                let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
-                nc_encoder::rank_intra(modes, rd_candidates, |m| {
-                    proxy.cost(m, contexts, candidates)
-                })
-                .into_iter()
-                .map(|(m, _)| m)
-                .collect()
-            }
-        }
-        DirectionSearch::Ranked {
-            angular_candidates,
-            coarse_step,
-            rd_candidates,
-            rd_margin_permille,
-        } => {
-            let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
-            shortlist_directions(
-                angular_candidates,
-                coarse_step,
-                (rd_candidates, rd_margin_permille),
-                |m| proxy.cost(m, contexts, candidates),
-            )
-        }
-    };
+    let selected = rd_directions(
+        dsp,
+        (&references, &source_luma),
+        contexts,
+        candidates,
+        lambda,
+        search,
+    );
     let mut costs: Vec<(u8, f32, bool)> = selected
         .into_iter()
         .map(|selected| {
@@ -962,11 +1036,17 @@ pub(crate) fn choose(
         .collect();
     costs.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (mode, cost, residual) = costs[0];
+    let mut ranked = InheritedModes::default();
+    for (slot, &(m, ..)) in ranked.modes.iter_mut().zip(&costs) {
+        *slot = m;
+        ranked.len += 1;
+    }
     LumaChoice {
         mode,
         cost,
         residual,
         runner_up: costs.get(1).map(|&(m, ..)| m),
+        ranked,
     }
 }
 
@@ -981,6 +1061,9 @@ pub(crate) struct LumaChoice {
     pub(crate) residual: bool,
     /// The second cheapest direction, if any was priced.
     pub(crate) runner_up: Option<u8>,
+    /// The cheapest priced directions, cheapest first (a key leaf's, for
+    /// its shapes' parts: [`DirectionSearch::Inherited`]).
+    pub(crate) ranked: InheritedModes,
 }
 
 #[cfg(test)]

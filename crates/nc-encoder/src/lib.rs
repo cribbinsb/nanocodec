@@ -120,6 +120,7 @@ mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;
 mod shape;
+mod shape_gradient;
 mod skip_budget;
 mod source_scale;
 pub mod spatial;

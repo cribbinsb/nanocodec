@@ -59,6 +59,31 @@ its intra tools we lacked (docs/handoff/key-frame-size.md "AV2 and VVC keys: whe
   bit-exact, 48 streams). Landing conformance cases `vvc-medium-intramtt` and
   `vvc-medium-intramttplan`.
 
+**Key loop** (`~/nanocodec-data/scratch/vvc-mtt-intra`, the cheaper-keys loop: frame 0 of the 30
+history clips at 8 quantizers, bits at equal J where the base key is 0.15-0.5 of the 1 s buffer,
+median over clips; key CPU is the run's own ratio):
+
+| arm (medium) | J | key CPU |
+|---|---|---|
+| key RD quadtree (`planner.key_rd_split` 1) against medium | -3.9 | 1.68-1.77x |
+| + BT+TT shapes everywhere, against the RD quadtree | -2.2 | 2.05x (scalar predictor: 2.3x) |
+| + direction gate 1.0 (`planner.key_rd_shape_gradient`) | -2.1 | 1.53-1.60x |
+| + direction gate 1.2 / 1.3 / 1.5 | -1.3 / -0.9 / -0.7 | 1.42x / 1.31x / 1.21x |
+| shapes, inherited directions 2/3 (`vvc.shape_inherited_modes`, `_rd_candidates`) | -2.1 | 1.74x |
+| gate 1 + inherited 3/5 | -1.8 | 1.48x |
+| key-plan shapes by estimate (`planner.key_shape_ratio` 0.9 / 1.0 / 1.1, no RD) | 0.0 / +0.2 / +1.2 | 1.08-1.19x |
+| quad children inherit (`vvc.split_inherited_modes` 3, RD 5), against the RD quadtree | 0.0 | 0.91x |
+| slower: shapes everywhere / at planned leaves | -1.8 / -0.6 | 2.58x / 1.36x |
+
+- The DC transform estimate cannot choose shapes (the key-plan route loses), so shapes are
+  decided by coded trials, made cheap.
+- **Where a shape trial's CPU went** (callgrind, one 960x540 key, QP 32): the quadtree RD search
+  5.35 G, + shapes 10.92 G. 75 % of the extra was the scalar rectangular predictor. The 8-bit
+  route now predicts through the 16-bit lane kernels (`Dsp::vvc_intra_predict_rect`, every
+  tier tested against the scalar reference); its scratch is sized to the block (an 8 KB one
+  zeroed per call cost 3 G). With the gate and inheritance: 7.03 G (1.31x). What remains is RD
+  pricing itself: the coefficient walk 31 %, quantisation and trellis 16 %, the predictor 8 %.
+
 ## Gap vs VVenC v1.14.0 at matched CPU (vvc-gap, 2026-11-22)
 
 Measurement only, no encoder or preset change. Build df380823 (variance-integration

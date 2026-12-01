@@ -221,6 +221,12 @@ impl Default for Dsp {
     }
 }
 
+/// The samples of the largest rectangular VVC intra prediction (64x64),
+/// and of the size classes below it (up to 32x8, up to 32x32).
+const RECT_PREDICTION_SAMPLES: usize = 64 * 64;
+const SMALL_RECT_SAMPLES: usize = 256;
+const MEDIUM_RECT_SAMPLES: usize = 1024;
+
 impl Dsp {
     /// Kernels for the fastest ISA this CPU and build support.
     /// `NC_DSP_ISA` may force `scalar`, `avx2`, `avx512`, `neon`, `sve2` or `simd128`;
@@ -7588,7 +7594,7 @@ impl Dsp {
             unsafe {
                 (self.vvc_intra)(width, mode, top, left, corner, false, out);
             }
-        } else {
+        } else if self.isa() == Isa::Scalar {
             crate::vvc_intra::rectangular::predict(
                 width,
                 height,
@@ -7599,6 +7605,42 @@ impl Dsp {
                 out,
                 BitDepth::EIGHT,
             );
+        } else {
+            // Rectangles have no 8-bit lane kernel: the 16-bit lane one
+            // predicts at 8 bits (its samples fit a byte) and is narrowed.
+            // The scalar reference cost 75 % of the extra instructions of
+            // VVC's key shape search (docs/handoff/vvc.md "Intra multi-type
+            // tree").
+            let mut rect = |wide: &mut [u16]| {
+                // SAFETY: `check_rect` validated dimensions, mode, reference
+                // range and slice bounds; the table matches the selected ISA.
+                unsafe {
+                    (self.high.vvc_recon.intra_rect)(
+                        width,
+                        height,
+                        mode,
+                        top,
+                        left,
+                        corner,
+                        wide,
+                        BitDepth::EIGHT,
+                    );
+                }
+                // The kernel clips to the 8-bit maximum: every value fits.
+                for (sample, &value) in out.iter_mut().zip(wide.iter()) {
+                    *sample = value as u8;
+                }
+            };
+            // A buffer of the block's size class: zeroing the largest one
+            // on every call cost more than the prediction (callgrind).
+            let area = width * height;
+            if area <= SMALL_RECT_SAMPLES {
+                rect(&mut [0u16; SMALL_RECT_SAMPLES][..area]);
+            } else if area <= MEDIUM_RECT_SAMPLES {
+                rect(&mut [0u16; MEDIUM_RECT_SAMPLES][..area]);
+            } else {
+                rect(&mut [0u16; RECT_PREDICTION_SAMPLES][..area]);
+            }
         }
     }
 

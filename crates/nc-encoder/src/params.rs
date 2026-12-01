@@ -581,6 +581,12 @@ param_group! {
         /// section 5): the full search by default.
         key_rd_shape_leaves: 1.0, [0.0, 1.0],
             "with `planner.key_rd_shapes`, 1 tries rectangles at every node where a leaf is tried, 0 only at the key plan's leaves: lower is faster",
+        /// The direction gate of key shapes (`shape_gradient.rs`).
+        key_rd_shape_gradient: 0.0, [0.0, 4.0],
+            "with `planner.key_rd_shapes`, a horizontal (vertical) shape is tried only where the source's luma changes from row to row (along the rows) at least this multiple of the other way (0: every shape): higher is faster, rectangles only along clearly directional content",
+        /// The leaf-cost gate of key shapes (`rd_split.rs` "Key shapes").
+        key_rd_shape_min_cost: 0.0, [0.0, 64.0],
+            "with `planner.key_rd_shapes`, shapes are tried only where the leaf, coded first, costs at least this many λ per 8x8 of its area (0: always): higher is faster, rectangles only where the leaf predicts badly",
         key_rd_deeper: 1.0, [0.0, 3.0],
             "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
         key_rd_shallower: 1.0, [0.0, 3.0],

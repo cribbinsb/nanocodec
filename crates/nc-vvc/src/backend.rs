@@ -60,6 +60,13 @@ nc_encoder::param_group! {
             "full-RD directions per key-frame intra leaf are only those whose SATD proxy is within this many ‰ of the cheapest (0: no margin, every shortlisted direction): lower is faster",
         inter_rd_candidates: 0.0, [0.0, 16.0],
             "vvc.rd_candidates for intra CUs in P frames",
+        // Off until screened (docs/handoff/vvc.md "Intra multi-type tree").
+        shape_inherited_modes: 0.0, [0.0, 4.0],
+            "key pictures with vvc.intra_mtt: a shape's part searches planar, DC, its MPMs and this many best directions of the square leaf it splits, instead of the angular sweep (0: the full search): lower is faster",
+        shape_rd_candidates: 0.0, [0.0, 16.0],
+            "with vvc.shape_inherited_modes, full-RD directions per shape part: the cheapest this many by the SATD proxy (0: all of them): lower is faster",
+        split_inherited_modes: 0.0, [0.0, 4.0],
+            "key pictures, under the key RD partition search: a quadrant of a square leaf searched just before searches planar, DC, its MPMs and this many best directions of that leaf, with vvc.shape_rd_candidates of them in full RD, instead of the angular sweep (0: the full search): lower is faster",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
         inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
@@ -241,6 +248,11 @@ nc_encoder::param_group! {
             "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
 }
+
+/// Square key leaves whose directions a shape's parts inherit: 8x8 to
+/// 64x64 (`VvcBackend::leaf_modes`).
+const LEAF_MIN_LOG2: u8 = 3;
+const LEAF_SIZES: usize = 4;
 
 /// Default `vvc.ctu_size`: 64, with depth removal at coarse quantizers only
 /// (`DEFAULT_PARAMS`). Staged TRAIN `J_real` (18 clips, 150 f, k 0.1) vs 32:
@@ -460,6 +472,14 @@ pub struct VvcBackend {
     repeat_block: Option<(usize, usize)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
+    /// Key shapes' parts (`vvc.shape_inherited_modes`, `_rd_candidates`):
+    /// directions inherited from the square leaf (0: the full search).
+    shape_modes: (usize, usize),
+    /// Key quadrants of a searched leaf (`vvc.split_inherited_modes`).
+    split_modes: usize,
+    /// The last searched square key leaf of each size (8 to 64) and its
+    /// ranked directions, for the parts of its shapes.
+    leaf_modes: [Option<(Block, crate::intra::InheritedModes)>; LEAF_SIZES],
     inter_intra_search: InterIntraSearch,
     /// How intra sub-partitions are searched (`vvc.isp_*`).
     isp_search: IspSearch,
@@ -1212,6 +1232,12 @@ impl CodecBackend for VvcBackend {
             filter_usage: None,
             repeat_block: None,
             key_intra_search: params.key_intra_search(&config.params),
+            shape_modes: (
+                params.shape_inherited_modes.round() as usize,
+                params.shape_rd_candidates.round() as usize,
+            ),
+            leaf_modes: [None; LEAF_SIZES],
+            split_modes: params.split_inherited_modes.round() as usize,
             inter_intra_search: params.inter_intra_search(&config.params),
             trellis,
             // Used only where dependent quantisation and the trellis are off
@@ -1614,6 +1640,8 @@ impl CodecBackend for VvcBackend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        // Directions are inherited only from this picture's leaves.
+        self.leaf_modes = [None; LEAF_SIZES];
         self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
             nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, 0, headers::MAX_QP)
         } else {
@@ -2703,10 +2731,15 @@ impl VvcBackend {
                 (self.geometry.coded_width, self.geometry.ctu_size()),
                 estimated,
             )
+        } else if let Some(modes) = self.inherited_modes(block) {
+            crate::intra::DirectionSearch::Inherited {
+                modes,
+                rd_candidates: self.shape_modes.1,
+            }
         } else {
             self.key_intra_search
         };
-        (search != crate::intra::DirectionSearch::DcOnly).then(|| {
+        let choice = (search != crate::intra::DirectionSearch::DcOnly).then(|| {
             crate::intra::choose(
                 &self.dsp,
                 source,
@@ -2719,6 +2752,55 @@ impl VvcBackend {
                 search,
                 &mut self.quant_scratch[0],
             )
+        });
+        if let Some(choice) = &choice
+            && self.shape_modes.0.max(self.split_modes) > 0
+            && !self.inter
+            && block.is_square()
+            && let Some(slot) = block
+                .log2_size()
+                .checked_sub(LEAF_MIN_LOG2)
+                .and_then(|index| self.leaf_modes.get_mut(usize::from(index)))
+        {
+            *slot = Some((
+                *block,
+                crate::intra::InheritedModes::of(choice, crate::intra::MAX_INHERITED),
+            ));
+        }
+        choice
+    }
+
+    /// Speed heuristic (`vvc.shape_inherited_modes`,
+    /// `vvc.split_inherited_modes`): the directions a key CU `block` inherits
+    /// from the square leaf of this picture it lies in (a shape's part, or a
+    /// quadrant under the key RD search, which codes the leaf first), or
+    /// `None` for the full search. What it skips: the angular sweep (the
+    /// SATD proxy over the coarse-to-fine directions). Why it is safe: the
+    /// CU is part of the leaf whose best directions the full search just
+    /// found on the same content; it still tries its own MPMs, planar and
+    /// DC. Measured in docs/handoff/vvc.md "Intra multi-type tree".
+    fn inherited_modes(&self, block: &Block) -> Option<crate::intra::InheritedModes> {
+        let count = if block.is_square() {
+            self.split_modes
+        } else {
+            self.shape_modes.0
+        };
+        if self.inter || count == 0 {
+            return None;
+        }
+        // The nearest leaf around the block: a shape's part spans its node
+        // along the longer side, a quadrant is half its leaf.
+        let longer = block.log2_width.max(block.log2_height);
+        let from = longer + u8::from(block.is_square());
+        (from..LEAF_MIN_LOG2 + LEAF_SIZES as u8).find_map(|log2| {
+            let (leaf, modes) = (*self
+                .leaf_modes
+                .get(usize::from(log2.checked_sub(LEAF_MIN_LOG2)?))?)?;
+            let inside = block.x >= leaf.x
+                && block.y >= leaf.y
+                && block.x + block.width() <= leaf.x + leaf.width()
+                && block.y + block.height() <= leaf.y + leaf.height();
+            inside.then(|| modes.first(count))
         })
     }
 
@@ -2802,6 +2884,7 @@ impl VvcBackend {
             cost,
             runner_up: second,
             residual,
+            ..
         } = luma;
         // Speed heuristic (`vvc.isp_residual_gate`, `VVenC`'s fast ISP): a CU
         // whose best whole-CU direction quantises its luma residual away
