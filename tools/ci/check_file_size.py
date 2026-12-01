@@ -50,7 +50,6 @@ ALLOWLIST = {
     "crates/nc-vvc/src/backend.rs": 3178,
     "crates/nc-av2/src/backend.rs": 2116,
     "crates/nc-hevc/src/dec/ctu.rs": 2008,
-    "crates/nc-av2/src/general/block/inter_syntax.rs": 1713,
     "crates/nc-vvc/src/decoder.rs": 1665,
     "crates/nc-av2/src/general/block/coefficients.rs": 1661,
     "crates/nc-checkasm/src/check_high_depth.rs": 1656,
