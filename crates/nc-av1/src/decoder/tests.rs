@@ -528,7 +528,9 @@ fn switchable_filters_decode_to_the_reconstruction() {
         }
         coded_sequence(settings, None, 12)
     };
-    let (fixed, _, _) = coded(&[]);
+    // Medium switches filters by default since 90408b6f6: the reference
+    // stream pins them off.
+    let (fixed, _, _) = coded(&[("av1.interp_switchable", 0.0)]);
     for params in [
         &[("av1.interp_switchable", 1.0)][..],
         &[("av1.interp_switchable", 2.0)],
