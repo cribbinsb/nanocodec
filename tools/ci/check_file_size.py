@@ -28,7 +28,8 @@ from pathlib import Path
 
 LIMIT = 1500
 
-# Generated data (do not edit by hand): size follows the spec's tables, not the design.
+# Generated code and data (do not edit by hand): size follows the reference's tables and
+# listings, not the design.
 GENERATED = {
     "crates/nc-av1/src/tables/generated.rs": "libaom tables, tools/codegen/gen_av1_tables.py",
     "crates/nc-av2/src/cdf_defaults.rs": "AVM CDF defaults, tools/codegen/check_av2_cdf_models.py",
@@ -38,13 +39,12 @@ GENERATED = {
     "crates/nc-vp9/src/tables.rs": "libvpx probabilities and scans, tools/codegen/gen_vp9_tables.py",
     "crates/nc-dsp/src/quantizer_matrix/tables.rs": "dav2d quantizer matrices, tools/codegen/gen_av2_qm_tables.py",
     "crates/nc-dsp/src/av2_dec/gdf_tables.rs": "dav2d GDF parameters, tools/codegen/gen_av2_gdf_tables.py",
+    "crates/nc-dsp/src/txfm/dct.rs": "libaom DCT butterfly listings, tools/codegen/gen_dsp_dct.py (split the generator's output, not the file)",
     "crates/nc-dsp/src/av2_dec/stx_tables.rs": "dav2d secondary transform kernels, tools/codegen/gen_av2_dec_tables.py",
 }
 
 # Offenders at the time the check was added (2026-12-01), non-test lines. Shrink only.
 ALLOWLIST = {
-    "crates/nc-dsp/src/dispatch.rs": 8266,
-    "crates/nc-dsp/src/txfm/dct.rs": 6632,
     "crates/nc-encoder/src/encoder.rs": 6179,
     "crates/nc-av2/src/block_coder.rs": 5061,
     "crates/nc-vp9/src/backend.rs": 4871,
