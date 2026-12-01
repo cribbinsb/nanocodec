@@ -10,18 +10,18 @@
 //! and averaged with its rounding ([`Dsp::average_compound_for`]), so a
 //! candidate is ranked on the samples the codec reconstructs.
 
-use nc_common::{Picture, PlaneViewMut};
-use nc_dsp::{Dsp, Filter, Variance};
-
-use super::{
-    Choice, DecidedMode, DecisionScratch, Measurer, PricingHint, Psy, dc_error, holds, n_variance,
-};
+use super::intra_choice::{Psy, dc_error};
+use super::measurer::{Measurer, n_variance};
+use super::ranking::holds;
+use super::{Choice, DecidedMode, DecisionScratch, PricingHint};
 use crate::backend::{CodecBackend, ReferenceChoice};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_common::{Picture, PlaneViewMut};
+use nc_dsp::{Dsp, Filter, Variance};
 
 /// One quarter-sample step, the second vector's refinement step.
 const QUARTER: i16 = 1;

@@ -52,7 +52,6 @@ ALLOWLIST = {
     "crates/nc-h264/src/backend.rs": 3761,
     "crates/nc-encoder/src/rate_control.rs": 3462,
     "crates/nc-vvc/src/backend.rs": 3277,
-    "crates/nc-encoder/src/decision.rs": 3071,
     "crates/nc-dsp/src/av1_mc/high_mc.rs": 2979,
     "crates/nc-dsp/src/simd/avx2.rs": 2572,
     "crates/nc-dsp/src/codec_txfm/generic.rs": 2567,
