@@ -265,7 +265,7 @@ fn cross_around(centre: Mv, step: i16, directions: [(i16, i16); 4]) -> [Mv; 4] {
 }
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
-const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
+pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// Whether every 8x8 block covered by `block` is static in pre-analysis
 /// (unchanged since the previous *source* frame, noise-aware; see
 /// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
@@ -470,6 +470,37 @@ impl DecisionScratch {
     }
 }
 
+/// A block's analysis SADs against the reference it predicts from (the
+/// encoder's `analysis_sads`): estimates for ranking and gating only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnalysisSads {
+    /// At the zero vector.
+    pub zero: u32,
+    /// At the motion search's whole-sample vector for the block.
+    pub search: u32,
+}
+
+/// Whether the zero vector is left out of the ranking
+/// (`decision.analysis_zero_prune`): the analysis measured it at more than
+/// `ratio` times the search vector's SAD against the same reference.
+/// What it skips: measuring and pricing the zero candidate. Why that is
+/// safe: a zero vector that far behind the search vector rarely wins even
+/// with its cheaper signalling; the codec's skip vector, the cheap vectors
+/// and the search vector are still ranked, so a zero that is also one of
+/// those is kept. Measured effect: at the parameter (0, the default, keeps
+/// every candidate).
+fn zero_pruned(
+    sads: Option<AnalysisSads>,
+    (search_mv, skip_vector, cheap): (Mv, Option<Mv>, &[Mv]),
+    ratio: f32,
+) -> bool {
+    ratio > 0.0
+        && search_mv != Mv::ZERO
+        && skip_vector != Some(Mv::ZERO)
+        && !holds(cheap, Mv::ZERO)
+        && sads.is_some_and(|s| s.zero as f32 > ratio * s.search as f32)
+}
+
 /// Choose the mode of an inter-frame block: rank the zero vector, the
 /// vectors the codec signals cheaply and the whole-sample motion search
 /// result by residual variance + λ · bits, refine only the winner to
@@ -487,7 +518,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    analysis: (Option<&PreAnalysis>, bool),
+    analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -534,7 +565,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    analysis: (Option<&PreAnalysis>, bool),
+    analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -551,7 +582,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     bilinear.clear();
     // Unchanged since the previous source frame (noise-aware pre-analysis):
     // its true motion is zero, so a sub-sample walk only fits noise.
-    let (source_moments, static_block) = analysis;
+    let (source_moments, static_block, sads) = analysis;
     candidates.push(Mv::ZERO);
     let skip_vector = backend.ranking_vectors(block, candidates);
     backend.mv_seeds(block, seeds);
@@ -592,8 +623,14 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
+    let pruned = zero_pruned(
+        sads,
+        (search_mv, skip_vector, &candidates[1..cheap]),
+        params.analysis_zero_prune,
+    );
     let known_stats = |mv: Mv| match planned {
         _ if !measurer.allows(mv) => Some(FORBIDDEN_STATS),
+        _ if pruned && mv == Mv::ZERO => Some(FORBIDDEN_STATS),
         Some(p) if mv == search_mv => Some(p.search),
         Some(p) if mv == Mv::ZERO => Some(p.zero),
         _ => None,
@@ -604,7 +641,9 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let stats_of_four = |mvs: [Mv; 4]| {
         let mut stats = measurer.measure_four(mvs);
         for (stats, mv) in stats.iter_mut().zip(mvs) {
-            if let Some(p) = planned.filter(|_| measurer.allows(mv)) {
+            if pruned && mv == Mv::ZERO {
+                *stats = FORBIDDEN_STATS;
+            } else if let Some(p) = planned.filter(|_| measurer.allows(mv)) {
                 if mv == search_mv {
                     *stats = p.search;
                 } else if mv == Mv::ZERO {

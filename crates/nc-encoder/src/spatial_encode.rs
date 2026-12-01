@@ -1716,6 +1716,8 @@ impl<B: CodecBackend> Encoder<B> {
             pre,
             still,
             secondary_ratio,
+            // Spatial layers analyse their sources (`source_analyzer`).
+            on_reference: false,
         });
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =

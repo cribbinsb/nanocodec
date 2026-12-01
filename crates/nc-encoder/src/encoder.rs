@@ -25,9 +25,10 @@ use crate::backend::{
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
 use crate::decision::{
-    Choice, DecisionScratch, PricingHint, choose_compound_mode, choose_inter_mode,
-    choose_pair_merge, choose_primary_pair, choose_secondary_mode, is_square_leaf, is_static,
-    is_still, leaf_area, leaf_extent, leaf_log2_min_side,
+    AnalysisSads, Choice, DecisionScratch, PRE_ANALYSIS_BLOCK_LOG2, PricingHint,
+    choose_compound_mode, choose_inter_mode, choose_pair_merge, choose_primary_pair,
+    choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area, leaf_extent,
+    leaf_log2_min_side,
 };
 use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
@@ -2513,11 +2514,14 @@ impl<B: CodecBackend> Encoder<B> {
         let secondary_ratio = references
             .secondary
             .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
+        let on_reference =
+            analysis.and_then(|a| a.reconstruction_slot) == Some(references.reference.slot);
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs {
             motion,
             pre,
             still,
             secondary_ratio,
+            on_reference,
         });
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
@@ -4111,7 +4115,8 @@ impl<B: CodecBackend> Encoder<B> {
             // picture samples (not replicated border).
             let (width, height) = leaf_extent::<B>(node);
             let inside = node.x + width <= self.layer.width && node.y + height <= self.layer.height;
-            let analysis = (frame.pre.filter(|_| inside), inside && static_block);
+            let sads = inside.then(|| analysis_sads::<B>(frame, node)).flatten();
+            let analysis = (frame.pre.filter(|_| inside), inside && static_block, sads);
             let primary = choose_inter_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -4293,7 +4298,7 @@ impl<B: CodecBackend> Encoder<B> {
         primary_reference: &Picture,
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         // What it skips: the second reference's mode decision (and the
@@ -4388,7 +4393,7 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference): (&Picture, &Picture),
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         let best = self.with_secondary(
@@ -4419,7 +4424,7 @@ impl<B: CodecBackend> Encoder<B> {
         source: &Picture,
         (reference, secondary): (&Picture, Option<&Picture>),
         best: (Choice, ReferenceChoice),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
         let (choice, chosen) = best;
@@ -4540,7 +4545,7 @@ impl<B: CodecBackend> Encoder<B> {
         source: &Picture,
         secondary: &Picture,
         (seed, primary_cost, include_dc): (Mv, f32, bool),
-        analysis: (Option<&PreAnalysis>, bool),
+        analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
         refresh: Option<&RefreshWindow>,
     ) -> Option<Choice> {
         self.backend
@@ -4568,7 +4573,8 @@ impl<B: CodecBackend> Encoder<B> {
             seed,
             None,
             &mut self.decision_scratch,
-            analysis,
+            // The analysis SADs measured the primary reference.
+            (analysis.0, analysis.1, None),
             &self.frame_decision_params,
             refresh,
         );
@@ -6058,6 +6064,11 @@ struct FrameInputs<'a> {
     /// frame has one: motion measured against the primary is scaled by it
     /// to seed the secondary's search.
     secondary_ratio: Option<f32>,
+    /// Pre-analysis and motion search measured this inter frame against the
+    /// reconstruction in its primary reference slot
+    /// (`FrameAnalysis::reconstruction_slot`): their SADs measure the
+    /// encoder's own whole-sample predictions, so decisions may reuse them.
+    on_reference: bool,
 }
 
 /// The motion search's whole-sample vector for `block`: the field matching
@@ -6067,6 +6078,45 @@ struct FrameInputs<'a> {
 /// the visible picture).
 pub(crate) fn search_vector<B: CodecBackend>(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
     square_search_vector(motion, block.x, block.y, leaf_log2_min_side::<B>(block))
+}
+
+/// The analysis SADs of square leaf `block` at the zero vector and at its
+/// search vector ([`search_vector`]), where the frame's analysis measured
+/// the reference this block predicts from (`FrameInputs::on_reference`):
+/// the zero SAD sums pre-analysis' 8x8 SADs against the reference, the
+/// search SAD is the motion field's at the block's size. Both are estimates
+/// (pre-analysis and the full-pel grid may read every other row, doubled),
+/// fit for ranking and gating, not as a coded cost. `None` elsewhere:
+/// rectangles, sizes the search does not report, cells outside the grids.
+fn analysis_sads<B: CodecBackend>(frame: &FrameInputs<'_>, block: &Block) -> Option<AnalysisSads> {
+    if !frame.on_reference || !(is_square_leaf::<B>(block) && block.is_square()) {
+        return None;
+    }
+    let (pre, motion) = (frame.pre?, frame.motion?);
+    let log2 = leaf_log2_min_side::<B>(block);
+    let (col, row) = ((block.x >> log2) as isize, (block.y >> log2) as isize);
+    let search = match log2 {
+        3 => motion.fine.try_get(col, row)?.sad,
+        4..=6 => {
+            motion.aggregated[usize::from(log2 - 4)]
+                .blocks
+                .try_get(col, row)?
+                .whole_sad
+        }
+        _ => return None,
+    };
+    let cells = 1isize << (log2 - PRE_ANALYSIS_BLOCK_LOG2);
+    let (col0, row0) = (
+        (block.x >> PRE_ANALYSIS_BLOCK_LOG2) as isize,
+        (block.y >> PRE_ANALYSIS_BLOCK_LOG2) as isize,
+    );
+    let mut zero = 0;
+    for r in row0..row0 + cells {
+        for c in col0..col0 + cells {
+            zero += u32::from(pre.blocks.try_get(c, r)?.sad_prev()?);
+        }
+    }
+    Some(AnalysisSads { zero, search })
 }
 
 /// The distinct motion-search vectors of the squares of `block`'s shorter
