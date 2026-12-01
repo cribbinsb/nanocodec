@@ -12,7 +12,7 @@ commit that changes what a preset codes must say how its CPU was charged.
 A candidate commit needs one of these lines in its message when it changes a preset file
 (crates/nc-encoder/presets/**.toml), a codec DEFAULT_PARAMS entry (a `("name.key", value)`
 line) or a registered default (a `name: value, [lo, hi]` line), in a crate's src/backend.rs
-or src/params.rs:
+or src/params.rs (or a module of either, src/backend/*.rs, src/params/*.rs):
 
   Priced: <the CPU charge: an aws_cpu_ab summary path, or the --cpu-summary the verdict used>
   Exact: <why the streams are identical: preset_identity or unit tests>
@@ -29,7 +29,7 @@ import sys
 PRICED_PREFIX, EXACT_PREFIX = "Priced:", "Exact:"
 PRESET_PATH = re.compile(r"^crates/nc-encoder/presets/.+\.toml$")
 #: Where codec DEFAULT_PARAMS entries and registered parameter defaults live.
-DEFAULTS_PATH = re.compile(r"^crates/[^/]+/src/(backend|params)\.rs$")
+DEFAULTS_PATH = re.compile(r"^crates/[^/]+/src/(backend|params)(/\w+)?\.rs$")
 #: A codec DEFAULT_PARAMS entry: ("rate.aq_strength", 0.25),
 DEFAULT_ENTRY = re.compile(r'^[+-]\s*\("[a-z0-9_]+\.[a-z0-9_.]+",\s*-?[0-9.]')
 #: A registered default (engine or codec): split_override: 1.0, [0.0, 1.0],
