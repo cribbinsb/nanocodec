@@ -244,7 +244,8 @@ pub use trellis::{
 };
 pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
-    TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_scaled,
+    TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_known,
+    residual_quantises_to_zero_scaled,
 };
 
 pub use rate_control::{

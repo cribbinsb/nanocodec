@@ -25,7 +25,8 @@ use nc_encoder::{
     PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence,
     ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
     WorkGate, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
-    residual_quantises_to_zero, shortlist_intra, zero_vector_residual_is_zero,
+    residual_quantises_to_zero, residual_quantises_to_zero_known, shortlist_intra,
+    zero_vector_residual_is_zero,
 };
 
 use crate::block_size::BlockSize as MiSize;
@@ -4567,10 +4568,10 @@ impl Av1Backend {
         // Blocks whose prediction error is below `inter_tx_split_energy` · λ
         // per sample keep the block transform without trial transforms:
         // their residual quantises to little or nothing at any size.
-        let sse = self.known_luma_stats(block, prediction).map_or_else(
-            || self.dsp.variance(size, &src, &pred).sse,
-            |stats| stats.sse,
-        );
+        let stats = self
+            .known_luma_stats(block, prediction)
+            .unwrap_or_else(|| self.dsp.variance(size, &src, &pred));
+        let sse = stats.sse;
         if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
             return (TxSplit::NONE, Some(sse));
         }
@@ -4580,7 +4581,7 @@ impl Av1Backend {
         // coding (static_otw_homes390: 4.45x P-frame bits for +0.6 dB).
         if let Prediction::Inter { mv, .. } = prediction
             && self.pre_tx_skip_enabled()
-            && self.skip_luma_before_transform(block, *mv, sse, &src, &pred)
+            && self.skip_luma_before_transform(block, *mv, (sse, Some(stats)), &src, &pred)
         {
             return (TxSplit::NONE, Some(sse));
         }
@@ -6373,11 +6374,19 @@ impl Av1Backend {
             && self.pre_tx_skip_enabled()
             && let Prediction::Inter { mv, .. } = prediction
         {
-            let sse = pre_tx_sse
-                .or_else(|| self.known_luma_stats(block, prediction).map(|s| s.sse))
-                .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
+            // The prediction's full statistics when known or measured here:
+            // they also settle most of the zero test (`skip_luma_before_transform`).
+            let known = self.known_luma_stats(block, prediction);
+            let (sse, stats) = match (pre_tx_sse, known) {
+                (Some(sse), stats) => (sse, stats),
+                (None, Some(stats)) => (stats.sse, Some(stats)),
+                (None, None) => {
+                    let stats = self.dsp.variance(size, &src, &dst.as_view());
+                    (stats.sse, Some(stats))
+                }
+            };
             pre_tx_sse = Some(sse);
-            if self.skip_luma_before_transform(block, *mv, sse, &src, &dst.as_view()) {
+            if self.skip_luma_before_transform(block, *mv, (sse, stats), &src, &dst.as_view()) {
                 return uncoded;
             }
         }
@@ -6677,7 +6686,7 @@ impl Av1Backend {
         &self,
         block: &Block,
         mv: Av1Mv,
-        sse: u32,
+        (sse, stats): (u32, Option<nc_dsp::Variance>),
         src: &PlaneView<'_>,
         pred: &PlaneView<'_>,
     ) -> bool {
@@ -6693,13 +6702,13 @@ impl Av1Backend {
         });
         let rd = || {
             if self.params.pre_tx_skip_model >= 0.5 {
-                residual_quantises_to_zero(
+                residual_quantises_to_zero_known(
                     &self.dsp,
                     block.size(),
-                    src,
-                    pred,
+                    (src, pred),
                     self.zero_limits(PlaneIndex::Y),
                     self.params.pre_tx_texture_scale,
+                    stats,
                 )
             } else if self.params.pre_tx_skip_rd > 0.0 {
                 let mode_bits = self.mode_bits(block, &PredictionMode::Inter(to_engine_mv(mv)));
