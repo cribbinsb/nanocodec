@@ -55,7 +55,6 @@ ALLOWLIST = {
     "crates/nc-vvc/src/decoder.rs": 1665,
     "crates/nc-av2/src/general/block/coefficients.rs": 1661,
     "crates/nc-checkasm/src/check_high_depth.rs": 1656,
-    "crates/nc-h264/src/macroblock.rs": 1551,
     "crates/nc-av2/src/general/frame_header.rs": 1545,
     "crates/nc-analysis/src/motion.rs": 1526,
 }
