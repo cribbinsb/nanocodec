@@ -113,7 +113,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else if let Some(m) = cadence_motion {
             self.layer.last_camera_motion = m.camera_motion;
         }
-        let depth = self.inherited_depth(index, cadence_motion);
+        let depth = self.inherited_depth(cadence_motion);
         let cadence_base = self.is_cadence_base(index, references.position);
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
@@ -200,7 +200,7 @@ impl<B: CodecBackend> Encoder<B> {
                 * step_ratio(self.layer.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else if self.cadence_fixed_qp && !self.layer.cadence.is_flat() {
-            let strength = self.own_cadence_strength(
+            let strength = self.layer.cadence.strength(
                 pre.map_or(0., |p| f64::from(p.static_fraction)),
                 cadence_motion,
             );

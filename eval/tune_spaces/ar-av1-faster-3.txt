@@ -4,7 +4,6 @@
 # (confidence), the probe period and the quarter stage's cheap alternative, with the gates
 # the controllers start from. 600-frame windows at both key shares, k 0.204 (front slope).
 # Format (nceval.tune_pool): name [low high] [int|log]
-adapt.cdef 0 1 int
 adapt.depth 0 1 int
 adapt.quarter 0 1 int
 adapt.aggression 0.5 3 log

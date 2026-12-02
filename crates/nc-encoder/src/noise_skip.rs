@@ -419,7 +419,6 @@ mod tests {
             corrected_sads: None,
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
-            mean_luma: 128.,
             sample: nc_analysis::RowSample::ALL,
         };
         let mv = Mv { x: 1, y: 0 };

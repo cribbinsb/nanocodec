@@ -263,7 +263,6 @@ mod tests {
             macroblock_energy: crate::preanalysis::macroblock_energies(&blocks),
             blocks,
             static_fraction: 0.0,
-            mean_luma: 0.0,
             sample: crate::row_sample::RowSample::ALL,
         }
     }

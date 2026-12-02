@@ -15,7 +15,6 @@ use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
 use crate::psy_rd::PsyRd;
 use crate::rate_control::RateController;
 use crate::structure::FrameReferences;
-use crate::threshold_control::ThresholdControl;
 use nc_analysis::NoTimer;
 use nc_analysis::link::SlotMask;
 use nc_analysis::motion::SearchConfig;
@@ -345,22 +344,7 @@ impl<B: CodecBackend> Encoder<B> {
                     previous_skip_share: self.previous_skip_share,
                     cdef_reused: self.cdef_reused,
                 };
-                let mut effort = crate::filter_effort::decide(&self.filter_params, activity);
-                if let Some(reuse) = self
-                    .threshold_control
-                    .as_ref()
-                    .and_then(ThresholdControl::cdef_reuse_frames)
-                {
-                    // The adaptive interval (`adapt.cdef`): base frames search,
-                    // and a non-base frame reuses while the frames since the
-                    // last search are fewer than the controller allows.
-                    effort.cdef = if role == FrameRole::NonBase && self.cdef_reused < reuse {
-                        CdefEffort::Reuse
-                    } else {
-                        CdefEffort::Search
-                    };
-                }
-                effort
+                crate::filter_effort::decide(&self.filter_params, activity)
             }
             None => FilterEffort::FULL,
         };

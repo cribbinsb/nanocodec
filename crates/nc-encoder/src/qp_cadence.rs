@@ -158,11 +158,6 @@ impl QpCadence {
             || (self.base_boost == 0. && self.startup_base_boost == 0. && self.leaf_penalty == 0.)
     }
 
-    /// Whether `distance` frames from the last key falls inside the start-up cadence stretch.
-    pub(crate) fn in_startup(&self, distance: u64) -> bool {
-        self.startup_end > 0 && distance <= self.startup_end
-    }
-
     /// The period in force at `distance` frames after the last key, and
     /// the distance its cycles count from.
     fn period_at(&self, distance: u64) -> (u64, u64) {
@@ -190,23 +185,7 @@ impl QpCadence {
     /// only where later frames inherit it; under camera motion every frame
     /// re-codes the picture.
     pub fn strength(&self, static_fraction: f64, motion: Option<MotionHint>) -> f64 {
-        self.strength_scaled(self.static_scaling, static_fraction, motion)
-    }
-
-    /// [`QpCadence::strength`] scaled by the still-block share whatever
-    /// `rate.cadence_static_scaling` says: the strength of a scene whose
-    /// frames are not known to inherit (`moving_camera.rs`).
-    pub fn scene_strength(&self, static_fraction: f64, motion: Option<MotionHint>) -> f64 {
-        self.strength_scaled(1., static_fraction, motion)
-    }
-
-    fn strength_scaled(
-        &self,
-        static_scaling: f64,
-        static_fraction: f64,
-        motion: Option<MotionHint>,
-    ) -> f64 {
-        let still = static_strength(static_scaling, static_fraction);
+        let still = static_strength(self.static_scaling, static_fraction);
         match (self.motion_limits, motion) {
             (Some(limits), Some(motion)) => still.max(low_motion_strength(motion, limits)),
             _ => still,

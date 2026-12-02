@@ -87,7 +87,7 @@ pub(super) struct Vp9Trellis {
 
 impl Vp9Trellis {
     /// Trellis-quantise the levels of `tx_block` (transform type `ty` of
-    /// an inter or intra block, in a key frame or not) from its
+    /// an inter or intra block) from its
     /// `coefficients`, starting from the plain quantiser's `levels` (some
     /// nonzero) and priced with the frame's probabilities and the
     /// neighbours' nonzero contexts as they stand. Returns the new end of
@@ -95,13 +95,7 @@ impl Vp9Trellis {
     fn quantize(
         &mut self,
         dsp: &nc_dsp::Dsp,
-        (fc, contexts, tx_block, inter, key): (
-            &FrameContext,
-            &EntropyContexts,
-            &TxBlock,
-            bool,
-            bool,
-        ),
+        (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
         ty: transform::TxType,
         (lambda, coefficients, steps): (f32, &[i16], transform::Steps),
         levels: (&mut [i32], Option<usize>),
@@ -120,11 +114,7 @@ impl Vp9Trellis {
             &mut rates,
             coefficients,
             steps,
-            (
-                lambda,
-                self.settings.states_for(key),
-                self.settings.csf_tilt,
-            ),
+            (lambda, self.settings.max_states, self.settings.csf_tilt),
             levels,
         )
     }
@@ -696,7 +686,6 @@ impl Vp9Backend {
                             &self.grids.contexts,
                             &tx_block,
                             intra.is_none(),
-                            self.header.key,
                         );
                         trellis.quantize(
                             &self.dsp,

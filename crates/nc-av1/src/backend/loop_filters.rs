@@ -265,16 +265,11 @@ impl Av1Backend {
         recon: &mut Picture,
         boundaries: &[nc_dsp::av1_restoration::Av1StripeBoundaries; 3],
     ) {
-        let unit_size = self.frame_params().restoration_unit_size.round() as usize;
         let settings = SearchSettings {
             luma_reach: (self.frame_params().restoration_luma_taps.round() as usize)
                 .saturating_sub(1)
                 / 2,
             chroma: self.frame_params().restoration_chroma >= 0.5,
-            unit_size: restoration::UNIT_SIZES
-                .iter()
-                .copied()
-                .find(|&size| size == unit_size),
             row_step: (self.frame_params().restoration_row_step.round() as usize).max(1),
             refine_passes: self.frame_params().restoration_refine.round() as usize,
             lambda: f64::from(self.lambda() * self.frame_params().restoration_lambda_scale),
@@ -407,8 +402,6 @@ impl Av1Backend {
                 self.finish_cdef_indices(params, &selected);
             }
             BandLuma::Searched(choices) => {
-                self.cdef_search_evidence =
-                    choices.evidence_against(&self.grids.cdef_memory.cached_selection);
                 self.record_cdef_selection(&choices.selected, true);
                 self.finish_cdef_indices(params, &choices.selected);
             }
@@ -531,7 +524,6 @@ impl Av1Backend {
                 set.y_pri != 0 || set.y_sec != 0
             })
             .collect();
-        self.cdef_search_evidence = None;
         self.record_cdef_selection(&selected, true);
         for (slot, &index) in self.grids.cdef_slots.iter().zip(&indices) {
             for (bit, literal) in slot.iter().flatten().enumerate() {

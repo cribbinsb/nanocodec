@@ -410,7 +410,7 @@ impl HevcBackend {
             quantizer,
             (
                 lambda,
-                trellis.settings.states_for(self.slice == SliceKind::Intra),
+                trellis.settings.max_states,
                 trellis.settings.csf_tilt,
             ),
             levels,

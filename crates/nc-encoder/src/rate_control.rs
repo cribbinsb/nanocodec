@@ -942,14 +942,6 @@ pub(crate) struct RateController {
     loss: LossRateControl,
     /// `rate.still_level_damping`.
     still_level_damping: f64,
-    /// `rate.level_step_overshoot`.
-    level_step_overshoot: f64,
-    /// `rate.level_step_overshoot_max_still`.
-    level_step_overshoot_max_still: f64,
-    /// `rate.level_step_overshoot_max_compensable`.
-    level_step_overshoot_max_compensable: f64,
-    /// The current frame's compensable share (`MotionHint`; 0 without motion analysis).
-    frame_compensable: f64,
     /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
     level_hint: LevelHint,
     last_peak: f64,
@@ -1131,12 +1123,6 @@ impl RateController {
             level_step_scale: f64::from(params.level_step_scale),
             loss: LossRateControl::of(params),
             still_level_damping: f64::from(params.still_level_damping),
-            level_step_overshoot: f64::from(params.level_step_overshoot),
-            level_step_overshoot_max_still: f64::from(params.level_step_overshoot_max_still),
-            level_step_overshoot_max_compensable: f64::from(
-                params.level_step_overshoot_max_compensable,
-            ),
-            frame_compensable: 0.,
             level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,

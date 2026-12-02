@@ -150,7 +150,7 @@ impl Av1Backend {
             lambda: self.lambda()
                 * settings.lambda_scale_for(self.kind == FrameKind::Key)
                 * plane_scale,
-            max_states: settings.states_for(self.kind == FrameKind::Key),
+            max_states: settings.max_states,
             csf_tilt: settings.csf_tilt,
             plane: plane_type,
             syntax: match prediction {

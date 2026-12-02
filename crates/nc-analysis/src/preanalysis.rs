@@ -115,11 +115,9 @@ pub struct PreAnalysis {
     /// structure, QP cadence, rate control) were fitted on the source's
     /// stillness.
     pub static_fraction: f32,
-    /// Mean luma of the frame (for lighting/exposure-jump detection).
-    pub mean_luma: f32,
     /// The superblock rows the frame-level values (`static_fraction`,
-    /// `mean_luma`, [`PreAnalysis::mean_variance`] and the encoder's frame
-    /// scalars) read ([`RowSample`]).
+    /// [`PreAnalysis::mean_variance`] and the encoder's frame scalars) read
+    /// ([`RowSample`]).
     pub sample: RowSample,
     /// Each 8x8 luma block's zero-vector SAD against the previous *input*
     /// frame (raster order on the `blocks` grid), when `blocks`' change was
@@ -413,15 +411,12 @@ impl PreAnalysis {
         if sample.is_all() {
             return self;
         }
-        let (mut statics, mut luma, mut count) = (0usize, 0f64, 0usize);
+        let (mut statics, mut count) = (0usize, 0usize);
         for block in self.sampled_blocks() {
             statics += usize::from(block.is_static());
-            luma += f64::from(block.sum) / f64::from(BLOCK_PIXELS);
             count += 1;
         }
-        let count = count.max(1);
-        self.static_fraction = statics as f32 / count as f32;
-        self.mean_luma = (luma / count as f64) as f32;
+        self.static_fraction = statics as f32 / count.max(1) as f32;
         self
     }
 }
@@ -710,7 +705,6 @@ pub struct PrePass {
     luma_halves: Vec<[u16; 4]>,
     chroma_halves: [Vec<[u16; 4]>; 2],
     static_count: usize,
-    luma_sum: u64,
     /// Strips (pairs of block rows) measured so far.
     strips_done: usize,
     /// Strips copied into the retained reference buffer so far.
@@ -743,7 +737,6 @@ impl PrePass {
                 Grid::filled(cols, rows, BlockStats::default()),
                 Grid::filled(cols / CHROMA_PAIR, rows / CHROMA_PAIR, 0),
                 0,
-                0,
             ),
             moments: vec![Moments::default(); cols],
             quads: vec![[0u16; 4]; cols],
@@ -752,7 +745,6 @@ impl PrePass {
             luma_halves: vec![[0u16; 4]; cols],
             chroma_halves: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
             static_count: 0,
-            luma_sum: 0,
             strips_done: 0,
             strips_copied: 0,
         }
@@ -920,7 +912,9 @@ impl PrePass {
             }
             let out = self.analysis.blocks.row_mut(row);
             let Some(prev) = prev else {
-                self.luma_sum += dsp.analysis_stats_row(&self.moments, None, out).mean_sum;
+                // A frame without a previous one measures no change, so its
+                // row totals (static blocks) are not read.
+                let _ = dsp.analysis_stats_row(&self.moments, None, out);
                 continue;
             };
             match self.stat_rows {
@@ -948,7 +942,6 @@ impl PrePass {
                 out,
             );
             self.static_count += totals.static_blocks;
-            self.luma_sum += totals.mean_sum;
         }
     }
 
@@ -1021,7 +1014,6 @@ impl PrePass {
                 self.analysis.blocks,
                 self.analysis.macroblock_energy,
                 self.static_count,
-                self.luma_sum,
             )
         }
     }
@@ -1082,21 +1074,17 @@ pub fn macroblock_energies(blocks: &Grid<BlockStats>) -> Grid<u32> {
 }
 
 /// The pre-analysis of a frame from its block grid and the whole frame's
-/// static block count and luma sum.
+/// static block count.
 fn whole_frame(
     blocks: Grid<BlockStats>,
     macroblock_energy: Grid<u32>,
     static_count: usize,
-    luma_sum: u64,
 ) -> PreAnalysis {
     let cells = blocks.cells().len();
-    // Integer sums convert to `f64` exactly, as the per-block means did.
-    let mean_luma = luma_sum as f64 / cells as f64;
     PreAnalysis {
         static_fraction: static_count as f32 / cells as f32,
         blocks,
         macroblock_energy,
-        mean_luma: mean_luma as f32,
         sample: RowSample::ALL,
         source_sads: None,
         sampled: None,
@@ -1459,7 +1447,6 @@ mod tests {
             corrected_sads: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
-            mean_luma: 0.,
             sample: crate::row_sample::RowSample::ALL,
         };
         assert!(repeats(&flat(4, 2), &flat(4, 2)));
@@ -1479,7 +1466,6 @@ mod tests {
             corrected_sads: corrected,
             blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
             static_fraction: 0.,
-            mean_luma: 0.,
             sample: crate::row_sample::RowSample::ALL,
         };
         let sum = |pre: &PreAnalysis, adjacent| pre.scene_change_sum(adjacent, f64::from);

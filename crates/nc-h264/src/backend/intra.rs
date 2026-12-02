@@ -376,7 +376,7 @@ impl H264Backend {
                         self.slice,
                         &self.tuning,
                     ),
-                    t.settings.states_for(self.slice == SliceKind::I),
+                    t.settings.max_states,
                     t.settings.csf_tilt,
                 )
             });

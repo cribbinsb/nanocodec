@@ -1,6 +1,5 @@
 //! Per-block analysis for a frame: the reuse term's chain and offsets, the
-//! propagation role and cadence depth AQ plans with, and the features the
-//! depth model reads.
+//! propagation role and cadence depth AQ plans with.
 
 use super::Encoder;
 use super::frame_schedule::cadence_motion_hint;
@@ -13,8 +12,8 @@ use crate::rate_control::{Complexity, LayerShare, RateController};
 use crate::reuse::ReuseFrame;
 use crate::reuse::ReuseTerm;
 use crate::structure::FrameReferences;
+use nc_analysis::FrameAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{Analyzer, FrameAnalysis};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Per-block analysis of the decided frame: the reuse term's plan (and
@@ -203,7 +202,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// here, the depth the unified reference plan reads (`TierPlan`).
     pub(crate) fn cadence_depth(
         &self,
-        index: u64,
         analysis: &FrameAnalysis,
         references: &FrameReferences,
     ) -> f64 {
@@ -211,86 +209,23 @@ impl<B: CodecBackend> Encoder<B> {
             .motion
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
-        let own = self.own_cadence_strength(f64::from(analysis.pre.static_fraction), motion);
-        self.inherited_depth(index, motion)
-            .map_or(own, |depth| own.max(depth))
-    }
-
-    /// The cadence's own strength for a frame's still-block share and
-    /// motion: at fixed QP under camera motion it follows the scene
-    /// (`MovingCamera`), whatever the fixed-QP profile's scaling.
-    pub(super) fn own_cadence_strength(
-        &self,
-        static_fraction: f64,
-        motion: Option<MotionHint>,
-    ) -> f64 {
-        let cadence = &self.layer.cadence;
-        if self.layer.rate_control.is_none() && self.moving_camera.cadence_follows_scene() {
-            cadence.scene_strength(static_fraction, motion)
-        } else {
-            cadence.strength(static_fraction, motion)
-        }
-    }
-
-    /// Feed the frame's content features to the inheritance's depth model
-    /// (`structure.depth_model`): still-block share, camera motion, the share of
-    /// dark 8x8 cells and mean luma.
-    pub(super) fn observe_depth_model_features(
-        &mut self,
-        analyzer: Option<&Analyzer>,
-        planned: &FrameReferences,
-    ) {
-        let width = self.layer.width;
-        let Some(inheritance) = self
+        let own = self
             .layer
-            .inheritance
-            .as_mut()
-            .filter(|i| i.uses_depth_model())
-        else {
-            return;
-        };
-        let Some(analysis) = analyzer.and_then(Analyzer::analysis) else {
-            return;
-        };
-        let camera_motion = analysis
-            .motion
-            .as_ref()
-            .and_then(|m| cadence_motion_hint(m, planned.reference.distance, width))
-            .map_or(0.0, |hint| hint.camera_motion);
-        let pre = &analysis.pre;
-        let sampled = pre.sampled_count();
-        let dark_share = if sampled == 0 {
-            0.0
-        } else {
-            pre.sampled_blocks()
-                .filter(|cell| cell.mean() < DARK_CELL_MEAN)
-                .count() as f64
-                / sampled as f64
-        };
-        inheritance.observe_frame_features(
-            f64::from(analysis.pre.static_fraction),
-            camera_motion,
-            dark_share,
-            f64::from(analysis.pre.mean_luma),
-        );
+            .cadence
+            .strength(f64::from(analysis.pre.static_fraction), motion);
+        self.inherited_depth(motion)
+            .map_or(own, |depth| own.max(depth))
     }
 
     /// The least cadence strength the measured inheritance asks for
     /// (`structure.inherited_depth`), under rate control only: at a fixed
     /// quantizer the tiers never follow content.
-    pub(super) fn inherited_depth(&self, index: u64, motion: Option<MotionHint>) -> Option<f64> {
-        let rc = self.layer.rate_control.as_ref()?;
-        let inheritance = self.layer.inheritance.as_ref()?;
-        let fsk = index.saturating_sub(self.layer.last_key_index);
-        let pixels = (self.layer.width * self.layer.height).max(1) as f64;
-        let ctx = crate::inheritance::DepthContext {
-            key_period: self.key_period(),
-            frames_since_key: fsk,
-            in_startup: self.layer.cadence.in_startup(fsk),
-            bpp: rc.inter_frame_budget() / pixels,
-            camera_motion: motion.map(|m| m.camera_motion),
-        };
-        inheritance.depth_for(ctx)
+    pub(super) fn inherited_depth(&self, motion: Option<MotionHint>) -> Option<f64> {
+        self.layer.rate_control.as_ref()?;
+        self.layer
+            .inheritance
+            .as_ref()?
+            .depth_for(self.key_period(), motion.map(|m| m.camera_motion))
     }
 
     /// The layer propagation term's view of frame `index`
@@ -332,7 +267,3 @@ impl<B: CodecBackend> Encoder<B> {
 pub(super) fn on_reuse_chain(key: bool, references: &FrameReferences) -> bool {
     key || references.position.layer == 0
 }
-
-/// 8x8 luma cells darker than this mean count as dark for the depth model
-/// (`structure.depth_model`).
-pub(super) const DARK_CELL_MEAN: u8 = 32;

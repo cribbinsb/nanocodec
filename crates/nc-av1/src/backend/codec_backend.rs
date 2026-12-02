@@ -55,8 +55,8 @@ use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, SearchEvidence,
-    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, TrellisSettings,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, ShapeSet, SlotMask,
+    SpatialConfig, SpatialLayerFrame, TrellisSettings,
 };
 use std::rc::Rc;
 
@@ -314,7 +314,6 @@ impl CodecBackend for Av1Backend {
                 index_bits: 1,
             },
             cdef_pass: None,
-            cdef_search_evidence: None,
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
@@ -944,10 +943,6 @@ impl CodecBackend for Av1Backend {
         Some(self.grids.mode_info.skip_share())
     }
 
-    fn filter_search_evidence(&self) -> Option<SearchEvidence> {
-        self.cdef_search_evidence
-    }
-
     fn use_light_params(&mut self, light: bool) {
         let Some(other) = self.alternate.as_mut().filter(|a| a.light_in_use != light) else {
             return;
@@ -1048,7 +1043,6 @@ impl CodecBackend for Av1Backend {
             }
         }
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
-        self.cdef_search_evidence = None;
         self.grids.cdef_slots.fill(None);
         self.restoration.frame = self.restoration_frame(plan);
         self.restoration.spans.clear();

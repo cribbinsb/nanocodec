@@ -392,33 +392,6 @@ impl RateController {
         ((f64::from(self.settings.step) * self.level_step_scale * damped).round() as u32).max(1)
     }
 
-    /// The upward part of the inter-level limit from `previous` towards
-    /// `goal`: `step`, or the whole way when the model prices the frame at
-    /// the limited level past `rate.level_step_overshoot` times its budget
-    /// and the frame is mostly changing and not motion the search predicts
-    /// (`rate.level_step_overshoot_max_still`, `_max_compensable`).
-    /// The limit exists against flicker from noisy complexity hints; a frame
-    /// predicted at several times its budget is a fade or an uncoded cut,
-    /// not noise, and holding its level fills the buffer for the frames
-    /// after it.
-    pub(super) fn upward_level_step(&self, previous: u32, goal: u32, step: u32) -> u32 {
-        let limited = previous.saturating_add(step).min(self.settings.max);
-        if self.level_step_overshoot <= 0.
-            || goal <= limited
-            || self.frame_still_share >= self.level_step_overshoot_max_still
-            || self.frame_compensable >= self.level_step_overshoot_max_compensable
-        {
-            return step;
-        }
-        let overshoot = (self.steps[goal as usize] / self.steps[limited as usize])
-            .powf(self.settings.config.rate_exponent);
-        if overshoot > self.level_step_overshoot {
-            goal - previous
-        } else {
-            step
-        }
-    }
-
     /// `level`, raised to `floor`, within the bounds `share` sets the frame
     /// (an inter frame's finest quantizer, a key's anchor), and whether the
     /// share capped it (its budget scale or its quantizer floor). The frame's

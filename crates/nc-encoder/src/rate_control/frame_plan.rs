@@ -82,7 +82,6 @@ impl RateController {
         }
         let h = hint.value(key);
         self.frame_still_share = hint.static_fraction;
-        self.frame_compensable = hint.motion.map_or(0., |m| m.compensable);
         let held = std::mem::take(&mut self.held_pending);
         self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
         self.held_spent = if key { 0. } else { self.held_budget() };
@@ -113,22 +112,13 @@ impl RateController {
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
-        // `limited`: the step-limited level a lifted frame leaves for the next.
-        let (level, limited) = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
+        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             let step = self.level_step();
-            let up = self.upward_level_step(previous, goal, step);
-            let limited = (up > step).then(|| {
-                goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
-                    .clamp(self.settings.min, self.settings.max)
-            });
-            (
-                goal.clamp(previous.saturating_sub(step), previous.saturating_add(up)),
-                limited,
-            )
+            goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
         } else {
-            (goal, None)
-        };
-        let level = level.clamp(self.settings.min, self.settings.max);
+            goal
+        }
+        .clamp(self.settings.min, self.settings.max);
         if let Some(sigma) = hint.residual_sigma {
             self.stats.residual_sigma +=
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
@@ -184,11 +174,7 @@ impl RateController {
                     .startup_max_cam
                     .max(hint.motion.map_or(0., |m| m.camera_motion));
             }
-            // A lifted level (`upward_level_step`) codes this frame only: the
-            // next frame steps from the limited level, so one overshooting
-            // frame does not hold its successors coarse while the level
-            // descends at the step limit.
-            self.last_inter_quantizer = Some(limited.unwrap_or(level));
+            self.last_inter_quantizer = Some(level);
             self.last_level_mean_offset = self.level_mean_offset(layer);
             self.last_inter_hint = Some(h);
         }

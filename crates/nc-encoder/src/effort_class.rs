@@ -17,15 +17,10 @@
 //! is coded have little to win there; measuring against the step makes one
 //! rule work at fixed QP and under rate control (SVT's shortcuts are gated
 //! the same way, e.g. `100 · dist < th · area · qindex` in
-//! `product_coding_loop.c`). A superblock is **regular** when it is
-//!
-//! - among the `effort.regular_fraction` of the frame's superblocks with the
-//!   highest proxy (a work budget: the expensive tools run on a bounded,
-//!   predictable share of each frame), or
-//! - at or above `effort.regular_proxy` steps (so a frame that is mostly hard
-//!   is not starved by the budget);
-//!
-//! and **light** otherwise. Key frames, spatial layers and, with
+//! `product_coding_loop.c`). A superblock is **regular** when it is among
+//! the `effort.regular_fraction` of the frame's superblocks with the highest
+//! proxy (a work budget: the expensive tools run on a bounded, predictable
+//! share of each frame), and **light** otherwise. Key frames, spatial layers and, with
 //! `effort.light_nonbase_only`, base frames (SVT runs regular PD1 on every
 //! base frame) are all regular.
 //!
@@ -211,9 +206,11 @@ impl Classifier<'_> {
             .flat_map(|y| (0..self.width).step_by(size).map(move |x| (x, y)))
             .map(|(x, y)| self.proxy(&Block::square(x, y, sb_log2), &cells))
             .collect();
+        // Rank only: the absolute threshold is the key frames'
+        // (`effort.key_regular_proxy`).
         let budget = Budget {
             fraction: self.effort.regular_fraction,
-            absolute: self.effort.regular_proxy,
+            absolute: 0.0,
         };
         light_classes(&proxies, budget)
     }

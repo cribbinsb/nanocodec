@@ -50,7 +50,7 @@ use stress::RandomSyntax;
 use nc_encoder::{
     Block, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FrameReferences, GateParams,
     IntraStage, LevelRateModel, MAX_REFERENCE_SLOTS, Mv, ReferenceChoice, RefreshWindow,
-    SearchEvidence, TrellisSettings, WorkGate, ZeroLimits,
+    TrellisSettings, WorkGate, ZeroLimits,
 };
 
 mod block_coding;
@@ -320,9 +320,6 @@ pub struct Av1Backend {
     /// (`loop_filters.rs`), from the first superblock row's filtering to
     /// the last.
     cdef_pass: Option<CdefPass>,
-    /// What this frame's per-superblock CDEF search changed against the
-    /// choices it could have reused (`filter_search_evidence`).
-    cdef_search_evidence: Option<SearchEvidence>,
     /// The per-superblock CDEF choice's outcome per filter block against
     /// the last picture's (`nc_encoder::FilterOutcome`).
     cdef_outcome: nc_encoder::OutcomeTracker<bool>,
@@ -756,8 +753,6 @@ nc_encoder::param_group! {
             "Wiener taps of luma restoration filters (3, 5 or 7; chroma at most 5): fewer taps cut the search's statistics roughly quadratically and fit less",
         restoration_chroma: 1.0, [0.0, 1.0],
             "1 also restores the chroma planes (SVT-AV1's fast levels restore luma only)",
-        restoration_unit_size: 0.0, [0.0, 256.0],
-            "restoration unit size: 64, 128 or 256 luma samples; anything else chooses among them per frame by RD cost",
         restoration_row_step: 2.0, [1.0, 8.0],
             "restoration statistics take every Nth row: higher searches faster on a sparser sample",
         restoration_refine: 1.0, [0.0, 4.0],

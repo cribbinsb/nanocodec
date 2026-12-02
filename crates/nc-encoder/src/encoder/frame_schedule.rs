@@ -96,11 +96,10 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut() {
             second.camera_moving(self.moving_camera.moving());
         }
-        self.observe_depth_model_features(analyzer.as_deref(), &planned);
         let depth = analyzer
             .as_deref()
             .and_then(Analyzer::analysis)
-            .map(|a| self.cadence_depth(index, a, &references));
+            .map(|a| self.cadence_depth(a, &references));
         let references = self.with_second(index, references, (key, depth));
         // A held frame is coded as a copy of the frame just before it, the
         // picture the receiver shows (`hold.rs` "Repeat frames").

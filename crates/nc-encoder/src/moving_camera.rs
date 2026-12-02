@@ -1,18 +1,14 @@
-//! Fixed-QP frame structure under camera motion: a coarser key and a
-//! cadence that follows the scene (`rate.fixed_qp_moving_key`,
-//! `rate.fixed_qp_moving_cadence`).
+//! Fixed-QP frame structure under camera motion: a coarser key
+//! (`rate.fixed_qp_moving_key`).
 //!
 //! A fixed-QP stream codes its key much finer than its inter frames
-//! (`key_qp.rs`) and, in a backend's fixed-QP profile
-//! (`CodecBackend::FIXED_QP_PARAMS`), the QP cadence at full strength
-//! (`qp_cadence.rs`). Both pay where the frames between inherit the finer
+//! (`key_qp.rs`). That pays where the frames between inherit the finer
 //! frame: a fixed camera's background is copied for the whole period. A
 //! moving camera (pan, driving, handheld) replaces or resamples the picture
 //! within a second, and the extra bits are lost. Rate control already sizes
 //! the first key this way from the start-up lookahead
-//! (`RateController::observe_startup_scene`) and scales its cadence by the
-//! still-block share; this is the same test, by the same threshold, at
-//! fixed QP.
+//! (`RateController::observe_startup_scene`); this is the same test, by the
+//! same threshold, at fixed QP.
 //!
 //! The first key reads the start-up lookahead (none handed over: the scene
 //! counts as still); later frames read the running camera motion of the
@@ -59,9 +55,6 @@ pub(crate) struct MovingCamera {
     /// `rate.fixed_qp_moving_key`: QP units coarser a key is coded under
     /// camera motion (0 = off).
     key_coarser: f64,
-    /// `rate.fixed_qp_moving_cadence`: under camera motion the cadence is
-    /// scaled by the still-block share.
-    scene_cadence: bool,
     /// `rate.cadence_max_camera_motion`: camera motion from which the key
     /// takes its whole offset.
     full_motion: f64,
@@ -81,7 +74,6 @@ impl MovingCamera {
             } else {
                 f64::from(params.fixed_qp_moving_key)
             },
-            scene_cadence: params.fixed_qp_moving_cadence >= 0.5,
             full_motion: f64::from(params.cadence_max_camera_motion),
             scene: None,
         }
@@ -90,7 +82,7 @@ impl MovingCamera {
     /// Whether the structure follows camera motion at all (so a fixed-QP
     /// stream wants the start-up lookahead).
     pub(crate) fn enabled(&self) -> bool {
-        self.key_coarser > 0. || self.scene_cadence
+        self.key_coarser > 0.
     }
 
     /// The start-up lookahead's peak camera displacement and share of
@@ -123,12 +115,6 @@ impl MovingCamera {
             * camera_motion_share(motion, self.full_motion)
             * (1. - fixed_camera(still_share))
     }
-
-    /// Whether the frame being planned scales its cadence by the
-    /// still-block share, whatever `rate.cadence_static_scaling` says.
-    pub(crate) fn cadence_follows_scene(&self) -> bool {
-        self.scene_cadence && self.moving()
-    }
 }
 
 #[cfg(test)]
@@ -150,12 +136,11 @@ mod tests {
     #[test]
     fn default_is_six() {
         // The engine default (585a09daf): the key 6 QP units coarser under
-        // full camera motion; the cadence half stays off.
+        // full camera motion.
         let mut c = camera(&[], false);
         assert!(c.enabled());
         c.observe_startup(FULL * 4., 0.);
         assert_eq!(c.key_offset(), 6.);
-        assert!(!c.cadence_follows_scene());
     }
 
     #[test]
@@ -164,36 +149,29 @@ mod tests {
         assert!(!c.enabled());
         c.observe_startup(FULL * 4., 0.);
         assert_eq!(c.key_offset(), 0.);
-        assert!(!c.cadence_follows_scene());
     }
 
     #[test]
     fn the_structure_changes_only_under_measured_camera_motion() {
-        let mut c = camera(
-            &[
-                ("rate.fixed_qp_moving_key", 6.),
-                ("rate.fixed_qp_moving_cadence", 1.),
-            ],
-            false,
-        );
+        let mut c = camera(&[("rate.fixed_qp_moving_key", 6.)], false);
         assert!(c.enabled());
         // Unmeasured (no lookahead handed over): the scene counts as still.
         assert_eq!(c.key_offset(), 0.);
-        assert!(!c.cadence_follows_scene());
+        assert!(!c.moving());
         c.observe_startup(STARTUP_CAMERA_MOTION / 2., 0.);
         assert_eq!(c.key_offset(), 0.);
         c.observe_startup(FULL, 0.);
         assert_eq!(c.key_offset(), 6.);
-        assert!(c.cadence_follows_scene());
+        assert!(c.moving());
         // One still frame of a shaking camera does not end it.
         c.observe(0., 0.);
-        assert!(c.cadence_follows_scene());
+        assert!(c.moving());
         // The camera stops: the running motion falls below the threshold.
         for _ in 0..16 {
             c.observe(0., 1.);
         }
         assert_eq!(c.key_offset(), 0.);
-        assert!(!c.cadence_follows_scene());
+        assert!(!c.moving());
     }
 
     #[test]

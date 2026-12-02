@@ -425,7 +425,7 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(analysis) = analysis else {
             return (reuse_frame, 0.0);
         };
-        let depth = (!rc_key).then(|| self.cadence_depth(index, analysis, &layer_plan.references));
+        let depth = (!rc_key).then(|| self.cadence_depth(analysis, &layer_plan.references));
         let share = self.layer_share(index, rc_key, from_lower_key, Some(&analysis.pre));
         let key_bound = rc_key && self.reuse_key_bound(index, &analysis.pre, &share);
         let rframe = ReuseFrame {

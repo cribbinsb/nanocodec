@@ -312,11 +312,8 @@ one.
   motion-search exits) record their band evidence in `decision.rs` / the planner and read their
   threshold from `DecisionParams` / `PlannerParams`, which `Encoder::adjusted_for_frame`
   scales per frame role. They serve every codec that runs the engine's decision.
-- Codec tools feed the controller through `CodecBackend`: the backend reports what a searched
-  frame changed (`CodecBackend::filter_search_evidence`), and the engine turns the controller's
-  state into the existing per-frame interface (`FilterEffort::cdef` Search / Reuse). AV1's CDEF
-  search is the first: the controller sets the interval between searches; base frames always
-  search.
+- Codec tools fed the controller through `CodecBackend` (`filter_search_evidence`, AV1's CDEF
+  search interval, `adapt.cdef`): removed 2026-12-02, param purge round 2.
 - All `adapt.*` default off: streams unchanged.
 - A CDEF search's evidence is weighted: each filter block counts by the squared error its on/off
   choice saves, and the "win" share is the part of that value in blocks the search flipped

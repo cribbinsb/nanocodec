@@ -393,28 +393,6 @@ param_group! {
             "rate control: weight of each inter frame's complexity hint in the running (geometric) mean the inter level is planned from; the frame's own size is still predicted from its own hint (1 = plan from the frame's own hint): lower keeps the level steady through frame-to-frame complexity noise, which the buffer absorbs as fixed QP would",
         level_step_scale: 0.5, [0.05, 2.0],
             "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
-        // A fade-in at CBR (H.264 Default, `wm_music_lightning_safety`, 325
-        // kbps): the level, held to +2 QP a frame, coded frames the model
-        // already priced at 4-15x their budget, filled the buffer to 0.97
-        // and starved the next 70 frames at QP 45-55 (PSNR-Y 23-29 dB against
-        // HEVC's 31-33); docs/analysis/worst-clip-hunt-2026-11-29.md.
-        level_step_overshoot: 0.0, [0.0, 64.0],
-            "rate control: an inter frame whose bits at the step-limited level the model predicts at more than this multiple of its budget takes the level it solved for, past `rate.level_step_scale`'s upward limit (0 = off): a fade or a cut coded as an inter frame raises its quantizer at once instead of filling the buffer",
-        // A still picture's bits jump 100-500x as its level crosses the
-        // quality it holds (`still_level_damping` below), which reads as an
-        // overshoot: unguarded, `ucf_crimes_shooting053` (HEVC Default, a
-        // fixed CCTV camera) lost +19..+34 % BD-rate to quantizers raised
-        // past that cliff.
-        level_step_overshoot_max_still: 0.25, [0.0, 1.0],
-            "with `rate.level_step_overshoot`: only frames whose unchanged-block share is below this lift the limit (1 = every frame)",
-        // A shaking bodycam (`pool_external_antare_intruder_bwc`, H.264
-        // Default, 10 fps) has frames the complexity hint prices at 4x+ their
-        // budget while motion compensation predicts 86-89 % of their
-        // difference: unguarded, they were lifted to QP 58-69 and dropped to
-        // 25 bytes (adoption screen 2026-11-29: dJ +20.5 % on the clip). The
-        // fade frames it is for are 0-57 % compensable.
-        level_step_overshoot_max_compensable: 0.68, [0.0, 1.0],
-            "with `rate.level_step_overshoot`: only frames whose compensable share of the frame difference (motion analysis) is below this lift the limit (1 = every frame): motion the search predicts is not a fade",
         // Still-picture perturbation test (8 still / still-ish clips x 3
         // rates, 150 f, single key; 5 near-no-op perturbations each): H.264
         // byte spread 6.0 -> 3.1 % on the still clips, PSNR-Y BD-rate -2.3 %;
@@ -457,8 +435,6 @@ param_group! {
         // (not screened).
         fixed_qp_moving_key: 6.0, [0.0, 18.0],
             "fixed QP: QP units coarser a key frame is coded under camera motion (growing from 1 luma sample per frame to `rate.cadence_max_camera_motion`, less as the still-block share passes 0.8: the start-up lookahead's for the first key, the running values of the inter frames for later ones; 0 = off): a moving camera replaces the picture before later frames inherit a fine key",
-        fixed_qp_moving_cadence: 0.0, [0.0, 1.0],
-            "fixed QP: 1 scales the QP cadence by the still-block share under camera motion (as `rate.fixed_qp_moving_key` measures it) whatever `rate.cadence_static_scaling` says: a fixed-QP profile's full cadence then holds for still cameras only",
         /// The fixed-QP key quantizer as a function of the key interval
         /// (`key_interval.rs`), on top of each backend's key offset (HEVC
         /// and VVC derive theirs from the intra period already,

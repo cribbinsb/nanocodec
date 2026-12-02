@@ -372,7 +372,6 @@ mod tests {
             macroblock_energy: Grid::filled(0, 0, 0),
             blocks: Grid::from_cells(blocks.len(), 1, cells),
             static_fraction: 0.,
-            mean_luma: 0.,
             sample: nc_analysis::RowSample::ALL,
         }
     }

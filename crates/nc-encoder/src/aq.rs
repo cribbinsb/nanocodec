@@ -827,7 +827,6 @@ mod tests {
                 corrected_sads: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
-                mean_luma: 0.,
                 sample: nc_analysis::RowSample::ALL,
             },
             None,
@@ -862,7 +861,6 @@ mod tests {
                 corrected_sads: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
-                mean_luma: 0.,
                 sample: nc_analysis::RowSample::ALL,
             },
             None,
@@ -897,7 +895,6 @@ mod tests {
                 corrected_sads: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
-                mean_luma: 0.,
                 sample: nc_analysis::RowSample::ALL,
             },
             None,
@@ -931,7 +928,6 @@ mod tests {
                 ],
             ),
             static_fraction: 1.,
-            mean_luma: 128.,
             sample: nc_analysis::RowSample::ALL,
         };
         // Frame 1: reuse sets a non-zero offset on cell 0.
@@ -1046,7 +1042,6 @@ mod tests {
             corrected_sads: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
-            mean_luma: 128.,
             sample: nc_analysis::RowSample::ALL,
         };
         aq.plan(&pre, None, Some(&[-4.0, 4.0, -4.0, 4.0]));

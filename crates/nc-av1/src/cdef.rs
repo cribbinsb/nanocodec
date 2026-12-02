@@ -28,7 +28,6 @@
 
 use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, SourceFetch, plane_rows};
 use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSets, CdefSource, Dsp, Moments};
-use nc_encoder::SearchEvidence;
 
 use crate::cdef_map::{self, CdefMap, CdefScratch};
 
@@ -311,43 +310,19 @@ fn rows_sse(dsp: &Dsp, plane: &PlaneView<'_>, reference: &PlaneView<'_>, step: u
 }
 
 /// The per-filter-block luma choice of [`choose_superblocks`]: whether
-/// each 64x64 filter block keeps the model's luma filter, and by how much
-/// (sampled squared error, unfiltered minus filtered: positive keeps it).
+/// each 64x64 filter block keeps the model's luma filter (its sampled
+/// squared error, unfiltered minus filtered, is positive).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LumaChoices {
     /// Whether each filter block keeps the luma filter.
     pub selected: Vec<bool>,
-    /// Each filter block's sampled error saving from the filter.
-    pub gains: Vec<i64>,
 }
 
 impl LumaChoices {
-    fn from_gains(gains: Vec<i64>) -> Self {
+    fn from_gains(gains: &[i64]) -> Self {
         Self {
             selected: gains.iter().map(|&gain| gain > 0).collect(),
-            gains,
         }
-    }
-
-    /// What this search changed against the `cached` selection a frame
-    /// could have reused instead: the error the flipped blocks' choices
-    /// save, against the error every block's choice saves (`None` with
-    /// nothing comparable to reuse). Weighting by error, not counting
-    /// blocks, lets the many blocks where on and off are nearly equal
-    /// flip without counting as change.
-    #[must_use]
-    pub fn evidence_against(&self, cached: &[bool]) -> Option<SearchEvidence> {
-        (!cached.is_empty() && cached.len() == self.selected.len()).then(|| {
-            let mut evidence = SearchEvidence::default();
-            for ((&gain, &now), &before) in self.gains.iter().zip(&self.selected).zip(cached) {
-                let stake = gain.unsigned_abs();
-                evidence.total += stake;
-                if now != before {
-                    evidence.changed += stake;
-                }
-            }
-            evidence
-        })
     }
 }
 
@@ -501,7 +476,7 @@ impl BandCdef {
         match self.luma {
             LumaChoice::Fixed => BandLuma::Fixed,
             LumaChoice::Selected(selected) => BandLuma::Selected(selected),
-            LumaChoice::Search { .. } => BandLuma::Searched(LumaChoices::from_gains(self.gains)),
+            LumaChoice::Search { .. } => BandLuma::Searched(LumaChoices::from_gains(&self.gains)),
         }
     }
 }

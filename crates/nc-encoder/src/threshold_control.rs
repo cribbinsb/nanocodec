@@ -2,13 +2,12 @@
 //! frame role by what the tool achieves on the blocks that run it.
 //!
 //! A preset fixes every gate (refine a seed only above so many λ of
-//! residual, prune a candidate beyond a cost margin, search CDEF every so
-//! many frames), but what a tool earns differs several-fold between clips
+//! residual, prune a candidate beyond a cost margin), but what a tool earns
+//! differs several-fold between clips
 //! (docs/analysis/adaptive-effort-2026-11-16.md §3.3, §3.5). Which blocks
 //! it pays on cannot be predicted before coding (§3.1-3.2), but a gated
 //! tool measures its own value where it runs: it knows the outcome without
-//! its extra work (the unrefined seed, the pruned candidate, the reused CDEF
-//! choice) and with it, on the same block and reference. That paired
+//! its extra work (the unrefined seed, the pruned candidate) and with it, on the same block and reference. That paired
 //! evidence is what the study found a controller needs (§5.4), and here it
 //! costs no extra coding.
 //!
@@ -32,12 +31,9 @@
 //!
 //! The controller is one update shared by every tool; what differs per tool
 //! is listed in `tool.rs`. The decision's tools record their band evidence
-//! in `decision.rs` ([`FrameEvidence`]); a codec's tool reports through
-//! [`CodecBackend::filter_search_evidence`]. The design and measurements
-//! are in `docs/handoff/light-pipeline.md` ("Adaptive tool thresholds") and
+//! in `decision.rs` ([`FrameEvidence`]). The design and measurements are
+//! in `docs/handoff/light-pipeline.md` ("Adaptive tool thresholds") and
 //! `docs/analysis/adaptive-thresholds-2026-11-23.md`.
-//!
-//! [`CodecBackend::filter_search_evidence`]: crate::CodecBackend::filter_search_evidence
 
 mod evidence;
 mod rule;
@@ -54,18 +50,6 @@ pub(crate) use tool::Tool;
 use evidence::Evidence;
 use rule::{PATIENCE, Rule, Travel, Verdict};
 use tool::{Actuator, SWITCHED, TOOL_COUNT};
-
-/// What one search of a codec's choices changed against the choices the
-/// frame would have reused without it, weighted by what each choice is
-/// worth (AV1 CDEF: the squared error the choice saves): `changed` of the
-/// `total` value of all the search's choices sits in choices it changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SearchEvidence {
-    /// The value of the choices the search changed.
-    pub changed: u64,
-    /// The value of all its choices.
-    pub total: u64,
-}
 
 const ROLES: [FrameRole; ROLE_COUNT] = [FrameRole::Base, FrameRole::NonBase];
 const ROLE_COUNT: usize = 2;
@@ -195,36 +179,12 @@ impl ThresholdControl {
         self.adapts(Tool::Motion)
     }
 
-    /// How many non-base frames after a CDEF search reuse its choices
-    /// before the next search, when the controller adapts CDEF: 0 while the
-    /// multiplier is below 1.5, so the preset's searches stand.
-    pub fn cdef_reuse_frames(&self) -> Option<u32> {
-        self.adapted(FrameRole::NonBase, Tool::Cdef)
-            .map(|scale| (scale.round() as u32).saturating_sub(1))
-    }
-
-    /// After coding an inter frame of `role`: its evidence, and what a
-    /// codec search on it changed. A CDEF search's runs are its weighted
-    /// total and its wins the changed part, so its win rate is the share of
-    /// the choices' value that reusing them would have lost.
-    pub fn observe(
-        &mut self,
-        role: FrameRole,
-        frame: &FrameEvidence,
-        cdef: Option<SearchEvidence>,
-    ) {
-        let mut evidence = frame.tools;
-        if let Some(search) = cdef {
-            evidence[Tool::Cdef as usize].add(Evidence {
-                runs: search.total,
-                wins: search.changed,
-                samples: 1,
-            });
-        }
+    /// After coding an inter frame of `role`: its evidence.
+    pub fn observe(&mut self, role: FrameRole, frame: &FrameEvidence) {
         for tool in Tool::ALL {
-            self.gates[role_index(tool.informs(role))][tool as usize]
+            self.gates[role_index(role)][tool as usize]
                 .evidence
-                .add(evidence[tool as usize]);
+                .add(frame.tools[tool as usize]);
         }
         self.frames += 1;
         if self
@@ -275,11 +235,6 @@ impl ThresholdControl {
                 min: self.params.min_scale,
                 max,
             },
-            Actuator::Interval => Travel {
-                step: self.params.step,
-                min: PRESET_SCALE,
-                max,
-            },
             // One step either way: the tool or its cheap alternative.
             Actuator::Switch => Travel {
                 step: SWITCHED,
@@ -327,11 +282,11 @@ mod tests {
     #[test]
     fn a_rarely_winning_tool_skips_more_and_a_winning_one_less() {
         let mut control = ThresholdControl::new(params()).expect("subpel adapts");
-        control.observe(FrameRole::NonBase, &band_with(0, 20), None);
+        control.observe(FrameRole::NonBase, &band_with(0, 20));
         assert_eq!(control.scale(FrameRole::NonBase, Tool::Subpel), 1.25);
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.0);
-        control.observe(FrameRole::NonBase, &band_with(20, 20), None);
-        control.observe(FrameRole::NonBase, &band_with(20, 20), None);
+        control.observe(FrameRole::NonBase, &band_with(20, 20));
+        control.observe(FrameRole::NonBase, &band_with(20, 20));
         assert_eq!(control.scale(FrameRole::NonBase, Tool::Subpel), 0.8);
         let mut decision = DecisionParams {
             codec_subpel_seed_lambdas: 0.1,
@@ -348,9 +303,9 @@ mod tests {
     #[test]
     fn too_little_evidence_carries_over() {
         let mut control = ThresholdControl::new(params()).expect("subpel adapts");
-        control.observe(FrameRole::Base, &band_with(0, 6), None);
+        control.observe(FrameRole::Base, &band_with(0, 6));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.0);
-        control.observe(FrameRole::Base, &band_with(0, 6), None);
+        control.observe(FrameRole::Base, &band_with(0, 6));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
     }
 
@@ -363,11 +318,11 @@ mod tests {
         .expect("subpel adapts");
         // 1 win in 20 at target 0.15 is under the band (0.1..0.225), but
         // not by two standard errors until 80 runs agree.
-        control.observe(FrameRole::Base, &band_with(1, 20), None);
-        control.observe(FrameRole::Base, &band_with(0, 20), None);
-        control.observe(FrameRole::Base, &band_with(0, 20), None);
+        control.observe(FrameRole::Base, &band_with(1, 20));
+        control.observe(FrameRole::Base, &band_with(0, 20));
+        control.observe(FrameRole::Base, &band_with(0, 20));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.0);
-        control.observe(FrameRole::Base, &band_with(0, 20), None);
+        control.observe(FrameRole::Base, &band_with(0, 20));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
     }
 
@@ -381,9 +336,9 @@ mod tests {
         // At the target 0.15 x 2 the band is 0.2..0.45: 3 wins in 20
         // tighten, and 5 in 20 hold where the plain target would loosen
         // (above 0.225).
-        control.observe(FrameRole::Base, &band_with(3, 20), None);
+        control.observe(FrameRole::Base, &band_with(3, 20));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
-        control.observe(FrameRole::Base, &band_with(5, 20), None);
+        control.observe(FrameRole::Base, &band_with(5, 20));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
     }
 
@@ -400,9 +355,9 @@ mod tests {
         frame.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 999.0));
         frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 1000.0));
-        control.observe(FrameRole::Base, &frame, None);
+        control.observe(FrameRole::Base, &frame);
         assert_eq!(control.scale(FrameRole::Base, Tool::Refine), 1.0);
-        control.observe(FrameRole::Base, &frame, None);
+        control.observe(FrameRole::Base, &frame);
         assert_eq!(control.scale(FrameRole::Base, Tool::Refine), 1.25);
         let mut decision = DecisionParams::default();
         control.apply(
@@ -432,18 +387,18 @@ mod tests {
             frame.record_quarter(1000.0, kept);
             frame
         };
-        control.observe(FrameRole::Base, &frame(999.0), None);
+        control.observe(FrameRole::Base, &frame(999.0));
         assert_eq!(
             control.quarter(FrameRole::Base),
             Switch::Cheap { period: 4 }
         );
         assert_eq!(control.quarter(FrameRole::NonBase), Switch::Full);
-        control.observe(FrameRole::Base, &frame(990.0), None);
+        control.observe(FrameRole::Base, &frame(990.0));
         assert_eq!(
             control.quarter(FrameRole::Base),
             Switch::Cheap { period: 4 }
         );
-        control.observe(FrameRole::Base, &frame(900.0), None);
+        control.observe(FrameRole::Base, &frame(900.0));
         assert_eq!(control.quarter(FrameRole::Base), Switch::Full);
     }
 
@@ -451,38 +406,11 @@ mod tests {
     fn multipliers_stay_in_their_bounds() {
         let mut control = ThresholdControl::new(params()).expect("subpel adapts");
         for _ in 0..50 {
-            control.observe(FrameRole::Base, &band_with(0, 20), None);
-            control.observe(FrameRole::NonBase, &band_with(20, 20), None);
+            control.observe(FrameRole::Base, &band_with(0, 20));
+            control.observe(FrameRole::NonBase, &band_with(20, 20));
         }
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 4.0);
         assert_eq!(control.scale(FrameRole::NonBase, Tool::Subpel), 0.5);
-    }
-
-    #[test]
-    fn stable_cdef_choices_lengthen_the_interval_between_searches() {
-        let mut control = ThresholdControl::new(AdaptParams {
-            cdef: 1.0,
-            period: 1.0,
-            ..AdaptParams::default()
-        })
-        .expect("cdef adapts");
-        assert_eq!(control.cdef_reuse_frames(), Some(0));
-        let still = SearchEvidence {
-            changed: 0,
-            total: 240,
-        };
-        for _ in 0..4 {
-            control.observe(FrameRole::Base, &FrameEvidence::default(), Some(still));
-        }
-        assert_eq!(control.cdef_reuse_frames(), Some(1));
-        let moving = SearchEvidence {
-            changed: 120,
-            total: 240,
-        };
-        for _ in 0..8 {
-            control.observe(FrameRole::Base, &FrameEvidence::default(), Some(moving));
-        }
-        assert_eq!(control.cdef_reuse_frames(), Some(0));
     }
 
     #[test]

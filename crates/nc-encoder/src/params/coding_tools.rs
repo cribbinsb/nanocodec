@@ -45,10 +45,6 @@ param_group! {
             "1 adapts the integer-neighbour probe gate (`decision.codec_fullpel_probe_min_lambdas`, when above 0) per clip and frame role",
         probe_target: 0.1, [0.0, 1.0],
             "share of probes just above their gate whose vector must win the ranking for the gate to stay where it is: higher probes fewer blocks (faster)",
-        cdef: 0.0, [0.0, 1.0],
-            "1 adapts how many non-base frames reuse the CDEF choices between searches, from what each search changes (codecs that report it: AV1); base frames always search",
-        cdef_target: 0.05, [0.0, 1.0],
-            "share of filter blocks a CDEF search may flip against the reused choices while the interval between searches stays where it is: higher searches less often (faster)",
         depth: 0.0, [0.0, 1.0],
             "1 adapts the planner's depth removal (`planner.depth_removal_qp_scale`, where removal is on) per clip and frame role",
         depth_target: 0.15, [0.0, 1.0],
@@ -89,7 +85,7 @@ param_group! {
         max_scale: 4.0, [1.0, 64.0],
             "largest multiplier on base and key frames (the least effort): higher lets a rarely winning tool skip more",
         nonbase_max_scale: 4.0, [1.0, 64.0],
-            "largest multiplier on non-base frames (for CDEF, the longest interval between searches): higher lets weak tools nearly switch off on the frames nothing long-lived depends on",
+            "largest multiplier on non-base frames: higher lets weak tools nearly switch off on the frames nothing long-lived depends on",
     }
 }
 
@@ -99,8 +95,6 @@ param_group! {
     pub struct EffortParams ("effort") {
         regular_fraction: 1.0, [0.0, 1.0],
             "share of each inter frame's superblocks, those with the highest benefit proxy (best 16x16 motion-search SAD plus weighted 8x8 SAD spread, per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every superblock regular, the overlay off): lower bounds the expensive tools to fewer superblocks",
-        regular_proxy: 0.0, [0.0, 16.0],
-            "a superblock whose benefit proxy (steps) is at least this is regular whatever its rank (0: rank only): lower keeps more hard superblocks regular in frames that are mostly hard",
         spread_weight: 1.0, [0.0, 4.0],
             "weight of the 8x8 motion-search SAD spread (standard deviation per sample) in the benefit proxy: higher keeps superblocks that mix well- and badly-predicted areas regular",
         key_regular_fraction: 1.0, [0.0, 1.0],
@@ -139,8 +133,6 @@ param_group! {
             "with `quant.trellis` and `quant.trellis_key`, further multiple of trellis λ on key frames (1 = same as inter; lower keeps more key levels for subsequent frames to inherit)",
         trellis_states: 1.0, [1.0, 16.0],
             "entropy-context states kept per scan position: higher searches more level combinations",
-        trellis_key_states: 0.0, [0.0, 16.0],
-            "entropy-context states kept per scan position on key frames (0: `quant.trellis_states`): a wider search on the one frame every later frame predicts from",
         trellis_csf: 0.0, [0.0, 2.0],
             "psychovisual frequency weighting (CSF tilt) in trellis quantisation (0 = off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower, preserving structure (MS-SSIM, VMAF) at equal bitrate with zero syntax overhead",
         // Off: the cheap trellis substitute for rungs without the trellis

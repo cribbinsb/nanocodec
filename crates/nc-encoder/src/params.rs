@@ -484,8 +484,6 @@ param_group! {
             "with `structure.depth_max > 1`: camera displacement (luma samples per frame) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the motion gate)",
         depth_deep_max_noise: 1.5, [0.0, 16.0],
             "with `structure.depth_max > 1`: sensor noise sigma at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
-        depth_model: 0.0, [0.0, 1.0],
-            "with `structure.inherited_depth`: enable the 8-feature linear cadence-depth chooser (0 = off, uses hand thresholds; 1 = replaces `depth_deep_*` thresholds with a smooth linear model over bpp, key period, GOP position, startup, static share, camera motion, dark block share, and mean luma)",
     }
 }
 

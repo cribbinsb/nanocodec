@@ -244,7 +244,6 @@ pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
 pub use still_skip::StaticSkipTest;
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
-pub use threshold_control::SearchEvidence;
 pub use timeline::MICROS_PER_SECOND;
 pub use transplant::{PartitionLog, PartitionLogError};
 pub use trellis::{

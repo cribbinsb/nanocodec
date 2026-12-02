@@ -455,42 +455,6 @@ fn key_budget_does_not_drag_following_inter_quantizer() {
     assert_eq!(r.last_inter_quantizer, Some(inter));
 }
 
-/// An inter frame the model prices far past its budget (a fade) codes at
-/// the level it solved for under `rate.level_step_overshoot`, but leaves
-/// the step-limited level for the next frame; without the parameter the
-/// step limit holds.
-#[test]
-fn overshooting_inter_frame_lifts_the_step_limit_for_itself_only() {
-    let frame_at_goal = |overrides: &[(&str, f32)]| {
-        let mut r = controller_with(500_000, overrides);
-        r.last_inter_quantizer = Some(20);
-        r.current = 20;
-        // A model that, on budget alone, codes the frame at QP 44.
-        r.model[INTER_MODEL] = Some(
-            r.steps[44].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
-        );
-        let limited = 20 + r.level_step();
-        let q = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        (q, limited, r.last_inter_quantizer)
-    };
-    let (held, limited, memory) = frame_at_goal(&[]);
-    assert!(
-        held <= limited + 1,
-        "step limit holds by default: {held} vs {limited}"
-    );
-    assert_eq!(memory, Some(limited));
-    let (lifted, limited, memory) = frame_at_goal(&[("rate.level_step_overshoot", 4.)]);
-    assert!(
-        lifted >= 40,
-        "an overshoot past 4x lifts the limit: {lifted}"
-    );
-    assert_eq!(
-        memory,
-        Some(limited),
-        "the next frame steps from the limited level"
-    );
-}
-
 #[test]
 fn keys_are_never_coarser_than_the_inter_level_and_its_reuse() {
     // A deep buffer, so the physical allowance does not bind.

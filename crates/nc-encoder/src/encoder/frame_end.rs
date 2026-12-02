@@ -135,11 +135,7 @@ impl<B: CodecBackend> Encoder<B> {
             record_motion_evidence(motion, &mut self.decision_scratch.evidence);
         }
         if let (Some(control), false) = (self.threshold_control.as_mut(), key) {
-            control.observe(
-                role,
-                &self.decision_scratch.evidence,
-                self.backend.filter_search_evidence(),
-            );
+            control.observe(role, &self.decision_scratch.evidence);
         }
     }
 

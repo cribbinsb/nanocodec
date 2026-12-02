@@ -406,7 +406,7 @@ impl H264Backend {
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
-            max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+            max_states: trellis.settings.max_states,
             csf_tilt: trellis.settings.csf_tilt,
         };
         if luma {
@@ -559,7 +559,7 @@ impl H264Backend {
                     self.slice,
                     &self.tuning,
                 ),
-                max_states: trellis.settings.states_for(self.slice == SliceKind::I),
+                max_states: trellis.settings.max_states,
                 csf_tilt: trellis.settings.csf_tilt,
             },
             left_coded: std::array::from_fn(|by| {
