@@ -144,6 +144,15 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
   below and right for its key-planner neighbourhood). Inside the input that is the
   caller's planes; an edge superblock (coded size past the input) and NV12 chroma
   are copied into the encoder's small `SourceBuffers`.
+- Fetch cost (timed 2026-12-02, PC and Jetson): chroma is fetched only with the
+  2-line `before` reach (luma alone takes `right`/`below`); the directional intra
+  estimate's 64-column reach right is added only where it runs
+  (`decision.intra_directional`); NV12 chroma is split a 32-row band at a time across
+  the coded width and reused by the fetches inside it (H.264 fetches every
+  macroblock); a planar frame's fetch inside the input returns the resident planes
+  at once. Before these, step 3 cost H.264 +1.6 % (I420), +9.7 % (NV12) and +2.9 %
+  (padded) user instructions; after, +0.6 / +2.0 / +1.3 %. NV12 still splits its
+  chroma twice (the analyzer's copy, then the coding bands) until 2b2.4.
 - A padded coded size no longer copies the whole source (`Padding::source` is gone):
   the analysis buffer's extended borders are coded in place where they cover the
   coded size, else the visible picture is fetched with edge superblocks padded.

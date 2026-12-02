@@ -125,6 +125,7 @@ mod session_switches;
 mod shape;
 mod shape_gradient;
 mod skip_budget;
+mod source_reach;
 mod source_scale;
 pub mod spatial;
 mod split_override;
@@ -154,7 +155,7 @@ mod zero_residual;
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FinalCandidate, FramePlan, FrameType,
     IntraAxis, IntraChoice, NodeTrialParts, NodeTrialSummary, PredictionMode, ReferenceChoice,
-    SourceReach, SpatialLayerFrame,
+    SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use cdef_model::{
@@ -233,6 +234,7 @@ pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
+pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
 pub use still_skip::{
     MIN_STILL_SKIP_SIZE, PlaneZeroLimits, StaticSkipTest, copy_zero_vector_prediction,

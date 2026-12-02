@@ -31,6 +31,8 @@
 
 use nc_common::{Picture, Source, SourceFetch};
 
+use crate::source_reach::SourceReach;
+
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
@@ -631,10 +633,10 @@ pub trait CodecBackend {
     fn superblock_log2(&self) -> u8;
 
     /// The luma lines and columns of the source around a superblock that
-    /// coding it reads (the engine fetches the superblock with them).
+    /// coding it reads (the engine fetches the superblock with them, adding
+    /// its own directional intra estimate's reach where that runs).
     /// Default: the two lines above and columns left that intra estimates
-    /// read (a 4:2:0 chroma line is two luma lines), and the engine's
-    /// directional estimate's reach right ([`SourceReach::DEFAULT`]).
+    /// read ([`SourceReach::DEFAULT`]).
     fn source_reach(&self) -> SourceReach {
         SourceReach::DEFAULT
     }
@@ -1470,29 +1472,4 @@ pub(crate) fn legal_shapes<B: CodecBackend>(backend: &B, node: &Block) -> crate:
         .iter()
         .filter(|shape| shape.log2_min_side(node.log2_size()) >= min)
         .fold(crate::ShapeSet::EMPTY, crate::ShapeSet::with)
-}
-
-/// The luma lines and columns of the source past a superblock that coding
-/// it reads ([`CodecBackend::source_reach`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SourceReach {
-    /// Above and left.
-    pub before: usize,
-    /// Right.
-    pub right: usize,
-    /// Below.
-    pub below: usize,
-}
-
-impl SourceReach {
-    /// Two lines above and columns left (intra estimates read the row
-    /// above and column left; a 4:2:0 chroma line is two luma lines), and
-    /// right the above row's continuation the engine's directional
-    /// estimate reads (`intra_estimate`: up to one largest sub-block past
-    /// the block).
-    pub const DEFAULT: Self = Self {
-        before: 2,
-        right: nc_dsp::ESTIMATE_MAX_SIDE,
-        below: 0,
-    };
 }

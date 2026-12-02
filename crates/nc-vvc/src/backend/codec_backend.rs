@@ -275,9 +275,7 @@ impl CodecBackend for VvcBackend {
     /// largest unit past the CTU.
     fn source_reach(&self) -> nc_encoder::SourceReach {
         nc_encoder::SourceReach {
-            right: nc_encoder::SourceReach::DEFAULT
-                .right
-                .max(crate::intra::MAX_SIDE),
+            right: crate::intra::MAX_SIDE,
             below: crate::intra::MAX_SIDE,
             ..nc_encoder::SourceReach::DEFAULT
         }

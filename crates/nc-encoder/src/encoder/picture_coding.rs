@@ -8,7 +8,7 @@ use super::frame_end::record_depth_evidence;
 use super::frame_schedule::camera_displacement;
 use super::rd_split;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
-use crate::backend::{CodecBackend, FramePlan, FrameType, SourceReach};
+use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor;
 use crate::fine_floor::FineFloorGate;
 use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, watch_grid, watches_rows};
@@ -18,6 +18,7 @@ use crate::partition::Block;
 use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
 use crate::row_filter::{FilterPass, LumaError};
+use crate::source_reach::SourceReach;
 use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
@@ -303,13 +304,10 @@ impl<B: CodecBackend> Encoder<B> {
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
         let mut coded_light = false;
-        let reach = self.backend.source_reach();
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 let sb = Block::square(x, y, sb_log2);
-                let superblock = superblock_source(&mut *frame_source, &sb, reach);
-                let coded_source = &superblock;
                 let light_params = light
                     .as_ref()
                     .filter(|_| light_superblocks.next() == Some(true))
@@ -321,6 +319,9 @@ impl<B: CodecBackend> Encoder<B> {
                     self.backend.use_light_params(coded_light);
                 }
                 let planner_params = light_params.map_or(planner_params, |p| &p.planner);
+                let reach = self.superblock_reach();
+                let superblock = superblock_source(&mut *frame_source, &sb, reach);
+                let coded_source = &superblock;
                 // The fine-floor gate (`fine_floor.rs`) raises this
                 // superblock's floor one level where it closes.
                 let raised_floor;
@@ -574,17 +575,35 @@ pub(super) fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
 }
 
-/// The source superblock `sb` codes from, with the luma lines and columns
-/// around it that its readers reach ([`CodecBackend::source_reach`]),
-/// fetched: in place inside the input, an edge superblock padded into a
-/// small buffer.
+/// The source superblock `sb` codes from, with the lines and columns around
+/// it that its readers reach ([`SourceReach`]), fetched: in place inside the
+/// input, an edge superblock padded into a small buffer.
 pub(super) fn superblock_source<'a>(
     source: &'a mut SourceFetch<'_>,
     sb: &Block,
     reach: SourceReach,
 ) -> Source<'a> {
-    source.fetch(
-        sb.x.saturating_sub(reach.before)..sb.x + sb.width() + reach.right,
-        sb.y.saturating_sub(reach.before)..sb.y + sb.height() + reach.below,
+    let (x, y) = (
+        sb.x.saturating_sub(reach.before),
+        sb.y.saturating_sub(reach.before),
+    );
+    let (right, bottom) = (sb.x + sb.width(), sb.y + sb.height());
+    source.fetch_split(
+        (x..right + reach.right, y..bottom + reach.below),
+        (x..right, y..bottom),
     )
+}
+
+impl<B: CodecBackend> Encoder<B> {
+    /// What coding a superblock reads around it under the current decision
+    /// parameters: the backend's reach, and the directional intra
+    /// estimate's where it runs.
+    pub(super) fn superblock_reach(&self) -> SourceReach {
+        let reach = self.backend.source_reach();
+        if self.frame_decision_params.intra_directional >= 0.5 {
+            reach.with_intra_estimate()
+        } else {
+            reach
+        }
+    }
 }

@@ -36,7 +36,16 @@ pub fn plane_rows(plane: PlaneIndex, luma: &Range<usize>, height: usize) -> Rang
 #[derive(Debug, Default)]
 pub struct SourceBuffers {
     planes: [Vec<u8>; 3],
+    /// NV12 input: the chroma rows the chroma buffers hold, split across
+    /// the whole coded width ([`NV12_BAND_ROWS`] at a time).
+    band: Option<Range<usize>>,
 }
+
+/// Chroma rows an NV12 fetch splits at a time when its area is not held
+/// yet: a superblock row of the largest superblock, so the fetches of one
+/// row (each superblock, its frame passes) split each sample about once
+/// rather than once per fetch (H.264 fetches every 16x16 macroblock).
+const NV12_BAND_ROWS: usize = SOURCE_BAND / 2;
 
 impl SourceBuffers {
     /// Empty buffers; they grow to the largest area fetched.
@@ -60,6 +69,9 @@ enum Input<'a> {
     /// A caller's frame, copied where an area cannot be read in place.
     Frame {
         frame: RawFrame<'a>,
+        /// A planar frame's planes read in place, handed out whole by every
+        /// fetch inside the input (most of them) without further work.
+        resident: Option<Source<'a>>,
         buffers: &'a mut SourceBuffers,
         deinterleave: DeinterleaveFn<'a>,
     },
@@ -93,10 +105,28 @@ impl<'a> SourceFetch<'a> {
             frame.width() > 0 && frame.height() > 0,
             "an empty source frame"
         );
+        buffers.band = None;
         let coded = (coded.0.max(frame.width()), coded.1.max(frame.height()));
+        let resident = match frame {
+            RawFrame::I420 { .. } => Some(Source {
+                planes: PlaneIndex::ALL.map(|index| {
+                    let size = ChromaFormat::Yuv420.plane_size(index, coded);
+                    SourcePlane {
+                        samples: in_place(frame, index).expect("planar planes are read in place"),
+                        origin: (0, 0),
+                        width: size.0,
+                        height: size.1,
+                    }
+                }),
+                format: ChromaFormat::Yuv420,
+                visible: (frame.width(), frame.height()),
+            }),
+            RawFrame::Nv12 { .. } => None,
+        };
         Self {
             input: Input::Frame {
                 frame,
+                resident,
                 buffers,
                 deinterleave,
             },
@@ -130,36 +160,93 @@ impl<'a> SourceFetch<'a> {
     ///
     /// If the clipped area is empty.
     pub fn fetch(&mut self, x: Range<usize>, y: Range<usize>) -> Source<'_> {
-        let (x, y) = (
-            x.start..x.end.min(self.coded.0),
-            y.start..y.end.min(self.coded.1),
-        );
-        assert!(
-            !x.is_empty() && !y.is_empty(),
-            "empty source area {x:?} x {y:?}"
-        );
+        self.fetch_split((x.clone(), y.clone()), (x, y))
+    }
+
+    /// [`Self::fetch`] of the `luma` area `(x, y)` for the luma plane and of
+    /// the `chroma` area (in luma coordinates) for the chroma planes: a
+    /// reader that reaches further in luma than in chroma converts no more
+    /// NV12 chroma than it reads.
+    ///
+    /// # Panics
+    ///
+    /// If either clipped area is empty.
+    pub fn fetch_split(
+        &mut self,
+        luma: (Range<usize>, Range<usize>),
+        chroma: (Range<usize>, Range<usize>),
+    ) -> Source<'_> {
+        let clip = |(x, y): (Range<usize>, Range<usize>)| {
+            let area = (
+                x.start..x.end.min(self.coded.0),
+                y.start..y.end.min(self.coded.1),
+            );
+            assert!(
+                !area.0.is_empty() && !area.1.is_empty(),
+                "empty source area {:?} x {:?}",
+                area.0,
+                area.1
+            );
+            area
+        };
+        let (luma, chroma) = (clip(luma), clip(chroma));
         let coded = self.coded;
         let (frame, buffers, deinterleave) = match &mut self.input {
             Input::Whole(source) => return *source,
             Input::Frame {
                 frame,
+                resident,
                 buffers,
                 deinterleave,
-            } => (*frame, &mut **buffers, *deinterleave),
+            } => {
+                let inside = |(x, y): &(Range<usize>, Range<usize>)| {
+                    x.end <= frame.width() && y.end <= frame.height()
+                };
+                // Chroma rows and columns are covered by the luma ones (4:2:0).
+                if let Some(source) = (*resident).filter(|_| inside(&luma) && inside(&chroma)) {
+                    return source;
+                }
+                (*frame, &mut **buffers, *deinterleave)
+            }
         };
         let mut copied = [None, None, None];
         for index in PlaneIndex::ALL {
-            let area = plane_area(index, &x, &y);
+            let (x, y) = if index == PlaneIndex::Y {
+                &luma
+            } else {
+                &chroma
+            };
+            let area = plane_area(index, x, y);
             let inside = in_place(frame, index)
                 .is_some_and(|plane| area.0.end <= plane.width() && area.1.end <= plane.height());
-            if !inside {
+            if !(inside || frame.is_nv12() && index.is_subsampled()) {
                 copied[index as usize] = Some(area);
             }
         }
-        copy_areas(frame, buffers, deinterleave, &copied);
+        copy_areas(frame, buffers, &copied);
+        let chroma_size = ChromaFormat::Yuv420.plane_size(PlaneIndex::U, coded);
+        if let RawFrame::Nv12 { uv, .. } = frame {
+            let rows = plane_area(PlaneIndex::U, &chroma.0, &chroma.1).1;
+            split_band(deinterleave, buffers, &uv, chroma_size, rows);
+        }
         let planes = PlaneIndex::ALL.map(|index| {
             let coded = ChromaFormat::Yuv420.plane_size(index, coded);
             match &copied[index as usize] {
+                None if frame.is_nv12() && index.is_subsampled() => {
+                    let band = buffers.band.clone().expect("the band was split");
+                    SourcePlane {
+                        samples: PlaneView::new(
+                            &buffers.planes[index as usize],
+                            coded.0,
+                            coded.0,
+                            band.len(),
+                        )
+                        .expect("the buffer holds the band"),
+                        origin: (0, band.start),
+                        width: coded.0,
+                        height: coded.1,
+                    }
+                }
                 None => SourcePlane {
                     samples: in_place(frame, index).expect("an area read in place"),
                     origin: (0, 0),
@@ -249,33 +336,50 @@ fn in_place(frame: RawFrame<'_>, index: PlaneIndex) -> Option<PlaneView<'_>> {
     }
 }
 
-/// Copy the `copied` area of each plane of `frame` into its buffer, edges
-/// replicated past the input.
+/// Copy the `copied` area of each plane read in place of `frame` into its
+/// buffer, edges replicated past the input.
 fn copy_areas(
     frame: RawFrame<'_>,
     buffers: &mut SourceBuffers,
-    deinterleave: DeinterleaveFn<'_>,
     copied: &[Option<(Range<usize>, Range<usize>)>; 3],
 ) {
     for index in PlaneIndex::ALL {
-        let Some((columns, rows)) = &copied[index as usize] else {
+        let (Some((columns, rows)), Some(plane)) =
+            (&copied[index as usize], in_place(frame, index))
+        else {
             continue;
         };
-        let len = columns.len() * rows.len();
-        match (in_place(frame, index), frame) {
-            (Some(plane), _) => {
-                let buffer = area_buffer(&mut buffers.planes[index as usize], len);
-                copy_extended(buffer, &plane, columns, rows);
-            }
-            // Both NV12 chroma planes are split together, on Cb's turn.
-            (None, RawFrame::Nv12 { uv, .. }) if index == PlaneIndex::U => {
-                let [_, cb, cr] = &mut buffers.planes;
-                let planes = (area_buffer(cb, len), area_buffer(cr, len));
-                split_extended(deinterleave, planes, &uv, columns, rows);
-            }
-            (None, _) => {}
-        }
+        let buffer = area_buffer(
+            &mut buffers.planes[index as usize],
+            columns.len() * rows.len(),
+        );
+        copy_extended(buffer, &plane, columns, rows);
     }
+}
+
+/// Make the NV12 chroma buffers hold chroma `rows` across the whole coded
+/// chroma width (`size`), edges replicated: kept when they already do,
+/// else split from `rows.start` for at least [`NV12_BAND_ROWS`] rows.
+fn split_band(
+    deinterleave: DeinterleaveFn<'_>,
+    buffers: &mut SourceBuffers,
+    uv: &PlaneView<'_>,
+    (width, height): (usize, usize),
+    rows: Range<usize>,
+) {
+    if buffers
+        .band
+        .as_ref()
+        .is_some_and(|band| band.start <= rows.start && rows.end <= band.end)
+    {
+        return;
+    }
+    let band = rows.start..(rows.start + NV12_BAND_ROWS).max(rows.end).min(height);
+    let len = width * band.len();
+    let [_, cb, cr] = &mut buffers.planes;
+    let planes = (area_buffer(cb, len), area_buffer(cr, len));
+    split_extended(deinterleave, planes, uv, &(0..width), &band);
+    buffers.band = Some(band);
 }
 
 /// The first `len` samples of `buffer`, which only grows: every sample of

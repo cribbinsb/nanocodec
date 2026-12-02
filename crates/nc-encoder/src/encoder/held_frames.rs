@@ -191,7 +191,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.coded_height,
             (self.unseen_frames(), None),
         );
-        let reach = self.backend.source_reach();
+        let reach = self.superblock_reach();
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
