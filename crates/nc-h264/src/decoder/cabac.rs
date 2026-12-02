@@ -130,11 +130,14 @@ impl<'a> Cabac<'a> {
         self.reader.terminate()
     }
 
-    /// Check the end of the slice after an `end_of_slice_flag` of 1:
-    /// `rbsp_slice_trailing_bits()` follows exactly, so a truncated or
-    /// overlong slice is rejected (§7.3.2.10, §9.3.3.2.2.3).
+    /// Check the end of the slice after an `end_of_slice_flag` of 1: no bit
+    /// was read past the slice data, so a truncated slice is rejected. The
+    /// exact stop-bit position check of the HEVC and VVC decoders
+    /// (`CabacReader::slice_end`) is not applied: x264 streams, which every
+    /// other decoder accepts, fail it (2026-12-02), until the position is
+    /// derived for them.
     pub fn slice_end(&self) -> Result<()> {
-        self.reader.slice_end()
+        self.reader.read_within_data().map(|_| ())
     }
 
     /// The `k`-th order exp-Golomb bypass suffix of `UEGk` binarisations

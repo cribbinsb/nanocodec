@@ -203,10 +203,7 @@ impl<'a> CabacReader<'a> {
     /// `Truncated` when the bits read run past the data, `Malformed` when
     /// the stop and alignment bits do not follow them.
     pub fn substream_end(&self) -> Result<usize, DecodeError> {
-        let consumed = self.next * 8 - self.lookahead as usize;
-        if consumed > self.data.len() * 8 {
-            return Err(DecodeError::Truncated);
-        }
+        let consumed = self.read_within_data()?;
         let stop = consumed - 1;
         // The stop bit and the bits after it in its byte: exactly `1 0..0`.
         let tail_bits = 8 - stop % 8;
@@ -215,6 +212,21 @@ impl<'a> CabacReader<'a> {
             return Err(DecodeError::Malformed("CABAC stop bit"));
         }
         Ok(consumed.div_ceil(8))
+    }
+
+    /// The bits read so far, if none lies past the data. This alone keeps a
+    /// stream cut short from decoding differently: the bins depend only on
+    /// the bits read, so a decode that read nothing past the cut is the
+    /// decode of the whole stream.
+    ///
+    /// # Errors
+    /// `Truncated` when the bits read run past the data.
+    pub fn read_within_data(&self) -> Result<usize, DecodeError> {
+        let consumed = self.next * 8 - self.lookahead as usize;
+        if consumed > self.data.len() * 8 {
+            return Err(DecodeError::Truncated);
+        }
+        Ok(consumed)
     }
 
     /// [`Self::substream_end`] for the last substream of a slice, whose
