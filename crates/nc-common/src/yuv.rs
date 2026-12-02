@@ -12,7 +12,7 @@ use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use crate::error::{Error, Result};
 use crate::picture::{Picture, PlaneIndex};
 use crate::sample::Sample;
-use crate::view::PlaneView;
+use crate::view::{PlaneView, PlaneViewMut};
 
 /// Read the next frame into `picture`. Returns `Ok(false)` at a clean end of
 /// input (no bytes left) and an error if the input ends mid-frame.
@@ -29,18 +29,9 @@ pub fn read_frame<R: Read>(reader: &mut R, picture: &mut Picture) -> Result<bool
     let mut got = 0;
     for index in PlaneIndex::ALL {
         let mut view = picture.plane_mut(index).view_mut();
-        let (width, height, stride) = (view.width(), view.height(), view.stride());
-        // A whole plane is large enough to bypass BufReader's intermediate
-        // buffer. Scatter directly into the padded picture's visible rows.
-        let mut rows: Vec<_> = view
-            .data_mut()
-            .chunks_mut(stride)
-            .take(height)
-            .map(|row| IoSliceMut::new(&mut row[..width]))
-            .collect();
-        let n = read_up_to_vectored(reader, &mut rows)?;
+        let n = read_plane(reader, &mut view)?;
         got += n;
-        if n < width * height {
+        if n < view.width() * view.height() {
             return if got == 0 {
                 Ok(false)
             } else {
@@ -49,6 +40,25 @@ pub fn read_frame<R: Read>(reader: &mut R, picture: &mut Picture) -> Result<bool
         }
     }
     Ok(true)
+}
+
+/// Read one tightly packed plane into the rows of `view`. Returns the bytes
+/// read, fewer than the plane's only where the input ended.
+///
+/// # Errors
+///
+/// [`Error::Io`] for read failures.
+pub fn read_plane<R: Read>(reader: &mut R, view: &mut PlaneViewMut<'_>) -> Result<usize> {
+    let (width, height, stride) = (view.width(), view.height(), view.stride());
+    // A whole plane is large enough to bypass BufReader's intermediate
+    // buffer. Scatter directly into the padded picture's visible rows.
+    let mut rows: Vec<_> = view
+        .data_mut()
+        .chunks_mut(stride)
+        .take(height)
+        .map(|row| IoSliceMut::new(&mut row[..width]))
+        .collect();
+    Ok(read_up_to_vectored(reader, &mut rows)?)
 }
 
 /// Write the visible area of `picture` as one packed I420 frame (16-bit

@@ -84,8 +84,11 @@ tools/  eval/  docs/
   (tests code their streams through the engine). `tools/ci/check_encode_paths.py`
   enforces it.
 - **`unsafe` is confined to nc-dsp kernels** (and the C ABI in nc-capi). Every
-  other crate has `#![forbid(unsafe_code)]`. Each `unsafe` block carries a
-  `// SAFETY:` comment.
+  other crate has `#![forbid(unsafe_code)]`, with one documented exception
+  (owner, 2026-12-02): the CLI's memory-mapped input reader
+  (`nc-cli/src/input/mapped.rs`, one `Mmap::map` call; nc-cli is
+  `#![deny(unsafe_code)]` for it). Each `unsafe` block carries a `// SAFETY:`
+  comment.
 - **No global mutable state.** All state lives in explicit context structs; the
   SIMD dispatch table belongs to each encoder/decoder instance.
 - **Small modules and functions** with one job each. Every file starts with a

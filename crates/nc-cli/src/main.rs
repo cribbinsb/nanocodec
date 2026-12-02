@@ -28,7 +28,9 @@
 //! Any path option given as `-` is stdin (inputs) or stdout (outputs), one
 //! of each at most (`stdio.rs`).
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: the memory-mapped input reader (`input/mapped.rs`)
+// is the one allowed `unsafe` call (CLAUDE.md "`unsafe` is confined").
+#![deny(unsafe_code)]
 
 mod colour;
 mod decode;
@@ -894,11 +896,10 @@ impl<'a> PendingChanges<'a> {
     }
 
     /// Apply the changes due before input frame `index`.
-    fn apply<B: CodecBackend, R: Read>(
+    fn apply<B: CodecBackend>(
         &mut self,
         index: u32,
         encoder: &mut Encoder<B>,
-        input: &mut FrameReader<R>,
     ) -> Result<(), String> {
         while let Some(change) = self.rate.next_if(|change| change.frame <= index) {
             encoder
@@ -909,7 +910,6 @@ impl<'a> PendingChanges<'a> {
             encoder
                 .set_resolution(width, height)
                 .map_err(|error| error.to_string())?;
-            input.set_size(width, height);
         }
         // A request, as BrowserEncoder::request_keyframe: rate-control history is kept.
         if self.keyframes.next_if(|&&frame| frame <= index).is_some() {
@@ -1135,12 +1135,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         .as_deref()
         .map(stdio::create)
         .transpose()?;
-    let mut input = FrameReader::new(
-        stdio::open_raw(&args.input)?,
-        args.input_format,
-        args.width,
-        args.height,
-    );
+    let mut input = FrameReader::open(&args.input, args.input_format)?;
     let mut timestamps_out = args
         .timestamps_out
         .as_ref()
@@ -1156,7 +1151,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     let mut pending = PendingChanges::new(args);
     let mut end_pts = 0;
     for index in 0..args.frames {
-        pending.apply(index, &mut encoder, &mut input)?;
+        pending.apply(index, &mut encoder)?;
         if let Some(replay) = &args.qp_replay {
             encoder.force_next_quantizer(replay.get(index as usize).copied().flatten());
         }

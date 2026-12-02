@@ -171,12 +171,7 @@ fn serve<B: CodecBackend>(
             .map_err(|error| error.to_string())?;
     }
     let spatial_op = resolve_operating_point(&encoder, operating_point)?;
-    let mut input = FrameReader::new(
-        stdio::open_raw(&args.input)?,
-        args.input_format,
-        args.width,
-        args.height,
-    );
+    let mut input = FrameReader::open(&args.input, args.input_format)?;
     input.look_ahead_second(&mut encoder)?;
     let stdout = std::io::stdout();
     let mut reply = stdout.lock();
