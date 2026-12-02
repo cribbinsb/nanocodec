@@ -157,9 +157,8 @@ rate.fixed_qp_moving_key = 0
 # intra -0.07, chroma RD skip off +0.12, chroma delta -32 +0.21, key intra
 # modes +0.28 (keys +58%), directional intra +0.32, structure +2.47
 # (+4.4%, bodycam class guard); inter-intra search does not change streams.
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.still_level_damping = 0.5
+# The rate set (key-period ceiling, key still boost 6, still-level damping 0.5) is inherited from
+# the engine and AV1 defaults: no pins.
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
 # ±1 and whole-block rules on coded luma. nceval.train (62b41f4aaf, base eb55cd325, draw

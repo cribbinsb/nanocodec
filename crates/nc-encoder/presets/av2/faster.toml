@@ -121,10 +121,8 @@ rate.fixed_qp_moving_key = 0
 # chroma candidates: quality neutral for -2.3%), and the rest trade about 1:1
 # (docs/handoff/presets.md "Ladder spacing"): Faster stays this close to Fast
 # in speed until code makes it faster.
-rate.prekey_quiet = 1
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.still_level_damping = 0.5
+# The rate set (pre-key quiet, key-period ceiling, key still boost 6, still-level damping 0.5) is
+# inherited from the engine and AV2 defaults: no pins.
 # The Default's reference MV bank and four-entry DRL (2026-11-21) stay off here: pool
 # L1 at k 0.6 +2.07% [+1.67, +2.50] at whole-encode +5.5% (quality alone gains, the CPU does not pay at this rung).
 av2.ref_mv_bank = 0

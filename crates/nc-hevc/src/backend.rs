@@ -903,7 +903,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // periodic-key pulse guard (+0.36 dB on draw 2026-11-14; landed on
     // 2026-11-15 as a497b590 and reverted with the inheritance-sized key
     // after the final-check showed HEVC keys pulsing at +1.61 dB).
-    // The other HEVC presets pin it off.
+    // Every HEVC rung runs it.
     ("rate.key_still_boost", 4.0),
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
@@ -932,7 +932,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (900 f): no drift, PSNR-Y per third +0.00 to +0.19 dB. A first
     // version that gave unmeasured content the full cadence tripped the
     // worst-1% guards on pans (`docs/handoff/unified-structure.md` 13.4).
-    // The other HEVC presets pin it off.
+    // Every HEVC rung runs it.
     ("structure.inherited_depth", 1.0),
     ("decision.intra_gate_variance", 0.0),
     // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per

@@ -180,10 +180,8 @@ rate.fixed_qp_moving_key = 0
 # intra pricing, rounding, chroma SAO, light directional intra, key intra
 # bundle, the light sub-pel seed / early merge / partial forward gates and
 # SAO on unchanged CTBs (J -0.08 .. +2.4).
-rate.period_ceiling = 1
-rate.key_still_boost = 4
-structure.unified = 1
-structure.inherited_depth = 1
+# The rate set and structure (key-period ceiling, key still boost 4, unified plan, inherited
+# depth) are inherited from the engine and HEVC defaults: no pins.
 # Still blocks (`still.*` detector) take the zero vector with no candidate,
 # sub-sample or intra trial (`decision.static_zero_vector`; fast-paths
 # agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR

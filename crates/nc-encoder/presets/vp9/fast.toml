@@ -80,7 +80,7 @@ rate.key_still_boost = 0
 # 2026-11-29 through the timed front gate (614de0397; docs/analysis/remediation-2026-11-28.md
 # "VP9 replay chain"): dev screen at k 0.173, J -0.69 %, CPU +1.53 % (c8i) / +1.04 % (c8g),
 # score -0.42 / -0.51, IMPROVES THE FRONT.
-structure.unified = 1
+# It is the VP9 default: no pin.
 # Pinned before VP9 Default's inherited cadence depth (2026-11-15).
 structure.inherited_depth = 0
 persist.reuse_level_price = 0

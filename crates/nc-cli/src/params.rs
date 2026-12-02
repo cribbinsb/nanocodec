@@ -282,9 +282,6 @@ mod tests {
         expected.set("av1.keyframe_flat_gate_size_scale", 3.0);
         // Fast takes the Default's rate set (key-period ceiling, key still
         // boost 6, still-level damping) since the ladder spacing (2026-11-20).
-        expected.set("rate.period_ceiling", 1.0);
-        expected.set("rate.key_still_boost", 6.0);
-        expected.set("rate.still_level_damping", 0.5);
         // Fast keeps a single reference when the Default adopted the unified
         // structure's reference plan (2026-11-14).
         expected.set("structure.unified", 0.0);

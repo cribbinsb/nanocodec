@@ -132,12 +132,8 @@ rate.fixed_qp_moving_key = 0
 # Not taken (J > 0 with key cost): ISP, key RD directions 4,
 # key angular sweep, key chroma search (keys +15..+45% instructions), unit
 # zero RD, SAO interval 4, ALF, merge 6, cheap-vector refinement, trellis.
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.prekey_quiet = 1
-rate.still_level_damping = 0.5
-structure.unified = 1
-structure.inherited_depth = 1
+# The rate set and structure (key-period ceiling, key still boost 6, pre-key quiet, still-level
+# damping 0.5, unified plan, inherited depth) are inherited from the engine and VVC defaults: no pins.
 # Not screened with the Default's final decision stage (2026-11-21).
 decision.final_stage = 0
 

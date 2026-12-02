@@ -153,7 +153,7 @@ light.planner.depth_removal_th_16_8 = 50
 # for +18.0 % CPU (about -0.9 % at k 0.6), 331 fps. One rate guard in
 # both: one more rung of pool_meva_hospital_g301 overshoots (> 10 %); its
 # key pulse improves 0.66 dB.
-rate.prekey_quiet = 1
+# The pre-key quiet is the engine default: no pin.
 
 # The AV1 Default's 2026-11-16 bundle (79d53ba8b: no exact-rank margin, CDEF
 # searched on every row, key-frame CfL) was measured on the Default only;
@@ -243,9 +243,8 @@ rate.fixed_qp_moving_key = 0
 # on judgement. The Default's other cheap levers lose at k 0.6 here: key
 # filter intra -0.20, directional intra +0.15, chroma delta +0.59, rounding
 # +0.88 (pan class guard); inter-intra search does not change streams.
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.still_level_damping = 0.5
+# The rate set (key-period ceiling, key still boost 6, still-level damping 0.5) is inherited from
+# the engine and AV1 defaults: no pins.
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
 # ±1 and whole-block rules on coded luma. nceval.train (e12968bfc8, base eb55cd325, draw
@@ -269,7 +268,6 @@ rate.cadence_startup_period = 8
 # score +0.09 / +0.06. Since the 2026-11-29 monotone-ladder replay at 0.7 buffers, the value of
 # the rungs on both sides (veryfast +0.20 / +0.28, fast +0.07 / +0.13 under the exception).
 rate.key_cap_buffer = 0.7
-rate.key_cap_buffer_still = 1
 # Leaf frames of the cadence 2 QP units coarser (6405c86c4), replayed 2026-11-29: timed dev screen
 # (c8i / c8g, k 0.4275) dJ -0.62 %, dCPU -0.50 / -0.58 %, score -0.83 / -0.87.
 rate.cadence_leaf_penalty = 2

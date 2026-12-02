@@ -109,11 +109,8 @@ planner.depth_removal_th_16_8 = 50
 # judgement. static_recovery passes. Not taken: CU intra pricing, sub-pel
 # seed, rounding, chroma SAO (J +0.3 .. +1.2), depth removal 0 and the inter
 # TU split (+16 / +13% CPU).
-rate.prekey_quiet = 1
-rate.period_ceiling = 1
-rate.key_still_boost = 4
-structure.unified = 1
-structure.inherited_depth = 1
+# The rate set and structure (pre-key quiet, key-period ceiling, key still boost 4, unified plan,
+# inherited depth) are inherited from the engine and HEVC defaults: no pins.
 # HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's sub-sample refinement gates before 2026-11-15, pinned so this

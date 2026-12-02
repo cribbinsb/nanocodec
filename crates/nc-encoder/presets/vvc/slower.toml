@@ -33,7 +33,6 @@ planner.rd_split_merge_context = -4
 planner.split_selector = 1
 planner.split_selector_scale = 0.4525
 refs.second = 0
-structure.unified = 1
 vvc.angular_candidates = 5
 vvc.chroma_search_inter = 0
 vvc.coarse_inter_intra = 1

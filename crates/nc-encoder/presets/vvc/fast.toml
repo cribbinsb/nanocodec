@@ -40,12 +40,6 @@ adapt.subpel = 1
 # the exact-rank margin is 1.0 (it prunes nothing) and the integer-probe gate 0 here, so they
 # had nothing to scale (streams identical).
 rate.fixed_qp_moving_key = 0
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.prekey_quiet = 1
-rate.still_level_damping = 0.5
-structure.unified = 1
-structure.inherited_depth = 1
 decision.final_stage = 0
 decision.subpel_quarter_needs_half_move = 1
 decision.subpel_quarter_predict = 1

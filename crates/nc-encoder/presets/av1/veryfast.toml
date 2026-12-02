@@ -101,7 +101,6 @@ rate.key_still_boost = 0
 structure.inherited_depth = 0
 planner.depth_removal_th_32_16 = 25
 planner.depth_removal_th_16_8 = 50
-rate.prekey_quiet = 1
 decision.exact_rank_margin = 1.1
 av1.keyframe_cfl = 0
 #
