@@ -34,6 +34,7 @@ pub mod grid;
 pub mod linear_threshold;
 pub mod link;
 pub mod motion;
+mod motion_analysis;
 pub mod mv;
 pub mod net_inputs;
 pub mod noise;
