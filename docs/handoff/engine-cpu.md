@@ -280,3 +280,75 @@ whole-picture pass (`crates/nc-encoder/src/row_filter.rs`).
 - **Cost.** H.264, crowd 720p, 31 f, CBR 600, x86 callgrind: veryfast +0.06 %,
   medium +0.04 % instructions (banded border extension and the row hook;
   the deblocking itself is unchanged).
+
+## Memory traffic: where the last-level misses go (cache-traffic agent, 2026-12-02)
+
+Method: callgrind with cache simulation sized like the Jetson (D1 64 KiB,
+last level 512 KiB = one encode's share of the A78 cluster's 2 MiB L3 at
+four encodes at once), crowd 720p CBR 400, runs of 20 and 60 frames: the
+difference over 40 frames is the per-inter-frame cost, the rest of the
+20-frame run is one-time (key frame and start-up). The simulation matches
+the board: AV1 medium 0.55 M L3 refills/frame on the Jetson (about 35 MB)
+against 32 MB simulated over 20 frames. Jetson checks: `jbound.py` (cycles,
+instructions, L2/L3 refills, bus accesses, wall and system time; N encodes
+at once on cores 0..N-1, arms interleaved), kept in
+`~/nanocodec-data/scratch/row-pipeline/`.
+
+Last-level misses per inter frame, MB (before the fixes below):
+
+| Source | AV1 medium | H.264 medium |
+|---|---|---|
+| Total per inter frame | 24.1 | 14.8 |
+| Pre-analysis (8x8 SADs, moments, half level) | 3.5 | 3.3 |
+| Frame-end luma error (`luma_mse`) | 1.8 | 1.1 |
+| AV1 CDEF band driver copying deblocked rows (`fill_rows_to`) | 2.3 | - |
+| AV1 deblocking | 1.6 | - |
+| Mode decision reads (variances, chroma skip, MB SAD) | about 2.5 | about 2.6 |
+| Motion search reference windows | 1.4 | 1.4 |
+| Recon border extension | 0.8 | 1.0 |
+| AV1 mode-info reset in `begin_frame` | 0.6 | - |
+| One-time (first 20 frames, mostly the key) | 160 | 31 |
+
+AV1's key frame alone is about 80 MB: the multi-set CDEF strength search
+(`cdef::search_sets`), candidate by candidate over whole planes.
+
+Landed (all exact, `preset_identity` 387/387; Jetson, 720p, 4 encodes at
+once):
+
+- f47d2c980: the frame-end luma MSE is summed in the row filter pass as
+  lines settle (`row_filter.rs`, `LumaError`), where they settle within the
+  row just filtered (H.264, VP9). H.264 L3 refills -4 to -9 %, cycles
+  -0.9 / -1.1 % veryfast, -1.0 / +0.1 % medium; VP9 medium -0.5 / -0.2 %.
+  AV1 (CDEF reach of a whole superblock: lines settle two rows behind) keeps
+  the frame-end measurement: in the pass it cost +0.2 to +0.6 %.
+- 3ec3c652d: the same on unseen pictures (filters only signalled): H.264
+  medium cycles -0.6 %.
+- 6ead72f43: AV1 mode info reset per superblock as it begins instead of a
+  whole-grid reset per coding: AV1 medium -0.4 %, fast -0.1 %.
+
+Rejected (exact, measured slower):
+
+- AV1 CDEF search copying only the measured units into each candidate's
+  buffer: instructions +1.4 % (many small row copies), cycles +0.5 % medium.
+- AV1 key-frame CDEF search block by block (no plane copies): key every 10
+  frames, instructions +0.45 %, cycles +0.24 / +0.45 %.
+- Row and superblock pipelining of the motion search beside coding (ledger
+  `row-pipeline-motion-search-...`, branch `row-pipeline-recon`): cycles
+  +0.1 to +1.6 %, L2 refills up 2 to 15 %; a superblock row's working set
+  (about 700 KiB across search, coding and filters) is 2.7 times the A78's
+  L2, so interleaving only adds conflict.
+
+Remaining, not started (estimated cycles at four encodes at once):
+
+- AV1 CDEF in place, decoder style (no band copy): saves the line-buffer
+  writes only; new kernels on every ISA tier; about 0.3-0.5 %.
+- Clamped-coordinate motion compensation or a narrower recon border: AV1,
+  HEVC and VVC prediction already gather clamped windows; the engine's
+  measurer (padded view and vector limits), VP9 and the recon analysis need
+  the border; streams change (vector clamping). About 0.3-0.5 %.
+- AV1's frame-end luma MSE (1.8 MB): would have to be measured inside the
+  CDEF band stage, while its lines are cached.
+- Pre-analysis (3.5 MB): a separate pass by design; folding it into coding
+  needs the whole-frame readers (hold, still map, reuse/AQ offsets, RC
+  complexity) moved to a sample, and the pipelining results above say it
+  will not pay.
