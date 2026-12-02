@@ -1138,22 +1138,16 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("av1.keyframe_cfl", 1.0),
     // Analysis on the reconstruction (`nc_encoder::recon_analysis`): pre-analysis
     // and motion search against the encoder's reconstructed reference, a
-    // quarter of the previous input's luma rows kept, static floor 0.15 of
-    // the layer's step, reference coding error 0.10 of the referenced
-    // frame's step. Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
+    // quarter of the previous input's luma rows kept, with the engine's
+    // static floor (0.15 of the layer's step) and reference coding error
+    // (0.10 of the referenced frame's step; retuned from 0.15 on the fast
+    // loop, 12 DEV clips, against main 8e57aacf9: medium score -1.42 at
+    // 0.10, -0.24 at 0.15, -0.21 at 0.05). Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
     // clips, PC timed + callgrind check): dJ -0.20 %, dCPU -3.61 %, score
     // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. Fast too (2026-12-02:
     // -0.60 [-1.18, -0.08]); the layered and slow rungs lose and pin it off
     // (presets/av1/*.toml, with the scores).
     ("analysis.recon_reference", 1.0),
-    ("analysis.recon_static_step", 0.15),
-    // The reference error is a share of the step the referenced frame was
-    // coded at (since 2026-12-02; before, the finer high-quality step), and
-    // rate control's temporal hint takes it out too: retuned 0.15 -> 0.10 on
-    // the fast loop (12 DEV clips, perf counts, against main 8e57aacf9):
-    // medium score -1.42 at 0.10, -0.24 at 0.15, -0.21 at 0.05; fast -0.69
-    // at 0.10, -0.68 at 0.15.
-    ("analysis.recon_error_step", 0.10),
 ];
 
 /// Buffers reused by every block (no per-block allocation).

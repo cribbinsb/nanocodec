@@ -119,12 +119,18 @@ param_group! {
         pyramid_downsample: 0.0, [0.0, 2.0],
             "half-resolution search level: 0 2x2 box means, 1 even rows with horizontal pair means, 2 even rows and columns (decimated): higher reads fewer rows, aliases more",
         // The analysis-on-reconstruction programme
-        // (`feature/recon-simple`): off until measured.
+        // (`feature/recon-simple`): off until measured. Its two steps are on
+        // by default, at the values AV1 medium adopted it with, so no codec
+        // runs `recon_reference` without them: without the reference error,
+        // layer propagation and the first-key refinement read every still
+        // block's coding error as motion (fast loop, 12 DEV clips, medium,
+        // 2026-12-02: VVC dJ +6.2 % with both steps 0, +0.39 % with them;
+        // AV2 +5.2 % against +0.75 %).
         recon_reference: 0.0, [0.0, 1.0],
             "1 matches pre-analysis and motion search against the encoder's reconstructed reference instead of the previous source frame (`nc_analysis::ReferenceSource`): no source ring; the noise estimates read the source's own change, sampled rows against the input before",
-        recon_error_step: 0.0, [0.0, 1.0],
+        recon_error_step: 0.10, [0.0, 1.0],
             "with `recon_reference`: the coding error a reference is expected to carry, per sample, as this times the last key or high-quality frame's quantizer step: the per-block readers fitted on source matches (first-key refinement, base MC concentration, persistence) read best-match SADs against the reconstruction less it (0 = none)",
-        recon_static_step: 0.0, [0.0, 2.0],
+        recon_static_step: 0.15, [0.0, 2.0],
             "with `recon_reference`: a block whose change against the reconstruction is under this times the last frame's quantizer step (SAD per pixel) counts as static (0 = the noise-relative limit alone)",
         zero_sads_from_pre: 0.0, [0.0, 1.0],
             "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
