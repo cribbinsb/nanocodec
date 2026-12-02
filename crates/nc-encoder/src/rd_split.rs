@@ -72,9 +72,7 @@
 //! `av1_rd_pick_partition`, SVT-AV1 PD1, `VVenC` `xCompressCU`); measured
 //! in docs/analysis/key-frame-rdo-2026-11-21.md.
 //!
-//! Key shapes (`planner.key_rd_shapes`) may be gated by direction
-//! (`planner.key_rd_shape_gradient`, `shape_gradient.rs`): a cut is tried
-//! only where the source changes across it more than along it; and by the
+//! Key shapes (`planner.key_rd_shapes`) may be gated by the
 //! leaf's coded cost (`planner.key_rd_shape_min_cost`): no shape where the
 //! leaf, coded first, costs less than that many λ per 8x8. What that skips:
 //! shapes of leaves that already predict well, where a rectangle's extra
@@ -118,7 +116,6 @@ use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
-use crate::shape_gradient::DirectionalActivity;
 use crate::stop_inputs::StopEvidence;
 use candidates::{
     Candidate, Candidates, Gates, MAX_CANDIDATES, Planned, ShapeReach, TAIL_SATD_MIN_SPENT, pruned,
@@ -150,8 +147,6 @@ struct RdSplit {
     deeper: u8,
     shallower: u8,
     shapes: ShapeReach,
-    /// `planner.key_rd_shape_gradient` on key frames (0: off; inter: 0).
-    shape_gradient: f32,
     /// `planner.key_rd_shape_min_cost` on key frames (0: off; inter: 0).
     shape_min_cost: f32,
     skip_exit: bool,
@@ -250,7 +245,6 @@ impl RdSplit {
                 1 => ShapeReach::PlannedLeaves,
                 _ => ShapeReach::Leaves,
             },
-            shape_gradient: 0.0,
             shape_min_cost: 0.0,
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
@@ -292,7 +286,6 @@ impl RdSplit {
                 (true, false) => ShapeReach::PlannedLeaves,
                 (true, true) => ShapeReach::Leaves,
             },
-            shape_gradient: params.key_rd_shape_gradient,
             shape_min_cost: params.key_rd_shape_min_cost,
             skip_exit: false,
             tt_margin: 0.0,
@@ -441,16 +434,14 @@ impl<B: CodecBackend> Encoder<B> {
                 tree: children.map(Partition::Split),
             };
         }
-        let candidates = self.candidates(&node, planned, (frame, pictures.source), rd);
+        let candidates = self.candidates(&node, planned, frame, rd);
         // The label dump (`labels.rs`) also codes the candidates the
         // preset's gates leave out; they are recorded, never chosen.
         let extras = self
             .labels
             .as_ref()
             .is_some_and(|l| l.records_nodes())
-            .then(|| {
-                self.ungated_extras(&node, planned, (frame, pictures.source), rd, &candidates)
-            });
+            .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
         let full = extras.is_some();
         let preset_count = candidates.len;
         if preset_count == 1 && !cost_needed && !full {
@@ -665,7 +656,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        (frame, source): (Option<&FrameInputs<'_>>, &Source<'_>),
+        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
     ) -> Candidates {
         let log2 = node.log2_size();
@@ -734,16 +725,10 @@ impl<B: CodecBackend> Encoder<B> {
             ShapeReach::Leaves => leaf,
         };
         // The backend declares its rectangles (`CodecBackend::
-        // RECTANGULAR_LEAVES`); key frames may keep out the shapes across
-        // the block's texture (`planner.key_rd_shape_gradient`).
+        // RECTANGULAR_LEAVES`).
         if shapes && B::RECTANGULAR_LEAVES {
-            let activity = (rd.shape_gradient > 0.0).then(|| DirectionalActivity::of(source, node));
             for shape in self.legal_shapes(node).iter() {
-                let undirected =
-                    activity.is_some_and(|activity| !activity.allows(shape, rd.shape_gradient));
-                if !undirected {
-                    candidates.push(Candidate::Shape(shape));
-                }
+                candidates.push(Candidate::Shape(shape));
             }
         }
         candidates

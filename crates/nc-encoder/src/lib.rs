@@ -124,7 +124,6 @@ mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;
 mod shape;
-mod shape_gradient;
 mod skip_budget;
 pub mod snapshot_trials;
 mod source_reach;
