@@ -44,6 +44,8 @@ pub(crate) use h264::H264Fdct8Paired;
 pub(super) use h264::add_constant;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(super) use h264::h264_forward_luma_pixels;
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+pub(crate) use h264::h264_quantize_chroma_dc;
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
@@ -56,7 +58,7 @@ pub(crate) use h264::{
     h264_inverse_8x8, scale_level,
 };
 #[cfg(target_arch = "x86_64")]
-pub(crate) use h264::{H264Fdct4, H264Idct4, h264_quantize_chroma};
+pub(crate) use h264::{H264Fdct4, H264Idct4};
 #[cfg(target_arch = "aarch64")]
 pub(crate) use hevc::HEVC_DEQUANT_LEVEL_LIMIT;
 #[cfg(all(test, target_arch = "aarch64"))]

@@ -721,6 +721,21 @@ pub(crate) unsafe fn h264_quantize_chroma<V: I32Lanes>(
     q: &H264Quantizer,
     ac: &mut [[i16; 16]; 4],
 ) -> ([i16; 4], u32) {
+    let dc = h264_quantize_chroma_dc(q, ac);
+    let (qbits, offset) = q.forward_terms(0);
+    let mf = &QUANT_MF_4X4_POS[q.rem];
+    // SAFETY: forwarded contract.
+    let nonzero =
+        unsafe { quantize::<V, i16>(ac.as_flattened_mut(), mf, offset, qbits, H264_MAX_LEVEL) };
+    (dc, nonzero)
+}
+
+/// The DC half of [`h264_quantize_chroma`], shared by every ISA's chroma
+/// quantiser: the 2x2 Hadamard of the blocks' DC terms (§8.5.11.1),
+/// quantised with one more bit of precision; the blocks' DC positions are
+/// cleared, to be quantised (as zeros) with the AC.
+#[inline(always)]
+pub(crate) fn h264_quantize_chroma_dc(q: &H264Quantizer, ac: &mut [[i16; 16]; 4]) -> [i16; 4] {
     // Each block's DC is at most 16 · 255 = 4080, so their 2x2 Hadamard
     // is at most 16320 and the DC levels fit 16 bits.
     let c: [i16; 4] = core::array::from_fn(|b| ac[b][0]);
@@ -737,11 +752,7 @@ pub(crate) unsafe fn h264_quantize_chroma<V: I32Lanes>(
     for block in ac.iter_mut() {
         block[0] = 0;
     }
-    let (qbits, offset) = q.forward_terms(0);
-    // SAFETY: forwarded contract.
-    let nonzero =
-        unsafe { quantize::<V, i16>(ac.as_flattened_mut(), mf, offset, qbits, H264_MAX_LEVEL) };
-    (dc, nonzero)
+    dc
 }
 
 /// An ISA's H.264 8x8 forward transform, as a type so that drivers inline
