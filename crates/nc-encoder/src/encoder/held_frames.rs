@@ -6,7 +6,6 @@ use super::recon_analysis::{hold_compares_sads, slot_pictures};
 use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
-use crate::hold::LastCoded;
 use crate::ltr::LongTermReference;
 use crate::mv::Mv;
 use crate::partition::Block;
