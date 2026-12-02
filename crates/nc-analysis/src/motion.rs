@@ -204,6 +204,18 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
+    /// Whether a superblock's search reads the frame-level values of this
+    /// frame's pre-analysis (the level-1 variance gate, the zero-gate
+    /// network's static share), which exist only once every row is
+    /// measured: the search then cannot run right behind pre-analysis
+    /// ([`RowSearch`]).
+    #[must_use]
+    pub fn reads_frame_preanalysis(&self) -> bool {
+        (self.hme_level1 && self.hme_level1_max_variance.is_finite())
+            || self.gate_net.record_inputs
+            || self.gate_net.network.is_some()
+    }
+
     /// This config with the windows clamped to the supported range.
     #[must_use]
     pub fn clamped(self) -> Self {
@@ -453,57 +465,115 @@ pub struct MotionInputs<'a> {
 /// Search every SB of the frame.
 #[must_use]
 pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
-    let (width, height) = (inputs.cur.width(), inputs.cur.height());
-    let sb_cols = width.div_ceil(SB);
-    let sb_rows = height.div_ceil(SB);
-    let mut fields = Fields::new(width, height);
-    let mut sb_stats = Grid::filled(sb_cols, sb_rows, SbStats::default());
-    let mut hme = Grid::filled(sb_cols, sb_rows, Mv::ZERO);
-    let full = Level::new(inputs.cur, inputs.prev);
-    let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
-    let half = Level::new(inputs.cur_half, inputs.prev_half);
-    let level1 = level1_enabled(inputs);
-    for (sb_col, sb_row) in sb_stats.positions() {
-        let sb = SbSearchContext {
-            dsp,
-            inputs,
-            level1,
-            full: &full,
-            half: &half,
-            quarter: &quarter,
-            sb_col,
-            sb_row,
-            neighbours: fields.neighbour_vectors(sb_col, sb_row),
-            fields: &fields,
-            temporal: inputs.last_32x32.map_or([None; 4], |f| {
-                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
-                    f.blocks
-                        .try_get((2 * sb_col + dc) as isize, (2 * sb_row + dr) as isize)
-                        .map(|b| b.mv)
-                })
-            }),
-        };
-        let (stats, centre, grid_best) = sb.run(effort);
-        if sb_col + 1 < sb_cols {
-            full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
-        }
-        *sb_stats.get_mut(sb_col, sb_row) = stats;
-        *hme.get_mut(sb_col, sb_row) = centre;
-        fields.store(sb_col, sb_row, &grid_best);
+    let mut rows = RowSearch::new(
+        inputs.cur.width(),
+        inputs.cur.height(),
+        level1_enabled(inputs),
+    );
+    while !rows.is_done() {
+        rows.search_row(dsp, inputs, effort);
     }
-    let (field_8x8, aggregated) = fields.finish();
-    MotionFields {
-        sb: sb_stats,
-        hme,
-        field_8x8,
-        aggregated,
+    rows.finish()
+}
+
+/// [`search`] one SB row at a time, so a caller can run each row while the
+/// rows it reads are in cache (the analyzer runs it right behind
+/// pre-analysis). Row `r` reads this frame's results of rows up to `r` only
+/// (its own pre-analysis blocks and the neighbours above and left), so the
+/// rows searched in order give exactly [`search`]'s fields.
+#[derive(Debug)]
+pub struct RowSearch {
+    fields: Fields,
+    sb_stats: Grid<SbStats>,
+    hme: Grid<Mv>,
+    level1: bool,
+    /// The next SB row to search.
+    next_row: usize,
+}
+
+impl RowSearch {
+    /// A search of a `width` x `height` frame, nothing searched yet, with
+    /// HME level 1 on or off for the whole frame ([`level1_enabled`]).
+    #[must_use]
+    pub fn new(width: usize, height: usize, level1: bool) -> Self {
+        let (sb_cols, sb_rows) = (width.div_ceil(SB), height.div_ceil(SB));
+        Self {
+            fields: Fields::new(width, height),
+            sb_stats: Grid::filled(sb_cols, sb_rows, SbStats::default()),
+            hme: Grid::filled(sb_cols, sb_rows, Mv::ZERO),
+            level1,
+            next_row: 0,
+        }
+    }
+
+    /// Whether every SB row has been searched.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.next_row == self.sb_stats.rows()
+    }
+
+    /// Search the next SB row. `inputs` must hold this frame's pre-analysis
+    /// and current levels for the rows up to it.
+    pub fn search_row(&mut self, dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) {
+        let sb_row = self.next_row;
+        let sb_cols = self.sb_stats.cols();
+        let full = Level::new(inputs.cur, inputs.prev);
+        let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
+        let half = Level::new(inputs.cur_half, inputs.prev_half);
+        for sb_col in 0..sb_cols {
+            let sb = SbSearchContext {
+                dsp,
+                inputs,
+                level1: self.level1,
+                full: &full,
+                half: &half,
+                quarter: &quarter,
+                sb_col,
+                sb_row,
+                neighbours: self.fields.neighbour_vectors(sb_col, sb_row),
+                fields: &self.fields,
+                temporal: inputs.last_32x32.map_or([None; 4], |f| {
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
+                        f.blocks
+                            .try_get((2 * sb_col + dc) as isize, (2 * sb_row + dr) as isize)
+                            .map(|b| b.mv)
+                    })
+                }),
+            };
+            let (stats, centre, grid_best) = sb.run(effort);
+            if sb_col + 1 < sb_cols {
+                full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
+            }
+            *self.sb_stats.get_mut(sb_col, sb_row) = stats;
+            *self.hme.get_mut(sb_col, sb_row) = centre;
+            self.fields.store(sb_col, sb_row, &grid_best);
+        }
+        self.next_row += 1;
+    }
+
+    /// The frame's fields, once every row is searched.
+    ///
+    /// # Panics
+    ///
+    /// If rows are left to search.
+    #[must_use]
+    pub fn finish(self) -> MotionFields {
+        assert!(self.is_done(), "motion search finished early");
+        let (field_8x8, aggregated) = self.fields.finish();
+        MotionFields {
+            sb: self.sb_stats,
+            hme: self.hme,
+            field_8x8,
+            aggregated,
+        }
     }
 }
 
 /// Whether this frame runs HME level 1: always when configured without a
 /// variance limit; otherwise only on frames whose mean 8x8 luma variance is
 /// below it (SVT M12 runs level 1 on low-variance frames only).
-fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
+#[must_use]
+pub fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
     let config = inputs.config;
     config.hme_level1
         && (config.hme_level1_max_variance.is_infinite()
@@ -1409,6 +1479,7 @@ fn to_quarter(mv: Mv) -> Mv {
 }
 
 /// The frame's 8x8 field and aggregated fields, filled SB by SB.
+#[derive(Debug)]
 struct Fields {
     b8: Grid<MotionBlock>,
     agg: [Grid<AggregatedBlock>; 3],

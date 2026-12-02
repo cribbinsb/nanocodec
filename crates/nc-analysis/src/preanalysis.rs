@@ -493,106 +493,219 @@ pub fn analyze(
     noise_sigma: f32,
     mut half_level: Option<(&mut Plane, Downsample)>,
     stat_rows: StatRows,
-    mut source_change: Option<SourceChange<'_>>,
+    source_change: Option<SourceChange<'_>>,
 ) -> PreAnalysis {
-    let cols = cur.width().div_ceil(BLOCK);
-    let rows = cur.height().div_ceil(BLOCK);
-    let limits = match stat_rows {
-        StatRows::All => StaticLimits::for_noise(noise_sigma),
-        StatRows::Even => StaticLimits::for_noise(noise_sigma).for_even_rows(),
-    };
-    let mut blocks = vec![BlockStats::default(); cols * rows];
-    // Kernels work on a whole row of blocks per call.
-    let mut moments = vec![Moments::default(); cols];
-    let mut quads = vec![[0u16; 4]; cols];
-    let mut source_quads = vec![[0u16; 4]; if source_change.is_some() { cols } else { 0 }];
-    let mut chroma = [
-        vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
-        vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
-    ];
-    // Even rows: a strip's luma halves, and the chroma halves of a strip
-    // pair (U, V), measured on its first strip.
-    let mut luma_halves = vec![[0u16; 4]; cols];
-    let mut chroma_halves = [
-        vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
-        vec![[0u16; 4]; cols.div_ceil(CHROMA_PAIR)],
-    ];
-    let (mut static_count, mut luma_sum) = (0usize, 0u64);
-    let strips = rows.div_ceil(CHROMA_PAIR);
-    for (strip, out_rows) in blocks.chunks_mut(CHROMA_PAIR * cols).enumerate() {
-        if let Some(prev) = prev {
-            match stat_rows {
-                StatRows::All => chroma_strip_sads(dsp, cur, prev, strip, &mut chroma),
-                StatRows::Even => {
-                    if strip + 1 == strips && strip % CHROMA_PAIR == 0 {
-                        // A last strip without a partner: its even rows
-                        // would read past the chroma border, so all rows.
-                        chroma_strip_sads(dsp, cur, prev, strip, &mut chroma);
-                    } else {
-                        if strip % CHROMA_PAIR == 0 {
-                            chroma_pair_halves(dsp, cur, prev, strip, &mut chroma_halves);
+    let mut pass = PrePass::new(cur, prev, noise_sigma, stat_rows, source_change);
+    let rows = pass.rows();
+    pass.run_to(
+        dsp,
+        rows,
+        half_level.as_mut().map(|(plane, d)| (&mut **plane, *d)),
+    );
+    pass.finish()
+}
+
+/// [`analyze`] in steps: a frame's pre-analysis measured a few block rows
+/// at a time ([`PrePass::run_to`]), so a caller can work on the rows just
+/// measured while they are in cache (the motion search runs superblock row
+/// by superblock row behind it). The steps measure exactly what one call of
+/// [`analyze`] does.
+#[derive(Debug)]
+pub struct PrePass<'a> {
+    cur: &'a Picture,
+    prev: Option<&'a Picture>,
+    stat_rows: StatRows,
+    source_change: Option<SourceChange<'a>>,
+    limits: StaticLimits,
+    /// The grid so far: rows before [`PrePass::done`] hold their
+    /// statistics, its frame-level values are set by [`PrePass::finish`].
+    analysis: PreAnalysis,
+    /// Per-call kernel scratch, a whole row of blocks each.
+    moments: Vec<Moments>,
+    quads: Vec<[u16; 4]>,
+    source_quads: Vec<[u16; 4]>,
+    chroma: [Vec<[u16; 4]>; 2],
+    /// Even rows: a strip's luma halves, and the chroma halves of a strip
+    /// pair (U, V), measured on its first strip.
+    luma_halves: Vec<[u16; 4]>,
+    chroma_halves: [Vec<[u16; 4]>; 2],
+    static_count: usize,
+    luma_sum: u64,
+    /// Strips (pairs of block rows) measured so far.
+    strips_done: usize,
+}
+
+impl<'a> PrePass<'a> {
+    /// A pass over `cur` against `prev`, nothing measured yet (arguments as
+    /// [`analyze`]).
+    #[must_use]
+    pub fn new(
+        cur: &'a Picture,
+        prev: Option<&'a Picture>,
+        noise_sigma: f32,
+        stat_rows: StatRows,
+        source_change: Option<SourceChange<'a>>,
+    ) -> Self {
+        let cols = cur.width().div_ceil(BLOCK);
+        let rows = cur.height().div_ceil(BLOCK);
+        let limits = match stat_rows {
+            StatRows::All => StaticLimits::for_noise(noise_sigma),
+            StatRows::Even => StaticLimits::for_noise(noise_sigma).for_even_rows(),
+        };
+        let chroma_cols = cols.div_ceil(CHROMA_PAIR);
+        Self {
+            cur,
+            prev,
+            stat_rows,
+            limits,
+            analysis: whole_frame(Grid::filled(cols, rows, BlockStats::default()), 0, 0),
+            moments: vec![Moments::default(); cols],
+            quads: vec![[0u16; 4]; cols],
+            source_quads: vec![[0u16; 4]; if source_change.is_some() { cols } else { 0 }],
+            source_change,
+            chroma: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
+            luma_halves: vec![[0u16; 4]; cols],
+            chroma_halves: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
+            static_count: 0,
+            luma_sum: 0,
+            strips_done: 0,
+        }
+    }
+
+    /// The frame's block rows.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.analysis.blocks.rows()
+    }
+
+    /// Block rows measured so far.
+    #[must_use]
+    pub fn done(&self) -> usize {
+        (CHROMA_PAIR * self.strips_done).min(self.rows())
+    }
+
+    /// The analysis so far: the blocks of the rows before [`Self::done`];
+    /// its frame-level values are not yet the frame's.
+    #[must_use]
+    pub fn so_far(&self) -> &PreAnalysis {
+        &self.analysis
+    }
+
+    /// Measure block rows up to `end` (rounded up to a whole strip of
+    /// [`CHROMA_PAIR`] rows, at most the frame's), downscaling each luma
+    /// block row into `half_level` while it is in cache (as [`analyze`]).
+    pub fn run_to(
+        &mut self,
+        dsp: &Dsp,
+        end: usize,
+        mut half_level: Option<(&mut Plane, Downsample)>,
+    ) {
+        let cols = self.analysis.blocks.cols();
+        let strips = self.rows().div_ceil(CHROMA_PAIR);
+        let last = end.div_ceil(CHROMA_PAIR).min(strips);
+        for strip in self.strips_done..last {
+            self.strip_changes(dsp, strip, strips);
+            let block_rows = self.rows();
+            let rows =
+                (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < block_rows);
+            for (half, row) in rows.enumerate() {
+                let luma = luma_row(self.cur, row, cols);
+                match self.stat_rows {
+                    StatRows::All => dsp.moments_8x8_row(&luma, &mut self.moments),
+                    StatRows::Even => {
+                        let even =
+                            PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
+                                .expect("a block row holds its even rows");
+                        dsp.moments_8x4_row(&even, &mut self.moments);
+                        for m in &mut self.moments {
+                            m.sum *= EVEN_ROW_SCALE;
+                            m.sum_sq *= EVEN_ROW_SCALE;
                         }
-                        spread_chroma_halves(&chroma_halves, strip % CHROMA_PAIR, &mut chroma);
                     }
-                    dsp.sad_quads_8x8_row(
-                        &even_rows(cur, PlaneIndex::Y, strip, cols * BLOCK),
-                        &even_rows(prev, PlaneIndex::Y, strip, cols * BLOCK),
-                        &mut luma_halves,
+                }
+                if let Some((level, downsample)) = half_level.as_mut() {
+                    downscale_block_row(dsp, &luma, row, level, *downsample);
+                }
+                if let Some(change) = self.source_change.as_mut() {
+                    change.visit_row(dsp, self.cur, &luma, row, &mut self.source_quads);
+                }
+                let out = self.analysis.blocks.row_mut(row);
+                let Some(prev) = self.prev else {
+                    self.luma_sum += dsp.analysis_stats_row(&self.moments, None, out).mean_sum;
+                    continue;
+                };
+                match self.stat_rows {
+                    StatRows::All => {
+                        dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
+                    }
+                    StatRows::Even => spread_luma_halves(&self.luma_halves, half, &mut self.quads),
+                }
+                let totals = dsp.analysis_stats_row(
+                    &self.moments,
+                    Some(AnalysisChanges {
+                        luma: &self.quads,
+                        chroma: [&self.chroma[0], &self.chroma[1]],
+                        bottom: half != 0,
+                        block_limit: self.limits.block,
+                        quarter_limit: self.limits.sub_block,
+                    }),
+                    out,
+                );
+                self.static_count += totals.static_blocks;
+                self.luma_sum += totals.mean_sum;
+            }
+        }
+        self.strips_done = self.strips_done.max(last);
+    }
+
+    /// The chroma (and, on even rows, luma) changes of strip `strip` of
+    /// `strips`, measured once for both its block rows.
+    fn strip_changes(&mut self, dsp: &Dsp, strip: usize, strips: usize) {
+        let Some(prev) = self.prev else {
+            return;
+        };
+        let cur = self.cur;
+        match self.stat_rows {
+            StatRows::All => chroma_strip_sads(dsp, cur, prev, strip, &mut self.chroma),
+            StatRows::Even => {
+                if strip + 1 == strips && strip.is_multiple_of(CHROMA_PAIR) {
+                    // A last strip without a partner: its even rows would
+                    // read past the chroma border, so all rows.
+                    chroma_strip_sads(dsp, cur, prev, strip, &mut self.chroma);
+                } else {
+                    if strip.is_multiple_of(CHROMA_PAIR) {
+                        chroma_pair_halves(dsp, cur, prev, strip, &mut self.chroma_halves);
+                    }
+                    spread_chroma_halves(
+                        &self.chroma_halves,
+                        strip % CHROMA_PAIR,
+                        &mut self.chroma,
                     );
                 }
+                let width = self.analysis.blocks.cols() * BLOCK;
+                dsp.sad_quads_8x8_row(
+                    &even_rows(cur, PlaneIndex::Y, strip, width),
+                    &even_rows(prev, PlaneIndex::Y, strip, width),
+                    &mut self.luma_halves,
+                );
             }
         }
-        for (half, out) in out_rows.chunks_exact_mut(cols).enumerate() {
-            let row = CHROMA_PAIR * strip + half;
-            let luma = luma_row(cur, row, cols);
-            match stat_rows {
-                StatRows::All => dsp.moments_8x8_row(&luma, &mut moments),
-                StatRows::Even => {
-                    let even =
-                        PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
-                            .expect("a block row holds its even rows");
-                    dsp.moments_8x4_row(&even, &mut moments);
-                    for m in &mut moments {
-                        m.sum *= EVEN_ROW_SCALE;
-                        m.sum_sq *= EVEN_ROW_SCALE;
-                    }
-                }
-            }
-            if let Some((level, downsample)) = half_level.as_mut() {
-                downscale_block_row(dsp, &luma, row, level, *downsample);
-            }
-            if let Some(change) = source_change.as_mut() {
-                change.visit_row(dsp, cur, &luma, row, &mut source_quads);
-            }
-            let Some(prev) = prev else {
-                luma_sum += dsp.analysis_stats_row(&moments, None, out).mean_sum;
-                continue;
-            };
-            match stat_rows {
-                StatRows::All => {
-                    dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
-                }
-                StatRows::Even => spread_luma_halves(&luma_halves, half, &mut quads),
-            }
-            let totals = dsp.analysis_stats_row(
-                &moments,
-                Some(AnalysisChanges {
-                    luma: &quads,
-                    chroma: [&chroma[0], &chroma[1]],
-                    bottom: half != 0,
-                    block_limit: limits.block,
-                    quarter_limit: limits.sub_block,
-                }),
-                out,
-            );
-            static_count += totals.static_blocks;
-            luma_sum += totals.mean_sum;
+    }
+
+    /// The frame's pre-analysis, once every row is measured.
+    ///
+    /// # Panics
+    ///
+    /// If rows are left to measure.
+    #[must_use]
+    pub fn finish(mut self) -> PreAnalysis {
+        assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
+        let (rows, cols) = (self.rows(), self.analysis.blocks.cols());
+        if let Some(change) = self.source_change.as_mut() {
+            change.finish(self.cur, rows, cols);
         }
+        whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
     }
-    if let Some(change) = source_change.as_mut() {
-        change.finish(cur, rows, cols);
-    }
-    whole_frame(Grid::from_cells(cols, rows, blocks), static_count, luma_sum)
 }
 
 /// The pre-analysis of a frame from its block grid and the whole frame's

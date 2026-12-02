@@ -26,7 +26,10 @@ use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
-use crate::motion::{self, AggregatedField, BLOCK, MotionInputs, SB, SearchConfig, SeedField};
+use crate::motion::{
+    self, AggregatedField, BLOCK, MotionFields, MotionInputs, RowSearch, SB, SearchConfig,
+    SeedField,
+};
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
 use crate::noise;
@@ -744,7 +747,8 @@ impl Analyzer {
     pub fn pre_analyze_next_against(&mut self, link: FrameLink, refs: &ReferencePictures<'_>) {
         self.pending = None;
         let skip_pyramid = self.reuses_hme_seeds(link) || self.external_hme_seeded;
-        let pre = self.next_frame_pre(link, refs, skip_pyramid, &mut NoTimer);
+        let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        let pre = self.next_frame_pre(link, refs, skip_pyramid, (source_noise, None), &mut NoTimer);
         self.pending = Some(PendingPre {
             reference_slot: link.reference.slot,
             pre,
@@ -754,11 +758,22 @@ impl Analyzer {
     /// The written next frame's pre-analysis against the reference `link`
     /// names, its border extended: the one [`Analyzer::pre_analyze_next`]
     /// left, or measured now.
+    ///
+    /// With `motion` (`source_noise` is the last frame's noise estimate),
+    /// the motion search runs superblock row by superblock row right behind
+    /// the rows pre-analysis measures, and the current frame's levels are
+    /// built band by band between them, while the rows they all read are in
+    /// cache: pre-analysis, levels and search each read the same source and
+    /// reference rows. The caller has built the reference's levels and the
+    /// search must not read frame-level pre-analysis values
+    /// ([`SearchConfig::reads_frame_preanalysis`]). The fields are exactly
+    /// the separate passes' (each row reads only rows above it).
     fn next_frame_pre(
         &mut self,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         skip_pyramid: bool,
+        (source_noise, mut motion): (f32, Option<&mut RowMotion<'_>>),
         timer: &mut impl StageTimer,
     ) -> PreAnalysis {
         if let Some(pending) = self
@@ -771,17 +786,18 @@ impl Analyzer {
         let builds_pyramid = !skip_pyramid;
         let stat_rows = self.stat_rows;
         let frame_sample = self.frame_sample;
-        let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        let search = self.search;
         let mut noise_hint = source_noise;
         if self.recon.is_some() {
             noise_hint = preanalysis::noise_with_static_floor(noise_hint, self.static_floor);
         }
         let dsp = &self.dsp;
         let slot = link.reference.slot;
-        let (next, prev) = match self.recon.as_ref() {
+        let (next, prev, prev_levels) = match self.recon.as_ref() {
             Some(recon) => (
                 &mut self.frames[self.next],
                 recon.slots[slot].and(refs[slot]),
+                recon.slots[slot].map(|i| &recon.pyramids[i]),
             ),
             // The reference is never the frame being written (`next` is free).
             None => match self.slots[slot] {
@@ -790,9 +806,9 @@ impl Analyzer {
                         .frames
                         .get_disjoint_mut([self.next, i])
                         .expect("the next frame is not a reference");
-                    (next, Some(&prev.picture))
+                    (next, Some(&prev.picture), Some(&prev.pyramid))
                 }
-                None => (&mut self.frames[self.next], None),
+                None => (&mut self.frames[self.next], None, None),
             },
         };
         let against_recon = self.recon.is_some();
@@ -804,7 +820,6 @@ impl Analyzer {
             }
         });
         let downsample = next.pyramid.downsample();
-        let half = builds_pyramid.then(|| (next.pyramid.half_to_fill(), downsample));
         let (cols, rows) = (
             next.picture.width().div_ceil(preanalysis::BLOCK),
             next.picture.height().div_ceil(preanalysis::BLOCK),
@@ -836,16 +851,15 @@ impl Analyzer {
                 }
             });
             let measured = change.as_ref().is_some_and(|c| c.measure);
-            let mut pre = preanalysis::analyze(
-                dsp,
-                &next.picture,
-                prev,
-                noise_hint,
-                half,
-                stat_rows,
-                change,
-            )
-            .with_sample(frame_sample);
+            let SourceFrame { picture, pyramid } = next;
+            let mut pass = preanalysis::PrePass::new(picture, prev, noise_hint, stat_rows, change);
+            if let (Some(run), Some(reference)) = (motion.as_mut(), prev.zip(prev_levels)) {
+                run.search_by_rows(dsp, (picture, pyramid), reference, &mut pass, search);
+            } else {
+                let half = builds_pyramid.then(|| (pyramid.half_to_fill(), downsample));
+                pass.run_to(dsp, rows, half);
+            }
+            let mut pre = pass.finish().with_sample(frame_sample);
             if measured {
                 *source_frames += 1;
                 let sampled =
@@ -987,26 +1001,44 @@ impl Analyzer {
         refs: &ReferencePictures<'_>,
         timer: &mut impl StageTimer,
     ) {
+        self.ensure_reference_levels(slot, refs, timer);
+        self.ensure_frame_levels(index, timer);
+    }
+
+    /// The levels of the reference in `slot` (its reconstruction's, or its
+    /// source frame's), built and bordered for the search.
+    fn ensure_reference_levels(
+        &mut self,
+        slot: usize,
+        refs: &ReferencePictures<'_>,
+        timer: &mut impl StageTimer,
+    ) {
         let dsp = self.dsp;
         let half_border = self.search.hme_level1;
         let size = (
-            self.frames[index].picture.width(),
-            self.frames[index].picture.height(),
+            self.frames[self.next].picture.width(),
+            self.frames[self.next].picture.height(),
         );
         if let (Some(recon), Some(picture)) = (self.recon.as_mut(), refs[slot]) {
             timed(timer, Stage::Pyramid, || {
                 recon.ensure_built(&dsp, slot, picture, size, half_border);
             });
         }
-        let prev = self.slots[slot];
-        for i in [Some(index), prev].into_iter().flatten() {
-            if !self.frames[i].pyramid.is_built() {
-                let frame = &mut self.frames[i];
-                timed(timer, Stage::Pyramid, || frame.build_pyramid(&dsp));
-            }
-            if self.search.hme_level1 {
-                self.frames[i].pyramid.ensure_half_border();
-            }
+        if let Some(prev) = self.slots[slot] {
+            self.ensure_frame_levels(prev, timer);
+        }
+    }
+
+    /// The levels of source frame `index`, built and bordered for the
+    /// search.
+    fn ensure_frame_levels(&mut self, index: usize, timer: &mut impl StageTimer) {
+        let dsp = self.dsp;
+        let frame = &mut self.frames[index];
+        if !frame.pyramid.is_built() {
+            timed(timer, Stage::Pyramid, || frame.build_pyramid(&dsp));
+        }
+        if self.search.hme_level1 {
+            frame.pyramid.ensure_half_border();
         }
     }
 
@@ -1061,6 +1093,28 @@ impl Analyzer {
         self.next = self.free_frame();
     }
 
+    /// The search of a frame against `slot` run right behind its
+    /// pre-analysis ([`RowMotion`]), unless pre-analysis is already measured
+    /// ([`Analyzer::pre_analyze_next`]) or the search reads its frame-level
+    /// values ([`SearchConfig::reads_frame_preanalysis`]).
+    fn row_motion<'a>(
+        &self,
+        slot: usize,
+        seeds: Option<SeedView<'a>>,
+        noise_sigma: f32,
+    ) -> Option<RowMotion<'a>> {
+        let pre_measured = self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.reference_slot == slot);
+        (!pre_measured && !self.search.reads_frame_preanalysis()).then(|| RowMotion {
+            seeds,
+            noise_sigma,
+            effort: MotionEffort::default(),
+            fields: None,
+        })
+    }
+
     /// The analysis behind every `analyze_written_*` entry point.
     fn analyze_written_with(
         &mut self,
@@ -1085,9 +1139,26 @@ impl Analyzer {
         let slot = link.reference.slot;
         let has_reference = self.has_reference(slot, refs);
         let skip_pyramid = seeded || !run_motion || (self.external_hme_seeded && !has_reference);
-        let pre = self.next_frame_pre(link, refs, skip_pyramid, timer);
+        let builds_levels = run_motion && !seeded && (!self.external_hme_seeded || has_reference);
+        let last = self.last.take();
+        let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
+        let seeds = TemporalSeeds::of(last.as_ref().filter(|_| run_motion), ratio);
+        let mut row_motion = (builds_levels && has_reference)
+            .then(|| self.row_motion(slot, seeds.as_ref().map(TemporalSeeds::view), noise_hint))
+            .flatten();
+        if row_motion.is_some() {
+            self.ensure_reference_levels(slot, refs, timer);
+        }
+        let pre = self.next_frame_pre(
+            link,
+            refs,
+            skip_pyramid,
+            (noise_hint, row_motion.as_mut()),
+            timer,
+        );
         let index = self.next;
-        if run_motion && !seeded && (!self.external_hme_seeded || has_reference) {
+        if builds_levels && row_motion.is_none() {
             self.ensure_hme_pyramids(index, slot, refs, timer);
         }
         let cur = &self.frames[index];
@@ -1097,38 +1168,23 @@ impl Analyzer {
                 .map(|(i, picture)| (picture, &recon.pyramids[i])),
             None => self.slots[slot].map(|i| (&self.frames[i].picture, &self.frames[i].pyramid)),
         };
-        let last = self.last.take();
-        let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let repeat = self.repeat_of(&pre, last.as_ref());
-
-        let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
-        let seeds = last
-            .as_ref()
-            .and_then(|l| l.motion.as_ref())
-            .filter(|_| run_motion)
-            .map(|m| TemporalSeeds::rescaled(m, ratio));
+        let searched = row_motion.and_then(|r| r.fields.map(|fields| (fields, r.effort)));
         let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
             let dsp = &self.dsp;
-            let seeds = seeds.as_ref().map(TemporalSeeds::view);
-            let inputs = MotionInputs {
-                cur: cur.picture.plane(PlaneIndex::Y),
-                prev: prev.plane(PlaneIndex::Y),
-                cur_quarter: cur.pyramid.quarter(),
-                prev_quarter: prev_levels.quarter(),
-                cur_half: cur.pyramid.half(),
-                prev_half: prev_levels.half(),
-                pre: &pre,
-                last_hme: seeds.map(|s| s.hme),
-                external_hme,
-                last_32x32: seeds.map(|s| s.field_32x32),
-                last_16x16: seeds.map(|s| s.field_16x16),
-                last_global: seeds.map_or(GlobalMotion::NONE, |s| s.global),
-                config: self.search,
-                noise_sigma: noise_hint,
-            };
-            let mut effort = MotionEffort::default();
-            let fields = timed(timer, Stage::Motion, || {
-                motion::search(dsp, &inputs, &mut effort)
+            let (fields, effort) = searched.unwrap_or_else(|| {
+                let inputs = motion_inputs(
+                    (&cur.picture, &cur.pyramid),
+                    (prev, prev_levels),
+                    &pre,
+                    (seeds.as_ref().map(TemporalSeeds::view), external_hme),
+                    (self.search, noise_hint),
+                );
+                let mut effort = MotionEffort::default();
+                let fields = timed(timer, Stage::Motion, || {
+                    motion::search(dsp, &inputs, &mut effort)
+                });
+                (fields, effort)
             });
             let global = timed(timer, Stage::GlobalMotion, || {
                 global::fit(
@@ -1209,6 +1265,80 @@ fn replicate_edges(picture: &mut Picture) {
     }
 }
 
+/// The motion search of a frame run superblock row by superblock row right
+/// behind its pre-analysis ([`Analyzer::next_frame_pre`]).
+struct RowMotion<'a> {
+    seeds: Option<SeedView<'a>>,
+    noise_sigma: f32,
+    effort: MotionEffort,
+    /// The frame's fields, once searched.
+    fields: Option<MotionFields>,
+}
+
+impl RowMotion<'_> {
+    /// Search `cur` against `reference` (both picture and levels), each
+    /// superblock row once `pass` has measured its rows and the current
+    /// levels hold them (`cur`'s half level is filled by `pass`, the
+    /// quarter level built band by band behind it).
+    fn search_by_rows(
+        &mut self,
+        dsp: &Dsp,
+        (picture, pyramid): (&Picture, &mut Pyramid),
+        reference: (&Picture, &Pyramid),
+        pass: &mut preanalysis::PrePass<'_>,
+        config: SearchConfig,
+    ) {
+        let height = picture.height();
+        let downsample = pyramid.downsample();
+        let mut search = RowSearch::new(picture.width(), height, config.hme_level1);
+        let mut sb_rows = 0;
+        while !search.is_done() {
+            sb_rows += 1;
+            pass.run_to(
+                dsp,
+                sb_rows * SB / preanalysis::BLOCK,
+                Some((pyramid.half_to_fill(), downsample)),
+            );
+            pyramid.build_band(dsp, (sb_rows * SB).min(height), config.hme_level1);
+            let inputs = motion_inputs(
+                (picture, pyramid),
+                reference,
+                pass.so_far(),
+                (self.seeds, None),
+                (config, self.noise_sigma),
+            );
+            search.search_row(dsp, &inputs, &mut self.effort);
+        }
+        self.fields = Some(search.finish());
+    }
+}
+
+/// What the motion search of `cur` against `reference` reads.
+fn motion_inputs<'a>(
+    (cur, cur_levels): (&'a Picture, &'a Pyramid),
+    (reference, reference_levels): (&'a Picture, &'a Pyramid),
+    pre: &'a PreAnalysis,
+    (seeds, external_hme): (Option<SeedView<'a>>, Option<&'a Grid<Mv>>),
+    (config, noise_sigma): (SearchConfig, f32),
+) -> MotionInputs<'a> {
+    MotionInputs {
+        cur: cur.plane(PlaneIndex::Y),
+        prev: reference.plane(PlaneIndex::Y),
+        cur_quarter: cur_levels.quarter(),
+        prev_quarter: reference_levels.quarter(),
+        cur_half: cur_levels.half(),
+        prev_half: reference_levels.half(),
+        pre,
+        last_hme: seeds.map(|s| s.hme),
+        external_hme,
+        last_32x32: seeds.map(|s| s.field_32x32),
+        last_16x16: seeds.map(|s| s.field_16x16),
+        last_global: seeds.map_or(GlobalMotion::NONE, |s| s.global),
+        config,
+        noise_sigma,
+    }
+}
+
 /// Last frame's motion used to seed this frame's search: borrowed as is
 /// when the reference distance is unchanged, rescaled otherwise (the 16x16
 /// field where the search reads it, [`SeedField`]).
@@ -1232,6 +1362,12 @@ struct SeedView<'a> {
 }
 
 impl<'a> TemporalSeeds<'a> {
+    /// The seeds `last`'s motion gives, if it has any.
+    fn of(last: Option<&'a FrameAnalysis>, ratio: DistanceRatio) -> Option<Self> {
+        last.and_then(|l| l.motion.as_ref())
+            .map(|m| Self::rescaled(m, ratio))
+    }
+
     fn rescaled(motion: &'a MotionAnalysis, ratio: DistanceRatio) -> Self {
         if ratio.is_identity() {
             return Self::Borrowed(motion);
