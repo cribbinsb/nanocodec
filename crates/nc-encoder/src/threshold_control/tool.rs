@@ -22,16 +22,13 @@ pub(crate) enum Tool {
     /// The motion search's zero-vector exits (`analysis.static_sad_per_pixel`,
     /// `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, together).
     Motion,
-    /// The bilinear ranking's refinement of its winner: the gate below
-    /// which it is not refined (`decision.winner_refine_gate_scale`).
-    Refine,
     /// The sub-sample walk's quarter stage after a half stage that did not
     /// move (`decision.subpel_walk`): run, or replaced by the step the
     /// half stage's costs predict (`decision.subpel_quarter_predict`).
     Quarter,
 }
 
-pub(super) const TOOL_COUNT: usize = 7;
+pub(super) const TOOL_COUNT: usize = 6;
 
 /// What a tool's `adapt.min_runs` counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,13 +72,12 @@ impl Tool {
         Self::Probe,
         Self::Depth,
         Self::Motion,
-        Self::Refine,
         Self::Quarter,
     ];
 
     pub(super) fn actuator(self) -> Actuator {
         match self {
-            Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion | Self::Refine => {
+            Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion => {
                 Actuator::Threshold
             }
             Self::Quarter => Actuator::Switch,
@@ -91,7 +87,7 @@ impl Tool {
     pub(super) fn size(self) -> Size {
         match self {
             Self::Subpel | Self::Rank | Self::Probe | Self::Depth | Self::Motion => Size::Weight,
-            Self::Refine | Self::Quarter => Size::Observations,
+            Self::Quarter => Size::Observations,
         }
     }
 
@@ -102,7 +98,6 @@ impl Tool {
             Self::Probe => (params.probe, params.probe_target),
             Self::Depth => (params.depth, params.depth_target),
             Self::Motion => (params.motion, params.motion_target),
-            Self::Refine => (params.refine, params.refine_target),
             Self::Quarter => (params.quarter, params.quarter_target),
         };
         Setting {

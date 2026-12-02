@@ -777,9 +777,6 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 exact_k,
                 refine_cost,
             );
-            if GATHER && evidence.gathers(Tool::Refine) {
-                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
-            }
             if searched {
                 let (reranked, stats) = rerank_exact_finalists::<B>(
                     backend,
@@ -797,7 +794,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 refined
             }
         } else {
-            let refined = refine_subpel(
+            refine_subpel(
                 best,
                 skip_below,
                 (
@@ -807,13 +804,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 ),
                 (QuarterStage::of(params), quarter_predict(params)),
                 refine_cost,
-            );
-            // What refining a winner just above the gate saved
-            // (`threshold_control.rs`, `adapt.refine`).
-            if GATHER && evidence.gathers(Tool::Refine) {
-                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
-            }
-            refined
+            )
         };
 
     // Only the DC-aware intra decision needs the winner's residual mean:

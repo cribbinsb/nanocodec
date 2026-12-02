@@ -48,7 +48,7 @@ pub(crate) use evidence::{Band, FrameEvidence, Switch, Turn};
 pub(crate) use tool::Tool;
 
 use evidence::Evidence;
-use rule::{PATIENCE, Rule, Travel, Verdict};
+use rule::{Rule, Travel};
 use tool::{Actuator, SWITCHED, TOOL_COUNT};
 
 const ROLES: [FrameRole; ROLE_COUNT] = [FrameRole::Base, FrameRole::NonBase];
@@ -138,9 +138,6 @@ impl ThresholdControl {
         if let Some(scale) = self.adapted(role, Tool::Probe) {
             decision.codec_fullpel_probe_min_lambdas *= scale;
         }
-        if let Some(scale) = self.adapted(role, Tool::Refine) {
-            decision.winner_refine_gate_scale *= scale;
-        }
         // The margin's excess over 1 is what prunes: a margin of 1 already
         // measures only candidates whose estimate beats the best.
         if let Some(scale) = self.adapted(role, Tool::Rank)
@@ -208,16 +205,11 @@ impl ThresholdControl {
                 let rule = Rule {
                     target: setting.target,
                     hysteresis: self.params.hysteresis,
-                    confidence: self.params.confidence,
-                    patience: PATIENCE * self.params.min_runs,
                 };
                 let verdict = rule.judge(gate.evidence);
                 self.gates[role_index(role)][tool as usize] = Gate {
                     scale: self.travel(role, tool).moved(gate.scale, verdict),
-                    evidence: match verdict {
-                        Verdict::Wait => gate.evidence,
-                        Verdict::Less | Verdict::Hold | Verdict::More => Evidence::default(),
-                    },
+                    evidence: Evidence::default(),
                 };
             }
         }
@@ -310,23 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn a_confident_controller_keeps_undecided_evidence() {
-        let mut control = ThresholdControl::new(AdaptParams {
-            confidence: 2.0,
-            ..params()
-        })
-        .expect("subpel adapts");
-        // 1 win in 20 at target 0.15 is under the band (0.1..0.225), but
-        // not by two standard errors until 80 runs agree.
-        control.observe(FrameRole::Base, &band_with(1, 20));
-        control.observe(FrameRole::Base, &band_with(0, 20));
-        control.observe(FrameRole::Base, &band_with(0, 20));
-        assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.0);
-        control.observe(FrameRole::Base, &band_with(0, 20));
-        assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
-    }
-
-    #[test]
     fn aggression_scales_every_target() {
         let mut control = ThresholdControl::new(AdaptParams {
             aggression: 2.0,
@@ -340,32 +315,6 @@ mod tests {
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
         control.observe(FrameRole::Base, &band_with(5, 20));
         assert_eq!(control.scale(FrameRole::Base, Tool::Subpel), 1.25);
-    }
-
-    #[test]
-    fn a_cost_weighted_tool_needs_its_observations_not_its_weight() {
-        let mut control = ThresholdControl::new(AdaptParams {
-            refine: 1.0,
-            min_runs: 3.0,
-            period: 1.0,
-            ..AdaptParams::default()
-        })
-        .expect("refine adapts");
-        let mut frame = FrameEvidence::default();
-        frame.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
-        frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 999.0));
-        frame.record_saving_above(Tool::Refine, 1.5, 1.0, (1000.0, 1000.0));
-        control.observe(FrameRole::Base, &frame);
-        assert_eq!(control.scale(FrameRole::Base, Tool::Refine), 1.0);
-        control.observe(FrameRole::Base, &frame);
-        assert_eq!(control.scale(FrameRole::Base, Tool::Refine), 1.25);
-        let mut decision = DecisionParams::default();
-        control.apply(
-            FrameRole::Base,
-            &mut decision,
-            &mut PlannerParams::default(),
-        );
-        assert_eq!(decision.winner_refine_gate_scale, 1.25);
     }
 
     #[test]

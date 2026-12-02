@@ -53,13 +53,9 @@ param_group! {
             "1 adapts the motion search's zero-vector exits (`analysis.static_sad_per_pixel`, `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, scaled together) per clip and frame role",
         motion_target: 0.2, [0.0, 1.0],
             "share of superblocks just above the one-position exit whose search must find a 64x64 prediction clearly better than the zero vector for the exits to stay where they are: higher searches fewer superblocks (faster)",
-        refine: 0.0, [0.0, 1.0],
-            "1 adapts the gate below which the bilinear ranking does not refine its winner (`decision.winner_refine_gate_scale`; the codecs and rungs that rank on bilinear predictions) per clip and frame role",
-        // The refine and quarter targets are the values every rung that ran them was screened
-        // at (adapt.refine: H.264 veryfast, VP9 faster; adapt.quarter: AV1 veryfast, faster),
-        // so they are the engine's (docs/analysis/adaptive-thresholds-2026-12-01.md).
-        refine_target: 0.02, [0.0, 1.0],
-            "share of the cost of the winners just above that gate that their refinement must save for the gate to stay where it is: higher refines fewer winners (faster)",
+        // The quarter target is the value every rung that ran it was screened at (AV1
+        // veryfast, faster), so it is the engine's
+        // (docs/analysis/adaptive-thresholds-2026-12-01.md).
         quarter: 0.0, [0.0, 1.0],
             "1 switches the sub-sample walk's quarter stage after a half stage that did not move (`decision.subpel_walk` above 0) per clip and frame role between running it and the step the half stage's costs predict (`decision.subpel_quarter_predict`; 0: no step)",
         quarter_target: 0.02, [0.0, 1.0],
@@ -68,8 +64,6 @@ param_group! {
             "while a switched tool's cheap alternative runs, one opportunity in this many runs the tool itself as a probe: lower notices sooner that the tool pays again, saves less",
         aggression: 1.0, [0.25, 8.0],
             "multiplies every adapted tool's target (the rung's one effort knob for its adaptive tools): higher lets every tool skip more (faster), lower spends more where tools pay",
-        confidence: 0.0, [0.0, 4.0],
-            "standard errors by which a tool's evidence must clear the hysteresis band before its multiplier moves, waiting for more evidence otherwise (0: every cycle with `adapt.min_runs` runs is judged as it stands): higher moves less often on noise",
         band: 2.0, [1.1, 16.0],
             "the margin band: a block informs its tool's threshold when its gate value lies between the threshold and this multiple of it, on the side where the tool runs",
         step: 1.25, [1.0, 4.0],
