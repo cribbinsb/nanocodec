@@ -1227,10 +1227,11 @@ pub trait CodecBackend {
     /// also marks the whole block, and `test.within_noise` that its
     /// zero-vector residual is within the camera's noise
     /// (`decision.noise_skip`), in which case a backend whose skip vector
-    /// is zero should accept it whatever its own test says. Return true to code `block` in the
-    /// codec's skip mode with its [`CodecBackend::static_skip_vector`], which
-    /// the engine then passes to [`CodecBackend::encode_block`] as the inter
-    /// vector without measuring candidates. A backend should accept only when its own
+    /// is zero should accept it whatever its own test says. Return the
+    /// block's [`CodecBackend::static_skip_vector`] to code `block` in the
+    /// codec's skip mode at it, which the engine then passes to
+    /// [`CodecBackend::encode_block`] as the inter vector without measuring
+    /// candidates (returned here so the engine need not ask for it again). A backend should accept only when its own
     /// residual test of the skip prediction passes, so the shortcut saves
     /// decision work without forcing skips on blocks that need a residual
     /// (the forced static skip removed in `ac3cd9d` hurt clean content).
@@ -1244,9 +1245,9 @@ pub trait CodecBackend {
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         let _ = (block, source, reference, recon, test);
-        false
+        None
     }
 
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an

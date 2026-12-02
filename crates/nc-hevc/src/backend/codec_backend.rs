@@ -717,9 +717,9 @@ impl CodecBackend for HevcBackend {
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         if self.random.is_some() {
-            return false;
+            return None;
         }
         let accepted = test.within_noise
             || test.repeat
@@ -739,7 +739,7 @@ impl CodecBackend for HevcBackend {
             copy_zero_vector_prediction(&self.dsp, block, reference, recon);
             self.still_skipped = Some((block.x, block.y));
         }
-        accepted
+        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {

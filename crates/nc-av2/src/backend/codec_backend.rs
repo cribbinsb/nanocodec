@@ -422,13 +422,13 @@ impl CodecBackend for Av2Backend {
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         if !(test.repeat || test.within_noise) || self.random.is_some() {
-            return false;
+            return None;
         }
         copy_zero_vector_prediction(&self.dsp, block, reference, recon);
         self.coder().skip_next_inter();
-        true
+        Some(Mv::ZERO)
     }
 
     fn set_filter_effort(&mut self, effort: FilterEffort) {

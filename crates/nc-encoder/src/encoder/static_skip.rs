@@ -13,7 +13,8 @@ use nc_common::{Picture, Source};
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
     /// static, when the noise skip (`noise_skip.rs`, while on) finds its
-    /// zero-vector residual within the camera's noise.
+    /// zero-vector residual within the camera's noise. Returns the skip
+    /// vector the backend accepted it at.
     pub(super) fn try_static_skip(
         &mut self,
         node: &Block,
@@ -21,7 +22,7 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
         static_block: bool,
-    ) -> bool {
+    ) -> Option<Mv> {
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
             && self.layer.noise_map.explains(
@@ -33,7 +34,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.sample_step(self.frame_quantizer) as f32,
             );
         if !within_noise && !static_block {
-            return false;
+            return None;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
         let accepted = self.backend.try_static_skip(
@@ -47,7 +48,7 @@ impl<B: CodecBackend> Encoder<B> {
                 repeat: false,
             },
         );
-        if accepted && within_noise {
+        if accepted.is_some() && within_noise {
             self.layer.noise_skipped_area += node.width() * node.height();
         }
         accepted

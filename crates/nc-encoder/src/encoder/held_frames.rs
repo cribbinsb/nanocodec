@@ -222,7 +222,8 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let accepted = self
             .backend
-            .try_static_skip(node, source, reference, recon, repeat);
+            .try_static_skip(node, source, reference, recon, repeat)
+            .is_some();
         if accepted {
             self.code_static_skip(node, Mv::ZERO, (source, reference), recon);
         }

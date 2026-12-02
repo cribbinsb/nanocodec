@@ -397,7 +397,7 @@ impl CodecBackend for H264Backend {
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         let pos = (block.x, block.y);
         if test.within_noise || test.repeat {
             // The engine's noise skip tested the zero vector (a repeat frame
@@ -412,17 +412,14 @@ impl CodecBackend for H264Backend {
                     write_prediction_views(recon, pos, &luma, &chroma);
                 }
                 self.static_skip = Some(Self::mb_index(block));
-                return true;
+                return Some(skip);
             }
         }
         if self.tuning.static_skip < 0.5 {
-            return false;
+            return None;
         }
         let skip = self.static_skip_mv(block);
-        let limits = self.quantizers.inter_zero_limits_scaled(
-            self.tuning.static_skip_luma_scale,
-            self.tuning.static_skip_chroma_scale,
-        );
+        let limits = self.quantizers.static_skip_limits();
         // A whole-sample skip vector (nearly always zero on still content)
         // is tested and copied straight from the reference: no prediction
         // buffer, one copy instead of two.
@@ -453,7 +450,7 @@ impl CodecBackend for H264Backend {
         if accepted {
             self.static_skip = Some(Self::mb_index(block));
         }
-        accepted
+        accepted.then_some(skip)
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

@@ -64,13 +64,10 @@ impl<B: CodecBackend> Encoder<B> {
             });
         // Skip testing, motion ranking and pricing share one analysis verdict.
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
-        let mode = if skip_allowed
-            && self.try_static_skip(node, frame, (source, reference), recon, static_block)
-        {
-            let skip = self
-                .backend
-                .static_skip_vector(node)
-                .expect("a backend accepting static skips has a skip vector");
+        let static_skip = skip_allowed
+            .then(|| self.try_static_skip(node, frame, (source, reference), recon, static_block))
+            .flatten();
+        let mode = if let Some(skip) = static_skip {
             self.code_static_skip(node, skip, (source, reference), recon);
             None
         } else if self.frame_decision_params.static_zero_vector >= 0.5

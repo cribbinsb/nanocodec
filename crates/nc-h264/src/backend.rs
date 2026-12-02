@@ -770,6 +770,10 @@ impl H264Backend {
                 chroma_offset,
                 tuning.scaling_list >= 0.5,
             )
+            .with_static_skip_scales(
+                tuning.static_skip_luma_scale,
+                tuning.static_skip_chroma_scale,
+            )
         };
         if self.lambda_scale > 1.0 {
             // Planned past QP 51 (`FramePlan::lambda_scale`): residual is
@@ -1285,6 +1289,11 @@ impl H264Params {
             && same(self.inter_rounding_divisor, other.inter_rounding_divisor)
             && same(self.inter_zero_luma_scale, other.inter_zero_luma_scale)
             && same(self.inter_zero_chroma_scale, other.inter_zero_chroma_scale)
+            && same(self.static_skip_luma_scale, other.static_skip_luma_scale)
+            && same(
+                self.static_skip_chroma_scale,
+                other.static_skip_chroma_scale,
+            )
     }
 
     /// The sparse-residual elimination thresholds, as whole cost units.
