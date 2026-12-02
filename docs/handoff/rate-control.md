@@ -189,7 +189,6 @@ Effort (CPU) on keys:
 |---|---|---|---|
 | `planner.key_rd_split` on/off, `key_rd_deeper` / `shallower` / `shapes`, `key_rd_leaf_first`, `key_rd_leaf_pass` | `rd_split.rs` `of_key` | no | discrete, a per-rung choice; screened at both shares (below) |
 | `planner.key_rd_margin`, `key_rd_merge_margin` | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
-| `planner.key_rd_gate` (fitted trial gate, gain per sample) | `trial_gate.rs`, `rd_split.rs` | no | `planner.key_rd_gate_ln_interval` (new): gate / (N/300)^w |
 | `decision.intra_rd_margin` | `leaf_rd.rs` 168 | no | `decision.intra_rd_margin_ln_interval` (new): margin x (N/300)^w |
 | `decision.intra_rd_modes`, `_transforms`, `_chroma` | `leaf_rd.rs` 62 | no | `decision.intra_rd_count_ln_interval` (new): + w·ln each count that is on, at least 1 |
 | `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |

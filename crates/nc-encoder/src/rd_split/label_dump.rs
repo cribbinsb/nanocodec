@@ -62,7 +62,6 @@ impl<B: CodecBackend> Encoder<B> {
             deepen_residual: 0.0,
             shape_gradient: 0.0,
             shape_min_cost: 0.0,
-            gate: 0,
             shapes: ShapeReach::Leaves,
             ..rd
         };

@@ -12,7 +12,7 @@
 //!   requirement), `rate.key_boost_ln_interval` (its bit budget),
 //!   `rate.fixed_qp_key_ln_interval` (the fixed-QP key quantizer);
 //! - key searches ([`key_search_params`], [`key_effort_params`]):
-//!   `planner.key_rd_margin_ln_interval`, `planner.key_rd_gate_ln_interval`,
+//!   `planner.key_rd_margin_ln_interval`,
 //!   `decision.intra_rd_margin_ln_interval`,
 //!   `decision.intra_rd_count_ln_interval`,
 //!   `effort.key_regular_fraction_ln_interval`.
@@ -76,9 +76,6 @@ fn scaled(value: f32, weight: f32, ln: f64) -> f32 {
 /// - the RD partition search's margins (`planner.key_rd_margin`,
 ///   `planner.key_rd_merge_margin`) shifted by
 ///   `planner.key_rd_margin_ln_interval`;
-/// - its fitted trial gate (`planner.key_rd_gate`, a gain per sample a trial
-///   must promise) divided by `(N / 300)^planner.key_rd_gate_ln_interval`:
-///   a trial's gain is inherited by the frames up to the next key;
 /// - the leaf search's margin (`decision.intra_rd_margin`) scaled by
 ///   `(N / 300)^decision.intra_rd_margin_ln_interval`, and its alternative
 ///   counts (`decision.intra_rd_modes`, `_transforms`, `_chroma`) shifted
@@ -91,7 +88,6 @@ pub(crate) fn key_search_params(
     let margin_weight = planner.key_rd_margin_ln_interval;
     planner.key_rd_margin = shifted(planner.key_rd_margin, margin_weight, ln);
     planner.key_rd_merge_margin = shifted(planner.key_rd_merge_margin, margin_weight, ln);
-    planner.key_rd_gate = scaled(planner.key_rd_gate, -planner.key_rd_gate_ln_interval, ln);
     decision.intra_rd_margin = scaled(
         decision.intra_rd_margin,
         decision.intra_rd_margin_ln_interval,
@@ -165,7 +161,6 @@ mod tests {
     fn weight_zero_leaves_every_setting_as_it_is() {
         let (decision, planner, effort) = params(&[
             ("planner.key_rd_margin", 1.5),
-            ("planner.key_rd_gate", 300.0),
             ("decision.intra_rd_margin", 1150.0),
             ("decision.intra_rd_modes", 3.0),
             ("effort.key_regular_fraction", 0.5),
@@ -183,8 +178,6 @@ mod tests {
         let (decision, planner, effort) = params(&[
             ("planner.key_rd_margin", 1.5),
             ("planner.key_rd_margin_ln_interval", 1.0),
-            ("planner.key_rd_gate", 300.0),
-            ("planner.key_rd_gate_ln_interval", 1.0),
             ("decision.intra_rd_margin", 1150.0),
             ("decision.intra_rd_margin_ln_interval", 1.0),
             ("decision.intra_rd_modes", 3.0),
@@ -197,8 +190,6 @@ mod tests {
         let (d_long, p_long) = key_search_params(decision, planner, long);
         let (d_short, p_short) = key_search_params(decision, planner, short);
         assert!(p_long.key_rd_margin > p_short.key_rd_margin);
-        assert!(p_long.key_rd_gate < 300.0 && p_short.key_rd_gate > 300.0);
-        assert!((p_long.key_rd_gate * p_short.key_rd_gate - 300.0 * 300.0).abs() < 1.0);
         assert!(d_long.intra_rd_margin > d_short.intra_rd_margin);
         assert!(d_long.intra_rd_modes > d_short.intra_rd_modes);
         assert!(

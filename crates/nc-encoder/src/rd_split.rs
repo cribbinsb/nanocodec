@@ -101,10 +101,6 @@
 //! 2.03x for 1.2 both ways; VVC, HEVC, AV1 and AV2 within 0.1 % and 0.05x
 //! of the single value (docs/analysis/intra-cheap-2026-11-21.md 4.9).
 //!
-//! The fitted key-trial gate (`planner.key_rd_gate`, `trial_gate.rs`):
-//! where set, a regression tree on the key plan's margin, direction, size,
-//! leaf estimate and λ decides instead of the two margins.
-//!
 //! Leaf first (`planner.key_rd_leaf_first`): where the plan split and the
 //! leaf is tried, the leaf is coded first, so the split runs under the
 //! leaf's cost as its bound. What it skips: the rest of a planned split
@@ -136,7 +132,6 @@ use crate::partition_plan::Partition;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 use crate::shape_gradient::DirectionalActivity;
 use crate::stop_inputs::StopEvidence;
-use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
 use candidates::{
     Candidate, Candidates, Gates, MAX_CANDIDATES, Planned, ShapeReach, TAIL_SATD_MIN_SPENT, pruned,
 };
@@ -179,9 +174,6 @@ struct RdSplit {
     /// The margin for planned splits trying the leaf: `margin`, or on key
     /// frames `planner.key_rd_merge_margin` where it is set.
     merge_margin: f32,
-    /// `planner.key_rd_gate` on key frames (0: off, the margins decide):
-    /// the fitted trial gate's least score for a trial (`trial_gate.rs`).
-    gate: u16,
     /// `planner.key_rd_leaf_first`.
     order: TrialOrder,
     /// The context gate's thresholds (`planner.rd_split_context`), `None`
@@ -278,7 +270,6 @@ impl RdSplit {
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
             merge_margin: params.rd_split_margin,
-            gate: 0,
             order: TrialOrder::PlannedFirst,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             deepen_residual: params.rd_split_deepen_residual,
@@ -325,7 +316,6 @@ impl RdSplit {
             } else {
                 params.key_rd_margin
             },
-            gate: params.key_rd_gate.round() as u16,
             order: if params.key_rd_leaf_first >= 0.5 {
                 TrialOrder::LeafFirst
             } else {
@@ -717,27 +707,6 @@ impl<B: CodecBackend> Encoder<B> {
         Searched { cost, tree }
     }
 
-    /// The fitted key-trial gate's verdict on a planned key node
-    /// (`planner.key_rd_gate`, `trial_gate.rs`): whether it tries its
-    /// alternative; `None` where the gate is off or the node was not planned.
-    fn fitted_gate(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Option<bool> {
-        let margins = self.plan_margins.as_ref().filter(|_| rd.gate > 0)?;
-        let planned_split = match planned {
-            Planned::Plan(Partition::Split(_)) => true,
-            Planned::Plan(_) => false,
-            Planned::Below(_) => return None,
-        };
-        let evidence = KeyNodeEvidence {
-            margin: margins.get(node),
-            planned_split,
-            log2: node.log2_size(),
-            estimate: margins.estimate(node),
-            area: node.area() as f32,
-            lambda: self.backend.lambda(),
-        };
-        Some(key_trial_score(&evidence) >= rd.gate)
-    }
-
     /// Code `candidate` of `node` under `bound`; returns whether it was coded
     /// in full (a split or shape stops at the bound) and a split's children.
     #[allow(clippy::type_complexity, reason = "the search's own result pair")]
@@ -793,7 +762,7 @@ impl<B: CodecBackend> Encoder<B> {
                 let split = !static_node
                     && can_split
                     && rd.deeper > 0
-                    && self.margin_allows(node, planned, rd, rd.margin)
+                    && self.within_margin(node, rd.margin)
                     && rd.context.is_none_or(|gate| {
                         gate.deepens(self.depths.of(node), || self.node_features(node, planned))
                     })
@@ -808,7 +777,7 @@ impl<B: CodecBackend> Encoder<B> {
                 let leaf = !static_node
                     && can_leaf
                     && rd.shallower > 0
-                    && self.margin_allows(node, planned, rd, rd.merge_margin)
+                    && self.within_margin(node, rd.merge_margin)
                     && log2 - plan.smallest_side_log2(log2) <= rd.shallower
                     && rd.context.is_none_or(|gate| {
                         gate.merges(self.depths.of(node), || self.node_features(node, planned))
@@ -860,14 +829,8 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The gates' verdicts at `node` under `rd`.
     fn gates(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Gates {
-        // The fitted key-trial gate replaces both margins where it is set.
-        let (deepen, merge) = match self.fitted_gate(node, planned, rd) {
-            Some(trial) => (trial, trial),
-            None => (
-                self.within_margin(node, rd.margin),
-                self.within_margin(node, rd.merge_margin),
-            ),
-        };
+        let deepen = self.within_margin(node, rd.margin);
+        let merge = self.within_margin(node, rd.merge_margin);
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
         Gates::of([
@@ -890,12 +853,6 @@ impl<B: CodecBackend> Encoder<B> {
                 labels::GATE_CONTEXT_MERGE,
             ),
         ])
-    }
-
-    /// Only eligible planned nodes need the verdict for their other choice.
-    fn margin_allows(&self, node: &Block, planned: Planned<'_>, rd: RdSplit, margin: f32) -> bool {
-        self.fitted_gate(node, planned, rd)
-            .unwrap_or_else(|| self.within_margin(node, margin))
     }
 
     /// The planner's stored margin is at least 1, including unknown nodes.

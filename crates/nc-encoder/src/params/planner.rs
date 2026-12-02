@@ -295,15 +295,6 @@ param_group! {
         /// (`key_interval.rs`): 0 is the constant margins.
         key_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
             "with the key RD search's margin gate on (`key_rd_margin` above 0), added to its margins per unit of ln(key period / 300 frames): positive searches more nodes on long GOPs, fewer on short ones (0: constant)",
-        /// The fitted key-trial gate (`trial_gate.rs`): replaces the margin
-        /// thresholds above where set. Measured in
-        /// docs/analysis/learned-decisions-2026-11-22.md.
-        key_rd_gate: 0.0, [0.0, 10000.0],
-            "with the key-frame RD partition search on, above 0 a planned key node is also coded the other way only where the fitted trial gate predicts at least this gain per sample (1e-4 λ units; replaces `planner.key_rd_margin` and `planner.key_rd_merge_margin`): higher is faster, trials only the nodes worth most per sample",
-        /// `key_rd_gate` as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant gate.
-        key_rd_gate_ln_interval: 0.0, [-2.0, 2.0],
-            "with the fitted key-trial gate on (`key_rd_gate` above 0), the gate is divided by (key period / 300 frames) to this power (open-ended GOPs count as 10 s): positive trials more nodes on long GOPs, fewer on short ones, since a trial's gain is inherited by every frame up to the next key (0: constant)",
         key_rd_leaf_first: 0.0, [0.0, 1.0],
             "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost (same streams but for exact cost ties): faster where the plan over-splits",
         /// The leaf pass (`rd_split.rs` "Key frames, the leaf pass"): measured
