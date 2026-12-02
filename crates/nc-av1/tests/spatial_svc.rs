@@ -813,3 +813,33 @@ fn recoded_layers_count_their_reference_choices_once() {
     );
     assert_eq!(twice_stats, once_stats);
 }
+
+/// Random syntax on spatial layers decodes to the encoder's reconstruction:
+/// inter frames that switch filters per block (`debug.random_decisions`
+/// draws them) predict from the scaled lower layer, where a zero-vector
+/// `GLOBALMV` block codes no filter and the decoder predicts with regular.
+/// The encoder predicted such blocks with their random filter (since
+/// fec2ecbfb), so the enhancement layer drifted until the next key frame.
+#[test]
+fn random_syntax_enhancement_layers_match_their_decode() {
+    let (width, height) = (128, 96);
+    for seed in 1..=8u8 {
+        let mut params = ParamOverrides::default();
+        params.set("spatial.layers", 2.0);
+        params.set("debug.random_decisions", f32::from(seed));
+        let config = make_config(width, height, 1, 30, params);
+        let mut encoder = Encoder::<Av1Backend>::new(config).expect("valid spatial config");
+        let mut decoder = Decoder::new();
+        for frame in 0..6 {
+            let encoded = encoder.encode(&synthetic_frame(width, height, frame));
+            let (pic, sid) = decoder
+                .decode_with_layer(&encoded.data)
+                .expect("decodes")
+                .expect("shows a picture");
+            assert_eq!(sid, 1);
+            let recon = encoder.layer_reconstruction(1).expect("S1 reconstruction");
+            assert_pictures_bit_exact(&pic, recon, &format!("seed {seed} frame {frame}"));
+            decoder.recycle(pic);
+        }
+    }
+}

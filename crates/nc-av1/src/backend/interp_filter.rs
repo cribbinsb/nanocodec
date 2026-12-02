@@ -80,12 +80,20 @@ impl Av1Backend {
         let Some(candidates) = self.switchable_filters else {
             return Av1Filter::Regular;
         };
+        // Scaled references predict through §7.11.3.3's positions, where a
+        // whole-sample vector is not a copy.
+        let scaled = self.held_reference().is_some();
         if let Some(random) = self.random.as_mut() {
+            // A zero vector from 8x8 up may be coded as GLOBALMV, which codes
+            // no filter and predicts with regular (`needs_interp_filter`,
+            // §5.11.23): from a scaled reference the filter changes that
+            // prediction, so the block must predict with regular too.
+            if scaled && mv == Av1Mv::ZERO && block.size() >= GLOBAL_NO_FILTER_MIN_SIDE {
+                return Av1Filter::Regular;
+            }
             return random.interp_filter();
         }
-        // Scaled references predict through §7.11.3.3's positions, where a
-        // whole-sample vector is not a copy: keep regular there.
-        if self.held_reference().is_some() {
+        if scaled {
             return Av1Filter::Regular;
         }
         let bits = self.filter_symbol_bits(block, false);
@@ -219,7 +227,9 @@ impl Av1Backend {
             return;
         }
         if global && block.size() >= GLOBAL_NO_FILTER_MIN_SIDE {
-            // A zero vector predicts alike with every filter.
+            // Regular is what the block predicted with: a zero vector
+            // predicts alike with every filter from an unscaled reference,
+            // and keeps regular from a scaled one (`choose_interp_filter`).
             info.filter = symbol(Av1Filter::Regular);
             return;
         }
