@@ -187,12 +187,13 @@ def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch
                                     1280, 720, 30.0, 300, 3000.0)
     a = SimpleNamespace(out="remote-out/fc", expect_minutes=5.0, codec="h264",
                         preset="veryfast", frames=10, skip=0, param=["layers.count=2"],
-                        rung=None, kbps=None, cache_sim=False, decode=True,
+                        rung=None, kbps=None, cache_sim=False, decode=True, labels=True,
                         arm=[frame_cost.Arm("base", binary, []),
                              frame_cost.Arm("cand", binary, ["a.b=1"])])
     command, stage = frame_cost.remote_command(a, clip_info)
     split = command.index("--")
     outer, inner = command[:split], command[split + 1:]
+    assert "--labels" in inner
     assert outer[outer.index("--clip") + 1] == str(clip_info.yuv)
     assert outer[outer.index("--data") + 1] == "remote-out/fc/box"
     assert outer[outer.index("--fetch") + 1] == "remote-out/fc"
@@ -248,3 +249,28 @@ def test_find_clip_carries_the_start_frame_to_the_box_entry(tmp_path, monkeypatc
     entry = tmp_path / "clip.json"
     entry.write_text(json.dumps(clip_info.to_json()))
     assert frame_cost.find_clip(str(entry)) == clip_info
+
+
+def test_label_shares_are_area_weighted_per_class_and_reported():
+    rows = [{"type": "Key", "temporal_layer": "0"}, {"type": "Inter", "temporal_layer": "0"},
+            {"type": "Inter", "temporal_layer": "1"}]
+    # Frame 0 is left out; frame 1 codes a 16x16 static skip and four 8x8 searched leaves.
+    leaves = {"frame": [0, 1, 1, 1, 1, 1, 2],
+              "log2": [[4, 4], [4, 4], [3, 3], [3, 3], [3, 3], [3, 3], [4, 4]],
+              "mode": [0, 4, 1, 1, 1, 0, 1],
+              "skip": [0, 1, 0, 0, 1, 0, 0],
+              "static_block": [0, 1, 0, 0, 0, 0, 1],
+              "search": [255, 0, 3, 3, 3, 3, 1],
+              "copied": [0, 1, 0, 0, 0, 0, 0]}
+    shares = frame_cost.label_shares(leaves, rows)
+    assert shares["T0"]["static-offered"] == 0.5 and shares["T0"]["static-skip"] == 0.5
+    assert shares["T0"]["search hierarchical"] == 0.5 and shares["T0"]["intra"] == 0.125
+    assert shares["T0"]["no-residual"] == 0.625
+    assert shares["T1"] == {"search one-position": 1.0, "static-offered": 1.0}
+    base, cand = result("base", 90, "s"), result("cand", 80, "t")
+    base["labels"], cand["labels"] = shares, {"T0": {"static-offered": 0.25}}
+    text = frame_cost.report(data([base, cand]), "T0", "fn", 5, None, 0)
+    line = next(l for l in text.splitlines() if "static-offered" in l)
+    assert "50.0%" in line and "25.0%" in line
+    assert "decisions, share" not in frame_cost.report(data([result("b", 90, "s")]), "T0",
+                                                       "fn", 5, None, 0)

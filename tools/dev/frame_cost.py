@@ -362,11 +362,62 @@ def decode_argv(binary: Path, codec: str, stream: Path) -> list[str]:
             "--output", "/dev/null"]
 
 
+#: `--labels`: the analysis search path of a leaf's superblock (labels.rs `LeafLabel::search`,
+#: `nc_analysis::motion::SbSearch` as u8).
+SEARCH_NAMES = ("static", "one-position", "window-at-zero", "hierarchical")
+#: labels.rs `MODE_INTRA` and `MODE_STATIC_SKIP`.
+MODE_INTRA, MODE_STATIC_SKIP = 0, 4
+
+
+def label_shares(leaves: dict, rows: list[dict]) -> dict[str, dict[str, float]]:
+    """Per frame class of `rows` (frame 0 left out), the share of the coded leaf area in each
+    decision the label dump's leaf table records: offered to the static skip (pre-analysis
+    marks every cell static), coded by the static skip, left an exact copy of the reference,
+    coded with no residual, intra, and each analysis search path."""
+    area: dict[str, float] = defaultdict(float)
+    sums: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    columns = zip(leaves["frame"], leaves["log2"], leaves["mode"], leaves["skip"],
+                  leaves["static_block"], leaves["search"], leaves["copied"])
+    for frame, log2, mode, skip, static, search, copied in columns:
+        frame = int(frame)
+        if frame == 0 or frame >= len(rows):
+            continue
+        cls, size = frame_class(rows[frame]), float(1 << (int(log2[0]) + int(log2[1])))
+        area[cls] += size
+        marks = {"static-offered": static, "static-skip": mode == MODE_STATIC_SKIP,
+                 "copied": copied, "no-residual": skip, "intra": mode == MODE_INTRA}
+        if int(search) < len(SEARCH_NAMES):
+            marks["search " + SEARCH_NAMES[int(search)]] = True
+        for name, on in marks.items():
+            if on:
+                sums[cls][name] += size
+    return {cls: {name: total / area[cls] for name, total in sorted(sums[cls].items())}
+            for cls in area}
+
+
+def arm_labels(argv: list[str], work: Path, rows: list[dict]) -> dict:
+    """`--labels`: `argv` (the arm's encode, with an input of its own: a served clip's FIFO
+    feeds one encode) run natively with `--label-dump` (the labelled stream is the preset's
+    own, labels.rs), and its leaf table summarised."""
+    import numpy as np
+    shard = work / "labels"
+    done = subprocess.run([*argv, "--label-dump", str(shard)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        raise SystemExit(f"{work.name}: label dump failed:\n{done.stderr[-1500:]}")
+    names = ("frame", "log2", "mode", "skip", "static_block", "search", "copied")
+    leaves = {name: np.load(shard / "leaf" / f"{name}.npy") for name in names}
+    shutil.rmtree(shard)
+    (work / "labels.bin").unlink(missing_ok=True)
+    return label_shares(leaves, rows)
+
+
 def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
-            decode: str | None = None) -> dict:
+            decode: str | None = None, labels_argv: list[str] | None = None) -> dict:
     """Run one arm under callgrind, cutting a dump after every frame; summarise it, and with
-    `decode` (the codec) our decoder's cost on its stream the same way. An arm that logged
-    other than `frames` frames is an error, never a partial result."""
+    `decode` (the codec) our decoder's cost on its stream the same way; with `labels_argv`
+    (the same encode reading its own input) its decision shares (`arm_labels`). An arm that logged other than `frames` frames is an
+    error, never a partial result."""
     work = out / arm.name
     work.mkdir(parents=True, exist_ok=True)
     dumps = callgrind_dumps(argv, work, "cg.out", cache_sim)
@@ -381,6 +432,8 @@ def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
                                        "dec.out", cache_sim)
         result["decode"] = per_frame(arm, shown, decode_dumps, "decode")
         dumps += decode_dumps
+    if labels_argv:
+        result["labels"] = arm_labels(labels_argv, work, rows)
     result["stream_sha256"] = hashlib.sha256(stream.read_bytes()).hexdigest()
     result["stream_bytes"] = stream.stat().st_size
     result["argv"] = argv
@@ -480,6 +533,7 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
             lines.append(f"  {c:7s} {a['arm']:10s} n={m['frames']:3d}  Ir {m['Ir']:15,.0f}"
                          f"{delta}" + (f"  [{extra}]" if extra else ""))
     lines += decode_lines(arms, classes, skip)
+    lines += label_lines(arms, classes)
     total = {a["arm"]: sum(f["totals"]["Ir"] for f in a["frames"]) for a in arms}
     for a in arms:
         lines.append(f"  whole    {a['arm']:10s} Ir {total[a['arm']]:15,} bytes "
@@ -539,6 +593,24 @@ def decode_lines(arms: list[dict], classes: list[str], skip: int) -> list[str]:
     return lines
 
 
+def label_lines(arms: list[dict], classes: list[str]) -> list[str]:
+    """Per class, each arm's decision shares of the coded leaf area (arms run with
+    `--labels`; none without)."""
+    labelled = [a for a in arms if "labels" in a]
+    if not labelled:
+        return []
+    lines = ["\ndecisions, share of the coded leaf area (label dump; frame 0 left out):"]
+    for c in classes:
+        names = sorted({n for a in labelled for n in a["labels"].get(c, {})})
+        if not names:
+            continue
+        lines.append(f"  {c:7s} {'':24s}" + "".join(f"{a['arm']:>10s}" for a in labelled))
+        for name in names:
+            lines.append(f"  {'':7s} {name:24s}" + "".join(
+                f"{100 * a['labels'].get(c, {}).get(name, 0.0):9.1f}%" for a in labelled))
+    return lines
+
+
 def class_order(cls: str) -> tuple[int, str]:
     return (0 if cls == "key" else 1 if cls.startswith("T") else 2, cls)
 
@@ -591,6 +663,8 @@ def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
         inner.append("--cache-sim")
     if a.decode:
         inner.append("--decode")
+    if a.labels:
+        inner.append("--labels")
     command = [str(NC_REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
                "--name", remote_job_name(out), "--clip", str(clip.yuv),
                "--data", box_path(stage), "--fetch", box_path(out)]
@@ -623,12 +697,14 @@ def run(a) -> None:
             argv_arm = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
                                    a.param, out / arm.name / "stream.bin",
                                    out / arm.name / "rate.csv")
-            jobs.append((arm, argv_arm))
+            labels_argv = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
+                                      a.param, out / arm.name / "labels.bin") if a.labels else None
+            jobs.append((arm, argv_arm, labels_argv))
         with ThreadPoolExecutor(len(jobs)) as pool:
             # map re-raises an arm's error here (after the other arm ends): never a partial run.
             decode = a.codec if a.decode else None
             results = list(pool.map(
-                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode), jobs))
+                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2]), jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
@@ -653,6 +729,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--cache-sim", action="store_true", help="add callgrind's simulated cache")
     r.add_argument("--decode", action="store_true",
                    help="also our decoder's per-frame cost on each arm's stream")
+    r.add_argument("--labels", action="store_true",
+                   help="also each arm's decision shares from a label dump (static offers, "
+                        "static skips, copies, analysis search paths)")
     r.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")
     r.add_argument("--remote", action="store_true", help="run on the build box (nc-remote)")
     r.add_argument("--expect-minutes", type=float, help="the box run's expected wall")
