@@ -18,6 +18,8 @@
 //! (a reconstruction's difference also holds the coding error). The
 //! reconstruction's pyramid is built once per refreshed slot.
 
+use core::ops::Range;
+
 use nc_common::{Picture, Plane, PlaneIndex, Result};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
@@ -332,11 +334,41 @@ pub struct Analyzer {
     pending: Option<PendingPre>,
 }
 
-/// A next frame's pre-analysis, against the reference in `reference_slot`.
+/// A next frame's pre-analysis, against the reference in `reference_slot`:
+/// measured, or measured as far as frame hold needed
+/// ([`Analyzer::pre_analyze_next_while`]).
 #[derive(Debug)]
 struct PendingPre {
     reference_slot: usize,
-    pre: PreAnalysis,
+    state: PreState,
+}
+
+#[derive(Debug)]
+enum PreState {
+    Measuring(Box<PreRun>),
+    Done(PreAnalysis),
+}
+
+/// A frame's turn of the source-change sample ([`SourceChange`]): every
+/// `period`-th block row from `phase` is measured, against the input before
+/// when `measure` (its kept rows hold it).
+#[derive(Debug, Clone, Copy)]
+struct ChangeTurn {
+    period: usize,
+    phase: usize,
+    measure: bool,
+}
+
+/// A frame's pre-analysis being measured.
+#[derive(Debug)]
+struct PreRun {
+    pass: preanalysis::PrePass,
+    /// Whether the pass fills the frame's half level.
+    half: bool,
+    /// Against the reconstruction: this frame's turn of [`SourceChange`].
+    change: Option<ChangeTurn>,
+    /// The last frame's noise estimate.
+    source_noise: f32,
 }
 
 impl Analyzer {
@@ -745,19 +777,61 @@ impl Analyzer {
     /// [`Analyzer::pre_analyze_next`] with the encoder's reference pictures
     /// (read only when matching against the reconstruction).
     pub fn pre_analyze_next_against(&mut self, link: FrameLink, refs: &ReferencePictures<'_>) {
+        self.pre_analyze_next_while(link, refs, |_, _, _| true);
+    }
+
+    /// [`Analyzer::pre_analyze_next_against`] for a reader that may know its
+    /// answer before every row is measured (frame hold, whose repeat test
+    /// fails at the first changed block): after each strip of rows,
+    /// `keep_going` sees the analysis so far, the last frame's, and the rows
+    /// just measured, and the pass stops where it returns `false`. The
+    /// frame's analysis then measures the rest (its search right behind it).
+    /// Returns whether every row was measured with `keep_going` true; only
+    /// then is [`Analyzer::next_pre`] the frame's. Against the
+    /// reconstruction every row is measured (the pass keeps rows of the
+    /// input for the next frame), though the answer is the same.
+    pub fn pre_analyze_next_while(
+        &mut self,
+        link: FrameLink,
+        refs: &ReferencePictures<'_>,
+        mut keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
+    ) -> bool {
         self.pending = None;
-        let skip_pyramid = self.reuses_hme_seeds(link) || self.external_hme_seeded;
+        let builds_pyramid = !(self.reuses_hme_seeds(link) || self.external_hme_seeded);
         let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
-        let pre = self.next_frame_pre(link, refs, skip_pyramid, (source_noise, None), &mut NoTimer);
+        let slot = link.reference.slot;
+        let mut run = self.start_pre(builds_pyramid, source_noise, &mut NoTimer);
+        let rows = run.pass.rows();
+        let stops = self.recon.is_none();
+        let mut kept = true;
+        while run.pass.done() < rows {
+            let before = run.pass.done();
+            self.measure_pre(&mut run, (slot, refs), before + 1, None);
+            kept = kept
+                && keep_going(
+                    run.pass.so_far(),
+                    self.last.as_ref().map(|l| &l.pre),
+                    before..run.pass.done(),
+                );
+            if !kept && stops {
+                self.pending = Some(PendingPre {
+                    reference_slot: slot,
+                    state: PreState::Measuring(Box::new(run)),
+                });
+                return false;
+            }
+        }
+        let pre = self.finish_pre(run);
         self.pending = Some(PendingPre {
-            reference_slot: link.reference.slot,
-            pre,
+            reference_slot: slot,
+            state: PreState::Done(pre),
         });
+        kept
     }
 
     /// The written next frame's pre-analysis against the reference `link`
     /// names, its border extended: the one [`Analyzer::pre_analyze_next`]
-    /// left, or measured now.
+    /// left (continued where frame hold stopped it), or measured now.
     ///
     /// With `motion` (`source_noise` is the last frame's noise estimate),
     /// the motion search runs superblock row by superblock row right behind
@@ -767,32 +841,108 @@ impl Analyzer {
     /// reference rows. The caller has built the reference's levels and the
     /// search must not read frame-level pre-analysis values
     /// ([`SearchConfig::reads_frame_preanalysis`]). The fields are exactly
-    /// the separate passes' (each row reads only rows above it).
+    /// the separate passes' (each row reads only rows above it). Where the
+    /// pass does not fill the half level (a pass frame hold began without
+    /// it) the search is left to the caller (`motion` holds no fields).
     fn next_frame_pre(
         &mut self,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         skip_pyramid: bool,
-        (source_noise, mut motion): (f32, Option<&mut RowMotion<'_>>),
+        (source_noise, motion): (f32, Option<&mut RowMotion<'_>>),
         timer: &mut impl StageTimer,
     ) -> PreAnalysis {
-        if let Some(pending) = self
-            .pending
-            .take()
-            .filter(|p| p.reference_slot == link.reference.slot)
-        {
-            return pending.pre;
-        }
-        let builds_pyramid = !skip_pyramid;
-        let stat_rows = self.stat_rows;
-        let frame_sample = self.frame_sample;
-        let search = self.search;
+        let slot = link.reference.slot;
+        let pending = self.pending.take();
+        let mut run = match pending {
+            Some(PendingPre {
+                reference_slot,
+                state,
+            }) if reference_slot == slot => match state {
+                PreState::Done(pre) => return pre,
+                PreState::Measuring(run) => *run,
+            },
+            _ => self.start_pre(!skip_pyramid, source_noise, timer),
+        };
+        let rows = run.pass.rows();
+        let motion = motion.filter(|_| run.half);
+        timed(timer, Stage::PreAnalysis, || {
+            self.measure_pre(&mut run, (slot, refs), rows, motion);
+        });
+        self.finish_pre(run)
+    }
+
+    /// Begin the written next frame's pre-analysis: its border extended,
+    /// the static limits from `source_noise`, and against the
+    /// reconstruction this frame's turn of [`SourceChange`].
+    fn start_pre(
+        &mut self,
+        builds_pyramid: bool,
+        source_noise: f32,
+        timer: &mut impl StageTimer,
+    ) -> PreRun {
         let mut noise_hint = source_noise;
         if self.recon.is_some() {
             noise_hint = preanalysis::noise_with_static_floor(noise_hint, self.static_floor);
         }
+        let against_recon = self.recon.is_some();
+        let next = &mut self.frames[self.next];
+        timed(timer, Stage::Ingest, || {
+            if against_recon {
+                replicate_edges(&mut next.picture);
+            } else {
+                next.picture.extend_borders();
+            }
+        });
+        let (cols, rows) = (
+            next.picture.width().div_ceil(preanalysis::BLOCK),
+            next.picture.height().div_ceil(preanalysis::BLOCK),
+        );
+        let pass =
+            preanalysis::PrePass::new(&next.picture, noise_hint, self.stat_rows, against_recon);
+        let period = source_change_period(rows);
+        let phase = (self.serial % period as u64) as usize;
+        if against_recon && self.source_change.len() != cols * rows {
+            // A new grid: nothing kept fits it.
+            self.source_change = vec![0; cols * rows];
+            self.source_frames = 0;
+            self.kept_rows = preanalysis::kept_rows(cols, rows, period)
+                .ok()
+                .map(|plane| (plane, None));
+        }
+        let change = self
+            .kept_rows
+            .as_mut()
+            .filter(|_| against_recon)
+            .map(|(_, serves)| {
+                let measure = *serves == Some(phase);
+                *serves = Some((phase + 1) % period);
+                ChangeTurn {
+                    period,
+                    phase,
+                    measure,
+                }
+            });
+        PreRun {
+            pass,
+            half: builds_pyramid,
+            change,
+            source_noise,
+        }
+    }
+
+    /// Measure `run`'s rows up to block row `end` against the reference in
+    /// `slot`, with `motion` the whole frame's search behind them
+    /// ([`Analyzer::next_frame_pre`]).
+    fn measure_pre(
+        &mut self,
+        run: &mut PreRun,
+        (slot, refs): (usize, &ReferencePictures<'_>),
+        end: usize,
+        motion: Option<&mut RowMotion<'_>>,
+    ) {
         let dsp = &self.dsp;
-        let slot = link.reference.slot;
+        let search = self.search;
         let (next, prev, prev_levels) = match self.recon.as_ref() {
             Some(recon) => (
                 &mut self.frames[self.next],
@@ -811,67 +961,56 @@ impl Analyzer {
                 None => (&mut self.frames[self.next], None, None),
             },
         };
-        let against_recon = self.recon.is_some();
-        timed(timer, Stage::Ingest, || {
-            if against_recon {
-                replicate_edges(&mut next.picture);
-            } else {
-                next.picture.extend_borders();
-            }
-        });
-        let downsample = next.pyramid.downsample();
-        let (cols, rows) = (
-            next.picture.width().div_ceil(preanalysis::BLOCK),
-            next.picture.height().div_ceil(preanalysis::BLOCK),
-        );
-        let period = source_change_period(rows);
-        let phase = (self.serial % period as u64) as usize;
-        if against_recon && self.source_change.len() != cols * rows {
-            // A new grid: nothing kept fits it.
-            self.source_change = vec![0; cols * rows];
-            self.source_frames = 0;
-            self.kept_rows = preanalysis::kept_rows(cols, rows, period)
-                .ok()
-                .map(|plane| (plane, None));
+        let mut change = source_change(&mut self.kept_rows, &mut self.source_change, run.change);
+        let SourceFrame { picture, pyramid } = next;
+        let downsample = pyramid.downsample();
+        let frame = (&*picture, prev, change.as_mut());
+        if let (Some(motion), Some(reference)) = (motion, prev.zip(prev_levels)) {
+            motion.search_by_rows(
+                dsp,
+                (picture, pyramid),
+                reference,
+                (&mut run.pass, frame),
+                search,
+            );
+        } else {
+            let half = run.half.then(|| (pyramid.half_to_fill(), downsample));
+            run.pass.run_to(dsp, frame, end, half);
         }
-        let source_change = &mut self.source_change;
-        let kept_rows = self.kept_rows.as_mut().filter(|_| against_recon);
+    }
 
-        let source_frames = &mut self.source_frames;
-        timed(timer, Stage::PreAnalysis, || {
-            let change = kept_rows.map(|(plane, serves)| {
-                let measure = *serves == Some(phase);
-                *serves = Some((phase + 1) % period);
-                preanalysis::SourceChange {
-                    kept: plane,
-                    sads: source_change.as_mut_slice(),
-                    period,
-                    phase,
-                    measure,
-                }
-            });
-            let measured = change.as_ref().is_some_and(|c| c.measure);
-            let SourceFrame { picture, pyramid } = next;
-            let mut pass = preanalysis::PrePass::new(picture, prev, noise_hint, stat_rows, change);
-            if let (Some(run), Some(reference)) = (motion.as_mut(), prev.zip(prev_levels)) {
-                run.search_by_rows(dsp, (picture, pyramid), reference, &mut pass, search);
-            } else {
-                let half = builds_pyramid.then(|| (pyramid.half_to_fill(), downsample));
-                pass.run_to(dsp, rows, half);
-            }
-            let mut pre = pass.finish().with_sample(frame_sample);
-            if measured {
-                *source_frames += 1;
-                let sampled =
-                    preanalysis::SampledRows::from_grid(source_change, cols, period, phase);
-                pre.static_fraction = sampled.static_fraction(source_noise);
-                pre.sampled = Some(sampled);
-            }
-            if *source_frames >= period {
-                pre.source_sads = Some(source_change.clone());
-            }
-            pre
-        })
+    /// The frame's pre-analysis once `run` has measured every row: its frame-level values from the sampled
+    /// rows, and against the reconstruction the source's own change.
+    fn finish_pre(&mut self, run: PreRun) -> PreAnalysis {
+        let PreRun {
+            pass,
+            change: turn,
+            source_noise,
+            ..
+        } = run;
+        let mut pre = pass
+            .finish(
+                &self.frames[self.next].picture,
+                source_change(&mut self.kept_rows, &mut self.source_change, turn).as_mut(),
+            )
+            .with_sample(self.frame_sample);
+        if let Some(ChangeTurn {
+            period,
+            phase,
+            measure: true,
+        }) = turn
+        {
+            self.source_frames += 1;
+            let cols = pre.blocks.cols();
+            let sampled =
+                preanalysis::SampledRows::from_grid(&self.source_change, cols, period, phase);
+            pre.static_fraction = sampled.static_fraction(source_noise);
+            pre.sampled = Some(sampled);
+        }
+        if turn.is_some_and(|t| self.source_frames >= t.period) {
+            pre.source_sads = Some(self.source_change.clone());
+        }
+        pre
     }
 
     /// Whether `slot` holds a reference to match against.
@@ -895,7 +1034,10 @@ impl Analyzer {
     /// [`Analyzer::pre_analyze_next`].
     #[must_use]
     pub fn next_pre(&self) -> Option<&PreAnalysis> {
-        self.pending.as_ref().map(|p| &p.pre)
+        match &self.pending.as_ref()?.state {
+            PreState::Done(pre) => Some(pre),
+            PreState::Measuring(_) => None,
+        }
     }
 
     /// Whether the reference `link` names holds the most recently analysed
@@ -1158,7 +1300,7 @@ impl Analyzer {
             timer,
         );
         let index = self.next;
-        if builds_levels && row_motion.is_none() {
+        if builds_levels && row_motion.as_ref().is_none_or(|r| r.fields.is_none()) {
             self.ensure_hme_pyramids(index, slot, refs, timer);
         }
         let cur = &self.frames[index];
@@ -1265,6 +1407,28 @@ fn replicate_edges(picture: &mut Picture) {
     }
 }
 
+/// This frame's [`SourceChange`] in its `turn`, when matching against the
+/// reconstruction.
+fn source_change<'a>(
+    kept_rows: &'a mut Option<(Plane, Option<usize>)>,
+    sads: &'a mut [u16],
+    turn: Option<ChangeTurn>,
+) -> Option<preanalysis::SourceChange<'a>> {
+    let ChangeTurn {
+        period,
+        phase,
+        measure,
+    } = turn?;
+    let (kept, _) = kept_rows.as_mut()?;
+    Some(preanalysis::SourceChange {
+        kept,
+        sads,
+        period,
+        phase,
+        measure,
+    })
+}
+
 /// The motion search of a frame run superblock row by superblock row right
 /// behind its pre-analysis ([`Analyzer::next_frame_pre`]).
 struct RowMotion<'a> {
@@ -1285,7 +1449,14 @@ impl RowMotion<'_> {
         dsp: &Dsp,
         (picture, pyramid): (&Picture, &mut Pyramid),
         reference: (&Picture, &Pyramid),
-        pass: &mut preanalysis::PrePass<'_>,
+        (pass, (cur, prev, mut change)): (
+            &mut preanalysis::PrePass,
+            (
+                &Picture,
+                Option<&Picture>,
+                Option<&mut preanalysis::SourceChange<'_>>,
+            ),
+        ),
         config: SearchConfig,
     ) {
         let height = picture.height();
@@ -1296,6 +1467,7 @@ impl RowMotion<'_> {
             sb_rows += 1;
             pass.run_to(
                 dsp,
+                (cur, prev, change.as_deref_mut()),
                 sb_rows * SB / preanalysis::BLOCK,
                 Some((pyramid.half_to_fill(), downsample)),
             );

@@ -495,27 +495,24 @@ pub fn analyze(
     stat_rows: StatRows,
     source_change: Option<SourceChange<'_>>,
 ) -> PreAnalysis {
-    let mut pass = PrePass::new(cur, prev, noise_sigma, stat_rows, source_change);
+    let mut source_change = source_change;
+    let mut pass = PrePass::new(cur, noise_sigma, stat_rows, source_change.is_some());
     let rows = pass.rows();
-    pass.run_to(
-        dsp,
-        rows,
-        half_level.as_mut().map(|(plane, d)| (&mut **plane, *d)),
-    );
-    pass.finish()
+    let half = half_level.as_mut().map(|(plane, d)| (&mut **plane, *d));
+    pass.run_to(dsp, (cur, prev, source_change.as_mut()), rows, half);
+    pass.finish(cur, source_change.as_mut())
 }
 
 /// [`analyze`] in steps: a frame's pre-analysis measured a few block rows
 /// at a time ([`PrePass::run_to`]), so a caller can work on the rows just
 /// measured while they are in cache (the motion search runs superblock row
 /// by superblock row behind it). The steps measure exactly what one call of
-/// [`analyze`] does.
+/// [`analyze`] does, given the same pictures and [`SourceChange`] at each,
+/// or stop early when a reader of the rows so far has its answer (frame
+/// hold).
 #[derive(Debug)]
-pub struct PrePass<'a> {
-    cur: &'a Picture,
-    prev: Option<&'a Picture>,
+pub struct PrePass {
     stat_rows: StatRows,
-    source_change: Option<SourceChange<'a>>,
     limits: StaticLimits,
     /// The grid so far: rows before [`PrePass::done`] hold their
     /// statistics, its frame-level values are set by [`PrePass::finish`].
@@ -535,17 +532,12 @@ pub struct PrePass<'a> {
     strips_done: usize,
 }
 
-impl<'a> PrePass<'a> {
-    /// A pass over `cur` against `prev`, nothing measured yet (arguments as
-    /// [`analyze`]).
+impl PrePass {
+    /// A pass over a frame the size of `cur`, nothing measured yet; with
+    /// `source_change` each step is given the frame's [`SourceChange`]
+    /// (other arguments as [`analyze`]).
     #[must_use]
-    pub fn new(
-        cur: &'a Picture,
-        prev: Option<&'a Picture>,
-        noise_sigma: f32,
-        stat_rows: StatRows,
-        source_change: Option<SourceChange<'a>>,
-    ) -> Self {
+    pub fn new(cur: &Picture, noise_sigma: f32, stat_rows: StatRows, source_change: bool) -> Self {
         let cols = cur.width().div_ceil(BLOCK);
         let rows = cur.height().div_ceil(BLOCK);
         let limits = match stat_rows {
@@ -554,15 +546,12 @@ impl<'a> PrePass<'a> {
         };
         let chroma_cols = cols.div_ceil(CHROMA_PAIR);
         Self {
-            cur,
-            prev,
             stat_rows,
             limits,
             analysis: whole_frame(Grid::filled(cols, rows, BlockStats::default()), 0, 0),
             moments: vec![Moments::default(); cols],
             quads: vec![[0u16; 4]; cols],
-            source_quads: vec![[0u16; 4]; if source_change.is_some() { cols } else { 0 }],
-            source_change,
+            source_quads: vec![[0u16; 4]; if source_change { cols } else { 0 }],
             chroma: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
             luma_halves: vec![[0u16; 4]; cols],
             chroma_halves: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
@@ -591,12 +580,14 @@ impl<'a> PrePass<'a> {
         &self.analysis
     }
 
-    /// Measure block rows up to `end` (rounded up to a whole strip of
-    /// [`CHROMA_PAIR`] rows, at most the frame's), downscaling each luma
-    /// block row into `half_level` while it is in cache (as [`analyze`]).
+    /// Measure block rows of `cur` against `prev` up to `end` (rounded up to
+    /// a whole strip of [`CHROMA_PAIR`] rows, at most the frame's),
+    /// downscaling each luma block row into `half_level` while it is in cache
+    /// (as [`analyze`]).
     pub fn run_to(
         &mut self,
         dsp: &Dsp,
+        (cur, prev, mut source_change): (&Picture, Option<&Picture>, Option<&mut SourceChange<'_>>),
         end: usize,
         mut half_level: Option<(&mut Plane, Downsample)>,
     ) {
@@ -604,12 +595,12 @@ impl<'a> PrePass<'a> {
         let strips = self.rows().div_ceil(CHROMA_PAIR);
         let last = end.div_ceil(CHROMA_PAIR).min(strips);
         for strip in self.strips_done..last {
-            self.strip_changes(dsp, strip, strips);
+            self.strip_changes(dsp, (cur, prev), strip, strips);
             let block_rows = self.rows();
             let rows =
                 (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < block_rows);
             for (half, row) in rows.enumerate() {
-                let luma = luma_row(self.cur, row, cols);
+                let luma = luma_row(cur, row, cols);
                 match self.stat_rows {
                     StatRows::All => dsp.moments_8x8_row(&luma, &mut self.moments),
                     StatRows::Even => {
@@ -626,11 +617,11 @@ impl<'a> PrePass<'a> {
                 if let Some((level, downsample)) = half_level.as_mut() {
                     downscale_block_row(dsp, &luma, row, level, *downsample);
                 }
-                if let Some(change) = self.source_change.as_mut() {
-                    change.visit_row(dsp, self.cur, &luma, row, &mut self.source_quads);
+                if let Some(change) = source_change.as_deref_mut() {
+                    change.visit_row(dsp, cur, &luma, row, &mut self.source_quads);
                 }
                 let out = self.analysis.blocks.row_mut(row);
-                let Some(prev) = self.prev else {
+                let Some(prev) = prev else {
                     self.luma_sum += dsp.analysis_stats_row(&self.moments, None, out).mean_sum;
                     continue;
                 };
@@ -660,11 +651,16 @@ impl<'a> PrePass<'a> {
 
     /// The chroma (and, on even rows, luma) changes of strip `strip` of
     /// `strips`, measured once for both its block rows.
-    fn strip_changes(&mut self, dsp: &Dsp, strip: usize, strips: usize) {
-        let Some(prev) = self.prev else {
+    fn strip_changes(
+        &mut self,
+        dsp: &Dsp,
+        (cur, prev): (&Picture, Option<&Picture>),
+        strip: usize,
+        strips: usize,
+    ) {
+        let Some(prev) = prev else {
             return;
         };
-        let cur = self.cur;
         match self.stat_rows {
             StatRows::All => chroma_strip_sads(dsp, cur, prev, strip, &mut self.chroma),
             StatRows::Even => {
@@ -692,17 +688,22 @@ impl<'a> PrePass<'a> {
         }
     }
 
-    /// The frame's pre-analysis, once every row is measured.
+    /// The frame's pre-analysis (of `cur`, with its [`SourceChange`]), once
+    /// every row is measured.
     ///
     /// # Panics
     ///
     /// If rows are left to measure.
     #[must_use]
-    pub fn finish(mut self) -> PreAnalysis {
+    pub fn finish(
+        self,
+        cur: &Picture,
+        source_change: Option<&mut SourceChange<'_>>,
+    ) -> PreAnalysis {
         assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
         let (rows, cols) = (self.rows(), self.analysis.blocks.cols());
-        if let Some(change) = self.source_change.as_mut() {
-            change.finish(self.cur, rows, cols);
+        if let Some(change) = source_change {
+            change.finish(cur, rows, cols);
         }
         whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
     }

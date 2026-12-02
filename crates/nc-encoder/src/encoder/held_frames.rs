@@ -51,21 +51,21 @@ impl<B: CodecBackend> Encoder<B> {
         if analyzer.analysis().is_none() {
             return false;
         }
-        // The frame's analysis reuses this pre-analysis if it is coded.
-        analyzer.pre_analyze_next_against(link, &slot_pictures(self.layer.references.as_ref()));
+        // The frame's analysis reuses this pre-analysis if it is coded,
+        // measuring on (its search behind it) from where the repeat test
+        // stopped: at the first changed block, nearly always in the first
+        // rows of a coded frame.
         let referenced = hold_compares_sads(analyzer, link);
-        let analyzer = &*analyzer;
-        let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
-            (Some(next), Some(last)) => {
-                let last = LastCoded {
-                    pre: &last.pre,
-                    referenced,
-                    same_source: &|| analyzer.next_repeats_last(),
-                };
-                hold.repeats(next, last, steps)
-            }
-            _ => false,
-        };
+        let may_repeat = hold.may_repeat(steps);
+        let repeat = analyzer.pre_analyze_next_while(
+            link,
+            &slot_pictures(self.layer.references.as_ref()),
+            |next, last, rows| {
+                may_repeat
+                    && last
+                        .is_some_and(|pre| hold.rows_repeat(next, (pre, referenced), steps.0, rows))
+            },
+        ) && (referenced || analyzer.next_repeats_last());
         let fullness = self
             .layer
             .rate_control

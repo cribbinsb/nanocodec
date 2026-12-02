@@ -102,6 +102,7 @@
 //! decoder never shows an older picture. A repeat frame is not a
 //! refinement frame: it leaves spare-budget refinement where it was.
 
+use core::ops::Range;
 use nc_analysis::preanalysis::PreAnalysis;
 
 use crate::config::{EncoderConfig, TimingSignal};
@@ -276,31 +277,51 @@ impl FrameHold {
     /// frame: showing that frame instead would not change the picture.
     /// `step` is the current inter level's quantizer step, `last_step` the
     /// last key or high-quality frame's (sample units).
-    pub fn repeats(
+    pub fn repeats(&self, next: &PreAnalysis, last: LastCoded<'_>, steps: (f64, f64)) -> bool {
+        let rows = 0..next.blocks.rows();
+        self.may_repeat(steps)
+            && self.rows_repeat(next, (last.pre, last.referenced), steps.0, rows)
+            && (last.referenced || (last.same_source)())
+    }
+
+    /// [`Self::repeats`]' test of the quantizer steps alone: a last frame
+    /// much coarser than the current level is refined, never held.
+    #[must_use]
+    pub fn may_repeat(&self, (step, last_step): (f64, f64)) -> bool {
+        last_step <= step * self.coarser_ratio
+    }
+
+    /// [`Self::repeats`]' block test over block rows `rows` of `next`
+    /// against the last coded frame's pre-analysis (`referenced` as
+    /// [`LastCoded`]); a frame whose every row passes unreferenced still
+    /// needs [`LastCoded::same_source`]. Frame hold reads the pre-analysis
+    /// as it is measured and stops at the first changed block
+    /// (`Analyzer::pre_analyze_next_while`).
+    pub fn rows_repeat(
         &self,
         next: &PreAnalysis,
-        last: LastCoded<'_>,
-        (step, last_step): (f64, f64),
+        (last, referenced): (&PreAnalysis, bool),
+        step: f64,
+        rows: Range<usize>,
     ) -> bool {
-        if last_step > step * self.coarser_ratio {
-            return false;
-        }
         // Every block, never the frame-level row sample
         // (`PreAnalysis::sample`): a held frame shows the last picture, so
         // motion in an unsampled row would freeze on screen.
-        let (blocks, before) = (next.blocks.cells(), last.pre.blocks.cells());
-        if last.referenced {
+        let cols = next.blocks.cols();
+        let span = rows.start * cols..rows.end * cols;
+        let blocks = &next.blocks.cells()[span.clone()];
+        if referenced {
             let limit = (self.change * step).min(self.max_block_sad);
             blocks
                 .iter()
                 .all(|b| b.sad_prev().is_some_and(|sad| f64::from(sad) <= limit))
         } else {
-            blocks.len() == before.len()
+            let before = last.blocks.cells();
+            before.len() == next.blocks.cells().len()
                 && blocks
                     .iter()
-                    .zip(before)
+                    .zip(&before[span])
                     .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
-                && (last.same_source)()
         }
     }
 }
