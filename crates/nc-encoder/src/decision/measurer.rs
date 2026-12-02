@@ -123,13 +123,70 @@ pub(super) const FORBIDDEN_STATS: Variance = Variance {
     sum: 0,
 };
 
+/// How a [`Measurer`] measures beyond its block. The default: no refresh
+/// window, no shared scratch, no prediction energy, every row.
+///
+/// One value given to [`Measurer::with_setup`], so the measurer is built in
+/// place: a chain of by-value builder steps copied the whole measurer (272
+/// bytes) once per leaf decision, +0.26 % instructions at H.264 veryfast.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MeasureSetup<'a> {
+    /// Intra refresh: the vectors this window forbids measure as
+    /// [`FORBIDDEN_STATS`].
+    pub(crate) refresh: Option<&'a RefreshWindow>,
+    /// Predict exact candidates into this scratch's buffer instead of a
+    /// fresh one, and count the positions measured in it
+    /// ([`DecisionScratch::search_positions`]).
+    pub(crate) scratch: Option<&'a MeasureScratch>,
+    /// Exact predictions also measure their AC energy.
+    pub(crate) energy: bool,
+    /// Whole-sample and exact distortions on every `row_step`th row only
+    /// (1 or 2; blocks below 8x8 keep every row).
+    pub(crate) row_step: f32,
+    /// Take the source block's AC energy from these 8x8 moments, which must
+    /// describe exactly the source samples the block covers.
+    pub(crate) source_moments: Option<&'a PreAnalysis>,
+}
+
+impl<'a> MeasureSetup<'a> {
+    /// The decision parameters' setup: prediction energy where the psy term
+    /// is on, their row step, `refresh` and `source_moments`.
+    pub(crate) fn of(
+        params: &DecisionParams,
+        refresh: Option<&'a RefreshWindow>,
+        source_moments: Option<&'a PreAnalysis>,
+    ) -> Self {
+        Self {
+            refresh,
+            scratch: None,
+            energy: params.psy_strength > 0.0,
+            row_step: params.distortion_row_step,
+            source_moments,
+        }
+    }
+}
+
 impl<'a> Measurer<'a> {
-    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]).
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]), set up
+    /// by default.
     pub(crate) fn new<B: CodecBackend>(
         dsp: &'a Dsp,
         source: &'a Source<'a>,
         reference: &'a Picture,
         block: &Block,
+    ) -> Self {
+        Self::with_setup::<B>(dsp, source, reference, block, MeasureSetup::default())
+    }
+
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]) with
+    /// `setup`.
+    #[inline]
+    pub(crate) fn with_setup<B: CodecBackend>(
+        dsp: &'a Dsp,
+        source: &'a Source<'a>,
+        reference: &'a Picture,
+        block: &Block,
+        setup: MeasureSetup<'a>,
     ) -> Self {
         let (w, h) = leaf_extent::<B>(block);
         let plane = reference.plane(PlaneIndex::Y);
@@ -148,12 +205,14 @@ impl<'a> Measurer<'a> {
             ),
             block: *block,
             size,
-            refresh: None,
-            scratch: None,
-            energy: false,
-            even_rows: None,
+            refresh: setup.refresh,
+            scratch: setup.scratch,
+            energy: setup.energy,
+            even_rows: (setup.row_step >= 1.5)
+                .then(|| BlockSize::new(block.width(), block.height() / 2))
+                .flatten(),
             source_energy: Cell::new(None),
-            source_moments: None,
+            source_moments: setup.source_moments,
         }
     }
 
@@ -161,19 +220,6 @@ impl<'a> Measurer<'a> {
     #[inline]
     pub(super) fn extent(&self) -> (usize, usize) {
         (self.block.width(), self.block.height())
-    }
-
-    /// Whole-sample and exact distortions on every `row_step`th row only
-    /// (1 or 2; blocks below 8x8 keep every row).
-    // Inlined: out of line each builder step moved the whole measurer
-    // (about 60 x86 instructions a call, five per leaf decision).
-    #[inline]
-    pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
-        let (w, h) = self.extent();
-        self.even_rows = (row_step >= 1.5)
-            .then(|| BlockSize::new(w, h / 2))
-            .flatten();
-        self
     }
 
     /// Residual statistics of `pred` against the source: over every row,
@@ -193,27 +239,6 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// This measurer with the vectors `refresh` forbids for the block made
-    /// unattractive ([`FORBIDDEN_STATS`]).
-    // Inlined: out of line each builder step moved the whole measurer
-    // (about 60 x86 instructions a call, five per leaf decision).
-    #[inline]
-    pub(crate) fn with_refresh(mut self, refresh: Option<&'a RefreshWindow>) -> Self {
-        self.refresh = refresh;
-        self
-    }
-
-    /// Predict exact candidates into `scratch`'s buffer instead of a fresh
-    /// one, and count the positions measured in it
-    /// ([`DecisionScratch::search_positions`]).
-    // Inlined: out of line each builder step moved the whole measurer
-    // (about 60 x86 instructions a call, five per leaf decision).
-    #[inline]
-    pub(crate) fn with_scratch(mut self, scratch: &'a MeasureScratch) -> Self {
-        self.scratch = Some(scratch);
-        self
-    }
-
     /// Note `count` block predictions measured, where they are counted.
     #[inline]
     fn count_positions(&self, count: u64) {
@@ -226,25 +251,6 @@ impl<'a> Measurer<'a> {
     #[inline]
     pub(crate) fn allows(&self, mv: Mv) -> bool {
         self.refresh.is_none_or(|w| w.allows(&self.block, mv))
-    }
-
-    /// Exact predictions also measure their AC energy when `on`.
-    // Inlined: out of line each builder step moved the whole measurer
-    // (about 60 x86 instructions a call, five per leaf decision).
-    #[inline]
-    pub(crate) fn with_prediction_energy(mut self, on: bool) -> Self {
-        self.energy = on;
-        self
-    }
-
-    pub(super) fn with_prediction_energy_and_rows(
-        self,
-        params: &DecisionParams,
-        source_moments: Option<&'a PreAnalysis>,
-    ) -> Self {
-        self.with_prediction_energy(params.psy_strength > 0.0)
-            .with_row_step(params.distortion_row_step)
-            .with_source_moments(source_moments)
     }
 
     /// Predict the block at `mv` into compound `i16` precision (`AV1 §7.11.3.4`).
@@ -418,16 +424,6 @@ impl<'a> Measurer<'a> {
             )
         };
         (stats, Some(energy))
-    }
-
-    /// Take the source block's AC energy from `pre`'s 8x8 moments, which
-    /// must describe exactly the source samples the block covers.
-    // Inlined: out of line each builder step moved the whole measurer
-    // (about 60 x86 instructions a call, five per leaf decision).
-    #[inline]
-    pub(crate) fn with_source_moments(mut self, pre: Option<&'a PreAnalysis>) -> Self {
-        self.source_moments = pre;
-        self
     }
 
     /// The source block's AC energy ([`crate::psy::ac_energy`]), found once

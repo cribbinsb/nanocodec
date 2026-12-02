@@ -54,7 +54,7 @@ mod measurer;
 mod ranking;
 mod refine;
 pub(crate) use measurer::{
-    Measurer, is_square_leaf, leaf_area, leaf_extent, leaf_log2_min_side, n_variance,
+    MeasureSetup, Measurer, is_square_leaf, leaf_area, leaf_extent, leaf_log2_min_side, n_variance,
     source_variance,
 };
 pub(crate) use refine::refined_vector;
@@ -287,7 +287,7 @@ pub(crate) struct DecisionScratch {
     pub(crate) evidence: FrameEvidence,
 }
 
-/// What a leaf decision's measurers share ([`Measurer::with_scratch`]).
+/// What a leaf decision's measurers share ([`MeasureSetup::scratch`]).
 #[derive(Debug, Default)]
 pub(crate) struct MeasureScratch {
     /// The exact-filter prediction of one candidate.
@@ -465,12 +465,11 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             };
         }
     }
-    let measurer = Measurer::new::<B>(dsp, source, reference, block)
-        .with_refresh(refresh)
-        .with_scratch(measure)
-        .with_prediction_energy(params.psy_strength > 0.0)
-        .with_row_step(params.distortion_row_step)
-        .with_source_moments(source_moments);
+    let setup = MeasureSetup {
+        scratch: Some(measure),
+        ..MeasureSetup::of(params, refresh, source_moments)
+    };
+    let measurer = Measurer::with_setup::<B>(dsp, source, reference, block, setup);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
@@ -993,12 +992,11 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         candidates.push(seed);
     }
     let lambda = backend.lambda() * params.lambda_scale;
-    let measurer = Measurer::new::<B>(dsp, source, reference, block)
-        .with_refresh(refresh)
-        .with_scratch(measure)
-        .with_prediction_energy(params.psy_strength > 0.0)
-        .with_row_step(params.distortion_row_step)
-        .with_source_moments(source_moments);
+    let setup = MeasureSetup {
+        scratch: Some(measure),
+        ..MeasureSetup::of(params, refresh, source_moments)
+    };
+    let measurer = Measurer::with_setup::<B>(dsp, source, reference, block, setup);
     let psy = Psy::of(params, &measurer);
     let ((mut cost, _, mut mv), mut winner_stats) = match backend.luma_filter() {
         Some(filter) => {
