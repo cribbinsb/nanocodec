@@ -557,8 +557,9 @@ impl Analyzer {
     /// reference slot (and the most recent frame) is resampled to the new
     /// size (`nc_dsp::resample`, once per switch) and its levels rebuilt, so
     /// the next frame searches against it as usual. The previous frame's
-    /// vectors no longer seed the search and the stillness history
-    /// restarts; the noise estimate carries over.
+    /// vectors no longer seed the search, and the stillness history and
+    /// the source-change measurement restart; the noise estimate carries
+    /// over.
     ///
     /// # Errors
     ///
@@ -597,6 +598,13 @@ impl Analyzer {
         if let Some(last) = self.last.as_mut() {
             last.motion = None;
         }
+        // The source-change rows and SADs are laid out on the old grid:
+        // another shape of the same area (128x256 and 256x128) would read
+        // them at the wrong places, and the kept rows have the old width.
+        // Measuring restarts, warm-up included.
+        self.source_change = Vec::new();
+        self.kept_rows = None;
+        self.source_frames = 0;
         self.still = StillTracker::new(
             width.div_ceil(preanalysis::BLOCK),
             height.div_ceil(preanalysis::BLOCK),
