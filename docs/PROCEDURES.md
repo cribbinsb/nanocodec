@@ -1591,12 +1591,15 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
   by the mean vertical gap between the two fronts over the speed range both span (BD-J at
   equal speed, negative = better), per codec and over the combined front, each with a 95 %
   bootstrap interval over clips, called FORWARD or BACK only when the interval excludes 0.
-- **Automatic (`auto`):** `tools/dev/verify_schedule.py tick` (the hourly verifier timer)
-  starts `fastfront.py auto --commit <main>` as the `nanocodec-fastfront` unit. It measures
-  main's head paired against the last whole-front build measured in main's lineage (by any
-  run, manual or auto; the first time, 0.9.0). It skips while another fast front runs, when
-  main has not moved since, and within 20 h of the last one; it raises a watchdog alert (`alerts.log`, journal tag
-  `nanocodec-alert`) on any BACK call, so a regression shows within a day. Its record:
+- **Automatic (`auto`): off since 2026-12-02.** `tools/dev/verify_schedule.py tick` (the hourly
+  verifier timer) used to start `fastfront.py auto --commit <main>` as the `nanocodec-fastfront`
+  unit once a day. It costs ~$1.48, over the signed-spend line, and a scheduled job cannot sign
+  an attestation, so the launch gate refused it every day (last run 2026-12-01). It stays off
+  until the owner approves a standing attestation for it; until then run `auto` by hand with
+  `NC_ATTEST`. `auto` measures main's head paired against the last whole-front build measured in
+  main's lineage (by any run, manual or auto; the first time, 0.9.0), skips while another fast
+  front runs, when main has not moved since, and within 20 h of the last one, and raises a
+  watchdog alert (`alerts.log`, journal tag `nanocodec-alert`) on any BACK call. Its record:
   `~/nanocodec-data/bench/fastfront/auto.json`.
 - **Size:** two builds (the build and its reference) are 17,640 encodes over both chips:
   about $1.5 and 19 min once the pools reach it (the launch gate prices the plan before any

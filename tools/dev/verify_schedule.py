@@ -22,10 +22,11 @@ one scheduler. It only orchestrates; every heavy job runs on AWS.
            halves side by side on one checkout of the head:
              x86  `tools/ci/nightly_checks.sh x86` on the build box (nc-remote);
              arm  `tools/dev/verify_arm.py` (a Graviton4 spot box).
-  front    `tools/bench/fastfront.py auto` as its own systemd unit: main's head paired
-           against the last build it measured, every codec and preset on both chips, at
-           most once in fastfront.AUTO_MIN_HOURS and only when main moved; it alerts on any
-           BACK call (owner, 2026-11-29: a regression shows within a day).
+  (front)  no longer started here (2026-12-02). The daily `tools/bench/fastfront.py auto`
+           costs ~$1.48, over the signed-spend line, and a timer cannot sign an attestation:
+           the launch gate refused it every day from 2026-12-02 and it had not run since
+           2026-12-01. Run it by hand with NC_ATTEST, or restore it here once the owner
+           approves a standing attestation for it (docs/PROCEDURES.md "Fast front").
 
 Records: run/verify-status.json holds each check's last result (pass, fail, or error: it
 could not run), the commit, the time, the log, and the last commit it passed at. A
@@ -69,7 +70,6 @@ TARGET = "main"
 NIGHTLY_HOUR_UTC = 1
 UNIT = "nanocodec-verify"
 NIGHTLY_UNIT = "nanocodec-verify-nightly"
-FRONT_UNIT = "nanocodec-fastfront"
 #: The clips ISA identity codes on x86 (preset_identity.py CLIPS) and the data the x86
 #: checks read beside the build box's anchors and other corpora. The H.264 corpus is
 #: synced (4 GB once, then only changes): the box's copy was empty on 2026-11-27, which
@@ -303,24 +303,11 @@ def summary_line() -> str:
             f"{len(nightly) - len(bad)} pass" + (f", {len(bad)} not: {' '.join(bad)}" if bad else ""))
 
 
-def start_front(head: str) -> None:
-    """The fast front's daily run as its own transient unit (fastfront.py auto decides
-    whether it is due; skipped while one runs)."""
-    if subprocess.run(["systemctl", "--user", "is-active", "--quiet", FRONT_UNIT]).returncode == 0:
-        return
-    subprocess.run(["systemd-run", "--user", "--unit", FRONT_UNIT, "--collect",
-                    f"--working-directory={REPO}", f"--setenv=PATH={os.environ['PATH']}",
-                    sys.executable, str(REPO / "tools/bench/fastfront.py"), "auto",
-                    "--commit", head], check=True)
-
-
 def tick() -> int:
-    """The timer: the nightly part when due (its own unit), the fast front's daily run (its
-    own unit), then the hourly part."""
+    """The timer: the nightly part when due (its own unit), then the hourly part."""
     head = main_head()
     if nightly_due(head):
         start_nightly()
-    start_front(head)
     return hourly()
 
 
