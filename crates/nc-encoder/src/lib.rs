@@ -111,7 +111,6 @@ mod rate_window;
 mod rd_refine;
 mod reference_error;
 mod references;
-mod refinement_gain;
 mod refresh;
 mod resolution;
 mod resolution_evidence;

@@ -990,32 +990,6 @@ fn a_burst_just_before_a_key_is_recoded_to_keep_the_keys_room() {
     assert_eq!(r.recode_quantizer((0.9 * r.settings.capacity) as u64), None);
 }
 #[test]
-fn exhausted_refinement_stops_the_level_getting_finer() {
-    let mut r = controller_with(
-        300_000,
-        &[
-            ("rate.min_refinement_gain", 0.1),
-            ("rate.level_step_scale", 1.),
-        ],
-    );
-    r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-    r.feedback(20_000);
-    let mut previous = None;
-    for i in 1..120 {
-        r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        // Nearly free inter frames whose quality never changes.
-        r.feedback(50);
-        r.observe_distortion(10.);
-        let level = r.last_inter_quantizer;
-        if r.refinement.exhausted() {
-            assert!(level >= previous, "frame {i}: {level:?} < {previous:?}");
-        }
-        previous = level;
-    }
-    assert!(r.refinement.exhausted());
-}
-
-#[test]
 fn capped_underspend_is_banked_for_at_most_one_buffer() {
     let mut r = controller_with(300_000, &[("rate.max_quality_qp", 30.)]);
     r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);

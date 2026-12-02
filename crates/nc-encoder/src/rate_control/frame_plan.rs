@@ -125,7 +125,6 @@ impl RateController {
         self.quality_floor.observe(key, hint.residual_sigma);
         let floor = self.quality_floor();
         let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
-        let (level, held) = self.hold_exhausted_refinement(key, level);
         let offset = self.frame_offset(key, layer, index, strength);
         let q = if offset == 0. {
             level
@@ -133,7 +132,7 @@ impl RateController {
             let step = self.steps[level as usize] * step_ratio(offset);
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
-        self.quality_capped = q < floor || goal < floor || held || share_capped;
+        self.quality_capped = q < floor || goal < floor || share_capped;
         let mut frame_min_q = self.frame_floor(floor, offset);
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             frame_min_q = frame_min_q.max(min_q.clamp(self.settings.min, self.settings.max));

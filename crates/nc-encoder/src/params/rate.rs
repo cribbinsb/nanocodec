@@ -370,21 +370,10 @@ param_group! {
             "the noise-relative floor's clamp on a starved stream (0.02 bits per pixel and below), as an H.264 QP",
         quality_floor_cadence: 0.0, [0.0, 1.0],
             "1 lets QP-cadence base frames go finer than the quality floor by their cadence offset (the floor bounds the inter level); 0 clamps every frame at the floor",
-        // CBR 240 f single key, PSNR-YUV / VMAF v1 BD vs 0 (lower rate at
-        // the same quality wins; the target is a ceiling): static/lowlight
-        // set H.264 -5.3/-2.8%, HEVC -16.1/-11.9%, AV1 -11.1/-7.1%
-        // (static_otw_homes390 -31..-46%, worst-1% -19..-27%); TRAIN staged
-        // proxy-6 neutral (+0.1..-0.6%; moving clips never engage it); VAL
-        // H.264 -10.1/-8.4%, HEVC -9.5/-9.2%, AV1 -5.6/-6.6%. Not tuned as a
-        // quality lever: the long-GOP check failed. With no bound on the climb,
-        // inter frames that inherit their key read as a flat slope at any QP,
-        // so the level climbs to the maximum (long_static_chirla_s024c2 1800 f
-        // at 150 kbps: 20 kbps, VMAF 92 -> 71). The default 10 is only a
-        // backstop against coding noise (owner-approved, 2026-11-14): no
-        // benchmark stream reaches it (static-noise census, 588 encodes; every
-        // preset of every codec byte-identical on the 2026-11-14 sample).
-        min_refinement_gain: 0.0, [0.0, 1.0],
-            "rate control quality ceiling: luma PSNR (dB) per finer QP below which inter frames stop getting finer, measured online over the cadence (0 = off): higher underspends sooner on content whose quality has stopped improving",
+        // `rate.max_quality_qp`'s default 10 is only a backstop against
+        // coding noise (owner-approved, 2026-11-14): no benchmark stream
+        // reaches it (static-noise census, 588 encodes; every preset of every
+        // codec byte-identical on the 2026-11-14 sample).
         // CBR flicker set (3 lowlight, bodycam, crowd, pan; 150 f), J_real
         // vs 1: AV1 -0.1%, H.264 -0.0%, HEVC -0.3%, no guard tripped; mean
         // |dPSNR| -0.03..-0.05 dB (bodycam -0.10..-0.16), bodycam worst-1%

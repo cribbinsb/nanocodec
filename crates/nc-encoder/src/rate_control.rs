@@ -23,7 +23,6 @@ use crate::period_ledger::fixed_camera;
 use crate::qp_cadence::{CadenceRole, LayerLadder, MotionHint, QpCadence};
 use crate::quality_cap::QualityFloor;
 use crate::rate_window::WindowLedger;
-use crate::refinement_gain::RefinementGain;
 use crate::skip_budget::SkipBudget;
 use crate::still_rate::StillRate;
 use crate::still_refine::KeyQuality;
@@ -609,10 +608,6 @@ impl Complexity {
         if n.is_finite() { n.max(1.) } else { 1. }
     }
 }
-/// Inter frames between one-quantizer climbs while refinement is
-/// exhausted: a quarter of the gain window, so the slope can respond to
-/// each climb before the next.
-const CAP_STEP_FRAMES: u32 = 8;
 /// Weight of a frame's residual noise in its running estimate (as the
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
 /// analysis of their own, keep the estimate of the frames before them.
@@ -794,10 +789,6 @@ pub(crate) struct RateController {
     /// The least cadence strength the structure set for the next frame
     /// (`set_cadence_depth`).
     cadence_depth: Option<f64>,
-    /// Whether finer inter frames still buy quality (`rate.min_refinement_gain`).
-    refinement: RefinementGain,
-    /// Consecutive inter frames held by `hold_exhausted_refinement`.
-    cap_frames: u32,
     seed: u32,
     /// Complexity hint of each model slot's last update (scene detection).
     model_hint: [f64; MODEL_CLASSES],
@@ -1042,8 +1033,6 @@ impl RateController {
             quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
             quality_capped: false,
             cadence_depth: None,
-            refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
-            cap_frames: 0,
             seed: q,
             model: [None; MODEL_CLASSES],
             relearn: [false; MODEL_CLASSES],

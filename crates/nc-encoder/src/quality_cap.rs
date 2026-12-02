@@ -3,10 +3,9 @@
 //!
 //! The target bitrate is a ceiling, not a rate to hit (owner decision, 2026-11-08:
 //! "a max quality is appropriate, we don't want to waste bits encoding
-//! noise"). Two mechanisms stop spending: this absolute floor,
+//! noise"). This absolute floor stops spending:
 //! `rate.max_quality_qp` (the H.264 QP of the same pixel-domain step, so one
-//! setting serves every codec), and the measured refinement gain
-//! (`refinement_gain.rs`). Frames they hold underspend; `RateController`
+//! setting serves every codec). Frames it holds underspend; `RateController`
 //! forgives that underspend beyond one buffer so it is never banked for a
 //! later burst. A third, `rate.noise_floor_scale` ([`NoiseFloor`]), sets the
 //! floor relative to the temporal noise of the still part of the picture,

@@ -17,8 +17,8 @@ use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 
+use crate::block_error::luma_mse;
 use crate::references::ReferencePool;
-use crate::refinement_gain::luma_mse;
 use crate::reuse::CodedFrame;
 use crate::second_reference::SecondReference;
 use crate::structure::FrameReferences;

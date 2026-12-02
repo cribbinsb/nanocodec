@@ -4,11 +4,10 @@
 
 use super::key_budget::ToldToKey;
 use super::{
-    CAP_STEP_FRAMES, Complexity, INTER_MODEL, KEY_MODEL, LayerShare, RateController,
-    STILL_AVERAGE_SECONDS,
+    Complexity, INTER_MODEL, KEY_MODEL, LayerShare, RateController, STILL_AVERAGE_SECONDS,
 };
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::{CadenceRole, step_ratio};
 use crate::still_refine::KEY_RUN_UP_FRAMES;
 
 impl RateController {
@@ -139,30 +138,6 @@ impl RateController {
         })
     }
 
-    /// While finer inter frames no longer buy quality
-    /// (`RefinementGain::exhausted`), keep the inter level from getting
-    /// finer than the previous one and coarsen it by one quantizer every
-    /// `CAP_STEP_FRAMES` frames; the hold ends as soon as the measured gain
-    /// returns. Returns the level and whether the hold raised it.
-    pub(super) fn hold_exhausted_refinement(&mut self, key: bool, level: u32) -> (u32, bool) {
-        if key {
-            self.refinement.reset();
-            self.cap_frames = 0;
-            return (level, false);
-        }
-        let Some(previous) = self
-            .last_inter_quantizer
-            .filter(|_| self.refinement.exhausted())
-        else {
-            self.cap_frames = 0;
-            return (level, false);
-        };
-        self.cap_frames += 1;
-        let climb = u32::from(self.cap_frames.is_multiple_of(CAP_STEP_FRAMES));
-        let held = (previous + climb).min(self.settings.max);
-        (level.max(held), held > level)
-    }
-
     /// The inter level quantizer of the latest inter frame (`None` before
     /// the first): the quantizer the frames around a key are coded at.
     pub fn inter_level(&self) -> Option<u32> {
@@ -191,8 +166,8 @@ impl RateController {
     }
 
     /// Whether the encoder should report the luma distortion of the frame
-    /// just coded (`observe_distortion`): every frame for the refinement
-    /// gain and the quiet run-up; else, for `rate.key_quality_match`, keys
+    /// just coded (`observe_distortion`): every frame for the quiet
+    /// run-up; else, for `rate.key_quality_match`, keys
     /// and the [`KEY_RUN_UP_FRAMES`] before a scheduled key, all its match
     /// reads. Without that the presets that turn the quiet run-up off
     /// planned their keys at the last inter level alone, which on a still
@@ -208,7 +183,7 @@ impl RateController {
                     .key_schedule
                     .frames_to_key
                     .is_some_and(|frames| frames <= KEY_RUN_UP_FRAMES));
-        (self.refinement.enabled() && !self.last_key) || self.still.quiets() || run_up
+        self.still.quiets() || run_up
     }
 
     /// The share (0..=1) of the frame just coded that the noise skip took,
@@ -221,14 +196,10 @@ impl RateController {
         }
     }
 
-    /// The luma mean squared error of the frame just coded, for the
-    /// refinement-gain measure of the quality cap.
+    /// The luma mean squared error of the frame just coded, for the key's
+    /// quality match.
     pub fn observe_distortion(&mut self, mse: f64) {
         self.key_quality.observe(self.last_key, mse);
-        if !self.last_key && self.refinement.enabled() {
-            let qp_units = QP_UNITS_PER_OCTAVE * self.steps[self.current as usize].log2();
-            self.refinement.observe(qp_units, mse);
-        }
     }
 
     /// Finest quantizer the quality cap allows the next frame

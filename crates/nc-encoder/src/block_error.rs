@@ -1,9 +1,14 @@
 //! Squared error of a block, and how it spreads over the block's
 //! quadrants: the distortion terms every backend's RD trials and
-//! transform-split gates use (shared `Dsp::variance` kernels).
+//! transform-split gates use (shared `Dsp::variance` kernels); and a coded
+//! frame's luma mean squared error (the inheritance measure and key quality
+//! match read it).
 
-use nc_common::{Picture, PlaneIndex, PlaneView, Source};
+use nc_common::{Picture, PlaneIndex, PlaneView, SOURCE_BAND, Source, SourceFetch};
 use nc_dsp::{BlockSize, Dsp};
+
+/// Square block over which [`luma_mse`] sums squared errors.
+const MSE_BLOCK: usize = 8;
 
 /// Squared error between `source` and `recon` over the `n`-square block of
 /// `plane` at `(x, y)` (inside both pictures).
@@ -53,4 +58,33 @@ pub fn quadrant_sse(dsp: &Dsp, a: &PlaneView<'_>, b: &PlaneView<'_>, n: usize) -
             .expect("quadrant inside the block");
         u64::from(dsp.variance(size, &a, &b).sse)
     })
+}
+
+/// Luma mean squared error over the whole 8×8 cells of the coded area.
+pub(crate) fn luma_mse(
+    dsp: &Dsp,
+    source: &mut SourceFetch<'_>,
+    recon: &Picture,
+    width: usize,
+    height: usize,
+) -> f64 {
+    let (width, height) = (
+        width / MSE_BLOCK * MSE_BLOCK,
+        height / MSE_BLOCK * MSE_BLOCK,
+    );
+    if width == 0 || height == 0 {
+        return 0.;
+    }
+    let recon = recon.plane(PlaneIndex::Y).view();
+    // Band by band: only a band past the input's edge is copied (integer
+    // sums, the whole area's).
+    let mut sse = 0;
+    for top in (0..height).step_by(SOURCE_BAND) {
+        let rows = top..(top + SOURCE_BAND).min(height);
+        let rec = recon
+            .sub_view(0, top, width, rows.len())
+            .expect("inside the recon");
+        sse += dsp.sse(&source.fetch_luma(0..width, rows), &rec);
+    }
+    sse as f64 / (width * height) as f64
 }
