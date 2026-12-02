@@ -61,13 +61,14 @@ impl PersistenceTracker {
             let fresh = self.cols != fine.cols() || self.error.len() != fine.cells().len();
             self.cols = fine.cols();
             let sample_error = |sad: u32| (f64::from(sad) / CELL_SAMPLES).max(MIN_ERROR);
-            let sads: Vec<u32> = motion.scene_blocks(pre).iter().map(|b| b.sad).collect();
+            let scene = motion.scene_blocks(pre);
             if fresh {
                 self.error.clear();
-                self.error.extend(sads.iter().map(|&sad| sample_error(sad)));
+                self.error.extend(scene.iter().map(|b| sample_error(b.sad)));
             } else {
-                for (average, &sad) in self.error.iter_mut().zip(&sads) {
-                    *average = self.memory * *average + (1. - self.memory) * sample_error(sad);
+                for (average, block) in self.error.iter_mut().zip(scene.iter()) {
+                    *average =
+                        self.memory * *average + (1. - self.memory) * sample_error(block.sad);
                 }
             }
         }

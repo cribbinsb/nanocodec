@@ -204,33 +204,50 @@ impl MotionAnalysis {
     /// 720p, AV1 medium 500 kbps: 27 % zero vectors against 96 % on the
     /// source). The per-block readers fitted on source matches (first-key
     /// refinement, base MC concentration, persistence) read these.
-    /// Against a source frame, the field as it is.
+    /// Against a source frame, the field as it is. A view: each block is
+    /// corrected as it is read, nothing is copied.
     #[must_use]
-    pub fn scene_blocks(&self, pre: &PreAnalysis) -> Vec<MotionBlock> {
-        let allowance = (self.reference_error * (BLOCK * BLOCK) as f32) as u32;
-        let zero_sads = pre.blocks.cells();
-        self.fine
-            .cells()
-            .iter()
-            .enumerate()
-            .map(|(cell, block)| {
-                let zero = zero_sads
-                    .get(cell)
-                    .and_then(nc_dsp::AnalysisBlock::sad_prev)
-                    .map(u32::from)
-                    .filter(|_| allowance > 0);
-                match zero {
-                    Some(zero) if zero <= block.sad + allowance => MotionBlock {
-                        mv: Mv::ZERO,
-                        sad: zero.saturating_sub(allowance),
-                    },
-                    _ => MotionBlock {
-                        mv: block.mv,
-                        sad: block.sad.saturating_sub(allowance),
-                    },
-                }
-            })
-            .collect()
+    pub fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> SceneBlocks<'a> {
+        SceneBlocks {
+            fine: self.fine.cells(),
+            zero: pre.blocks.cells(),
+            allowance: (self.reference_error * (BLOCK * BLOCK) as f32) as u32,
+        }
+    }
+
+    /// [`MotionAnalysis::frame_sample`] as it is read, without collecting
+    /// it.
+    #[must_use]
+    pub fn frame_sample_blocks<'a>(
+        &'a self,
+        pre: &'a PreAnalysis,
+    ) -> Option<impl Iterator<Item = (usize, MotionBlock)> + 'a> {
+        let sampled = pre
+            .sampled
+            .as_ref()
+            .filter(|s| s.cols == self.fine.cols())?;
+        let (cells, cols) = (self.fine.cells(), sampled.cols);
+        Some(
+            sampled
+                .sads
+                .chunks_exact(cols)
+                .enumerate()
+                .map_while(move |(k, sources)| {
+                    let start = (sampled.phase + k * sampled.period) * cols;
+                    cells
+                        .get(start..start + cols)
+                        .map(|row| (start, row, sources))
+                })
+                .flat_map(|(start, row, sources)| {
+                    row.iter()
+                        .zip(sources)
+                        .enumerate()
+                        .map(move |(i, (block, &source))| {
+                            let sad = block.sad.min(u32::from(source));
+                            (start + i, MotionBlock { mv: block.mv, sad })
+                        })
+                }),
+        )
     }
 
     /// The frame-level sample of the scene's own matches against the
@@ -245,28 +262,7 @@ impl MotionAnalysis {
     /// the field's sampled rows (`sample`) as they are.
     #[must_use]
     pub fn frame_sample(&self, pre: &PreAnalysis) -> Option<Vec<(usize, MotionBlock)>> {
-        let sampled = pre
-            .sampled
-            .as_ref()
-            .filter(|s| s.cols == self.fine.cols())?;
-        let (cells, cols) = (self.fine.cells(), sampled.cols);
-        let mut sample = Vec::with_capacity(sampled.sads.len());
-        for (k, sources) in sampled.sads.chunks_exact(cols).enumerate() {
-            let start = (sampled.phase + k * sampled.period) * cols;
-            let Some(row) = cells.get(start..start + cols) else {
-                break;
-            };
-            sample.extend(
-                row.iter()
-                    .zip(sources)
-                    .enumerate()
-                    .map(|(i, (block, &source))| {
-                        let sad = block.sad.min(u32::from(source));
-                        (start + i, MotionBlock { mv: block.mv, sad })
-                    }),
-            );
-        }
-        Some(sample)
+        self.frame_sample_blocks(pre).map(Iterator::collect)
     }
 
     /// The motion-compensated residual per sample of the scene: over
@@ -275,11 +271,13 @@ impl MotionAnalysis {
     /// gate reads it.
     #[must_use]
     pub fn scene_residual_per_sample(&self, pre: &PreAnalysis) -> f32 {
-        let Some(sample) = self.frame_sample(pre) else {
+        let Some(sample) = self.frame_sample_blocks(pre) else {
             return self.residual_per_sample();
         };
-        let total: u64 = sample.iter().map(|(_, block)| u64::from(block.sad)).sum();
-        total as f32 / (sample.len().max(1) * BLOCK * BLOCK) as f32
+        let (total, count) = sample.fold((0u64, 0usize), |(total, count), (_, block)| {
+            (total + u64::from(block.sad), count + 1)
+        });
+        total as f32 / (count.max(1) * BLOCK * BLOCK) as f32
     }
 
     /// Mean over superblocks of the summed best 8x8 SADs (SVT's
@@ -293,6 +291,65 @@ impl MotionAnalysis {
             .map(|stats| u64::from(stats.me_dist[0]))
             .sum();
         total as f32 / self.sample.count(&self.sb, SB).max(1) as f32
+    }
+}
+
+/// The 8x8 field as the scene has it ([`MotionAnalysis::scene_blocks`]),
+/// read block by block.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneBlocks<'a> {
+    fine: &'a [MotionBlock],
+    zero: &'a [preanalysis::BlockStats],
+    /// The reference's expected coding error per block (0 against a source
+    /// frame: the field is read as it is).
+    allowance: u32,
+}
+
+impl SceneBlocks<'_> {
+    /// Blocks in the field.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.fine.len()
+    }
+
+    /// Whether the field is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.fine.is_empty()
+    }
+
+    /// Block `cell` (raster index on the field).
+    ///
+    /// # Panics
+    ///
+    /// If `cell` is outside the field.
+    #[must_use]
+    pub fn get(&self, cell: usize) -> MotionBlock {
+        let block = self.fine[cell];
+        if self.allowance == 0 {
+            return block;
+        }
+        let allowance = self.allowance;
+        let zero = self
+            .zero
+            .get(cell)
+            .and_then(nc_dsp::AnalysisBlock::sad_prev)
+            .map(u32::from);
+        match zero {
+            Some(zero) if zero <= block.sad + allowance => MotionBlock {
+                mv: Mv::ZERO,
+                sad: zero.saturating_sub(allowance),
+            },
+            _ => MotionBlock {
+                mv: block.mv,
+                sad: block.sad.saturating_sub(allowance),
+            },
+        }
+    }
+
+    /// Every block, in raster order.
+    pub fn iter(&self) -> impl Iterator<Item = MotionBlock> + '_ {
+        (0..self.fine.len()).map(|cell| self.get(cell))
     }
 }
 

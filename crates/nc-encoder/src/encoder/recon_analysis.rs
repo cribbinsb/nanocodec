@@ -13,7 +13,7 @@
 //!   high-quality step; the per-block readers fitted on source matches take
 //!   it out (`MotionAnalysis::scene_blocks`).
 
-use nc_analysis::preanalysis::{BLOCK, PreAnalysis};
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures,
     ReferenceSource,
@@ -150,9 +150,9 @@ pub(crate) fn temporal_noise(
     pre: Option<&PreAnalysis>,
 ) -> Option<f64> {
     let motion = motion?;
-    match pre.and_then(|pre| motion.frame_sample(pre)) {
-        Some(sample) => residual_sigma(&sample.into_iter().map(|(_, b)| b).collect::<Vec<_>>()),
-        None => residual_sigma(&motion.sample.slice(&motion.fine, BLOCK)),
+    match pre.and_then(|pre| motion.frame_sample_blocks(pre)) {
+        Some(sample) => residual_sigma(sample.map(|(_, block)| block)),
+        None => residual_sigma(motion.sampled_fine().copied()),
     }
 }
 

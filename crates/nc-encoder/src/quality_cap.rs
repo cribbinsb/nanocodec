@@ -179,13 +179,14 @@ impl NoiseFloor {
 /// flicker of textured areas (`static_otw_homes390` 1.7, `lowlight_pp22_004`
 /// 0.9, `static_cam22` 0.1). `None` when too few blocks are still to tell.
 /// `fine` is the 8x8 field's blocks: the whole frame or its sampled rows.
-pub(crate) fn residual_sigma(fine: &[MotionBlock]) -> Option<f64> {
+pub(crate) fn residual_sigma(fine: impl Iterator<Item = MotionBlock>) -> Option<f64> {
+    let mut blocks = 0usize;
     let mut sads: Vec<u32> = fine
-        .iter()
+        .inspect(|_| blocks += 1)
         .filter(|b| b.mv == Mv::ZERO)
         .map(|b| b.sad)
         .collect();
-    if sads.is_empty() || (sads.len() as f64) < MIN_STILL_FRACTION * fine.len() as f64 {
+    if sads.is_empty() || (sads.len() as f64) < MIN_STILL_FRACTION * blocks as f64 {
         return None;
     }
     let middle = sads.len() / 2;
@@ -275,9 +276,9 @@ mod tests {
         };
         let mut cells = vec![still; 30];
         cells.extend(vec![moving; 70]);
-        let sigma = residual_sigma(&cells).unwrap();
+        let sigma = residual_sigma(cells.into_iter()).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
         let few = vec![moving; 10];
-        assert!(residual_sigma(&few).is_none());
+        assert!(residual_sigma(few.into_iter()).is_none());
     }
 }

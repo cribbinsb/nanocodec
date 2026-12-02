@@ -44,7 +44,7 @@ pub mod still;
 
 pub use analyzer::{
     Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
-    ReferenceSource, Stage, StageTimer,
+    ReferenceSource, SceneBlocks, Stage, StageTimer,
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
