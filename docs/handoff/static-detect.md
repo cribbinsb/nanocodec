@@ -208,3 +208,119 @@ What is known:
   (`recon_error_step`: first-key refinement, base MC concentration, persistence) and the
   search vectors/SADs measured against the reconstruction. Next step if resumed: meva CBR
   1200 with `recon_error_step` 0 vs 0.15, then per-frame QP/residual on frames 65-125.
+
+## Against the reconstruction: diagnosis, the measured error grid, and what is next (recon-others, 2026-12-02)
+
+State on main: `analysis.recon_reference` is on at AV1 fast and medium only. Each reference's
+coding error is measured per 8x8 block (a16f6825a, live in real encodes since 4b094f6ab) but
+**no reader uses it yet**; the two step settings (`analysis.recon_static_step` 0.15,
+`analysis.recon_error_step` 0.10, engine defaults since a303ef8e5) still do the work. The
+reader switch that would replace them is built and measured on branch `work/recon-land`
+(23a3dd463, two commits) and was **not landed**: it fails the adoption screen at AV1 medium.
+
+### Diagnosis (all measured on main 4a8ed26ef unless said)
+
+- The parked VVC / AV2 medium results (+7.54 / +5.69, dJ +6.2 / +5.2 %) were run with
+  `recon_reference=1` alone; both steps were 0 in the engine then. With the steps: VVC medium
+  dJ +0.39 % dInstr +3.0 %, AV2 medium +0.75 % / +0.64 %, VP9 medium +1.89 % / +3.6 % (fast
+  loop, 12 DEV clips, instructions).
+- At fixed QP, recon on is neutral and cheaper (VVC, AV2, AV1; chad and meva: luma PSNR within
+  0.04 dB, bytes within 0.5 %, instructions -1.3..-7.9 %). The losses are in CBR: frame-level
+  readers and the block statistics they read, not the block decisions.
+- AV1 slow, chad 720p 500 kbps: the first cadence refresh (frame 8) first-codes 391 kbit with
+  source analysis, 139 kbit with recon; 352 kbit with `layers.propagation=0`, 348 kbit with
+  the error step at 0.2. Layer propagation reads `scene_blocks`, whose uniform allowance (a
+  share of the step) is far below a still textured block's real coding error, so the block
+  reads as not reused and is coded coarse. With propagation off on both sides AV1 slow is fast
+  loop BETTER (dJ -0.37 %, dInstr -0.88 %); propagation is on exactly where recon lost (AV1
+  faster / slow / slower, VVC and AV2 medium) and off where it was adopted.
+- The rate hint against the reconstruction is flat (~330k on chad where the source reads
+  30-240k) and the compensable share reads 0.15 flat where the source reads 0.33-0.47.
+
+### The grid (`nc_analysis::reference_error`)
+
+`E = SAD(reconstruction, its own source)` per 8x8 block as four 4x4 quarter SADs, over the
+rows pre-analysis reads, measured strip by strip in the row filter pass
+(`nc_encoder::reference_error::ErrorPass`) and carried with the reconstruction into its slots.
+`PreAnalysis::corrected_sad` / `reference_sad`, `Analyzer::reference_error(slot)`,
+`Encoder::reference_error(slot)`; end-to-end test `crates/nc-cli/tests/reference_error.rs`
+(six codecs; flat, re-coded, two layers, held repeats).
+
+- **Real cost** (instructions, identical streams, a16f6825a against 4b094f6ab, recon on,
+  chad 720p / meva 360p): AV1 fast +0.73 % / +0.73 % (494k / 169k per frame), AV1 medium
+  +0.54 % / +0.36 %, H.264 veryfast +0.62 % / +1.09 %. **Main pays this at AV1 fast and medium
+  today for a grid nothing reads**: either a reader lands or the measurement should be
+  switched off until one does.
+- The first landing measured nothing in real encodes (the encoder asked an analyzer that is
+  moved out of it while a frame is coded); only the end-to-end test catches that.
+
+### The reader switch (`work/recon-land`, not landed)
+
+`reference_error::without_error(sad, error) = sqrt(sad^2 - error^2)`; `PreAnalysis::blocks`
+(`sad_prev`, the static flag) hold the corrected change with `reference_sad` keeping the SAD
+as measured; `scene_blocks` reads a best match less the largest E it covers; the H.264
+lead's gates (recon-h264 f4398c61e, adapted); both steps and `ReconSettings` deleted.
+
+- Quadrature, not `SAD - E` (the triangle-inequality floor): luma PSNR, AV1 fast, source
+  analysis / floor / quadrature: ducks 720p 1200 kbps 23.70 / 23.51 / 23.69 dB, meva 360p
+  500 kbps 37.23 / 37.20 / 37.31, chad 27.83 / 27.84 / 27.89.
+- Fast loop against main 95b977dba: AV1 medium dJ -0.11 %, dInstr +0.76 %, score -0.01
+  [-0.69, +0.62]; fast dJ -0.21 %, dInstr +1.84 %, score +0.07 [-0.64, +0.86]. Recon on
+  against off, with a since-removed compensable correction: AV1 slow dJ -0.57 %, dInstr
+  +5.0 %, score -0.16; faster dJ +0.66 %, dInstr +5.6 %, score +3.06.
+- **Adoption screen** (`nceval.quick --local --unify`, 16 clips, timed): AV1 medium **DOES
+  NOT IMPROVE**: dJ -0.08 %, dCPU +3.91 %, score +0.47 [-0.09, +1.06]. The fast arm was
+  stopped unfinished. static_recovery 13 passed; preset_identity 369/387, only AV1 medium and
+  fast changing.
+- **Why it costs CPU.** On a still block `S^2 = E^2 + n^2 + 2<e, n>` (e the reference's
+  error, n the source's own change). The cross term does not vanish over 16 or 64 samples;
+  once E is several times n, `sqrt(S^2 - E^2)` is dominated by it: about half the still
+  blocks read 0 and the rest read well above the noise-relative static limit, so they are
+  searched and split. The step-relative floor used to hide them. Measured: aboda 640x480 AV1
+  fast, instructions against main with the steps +11.4 % at 300 kbps and +2.6 % at 800 kbps,
+  with the source's static share unchanged (0.83) and luma PSNR level or better. (The block
+  count behind this reading was not taken.) The static flag's chroma test, which still reads
+  chroma against the reconstruction, is a smaller part (chad AV1 fast 11.27 G -> 10.78 G
+  instructions with it ignored; source analysis 8.95 G).
+- **Never take E out of a searched minimum** to form a ratio with the zero vector's: the best
+  match is the least of many SADs that hold the error, so it is biased below E. A compensable
+  share built that way read 0.73-0.85 on chad (source 0.33-0.42), mean qindex 189 against
+  197, +26 % instructions, and was removed.
+- Sound on their own, if wanted before the redesign: `without_error` with `scene_blocks` at
+  the matched position (fixes the propagation mechanism above), and the lead's gates.
+
+### Plan (owner's design; recon-hevc is building the first piece)
+
+The static flag, static share, rate hint and the other zero-vector readers read the
+**half-level source change**: each slot already keeps the half and quarter level of its
+reference's *input* (the coded frame's own pyramid is swapped into the slot), so
+SAD(half-level input, half-level slot) is the source's own change for every block, every
+frame, at any reference distance, with no coding error in it. Test first, per temporal
+structure (flat, L1T2, L1T3, adaptive switches, disposable frames, second reference, held
+frames, keys, intra refresh, resize, spatial layers), six codecs, failing on an off-by-one
+slot mapping; a slot whose levels were built from the reconstruction (a frame that skipped
+its pyramid) must be flagged, never read as source. Then delete the two steps. The grid then
+serves only a moving block's matched SAD, or goes (which removes its cost).
+
+### Per codec: what is still wrong on main, and the clips that show it
+
+All with recon on and the steps (0.15 / 0.10); fast loop, dJ per clip against recon off:
+
+| codec, rung | result | clips | readers |
+|---|---|---|---|
+| AV1 slow | dJ +0.71 %, dInstr +0.99 %, score +0.79 | drone_rounda c004 +3.9 %, meva_school +3.9 %, chad_4_109 +2.7 %, c001 +2.1 %; chirla dInstr +13 % | layer propagation through `scene_blocks`' uniform allowance |
+| AV1 faster (layered) | dJ +1.18 %, dInstr +1.38 %, score +1.77 | chad +5.2 %, c004 +3.8 %, meva +2.4 % (dInstr +13 %), c001 +2.3 % | propagation; the layer gate's static share and compensable share (not separated) |
+| AV1 veryfast, slower | not re-measured today | | as faster / slow |
+| AV1 medium (shipped on) | recon off is dJ +0.21 % worse overall | chad loses 2.1 % with recon on, c004 1.5 %, ducks 1.6 % | rate hint, compensable share |
+| VVC medium | dJ +0.39 %, dInstr +3.0 %, score +0.94 | chad +5.7 %, c001 +1.2 %; meva dInstr +12.5 %, chirla +8.3 % | propagation (on), compensable share 0.15 flat, static flag (CPU) |
+| AV2 medium | dJ +0.75 %, dInstr +0.64 %, score +0.83 | meva +6.3 % (dInstr +12 %), chad +3.8 %, c004 +1.9 % | propagation (on), static flag |
+| VP9 medium | dJ +1.89 %, dInstr +3.6 %, score +2.49 | meva +10.2 % (dInstr +26 %), c004 +5.6 %, c001 +3.8 %, ducks +3.0 % | propagation is off here: not traced; start with the static flag and the hint on meva |
+
+Readers still reading SADs that hold the reference's error on main: the static flag (with
+its step floor) and its chroma test; `scene_blocks`' allowance (propagation, persistence,
+AQ's motion terms); the rate hint and AQ activity (`sad_prev`); the compensable share; the
+motion search's zero-vector gates, full-pel window exit and quadrant threshold; the temporal
+noise of the rate log.
+
+Tools used: `nceval.quick --fast-loop` / `--local`, the encoder's `--rate-log` and
+`--sse-log`, `perf stat` instructions. Looks at single clips are looks, not verdicts.
