@@ -192,13 +192,21 @@ impl<B: CodecBackend> Encoder<B> {
             (self.unseen_frames(), None),
         );
         let reach = self.superblock_reach();
+        // As `code_picture`: the whole input once where every fetch is it.
+        let every_fetch = source.every_fetch();
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 let node = Block::square(x, y, sb_log2);
-                let superblock = superblock_source(&mut *source, &node, reach);
+                let fetched;
+                let superblock = if let Some(whole) = &every_fetch {
+                    whole
+                } else {
+                    fetched = superblock_source(&mut *source, &node, reach);
+                    &fetched
+                };
                 let pictures = FramePictures {
-                    source: &superblock,
+                    source: superblock,
                     reference,
                     secondary,
                     recon: &mut *recon,

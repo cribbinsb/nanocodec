@@ -150,6 +150,21 @@ impl<'a> SourceFetch<'a> {
         self.coded
     }
 
+    /// The source every fetch hands out whatever its (nonempty) area, if
+    /// there is one: a whole source, or a planar frame at the coded size
+    /// (every clipped area then lies inside it and is read in place). A
+    /// caller that fetches once per small area (H.264: every macroblock)
+    /// takes it once instead.
+    #[must_use]
+    pub fn every_fetch(&self) -> Option<Source<'a>> {
+        match &self.input {
+            Input::Whole(source) => Some(*source),
+            Input::Frame {
+                frame, resident, ..
+            } => resident.filter(|_| self.coded == (frame.width(), frame.height())),
+        }
+    }
+
     /// The source of luma columns `x` and rows `y` (frame coordinates,
     /// clipped to the coded size; chroma: the samples they cover), for a
     /// superblock with the margin its readers need. Each plane holds at
@@ -567,6 +582,42 @@ mod tests {
                 "plane {i:?} in place"
             );
         }
+    }
+
+    /// A planar frame at the coded size hands out its whole planes for every
+    /// area, as every fetch does; a larger coded size or NV12 does not.
+    #[test]
+    fn every_fetch_is_the_whole_input_only_at_the_coded_size() {
+        let p = picture(128, 72);
+        let mut buffers = SourceBuffers::new();
+        let mut fetch = SourceFetch::new(
+            RawFrame::from_picture(&p),
+            (128, 72),
+            &mut buffers,
+            &deinterleave,
+        );
+        let whole = fetch.every_fetch().expect("planar at the coded size");
+        let fetched = fetch.fetch(112..128, 56..72);
+        for i in PlaneIndex::ALL {
+            assert_eq!(
+                whole.plane(i).view().data().as_ptr(),
+                fetched.plane(i).view().data().as_ptr(),
+                "plane {i:?}"
+            );
+        }
+        let mut buffers = SourceBuffers::new();
+        let larger = SourceFetch::new(
+            RawFrame::from_picture(&p),
+            (128, 80),
+            &mut buffers,
+            &deinterleave,
+        );
+        assert!(larger.every_fetch().is_none());
+        let packed = nv12(&p);
+        let frame = RawFrame::packed_nv12(&packed, 128, 72).unwrap();
+        let mut buffers = SourceBuffers::new();
+        let nv12 = SourceFetch::new(frame, (128, 72), &mut buffers, &deinterleave);
+        assert!(nv12.every_fetch().is_none());
     }
 
     #[test]

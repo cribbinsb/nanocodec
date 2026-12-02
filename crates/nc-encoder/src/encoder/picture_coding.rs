@@ -316,6 +316,10 @@ impl<B: CodecBackend> Encoder<B> {
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
         let mut coded_light = false;
+        // The source when every fetch is the whole input (no copy, the
+        // common case): taken once, not per superblock, which for H.264's
+        // macroblock superblocks was ~100 instructions per macroblock.
+        let every_fetch = frame_source.every_fetch();
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -330,9 +334,14 @@ impl<B: CodecBackend> Encoder<B> {
                         light_params.map_or(regular_decision, |p| p.decision);
                     self.backend.use_light_params(coded_light);
                 }
-                let reach = self.superblock_reach();
-                let superblock = superblock_source(&mut *frame_source, &sb, reach);
-                let coded_source = &superblock;
+                let fetched;
+                let coded_source = if let Some(source) = &every_fetch {
+                    source
+                } else {
+                    let reach = self.superblock_reach();
+                    fetched = superblock_source(&mut *frame_source, &sb, reach);
+                    &fetched
+                };
                 if let (Some(runs), Some(frame)) = (skip_runs.as_mut(), inter) {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                     if self.joins_skip_run(&sb, frame, (coded_source, reference), (runs, &run)) {
