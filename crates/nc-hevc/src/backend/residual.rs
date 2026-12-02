@@ -13,7 +13,7 @@ use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::scan::{Scan, ScanKind, coded_sub_blocks_counted};
 use crate::syntax::{MAX_TUS, PlaneResidual};
 use crate::transform::inverse_dc;
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, HevcForwardStaging, HevcScaling, HevcTransform, Residual16};
 use nc_encoder::{Block, CodecBackend, CodedGroups, QuantParams, TrellisSettings};
 use std::cell::RefCell;
@@ -79,7 +79,7 @@ impl HevcBackend {
         y: usize,
         n: usize,
         (pred, pred_stride): (&[u8], usize),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         predicted: Predicted,
         scan: ScanKind,
@@ -90,8 +90,7 @@ impl HevcBackend {
         let quantization = &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)]
             .transforms[usize::from(intra)][usize::from(log2 - 2)];
         let size = BlockSize::new(n, n).expect("transform sizes 4..32");
-        let src = source.plane(plane).view();
-        let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
+        let src_block = source.plane(plane).block(x, y, n, n);
         let pred_block =
             PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
         // Most blocks are proven zero by the SAD bound below, so the SAD is

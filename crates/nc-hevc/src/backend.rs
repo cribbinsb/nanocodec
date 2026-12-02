@@ -1651,6 +1651,7 @@ mod mixed_transform_tests {
                 }
             }
         }
+        let source = nc_common::Source::from(&source);
         let block = Block::square(0, 0, 6);
         let positions = backend.inter_transform_units(&block, &source);
         assert_eq!(
@@ -1952,6 +1953,7 @@ mod early_merge_tests {
                 nc_dsp::Variance { sse: 0, sum: 0 },
                 100.0
             ));
+            let source = nc_common::Source::from(&source);
             backend.encode_inter_cu(&block, Mv::ZERO, &source, &reference, &mut recon);
             assert!(backend.early_merge.is_none());
             let Some(Item::Cu(cu)) = backend.items.last() else {

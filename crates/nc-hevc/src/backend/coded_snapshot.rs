@@ -21,7 +21,7 @@
 //! own syntax at the slice's initial context states (as every rate estimate
 //! of the backend's own trials).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use nc_encoder::trial_pixels::TrialPixels;
 
@@ -176,7 +176,7 @@ impl HevcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f32 {
         self.coded_parts(block, first, source, recon).cost()
@@ -257,7 +257,7 @@ impl HevcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let mut contexts = self.contexts.clone();

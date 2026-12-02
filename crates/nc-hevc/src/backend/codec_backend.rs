@@ -406,7 +406,6 @@ impl CodecBackend for HevcBackend {
         block: &Block,
         pair: (Mv, ReferenceChoice),
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.price_pair(source, references, block, pair)
     }
 
@@ -427,7 +426,6 @@ impl CodecBackend for HevcBackend {
         secondary_reference: &Picture,
         recon: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         let (second_mv, l1_ref) = match decision.reference {
             ReferenceChoice::PrimaryPair { second_mv } => (second_mv, 0),
             ReferenceChoice::Compound { secondary_mv } => (secondary_mv, 1),
@@ -592,7 +590,6 @@ impl CodecBackend for HevcBackend {
     }
 
     fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.tools
             .intra_leaf_cost
             .then(|| self.key_leaf_cost(source, block))
@@ -608,7 +605,6 @@ impl CodecBackend for HevcBackend {
         source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> f32 {
-        let source = nc_encoder::source_picture(source);
         self.coded_cu_cost(block, source, recon)
     }
 
@@ -629,7 +625,6 @@ impl CodecBackend for HevcBackend {
     }
 
     fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
-        let source = nc_encoder::source_picture(source);
         self.node_trial_price(source, recon)
     }
 
@@ -638,7 +633,6 @@ impl CodecBackend for HevcBackend {
         source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
-        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -672,7 +666,6 @@ impl CodecBackend for HevcBackend {
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        let source = nc_encoder::source_picture(source);
         Some(self.screen_intra_cu(source, recon, block))
     }
 
@@ -683,7 +676,6 @@ impl CodecBackend for HevcBackend {
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -726,7 +718,6 @@ impl CodecBackend for HevcBackend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> bool {
-        let source = nc_encoder::source_picture(source);
         if self.random.is_some() {
             return false;
         }
@@ -742,6 +733,9 @@ impl CodecBackend for HevcBackend {
                             ac: plane.inter_zero_limit,
                         });
                 let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
+                // Stays on pictures until every codec reads sources
+                // (docs/handoff/zero-copy-input.md, step 2c).
+                let source = nc_encoder::source_picture(source);
                 zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
             });
         if accepted {
@@ -933,7 +927,6 @@ impl CodecBackend for HevcBackend {
         source: &nc_common::Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
-        let source = nc_encoder::source_picture(source);
         self.key_intra_alternatives(block, source, recon)
     }
 
@@ -949,7 +942,6 @@ impl CodecBackend for HevcBackend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         self.begin_block_qp(decision.qp_offset);
         self.active_ref = decision.reference.single_index();
         match decision.mode {
@@ -991,7 +983,6 @@ impl CodecBackend for HevcBackend {
         recon: &mut Picture,
         row: usize,
     ) {
-        let source = nc_encoder::source_picture(source);
         self.filter_ctb_row(source, recon, row);
     }
 

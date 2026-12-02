@@ -13,7 +13,7 @@ use crate::mvpred::{ListMotion, Motion};
 use crate::scan::ScanKind;
 use crate::syntax::{AmvpList, CuKind, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits};
 use crate::transform::forward_bound;
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::{Block, Mv};
 
@@ -53,11 +53,10 @@ impl HevcBackend {
         );
     }
 
-    fn early_merge_chroma_confident(&self, block: &Block, source: &Picture, limit: f32) -> bool {
+    fn early_merge_chroma_confident(&self, block: &Block, source: &Source<'_>, limit: f32) -> bool {
         [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
             let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-            let source = source.plane(plane).view();
-            let src = source.sub_view(x, y, n, n).expect("CU inside picture");
+            let src = source.plane(plane).block(x, y, n, n);
             let pred =
                 PlaneView::new(&self.inter_pred[plane as usize], n, n, n).expect("CU prediction");
             let size = BlockSize::new(n, n).expect("chroma CU size");
@@ -70,7 +69,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         mv: Mv,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
     ) {
@@ -124,7 +123,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         motion: Motion,
-        source: &Picture,
+        source: &Source<'_>,
         references: [&Picture; 2],
         recon: &mut Picture,
     ) {
@@ -148,7 +147,7 @@ impl HevcBackend {
     fn code_inter_residual(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> TransformUnits {
         if self.tools.inter_tu_split {
@@ -259,7 +258,7 @@ impl HevcBackend {
         &self,
         block: &Block,
         (x, y, log2): (usize, usize, u8),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> TransformUnit {
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
@@ -290,7 +289,7 @@ impl HevcBackend {
         block: &Block,
         plane: PlaneIndex,
         (x, y, log2): (usize, usize, u8),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
         predicted: Predicted,
         quantisation: Quantisation,
     ) -> PlaneResidual {
@@ -322,7 +321,7 @@ impl HevcBackend {
     /// 0.562% PSNR/1.648% VMAF v1 and native CPU falls17.53%/12.82%;
     /// one high-noise400kbps point loses0.246V1. This measured combination
     /// is the default; both controls remain tunable.
-    pub(super) fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
+    pub(super) fn inter_transform_units(&self, block: &Block, source: &Source<'_>) -> TuPositions {
         let base = transform_units(block, self.info.max_transform_log2);
         if self.info.inter_transform_depth == 0 || block.log2_size() < 5 {
             return base;
@@ -340,7 +339,13 @@ impl HevcBackend {
         out
     }
 
-    pub(super) fn prefer_tu16(&self, block: &Block, source: &Picture, x: usize, y: usize) -> bool {
+    pub(super) fn prefer_tu16(
+        &self,
+        block: &Block,
+        source: &Source<'_>,
+        x: usize,
+        y: usize,
+    ) -> bool {
         let zero_limit = self.frame_quantization.planes[1].transforms[0][2].zero_limit;
         // The four 8x8 quadrants' statistics of each plane: their SSEs add
         // up to the 16x16 SSE of the zero bound, and their sums give the
@@ -351,11 +356,7 @@ impl HevcBackend {
             let (px, py, _) = plane_rect(plane, x, y, 5);
             let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size());
             let offset = (py - cu_y) * stride + px - cu_x;
-            let src = source
-                .plane(plane)
-                .view()
-                .sub_view(px, py, 16, 16)
-                .expect("chroma TU");
+            let src = source.plane(plane).block(px, py, 16, 16);
             let pred = PlaneView::new(&self.inter_pred[plane as usize][offset..], stride, 16, 16)
                 .expect("chroma prediction");
             chroma_quadrants(&self.dsp, &src, &pred)

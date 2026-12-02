@@ -14,7 +14,7 @@
 //! on the gated leaves against 0.59 for the coarse search's, and the
 //! pricing pays for one intra CU per priced leaf at most.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::{Block, Mv};
 
 use super::coded_snapshot::CodedSnapshot;
@@ -62,7 +62,7 @@ impl HevcBackend {
     }
 
     /// `CodecBackend::cu_trial_cost`: the price of the CU just coded.
-    pub(super) fn coded_cu_cost(&self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn coded_cu_cost(&self, block: &Block, source: &Source<'_>, recon: &Picture) -> f32 {
         debug_assert!(matches!(self.items.last(), Some(Item::Cu(_))));
         self.coded_cost(block, self.items.len() - 1, source, recon)
     }

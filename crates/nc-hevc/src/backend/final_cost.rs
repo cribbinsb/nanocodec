@@ -28,7 +28,7 @@
 //! for 0.2-0.3 points of J): the coder still runs them on the candidate
 //! that wins.
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, ReferenceChoice};
 
@@ -82,7 +82,7 @@ impl HevcBackend {
     /// kept for the pricing.
     pub(super) fn screen_intra_cu(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> (f32, f32) {
@@ -122,7 +122,7 @@ impl HevcBackend {
     /// row-major).
     fn intra_luma_sse(
         &self,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         block: &Block,
         (x, y, log2): (usize, usize, u8),
         mode: u8,
@@ -140,8 +140,7 @@ impl HevcBackend {
             }
         }
         let pred = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src.sub_view(x, y, n, n).expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(x, y, n, n);
         let size = BlockSize::new(n, n).expect("transform sizes 4..32");
         u64::from(self.dsp.variance(size, &src, &pred).sse)
     }
@@ -150,7 +149,7 @@ impl HevcBackend {
     /// without a screen of this CU.
     pub(super) fn price_final(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -163,7 +162,7 @@ impl HevcBackend {
 
     /// The coded luma cost of `block` as an intra CU of the screened mode
     /// and prediction.
-    fn price_intra(&self, source: &Picture, block: &Block) -> Option<f32> {
+    fn price_intra(&self, source: &Source<'_>, block: &Block) -> Option<f32> {
         let screened = &self.final_scratch.screened;
         if screened.block != Some(*block) {
             return None;
@@ -173,15 +172,13 @@ impl HevcBackend {
         let mut distortion = 0u64;
         let mut texture = 0.0;
         let side = block.size();
-        let src_plane = source.plane(PlaneIndex::Y).view();
+        let src_plane = source.plane(PlaneIndex::Y);
         for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
             let n = 1usize << log2;
             let start = (y - block.y) * side + x - block.x;
             let pred = PlaneView::new(&screened.prediction[start..], side, n, n)
                 .expect("the screen predicted the CU");
-            let src = src_plane
-                .sub_view(x, y, n, n)
-                .expect("block inside the picture");
+            let src = src_plane.block(x, y, n, n);
             let cost = self.luma_residual_cost(&src, &pred, Some(screened.mode), self.psy_rd);
             distortion += cost.distortion;
             texture += cost.texture;
@@ -191,7 +188,13 @@ impl HevcBackend {
     }
 
     /// The coded luma cost of inter `block` at `mv`.
-    fn price_inter(&mut self, source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> f32 {
+    fn price_inter(
+        &mut self,
+        source: &Source<'_>,
+        reference: &Picture,
+        block: &Block,
+        mv: Mv,
+    ) -> f32 {
         let motion = Motion::uni(mv, self.active_ref);
         let side = block.size();
         // The ranking's winner is already predicted (`cache_exact_luma`);
@@ -234,7 +237,7 @@ impl HevcBackend {
     /// `references[1]`), as [`Self::price_inter`] prices one vector.
     pub(super) fn price_pair(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         references: [&Picture; 2],
         block: &Block,
         (first_mv, pair): (Mv, ReferenceChoice),
@@ -282,15 +285,18 @@ impl HevcBackend {
     /// The luma residual of inter `block` against `prediction` (the CU's
     /// samples, row-major): distortion, bits and whether any coefficient is
     /// coded, over its transform units.
-    fn luma_residual(&self, source: &Picture, block: &Block, prediction: &[u8]) -> InterResidual {
+    fn luma_residual(
+        &self,
+        source: &Source<'_>,
+        block: &Block,
+        prediction: &[u8],
+    ) -> InterResidual {
         let side = block.size();
-        let plane = source.plane(PlaneIndex::Y).view();
+        let plane = source.plane(PlaneIndex::Y);
         let mut residual = InterResidual::default();
         for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
             let n = 1usize << log2;
-            let src = plane
-                .sub_view(x, y, n, n)
-                .expect("block inside the picture");
+            let src = plane.block(x, y, n, n);
             let start = (y - block.y) * side + x - block.x;
             let pred = PlaneView::new(&prediction[start..], side, n, n)
                 .expect("prediction covers the block");

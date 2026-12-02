@@ -17,7 +17,7 @@
 //! deblocking strengths per 4-sample segment inside a cell, which the
 //! 8x8 grid does not keep.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
@@ -46,7 +46,7 @@ impl HevcBackend {
     pub(super) fn code_inter_tree(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> TransformUnits {
         let min_log2 = min_transform_log2(
@@ -86,7 +86,7 @@ impl HevcBackend {
         tree: &InterTree,
         node: Block,
         costed: bool,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         tus: &mut TransformUnits,
     ) -> f32 {
@@ -209,7 +209,7 @@ impl HevcBackend {
         &self,
         cu: &Block,
         tus: &mut [TransformUnit],
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) {
         if self.trellis_for(PlaneIndex::Y).is_none() {
@@ -233,7 +233,7 @@ impl HevcBackend {
         &self,
         tu: &TransformUnit,
         depth: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f32 {
         let distortion = self.reconstruction_sse(
@@ -250,15 +250,12 @@ impl HevcBackend {
     }
 
     /// [`HevcBackend::residual_spread`] of `node`'s luma inter residual.
-    fn luma_residual_spread(&self, cu: &Block, node: &Block, source: &Picture) -> (f32, u64) {
+    fn luma_residual_spread(&self, cu: &Block, node: &Block, source: &Source<'_>) -> (f32, u64) {
         let n = node.size();
         let start = (node.y - cu.y) * cu.size() + node.x - cu.x;
         let pred = PlaneView::new(&self.inter_pred[0][start..], cu.size(), n, n)
             .expect("prediction covers the node");
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src
-            .sub_view(node.x, node.y, n, n)
-            .expect("node inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(node.x, node.y, n, n);
         self.residual_spread(&src, &pred, n)
     }
 }
