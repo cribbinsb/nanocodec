@@ -396,6 +396,21 @@ Refills per pixel, T0 / T1:
 Instructions per pixel fall slightly with size everywhere (T0 about 43 to
 37, T1 28 to 24).
 
+Cache hierarchies (read from the machines, 2026-12-02):
+
+| machine | L1i | L1d | L2 | last level |
+|---|---|---|---|---|
+| Jetson Orin Nano (A78AE) | 64 KiB | 64 KiB | 256 KiB per core | L3 2 MiB per cluster of 4 cores (cores 0-3; cores 4-5 share the other 2 MiB; 4 MiB in all). Victim cache for data (lines enter on L2 eviction), inclusive for instructions |
+| PC (Ryzen 9 5950X) | 32 KiB | 32 KiB | 512 KiB per core | L3 32 MiB per 8-core CCD |
+| Mac mini (M4, P-cores) | 192 KiB | 128 KiB | 16 MiB shared by the 4 P-cores | (system cache) |
+
+The Jetson runs above (4 encodes on cores 0-3) share one cluster's 2 MiB
+L3. Because it is a victim cache, data reused within a strip after it
+leaves L2 is found in L3 only if it was evicted there, not if it was
+streamed past; the L3 refill counts above are therefore refills from DRAM of
+lines no L2 eviction kept, and the strip size should keep the strip's reused
+data within L2 + this encode's share of L3.
+
 Reading:
 
 - No macroblock-level spill: alone, cycles per pixel are flat (Jetson) or
