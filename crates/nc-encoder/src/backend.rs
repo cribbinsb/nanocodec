@@ -1213,6 +1213,22 @@ pub trait CodecBackend {
         false
     }
 
+    /// The SAD bounds `[luma, chroma]` of one 8x8 block (luma, and each
+    /// chroma plane's co-located block) within which the static skip's
+    /// residual test would most likely pass, for approximate skip runs on
+    /// disposable frames; `None` (the default) offers none.
+    fn skip_run_bounds(&self) -> Option<[u32; 2]> {
+        None
+    }
+
+    /// Whether `block`'s skip vector is zero, given that `after_run`
+    /// zero-vector skips are still to be written right before it in its
+    /// row ([`CodecBackend::code_skip_run`]).
+    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
+        let _ = (block, after_run);
+        false
+    }
+
     /// [`CodecBackend::try_static_skip`]'s verdict on `block` without its
     /// side effects (no reconstruction written, nothing armed for
     /// [`CodecBackend::encode_block`]), true only for a skip at the zero

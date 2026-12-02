@@ -36,6 +36,15 @@ param_group! {
         /// `decision::zero_pruned`.
         analysis_zero_prune: 0.0, [0.0, 16.0],
             "if > 0, the zero vector is not ranked where the analysis measured it above this multiple of the search vector's SAD against the same reconstruction: lower prunes more (faster)",
+        /// Approximate skip runs on disposable frames (`encoder/skip_run.rs`):
+        /// on a frame no slot keeps, a macroblock-sized superblock joins a
+        /// skip run without the static-skip test where every 8x8 luma
+        /// zero-vector SAD against the reference and each chroma block's SAD is within this
+        /// multiple of the backend's per-8x8 zero-residual bounds
+        /// (`CodecBackend::skip_run_bounds`). Nothing predicts from such a
+        /// frame, so an approximate skip does not propagate. 0 is off.
+        skip_run_disposable_scale: 0.0, [0.0, 4.0],
+            "on frames no slot keeps: if > 0, a macroblock whose every 8x8 zero-vector luma SAD and chroma SAD is within this multiple of the zero-residual bounds is coded as a skip with no test: higher skips more (faster, coarser)",
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
         /// On frames no later frame references, intra is tried only on the

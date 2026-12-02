@@ -425,9 +425,23 @@ impl CodecBackend for H264Backend {
         self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
     }
 
+    /// Four 4x4 blocks' luma bounds per 8x8 block; a chroma block (8x8,
+    /// four 4x4 blocks) within both its AC bounds and its DC bound (the DC
+    /// is at most the SAD).
+    fn skip_run_bounds(&self) -> Option<[u32; 2]> {
+        const BLOCKS_4X4_PER_8X8: u32 = 4;
+        let [luma, ac, dc] = self.quantizers.static_skip_limits();
+        (self.tuning.static_skip >= 0.5)
+            .then_some([BLOCKS_4X4_PER_8X8 * luma, (BLOCKS_4X4_PER_8X8 * ac).min(dc)])
+    }
+
     /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
     /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
     /// vector); the first of a run asks its coded neighbours.
+    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
+        after_run > 0 || self.static_skip_mv(block) == Mv::ZERO
+    }
+
     fn joins_skip_run(
         &mut self,
         block: &Block,
@@ -438,7 +452,7 @@ impl CodecBackend for H264Backend {
         if !(test.within_noise || test.repeat) && self.tuning.static_skip < 0.5 {
             return false;
         }
-        if after_run == 0 && self.static_skip_mv(block) != Mv::ZERO {
+        if !self.zero_skip_vector(block, after_run) {
             return false;
         }
         let pos = (block.x, block.y);
