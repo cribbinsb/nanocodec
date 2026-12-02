@@ -302,6 +302,11 @@ slot mapping; a slot whose levels were built from the reconstruction (a frame th
 its pyramid) must be flagged, never read as source. Then delete the two steps. The grid then
 serves only a moving block's matched SAD, or goes (which removes its cost).
 
+The grid's one live reader on main is `PreAnalysis::scene_change_sum` (rate control's
+temporal hint) for frames whose reference is not the previous frame
+(`encoder/rate_plan.rs:121`); remove the grid together with that reader's move to the
+half-level change, not before (removing it alone changes AV1 fast and medium streams).
+
 ### Per codec: what is still wrong on main, and the clips that show it
 
 All with recon on and the steps (0.15 / 0.10); fast loop, dJ per clip against recon off:
