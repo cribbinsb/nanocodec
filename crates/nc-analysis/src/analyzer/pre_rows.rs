@@ -65,9 +65,7 @@ impl Analyzer {
         }
         let against_recon = self.recon.is_some();
         let next = &mut self.frames[self.next];
-        if from_fetch {
-            next.pyramid.invalidate();
-        } else {
+        if !from_fetch {
             timed(timer, Stage::Ingest, || {
                 if against_recon {
                     replicate_edges(&mut next.picture);

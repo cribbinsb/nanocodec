@@ -696,13 +696,18 @@ impl Analyzer {
     /// area), saving [`Analyzer::analyze`]'s copy; then call
     /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
     pub fn next_frame_mut(&mut self) -> &mut Picture {
-        // A new frame: any pre-analysis or levels of the one before are
-        // stale.
+        self.begin_input();
+        &mut self.frames[self.next].picture
+    }
+
+    /// A new input: any pre-analysis or levels of the one before are stale.
+    /// [`Analyzer::next_frame_mut`] begins one; an input read from the
+    /// caller's frame ([`Analyzer::analyze_source_against`]) is begun by
+    /// this call instead.
+    pub fn begin_input(&mut self) {
         self.pending = None;
         self.inputs += 1;
-        let frame = &mut self.frames[self.next];
-        frame.pyramid.invalidate();
-        &mut frame.picture
+        self.frames[self.next].pyramid.invalidate();
     }
 
     /// Pre-analyse the written next frame against the reference `link`

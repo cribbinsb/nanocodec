@@ -179,6 +179,9 @@ impl<B: CodecBackend> Encoder<B> {
         if self.scaler.is_some() || self.spatial.is_some() {
             let dsp = self.dsp;
             write_raw(&dsp, frame, self.source_mut());
+        } else if let Some(analyzer) = self.layer.analyzer.as_mut() {
+            // Read in place: the analyzer reads the frame by fetch.
+            analyzer.begin_input();
         }
         Ok(self.encode_frame((None, Some(*frame)), timestamp_us))
     }
