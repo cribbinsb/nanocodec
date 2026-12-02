@@ -21,7 +21,6 @@ av2.chroma_distortion_weight
 av2.chroma_weight_adapt
 av2.interp_search_max_gain
 av2.inter_split_min_nonzero int
-av2.inter_tx_min_nonzero int
 av2.pre_tx_skip_energy
 av2.pre_tx_skip_score
 av2.zero_test_texture_scale

@@ -32,7 +32,7 @@ impl BlockCoder {
 
     /// The chroma-from-luma candidate of the chroma block at `origin`
     /// whose luma is final in `recon`: the best by prediction error plus λ
-    /// x its approximate bits, if it passes the trial gate. Leaves the
+    /// x its approximate bits, if it improves on the flat edge DC. Leaves the
     /// block in [`Self::cfl_block`] and an implicit candidate's prediction
     /// in [`Self::cfl_prediction`].
     fn cfl_candidate(
@@ -65,12 +65,11 @@ impl BlockCoder {
             }
         }
         let (cost, cfl) = best?;
-        // AV1's rule (`choose_key_cfl`): a trial is coded only where the
-        // prediction improves on the flat edge DC by more than
-        // `av2.cfl_trial_gate` x λ x its bits.
+        // A trial is coded only where the prediction improves on the flat
+        // edge DC (AV1's `choose_key_cfl` rule with no margin for the bits).
         let bits_cost = lambda * f64::from(intra_modes::cfl_bits(context, cfl));
         let gain = found.flat_error as f64 - (cost - bits_cost);
-        (gain > self.options.cfl_trial_gate * bits_cost).then_some(cfl)
+        (gain > 0.0).then_some(cfl)
     }
 
     /// Chroma from luma against the chosen chroma `chroma` of a block whose

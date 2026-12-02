@@ -3,14 +3,13 @@
 //! the block coder and the backend's own helpers.
 
 use super::{
-    Av2Backend, DEFAULT_PARAMS, InterTxTypes, KeySignalling, MAX_DIMENSION, MAX_QINDEX,
-    MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search,
-    frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
+    Av2Backend, DEFAULT_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX, MAX_SUPERBLOCKS,
+    MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search, frame_qm_levels,
+    inter_mode_bits, layering, reference_lists, to_av2, to_engine,
 };
 use crate::backend::ToolParams;
 use crate::block_coder::{
-    BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, InterTxSearch,
-    SplitPolicy, TrialDistortion,
+    BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, SplitPolicy,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::CdefParams;
@@ -610,12 +609,9 @@ impl CodecBackend for Av2Backend {
         self.qindex = self.frame_qindex(plan);
         self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();
-        let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
         // Lossless intra blocks infer DCT (WHT) whatever the set.
         self.tx_set = if self.qindex == 0 {
             TxSetMode::IntraDct
-        } else if !self.key && inter_tx == InterTxTypes::Full {
-            TxSetMode::Full
         } else if self.params.intra_tx_types >= 0.5 {
             TxSetMode::IntraDctAdst
         } else {
@@ -643,7 +639,6 @@ impl CodecBackend for Av2Backend {
             intra_split,
             intra_type_retry,
             cfl: cfl_search(&self.params),
-            cfl_trial_gate: f64::from(self.params.cfl_trial_gate),
             estimates: if self.params.estimate_adaptation >= 0.5 {
                 EstimateModels::Adapting
             } else if self.params.coeff_rate_model >= 0.5 {
@@ -674,10 +669,6 @@ impl CodecBackend for Av2Backend {
             levels: self.level_coding(),
             tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)
                 .then_some(self.params.tcq_prune_bits),
-            inter_tx: InterTxSearch {
-                candidates: inter_tx.candidates(),
-                min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
-            },
             trim: self.trim_options(),
             trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
                 t.lambda_scale = t.lambda_scale_for(self.key);
@@ -694,11 +685,6 @@ impl CodecBackend for Av2Backend {
             chroma_weight: self.chroma_weight(),
             zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
                 .then_some(self.params.zero_test_texture_scale),
-            trial_distortion: match self.params.trial_distortion.round() as u32 {
-                0 => TrialDistortion::Reconstructed,
-                1 => TrialDistortion::EstimatedBelow64,
-                _ => TrialDistortion::Estimated,
-            },
             reference_lists: self.sequence.reference_lists,
         };
         self.start_coder(&options);

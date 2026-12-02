@@ -506,14 +506,10 @@ impl BlockCoder {
             }
             self.recycle(trial);
         }
-        let Some(mut cost) = cost else {
+        let Some(cost) = cost else {
             self.recycle(coded);
             return Ok(None);
         };
-        // A skipped luma has no transform whose type could change.
-        if !luma_skipped && self.refine_inter_types(&mut coded, layout, (x, y), source)? {
-            cost = self.inter_trial_cost(block, &coded, layout)?;
-        }
         Ok(Some((cost, coded, layout)))
     }
 
@@ -569,7 +565,6 @@ impl BlockCoder {
         };
         for plane in 0..coded.levels.len() {
             if self.final_coding_skips(&coded, plane) {
-                self.reconstruct_estimated(&mut coded, layout, plane, (x, y))?;
                 continue;
             }
             self.code_inter_plane(

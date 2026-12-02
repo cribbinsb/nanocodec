@@ -19,7 +19,7 @@ use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader, TcqFrames};
 use crate::transform::{self, PlaneQindex, QuantDeltas};
 use crate::tx_size::TxSize;
-use crate::tx_type::{TxSetMode, TxType};
+use crate::tx_type::TxSetMode;
 use crate::{motion, packet};
 use nc_encoder::{
     EncoderConfig, FilterEffort, FlatGate, FramePlan, FrameReferences, IntraModeSet, Mv,
@@ -41,7 +41,6 @@ nc_encoder::param_group! {
         deblock_delta: 0.0, [-2.0, 1.0], "with av2.deblock, the qindex offset of every filtered channel's thresholds in DF_DELTA_SCALE (8) units, rounded (the frame header's two-bit deltas, AV2 setup_loopfilter): higher filters more edges and corrects them more",
         deblock_chroma: 1.0, [0.0, 1.0], "with av2.deblock, also deblock the chroma planes (1) or luma only (0; apply_deblocking_filter_u/v off). AV2 Fast takes 0: the chroma channels' edge walk and filters are 2.8% of its x86 instructions (bodycam / lowlight / crowd 720p CBR 600) and 2.7% of its Jetson time, for PSNR-YUV +2.0% but VMAF v1 -1.4%, MS-SSIM 0.0% (pool L2); J_real k 0.6 L2+L3 -1.14% BETTER, no guard",
         cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off; 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block (crate::cfl)",
-        cfl_trial_gate: 0.0, [0.0, 4.0], "with av2.cfl, a chroma block codes its chroma-from-luma trial only where the prediction improves on the flat edge DC by more than this many times λ x its bits (AV1 keyframe_cfl's rule at 1); 0 codes a trial wherever a candidate exists",
         ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), one strength set probed per plane type among off, the quantiser model's and a short shared ladder on sampled rows (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
         cdef_check_row_period: 4.0, [1.0, 16.0], "the CDEF probe (cdef=1) measures its candidates on every n-th row of 8x8 units: higher checks faster on a smaller sample; rounded. AV2 Fast takes 16: x86 instructions -1.0% at 8 and -1.4% at 16 (bodycam / lowlight / crowd 720p CBR 600; crowd and bodycam streams identical, the check reaches the same verdicts), Jetson time -1.6%; pool L2 quality 0.0%, J_real k 0.6 L2+L3 -0.95% BETTER, no guard",
@@ -82,10 +81,7 @@ nc_encoder::param_group! {
         chroma_delta_gap_slope: 2.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). J_real TRAIN (k 0.1): 1 vs 0 -0.3% BETTER (PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%), 2 vs 1 -0.4% BETTER (full -0.4% / low -0.3%; PSNR-YUV -0.8%, NEG -0.2%, MS-SSIM -0.2%; pan -1.2%, static -1.0%, texture +0.4%), no guard, periodic-key pulse +0.05 / -0.07 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as AV1's former av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
-        dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
-        key_dc_delta_q: -8.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
-        inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
-        inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
+        key_dc_delta_q: -8.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex on key frames (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this; P frames code none): negative codes the DC coefficient finer. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
         pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
         pre_tx_skip_energy: 15.0, [0.0, 100.0], "pre-transform low-energy gate: 100*SSE < energy*area*qindex (AV2 qindex); higher skips more",
         pre_tx_skip_score: 70.0, [0.0, 250.0], "pre-transform skip score threshold (low energy 50, both neighbours skipped +20, residual quantizes to zero +150, minus the low-quantizer protection); lower skips more",
@@ -101,7 +97,6 @@ nc_encoder::param_group! {
         // (UB -0.24), medium -0.21 (UB -0.07), slower -0.38 (UB -0.24); dJ -0.50..-0.53 %,
         // CPU +0.6..+3.2 %.
         zero_test_texture_scale: 1.5625, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (the default until 2026-12-01): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
-        trial_distortion: 0.0, [0.0, 2.0], "inter RD trials measure each coded plane's squared error on its reconstruction (0) or estimate it from the transform coefficients (Parseval over the levels' quantization error plus the kernels' measured rounding) and reconstruct only the coding that is kept, skipping the trials' inverse transforms and error passes: 1 for planes with transforms up to 32x32, 2 for every size; rounded. Jetson instructions (crowd/bodycam CBR 600) 1: -2.9%/-4.1%, 2: -2.8%/-4.2%. Off by default: 2 (without the rounding term) passed TRAIN (J -0.2) and VAL (J -0.1, no guard) but lost on bodycam_airport (~50 dB: J +5.6/+6.4, NEG +12.8%), where the estimate's bias is a large share of the coding error; 1 with the rounding term moved airport to over-estimation (val-proxy +5.5/+3.8). Needs a quantizer gate (estimate only where the step dwarfs the kernels' rounding)",
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
@@ -213,44 +208,6 @@ impl TrimScope {
             1 => Self::AllFrames,
             2 => Self::KeyFrames,
             _ => Self::PFrames,
-        }
-    }
-}
-
-/// The P-frame inter luma transform types (`av2.inter_tx_types`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InterTxTypes {
-    /// `DCT_DCT` only.
-    DctOnly,
-    /// `DCT_DCT` or `IDTX`, the reduced sets' inter choice.
-    DctIdtx,
-    /// The full sets (`reduced_tx_set_used = 0`), searched over the
-    /// [`FULL_SET_CANDIDATES`].
-    Full,
-}
-
-/// The types inter transforms of a [`InterTxTypes::Full`] frame retry
-/// besides `DCT_DCT`: the 2-D ADST combinations, which suit residuals
-/// growing away from a predicted edge. The FLIPADST types, IDTX and the
-/// 1-D types are left out to bound the search.
-const FULL_SET_CANDIDATES: [TxType; 3] = [TxType::AdstAdst, TxType::AdstDct, TxType::DctAdst];
-/// The type inter transforms of a [`InterTxTypes::DctIdtx`] frame retry.
-const IDTX_CANDIDATE: [TxType; 1] = [TxType::Idtx];
-
-impl InterTxTypes {
-    fn from_param(value: f32) -> Self {
-        match value.round() as u8 {
-            0 => Self::DctOnly,
-            1 => Self::DctIdtx,
-            _ => Self::Full,
-        }
-    }
-
-    fn candidates(self) -> &'static [TxType] {
-        match self {
-            Self::DctOnly => &[],
-            Self::DctIdtx => &IDTX_CANDIDATE,
-            Self::Full => &FULL_SET_CANDIDATES,
         }
     }
 }
@@ -780,9 +737,9 @@ impl Av2Backend {
     /// frame's luma/chroma error gap ([`nc_encoder::error_gap_offset`]). Unlike AV1
     /// (AV1's former `av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
     /// step doubles every 24 qindex, so the same offset keeps the inter
-    /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
-    /// (`av2.key_dc_delta_q` on key frames) below each plane's AC qindex, so
-    /// a plane's DC/AC step ratio does not depend on its AC offset. Lossless frames code none. Random-decision
+    /// chroma/luma step ratio at the finer key qindex. DC: on key frames
+    /// `av2.key_dc_delta_q` below each plane's AC qindex, so a plane's DC/AC
+    /// step ratio does not depend on its AC offset; P frames code none. Lossless frames code none. Random-decision
     /// frames code random deltas.
     fn frame_quant_deltas(&mut self) -> QuantDeltas {
         if self.qindex == 0 {
@@ -816,7 +773,7 @@ impl Av2Backend {
         let dc = if self.key {
             self.params.key_dc_delta_q
         } else {
-            self.params.dc_delta_q
+            0.0
         };
         QuantDeltas {
             luma_dc: clamp(dc),

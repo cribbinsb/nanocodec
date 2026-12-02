@@ -963,7 +963,7 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
   AVM encoder is in the anchors, so each tool can only be sized by building it.
 
 **Chroma from luma on AV2, built and landed default off** (`feature/av2-cfl`, `av2.cfl`,
-`av2.cfl_trial_gate`; 12-01):
+`av2.cfl_trial_gate` removed 2026-12-02, param purge round 2; 12-01):
 - **What it is:** `enable_cfl_intra` with the 2x2 mean filter. After an intra block's final luma
   coding, its chroma tries chroma from luma: the best signalled slopes (up to 8/8 per plane, by
   prediction error through the shared `nc_dsp::cfl_sse` kernels, now bounded per codec), or with

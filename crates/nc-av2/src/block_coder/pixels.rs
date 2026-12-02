@@ -1,5 +1,5 @@
-//! Pixel helpers of the block coder: block windows and views, copies in and
-//! out of blocks, chroma transfers, and the distortion sums.
+//! Pixel helpers of the block coder: block windows and views, stores into
+//! the picture, chroma transfers, and the distortion sums.
 
 use super::{CHROMA, Coded, LUMA};
 use crate::cfl;
@@ -63,25 +63,6 @@ pub(super) fn store_block(
     }
 }
 
-/// Copy a `tx`×`tx` raster into a block raster of side `side` at `offset`.
-pub(crate) fn copy_into_block(
-    dsp: &Dsp,
-    block: &mut [u8],
-    side: usize,
-    (ox, oy): (usize, usize),
-    tx: usize,
-    samples: &[u8],
-) {
-    dsp.block_copies().copy_rect(
-        samples,
-        tx,
-        &mut block[oy * side + ox..],
-        side,
-        (tx, samples.len() / tx),
-        false,
-    );
-}
-
 /// A square raster (`samples.len()` a square) as a view.
 pub(super) fn square_view(samples: &[u8]) -> PlaneView<'_> {
     let side = samples.len().isqrt();
@@ -113,20 +94,6 @@ pub(super) fn block_window_mut(
 ) -> PlaneViewMut<'_> {
     PlaneViewMut::new(&mut block[oy * side + ox..], side, tx, tx)
         .expect("windows lie inside the block")
-}
-
-/// Copy a `tx`×`tx` window at `offset` out of a block raster of side `side`.
-pub(super) fn copy_from_block(
-    dsp: &Dsp,
-    block: &[u8],
-    side: usize,
-    (ox, oy): (usize, usize),
-    tx: usize,
-    out: &mut [u8],
-) {
-    let h = out.len() / tx;
-    dsp.block_copies()
-        .copy_rect(&block[oy * side + ox..], side, out, tx, (tx, h), false);
 }
 
 /// Squared error of a `side`×`side` raster against `plane` of `source` at `(x, y)`.
@@ -214,8 +181,8 @@ pub(super) fn transfer_chroma_pixels(coded: &mut Coded, chroma: &mut Coded) {
     }
 }
 
-/// Give the chosen layout its chroma scratch. If the trial only estimated
-/// distortion, final coding reconstructs the chroma after the skip decision.
+/// Give the chosen layout its chroma scratch: the reconstructed samples and
+/// the forward transforms a final trellis coding reuses.
 pub(super) fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Coded) {
     transfer_chroma_pixels(coded, chroma);
     for plane in CHROMA {
@@ -224,6 +191,5 @@ pub(super) fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Cod
             &mut coded.coefficients[plane],
             &mut chroma.coefficients[plane],
         );
-        coded.estimated[plane] = chroma.estimated[plane].take();
     }
 }

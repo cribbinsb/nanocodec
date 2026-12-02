@@ -1791,8 +1791,8 @@ avmdec, dav2d and our decoder.
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
-  - Inter transform types (branch `av2-intertx`, `av2.inter_tx_types`,
-    default 0 since the follow-up: the quality gain does not pay for the
+  - Inter transform types (branch `av2-intertx`, `av2.inter_tx_types` and
+    `av2.inter_tx_min_nonzero` removed 2026-12-02, param purge round 2; default 0 since the follow-up: the quality gain does not pay for the
     CPU at AV2's position, J_real with dCPU about +3.8%; 2 enables): P frames code `reduced_tx_set_used = 0` (`TxSetMode::Full`).
     Inter luma TX4/TX8 then signal `EXT_TX_SET_ALL16`, TX16
     `EXT_TX_SET_DTT9_IDTX_1DDCT` (AVM `av2_write_tx_type` eset 1/2: set flag
@@ -2145,7 +2145,7 @@ the luma decision; AV1's partitions are smaller on crowd.
   `equal_ac_dc_q = 0` (zero base DC deltas) and per-frame `y_dc_delta_q` /
   `u_dc_delta_q` (`transform::QuantDeltas`, `Qindices` per plane; trellis
   and trimming use the per-position step). `av2.dc_delta_q` −16 on every
-  frame: proxy-6 +0.5%, bodycam class guard (+3.2%): off.
+  frame: proxy-6 +0.5%, bodycam class guard (+3.2%): off (removed 2026-12-02, param purge round 2).
 - **`av2.key_dc_delta_q` −16 (key frames only, default):** J_real TRAIN
   −0.6% BETTER (full −0.5 / low −0.7; PSNR-YUV −0.8%, NEG −0.5%, MS-SSIM
   −0.2%, worst-1% NEG −1.1%; every class better), periodic-key pulse
@@ -2844,7 +2844,7 @@ instruction counts per lever via `tools/dev/jperf.py`, `cg.sh` /
 proxy-4 lever ranking, `tools/xcheck.py` AV2 candidate vs AV1 Fast,
 `longgop.sh`, `tools/gate.sh` recon/ours/avmdec/dav2d).
 
-**`av2.trial_distortion` (adopted in d95e83ee, reverted to 0 after VAL).** The inter RD trials
+**`av2.trial_distortion` (adopted in d95e83ee, reverted to 0 after VAL; removed 2026-12-02, param purge round 2).** The inter RD trials
 estimate each coded plane's squared error from its transform coefficients
 (Parseval: prediction SSE plus, over the nonzero levels, `(c - dq)^2 - c^2`
 times `coefficient_error_scale`; `transform::coefficient_error_change`)
@@ -3809,7 +3809,8 @@ quantizer and trellis +6.6, inverse transforms +5.1, MC +5.0 and memcpy
 candidates +3.2; mode decision -4.7. The remaining gap is the trial count
 (more and larger transforms per block than AV1), not missing kernels:
 exact levers above ~0.5 % are gone. Next: near-exact screens of fewer
-trials (e.g. `av2.trial_distortion` behind a quantizer gate), and the
+trials (e.g. a trial-distortion estimate behind a quantizer gate; `av2.trial_distortion`
+was removed 2026-12-02, param purge round 2), and the
 re-code ceiling decision above.
 
 ## Gotchas

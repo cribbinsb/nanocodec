@@ -342,12 +342,11 @@ fn deblocked_reconstruction_is_the_decoded_picture_and_the_reference() {
 }
 
 /// Quantizer matrices weight TCQ's half steps as the decoder does: each
-/// frame (key and inter, every TCQ mode, with the trials' estimated
-/// distortion too) decodes to the encoder's reconstruction, and the
-/// matrices change the stream.
+/// frame (key and inter, every TCQ mode) decodes to the encoder's
+/// reconstruction, and the matrices change the stream.
 #[test]
 fn tcq_with_quantizer_matrices_reconstructs_exactly() {
-    let packets = |qm: f32, tcq: f32, trial_distortion: f32| {
+    let packets = |qm: f32, tcq: f32| {
         let mut config = config();
         (config.width, config.height, config.quantizer) = (96, 64, 140);
         for name in [
@@ -359,7 +358,6 @@ fn tcq_with_quantizer_matrices_reconstructs_exactly() {
             config.params.set(name, qm);
         }
         config.params.set("av2.tcq", tcq);
-        config.params.set("av2.trial_distortion", trial_distortion);
         let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
         let mut decoder = crate::Decoder::default();
         (0..4)
@@ -369,19 +367,14 @@ fn tcq_with_quantizer_matrices_reconstructs_exactly() {
                 assert_eq!(
                     bytes(decoded),
                     bytes(encoder.reconstruction()),
-                    "qm {qm}, tcq {tcq}, trial distortion {trial_distortion}, frame {frame}"
+                    "qm {qm}, tcq {tcq}, frame {frame}"
                 );
                 packet.data
             })
             .collect::<Vec<_>>()
     };
     for tcq in [1.0, 2.0] {
-        for trial_distortion in [0.0, 2.0] {
-            assert_ne!(
-                packets(4.0, tcq, trial_distortion),
-                packets(15.0, tcq, trial_distortion)
-            );
-        }
+        assert_ne!(packets(4.0, tcq), packets(15.0, tcq));
     }
 }
 

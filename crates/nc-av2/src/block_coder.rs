@@ -26,7 +26,6 @@ use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::Layout;
-use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
 use crate::{ccso_search, coeff, transform};
 use leaf_choices::LeafChoiceSlots;
@@ -238,9 +237,6 @@ pub(crate) struct CoderOptions {
     pub intra_type_retry: bool,
     /// Chroma from luma (`av2.cfl`): `None` when the sequence disables it.
     pub cfl: Option<CflSearch>,
-    /// How many times λ x its bits chroma from luma's prediction must gain
-    /// over the flat edge DC before its trial is coded (`av2.cfl_trial_gate`).
-    pub cfl_trial_gate: f64,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
@@ -290,8 +286,6 @@ pub(crate) struct CoderOptions {
     /// The TCQ search's path pruning margin in bits (`av2.tcq_prune_bits`),
     /// or `None` for the exact search.
     pub tcq_prune_bits: Option<f32>,
-    /// The inter luma transform-type search.
-    pub inter_tx: InterTxSearch,
     /// Trailing-level trimming ([`Trim`]), or `None` for none. Transforms
     /// the trellis quantises are not trimmed.
     pub trim: Option<TrimOptions>,
@@ -308,24 +302,8 @@ pub(crate) struct CoderOptions {
     /// P-frame texture-aware zero test of large `DCT_DCT` transforms, at
     /// this AC energy allowance, or `None` for none.
     pub zero_test_texture_scale: Option<f32>,
-    /// How inter RD trials measure each coded plane's squared error.
-    pub trial_distortion: TrialDistortion,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
-}
-
-/// How inter RD trials measure a coded plane's squared error
-/// (`av2.trial_distortion`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrialDistortion {
-    /// On the plane's reconstruction.
-    Reconstructed,
-    /// From the coefficients for transforms up to 32x32; 64x64 transforms
-    /// are reconstructed.
-    EstimatedBelow64,
-    /// From the transform coefficients ([`Output::Estimate`]); only the
-    /// coding that is kept is reconstructed.
-    Estimated,
 }
 
 /// How a plane coding quantises its transforms.
@@ -364,10 +342,6 @@ enum Output<'a, 'b> {
     /// Add exact reconstruction error to a trial's distortion. With no
     /// coded residual, the prediction's error supplies the same value.
     Measure(&'a mut PlaneViewMut<'b>, &'a mut u64),
-    /// Leave the samples and add the change in squared error the levels buy
-    /// over the prediction, estimated from the coefficients (Parseval,
-    /// [`transform::coefficient_error_change`]; `av2.trial_distortion`).
-    Estimate(&'a mut f64),
 }
 
 impl Output<'_, '_> {
@@ -386,7 +360,6 @@ impl Output<'_, '_> {
                     prediction_sse.unwrap_or_else(|| dsp.variance(block, source, prediction).sse);
                 *distortion += u64::from(sse);
             }
-            Self::Estimate(_) => {}
         }
     }
 }
@@ -426,7 +399,7 @@ impl Forward {
 }
 
 /// One transform's place in a coding's forward cache: its [`Forward`]
-/// state and its coefficient storage ([`TxSize::coded_len`] values).
+/// state and its coefficient storage ([`crate::tx_size::TxSize::coded_len`] values).
 struct ForwardSlot<'a> {
     state: &'a mut Forward,
     coefficients: &'a mut [i32],
@@ -449,16 +422,6 @@ pub(crate) struct FilterSearch {
     pub max_gain: f64,
     /// Strength of the psychovisual term (0: prediction error alone).
     pub psy_strength: f32,
-}
-
-/// The luma transform types an inter block's winning layout retries per
-/// transform after its `DCT_DCT` coding, where the frame's set allows them.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InterTxSearch {
-    /// The types tried besides `DCT_DCT` (empty: no search).
-    pub candidates: &'static [TxType],
-    /// Transforms whose `DCT_DCT` coding has fewer nonzero levels keep it.
-    pub min_nonzero: usize,
 }
 
 /// The intra mode and transform-layout search of a block.
@@ -520,7 +483,7 @@ struct RankedLuma {
 }
 
 /// One coding of a block: per plane, the levels of each transform
-/// (concatenated in coding order, [`TxSize::coded_len`] each), the type of
+/// (concatenated in coding order, [`crate::tx_size::TxSize::coded_len`] each), the type of
 /// each luma transform (chroma is DCT-only) and the reconstructed samples
 /// (raster at the plane block side).
 #[derive(Debug, Default)]
@@ -535,12 +498,6 @@ struct BlockCoding {
     /// left it, and the coefficients (laid out as `levels`).
     forward: [Vec<Forward>; 3],
     coefficients: [Vec<i32>; 3],
-    /// Per plane, while `pixels` does not hold the plane's reconstruction:
-    /// the change in squared error its levels buy over the prediction,
-    /// estimated from the coefficients (`av2.trial_distortion`,
-    /// [`Quantizer::estimate`]). Only kept codings are reconstructed
-    /// ([`BlockCoder::reconstruct_estimated`]).
-    estimated: [Option<f64>; 3],
     distortion: u64,
     /// The layout the buffers are sized for.
     layout: Option<Layout>,
@@ -566,7 +523,6 @@ impl BlockCoding {
             stats.fill(LevelStats::EMPTY);
         }
         self.luma_types.fill(TxType::DctDct);
-        self.estimated = [None; 3];
         self.distortion = 0;
     }
 
@@ -652,10 +608,6 @@ pub(crate) struct BlockCoder {
     cfl_kept: Box<[[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
-    /// One inter transform-type candidate's levels, and the best type's
-    /// reconstruction ([`Self::refine_inter_types`]).
-    type_trial_levels: Vec<i32>,
-    type_best_pixels: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
@@ -775,8 +727,6 @@ impl BlockCoder {
             cfl_block: CflBlock::new(),
             cfl_kept: Box::new([[0; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]),
             mode_trial: vec![0; MAX_PLANE_AREA],
-            type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
-            type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             final_intra: nc_encoder::IntraScreen::default(),
@@ -1356,6 +1306,7 @@ fn cdef_model_step(qindex: u8) -> f32 {
 mod tests {
     use super::*;
     use crate::block_coder::quantizer::QuantizerSettings;
+    use crate::tx_size::TxSize;
 
     fn quantizer(qm_levels: [u8; 2]) -> Quantizer {
         let rounding = PlaneRounding {

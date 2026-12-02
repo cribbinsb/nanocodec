@@ -425,23 +425,6 @@ impl Quantizer {
                         .sse,
                 );
             }
-            Output::Estimate(change) => {
-                *change += match dequantizer {
-                    Dequantizer::Plain => {
-                        transform::estimated_error_change(tx, levels, qindex, qm, coefficients)
-                    }
-                    Dequantizer::Tcq => transform::estimated_error_from_change(
-                        tx,
-                        coeff::tcq::error_change(
-                            tx,
-                            (levels, stats.eob()),
-                            qindex,
-                            qm,
-                            coefficients,
-                        ),
-                    ),
-                };
-            }
         }
         Ok(stats)
     }
