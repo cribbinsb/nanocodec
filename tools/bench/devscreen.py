@@ -52,7 +52,8 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     slope (`nceval.front_k`). NO VERDICT when any clip lacks its quality or its CPU on a chip.
     A clip whose base curve breaks the rules, or whose two curves' quality ranges do not touch
     on a metric, leaves the view for both arms (the report's V14 and common set), recorded
-    with its direction; over MAX_OUT_OF_VIEW_FRACTION of the draw out of view is NO VERDICT.
+    with its direction; over MAX_OUT_OF_VIEW_FRACTION of the draw out of view is NO VERDICT,
+    and so is any clip dropped with the candidate below the base (WORSE_KINDS), with a LOOK.
   - **Decision** (`nceval.adoption`): stage 1 codes adoption.STAGES[0] clips and stops a
     candidate whose chip-averaged mean score is not below 0; stage 2 codes the rest of the
     draw, and the candidate IMPROVES THE FRONT only when the one-sided 95 % upper bound of the
@@ -1164,6 +1165,9 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
     view = out_of_view_record(out_of_view, planned_clips)
     if view["fraction"] > MAX_OUT_OF_VIEW_FRACTION:
         missing[DRAW] = {"out of view": view["reason"]}
+    # a dropped loser would raise the candidate's mean: never a verdict, always a look
+    for clip in view["worse"]:
+        missing.setdefault(DRAW, {})[clip] = worse_reason(clip)
     for name, quality in qualities.items():
         cpu = instructions[name] if instructions else clip_cpu(series_points[name], base, cand)
         lacking = {}
@@ -1185,17 +1189,29 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
     else:
         decision = worse
     out = {"verdict": decision, "k": k, "chips": chips, "missing": missing,
-           "out_of_view": view}
+           "out_of_view": view,
+           "look": [{"clip": c, "reason": worse_reason(c)} for c in view["worse"]]}
     if instructions:
         out["cpu_measure"] = CPU_INSTRUCTIONS
     return out
+
+
+#: The window kinds that drop a clip on which the candidate is worse somewhere (`verdict`):
+#: such a drop would raise the candidate's mean, so it gives NO VERDICT and a LOOK, never an
+#: adoption. A CANDIDATE_ABOVE drop stays: it can only lower the candidate's mean.
+WORSE_KINDS = (CANDIDATE_BELOW, MIXED)
+
+
+def worse_reason(clip: str) -> str:
+    return f"candidate worse everywhere on {clip}: look"
 
 
 def out_of_view_record(out_of_view: dict[str, dict[str, dict]],
                        planned_clips: list[str]) -> dict:
     """The result JSON's record of the clips out of view (`clip_quality`): how many clips and
     clip-metrics, each clip's kind (which way a non-overlap went) and every reason, the clips
-    of each kind, and the fraction of the draw."""
+    of each kind, the fraction of the draw, and the clips with a window of WORSE_KINDS
+    (`worse`)."""
     clips = sorted(c for c in out_of_view if c in planned_clips)
     metrics: dict[str, int] = {}
     kinds: dict[str, str] = {}
@@ -1214,6 +1230,8 @@ def out_of_view_record(out_of_view: dict[str, dict[str, dict]],
     return {"clips": len(clips), "planned": len(planned_clips), "fraction": fraction,
             "limit": MAX_OUT_OF_VIEW_FRACTION, "clip_metrics": metrics, "kinds": kinds,
             "by_kind": by_kind, "reason": reason,
+            "worse": [c for c in clips
+                      if any(e["kind"] in WORSE_KINDS for e in out_of_view[c].values())],
             "why": {c: {window: entry["metrics"] for window, entry in out_of_view[c].items()}
                     for c in clips}}
 
@@ -1264,6 +1282,8 @@ def describe(result: dict) -> str:
         for flag in sequential["flags"]:
             lines.append(f"  LOOK: {flag['clip']} ({flag['class']}) dJ {flag['dj_pct']:+.1f} % "
                          f"(worse than +{adoption.WORST_CLIP_DJ_PCT:g} % on one clip)")
+    for look in result.get("look", []):
+        lines.append(f"  LOOK: {look['reason']} (dropped from the view: NO VERDICT)")
     if result.get("local_cpu"):
         lines.append(f"  local CPU check: {result['local_cpu']['reason']}")
     for series, chip in result["chips"].items():

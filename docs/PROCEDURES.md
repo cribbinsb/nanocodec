@@ -1351,9 +1351,13 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     counted in the same `out_of_view` record under the same 10 % limit, with its DIRECTION
     (`kinds`: `candidate above` / `candidate below`, `mixed` when metrics disagree; `by_kind`
     counts them) and both arms' mean coded rates in the reason. The summary prints each as
-    `DROPPED <clip>: CANDIDATE BETTER EVERYWHERE` or `CANDIDATE WORSE EVERYWHERE`: read it
-    before acting on the verdict (a dropped "worse everywhere" clip is a finding about the
-    candidate). A short curve on either side is still missing and retried.
+    `DROPPED <clip>: CANDIDATE BETTER EVERYWHERE` or `CANDIDATE WORSE EVERYWHERE`. A dropped
+    loser would raise the candidate's mean, so any clip with a `candidate below` or `mixed`
+    window gives NO VERDICT, however small its share of the draw, with the reason "candidate
+    worse everywhere on CLIP: look" and a `LOOK` line (`look` in the result JSON): an
+    adoption never benefits from a dropped loser. A `candidate above` drop stays out of view
+    (it can only lower the candidate's mean: conservative). A short curve on either side is
+    still missing and retried.
     `nceval.quick --resume RUN` re-judges a finished run with the rule without coding again:
     encodes, instruction counts and scores already recorded are skipped.
   - **Key-frame-size changes** (`--key-size`, a change that makes key frames smaller): the

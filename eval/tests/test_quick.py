@@ -137,10 +137,11 @@ def shifted(points: dict, clip: str, gain_db: float) -> dict:
     return out
 
 
-@pytest.mark.parametrize("gain_db, kind, label", [
-    (20.0, devscreen.CANDIDATE_ABOVE, "CANDIDATE BETTER EVERYWHERE"),
-    (-20.0, devscreen.CANDIDATE_BELOW, "CANDIDATE WORSE EVERYWHERE")])
-def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db, kind, label):
+@pytest.mark.parametrize("gain_db, kind, label, verdict", [
+    (20.0, devscreen.CANDIDATE_ABOVE, "CANDIDATE BETTER EVERYWHERE", devscreen.FAST_BETTER),
+    (-20.0, devscreen.CANDIDATE_BELOW, "CANDIDATE WORSE EVERYWHERE", devscreen.NO_VERDICT)])
+def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db, kind, label,
+                                                                       verdict):
     """vc1k_android_indoor_slowmotion_darklight, H.264 veryfast (2026-12-02): the candidate's
     MS-SSIM lay wholly above the base's, so BD had no common range and the whole screen gave NO
     VERDICT. As the report's V14 (the family loses the clip, which leaves the common set), the
@@ -148,7 +149,7 @@ def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db,
     clips = [f"c{i:02d}" for i in range(12)]
     points = shifted(series(clips, gain_db=0.5), "c03", gain_db)
     result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, clips)
-    assert result["verdict"] == devscreen.FAST_BETTER and not result["missing"]
+    assert result["verdict"] == verdict
     assert all(chip["clips"] == 11 for chip in result["chips"].values())
     view = result["out_of_view"]
     assert view["kinds"] == {"c03": kind} and view["by_kind"] == {kind: 1}
@@ -158,6 +159,38 @@ def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db,
                                "base_params": []})
     assert f"DROPPED c03: {label}" in text and "kbps against the base's" in text
     json.dumps(result)
+
+
+def test_a_dropped_loser_never_lets_the_candidate_through():
+    """Coordinator, 2026-12-02: a clip dropped with the candidate below the base would raise
+    its mean, so it is NO VERDICT with a LOOK, however small a share of the draw; a clip
+    dropped with the candidate above is not (it can only lower the mean)."""
+    clips = [f"c{i:02d}" for i in range(20)]
+    worse = devscreen.verdict({"pc": shifted(series(clips, gain_db=0.5), "c07", -20.0)},
+                              BASE, CAND, 0.4, clips, ("pc",))
+    assert worse["verdict"] == devscreen.NO_VERDICT
+    assert worse["missing"] == {devscreen.DRAW: {
+        "c07": "candidate worse everywhere on c07: look"}}
+    assert worse["look"] == [{"clip": "c07", "reason": "candidate worse everywhere on c07: look"}]
+    text = devscreen.describe({**worse, "codec": "h264", "preset": "veryfast", "params": [],
+                               "base_params": []})
+    assert "LOOK: candidate worse everywhere on c07: look" in text
+    better = devscreen.verdict({"pc": shifted(series(clips, gain_db=0.5), "c07", 20.0)},
+                               BASE, CAND, 0.4, clips, ("pc",))
+    assert better["verdict"] == devscreen.FAST_BETTER and not better["look"]
+
+
+def test_a_mixed_drop_is_a_loser_too():
+    """Metrics that disagree on the direction (one wholly below) give NO VERDICT as well."""
+    clips = [f"c{i:02d}" for i in range(20)]
+    points = {}
+    for pid, p in shifted(series(clips, gain_db=0.5), "c07", 20.0).items():
+        if p["input"] == "c07" and p["family"] == CAND:  # VMAF wholly below, the rest above
+            p = {**p, "pooled": {**p["pooled"], "vmaf_v1": p["pooled"]["vmaf_v1"] - 80}}
+        points[pid] = p
+    result = devscreen.verdict({"pc": points}, BASE, CAND, 0.4, clips, ("pc",))
+    assert result["out_of_view"]["kinds"] == {"c07": devscreen.MIXED}
+    assert result["verdict"] == devscreen.NO_VERDICT and result["look"]
 
 
 def test_non_overlap_counts_against_the_out_of_view_limit():
