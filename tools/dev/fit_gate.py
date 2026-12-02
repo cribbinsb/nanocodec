@@ -216,7 +216,7 @@ def write_frames(raw: Path, yuv: Path, size: int) -> None:
 def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung: int,
                scratch: Path) -> str:
     """Code one condition with the dump, keep its compact rows, delete the dump."""
-    name = f"{clip['name']}-{preset}-{layers}-{rung}"
+    name = f"{a.codec}-{clip['name']}-{preset}-{layers}-{rung}"
     target = a.out / f"{name}.npz"
     if target.exists():
         return f"{name}: kept"
@@ -312,7 +312,10 @@ def fit(a) -> dict:
         keep = rows[key].astype(str) == value
         rows = {k: v[keep] for k, v in rows.items()}
     if a.decision == "static":
-        return fit_gate_static.fit(rows, a)
+        report = fit_gate_static.fit(rows, a)
+        if a.json:
+            a.json.write_text(json.dumps(report, indent=1))
+        return report
     if a.trial_cpu_pct is None:
         raise SystemExit("--trial-cpu-pct is required for a trial gate")
     report = {"decision": a.decision, "k": a.k, "trial_cpu_pct": a.trial_cpu_pct, "groups": {}}
@@ -388,6 +391,8 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--max-loss-pct", type=float, default=0.05,
                    help="static: the fitted bound loses at most this share of the frames' J "
                    "in every clip and layer")
+    f.add_argument("--gate", type=float, default=1.0,
+                   help="static: the accept gate, in 4x4 bounds per 8x8 cell (1: exact)")
     f.add_argument("--level-ir", help="static: GATE,TEST,FULL instructions per 16x16 unit")
     f.add_argument("--all-lines", action="store_true", help="static: every chroma scale")
     f.add_argument("--summary", type=Path, help="static: write the fitted bounds' record")

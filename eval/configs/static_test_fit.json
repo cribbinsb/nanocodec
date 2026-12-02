@@ -1,0 +1,102 @@
+{
+ "groups": {
+  "av1 veryfast 0": {
+   "accept_pct": 87.3361,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 8.1429,
+   "j_lost_pct": 0.0925,
+   "scale": 1.4,
+   "worst_j_lost_pct": 0.3449
+  },
+  "av1 veryfast 1": {
+   "accept_pct": 85.8803,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 12.1722,
+   "j_lost_pct": 0.1488,
+   "scale": 0.7,
+   "worst_j_lost_pct": 0.2451
+  },
+  "av2 faster 0": {
+   "accept_pct": 67.1704,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 24.9984,
+   "j_lost_pct": 0.0981,
+   "scale": 1.0,
+   "worst_j_lost_pct": 0.2502
+  },
+  "av2 faster 1": {
+   "accept_pct": 84.0238,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 13.4498,
+   "j_lost_pct": 0.1008,
+   "scale": 0.7,
+   "worst_j_lost_pct": 0.2973
+  },
+  "h264 veryfast 0": {
+   "accept_pct": 94.6176,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 3.7081,
+   "j_lost_pct": 0.1805,
+   "scale": 1.4,
+   "worst_j_lost_pct": 0.4737
+  },
+  "h264 veryfast 1": {
+   "accept_pct": 85.8626,
+   "chroma_scale": 1.56,
+   "false_reject_pct": 12.2694,
+   "j_lost_pct": 0.123,
+   "scale": 0.35,
+   "worst_j_lost_pct": 0.4973
+  },
+  "hevc faster 0": {
+   "accept_pct": 79.5897,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 10.4455,
+   "j_lost_pct": 0.1583,
+   "scale": 1.0,
+   "worst_j_lost_pct": 0.3885
+  },
+  "hevc faster 1": {
+   "accept_pct": 82.7727,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 13.9931,
+   "j_lost_pct": 0.0395,
+   "scale": 0.5,
+   "worst_j_lost_pct": 0.2866
+  },
+  "vp9 veryfast 0": {
+   "accept_pct": 46.8139,
+   "chroma_scale": 0.5,
+   "false_reject_pct": 39.0471,
+   "j_lost_pct": 0.1004,
+   "scale": 1.4,
+   "worst_j_lost_pct": 0.2807
+  },
+  "vp9 veryfast 1": {
+   "accept_pct": 87.8149,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 9.5859,
+   "j_lost_pct": 0.0497,
+   "scale": 1.0,
+   "worst_j_lost_pct": 0.2517
+  },
+  "vvc faster 0": {
+   "accept_pct": 69.057,
+   "chroma_scale": 1.0,
+   "false_reject_pct": 14.759,
+   "j_lost_pct": 0.1992,
+   "scale": 1.0,
+   "worst_j_lost_pct": 0.4975
+  },
+  "vvc faster 1": {
+   "accept_pct": 79.0515,
+   "chroma_scale": 2.0,
+   "false_reject_pct": 15.8726,
+   "j_lost_pct": 0.2554,
+   "scale": 0.5,
+   "worst_j_lost_pct": 0.3167
+  }
+ },
+ "max_loss_pct": 0.5,
+ "offer": "static"
+}

@@ -21,7 +21,8 @@ bound is replayed without coding anything:
 - false reject: offered, not accepted, and coded as a zero-vector skip by the full path;
 - levels: the share of the offered area the analysis SAD gates settle (worst 8x8 cell over
   four 4x4 bounds: rejected; within one: luma passes, `static_test::luma_implied`) and the
-  undecided middle that runs the 4x4 test. With `--level-ir GATE,TEST,FULL` (instructions per
+  undecided middle that runs the 4x4 test; `--gate G` widens the accept gate to G 4x4 bounds
+  per cell (1: exact; 4: every offered leaf is settled by its cell SADs). With `--level-ir GATE,TEST,FULL` (instructions per
   16x16 unit of a leaf settled by a gate, by the test, and decided by the full path; from
   `tools/dev/frame_cost.py`) the report prices each bound in instructions per frame.
 
@@ -87,35 +88,49 @@ def derive(raw: dict) -> dict:
     return rows
 
 
-def accepted(rows: dict, scale: float, chroma_scale: float, offer: str) -> np.ndarray:
-    """Where the test at `scale` skips: offered, and every SAD within the scaled bounds (as
-    `static_test::scaled` rounds them)."""
+def levels(rows: dict, scale: float, chroma_scale: float, offer: str,
+           gate: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The test at `scale` as masks `(offered, accepted, gate rejected, gate accepted)`.
+
+    The bounds are the codec's at `scale` (as `static_test::scaled` rounds them). The gates
+    read 8x8 cell SADs alone: a luma cell over four 4x4 bounds, or a chroma cell over its DC
+    bound or four 4x4 bounds, rejects; cells within `gate` 4x4 bounds accept (`gate` 1: what
+    the 4x4 test would find, exactly; up to 4: the cheap accept that leaves no middle). The
+    rest runs the 4x4 test."""
     bound = lambda column, by: np.floor(rows[column].astype(np.float32) * np.float32(by))
     offered = rows["static_block"] if offer == "static" else np.ones(rows["loss"].size, bool)
     chroma = scale * chroma_scale
-    return (offered & (rows["luma_block"] <= bound("limit_luma", scale))
-            & (rows["chroma_block"] <= bound("limit_chroma", chroma))
-            & (rows["chroma_cell"] <= bound("limit_chroma_dc", chroma)))
+    luma, block, dc = (bound("limit_luma", scale), bound("limit_chroma", chroma),
+                       bound("limit_chroma_dc", chroma))
+    reject = offered & ((rows["luma_cell"] > BLOCKS_PER_CELL * luma)
+                        | (rows["chroma_cell"] > np.minimum(dc, BLOCKS_PER_CELL * block)))
+    gate_accept = offered & ~reject & (rows["luma_cell"] <= gate * luma) \
+        & (rows["chroma_cell"] <= np.minimum(gate * block, dc))
+    tested = (rows["luma_block"] <= luma) & (rows["chroma_block"] <= block) \
+        & (rows["chroma_cell"] <= dc)
+    return offered, gate_accept | (offered & ~reject & tested), reject, gate_accept
+
+
+def accepted(rows: dict, scale: float, chroma_scale: float, offer: str,
+             gate: float = 1.0) -> np.ndarray:
+    """Where the test at `scale` skips ([`levels`])."""
+    return levels(rows, scale, chroma_scale, offer, gate)[1]
 
 
 def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
-           level_ir: tuple[float, float, float] | None = None) -> dict:
+           level_ir: tuple[float, float, float] | None = None, gate: float = 1.0) -> dict:
     """One bound's outcome on `rows`: shares of the offered area, losses as shares of the
     frames' J."""
     w = rows["weight"] * rows["area"]
-    offered = rows["static_block"] if offer == "static" else np.ones(w.size, bool)
-    skip = accepted(rows, scale, chroma_scale, offer)
+    offered, skip, gate_reject, gate_accept = levels(rows, scale, chroma_scale, offer, gate)
     total_j = float((rows["weight"] * rows["coded_j"]).sum())
     offered_area = max(float(w[offered].sum()), 1.0)
     loss = rows["weight"] * rows["loss"]
     false_accept = skip & (rows["loss"] > 0)
-    luma_bound = np.floor(rows["limit_luma"].astype(np.float32) * np.float32(scale))
-    gate_reject = offered & (rows["luma_cell"] > BLOCKS_PER_CELL * luma_bound)
-    gate_accept = offered & (rows["luma_cell"] <= luma_bound)
     middle = offered & ~gate_reject & ~gate_accept
     share = lambda mask: float(w[mask].sum() / offered_area * 100)
     out = {
-        "scale": scale, "chroma_scale": chroma_scale,
+        "scale": scale, "chroma_scale": chroma_scale, "gate": gate,
         "offered_pct": float(w[offered].sum() / w.sum() * 100),
         "accept_pct": share(skip),
         "false_accept_pct": share(false_accept),
@@ -126,13 +141,12 @@ def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
         "middle_pct": share(middle),
     }
     if level_ir is not None:
-        gate, test, full = level_ir
         units = lambda mask: float(w[mask].sum()) / UNIT_SAMPLES
         frames = max(np.unique(rows["frame"]).size, 1)
-        # A gate accept still reads its chroma cells: priced as the test.
-        spent = gate * units(gate_reject) + test * units(middle | gate_accept) \
-            + full * units(offered & ~skip)
-        out["ir_per_frame"] = (spent - full * units(offered)) / frames
+        gate_ir, test_ir, full_ir = level_ir
+        spent = gate_ir * units(gate_reject | gate_accept) + test_ir * units(middle) \
+            + full_ir * units(offered & ~skip)
+        out["ir_per_frame"] = (spent - full_ir * units(offered)) / frames
     return out
 
 
@@ -166,10 +180,10 @@ def fit(rows: dict, a) -> dict:
         lines = []
         for chroma in CHROMA_SCALES:
             for scale in SCALES:
-                line = replay(sub, scale, chroma, a.offer, level_ir)
+                line = replay(sub, scale, chroma, a.offer, level_ir, a.gate)
                 line["worst_j_lost_pct"] = max(
-                    replay({k: v[m] for k, v in sub.items()}, scale, chroma, a.offer)
-                    ["j_lost_pct"] for m in parts.values())
+                    replay({k: v[m] for k, v in sub.items()}, scale, chroma, a.offer,
+                           gate=a.gate)["j_lost_pct"] for m in parts.values())
                 lines.append(line)
         best = fitted(lines, a.max_loss_pct)
         report["groups"][group] = {"leaves": float(sub["weight"].sum()), "lines": lines,

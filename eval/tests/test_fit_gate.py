@@ -172,6 +172,7 @@ def test_a_false_accepts_loss_is_a_share_of_every_leafs_j_not_of_the_decided_lea
 def test_the_gates_settle_what_the_cell_sad_implies_and_the_middle_runs_the_test():
     rows = static_rows()
     rows["luma_cell"] = np.array([8, 30, 41, 1500], np.uint32)
+    rows["chroma_cell"] = np.array([4, 12, 16, 400], np.uint32)
     got = fit_gate_static.replay(rows, 1.0, 1.0, "static")
     # Bound 10: a cell within it passes luma; over four bounds is rejected unread.
     assert (got["gate_accept_pct"], got["middle_pct"], got["gate_reject_pct"]) \
@@ -188,7 +189,7 @@ def test_the_fitted_bound_skips_most_within_the_loss_allowed_and_the_summary_che
     rows = static_rows()
     rows.update(codec=np.full(4, "av1"), preset=np.full(4, "veryfast"),
                 clip=np.full(4, "c"), layer=np.zeros(4, np.uint8))
-    a = SimpleNamespace(by=None, level_ir=None, offer="static", max_loss_pct=0.05,
+    a = SimpleNamespace(by=None, level_ir=None, offer="static", max_loss_pct=0.05, gate=1.0,
                         all_lines=False, summary=tmp_path / "kept.json", check=None)
     report = fit_gate_static.fit(rows, a)
     best = report["groups"]["av1 veryfast"]["fitted"]

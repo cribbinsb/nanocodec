@@ -308,9 +308,8 @@ prediction (syntax reason: the vector is predicted, §8.4.1.1).
    `CodecBackend::skip_run_bounds`).
 3. **Not done: the test before the motion search at the fast presets** (a speed/quality
    trade, to be screened), and AV1/HEVC switched on.
-4. **Not done: fitted bounds, the Hadamard middle.** The evidence for the fit is recorded
-   (`--label-static-trials`, below); `tools/dev/fit_gate.py` (branch `intra-gate-ratio`, not
-   landed) has no `static` decision yet.
+4. **The offline fit is built** (`fit_gate.py --decision static`, "The offline proof"
+   below). Not done: the Hadamard middle (`static_low` is recorded and unused).
 
 Offline evidence so far, from `--label-dump --label-static-trials` (the benchmark's CBR
 command, two forced layers, `analysis.recon_reference=1`; one clip each, so a first look,
@@ -332,6 +331,81 @@ not a fit):
 - Offering the test to every block instead of the static ones (the "before the search"
   step) accepts 5.9 % (H.264 T1) to 16.5 % (HEVC T1) of the area where the full path codes
   something else: a real quality trade, as expected.
+
+### The offline proof (2026-12-02): `fit_gate.py --decision static`
+
+`tools/dev/fit_gate.py record --decision static` codes the benchmark's CBR command with
+`--label-static-trials` (use `--param decision.static_skip=0 --param
+analysis.recon_reference=1`, so every leaf carries the full path's outcome) and
+`fit --decision static` replays the test on the records (`tools/dev/fit_gate_static.py`):
+accepts, false accepts and their J as a share of the WHOLE frames' J, false rejects, the
+share each level settles, per bound scale, chroma scale and accept-gate width (`--gate`).
+`--offer all` replays the test offered to every leaf (the before-the-search step).
+`--summary` / `--check` keep and re-check the fitted bounds
+(`eval/configs/static_test_fit.json`; its records are 60 encodes, re-made in about a
+minute by the command below, not kept).
+
+Records: main 20633be21, each codec's fastest rung (H.264/AV1/VP9 veryfast, HEVC/AV2/VVC
+faster), two forced layers (T0 base, T1 disposable), rungs 300 and 800, 90 frames, clips
+pool_vidyo1 (videoconference), pool_meva_school_g336 and pool_wildtrack_cam1 (CCTV),
+pan_jaad_0117 and pool_bodycam_knife_drawn_04 (moving); `--sample 0.2`.
+
+Replay at chroma scale 1, exact gates: accepted share of the offered area / J lost, worst
+clip, % of that layer's frames' J. VP9 reports no coded bits (`CodecBackend::coded_bits`),
+so its losses are upper bounds.
+
+| | scale 0.5 | 0.7 | 1 | 1.4 | 2 |
+|---|--:|--:|--:|--:|--:|
+| H.264 T0 | 40 / 0.08 | 56 / 0.12 | 78 / 0.15 | 93 / 0.47 | 99 / 0.82 |
+| H.264 T1 | 85 / 1.07 | 95 / 1.87 | 99 / 2.07 | 100 / 2.10 | 100 / 2.10 |
+| HEVC T0 | 32 / 0.05 | 53 / 0.12 | 75 / 0.37 | 90 / 0.72 | 97 / 1.07 |
+| HEVC T1 | 73 / 0.25 | 90 / 0.73 | 97 / 1.36 | 99 / 1.67 | 100 / 1.72 |
+| AV1 T0 | 27 / 0.02 | 39 / 0.07 | 61 / 0.12 | 81 / 0.29 | 95 / 0.54 |
+| AV1 T1 | 67 / 0.18 | 84 / 0.24 | 95 / 0.61 | 99 / 0.86 | 100 / 0.92 |
+| VP9 T0 | 24 / 0.02 | 29 / 0.10 | 42 / 0.30 | 69 / 0.59 | 90 / 1.04 |
+| VP9 T1 | 38 / 0.10 | 65 / 0.15 | 87 / 0.22 | 97 / 0.57 | 100 / 0.95 |
+| AV2 T0 | 24 / 0.03 | 36 / 0.08 | 63 / 0.20 | 89 / 0.54 | 98 / 0.83 |
+| AV2 T1 | 62 / 0.11 | 83 / 0.30 | 95 / 0.97 | 99 / 1.90 | 100 / 2.14 |
+| VVC T0 | 26 / 0.09 | 46 / 0.19 | 69 / 0.50 | 86 / 1.04 | 96 / 1.75 |
+| VVC T1 | 65 / 0.32 | 86 / 0.75 | 97 / 2.08 | 99 / 2.86 | 100 / 2.96 |
+
+- Pooled over the five clips the loss is 0.03-0.33 % at scale 1; the worst clip is
+  pool_vidyo1 on T1 in every codec (a disposable frame's J is small, so few leaves move it).
+- H.264's shipped bound (scale 1) loses 2.07 % of T1 J on that clip by this measure, more
+  than any other codec at its own scale 1 except VVC: the other codecs' dead-zone bounds at
+  scale 1 are not looser than what H.264 ships. Bounds within 0.5 % in every clip and layer
+  (the kept summary): AV1 0.7, AV2 0.7, HEVC 0.5, VVC 0.5, VP9 1.0 (H.264 would be 0.35).
+- The chroma bounds bind little: the fit takes chroma scale 2 in most groups (more accepts
+  at the same loss), which agrees with H.264 veryfast's shipped 1.56.
+- **The accept gate can be twice as wide for free.** With cells within TWO 4x4 bounds
+  accepted from the cell SADs alone (`--gate 2`; the engine's exact gate is one bound), the
+  accepted area moves by at most +0.6 points and the J lost by at most +0.003 points in
+  every codec and layer, while the share of the offered area that runs the 4x4 test falls
+  2 to 10 times (AV1 T1 at scale 1: 47 % to 11 %; H.264 T1: 30 % to 3 %; VVC T1: 41 % to
+  7 %). At four bounds (no 4x4 test at all) the worst-clip loss rises by 0.1-0.9 points.
+- A floor of 0.1-0.2 % remains on T1 at the smallest scales (AV1, VVC): leaves the full
+  path codes as a skip at another vector for a fraction of a bit, where the replay prices
+  the copy at one whole bit.
+
+Instructions (`tools/dev/frame_cost.py`, callgrind Ir per frame; pool_vidyo1, rung 800, two
+forced layers, 24 frames, `analysis.recon_reference=1`; `decision.static_skip` 1 against 0 on
+main 20633be21; streams differ):
+
+| | T0 | T1 | whole encode | the test's own Ir per T1 frame |
+|---|--:|--:|--:|--:|
+| H.264 veryfast | -4.28 % | -40.68 % | -15.3 % | (shipped) |
+| HEVC faster | -2.60 % | -3.02 % | -2.4 % | |
+| AV1 veryfast | +0.25 % | -2.03 % | -0.25 % | 1.02 M of 16.7 M |
+| VP9 veryfast | +0.03 % | +1.67 % | +0.43 % | 0.97 M of 21.5 M |
+| AV2 faster | -0.65 % | -0.83 % | -0.56 % | |
+| VVC faster | -1.31 % | -16.94 % | -3.4 % | 1.12 M of 35.0 M |
+
+Read so: outside H.264 and VVC the full path already decides a static block cheaply (large
+skip CUs), so the test at static blocks saves little, and the 4x4 test (`macroblock_sad`,
+`within_limits`, `chroma_skip`: about 1 M Ir per T1 frame, run on 45-70 % of the offered
+area because one-bound gates settle little at these bounds) eats most of it; in VP9 it costs
+more than it saves. The wider accept gate above is the fix for the test's cost; the saving
+outside static blocks is the before-the-search step.
 
 ### The label dump under re-codes (fixed 2026-12-02)
 
