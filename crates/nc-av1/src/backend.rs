@@ -1583,7 +1583,13 @@ mod parameter_tests {
             mv: Av1Mv::ZERO,
             filter: Av1Filter::Regular,
         };
-        let (_, split, leaves) = backend.code_luma(&block, &prediction, true, &source, &mut recon);
+        let (_, split, leaves) = backend.code_luma(
+            &block,
+            &prediction,
+            true,
+            &nc_common::Source::from(&source),
+            &mut recon,
+        );
         assert!(split.split, "the ceiling split applies");
         let levels = leaves
             .iter()

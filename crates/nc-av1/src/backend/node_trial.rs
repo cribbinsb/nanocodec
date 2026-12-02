@@ -46,7 +46,7 @@
 //! (chroma weighted by the squared luma-to-chroma step ratio, the inverse
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::trial_pixels::TrialPixels;
 use nc_encoder::undo_journal::KeptRun;
 use nc_encoder::{Block, CodecBackend, NodeTrialSummary};
@@ -294,21 +294,25 @@ impl Av1Backend {
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
-    pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn node_trial_price(&self, source: &Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_split_price(source, recon).cost()
     }
 
     /// `CodecBackend::node_trial_parts`.
     pub(super) fn node_trial_split_price(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let before = &self.innermost_node_trial().before;
         let block = before.block();
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
-            nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, plane_rect(plane, &block))
-                as f32
+            nc_encoder::block_sse_rect(
+                &self.dsp,
+                (nc_encoder::source_picture(source), recon),
+                plane,
+                plane_rect(plane, &block),
+            ) as f32
         });
         let step_ratio = self.steps.ac as f32 / self.chroma_steps.ac as f32;
         let chroma_weight = step_ratio * step_ratio;

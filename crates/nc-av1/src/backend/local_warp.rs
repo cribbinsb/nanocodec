@@ -30,7 +30,7 @@
 //!   ([`Av1Backend::residual_cost`], the estimate the inter-frame intra
 //!   search uses) plus the symbol's bits decide.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::av1_mc::warp::av1_warp;
@@ -192,7 +192,7 @@ impl Av1Backend {
     pub(super) fn choose_local_warp(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         (reference, mv, filter): (&Picture, Av1Mv, Av1Filter),
         recon: &mut Picture,
     ) -> Option<WarpModel> {
@@ -214,10 +214,7 @@ impl Av1Backend {
             return None;
         }
         let size = BlockSize::new(n, n).expect("square AV1 block size");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let translated = Prediction::Inter {
             reference,
             mv,

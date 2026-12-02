@@ -13,7 +13,7 @@
 //! that last refreshed it. The encoder tracks every slot's parameters for
 //! that, so temporal layers and long-term references stay correct.
 
-use nc_common::{BitWriter, Picture};
+use nc_common::{BitWriter, Picture, Source};
 use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_grain_template_rms};
 use nc_encoder::grain::{BIN_WIDTH, INTENSITY_BINS, MeasureSettings, NoiseModel, NoiseStats};
 use nc_encoder::{Codec, ConfigError, ParamOverrides};
@@ -259,7 +259,7 @@ impl GrainState {
     /// so a recode plans the same way.
     pub fn plan(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         size: (usize, usize),
         reference_slot: Option<u8>,
@@ -273,7 +273,8 @@ impl GrainState {
                 max_kurtosis: f64::from(self.params.max_kurtosis),
                 chroma: self.params.chroma >= 0.5,
             };
-            let frame = NoiseStats::measure(source, recon, size, &settings);
+            let frame =
+                NoiseStats::measure(nc_encoder::source_picture(source), recon, size, &settings);
             let stats = match &self.stats {
                 Some(old) => {
                     let mut blended = old.clone();

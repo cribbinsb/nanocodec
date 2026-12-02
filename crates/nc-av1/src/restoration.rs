@@ -36,7 +36,7 @@ use std::borrow::Cow;
 
 use crate::cdf::Cdf;
 use crate::range_coder::SymbolSink;
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Wiener,
     av1_lr_unit_count,
@@ -163,6 +163,21 @@ struct PlaneUnits {
 pub(crate) struct FrameRestoration {
     params: LrParams,
     planes: [PlaneUnits; 3],
+}
+
+/// [`visible`] of the coded source: the restoration search reads the
+/// whole visible plane.
+fn visible_source<'a>(
+    source: &Source<'a>,
+    plane: PlaneIndex,
+    size: (usize, usize),
+) -> PlaneView<'a> {
+    let (w, h) = plane.size_in(size);
+    source
+        .plane(plane)
+        .view()
+        .sub_view(0, 0, w, h)
+        .expect("the source covers its frame")
 }
 
 /// The visible `width`x`height` frame's view of `plane` of `picture`.
@@ -903,7 +918,7 @@ fn choose_plane(
 pub(crate) fn search(
     dsp: &Dsp,
     settings: &SearchSettings,
-    (source, recon): (&Picture, &Picture),
+    (source, recon): (&Source<'_>, &Picture),
     size: (usize, usize),
     use_wiener: &Cdf<2>,
 ) -> Option<FrameRestoration> {
@@ -931,7 +946,10 @@ pub(crate) fn search(
             let stats = plane_stats(
                 dsp,
                 Window { reach },
-                (&visible(source, plane, size), &visible(recon, plane, size)),
+                (
+                    &visible_source(source, plane, size),
+                    &visible(recon, plane, size),
+                ),
                 (cell, plane.is_subsampled()),
                 settings.row_step.max(1),
             );
@@ -1039,7 +1057,7 @@ mod tests {
             let frame = search(
                 &dsp,
                 &settings(reach, None),
-                (&source, &recon),
+                (&nc_common::Source::from(&source), &recon),
                 size,
                 &Cdf::new([21198, 0]),
             )

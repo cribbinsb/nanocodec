@@ -15,7 +15,7 @@ use crate::intra::LumaIntra;
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, Log2Dims, MI_LOG2, ModeInfo};
 use crate::obu::FrameKind;
-use crate::predict::dc_value;
+use crate::predict::dc_value_of_window;
 use crate::tables::DC_PRED;
 use crate::transform::{
     ForwardPolicy, TxSize, dequantize_qm, dequantized_extent, forward_dct_with, forward_with,
@@ -23,7 +23,7 @@ use crate::transform::{
 };
 use crate::tx_partition::TxSplit;
 use crate::tx_type::chroma_tx_type;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{
     Block, CodecBackend, LevelStats, PredictionMode, residual_provably_zero,
@@ -99,7 +99,7 @@ impl Av1Backend {
     /// [`Self::residual_rd_cost`].
     pub(super) fn intra_plane_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         plane: PlaneIndex,
     ) -> f32 {
@@ -107,10 +107,12 @@ impl Av1Backend {
         let (x, y) = (block.x >> shift, block.y >> shift);
         let n = block.size() >> shift;
         let src_plane = source.plane(plane);
-        let dc = dc_value(src_plane, x, y, n, y > 0, x > 0);
-        let src = src_plane
-            .region(x as isize, y as isize, n, n)
-            .expect("block inside source");
+        // One window: the block with the source row above and column left
+        // (the DC neighbours), bounds checked once for both edges.
+        let (left, above) = (usize::from(x > 0), usize::from(y > 0));
+        let window = src_plane.block(x - left, y - above, n + left, n + above);
+        let dc = dc_value_of_window(&window, n, y > 0, x > 0);
+        let src = src_plane.block(x, y, n, n);
         let flat = &mut self.scratch.flat_prediction[..n * n];
         flat.fill(dc);
         let pred = PlaneView::new(flat, n, n, n).expect("flat prediction is tightly packed");
@@ -340,7 +342,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         prediction: &Prediction<'_>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         skip_residual: bool,
     ) -> [PlaneResidual; 2] {
@@ -359,7 +361,7 @@ impl Av1Backend {
         block: &Block,
         plane: PlaneIndex,
         prediction: &Prediction<'_>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         prediction_sse: Option<u32>,
     ) -> PlaneResidual {
@@ -389,10 +391,7 @@ impl Av1Backend {
             .plane_mut(plane)
             .region_mut(x as isize, y as isize, width, height)
             .expect("blocks lie inside the picture");
-        let src = source
-            .plane(plane)
-            .region(x as isize, y as isize, width, height)
-            .expect("blocks lie inside the picture");
+        let src = source.plane(plane).block(x, y, width, height);
         let max_mv = self.params.residual_rd_max_mv as i32;
         // Planned past qindex 255 (`FramePlan::lambda_scale`) every inter
         // luma residual is RD-checked at the scaled λ: the vector limit

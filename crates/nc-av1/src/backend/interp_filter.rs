@@ -11,7 +11,7 @@
 //! luma prediction goes to the exact-luma cache, so coding the block does
 //! not filter it again.
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, InterpFilterSearch, cheapest_filter_symbol};
@@ -75,7 +75,7 @@ impl Av1Backend {
         block: &Block,
         reference: &Picture,
         mv: Av1Mv,
-        source: &Picture,
+        source: &Source<'_>,
     ) -> Av1Filter {
         let Some(candidates) = self.switchable_filters else {
             return Av1Filter::Regular;
@@ -107,16 +107,13 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         (reference, mv): (&Picture, Av1Mv),
-        source: &Picture,
+        source: &Source<'_>,
         bits: &[f32; FILTER_SYMBOLS],
         candidates: &[Av1Filter],
     ) -> Av1Filter {
         let n = block.size();
         let size = BlockSize::new(n, n).expect("AV1 blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let lambda = f64::from(self.lambda());
         let regular = Prediction::Inter {
             reference,

@@ -76,6 +76,21 @@ pub fn dc_value(
             size + above,
         )
         .expect("the block and its edges lie inside the plane");
+    dc_value_of_window(&window, size, have_above, have_left)
+}
+
+/// [`dc_value`] from `window`: the block with the row above it and the
+/// column to its left where those exist (`have_above` / `have_left`), for a
+/// caller that reads the window itself (e.g. from a `Source`).
+#[inline]
+#[must_use]
+pub fn dc_value_of_window(
+    window: &PlaneView<'_>,
+    size: usize,
+    have_above: bool,
+    have_left: bool,
+) -> u8 {
+    let (left, above) = (usize::from(have_left), usize::from(have_above));
     let (data, stride) = (window.data(), window.stride());
     let above_sum = || -> u32 { row_sum(&data[left..left + size]) };
     let left_sum = || -> u32 { column_sum(&data[above * stride..], stride, size) };

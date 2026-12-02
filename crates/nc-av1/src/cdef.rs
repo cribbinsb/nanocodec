@@ -26,7 +26,7 @@
 //! distortion on every 4th row, and reused on the other frames; damping
 //! `3 + (base_q_idx >> 6)`.
 
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSets, CdefSource, Dsp, Moments};
 use nc_encoder::SearchEvidence;
 
@@ -160,7 +160,7 @@ pub struct LumaSearch {
 #[must_use]
 pub fn choose_luma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     map: &CdefMap,
     params: CdefParams,
@@ -212,7 +212,7 @@ pub fn choose_luma(
 #[must_use]
 pub fn choose_chroma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     map: &CdefMap,
     params: CdefParams,
@@ -430,7 +430,7 @@ impl BandCdef {
     pub fn filter_band(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
         map: &CdefMap,
         band: usize,
         scratch: &mut CdefScratch<u8>,
@@ -489,7 +489,7 @@ impl BandCdef {
 #[cfg(test)]
 pub fn choose_superblocks(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &mut Picture,
     map: &mut CdefMap,
     params: CdefParams,
@@ -566,7 +566,7 @@ pub struct SetChoice {
 #[must_use]
 pub fn search_sets(
     dsp: &Dsp,
-    (source, recon): (&Picture, &mut Picture),
+    (source, recon): (&Source<'_>, &mut Picture),
     map: &mut CdefMap,
     (damping_minus_3, luma_model, chroma_model): (u8, (u8, u8), (u8, u8)),
     search: SetSearch,
@@ -1243,7 +1243,7 @@ mod tests {
     ) -> Vec<bool> {
         choose_superblocks(
             &Dsp::new(),
-            source,
+            &nc_common::Source::from(source),
             recon,
             map,
             params,
@@ -1309,7 +1309,7 @@ mod tests {
             assert_eq!((reused.width(), reused.height()), (width / 2, height / 2));
             let found = choose_luma(
                 &Dsp::new(),
-                &source,
+                &nc_common::Source::from(&source),
                 &recon,
                 &map_of(&grid),
                 params,
@@ -1319,7 +1319,7 @@ mod tests {
             );
             let fresh = choose_luma(
                 &Dsp::new(),
-                &source,
+                &nc_common::Source::from(&source),
                 &recon,
                 &map_of(&grid),
                 params,
@@ -1333,7 +1333,7 @@ mod tests {
             let mut expected = recon.clone();
             let selected = choose_superblocks(
                 &Dsp::new(),
-                &source,
+                &nc_common::Source::from(&source),
                 &mut actual,
                 &mut map_of(&grid),
                 params,
@@ -1343,7 +1343,7 @@ mod tests {
             .selected;
             let selected_fresh = choose_superblocks(
                 &Dsp::new(),
-                &source,
+                &nc_common::Source::from(&source),
                 &mut expected,
                 &mut map_of(&grid),
                 params,
@@ -1530,7 +1530,7 @@ mod tests {
         for row_step in 1..=8 {
             let sparse = choose_superblocks(
                 &Dsp::new(),
-                &source,
+                &nc_common::Source::from(&source),
                 &mut recon.clone(),
                 &mut map,
                 params,
