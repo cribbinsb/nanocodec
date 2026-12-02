@@ -1236,8 +1236,9 @@ impl Analyzer {
     }
 
     /// The search of a frame against `slot` run right behind its
-    /// pre-analysis ([`RowMotion`]), unless pre-analysis is already measured
-    /// ([`Analyzer::pre_analyze_next`]) or the search reads its frame-level
+    /// pre-analysis ([`RowMotion`]), unless pre-analysis is already wholly
+    /// measured ([`Analyzer::pre_analyze_next`]; a pass frame hold stopped
+    /// part-way goes on with the search behind it) or the search reads its frame-level
     /// values ([`SearchConfig::reads_frame_preanalysis`]).
     fn row_motion<'a>(
         &self,
@@ -1248,7 +1249,7 @@ impl Analyzer {
         let pre_measured = self
             .pending
             .as_ref()
-            .is_some_and(|p| p.reference_slot == slot);
+            .is_some_and(|p| p.reference_slot == slot && matches!(p.state, PreState::Done(_)));
         (!pre_measured && !self.search.reads_frame_preanalysis()).then(|| RowMotion {
             seeds,
             noise_sigma,
