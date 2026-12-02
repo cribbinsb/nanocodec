@@ -1106,6 +1106,42 @@ fn assert_unread_path_codes_the_same_stream(settings: &[(&str, f32)]) {
     assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
 }
 #[test]
+fn a_stream_resize_keeps_the_unread_reconstruction() {
+    // `set_resolution` rebuilds the encoder: a caller that does not read
+    // the reconstruction keeps skipping the disposable frames' deblocking
+    // after the switch, as before it (it was reset to read, review
+    // 2026-12-02).
+    const FRAMES: usize = 6;
+    let mut params = ParamOverrides::default();
+    params.set("layers.count", 2.0);
+    params.set("layers.adaptive", 0.0);
+    let cfg = EncoderConfig {
+        intra_period: 300,
+        ..config(64, 48, 30, params)
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    enc.set_reconstruction_read(false);
+    // Disposable frames whose encoder copy is not the decoded picture.
+    let unfiltered = |enc: &mut Encoder<crate::H264Backend>, (width, height): (usize, usize)| {
+        let mut dec = Decoder::new();
+        (0..FRAMES)
+            .filter(|&index| {
+                let frame = enc.encode(&panning(width, height, index));
+                let decoded = dec.decode(&frame.data).unwrap();
+                let recon = enc.reconstruction();
+                frame.metadata.temporal_layer > 0
+                    && PlaneIndex::ALL.into_iter().any(|plane| {
+                        let (a, b) = (recon.plane(plane).view(), decoded.plane(plane).view());
+                        (0..a.height()).any(|y| a.row(y) != b.row(y))
+                    })
+            })
+            .count()
+    };
+    assert!(unfiltered(&mut enc, (64, 48)) > 0, "before the resize");
+    enc.set_resolution(96, 64).unwrap();
+    assert!(unfiltered(&mut enc, (96, 64)) > 0, "after the resize");
+}
+#[test]
 fn stream_fixed_parameters_are_not_per_frame() {
     for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.cavlc"] {
         let mut params = ParamOverrides::default();
