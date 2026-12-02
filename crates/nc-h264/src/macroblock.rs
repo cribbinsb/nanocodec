@@ -853,9 +853,11 @@ fn transform_chroma(
         );
         apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
+        // AC the planned dead zone cleared needs no elimination below
+        // (exact: elimination only ever clears AC levels).
         if ac_levels > 0 {
-            apply_planned_dead_zone(ac.as_flattened_mut(), min_level);
-            any_ac = true;
+            any_ac |= min_level <= NO_DEAD_ZONE
+                || nc_encoder::apply_planned_dead_zone(ac.as_flattened_mut(), min_level) > 0;
         }
     }
     // Elimination only ever clears AC levels: nothing to do without any.
