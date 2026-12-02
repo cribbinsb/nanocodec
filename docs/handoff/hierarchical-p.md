@@ -1012,6 +1012,61 @@ The follow-up used main at `8e57aacf9` and its cached encoder build `287a911a9`.
 The earlier branch and that encoder gave identical per-frame measurements for
 both 300 kbps controls.
 
+### Motion improvements tested on the forced L1T2 leaves (H.264 medium, 2026-12-02)
+
+The comparison above found moving blocks for which a better integer vector existed.
+Tested each intervention in the encoder at 300 and 500 kbps on Wildtrack and Vidyo4.
+All kept the 0.50 QP step ratio, the base cadence, and ordinary rate control. The
+figures below are **leaf VMAF points** against the current forced-two-layer control,
+interpolating each arm to the same achieved 350 kbps over frames 30–147 as above.
+The 12-clip ranking reports dJ across all three quality metrics and perf instructions
+over the whole encode, with medium's CPU weight 0.2184.
+
+| Change on disposable frames | Wildtrack | Vidyo4 | Whole-encode evidence |
+|---|---:|---:|---|
+| Let the quarter-pel winner walk refine the skip vector on non-static blocks | −0.087 | +0.077 | Mixed on the problem clips |
+| Charge 65% of estimated mode and vector bits for NEW candidates during ranking | +0.020 | −0.001 | Little change in the final streams |
+| Offer eight explicit two-pixel P16×16 displacements with zero residual beside the early whole-sample skip | +0.042 | +0.048 | dJ −0.04%, instructions +2.06%, score +0.41 |
+| Offer the same alternatives only on whole-sample skips produced after quantization | +0.002 | +0.002 | Negligible recovery |
+| Remove sub-macroblock partition search on leaves | −0.326 | −0.005 | Wildtrack base also lost 0.24 VMAF |
+| Widen the analysis window from 2 to 8 horizontal positions on every searched row | **+0.322** | **+0.214** | dJ −0.50%, instructions +0.81%, score −0.32 [−0.68, +0.01] |
+| Widen only the centre row (12 positions instead of 24 with three rows) | +0.165 | +0.211 | dJ −0.27%, instructions +0.39%, score −0.19 [−0.48, +0.09] |
+| Add the missing centre-row positions only when the existing mixed-motion detector fires | −0.034 | +0.075 | Mixed on the problem clips |
+
+The explicit-vector trial computed SSE on all three planes and priced P_Skip and
+P16×16 with the active CABAC contexts before emitting the winning mode. FFmpeg
+decoded the four streams of each variant to the encoder's reconstruction on all
+150 frames. Its small gain despite the larger unpriced oracle result shows the
+difference between these **particular** signallable two-pixel alternatives and a
+free choice anywhere in the full ±8-pixel search.
+
+The best candidate used the existing `nonbase.analysis.window_half_width=4`.
+On Wildtrack it reduced moving-leaf MSE by 8.48 and improved base VMAF by 0.096.
+On Vidyo4 the corresponding changes were −1.14 and +0.221.
+With normal adaptive H.264 medium settings, the same 12-clip screen was essentially
+flat in quality (dJ −0.01%, instructions +0.42%, score +0.08 [−0.04, +0.25]).
+The forced-layer results apply to that session configuration.
+
+On a fresh 16-clip draw, the wider search improved dJ by 0.35%
+(95% interval −0.54% to −0.14%). Fourteen clips improved. The largest
+regression was static_meva_hospital (+0.78% dJ). At medium's CPU weight,
+the mean quality gain pays for 1.60% more encoding time. Local encoding
+time rose 2.32%, but the timing cross-check on a subset gave +14.88% time
+versus +1.11% instructions. That discrepancy triggered the paid screen.
+
+The paid screen passed on 62 clips. Whole-stream dJ improved 0.38%
+(95% interval −0.49% to −0.28%). Encoding CPU rose 0.55% on Granite Rapids
+(score −0.26) and 1.03% on Graviton4 (score −0.15). The combined score was
+−0.21 with a one-sided 95% upper bound of −0.11 and no flagged clips.
+For H.264 medium CBR sessions requiring exactly two temporal layers, use
+`--param layers.count=2 --param layers.adaptive=0 --param nonbase.analysis.window_half_width=4`.
+This is a tested configuration on the existing encoder. The adaptive medium
+preset retains its own motion-search settings.
+
+The run records and per-frame results are in `~/nanocodec-data/work/astra-leaf-motion/`.
+Prototypes: early CABAC trial `15d9f3a8e`, narrow side rows `c744a07f2`, and
+mixed-motion expansion `6e19a9a22`.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
