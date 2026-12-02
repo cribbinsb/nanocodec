@@ -114,10 +114,12 @@ vp9.inter_rounding_divisor = 4
 vp9.lambda_per_step_squared = 0.09
 quant.trellis_lambda_scale = 1
 vp9.filter_level_scale = 1
-# Pinned before VP9 Default's key-period ceiling (2026-11-14).
+# The Default's key rate set (key-period ceiling, pre-key quiet, key still boost 6) does not pay
+# here: local screen (nceval.quick --local --unify, draw 2026-12-02, 62 clips, k 0.412) dJ -0.47 %,
+# dCPU +1.80 %, score +0.27 [-0.10, +0.60], DOES NOT IMPROVE. On from fast to the slow end.
 rate.period_ceiling = 0
-# Pinned before VP9 Default's key still boost (2026-11-14).
 rate.key_still_boost = 0
+rate.prekey_quiet = 0
 # Pinned before VP9 Default's unified reference plan (2026-11-15).
 structure.unified = 0
 # Pinned before VP9 Default's inherited cadence depth (2026-11-15).
@@ -127,8 +129,6 @@ persist.reuse_level_price = 0
 # streams do not move with the engine default.
 planner.depth_removal_th_32_16 = 25
 planner.depth_removal_th_16_8 = 50
-# Pinned before the engine-default quiet second before keys (2026-11-16).
-rate.prekey_quiet = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0

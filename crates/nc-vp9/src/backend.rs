@@ -658,8 +658,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Inert within one key period.
     // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
     // the record above is this codec's evidence for it.
-    // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
-    // only (2026-11-18); pinned off here until this codec is screened.
+    // `rate.still_level_damping` (engine 0.5) loses on VP9: fast loop 2026-12-02 (12 DEV clips,
+    // instructions) medium dJ +0.65 %, score +0.67 [-0.13, +1.50]; slower +0.22; veryfast -0.20.
     ("rate.still_level_damping", 0.0),
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
@@ -668,7 +668,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -6.8%, crowd -0.6%, pan and lowlight unchanged; periodic-key pulse
     // -0.26 dB; achieved/target max 1.000 -> 1.000; re-codes on the 22 static
     // and crowd points 10.8 -> 15.7 per 1000 frames.
-    // The other VP9 presets pin it off.
+    // On from fast to the slow end; veryfast pins the key rate set off (its file has the screen).
     ("rate.key_still_boost", 6.0),
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames

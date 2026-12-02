@@ -72,10 +72,9 @@ vp9.filter_level_scale = 1
 # [-0.84, -0.08] BETTER, no guard.
 nonbase.vp9.intra_mode_estimate = 1
 nonbase.vp9.inter_intra_dc_only = 1
-# Pinned before VP9 Default's key-period ceiling (2026-11-14).
-rate.period_ceiling = 0
-# Pinned before VP9 Default's key still boost (2026-11-14).
-rate.key_still_boost = 0
+# The VP9 Default's key rate set (the engine's key-period ceiling and pre-key quiet, key still
+# boost 6) is inherited since 2026-12-02: local screen (nceval.quick --local --unify, draw
+# 2026-12-02, 62 clips, k 0.173) dJ -0.41 %, dCPU +1.57 %, score -0.14 [-0.42, +0.12].
 # The Default's unified reference plan (the second reference on high-quality frames), replayed
 # 2026-11-29 through the timed front gate (614de0397; docs/analysis/remediation-2026-11-28.md
 # "VP9 replay chain"): dev screen at k 0.173, J -0.69 %, CPU +1.53 % (c8i) / +1.04 % (c8g),
@@ -87,8 +86,6 @@ persist.reuse_level_price = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
 # streams do not move with the engine default.
 light.planner.depth_removal_th_16_8 = 50
-# Pinned before the engine-default quiet second before keys (2026-11-16).
-rate.prekey_quiet = 0
 
 # Effort by frame role, "base-only" (2026-11-17, docs/analysis/zen5-fixed-qp-goal.md
 # "Base-only on the other codecs"): keys and base frames code with the
