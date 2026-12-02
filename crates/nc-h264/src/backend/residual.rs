@@ -4,7 +4,7 @@
 
 use super::intra::NxnLuma;
 use super::stress::RandomSyntax;
-use super::{H264Backend, MB_SIZE, MbChoice, cond_term_flag, write_coded, write_coded_cavlc};
+use super::{H264Backend, MbChoice, cond_term_flag, write_coded, write_coded_cavlc};
 use crate::H264Params;
 use crate::cabac::{MbPart, SliceKind};
 use crate::macroblock::{
@@ -15,11 +15,9 @@ use crate::macroblock::{
 };
 use crate::mbinfo::{MbPartition, Neighbours};
 use crate::mc::whole_sample_macroblock;
-use crate::partition::Motion;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
 use crate::syntax::{CodedMb, write_macroblock};
-use nc_common::{Picture, PlaneIndex, Source};
-use nc_dsp::Dsp;
+use nc_common::{Picture, Source};
 use nc_encoder::{Block, BlockDecision, Mv, PredictionMode, QuantParams};
 
 /// The registered trellis controls (`nc_encoder::QuantParams`,
@@ -192,18 +190,11 @@ impl H264Backend {
             .unwrap_or_else(|| Box::new(Prediction::ZERO));
         let pictures = (source, reference, &mut *recon);
         let chosen = self.choose_coded(block, &decision, pictures, sub_vectors, &mut pred);
-        let Some((choice, zero, alternative)) = chosen else {
+        let Some((choice, zero)) = chosen else {
             // Coded and written in full.
             self.mb_pred = Some(pred);
             return;
         };
-        let (choice, zero) = self.rd_refine_choice(
-            block,
-            (choice, zero, alternative),
-            (source, reference),
-            &mut pred,
-            recon,
-        );
         self.transform_residual(&choice, zero, source, &pred, (x, y));
         self.trellis_residual(block, source, &pred);
         if let MbChoice::Inter { partition, mvs } = choice {
@@ -293,7 +284,7 @@ impl H264Backend {
         (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
-    ) -> Option<(MbChoice, ResidualSkip, Option<Motion>)> {
+    ) -> Option<(MbChoice, ResidualSkip)> {
         let whole_sample = match (decision.mode, reference) {
             (PredictionMode::Inter(mv), Some(reference)) if self.random.is_none() => {
                 whole_sample_macroblock(reference, (block.x, block.y), mv)
@@ -673,20 +664,6 @@ impl H264Backend {
             0.0
         }
     }
-}
-
-/// The squared error of `recon` against `source` over the macroblock at
-/// `(x, y)`, luma and both 4:2:0 chroma blocks.
-pub(super) fn macroblock_sse(
-    dsp: &Dsp,
-    source: &Source<'_>,
-    recon: &Picture,
-    (x, y): (usize, usize),
-) -> f32 {
-    let chroma = |plane| {
-        nc_encoder::block_sse(dsp, (source, recon), plane, (x / 2, y / 2, MB_SIZE / 2)) as f32
-    };
-    luma_sse(dsp, source, recon, (x, y)) + chroma(PlaneIndex::U) + chroma(PlaneIndex::V)
 }
 
 /// The residual kind of a coded inter macroblock. Coded inter luma always

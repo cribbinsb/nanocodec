@@ -18,7 +18,6 @@ use crate::intra8x8::Intra8x8Result;
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
-use crate::partition::Motion;
 use crate::references::ReferenceTracker;
 use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_macroblock};
@@ -296,38 +295,12 @@ nc_encoder::param_group! {
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         scaling_list: 0.0, [0.0, 1.0],
             "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
-        /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
-        /// (squared error of all three planes after quantisation plus λ
-        /// times the macroblock's CABAC bits) instead of SATD + λ·vector
-        /// bits. 1 walks each partition's final vector to its best
-        /// quarter-sample neighbour (`nc_encoder::rd_refine_vector`); 2 first
-        /// picks between 16x16 and the best split shape the SATD search
-        /// ranked (no further gain: J -2.9% vs -3.0%). Fixed QP, quick pool
-        /// level (n=23) vs the Default, with x86 P-frame instructions:
-        /// square, 2 steps, no SATD gate J -3.0% at +287%; the defaults
-        /// below (square, 2 steps, gate 1.0) -2.5% [-3.6, -2.0] at +96%;
-        /// gate 17/16 -2.8% at +172%; cross, 1 step, gate 1.0 -1.5% at +51%.
-        /// Off: k* about 0.03 at best, below medium's k. A slow-rung
-        /// candidate (docs/handoff/h264.md, "RD refinement").
         /// The engine's final decision stage (`final_cost.rs`) prices its
         /// candidates' chroma too: chroma predicted (inter) or DC
         /// (`Intra_16x16`), transformed, reconstructed into scratch, its
         /// error and bits added.
         final_chroma: 0.0, [0.0, 1.0],
             "1 prices chroma (error and bits) in the final decision stage's coded costs, 0 luma only: 1 is slower",
-        rd_refine: 0.0, [0.0, 2.0],
-            "rate-distortion inter refinement (rounded): 0 off, 1 quarter-sample RD on the final vectors, 2 also 16x16 vs best split by RD; higher is slower, better compression",
-        rd_refine_steps: 2.0, [1.0, 3.0],
-            "with rd_refine, quarter-sample moves per vector at most (rounded): higher is slower",
-        rd_refine_square: 1.0, [0.0, 1.0],
-            "with rd_refine, 1 tries all eight quarter-sample neighbours per move, 0 the four in its row and column: 0 is faster",
-        /// x264's `refine_qpel_rd` gate (`SATD_THRESH`, 17/16 there): a
-        /// neighbour is coded and priced only when its luma SATD is within
-        /// this multiple of the best vector's so far; the SATD needs only
-        /// the luma prediction, which the coded cost computes first anyway.
-        /// 1.0 keeps most of 17/16's gain at about half its work (above).
-        rd_refine_satd_margin: 1.0, [0.0, 4.0],
-            "with rd_refine, a neighbour is priced only if its luma SATD is at most this multiple of the best so far (0: always): lower is faster",
     }
 }
 
@@ -470,8 +443,6 @@ pub struct H264Backend {
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
     mb_pred: Option<Box<Prediction>>,
-    /// Trial predictions of `h264.rd_refine`, reused across macroblocks.
-    rd_pred: Option<Box<Prediction>>,
     /// The final decision stage's trial prediction, reused
     /// (`final_cost.rs`).
     final_pred: Option<Box<Prediction>>,
@@ -582,9 +553,8 @@ impl H264Backend {
     }
 
     /// How macroblock `block` is predicted (into `pred`) for the engine's
-    /// `decision`, which residual parts may be skipped, and for inter the
-    /// partitioning that competed with the chosen one ([`Self::choose_inter`]);
-    /// pictures and `sub_vectors` as in [`Self::code_macroblock`].
+    /// `decision` and which residual parts may be skipped
+    /// ([`Self::choose_inter`]); pictures and `sub_vectors` as in [`Self::code_macroblock`].
     fn choose_macroblock(
         &mut self,
         block: &Block,
@@ -592,7 +562,7 @@ impl H264Backend {
         (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
-    ) -> (MbChoice, ResidualSkip, Option<Motion>) {
+    ) -> (MbChoice, ResidualSkip) {
         if self.random.is_some() {
             let (choice, zero) = self.random_choice(
                 block,
@@ -603,7 +573,7 @@ impl H264Backend {
                 sub_vectors,
                 pred,
             );
-            return (choice, zero, None);
+            return (choice, zero);
         }
         let plan = match decision.mode {
             PredictionMode::IntraDc => {
@@ -613,7 +583,7 @@ impl H264Backend {
             PredictionMode::Inter(mv) => MbPlan::Inter(mv),
         };
         match plan {
-            MbPlan::Intra(choice) => (choice, ResidualSkip::NONE, None),
+            MbPlan::Intra(choice) => (choice, ResidualSkip::NONE),
             MbPlan::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 let predicted = self.predicted_vectors(block); // still cached
@@ -820,10 +790,6 @@ macroblock_settings!(
     subpel_skip_variance,
     subpel_skip_lambda,
     residual_rd_lambda,
-    rd_refine,
-    rd_refine_steps,
-    rd_refine_square,
-    rd_refine_satd_margin,
     inter_zero_luma_scale,
     inter_zero_chroma_scale,
     inter_rounding_divisor,
@@ -1218,12 +1184,6 @@ fn cond_term_flag(m: Option<&MbInfo>, current_intra: bool, flag: impl Fn(&MbInfo
         None => current_intra,
         Some(m) => !m.is_skip() && flag(m),
     }
-}
-
-/// The 8x8 quadrants (raster) of partition `part` of `partition`.
-fn partition_quadrants(partition: MbPartition, part: usize) -> impl Iterator<Item = usize> + Clone {
-    let (x8, y8, w8, h8) = partition.rect(part);
-    (y8..y8 + h8).flat_map(move |qy| (x8..x8 + w8).map(move |qx| qy * 2 + qx))
 }
 
 impl H264Params {

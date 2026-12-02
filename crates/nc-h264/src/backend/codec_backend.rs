@@ -188,7 +188,6 @@ impl CodecBackend for H264Backend {
             static_pred: Box::new(Prediction::ZERO),
             neighbour_sads: NeighbourSads::default(),
             mb_pred: None,
-            rd_pred: None,
             final_pred: None,
             screened_intra: None,
             exact_luma: Cell::new(None),
