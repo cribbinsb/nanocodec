@@ -40,6 +40,12 @@ adds `--param NAME=VALUE` to NEW_BINARY's encodes only (e.g.
 both sides, a switch that must not change streams is checked
 (`analysis.row_pipeline` 0 against 1).
 
+`--new-recon-read`: NEW_BINARY's encodes also write the display reconstruction (to
+`/dev/null`), so the encoder is told its reconstruction is read
+(`Encoder::set_reconstruction_read`). With the same binary on both sides this checks
+that streams do not depend on whether the caller reads the reconstruction (unseen
+frames skip work only the reconstruction shows).
+
 `--clip-dir`: where the clips are (`<clip>.yuv`, 1280x720 I420), for a machine
 without the PC's clip sets (the Jetson keeps crowd_mot17_09 in clips/quick).
 A clip missing there is left out, and the count of checked encodes says so.
@@ -177,7 +183,8 @@ def on_build_box(a: argparse.Namespace) -> int:
                *[x for e in a.new_env for x in ("--new-env", e)],
                *[x for p in a.old_param for x in ("--old-param", p)],
                *[x for p in a.new_param for x in ("--new-param", p)],
-               *(["--strip-metadata"] if a.strip_metadata else [])]
+               *(["--strip-metadata"] if a.strip_metadata else []),
+               *(["--new-recon-read"] if a.new_recon_read else [])]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
                             "--expect-minutes", str(REMOTE_EXPECT_MINUTES),
@@ -211,6 +218,8 @@ def main() -> int:
                     help="a --param for NEW_BINARY's encodes only")
     ap.add_argument("--strip-metadata", action="store_true",
                     help="strip SEI / metadata units (nceval.streamstrip) before hashing")
+    ap.add_argument("--new-recon-read", action="store_true",
+                    help="NEW_BINARY's encodes read the reconstruction (--display-recon)")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
                     help="the clips' directory (default: the PC's main set)")
     ap.add_argument("--local", action="store_true",
@@ -235,6 +244,8 @@ def main() -> int:
             old_params = [x for p in a.old_param for x in ("--param", p)]
             old = commands(codec, [*old_args, *old_params], a.frames, a.clip_dir)
             new_params = [x for p in a.new_param for x in ("--param", p)]
+            if a.new_recon_read:
+                new_params += ["--display-recon", os.devnull]
             new = commands(codec, [*preset_args(stem), *new_params], a.frames, a.clip_dir)
             for (label, o), (_, n) in zip(old, new):
                 jobs.append((f"{codec} {stem or 'medium'} {label}", o, n, codec))

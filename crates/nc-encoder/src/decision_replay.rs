@@ -487,6 +487,9 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(choices) = choices {
             self.backend.replay_leaf_choices(choices);
         }
+        if inter.is_some() {
+            self.mark_reconstruction_unread(&node);
+        }
         match decision.reference {
             ReferenceChoice::Compound { .. } => self.backend.encode_compound_block(
                 &node,

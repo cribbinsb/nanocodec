@@ -51,11 +51,10 @@ pub struct RowFilter {
 /// far. A re-coded frame starts a new pass (every block is coded again).
 pub(crate) struct FilterPass {
     rows: Option<RowPass>,
-    /// The picture is unseen and its backend signals the filters without
-    /// running them (`CodecBackend::signals_unseen_filters`): nothing runs,
-    /// and its lines are final as coded, a superblock row (of this log2
-    /// side) at a time.
-    signalled_only: Option<u8>,
+    /// Nothing reads the picture and its backend signals the filters
+    /// without running them (`CodecBackend::signals_unseen_filters`):
+    /// nothing runs.
+    signalled_only: bool,
     /// The luma error being measured, if asked for.
     error: Option<LumaError>,
 }
@@ -137,20 +136,26 @@ impl FilterPass {
     /// The pass of the picture `backend` codes at `plan`, `coded_height`
     /// luma lines high. A picture some slot takes is a reference: its
     /// borders are extended for prediction (`ReferencePool::finish`).
-    /// `unseen`: no slot takes it and the caller does not read the
-    /// reconstruction, so a backend that can signal its filters runs none.
-    /// `error`: the luma error to measure as lines settle.
+    /// `unread`: nothing reads the filtered reconstruction (no slot takes
+    /// it, the caller does not read it, and no engine measurement does), so
+    /// a backend that can signal its filters runs none.
+    /// `error`: the luma error to measure as lines settle. It is a reader
+    /// of the filtered picture, so it never comes with `unread`: measured on
+    /// the unfiltered lines it would depend on whether the caller reads the
+    /// reconstruction, and feed that into the stream (rate control,
+    /// inheritance).
     pub(crate) fn new<B: CodecBackend>(
         backend: &B,
         plan: &FramePlan,
         coded_height: usize,
-        (unseen, error): (bool, Option<LumaError>),
+        (unread, error): (bool, Option<LumaError>),
     ) -> Self {
-        if unseen && plan.references.refresh.is_empty() && backend.signals_unseen_filters() {
+        debug_assert!(!(unread && error.is_some()), "a measured picture is read");
+        if unread && plan.references.refresh.is_empty() && backend.signals_unseen_filters() {
             return Self {
                 rows: None,
-                signalled_only: Some(backend.superblock_log2()),
-                error,
+                signalled_only: true,
+                error: None,
             };
         }
         let sb_log2 = backend.superblock_log2();
@@ -174,7 +179,7 @@ impl FilterPass {
         });
         Self {
             rows,
-            signalled_only: None,
+            signalled_only: false,
             error,
         }
     }
@@ -195,15 +200,12 @@ impl FilterPass {
             if let Some(error) = self.error.as_mut() {
                 error.measure_to(dsp, (source, recon), pass.settled(recon));
             }
-        } else if let (Some(log2), Some(error)) = (self.signalled_only, self.error.as_mut()) {
-            error.measure_to(dsp, (source, recon), ((y >> log2) + 1) << log2);
         }
     }
 
     /// The last block is coded: filter what is left (or the whole picture,
     /// for a backend without a row filter) and finish its borders. Returns
-    /// the luma mean squared error, if measured (with a row filter, or on a
-    /// picture whose filters only are signalled).
+    /// the luma mean squared error, if measured (with a row filter).
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
@@ -216,7 +218,7 @@ impl FilterPass {
             mut error,
         } = self;
         match rows {
-            None if signalled_only.is_some() => {}
+            None if signalled_only => {}
             None => backend.filter_frame(&mut SourceFetch::whole(*source), recon),
             Some(mut pass) => {
                 while pass.next < pass.rows {

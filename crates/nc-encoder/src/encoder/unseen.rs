@@ -21,6 +21,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// leaf no cell of which may try intra gets every intra gate shut (the
     /// gates it had are returned, to be restored after its decision).
     pub(super) fn apply_intra_map(&mut self, node: &Block) -> Option<IntraGates> {
+        self.mark_reconstruction_unread(node);
         let map = self.intra_map.as_ref()?;
         let size = 1usize << node.log2_size();
         let (col, row) = (node.x / intra_map::CELL, node.y / intra_map::CELL);
@@ -29,13 +30,25 @@ impl<B: CodecBackend> Encoder<B> {
             (node.y + size - 1) / intra_map::CELL,
         );
         let possible = (row..=last.1).any(|r| (col..=last.0).any(|c| map.allows(c, r)));
+        (!possible).then(|| IntraGates::shut(&mut self.frame_decision_params))
+    }
+
+    /// Tell the backend whether inter leaf `node`'s reconstruction is
+    /// unread: a 16x16 leaf no intra-possible neighbour reads, on an unread
+    /// frame with a possible-intra map. Every inter leaf coded sets it, a
+    /// replayed one too (`decision_replay.rs`): the flag left by the leaf
+    /// before would otherwise skip a reconstruction an intra neighbour reads.
+    pub(super) fn mark_reconstruction_unread(&mut self, node: &Block) {
+        let Some(map) = self.intra_map.as_ref() else {
+            return;
+        };
+        let (col, row) = (node.x / intra_map::CELL, node.y / intra_map::CELL);
         let unread = self.frame_reconstruction_unread
-            && size == intra_map::CELL
+            && 1usize << node.log2_size() == intra_map::CELL
             && node.x.is_multiple_of(intra_map::CELL)
             && node.y.is_multiple_of(intra_map::CELL)
             && !map.read_by_neighbours(col, row);
         self.backend.set_block_reconstruction_unread(unread);
-        (!possible).then(|| IntraGates::shut(&mut self.frame_decision_params))
     }
 
     /// Whether anything in the engine reads the reconstruction of a

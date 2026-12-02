@@ -198,7 +198,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`decision_replay.rs`), whose decisions it keeps.
     pub(super) fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
         self.backend.begin_frame(plan);
-        if let Some(map) = self.intra_map.as_mut() {
+        // A replayed coding keeps the map of the coding it replays: its
+        // recorded leaves (intra ones among them) are coded as they were, so
+        // a map re-opened at the coarser λ could close a replayed intra
+        // leaf's cell and leave the neighbours it reads unreconstructed.
+        if let Some(map) = self.intra_map.as_mut().filter(|_| !replays) {
             let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
             map.open(self.frame_decision_params.intra_map_lambdas, lambda);
         }
@@ -305,7 +309,7 @@ impl<B: CodecBackend> Encoder<B> {
             &self.backend,
             plan,
             self.layer.coded_height,
-            (self.unseen_frames(), error),
+            (self.frame_reconstruction_unread, error),
         );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision

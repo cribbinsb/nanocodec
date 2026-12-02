@@ -1049,23 +1049,115 @@ fn unseen_frames_signal_deblocking_without_running_it() {
     // A caller that never reads the reconstruction gets the same stream;
     // the disposable T1 frames' deblocking is only signalled, so their
     // encoder copy is the unfiltered picture while a decoder filters it.
-    assert_unread_path_codes_the_same_stream(&[]);
+    let unfiltered = unread_path_frames_left_unfiltered(&[], None);
+    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
 }
 #[test]
 fn intra_map_unseen_frames_skip_unread_reconstruction() {
     // Macroblocks no intra-possible neighbour reads are left unreconstructed
     // on the disposable frames: the stream must not change, from a map
-    // that opens some cells to one that opens none.
-    for lambdas in [0.01, 0.1, 1.0] {
-        assert_unread_path_codes_the_same_stream(&[("decision.intra_map_lambdas", lambdas)]);
+    // that opens some cells to one that opens none. Under rate control the
+    // map's frames feed no distortion model, so they still skip.
+    for bitrate in [None, Some(UNREAD_PATH_BITRATE)] {
+        for lambdas in [0.01, 0.1, 1.0] {
+            let settings = [("decision.intra_map_lambdas", lambdas)];
+            let unfiltered = unread_path_frames_left_unfiltered(&settings, bitrate);
+            assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
+        }
     }
 }
-/// Codes a two-layer stream with `settings`, reading the reconstruction
-/// and not: the streams are equal, every read reconstruction and every
-/// referenced unread one equals the decode, and some unread disposable
-/// frame does not (its filters or reconstruction were left out).
-fn assert_unread_path_codes_the_same_stream(settings: &[(&str, f32)]) {
-    const FRAMES: usize = 8;
+#[test]
+fn intra_map_replayed_recodes_reconstruct_what_intra_reads() {
+    // A re-code replaying the last coding's decisions codes its recorded
+    // leaves without deciding them again. Each inter one must still learn
+    // whether an intra neighbour reads it (left with the flag of the leaf
+    // before, one an intra macroblock reads kept the discarded, finer
+    // coding's samples: Gemini review 2026-12-02), and a replayed intra one
+    // must keep its cell open (the map re-opened at the coarser λ closed it,
+    // and its neighbours went unreconstructed). Either way an intra
+    // macroblock was coded from stale samples. The disposable frames here
+    // burst with new detail, overflow their small budget and are re-coded
+    // coarser.
+    let settings = |lambdas| {
+        [
+            ("decision.intra_map_lambdas", lambdas),
+            ("rate.recode_replay_record_room", 0.0),
+            ("rate.recode_replay_max_octaves", 0.0),
+        ]
+    };
+    for lambdas in [0.01, 0.1, 1.0] {
+        unread_path_coding(
+            &settings(lambdas),
+            Some(BURSTING_BITRATE),
+            (192, 64, 12),
+            bursting,
+        );
+    }
+}
+/// A rate (bits/s) [`bursting`]'s disposable frames overflow: its 1 s buffer
+/// is about one of them.
+const BURSTING_BITRATE: u64 = 40_000;
+/// Macroblock columns in threes: a still texture, a texture moving 2
+/// samples a frame (inter leaves no intra may replace), and a still texture
+/// whose odd frames (the disposable layer of two) burst with fresh detail
+/// (intra-possible cells). A still macroblock (decided again on a replay, its
+/// reconstruction unread) then precedes a moving one an intra neighbour
+/// reads.
+fn bursting(width: usize, height: usize, frame: usize) -> Picture {
+    let mut p = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        let column = if plane == PlaneIndex::Y { 16 } else { 8 };
+        let shift = if plane == PlaneIndex::Y { 2 } else { 1 };
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                let base = plane as usize * 40;
+                *v = match (x / column) % 3 {
+                    0 => ((x * 3 + y * 5 + base) % 200) as u8,
+                    1 => {
+                        let gx = x + shift * frame;
+                        (100. + 60. * (gx as f64 * 0.2).sin() * (y as f64 * 0.15).cos()) as u8
+                    }
+                    _ if frame % 2 == 1 => {
+                        ((x * x * 13 + y * 29 + frame * frame * 101 + x * y * 7 + base) % 251) as u8
+                    }
+                    _ => ((x * 7 + y * 3 + base) % 180) as u8,
+                };
+            }
+        }
+    }
+    p
+}
+#[test]
+fn unseen_frames_whose_distortion_is_measured_are_filtered() {
+    // Rate control observes each frame's luma distortion (its key-quality
+    // model): measured on the unfiltered picture of an unread frame it
+    // differed from the read one's and moved later quantizers (H.264 medium,
+    // crowd 720p, 450 kbps, two layers: QP 44 against 43 at frame 88, Astra
+    // review 2026-12-02). Such a frame is read, so it is filtered.
+    assert_eq!(
+        unread_path_frames_left_unfiltered(&[], Some(UNREAD_PATH_BITRATE)),
+        0
+    );
+}
+/// The rate (bits/s) the unread-path tests code under rate control at.
+const UNREAD_PATH_BITRATE: u64 = 200_000;
+/// Codes a two-layer stream with `settings` (under rate control at
+/// `bitrate`, if given), reading the reconstruction and not: the streams
+/// are equal, and every read reconstruction and every referenced unread one
+/// equals the decode. Returns how many unread disposable frames do not (their
+/// filters or reconstruction were left out).
+fn unread_path_frames_left_unfiltered(settings: &[(&str, f32)], bitrate: Option<u64>) -> usize {
+    unread_path_coding(settings, bitrate, (64, 48, 8), panning)
+}
+/// [`unread_path_frames_left_unfiltered`] of `frames` frames of `source`
+/// at `width` x `height`, under a `bitrate` rate control's tightest buffer.
+fn unread_path_coding(
+    settings: &[(&str, f32)],
+    bitrate: Option<u64>,
+    (width, height, frames): (usize, usize, usize),
+    source: fn(usize, usize, usize) -> Picture,
+) -> usize {
     let layered = |read: bool| {
         let mut params = ParamOverrides::default();
         params.set("layers.count", 2.0);
@@ -1075,14 +1167,18 @@ fn assert_unread_path_codes_the_same_stream(settings: &[(&str, f32)]) {
         }
         let cfg = EncoderConfig {
             intra_period: 300,
-            ..config(64, 48, 30, params)
+            ..config(width, height, 30, params)
         };
         let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        if let Some(bps) = bitrate {
+            enc.set_rate_control(nc_encoder::RateControlConfig::new(bps))
+                .unwrap();
+        }
         enc.set_reconstruction_read(read);
         let mut dec = Decoder::new();
-        (0..FRAMES)
+        (0..frames)
             .map(|index| {
-                let frame = enc.encode(&panning(64, 48, index));
+                let frame = enc.encode(&source(width, height, index));
                 let decoded = dec.decode(&frame.data).unwrap();
                 let recon = enc.reconstruction();
                 let matches = PlaneIndex::ALL.into_iter().all(|plane| {
@@ -1103,7 +1199,7 @@ fn assert_unread_path_codes_the_same_stream(settings: &[(&str, f32)]) {
         assert!(b_matches || !referenced);
         unfiltered += usize::from(!b_matches);
     }
-    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
+    unfiltered
 }
 #[test]
 fn a_stream_resize_keeps_the_unread_reconstruction() {
