@@ -34,7 +34,6 @@ use nc_common::{Picture, Source, SourceFetch};
 use crate::source_reach::SourceReach;
 
 use crate::config::{ConfigError, EncoderConfig};
-pub use crate::intra_choice::{IntraAxis, IntraChoice};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
@@ -178,10 +177,6 @@ pub struct BlockDecision {
     /// reference) it beat. A codec whose own intra search, on the
     /// reconstruction, finds that vector cheaper may code it instead.
     pub intra_fallback: Option<Mv>,
-    /// Which of the backend's intra alternatives codes an intra leaf
-    /// ([`CodecBackend::intra_alternatives`]); the default is its own
-    /// first choice on every axis.
-    pub intra: IntraChoice,
 }
 
 impl BlockDecision {
@@ -193,11 +188,6 @@ impl BlockDecision {
             reference: ReferenceChoice::Primary,
             qp_offset: 0,
             intra_fallback: None,
-            intra: IntraChoice {
-                luma: 0,
-                transform: 0,
-                chroma: 0,
-            },
         }
     }
 }
@@ -996,35 +986,6 @@ pub trait CodecBackend {
     /// [`CodecBackend::skip_vector`].
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.skip_vector(block)
-    }
-
-    /// How many alternatives beyond its own choice the backend can code
-    /// intra leaf `block` with, per axis (`leaf_rd.rs`,
-    /// `decision.intra_rd_*`): [`CodecBackend::encode_block`] then codes
-    /// alternative `decision.intra`, for the same block and `decision`
-    /// otherwise, until another block is asked about. The alternatives of
-    /// an axis are those of the backend's own choice on the axes before it.
-    /// Called on the coded state the leaf is then coded from; only where
-    /// [`CodecBackend::NODE_TRIALS`]. By default none.
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &Source<'_>,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        let _ = (block, decision, source, recon);
-        IntraChoice::default()
-    }
-
-    /// The backend's own estimate of luma candidate `rank` (0: its choice,
-    /// `k`: its `k`-th alternative) of the leaf last asked about with
-    /// [`CodecBackend::intra_alternatives`], in the units it ranked them by
-    /// (`leaf_rd.rs`, `decision.intra_rd_margin`); `None` where it keeps
-    /// none (the default).
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        let _ = rank;
-        None
     }
 
     /// Whether the codec implements node trials

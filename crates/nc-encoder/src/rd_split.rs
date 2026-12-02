@@ -108,19 +108,7 @@
 //! only an exact cost tie now keeps the leaf where it kept the split.
 //! Measured (one key under search 2/2, hardware cycles on Zen 5): AV1
 //! -2.2 % [-2.4, -2.1], VP9 -0.3 %, AV2 -0.2 %, VVC -0.1 %, HEVC +0.1 %.
-//!
-//! Key frames, the leaf pass (`planner.key_rd_leaf_pass`): the key-frame
-//! leaf search (`leaf_rd.rs`) leaves the partition trials, which code the
-//! backend's own leaf choice; the chosen partition is then coded once more
-//! with the leaf search on. What it skips: the alternatives of every leaf
-//! of every losing candidate. What it costs: one more coding of the
-//! superblock, and a partition chosen under the estimate-ranked modes.
-//! Measured (one-frame keys, HEVC, search 2/2 with four margin-gated
-//! alternatives): J -10.2 % at 3.4x the key's CPU against -11.8 % at 5.0x
-//! with the leaf search inside the trials
-//! (docs/analysis/intra-cheap-2026-11-21.md).
 
-use super::leaf_rd::LeafSearch;
 use super::search_seeds::search_vector;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
@@ -215,8 +203,6 @@ enum TrialOrder {
 enum TreeReport {
     /// No: the coded state is the result.
     None,
-    /// Yes: `planner.key_rd_leaf_pass` codes it again with the leaf search.
-    ForLeafPass,
     /// Yes: the partition transplant log files it (`transplant.rs`).
     ForRecord,
 }
@@ -329,11 +315,7 @@ impl RdSplit {
             context: None,
             min_log2: params.intra_min_log2.round() as u8,
             tail_satd: 0.0,
-            tree: if params.key_rd_leaf_pass >= 0.5 {
-                TreeReport::ForLeafPass
-            } else {
-                TreeReport::None
-            },
+            tree: TreeReport::None,
         })
     }
 }
@@ -385,23 +367,19 @@ impl<B: CodecBackend> Encoder<B> {
                     self.depths
                         .fit(self.layer.coded_width, self.layer.coded_height);
                 }
-                if inter.is_none() && rd.tree.wanted() && self.leaf_rd_applies() {
-                    self.search_then_code_leaves(sb, plan, pictures, rd);
-                } else {
-                    let record = inter.is_some() && self.records_partitions();
-                    let rd = RdSplit {
-                        tree: if record {
-                            TreeReport::ForRecord
-                        } else {
-                            TreeReport::None
-                        },
-                        ..rd
-                    };
-                    let searched =
-                        self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
-                    if let Some(tree) = searched.tree.filter(|_| record) {
-                        self.record_partition(&sb, &tree);
-                    }
+                let record = inter.is_some() && self.records_partitions();
+                let rd = RdSplit {
+                    tree: if record {
+                        TreeReport::ForRecord
+                    } else {
+                        TreeReport::None
+                    },
+                    ..rd
+                };
+                let searched =
+                    self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
+                if let Some(tree) = searched.tree.filter(|_| record) {
+                    self.record_partition(&sb, &tree);
                 }
             }
             (plan, _) => {
@@ -411,62 +389,6 @@ impl<B: CodecBackend> Encoder<B> {
                 self.code_node(sb, plan, pictures, inter);
             }
         }
-    }
-
-    /// Key-frame node `node` by the partition search without the leaf
-    /// search, then coded once more as the chosen partition with it
-    /// (`planner.key_rd_leaf_pass`, module docs). A node across the picture
-    /// edge is the forced split of its children, each handled so.
-    fn search_then_code_leaves(
-        &mut self,
-        node: Block,
-        plan: &Partition,
-        mut pictures: FramePictures<'_>,
-        rd: RdSplit,
-    ) {
-        let (width, height) = (self.layer.coded_width, self.layer.coded_height);
-        if node.x >= width || node.y >= height {
-            return; // outside: no syntax
-        }
-        if !node.is_inside(width, height) {
-            let Partition::Split(plans) = plan else {
-                // The key plan splits the picture edge; anything else is
-                // searched in one pass.
-                let rd = RdSplit {
-                    tree: TreeReport::None,
-                    ..rd
-                };
-                self.search_node(
-                    node,
-                    Planned::Plan(plan),
-                    pictures.reborrow(),
-                    None,
-                    (rd, false),
-                );
-                return;
-            };
-            self.partition_syntax(node, true);
-            for (child, plan) in node.quadrants().into_iter().zip(plans.iter()) {
-                self.search_then_code_leaves(child, plan, pictures.reborrow(), rd);
-            }
-            return;
-        }
-        self.backend.begin_node_trial(&node, pictures.recon);
-        let mark = self.engine_mark();
-        self.leaf_search = LeafSearch::Suspended;
-        let searched = self.search_node(
-            node,
-            Planned::Plan(plan),
-            pictures.reborrow(),
-            None,
-            (rd, false),
-        );
-        self.leaf_search = LeafSearch::Active;
-        self.backend.undo_node_trial(pictures.recon);
-        self.undo_engine(&mark);
-        let tree = searched.tree.expect("the leaf pass asks for the tree");
-        self.code_node(node, Some(&tree), pictures.reborrow(), None);
-        self.backend.end_node_trial();
     }
 
     /// Whether this frame is one the search runs on

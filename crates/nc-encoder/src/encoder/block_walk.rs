@@ -7,7 +7,7 @@ use super::construct::{max_quantizer, min_quantizer};
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::aq::native_offset;
-use crate::backend::{BlockDecision, CodecBackend, IntraChoice, PredictionMode, ReferenceChoice};
+use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
 use crate::cu_pricing;
 use crate::decision::{PricingHint, leaf_area, leaf_extent};
 use crate::in_frame_rate::InFrameRate;
@@ -259,7 +259,6 @@ impl<B: CodecBackend> Encoder<B> {
             reference: chosen,
             qp_offset,
             intra_fallback,
-            intra: IntraChoice::default(),
         };
         let decision = self.encode_leaf(
             &node,
@@ -340,7 +339,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Code leaf `node` as `decision` (compound, whole-CU priced where
     /// `pricing` allows and the leaf is outside intra refresh's constrained
-    /// region, by the key-frame leaf search of `leaf_rd.rs`, or plain);
+    /// region, or plain);
     /// returns what was coded. The pictures are the source, the decision's
     /// reference (`None` only for a key frame's leaf), the primary and the
     /// secondary.
@@ -371,8 +370,6 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend
                 .encode_compound_block(node, &decision, source, reference, reference, recon);
             decision
-        } else if selected_ref.is_none() && self.leaf_rd_applies() {
-            self.code_key_leaf_by_rd(node, decision, source, recon)
         } else if unconstrained && pricing != PricingHint::NONE {
             cu_pricing::code_leaf(
                 &mut self.backend,

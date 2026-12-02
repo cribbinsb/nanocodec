@@ -45,16 +45,14 @@ use crate::restoration::FrameRestoration;
 use crate::segment_id::MAX_SEGMENTS;
 use crate::superres::{Superres, downscaled_width};
 use crate::tables::{AC_QLOOKUP, DC_PRED, Partition, UV_DC_PRED, coeff_cdf_q_ctx};
-use crate::transform::TxSize;
 use crate::tx_partition::TxfmContexts;
-use crate::tx_type::intra_luma_type_count;
 use crate::{loopfilter, mvcoding};
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    FrameReferences, GateParams, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, ShapeSet, SlotMask,
     SpatialConfig, SpatialLayerFrame, TrellisSettings,
 };
@@ -980,9 +978,6 @@ impl CodecBackend for Av1Backend {
         self.scratch.cached_luma = None;
         self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
-        // Per-block state keyed by position: nothing of the last frame's
-        // blocks may match this frame's.
-        self.scratch.key_luma_ranking = None;
         self.still_skipped = None;
         self.luma_copy = None;
         self.last_coded = None;
@@ -1095,40 +1090,6 @@ impl CodecBackend for Av1Backend {
         );
     }
 
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &nc_common::Source<'_>,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        self.scratch.key_luma_ranking = None;
-        if self.kind != FrameKind::Key || self.random.is_some() {
-            return IntraChoice::default();
-        }
-        let tx =
-            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
-        let block_q_idx = self.block_qindex(decision.qp_offset);
-        self.use_block_qindex(block_q_idx);
-        let ranking = if tx.is_square() {
-            self.rank_key_luma(block, source, recon)
-        } else {
-            self.rank_rect_key_luma(block, source, recon)
-        };
-        let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
-        self.scratch.key_luma_ranking = Some((*block, ranking));
-        IntraChoice {
-            luma: alternatives,
-            transform: (intra_luma_type_count(tx) - 1) as u8,
-            ..IntraChoice::default()
-        }
-    }
-
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        let (_, ranking) = self.scratch.key_luma_ranking.as_ref()?;
-        Some(ranking.get(usize::from(rank))?.0)
-    }
-
     fn encode_block(
         &mut self,
         block: &Block,
@@ -1163,13 +1124,7 @@ impl CodecBackend for Av1Backend {
         }
         let coded = match inter {
             None => {
-                self.scratch.luma_tx_type = self.key_luma_tx_type(
-                    block,
-                    intra_mode,
-                    decision.intra.transform,
-                    source,
-                    recon,
-                );
+                self.scratch.luma_tx_type = self.key_luma_tx_type(block, intra_mode, source, recon);
                 CodedPrediction::Intra(intra_mode)
             }
             Some(_) if let Some(warped) = &warped => CodedPrediction::Warped(warped),

@@ -96,8 +96,6 @@ TOOL_CATALOGUE = {
     "trellis": ("quant.trellis", 0.0, 1.0),
     "winner_walk": ("decision.winner_walk_steps", 0.0, 2.0),
     "final_stage": ("decision.final_stage", 0.0, 1.0),
-    "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
-    "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
     # The second reference's trial on a superblock of a frame that carries one
     # (the per-superblock switch; the frame-level `refs.second` stays as the job sets
     # it), and the two-hypothesis pair trial in frames coded as generalised B slices.

@@ -4,7 +4,6 @@
 //! [`Encoder`] starts with.
 
 use super::decision_replay::DecisionReplay;
-use super::leaf_rd::LeafSearch;
 use super::rd_split::LeafTally;
 use super::spatial_encode::SpatialSession;
 use super::staging::{Padding, padding_buffers};
@@ -284,7 +283,6 @@ impl<B: CodecBackend> Encoder<B> {
             rd_leaf_tally: LeafTally::default(),
             kept_pool: Vec::new(),
             labels: None,
-            leaf_search: LeafSearch::default(),
             filter_outcomes: FilterOutcomeStats::default(),
             planner_params,
             decision_params,

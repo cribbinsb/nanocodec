@@ -229,16 +229,13 @@ impl Av1Backend {
 
     /// Forget the block caches keyed by position: after an undo the block
     /// at a position may be coded from other neighbours. That includes the
-    /// key-frame luma ranking, which `ranked_key_luma` would otherwise reuse
-    /// for a later block at the same position coded without the leaf search,
-    /// and the key-frame transform-type ranking, costed from the neighbours'
+    /// key-frame transform-type ranking, costed from the neighbours'
     /// reconstruction. (`planned_luma` stays: it predicts from the frame's
     /// fixed reference, whatever was coded around it.)
     fn drop_block_caches(&mut self) {
         self.scratch.cached_luma = None;
         self.scratch.cached_intra = None;
         self.scratch.tree_trial = None;
-        self.scratch.key_luma_ranking = None;
         self.scratch.key_tx_ranking = None;
     }
 

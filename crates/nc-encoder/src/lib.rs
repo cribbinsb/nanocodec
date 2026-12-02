@@ -70,7 +70,6 @@ mod inheritance;
 mod input;
 mod interp_search;
 mod intra_candidates;
-mod intra_choice;
 mod intra_estimate;
 mod intra_gate;
 mod intra_screen;
@@ -156,8 +155,7 @@ mod zero_residual;
 
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FinalCandidate, FramePlan, FrameType,
-    IntraAxis, IntraChoice, NodeTrialParts, NodeTrialSummary, PredictionMode, ReferenceChoice,
-    SpatialLayerFrame,
+    NodeTrialParts, NodeTrialSummary, PredictionMode, ReferenceChoice, SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use cdef_model::{

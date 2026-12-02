@@ -123,10 +123,7 @@ impl HevcBackend {
     /// enclosing CU's mode, for `PART_NxN` units) the angle sweep is
     /// replaced by the seed: a 4x4 unit's best mode is mostly near its CU's,
     /// and the refinement still moves ±2/±1 from the best. Returns the mode
-    /// and its cost. `ranking`, if given, receives the modes the full search
-    /// scored: the chosen one, then the others by cost
-    /// ([`CodecBackend::intra_alternatives`]); nothing from the coarse
-    /// search.
+    /// and its cost.
     pub(super) fn choose_intra_mode(
         &self,
         (x, y, log2): (usize, usize, u8),
@@ -134,7 +131,6 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
         seed: Option<u8>,
-        ranking: Option<&mut Vec<(u8, f32)>>,
     ) -> (u8, f32) {
         let log2 = log2.min(self.info.max_transform_log2);
         let n = 1usize << log2;
@@ -215,23 +211,11 @@ impl HevcBackend {
             }
         }
         let priced = self.intra_rd_candidates > 1 || self.intra_cut().is_active();
-        let chosen = if priced && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
+        if priced && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
             self.priced_intra_mode(&refs, (&src, n), mpm, &tried)
         } else {
             (best.1, best.0)
-        };
-        if let Some(ranking) = ranking {
-            // The chosen mode, then the others by cost (a stable sort).
-            ranking.clear();
-            ranking.push((chosen.0, tried[usize::from(chosen.0)]));
-            ranking.extend(
-                (0..predict::MODES)
-                    .map(|m| (m, tried[usize::from(m)]))
-                    .filter(|&(m, cost)| m != chosen.0 && cost.is_finite()),
-            );
-            ranking[1..].sort_by(|a, b| a.1.total_cmp(&b.1));
         }
-        chosen
     }
 
     /// The staged intra cut of this slice's intra CUs.
@@ -336,7 +320,6 @@ impl HevcBackend {
             recon,
             mpm,
             None,
-            None,
         );
         self.predict_inter_cu(block, mv, reference);
         let n = block.size().min(1 << self.info.max_transform_log2);
@@ -359,21 +342,19 @@ impl HevcBackend {
     /// An intra CU: luma (mode, transform tree, partition) is decided and
     /// reconstructed, then chroma (DM: the first unit's luma mode) is coded
     /// along the same tree. `searched` is the luma mode
-    /// [`Self::choose_intra_mode`] already chose for the CU, if any;
-    /// `chroma` its `intra_chroma_pred_mode` (`predict::CHROMA_DM` unless
-    /// the leaf search tries another, `leaf_alternatives.rs`).
+    /// [`Self::choose_intra_mode`] already chose for the CU, if any.
     pub(super) fn encode_intra_cu(
         &mut self,
         block: &Block,
         source: &Source<'_>,
         recon: &mut Picture,
-        (searched, chroma): (Option<u8>, u8),
+        searched: Option<u8>,
     ) {
         let mut choice = self.choose_intra_luma(block, source, recon, searched);
         if choice.trial && self.trellis_for(PlaneIndex::Y).is_some() {
             self.finalise_intra_luma(&mut choice, source, recon);
         }
-        let chroma_mode = predict::chroma_mode(chroma, choice.modes[0]);
+        let chroma_mode = predict::chroma_mode(predict::CHROMA_DM, choice.modes[0]);
         let mut tus = TransformUnits::default();
         for leaf in choice.leaves.iter() {
             // 4x4 luma blocks: the 8x8 parent's chroma follows the fourth.
@@ -419,7 +400,7 @@ impl HevcBackend {
             block,
             CuKind::Intra {
                 luma: choice.luma,
-                chroma,
+                chroma: predict::CHROMA_DM,
             },
             tus.as_slice(),
         );
@@ -592,7 +573,6 @@ impl HevcBackend {
                 recon,
                 mpm,
                 None,
-                None,
             )
             .0
         };
@@ -674,14 +654,7 @@ impl HevcBackend {
             let (left, above) = self.grid.neighbour_intra_modes(x, y);
             let mpm = predict::most_probable(left, above);
             let mode = self
-                .choose_intra_mode(
-                    (x, y, LOG2_MIN_TB as u8),
-                    source,
-                    recon,
-                    mpm,
-                    Some(seed),
-                    None,
-                )
+                .choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm, Some(seed))
                 .0;
             modes[index] = mode;
             codes[index] = ModeCode::of(mode, mpm);

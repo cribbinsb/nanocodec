@@ -236,11 +236,7 @@ impl Av1Backend {
                 (Some((to_av1_mv(mv), reference)), LumaIntra::DC)
             }
             PredictionMode::IntraDc if self.kind == FrameKind::Key || self.random.is_some() => {
-                let luma = match self.ranked_key_luma(block, decision.intra.luma) {
-                    Some(luma) => luma,
-                    None => self.choose_intra_mode(block, source, recon),
-                };
-                (None, luma)
+                (None, self.choose_intra_mode(block, source, recon))
             }
             PredictionMode::IntraDc => {
                 let coded = match self.leaf_choices.replayed_intra() {

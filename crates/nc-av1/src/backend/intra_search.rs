@@ -61,10 +61,9 @@ impl Av1Backend {
         self.rank_rect_key_luma(block, source, recon)[0].1
     }
 
-    /// [`Self::choose_rect_key_intra_mode`]'s candidates, cheapest first
-    /// (the leaf search's luma alternatives of a rectangle): its choice,
-    /// then the other transform-costed candidates by their estimate, each
-    /// with its estimated cost.
+    /// [`Self::choose_rect_key_intra_mode`]'s candidates, cheapest first:
+    /// its choice, then the other transform-costed candidates by their
+    /// estimate, each with its estimated cost.
     pub(super) fn rank_rect_key_luma(
         &mut self,
         block: &Block,
@@ -302,74 +301,15 @@ impl Av1Backend {
             .collect()
     }
 
-    /// The key-frame luma candidates of `block` by the mode search's own
-    /// estimate, cheapest first ([`CodecBackend::intra_alternatives`]): the
-    /// set's modes and the shortlist, as [`Self::choose_key_intra_mode`]
-    /// costs them, so the first is its choice.
-    pub(super) fn rank_key_luma(
-        &mut self,
-        block: &Block,
-        source: &Source<'_>,
-        recon: &mut Picture,
-    ) -> Vec<(f32, LumaIntra)> {
-        let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
-        if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
-            // One candidate: its estimate is never compared.
-            return vec![(0.0, self.choose_key_intra_by_satd(block, source, recon))];
-        }
-        let mut edges = crate::intra::CachedIntraEdges::default();
-        let mut ranked: Vec<(f32, LumaIntra)> = self
-            .key_luma_candidates(block, source, recon, set, &mut edges)
-            .into_iter()
-            .map(|luma| {
-                let cost = self
-                    .rd_best_luma(
-                        block,
-                        source,
-                        recon,
-                        &[luma],
-                        &mut edges,
-                        Self::key_mode_bits,
-                    )
-                    .0;
-                (cost, luma)
-            })
-            .collect();
-        // Stable: ties keep the search's order, so its choice stays first.
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-        ranked
-    }
-
-    /// Candidate `rank` of the ranking [`CodecBackend::intra_alternatives`]
-    /// left for `block`, or `None` without one (the mode search then
-    /// chooses). The search's cached levels are another candidate's.
-    pub(super) fn ranked_key_luma(&mut self, block: &Block, rank: u8) -> Option<LumaIntra> {
-        // A ranking is a key frame's: a later frame's block at the same
-        // place must not read it.
-        let (ranked_block, ranking) = self
-            .scratch
-            .key_luma_ranking
-            .as_ref()
-            .filter(|_| self.kind == FrameKind::Key)?;
-        let luma = ranking
-            .get(usize::from(rank))
-            .filter(|_| ranked_block == block)?
-            .1;
-        self.scratch.cached_intra = None;
-        Some(luma)
-    }
-
     /// The luma transform type of key-frame intra block `block` predicted
-    /// with `luma`: alternative `choice` of [`intra_luma_types`] (0 its own
-    /// choice, `av1.keyframe_mode_tx_type`). `DCT_DCT` outside key frames.
-    /// With `av1.keyframe_tx_type_search` the alternatives are ranked by
-    /// estimated cost ([`Self::rank_key_tx_types`]), so choice 0 is the
-    /// estimate's best.
+    /// with `luma`: the first of [`intra_luma_types`] (its own choice,
+    /// `av1.keyframe_mode_tx_type`). `DCT_DCT` outside key frames. With
+    /// `av1.keyframe_tx_type_search` the types are ranked by estimated cost
+    /// ([`Self::rank_key_tx_types`]), so the first is the estimate's best.
     pub(super) fn key_luma_tx_type(
         &mut self,
         block: &Block,
         luma: LumaIntra,
-        choice: u8,
         source: &Source<'_>,
         recon: &mut Picture,
     ) -> Av1TxType {
@@ -388,7 +328,7 @@ impl Av1Backend {
             };
             self.scratch.key_tx_ranking = Some((*block, luma, types));
         }
-        types[usize::from(choice).min(types.len() - 1)]
+        types[0]
     }
 
     /// `types` for the luma of key-frame block `block` predicted with

@@ -31,7 +31,7 @@ use nc_dsp::Dsp;
 use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
     RefreshWindow, long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
@@ -250,7 +250,6 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             cached_luma: None,
-            key_luma_ranking: None,
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
@@ -861,7 +860,6 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         // Per-CU hand-offs of the last picture, never meant to outlive it.
         self.still_skipped = None;
-        self.key_luma_ranking = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
         } else if !self.deblock_inter {
@@ -891,20 +889,6 @@ impl CodecBackend for HevcBackend {
         self.items.push(Item::Split { node: *node, split });
     }
 
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        _decision: &BlockDecision,
-        source: &nc_common::Source<'_>,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        self.key_intra_alternatives(block, source, recon)
-    }
-
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        self.key_alternative_estimate(rank)
-    }
-
     fn encode_block(
         &mut self,
         block: &Block,
@@ -925,10 +909,7 @@ impl CodecBackend for HevcBackend {
                     Ok((mv, reference)) => {
                         self.encode_inter_cu(block, mv, source, reference, recon);
                     }
-                    Err(searched) => {
-                        let choice = self.leaf_alternative(block, decision.intra, searched);
-                        self.encode_intra_cu(block, source, recon, choice);
-                    }
+                    Err(searched) => self.encode_intra_cu(block, source, recon, searched),
                 }
             }
             PredictionMode::Inter(mv) => {

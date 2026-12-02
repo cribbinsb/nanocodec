@@ -523,8 +523,7 @@ pub(crate) struct Labeller {
     /// The next frame's noise estimate (set before its coding).
     pub noise_sigma: f32,
     /// Work done so far, a deterministic cost counter: luma samples of every
-    /// leaf decided and coded (`Encoder::code_leaf`) and of every extra
-    /// coding of a leaf by the key-frame leaf search. Its weights against
+    /// leaf decided and coded (`Encoder::code_leaf`). Its weights against
     /// cycles are fitted once on a quiet machine.
     pub work: u64,
     /// While a tool trial codes a superblock: the search codes as the preset

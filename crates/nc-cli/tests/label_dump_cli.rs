@@ -29,7 +29,6 @@ const TOOLS: &[&str] = &[
     "rd_split:planner.rd_split=1",
     "key_rd_split:planner.key_rd_split=0",
     "final_stage:decision.final_stage=1",
-    "intra_rd_modes:decision.intra_rd_modes=4",
 ];
 /// The trellis, for the codecs that read it per superblock.
 const TRELLIS: &str = "trellis:quant.trellis=0";

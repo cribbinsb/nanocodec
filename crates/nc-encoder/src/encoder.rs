@@ -68,7 +68,6 @@ use crate::threshold_control::ThresholdControl;
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::Transplant;
 use decision_replay::DecisionReplay;
-use leaf_rd::LeafSearch;
 use rd_split::LeafTally;
 
 mod block_plan;
@@ -85,8 +84,6 @@ mod frame_tools;
 mod held_frames;
 mod inter_leaf;
 mod label_coding;
-#[path = "leaf_rd.rs"]
-mod leaf_rd;
 mod picture_coding;
 mod rate_plan;
 #[path = "rd_split.rs"]
@@ -373,8 +370,6 @@ pub struct Encoder<B: CodecBackend> {
     kept_pool: Vec<engine_trial::EngineKept<B::LeafChoices>>,
     /// The label dump (`labels.rs`), while on.
     labels: Option<Box<Labeller>>,
-    /// Whether key leaves are searched as they are coded (`leaf_rd.rs`).
-    leaf_search: LeafSearch,
     /// The committed frames' filter-search outcomes (`filter_outcome.rs`).
     filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.

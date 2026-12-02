@@ -68,7 +68,6 @@ mod inter_coding;
 mod inter_tree;
 mod intra;
 mod key_cost;
-mod leaf_alternatives;
 mod loop_filter;
 mod node_trial;
 mod quantization;
@@ -375,9 +374,6 @@ pub struct HevcBackend {
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
-    /// The luma modes of the key-frame CU last asked about by
-    /// [`CodecBackend::intra_alternatives`], the mode search's choice first.
-    key_luma_ranking: Option<(Block, Vec<(u8, f32)>)>,
     early_merge_lambdas: f32,
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).

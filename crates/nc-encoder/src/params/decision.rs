@@ -226,22 +226,6 @@ param_group! {
         // SVT M9+ `skip_intra` (enc_mode_config.c: norm_me_dist <= 5000,
         // the mean over 64x64 blocks of the summed best 8x8 SADs, about 1.2
         // SAD per sample). A Fast lever; default off.
-        /// Key-frame leaves by coded cost (`leaf_rd.rs`): how many of the
-        /// backend's alternatives per axis are coded and priced beside its
-        /// own choice. Measured in
-        /// docs/analysis/key-frame-rdo-2026-11-21.md.
-        intra_rd_modes: 0.0, [0.0, 16.0],
-            "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
-        intra_rd_margin: 0.0, [0.0, 4000.0],
-            "with `decision.intra_rd_modes`, a next-ranked luma mode is coded only while the backend's own estimate of it is within this many per mille of its best estimate (0: every one; 1150: within 15 %): lower is faster on key frames, coding only modes the ranking left close",
-        /// `intra_rd_margin` as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant margin.
-        intra_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
-            "with `decision.intra_rd_margin` above 0, the margin is multiplied by (key period / 300 frames) to this power (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
-        /// The leaf search's counts as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant counts.
-        intra_rd_count_ln_interval: 0.0, [-4.0, 4.0],
-            "added to each key leaf search count that is on (`decision.intra_rd_modes`, `intra_rd_transforms`, `intra_rd_chroma`; at least 1) per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
         /// The staged intra decision's first cut (`intra_stage.rs`): off by
         /// default, each codec's own candidate count applies.
         intra_stage_keep: 0.0, [0.0, 16.0],
@@ -252,10 +236,6 @@ param_group! {
             "`decision.intra_stage_keep` for the intra blocks of inter frames (0: the codec's own count)",
         inter_intra_stage_band: 0.0, [0.0, 4000.0],
             "`decision.intra_stage_band` for the intra blocks of inter frames (0: no band)",
-        intra_rd_transforms: 0.0, [0.0, 8.0],
-            "key frames: each leaf is also coded with up to this many of the backend's alternative transform layouts (size, split, type) for its mode and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
-        intra_rd_chroma: 0.0, [0.0, 8.0],
-            "key frames: each leaf is also coded with up to this many of the backend's alternative chroma intra modes and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
         intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
             "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         // A Fast lever (default off): static content should cost almost

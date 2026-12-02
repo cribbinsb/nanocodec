@@ -132,15 +132,6 @@ pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> I
     types
 }
 
-/// How many types [`intra_luma_types`] lists at `tx`.
-pub(crate) fn intra_luma_type_count(tx: TxSize) -> usize {
-    if tx.square_up_log2() > MAX_TYPED_LOG2 {
-        1
-    } else {
-        CODED_INTRA_TYPES.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,7 +142,7 @@ mod tests {
             for mode in 0..13 {
                 for mode_default in [false, true] {
                     let types = intra_luma_types(tx, mode, mode_default);
-                    assert_eq!(types.len(), intra_luma_type_count(tx));
+                    assert_eq!(types.len(), CODED_INTRA_TYPES.len());
                     assert!(CODED_INTRA_TYPES.iter().all(|kind| types.contains(kind)));
                     let first = if mode_default {
                         intra_mode_tx_type(mode)

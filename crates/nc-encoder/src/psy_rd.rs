@@ -31,7 +31,7 @@
 //!
 //! Where: every decision the engine makes from a coded reconstruction:
 //! whole-CU pricing (`cu_pricing.rs`), the RD partition search
-//! (`rd_split.rs`) and key-frame leaf RD (`leaf_rd.rs`), luma only (as
+//! (`rd_split.rs`), luma only (as
 //! SVT-AV1 applies it to luma in mode decision). Decisions a codec prices
 //! inside its backend (`CodecBackend::final_coded_cost`) see it through
 //! `CodecBackend::set_psy_rd`: every codec adds [`PsyRd::view_penalty`] of

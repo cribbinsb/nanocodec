@@ -519,7 +519,7 @@ nc_encoder::param_group! {
         /// all-intra cpu 3; docs/analysis/key-frame-rdo-2026-11-21.md
         /// section 2): this is the zero-search end of the type axis.
         keyframe_mode_tx_type: 0.0, [0.0, 1.0],
-            "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16; the leaf search's transform axis (decision.intra_rd_transforms) tries the others",
+            "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16",
         /// Off by default: measured in docs/analysis/key-frame-rdo-2026-11-21.md
         /// section 10.
         /// Off by default: built 2026-11-22, docs/analysis/key-frame-rdo-2026-11-21.md
@@ -527,7 +527,7 @@ nc_encoder::param_group! {
         key_rect_partitions: 0.0, [0.0, 1.0],
             "key frames: 1 lets the RD partition search (planner.key_rd_shapes) code 16x16 to 64x64 nodes as two horizontal or vertical halves (AV1 PARTITION_HORZ / VERT)",
         keyframe_tx_type_search: 0.0, [0.0, 1.0],
-            "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
+            "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
@@ -1165,12 +1165,9 @@ struct Scratch {
     /// says they were kept (for the trellis).
     intra_originals: Vec<i16>,
     cached_intra: Option<CachedIntraLevels>,
-    /// The key-frame luma candidates of the block last asked about by
-    /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
-    key_luma_ranking: Option<(Block, Vec<(f32, LumaIntra)>)>,
     /// The key-frame luma transform types of a block and luma mode by
-    /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while the
-    /// leaf search codes that block and mode again.
+    /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while that
+    /// block and mode are coded again.
     key_tx_ranking: Option<(Block, LumaIntra, IntraLumaTypes)>,
     /// The transform type of the intra luma block being coded
     /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
@@ -1251,7 +1248,6 @@ impl Scratch {
             intra_levels: vec![0; MAX_CODED_AREA],
             intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
-            key_luma_ranking: None,
             key_tx_ranking: None,
             luma_tx_type: Av1TxType::DctDct,
             uv_mode: LumaIntra::DC,

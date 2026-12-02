@@ -17,9 +17,8 @@
 //! H.264's sub-block vectors, and each leaf's [`BlockDecision`] as coded.
 //! Trials the search undoes are undone here too (`rd_split.rs`'s engine
 //! marks), so the log holds the kept coding only. A leaf the engine did
-//! not decide by mode (a static skip, a repeat skip) or whose coding names
-//! a backend alternative valid only after its own query (a key leaf's
-//! `IntraChoice`) is decided again ([`Step::Decide`]); a superblock the
+//! not decide by mode (a static skip, a repeat skip) is decided again
+//! ([`Step::Decide`]); a superblock the
 //! previous coding never reached (an early stop) is coded in full.
 //!
 //! The replay is decision-identical, not a new decision: a re-code at the
@@ -29,7 +28,7 @@
 use nc_common::Picture;
 
 use super::{Encoder, FrameInputs, FramePictures};
-use crate::backend::{BlockDecision, CodecBackend, IntraChoice, PredictionMode, ReferenceChoice};
+use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
 use crate::decision::leaf_area;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -380,29 +379,21 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
-    /// frame). A key leaf's backend alternative is named by its rank in a
-    /// query the replay does not repeat: it is decided again. The backend's
-    /// own choices are those of its last coding only on inter frames (the
-    /// key leaf search may restore an earlier one).
+    /// frame). The backend's own choices are recorded on inter frames only.
     pub(super) fn record_coded_leaf(&mut self, node: Block, decision: BlockDecision, inter: bool) {
         if !self.replay.recording() {
             return;
         }
         let node = Node::of(node);
-        let step = if decision.intra == IntraChoice::default() {
-            Step::Leaf {
-                node,
-                decision,
-                choices: if inter {
-                    self.backend.coded_leaf_choices()
-                } else {
-                    None
-                },
-            }
-        } else {
-            Step::Decide { node }
-        };
-        self.replay.push(step);
+        self.replay.push(Step::Leaf {
+            node,
+            decision,
+            choices: if inter {
+                self.backend.coded_leaf_choices()
+            } else {
+                None
+            },
+        });
     }
 
     /// Code a superblock as `steps` of the previous coding `log` did.

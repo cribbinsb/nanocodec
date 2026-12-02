@@ -297,9 +297,5 @@ param_group! {
             "with the key RD search's margin gate on (`key_rd_margin` above 0), added to its margins per unit of ln(key period / 300 frames): positive searches more nodes on long GOPs, fewer on short ones (0: constant)",
         key_rd_leaf_first: 0.0, [0.0, 1.0],
             "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost (same streams but for exact cost ties): faster where the plan over-splits",
-        /// The leaf pass (`rd_split.rs` "Key frames, the leaf pass"): measured
-        /// in docs/analysis/intra-cheap-2026-11-21.md.
-        key_rd_leaf_pass: 0.0, [0.0, 1.0],
-            "with the key-frame RD partition search and the key-frame leaf search (`decision.intra_rd_*`) on, 1 runs the leaf search only in a second coding of the chosen partition, not inside each partition trial: much faster, the partition is chosen with the backend's own modes",
     }
 }
