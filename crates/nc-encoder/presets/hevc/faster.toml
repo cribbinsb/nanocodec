@@ -197,3 +197,13 @@ planner.fine_floor_camera = 0
 # 2026-12-02) stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The trellis's cheap substitute (`quant.rd_trim` with its whole-block rule,
+# docs/handoff/cheap-rdoq.md), as VVC faster and the AV1 and VP9 fast rungs run it where the
+# trellis is off. Local screen (nceval.quick --local, draw 2026-12-02, 62 clips, k 0.308):
+# dJ -1.47 % [-1.76, -1.23], timed dCPU +1.54 %, score -1.00 [-1.36, -0.66]. The 6-pair CPU
+# check disagreed in sign (time -1.25 %, instructions +1.21 %); the verdict holds under either
+# reading (worse of the two per clip: -0.77, upper bound -0.48). HEVC fast does not take it:
+# stage 1 (16 clips, k 0.252) dJ -0.69 %, dCPU +3.97 %, score +0.34, DOES NOT IMPROVE.
+quant.rd_trim = 1
+quant.rd_trim_block = 1
