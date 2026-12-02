@@ -19,6 +19,7 @@ use crate::rate_control::{
 };
 use crate::transplant::{PartitionLog, Transplant};
 use nc_analysis::Analyzer;
+use nc_analysis::reference_error::ReferenceError;
 use nc_common::Picture;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -43,6 +44,15 @@ impl<B: CodecBackend> Encoder<B> {
     /// the caller does not, and no spatial layer predicts from them.
     pub(super) fn unseen_frames(&self) -> bool {
         !self.reconstruction_read && self.spatial.is_none()
+    }
+
+    /// The measured coding error of the reconstruction in reference slot
+    /// `slot` (`nc_analysis::reference_error`), on a stream analysed against
+    /// its reconstructions (`analysis.recon_reference`) once a coded frame
+    /// has refreshed the slot; `None` otherwise.
+    #[must_use]
+    pub fn reference_error(&self, slot: usize) -> Option<&ReferenceError> {
+        self.layer.analyzer.as_ref()?.reference_error(slot)
     }
 
     /// The reconstruction of the most recently encoded frame: exactly what a

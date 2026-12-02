@@ -20,7 +20,7 @@
 //!   reference's error taken out (`PreAnalysis::corrected_sad`).
 
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
-use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::preanalysis::{PreAnalysis, StatRows};
 use nc_analysis::reference_error::ReferenceError;
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures,
@@ -209,8 +209,14 @@ pub(crate) fn hold_compares_sads(analyzer: &Analyzer, link: FrameLink) -> bool {
 
 /// The measured coding error of the frame being coded, on its way to the
 /// analyzer, and a grid to measure the next into (no allocation per frame).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ReferenceErrors {
+    /// The rows the stream's pre-analysis reads, when it matches against
+    /// reconstructions (`None`: nothing is measured). Kept here because the
+    /// analyzer is out of the encoder while a frame is coded
+    /// (`Encoder::encode` moves it out to borrow its results): asking it
+    /// then measured nothing (a16f6825a).
+    rows: Option<StatRows>,
     /// The last coding's grid, until the reference update takes it.
     measured: Option<ReferenceError>,
     /// A grid no reconstruction needs any more.
@@ -218,26 +224,34 @@ pub(crate) struct ReferenceErrors {
 }
 
 impl ReferenceErrors {
+    /// The measurements of a stream analysed by `analyzer`.
+    pub(crate) fn new(analyzer: Option<&Analyzer>) -> Self {
+        Self {
+            rows: analyzer
+                .filter(|a| a.reference_source() == ReferenceSource::Reconstruction)
+                .map(Analyzer::stat_rows),
+            measured: None,
+            spare: None,
+        }
+    }
+
     /// The measurement of a frame about to be coded into the slots of
-    /// `refresh` at `coded` luma samples, when `analyzer` matches against
-    /// reconstructions of `size`; `None` for a frame no slot takes (nothing
-    /// is analysed against it) and against the source.
+    /// `refresh` at `coded` luma samples, of a stream analysed at `size`
+    /// against its reconstructions; `None` for a frame no slot takes
+    /// (nothing is analysed against it) and against the source.
     pub(crate) fn begin(
         &mut self,
-        analyzer: Option<&Analyzer>,
         refresh: SlotMask,
         (size, coded): ((usize, usize), (usize, usize)),
     ) -> Option<ErrorPass> {
         self.measured = None;
-        let analyzer = analyzer
-            .filter(|a| a.reference_source() == ReferenceSource::Reconstruction)
-            .filter(|_| !refresh.is_empty())?;
+        let rows = self.rows.filter(|_| !refresh.is_empty())?;
         let grid = self
             .spare
             .take()
             .filter(|grid| grid.fits(size.0, size.1))
             .unwrap_or_else(|| ReferenceError::new(size.0, size.1));
-        Some(ErrorPass::new(grid, coded, analyzer.stat_rows()))
+        Some(ErrorPass::new(grid, coded, rows))
     }
 
     /// The coding finished with `measured` (`None`: nothing was asked for).

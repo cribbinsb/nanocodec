@@ -76,7 +76,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// for a frame no slot takes, and against the source.
     pub(super) fn reference_error_pass(&mut self, plan: &FramePlan) -> Option<ErrorPass> {
         self.reference_errors.begin(
-            self.layer.analyzer.as_ref(),
             plan.references.refresh,
             (
                 (self.layer.width, self.layer.height),
