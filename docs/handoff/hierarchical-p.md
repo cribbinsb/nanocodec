@@ -868,6 +868,75 @@ per-clip data in `~/nanocodec-data/scratch/l1t2-defect/` (`timed.py`, `score.py`
   right as they are, and the remaining lever is the leaves' cost, which the
   exact unread path now takes where it is free.
 
+### T0-to-leaf gap (l1t2-gap agent, 2026-12-02)
+
+An outside diagnosis on wildtrack (forced L1T2, 300 kbps, medium) blamed VMAF's
+loss on two-layer streams on the leaves. On its account, the leaves are starved
+by the two-layer leaf offset (`layers.cbr_base_step_ratio_two` 0.5, +6 QP)
+stacked on `layers.base_cadence`. Their moving foreground then turns into stale
+skips, and VMAF's adm/aim spatial pooling punishes that. Four levers to narrow
+the gap were tried. **None helps on the full score; nothing landed.** All runs
+are forced L1T2 (`layers.count=2 layers.adaptive=0`) at H.264 medium on the
+full score. Per-clip, per-metric BDs come from the runs' `scores.jsonl`
+(`~/nanocodec-data/scratch/l1t2-defect/metrics.py`). Probes and logs are in
+`~/nanocodec-data/scratch/l1t2-gap/`. The code is on branch `l1t2-gap-code`
+(each lever defaults off, byte-identical).
+
+- **The gap as measured** (`bin/gap_probe.py`, 150 frames, 300 / 500 kbps; slice
+  QP T1 minus T0):
+  - wildtrack: mean 6.9, largest 16 (the first-key refinement frame 2 at QP 33,
+    then frame 3 at 49); after each period-8 boosted T0, 9-10.
+  - vidyo4: mean 6.6, largest 12.
+  - T1 takes 0.12-0.17 of T0's bytes.
+- **SVT-AV1 rtc M12, `--hierarchical-levels 1`, same clips and rates**
+  (`bin/svt_probe.py`, SVT QP via AV1 AC steps in H.264 QP units):
+  - mean gap 3.9-4.4, largest 6.3-7.1;
+  - T1 takes 0.12-0.16 of T0's bytes, the same split as ours.
+  - SVT's gap is smaller, but its leaves get no larger share of the bits.
+- **Smaller two-layer leaf offset** (fast loop, 12 clips; local timing):
+  - `cbr_base_step_ratio_two` 0.6: score +1.14 [+0.52, +1.77], dJ +0.98 %;
+  - 0.65: +1.47 [+0.85, +2.10], dJ +0.91 %;
+  - 0.75: +5.83 [+4.23, +7.36], dJ +5.12 %.
+  - All three metrics lose, VMAF included: at 0.65, handheld_mot17_11
+    +2.4 / +2.7 / +3.5 % (PSNR / VMAF / MS-SSIM) and the vc1k ios clip
+    +2.4 / +3.1 / +3.6 %.
+  - On the diagnosis clips (2-clip ranking run, scored but unjudged), 0.65 gains
+    VMAF (wildtrack -0.50 %, vidyo4 -1.16 %) but loses PSNR (+1.65 / +0.04 %) and
+    MS-SSIM (+2.42 / +0.58 %).
+  - So the VMAF gain is real but small, and the other two thirds outweigh it,
+    even on wildtrack.
+- **Leaves follow their T0's base-cadence offset** (`layers.leaf_follow` 1). The
+  base cadence then shifts the whole mini-GOP instead of widening the gap
+  (wildtrack mean gap 6.9 -> 5.3). Quality only (the run was stopped before its
+  CPU half): worse on 9 of 12 clips, at most +1.9 % (aboda +1.8 / +1.9 / +2.1 %).
+  Rejected.
+- **Refining the blocks that changed in top-layer frames of still scenes**
+  (`layers.leaf_moving_qp`, `BlockAq::apply_leaf_moving_refine`; still share
+  >= 0.5). Quality only:
+  - at 6 QP, it applies on 5 of 12 clips and loses on 4 of them: meva_school
+    +3.0 / +4.5 / +1.3 %, drone c004 +2.9 / +3.2 / +3.3 %, chirla +1.5 / +2.1 /
+    +1.7 %; aboda is mixed (+0.33 / -0.19 / +0.57 %).
+  - at 3 QP, on the two diagnosis clips: VMAF flat (wildtrack +0.04 %, vidyo4
+    -0.07 %), PSNR and MS-SSIM worse.
+  - Rate control pays for the refined blocks by coarsening the rest of the leaf.
+    Rejected.
+- **Content-adaptive gap** (`layers.leaf_gap_moving` 0.5: the leaf offset scaled
+  from 0.5x with no still blocks to 1x at all still, from the running still
+  share). Fast loop (CPU = instructions): FAST LOOP WORSE, score +1.65 [+0.47,
+  +2.95], dJ +1.48 %. The moving clips lose most:
+  - ducks +3.8 / +5.6 / +7.4 %;
+  - handheld +4.4 / +4.9 / +5.8 %;
+  - vc1k ios +3.8 / +5.0 / +5.4 %.
+  - **Moving content wants the steep gap, the opposite of this rule's premise.**
+    Its leaves are cheap only when coarse. A finer leaf takes bits from the T0
+    chain, and every later frame predicts from that chain.
+- **Where this leaves L1T2:** the current two-layer ladder (0.5 with the base
+  cadence) is the best tried on the full score. Whatever drives the VMAF penalty
+  on still scenes is not cured by giving the leaves more bits. The adaptive
+  gates, which keep those scenes flat, stay the remedy. The gates and forced /
+  adaptive L1T2 at veryfast and medium were not re-tested, because no fix
+  passed.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
