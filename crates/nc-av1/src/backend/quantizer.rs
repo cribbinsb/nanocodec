@@ -215,12 +215,24 @@ impl Av1Backend {
     /// `(1 − rounding) · step`. Past qindex 255 the limits follow the
     /// planned step (√ of [`FramePlan::lambda_scale`] times the coded one).
     pub(super) fn zero_limits(&self, plane: PlaneIndex) -> ZeroLimits {
+        self.scaled_zero_limits(plane, self.lambda_scale.sqrt())
+    }
+
+    /// [`Self::zero_limits`] at the coded step itself, not the planned one:
+    /// a coefficient under these quantises to zero whatever the planned
+    /// dead zone adds.
+    pub(super) fn coded_zero_limits(&self, plane: PlaneIndex) -> ZeroLimits {
+        self.scaled_zero_limits(plane, 1.0)
+    }
+
+    /// The zero limits of `plane` at `scale` times the coded step.
+    fn scaled_zero_limits(&self, plane: PlaneIndex, scale: f32) -> ZeroLimits {
         let (steps, rounding) = if plane == PlaneIndex::Y {
             (&self.steps, self.rounding_q7)
         } else {
             (&self.chroma_steps, self.chroma_rounding_q7)
         };
-        let keep = (1.0 - rounding as f32 / ROUNDING_Q7_ONE) * self.lambda_scale.sqrt();
+        let keep = (1.0 - rounding as f32 / ROUNDING_Q7_ONE) * scale;
         let limit = |step: i32| keep * step as f32 / AC_Q_PER_SAMPLE_STEP;
         ZeroLimits {
             dc: limit(steps.dc),

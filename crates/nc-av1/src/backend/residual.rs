@@ -26,8 +26,8 @@ use crate::tx_type::chroma_tx_type;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{
-    Block, CodecBackend, LevelStats, PredictionMode, residual_quantises_to_zero,
-    residual_quantises_to_zero_known,
+    Block, CodecBackend, LevelStats, PredictionMode, residual_provably_zero,
+    residual_quantises_to_zero, residual_quantises_to_zero_known,
 };
 
 /// Coefficient entropy contexts (AV1 `AboveLevelContext` / `AboveDcContext`,
@@ -486,6 +486,30 @@ impl Av1Backend {
         } else {
             0
         };
+        let matrix = quantizer_matrix(self.frame_qm, plane, tx, kind, self.block_q_idx == 0);
+        // A chroma residual whose energy proves every coefficient below the
+        // coded step's zero limit is not transformed: quantising it would
+        // find nothing (`residual_provably_zero`). What it skips: the
+        // residual, forward transform and quantisation of most chroma
+        // blocks the SAD shortcut above leaves (an absolute bound, while
+        // the step grows with the quantizer). Why that is exact: without a
+        // trellis (whose search adapts state) or a quantizer matrix (finer
+        // low-frequency steps), the DCT path would return the same uncoded
+        // residual (the other transform types scale their coefficients
+        // differently: proving them diverged on AV1 Fast and Slow). Measured:
+        // callgrind and identity in the commit.
+        if plane != PlaneIndex::Y
+            && kind == Av1TxType::DctDct
+            && trellis.is_none()
+            && matrix.is_none()
+            && residual_provably_zero(
+                (width, height),
+                self.dsp.variance(size, &src, &dst.as_view()),
+                self.coded_zero_limits(plane),
+            )
+        {
+            return uncoded;
+        }
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let cached = match (plane, prediction) {
@@ -514,7 +538,6 @@ impl Av1Backend {
             Some(c) => c.originals.then_some(true),
             None => Some(false),
         };
-        let matrix = quantizer_matrix(self.frame_qm, plane, tx, kind, self.block_q_idx == 0);
         let quantized = if let Some(cached) = cached {
             if let Some(t) = trellis {
                 // The trial's coefficients (a fresh transform: same
