@@ -174,6 +174,7 @@ impl CodecBackend for H264Backend {
             ),
             next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
+            reconstruction_unread: false,
             active_references: 1,
             selected_ref: 0,
             idr_pic_id: 0,
@@ -407,7 +408,9 @@ impl CodecBackend for H264Backend {
             if skip == Mv::ZERO
                 && let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip)
             {
-                write_prediction_views(recon, pos, &luma, &chroma);
+                if !self.reconstruction_unread {
+                    write_prediction_views(recon, pos, &luma, &chroma);
+                }
                 self.static_skip = Some(Self::mb_index(block));
                 return true;
             }
@@ -426,7 +429,7 @@ impl CodecBackend for H264Backend {
         let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
             let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
             let zero = self.screen_luma(pos, zero, limits[0]);
-            if zero.all() {
+            if zero.all() && !self.reconstruction_unread {
                 write_prediction_views(recon, pos, &luma, &chroma);
             }
             zero.all()
@@ -442,7 +445,7 @@ impl CodecBackend for H264Backend {
             let zero =
                 residual_skip_within(&self.dsp, source, &self.static_pred, pos.0, pos.1, limits);
             let zero = self.screen_luma(pos, zero, limits[0]);
-            if zero.all() {
+            if zero.all() && !self.reconstruction_unread {
                 write_prediction(recon, &self.static_pred, pos.0, pos.1);
             }
             zero.all()
@@ -571,6 +574,7 @@ impl CodecBackend for H264Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
+        self.reconstruction_unread = false;
         self.predicted.set(None);
         self.exact_luma.set(None);
         // Per-macroblock hand-offs never outlive their frame (nor the
@@ -702,6 +706,16 @@ impl CodecBackend for H264Backend {
             lag: 1,
             reach_above: deblock::REACH_ABOVE,
         })
+    }
+
+    fn set_block_reconstruction_unread(&mut self, unread: bool) {
+        self.reconstruction_unread = unread;
+    }
+
+    /// The slice header signals the deblocking (§7.3.3) whether or not the
+    /// encoder runs it, so an unseen frame needs no filter work at all.
+    fn signals_unseen_filters(&self) -> bool {
+        true
     }
 
     fn filter_superblock_row(&mut self, _: &Picture, recon: &mut Picture, row: usize) {

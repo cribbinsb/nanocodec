@@ -1045,6 +1045,67 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
     }
 }
 #[test]
+fn unseen_frames_signal_deblocking_without_running_it() {
+    // A caller that never reads the reconstruction gets the same stream;
+    // the disposable T1 frames' deblocking is only signalled, so their
+    // encoder copy is the unfiltered picture while a decoder filters it.
+    assert_unread_path_codes_the_same_stream(&[]);
+}
+#[test]
+fn intra_map_unseen_frames_skip_unread_reconstruction() {
+    // Macroblocks no intra-possible neighbour reads are left unreconstructed
+    // on the disposable frames: the stream must not change, from a map
+    // that opens some cells to one that opens none.
+    for lambdas in [0.01, 0.1, 1.0] {
+        assert_unread_path_codes_the_same_stream(&[("decision.intra_map_lambdas", lambdas)]);
+    }
+}
+/// Codes a two-layer stream with `settings`, reading the reconstruction
+/// and not: the streams are equal, every read reconstruction and every
+/// referenced unread one equals the decode, and some unread disposable
+/// frame does not (its filters or reconstruction were left out).
+fn assert_unread_path_codes_the_same_stream(settings: &[(&str, f32)]) {
+    const FRAMES: usize = 8;
+    let layered = |read: bool| {
+        let mut params = ParamOverrides::default();
+        params.set("layers.count", 2.0);
+        params.set("layers.adaptive", 0.0);
+        for &(name, value) in settings {
+            params.set(name, value);
+        }
+        let cfg = EncoderConfig {
+            intra_period: 300,
+            ..config(64, 48, 30, params)
+        };
+        let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        enc.set_reconstruction_read(read);
+        let mut dec = Decoder::new();
+        (0..FRAMES)
+            .map(|index| {
+                let frame = enc.encode(&panning(64, 48, index));
+                let decoded = dec.decode(&frame.data).unwrap();
+                let recon = enc.reconstruction();
+                let matches = PlaneIndex::ALL.into_iter().all(|plane| {
+                    let (a, b) = (recon.plane(plane).view(), decoded.plane(plane).view());
+                    (0..a.height()).all(|y| a.row(y) == b.row(y))
+                });
+                (frame, matches)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = layered(true);
+    let unread = layered(false);
+    let mut unfiltered = 0;
+    for ((a, a_matches), (b, b_matches)) in read.into_iter().zip(unread) {
+        assert_eq!(a.data, b.data);
+        assert!(a_matches);
+        let referenced = b.metadata.temporal_layer == 0;
+        assert!(b_matches || !referenced);
+        unfiltered += usize::from(!b_matches);
+    }
+    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
+}
+#[test]
 fn stream_fixed_parameters_are_not_per_frame() {
     for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.cavlc"] {
         let mut params = ParamOverrides::default();

@@ -17,7 +17,7 @@ use crate::layer::LayerPosition;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
-use crate::rate_control::RateController;
+
 use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
 use crate::reuse::CodedFrame;
@@ -160,13 +160,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.last_quantizer = quantizer;
         }
         self.recon.coded(key, position.layer, quantizer);
-        let wants_distortion = self.layer.inheritance.is_some()
-            || self
-                .layer
-                .rate_control
-                .as_ref()
-                .is_some_and(RateController::wants_distortion);
-        let mse = wants_distortion.then(|| {
+        let mse = self.observes_frame_distortion().then(|| {
             let (width, height) = (self.layer.coded_width, self.layer.coded_height);
             luma_mse(&self.dsp, coded_source, recon, width, height)
         });

@@ -41,6 +41,9 @@ pub struct RowFilter {
 /// far. A re-coded frame starts a new pass (every block is coded again).
 pub(crate) struct FilterPass {
     rows: Option<RowPass>,
+    /// The picture is unseen and its backend signals the filters without
+    /// running them (`CodecBackend::signals_unseen_filters`): nothing runs.
+    signalled_only: bool,
 }
 
 /// The progress of a row filter through the picture.
@@ -60,7 +63,20 @@ impl FilterPass {
     /// The pass of the picture `backend` codes at `plan`, `coded_height`
     /// luma lines high. A picture some slot takes is a reference: its
     /// borders are extended for prediction (`ReferencePool::finish`).
-    pub(crate) fn new<B: CodecBackend>(backend: &B, plan: &FramePlan, coded_height: usize) -> Self {
+    /// `unseen`: no slot takes it and the caller does not read the
+    /// reconstruction, so a backend that can signal its filters runs none.
+    pub(crate) fn new<B: CodecBackend>(
+        backend: &B,
+        plan: &FramePlan,
+        coded_height: usize,
+        unseen: bool,
+    ) -> Self {
+        if unseen && plan.references.refresh.is_empty() && backend.signals_unseen_filters() {
+            return Self {
+                rows: None,
+                signalled_only: true,
+            };
+        }
         let sb_log2 = backend.superblock_log2();
         let rows = backend.row_filter().map(|filter| RowPass {
             filter,
@@ -69,7 +85,10 @@ impl FilterPass {
             next: 0,
             extended: (!plan.references.refresh.is_empty()).then_some(0),
         });
-        Self { rows }
+        Self {
+            rows,
+            signalled_only: false,
+        }
     }
 
     /// The superblock row starting at luma line `y` is coded: filter the
@@ -96,6 +115,9 @@ impl FilterPass {
         source: &Picture,
         recon: &mut Picture,
     ) {
+        if self.signalled_only {
+            return;
+        }
         let Some(mut pass) = self.rows else {
             backend.filter_frame(source, recon);
             return;

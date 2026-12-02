@@ -33,6 +33,7 @@ use nc_common::Picture;
 
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
+pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use crate::still_skip::StaticSkipTest;
@@ -81,55 +82,6 @@ pub struct FramePlan {
     pub block_qp: bool,
 }
 
-/// What the coding since the innermost node trial began coded
-/// (`CodecBackend::node_trial_summary`): the transform blocks that carry
-/// coefficients, over every plane. A cheap per-candidate effort and content
-/// summary for a learned gate (`labels.rs`), read from the coded state, so an
-/// undone candidate leaves nothing in the next one's.
-///
-/// `u16` holds every count of one node: the largest (a 128x128 superblock)
-/// has 128 · 128 · 3/2 = 24 576 coefficients in 4:2:0, and at most that many
-/// transform blocks; the counts saturate rather than wrap where a backend
-/// carries them past a node.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NodeTrialSummary {
-    /// Non-zero coefficient levels.
-    pub nonzero_levels: u16,
-    /// Transform blocks with at least one non-zero level (each plane's
-    /// block counts once).
-    pub coded_blocks: u16,
-    /// log2 of the longer side of the largest coded luma transform block;
-    /// 0 where no luma block is coded.
-    pub max_luma_tx_log2: u8,
-}
-
-impl NodeTrialSummary {
-    /// Note one coded transform block of `nonzero` levels (`luma_log2`: its
-    /// longer side's log2 when it is a luma block).
-    pub fn add_block(&mut self, luma_log2: Option<u8>, nonzero: usize) {
-        if nonzero == 0 {
-            return;
-        }
-        self.nonzero_levels = self
-            .nonzero_levels
-            .saturating_add(u16::try_from(nonzero).unwrap_or(u16::MAX));
-        self.coded_blocks = self.coded_blocks.saturating_add(1);
-        if let Some(log2) = luma_log2 {
-            self.max_luma_tx_log2 = self.max_luma_tx_log2.max(log2);
-        }
-    }
-
-    /// This summary followed by `later`'s coding.
-    #[must_use]
-    pub fn merged(self, later: Self) -> Self {
-        Self {
-            nonzero_levels: self.nonzero_levels.saturating_add(later.nonzero_levels),
-            coded_blocks: self.coded_blocks.saturating_add(later.coded_blocks),
-            max_luma_tx_log2: self.max_luma_tx_log2.max(later.max_luma_tx_log2),
-        }
-    }
-}
-
 /// How a block is predicted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PredictionMode {
@@ -137,26 +89,6 @@ pub enum PredictionMode {
     IntraDc,
     /// Motion-compensated from the previous frame with this vector.
     Inter(Mv),
-}
-
-/// A node trial's coded cost in its parts (`CodecBackend::node_trial_parts`):
-/// `distortion + lambda · bits` is the cost.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NodeTrialParts {
-    /// The codec's weighted squared error over the node, all planes.
-    pub distortion: f32,
-    /// The entropy-coded (or estimated) bits of the node's syntax.
-    pub bits: f32,
-    /// The λ the bits are priced at.
-    pub lambda: f32,
-}
-
-impl NodeTrialParts {
-    /// The cost these parts make, in the codec's own order of operations.
-    #[must_use]
-    pub fn cost(self) -> f32 {
-        self.distortion + self.lambda * self.bits
-    }
 }
 
 /// Which of the frame's references an inter block predicts from.
@@ -1426,6 +1358,30 @@ pub trait CodecBackend {
     fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
         let _ = (source, recon, row);
         unreachable!("a backend with a row filter filters its rows");
+    }
+
+    /// Whether nothing will read the reconstruction of the leaf about to be
+    /// decided and coded, if it is coded inter: no later frame references
+    /// the frame, nobody displays it, the engine reads none of it, and no
+    /// block whose intra prediction could read it may try intra
+    /// (`decision.intra_map`, `intra_map.rs`). A backend may then leave out
+    /// that leaf's final inter reconstruction (its own trials may still
+    /// write and read it); an intra leaf is always reconstructed. Called on
+    /// inter frames with an intra map, before the leaf's static-skip test
+    /// and [`CodecBackend::encode_block`]; the default ignores it.
+    fn set_block_reconstruction_unread(&mut self, unread: bool) {
+        let _ = unread;
+    }
+
+    /// Whether the in-loop filters of an unseen frame (no slot keeps it and
+    /// the caller does not read its reconstruction,
+    /// `Encoder::set_reconstruction_read`) may be left to decoders: the
+    /// backend signals them without running them. Decoders still apply what
+    /// is signalled; only the encoder's own copy stays unfiltered, and
+    /// nothing reads it. `false` (the default) filters as usual, which suits
+    /// a backend whose filter choice measures the filtered picture (AV1 CDEF).
+    fn signals_unseen_filters(&self) -> bool {
+        false
     }
 
     /// In-loop filtering, in place, of the finished picture by a backend

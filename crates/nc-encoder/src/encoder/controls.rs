@@ -28,6 +28,23 @@ impl<B: CodecBackend> Encoder<B> {
         &self.config
     }
 
+    /// Whether the caller reads [`Encoder::reconstruction`] (the default).
+    /// A caller that writes only the bitstream sets `false`: a frame no
+    /// later frame references is then never displayed by this encoder, so a
+    /// backend that can leaves its in-loop filters signalled but not run
+    /// (`CodecBackend::signals_unseen_filters`; decoders still apply them).
+    /// The bitstream is the same either way; only [`Encoder::reconstruction`]
+    /// of such frames stops being what a decoder outputs.
+    pub fn set_reconstruction_read(&mut self, read: bool) {
+        self.reconstruction_read = read;
+    }
+
+    /// Whether nothing reads the reconstruction of frames no slot keeps:
+    /// the caller does not, and no spatial layer predicts from them.
+    pub(super) fn unseen_frames(&self) -> bool {
+        !self.reconstruction_read && self.spatial.is_none()
+    }
+
     /// The reconstruction of the most recently encoded frame: exactly what a
     /// conforming decoder outputs for it (the visible picture, after any
     /// cropping).

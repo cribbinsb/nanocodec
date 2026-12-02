@@ -457,6 +457,10 @@ pub struct H264Backend {
     next_references: Option<ReferenceTracker>,
     /// `nal_ref_idc` of the current picture.
     nal_ref_idc: u8,
+    /// Nothing reads the reconstruction of the macroblock being coded if it
+    /// is inter ([`CodecBackend::set_block_reconstruction_unread`]): it is
+    /// left out.
+    reconstruction_unread: bool,
     /// `num_ref_idx_l0_active_minus1 + 1` of the current slice: 2 when the
     /// frame has the engine's second reference (index 1, the long-term
     /// picture; `references.rs`).

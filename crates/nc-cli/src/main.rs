@@ -933,6 +933,15 @@ struct ReconOutputs {
 }
 
 impl ReconOutputs {
+    /// Whether `args` ask for any output that reads the encoder's
+    /// reconstruction.
+    fn requested(args: &EncodeArgs) -> bool {
+        args.recon.is_some()
+            || args.display_recon.is_some()
+            || args.layer_md5.is_some()
+            || args.sse_log.is_some()
+    }
+
     fn create(args: &EncodeArgs) -> Result<Self, String> {
         let create = |path: &Option<PathBuf>| path.as_deref().map(stdio::create).transpose();
         let mut layer_md5 = create(&args.layer_md5)?;
@@ -1062,6 +1071,7 @@ fn start_encoder<B: CodecBackend>(
     config: EncoderConfig,
 ) -> Result<(Encoder<B>, Option<LabelDump>), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
+    encoder.set_reconstruction_read(ReconOutputs::requested(args));
     if args.block_requested && !encoder.codes_fixed_block_size() {
         return Err(
             "--block does nothing here: this codec and preset plan every block size \

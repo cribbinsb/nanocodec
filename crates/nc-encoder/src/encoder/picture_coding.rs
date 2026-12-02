@@ -198,6 +198,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`decision_replay.rs`), whose decisions it keeps.
     pub(super) fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
         self.backend.begin_frame(plan);
+        if let Some(map) = self.intra_map.as_mut() {
+            let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
+            map.open(self.frame_decision_params.intra_map_lambdas, lambda);
+        }
         if let Some(term) = self.layer.reuse.as_mut() {
             term.begin_coding();
         }
@@ -293,7 +297,12 @@ impl<B: CodecBackend> Encoder<B> {
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
-        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
+        let mut filter = FilterPass::new(
+            &self.backend,
+            plan,
+            self.layer.coded_height,
+            self.unseen_frames(),
+        );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).

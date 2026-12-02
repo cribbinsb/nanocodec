@@ -72,6 +72,7 @@ mod interp_search;
 mod intra_candidates;
 mod intra_estimate;
 mod intra_gate;
+mod intra_map;
 mod intra_stage;
 mod key_clock;
 mod key_interval;
@@ -87,6 +88,7 @@ mod ltr;
 mod luma_level;
 mod moving_camera;
 mod mv;
+mod node_trial;
 mod noise_skip;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;

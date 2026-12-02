@@ -10,6 +10,7 @@ use crate::backend::FrameType;
 use crate::effort_class::{Classifier, KeyClassifier, LightParams};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
 use crate::frame_role::FrameRole;
+use crate::intra_map::{self, IntraMap};
 use crate::noise_skip::camera_is_still;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
 use crate::psy_rd::PsyRd;
@@ -68,6 +69,21 @@ impl<B: CodecBackend> Encoder<B> {
         let (decision_params, planner_params) =
             self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
+        self.intra_map = (decision_params.intra_map_lambdas > 0.0
+            && frame_type == FrameType::Inter
+            && references.refresh.is_empty()
+            && !self.repeating)
+            .then(|| {
+                let cells = (
+                    self.layer.coded_width.div_ceil(intra_map::CELL),
+                    self.layer.coded_height.div_ceil(intra_map::CELL),
+                );
+                IntraMap::from_motion(motion?, cells)
+            })
+            .flatten();
+        self.frame_reconstruction_unread = self.unseen_frames()
+            && references.refresh.is_empty()
+            && !self.reads_frame_reconstruction(frame_type);
         self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
         self.backend.set_psy_rd(self.frame_psy_rd);
         self.psy_source.clear();

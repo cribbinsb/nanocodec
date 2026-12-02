@@ -101,6 +101,7 @@ mod search_seeds;
 mod spatial_encode;
 mod staging;
 mod static_skip;
+mod unseen;
 use frame_end::coded_frame;
 use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
@@ -258,6 +259,15 @@ pub struct Encoder<B: CodecBackend> {
     /// (`set_coded_resolution`) resampled the pictures it lived in; cleared
     /// by the next frame.
     switched_recon: Option<Picture>,
+    /// Whether the caller reads [`Encoder::reconstruction`]
+    /// ([`Encoder::set_reconstruction_read`]).
+    reconstruction_read: bool,
+    /// The frame is unseen and the engine reads none of its
+    /// reconstruction (`Encoder::reads_frame_reconstruction`).
+    frame_reconstruction_unread: bool,
+    /// The frame's possible-intra map (`decision.intra_map_lambdas`), on
+    /// frames no later frame references.
+    intra_map: Option<crate::intra_map::IntraMap>,
     /// The reference/GOP manager.
     structure: TemporalStructure,
     /// The temporal layer count the caller asked for

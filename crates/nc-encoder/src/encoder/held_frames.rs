@@ -183,7 +183,12 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
-        let mut filter = FilterPass::new(&self.backend, plan, self.layer.coded_height);
+        let mut filter = FilterPass::new(
+            &self.backend,
+            plan,
+            self.layer.coded_height,
+            self.unseen_frames(),
+        );
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
