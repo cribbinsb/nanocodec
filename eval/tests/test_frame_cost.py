@@ -203,3 +203,48 @@ def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch
     entry = json.loads((stage / "clip.json").read_text())
     assert entry["yuv"] == "~/nanocodec-data/clips/quick/c.yuv"
     assert frame_cost.find_clip(str(stage / "clip.json")).yuv == clip_info.yuv
+
+
+def test_remote_runs_from_one_worktree_get_their_own_job_directories(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = frame_cost.remote_job_name(tmp_path / "remote-out" / "prof-av1-fast")
+    second = frame_cost.remote_job_name(tmp_path / "remote-out" / "prof-av2-fast")
+    assert first != second
+    assert first.startswith(f"{tmp_path.name}-fc-") and "/" not in first
+    assert first == frame_cost.remote_job_name(tmp_path / "remote-out" / "prof-av1-fast")
+
+
+def test_a_raw_clip_from_frame_0_is_read_from_its_own_file(tmp_path):
+    raw = frame_cost.ClipInfo("c", tmp_path / "c.yuv", 4, 2, 30.0, 3, 100.0)
+    assert not raw.encoded
+    with frame_cost.served_frames(raw, 2) as encode_input:
+        assert encode_input() == raw
+
+
+def test_a_stored_clip_is_served_decoded_through_a_fifo(tmp_path, monkeypatch):
+    # nceval.clipframes serves the frames; a stand-in decoder writes them.
+    from nceval import clipframes
+    width, height, frames = 4, 2, 3
+    frame = bytes(range(width * height * 3 // 2))
+    script = tmp_path / "decode.sh"
+    script.write_text(f"#!/bin/sh\nhead -c {frames * len(frame)} {tmp_path / 'frames.yuv'}\n")
+    script.chmod(0o755)
+    (tmp_path / "frames.yuv").write_bytes(frame * frames)
+    monkeypatch.setattr(clipframes, "decode_command", lambda clip, n: [str(script)])
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    stored = frame_cost.ClipInfo("c", tmp_path / "c.mp4", width, height, 30.0, 300, 3000.0)
+    assert stored.encoded
+    with frame_cost.served_frames(stored, frames) as encode_input:
+        served = encode_input()
+        assert served.yuv != stored.yuv and served.yuv.suffix == ".yuv"
+        assert (served.width, served.height) == (width, height)
+        assert served.yuv.read_bytes() == frame * frames
+
+
+def test_find_clip_carries_the_start_frame_to_the_box_entry(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    clip_info = frame_cost.ClipInfo("c", Path.home() / "nanocodec-data/clips/pool/c.mp4",
+                                    1280, 720, 30.0, 1200, 8000.0, start_frame=90)
+    entry = tmp_path / "clip.json"
+    entry.write_text(json.dumps(clip_info.to_json()))
+    assert frame_cost.find_clip(str(entry)) == clip_info

@@ -36,7 +36,9 @@ Conditions: the benchmark's CBR command for the rung's family (nceval.fairness.c
 one definition the benchmark and the dev screens use) at the clip's ladder rate
 (nceval.rate_ladder, refused above the 50 % source cap), plus `--param` (both arms) and each
 arm's own parameters. Clips come from the clip sets under ~/nanocodec-data/clips (`SET:NAME`,
-nceval.clips).
+nceval.clips); a clip the pool stores encoded (or measures from a rotated start frame) is
+served to the encoder through a FIFO by nceval.clipframes, one decode shared by both arms
+(no YUV file is written).
 
 A/B: each arm's stream is hashed. The report says whether the arms' streams are IDENTICAL
 (the difference is pure CPU) or DIFFER (the arms coded different frames: their per-class
@@ -45,12 +47,14 @@ costs compare different work, so read them with the bytes and quality change bes
 Where: callgrind slows an encode about 40x; anything over about 2 core-minutes goes to the
 build box (CLAUDE.md): `--remote` runs this same command there through nc-remote (the clip
 goes up with `--clip` and is deleted there; copies of the binaries with `--data`) and fetches
-DIR. Run it from the worktree with DIR inside it, best under the git-ignored `remote-out/`.
+DIR. Each run has its own job directory on the box (named from the worktree and DIR), so
+several runs from one worktree may run at once. Run it from the worktree with DIR inside it, best under the git-ignored `remote-out/`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -205,7 +209,8 @@ class Arm:
 
 @dataclass(frozen=True)
 class ClipInfo:
-    """What an encode needs of a clip: its raw file and the fields of its clip-set entry."""
+    """What an encode needs of a clip: its stored file (raw I420, or an encoded file the
+    pool keeps, decoded on the fly: `encoded`) and the fields of its clip-set entry."""
     name: str
     yuv: Path
     width: int
@@ -213,6 +218,20 @@ class ClipInfo:
     fps: float
     frames: int
     source_kbps: float
+    #: First frame a measurement reads (the pool rotates it, nceval.pool).
+    start_frame: int = 0
+
+    @property
+    def encoded(self) -> bool:
+        """Stored as an encoded file: its frames are served by a decode (nceval.clipframes)."""
+        from nceval.clips import RAW_SUFFIX
+        return self.yuv.suffix != RAW_SUFFIX
+
+    def as_clip(self):
+        """The nceval clip of this entry, for nceval.clipframes (which serves its frames)."""
+        from nceval.clips import Clip
+        return Clip(self.name, self.yuv, self.width, self.height, self.fps, self.frames,
+                    self.source_kbps, content_class="", split="", start_frame=self.start_frame)
 
     def to_json(self) -> dict:
         """The entry with its file named from the home directory (`~/...`), so the same entry
@@ -236,7 +255,7 @@ def find_clip(spec: str, clip_root: Path | None = None) -> ClipInfo:
             raise SystemExit(f"{spec}: no clip {name!r} in {path}")
         c = clips[name]
         clip = ClipInfo(c.name, Path(c.yuv), c.width, c.height, c.fps, c.frames,
-                        c.source_kbps)
+                        c.source_kbps, c.start_frame)
     if clip_root is not None:
         clip = replace(clip, yuv=Path(clip_root) / f"{clip.name}.yuv")
     return clip
@@ -291,6 +310,21 @@ def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
     for p in [*params, *arm.params]:
         argv += ["--param", p]
     return argv + (["--rate-log", str(rate_log)] if rate_log else [])
+
+
+@contextlib.contextmanager
+def served_frames(clip: ClipInfo, frames: int):
+    """The clip with its `yuv` replaced by what the encoder reads: its own file when that
+    holds the measured frames from byte 0 (raw, from frame 0), else a fresh FIFO per
+    `reader()` fed by nceval.clipframes (one shared ffmpeg decode of a stored clip; no YUV
+    file is written). Yields a function returning one encode's input clip."""
+    if not clip.encoded and clip.start_frame == 0:
+        yield lambda: clip
+        return
+    from nceval import clipframes, tempdirs
+    with tempdirs.temp_dir("frame-cost") as scratch, \
+            clipframes.ClipFrames(clip.as_clip(), frames, Path(scratch)) as served:
+        yield lambda: replace(clip, yuv=served.reader())
 
 
 def callgrind_dumps(argv: list[str], work: Path, name: str, cache_sim: bool) -> list[Path]:
@@ -519,6 +553,17 @@ def box_path(path: Path) -> str:
     return str(path.relative_to(Path.cwd()))
 
 
+def remote_job_name(out: Path) -> str:
+    """The box job directory of the run writing `out`: the worktree's name and the run's
+    output directory, so runs from one worktree in parallel each sync their own copy (one
+    shared job directory had their syncs collide: rsync exit 23). nc-remote removes the
+    directory from the box once the worktree is gone."""
+    relative = box_path(out)
+    tag = re.sub(r"[^A-Za-z0-9_.-]+", "-", relative).strip("-")[-40:]
+    digest = hashlib.sha256(relative.encode()).hexdigest()[:8]
+    return f"{Path.cwd().name}-fc-{tag}-{digest}"
+
+
 def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
     """This run on the build box (nc-remote, from the worktree), and the staging directory
     to remove after it: the clip goes up with --clip (deleted there when the box stops); the
@@ -547,7 +592,8 @@ def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
     if a.decode:
         inner.append("--decode")
     command = [str(NC_REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
-               "--clip", str(clip.yuv), "--data", box_path(stage), "--fetch", box_path(out)]
+               "--name", remote_job_name(out), "--clip", str(clip.yuv),
+               "--data", box_path(stage), "--fetch", box_path(out)]
     return [*command, "--", *inner], stage
 
 
@@ -570,17 +616,19 @@ def run(a) -> None:
     refuse([p for p in [cap_problem(clip, kbps), *input_problems(a.arm, [clip])] if p])
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = []
-    for arm in a.arm:
-        (out / arm.name).mkdir(parents=True, exist_ok=True)
-        argv_arm = encode_argv(arm, a.codec, a.preset, clip, a.frames, kbps, a.param,
-                               out / arm.name / "stream.bin", out / arm.name / "rate.csv")
-        jobs.append((arm, argv_arm))
-    with ThreadPoolExecutor(len(jobs)) as pool:
-        # map re-raises an arm's error here (after the other arm ends): never a partial run.
-        decode = a.codec if a.decode else None
-        results = list(pool.map(
-            lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode), jobs))
+    with served_frames(clip, a.frames) as encode_input:
+        jobs = []
+        for arm in a.arm:
+            (out / arm.name).mkdir(parents=True, exist_ok=True)
+            argv_arm = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
+                                   a.param, out / arm.name / "stream.bin",
+                                   out / arm.name / "rate.csv")
+            jobs.append((arm, argv_arm))
+        with ThreadPoolExecutor(len(jobs)) as pool:
+            # map re-raises an arm's error here (after the other arm ends): never a partial run.
+            decode = a.codec if a.decode else None
+            results = list(pool.map(
+                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode), jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
