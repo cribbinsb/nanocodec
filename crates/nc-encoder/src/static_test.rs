@@ -24,9 +24,10 @@
 //! With analysis on the reconstruction (`analysis.recon_reference`) the
 //! luma cells' SADs are the pre-analysis' own
 //! (`PreAnalysis::reference_sad`), in hand before any sample is read. They
-//! settle most blocks exactly ([`luma_implied`], [`chroma_implied`]): the
-//! finer check then only runs for the undecided middle, with the same
-//! verdict it would have given.
+//! settle most blocks ([`luma_implied`], [`chroma_implied`]): clearly over
+//! the bounds, the normal path (exact); clearly under them, a skip
+//! ([`GATE_ACCEPT_BOUNDS`]); the finer check only runs for the undecided
+//! middle.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
@@ -160,14 +161,30 @@ pub fn within_limits(
 /// 4x4 blocks of an 8x8 cell.
 const BLOCKS_PER_CELL: u32 = 4;
 
-/// What the worst 8x8 luma cell's SAD already says of the finer check's
-/// luma half, exactly: within one 4x4 block's bound, every 4x4 block of
-/// every cell is within it (`Some(true)`); over four times the bound, some
-/// 4x4 block is over it (`Some(false)`); between them the samples decide
-/// (`None`).
+/// 4x4 bounds within which an 8x8 cell's SAD passes without its 4x4 blocks
+/// being read (the accept gate).
+///
+/// Speed heuristic. What it skips: the 4x4 test of a cell whose SAD is
+/// within two 4x4 bounds (one bound would be exact: every 4x4 block is then
+/// within it; four is the most the test can pass). Why it is safe: such a
+/// cell fails the 4x4 test only when over half its SAD sits in one 4x4
+/// block, and replayed offline on all six codecs (`tools/dev/fit_gate.py
+/// --decision static --gate 2`, five clips, two rates, base and disposable
+/// frames; docs/handoff/fast-analysis.md "The offline proof") it accepts
+/// at most 0.6 points more of the offered area and loses at most 0.003
+/// points more of the frames' J than the exact gate, while the 4x4 test
+/// runs on 2 to 10 times less area. Acts only where pre-analysis measured
+/// the reference (`analysis.recon_reference`); measured CPU there:
+/// docs/handoff/fast-analysis.md "The accept gate".
+const GATE_ACCEPT_BOUNDS: u32 = 2;
+
+/// What the worst 8x8 luma cell's SAD says of the finer check's luma half:
+/// within [`GATE_ACCEPT_BOUNDS`] 4x4 bounds the block passes
+/// (`Some(true)`); over four times the bound some 4x4 block is over it,
+/// exactly (`Some(false)`); between them the samples decide (`None`).
 #[must_use]
 pub fn luma_implied(worst_cell: u32, luma_limit: u32) -> Option<bool> {
-    if worst_cell <= luma_limit {
+    if worst_cell <= GATE_ACCEPT_BOUNDS * luma_limit {
         Some(true)
     } else if worst_cell > BLOCKS_PER_CELL * luma_limit {
         Some(false)
@@ -181,7 +198,7 @@ pub fn luma_implied(worst_cell: u32, luma_limit: u32) -> Option<bool> {
 /// SAD.
 #[must_use]
 pub fn chroma_implied(cell: u32, [_, block_limit, dc_limit]: [u32; 3]) -> Option<bool> {
-    if cell <= block_limit.min(dc_limit) {
+    if cell <= (GATE_ACCEPT_BOUNDS * block_limit).min(dc_limit) {
         Some(true)
     } else if cell > dc_limit || cell > BLOCKS_PER_CELL * block_limit {
         Some(false)
@@ -506,7 +523,13 @@ mod tests {
                 if luma == Some(false) || chroma == Some(false) {
                     assert!(!full, "pattern {pattern} strength {strength}");
                 }
-                if luma == Some(true) && chroma == Some(true) {
+                // The accept gate passes only cells within its bounds, and
+                // within one bound it agrees with the finer check.
+                if luma == Some(true) {
+                    assert!(sads.luma_cell <= GATE_ACCEPT_BOUNDS * limits[0]);
+                }
+                if sads.luma_cell <= limits[0] && sads.chroma_cell <= limits[1] {
+                    assert_eq!((luma, chroma), (Some(true), Some(true)));
                     assert!(full, "pattern {pattern} strength {strength}");
                 }
             }

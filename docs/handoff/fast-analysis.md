@@ -407,6 +407,32 @@ area because one-bound gates settle little at these bounds) eats most of it; in 
 more than it saves. The wider accept gate above is the fix for the test's cost; the saving
 outside static blocks is the before-the-search step.
 
+### The accept gate (landed 2026-12-02)
+
+`static_test::GATE_ACCEPT_BOUNDS` = 2: a block whose worst analysis cell is within two 4x4
+bounds passes luma without its 4x4 blocks being read, and a chroma cell likewise (the
+offline replay above: same accepts and loss as the exact gate). It acts only where
+pre-analysis measured the reference on every row (`analysis.recon_reference` 1, and not
+with even-row statistics, `analysis.preanalysis_rows`: VP9 veryfast and H.264 faster get
+nothing from the gates). Shipped presets' streams are unchanged (preset_identity 387/387);
+with `analysis.recon_reference=1` streams change slightly. `frame_cost.py`, same
+conditions as the table above, `decision.static_skip` 1 against 0, exact gate -> gate 2:
+
+| | T0 | T1 |
+|---|--:|--:|
+| H.264 veryfast | -4.28 -> -4.42 % | -40.68 -> -41.61 % |
+| HEVC faster | -2.60 -> -2.68 % | -3.02 -> -4.42 % |
+| AV1 veryfast | +0.25 -> +0.21 % | -2.03 -> -3.11 % |
+| VP9 veryfast | +0.03 -> +0.03 % | +1.67 -> +1.66 % (gates idle: even rows) |
+| AV2 faster | -0.65 -> -0.66 % | -0.83 -> -1.62 % |
+| VVC faster | -1.31 -> -1.29 % | -16.94 -> -17.80 % |
+
+What still costs in the 64x64 codecs: the test is offered top-down (a 64x64 node, then its
+32x32 and 16x16 children when it declines), so a superblock with one moving cell tests the
+same 16x16 units up to three times, and one cell over the gate sends all of a node's units
+to the 4x4 test. Next step, exact: one verdict per 16x16 unit, kept for the superblock, a
+node passing when all its units do.
+
 ### The label dump under re-codes (fixed 2026-12-02)
 
 `--label-dump` decided every re-coded frame afresh while a plain encode replays the first

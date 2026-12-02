@@ -108,9 +108,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// Where the analysis measured the reference the block predicts from,
     /// on every row, its 8x8 SADs settle most blocks before a sample is
     /// read (`static_test::luma_implied`): a cell over four 4x4 bounds
-    /// fails the test, and cells all within one bound pass its luma half,
-    /// leaving the chroma cells' SADs. Exact: the verdict is the test's
-    /// own; only blocks between the bounds run it.
+    /// fails the test (exact), and cells all within the accept gate pass
+    /// its luma half, leaving the chroma cells' SADs; only blocks between
+    /// the two run the 4x4 test.
     fn zero_residual_verdict(
         &mut self,
         node: &Block,
