@@ -754,6 +754,11 @@ reader = "nceval.nndata generate: lossless FFV1 excerpts of raw pool clips, sent
 regen = "nceval.nndata plan rewrites any missing excerpt from its raw clip (seconds each)"
 
 [[regenerable]]
+path = "clips/t1-*"
+reader = "nothing once its task ends: the t1-* agents' short raw extracts (e.g. t1-fast's 16-frame 720p nanocodec-wt1-720p.yuv of 2026-12-02)"
+regen = "seconds: cut again from the source video"
+
+[[regenerable]]
 path = "worktrees/nn-labels/remote-out"
 reader = "nn-labels' own box run outputs (pipe-clean runs, packed parts before assembly)"
 regen = "re-run the nceval.nndata job; released data lives in nn-data/"
