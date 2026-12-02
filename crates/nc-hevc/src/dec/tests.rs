@@ -226,7 +226,7 @@ mod round_trips {
                 params.set("planner.rd_split", rd_split);
                 params.set("planner.inter_min_log2", 3.0);
                 params.set("rate.aq_strength", 3.0);
-                params.set("decision.cu_price_error_lambdas", 0.5);
+                params.set("decision.cu_price_intra_lambdas", 0.5);
                 // Flat quantisation, as when this test was written: with the
                 // default scaling lists (c2d47c6f5) the 72x40 search keeps
                 // every split, so the streams would not differ.

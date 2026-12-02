@@ -229,27 +229,15 @@ impl DecidedMode {
 /// leaf, in the ranking's units (not yet per sample or λ).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PricingHint {
-    /// The inter winner's mean-removed prediction error (`n_variance`)
-    /// where inter won the intra test; NaN otherwise.
-    pub winner_error: f32,
     /// How far intra's cost was below inter's where intra won; NaN
     /// otherwise.
     pub intra_margin: f32,
-    /// Where inter won: intra's estimated cost (DC, or the directional
-    /// estimate where it ran) over inter's; NaN otherwise.
-    pub intra_ratio: f32,
-    /// Where inter won: its cost with the residual's mean error
-    /// (distortion + λ · bits, as the intra test compares); NaN otherwise.
-    pub inter_cost: f32,
 }
 
 impl PricingHint {
     /// Nothing to gate on: no pricing.
     pub(crate) const NONE: Self = Self {
-        winner_error: f32::NAN,
         intra_margin: f32::NAN,
-        intra_ratio: f32::NAN,
-        inter_cost: f32::NAN,
     };
 }
 
