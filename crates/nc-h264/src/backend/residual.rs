@@ -685,12 +685,7 @@ pub(super) fn macroblock_sse(
     (x, y): (usize, usize),
 ) -> f32 {
     let chroma = |plane| {
-        nc_encoder::block_sse(
-            dsp,
-            (nc_encoder::source_picture(source), recon),
-            plane,
-            (x / 2, y / 2, MB_SIZE / 2),
-        ) as f32
+        nc_encoder::block_sse(dsp, (source, recon), plane, (x / 2, y / 2, MB_SIZE / 2)) as f32
     };
     luma_sse(dsp, source, recon, (x, y)) + chroma(PlaneIndex::U) + chroma(PlaneIndex::V)
 }

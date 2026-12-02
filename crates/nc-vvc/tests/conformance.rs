@@ -211,7 +211,10 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                     );
                 }
             }
-            backend.filter_frame(&nc_common::Source::from(&source), &mut recon);
+            backend.filter_frame(
+                &mut nc_common::SourceFetch::whole(nc_common::Source::from(&source)),
+                &mut recon,
+            );
             let packet = backend.end_frame();
             backend.commit_frame();
             let own = decoder.decode(&packet).unwrap();

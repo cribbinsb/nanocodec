@@ -229,7 +229,7 @@ impl BlockCoder {
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             nc_encoder::block_sse(
                 &self.quantizer.dsp,
-                (nc_encoder::source_picture(source), recon),
+                (source, recon),
                 plane,
                 plane_square(plane, node),
             ) as f64

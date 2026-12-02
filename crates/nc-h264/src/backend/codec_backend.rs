@@ -720,7 +720,7 @@ impl CodecBackend for H264Backend {
 
     fn filter_superblock_row(
         &mut self,
-        _: &nc_common::Source<'_>,
+        _: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         row: usize,
     ) {

@@ -1012,7 +1012,11 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
         }
         // Deblocking reaches transform edges inside the blocks.
         for row in 0..expected.height().div_ceil(64) {
-            encoder.filter_superblock_row(&nc_common::Source::from(&input), &mut expected, row);
+            encoder.filter_superblock_row(
+                &mut nc_common::SourceFetch::whole(nc_common::Source::from(&input)),
+                &mut expected,
+                row,
+            );
         }
         let packet = encoder.end_frame();
         encoder.commit_frame();

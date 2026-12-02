@@ -214,12 +214,7 @@ impl Vp9Backend {
             .map(|plane| {
                 let ss = usize::from(plane != PlaneIndex::Y);
                 let rect = (node.x >> ss, node.y >> ss, node.size() >> ss);
-                let sse = nc_encoder::block_sse(
-                    &self.dsp,
-                    (nc_encoder::source_picture(source), recon),
-                    plane,
-                    rect,
-                );
+                let sse = nc_encoder::block_sse(&self.dsp, (source, recon), plane, rect);
                 self.distortion_weight(plane) * sse as f32
             })
             .sum();

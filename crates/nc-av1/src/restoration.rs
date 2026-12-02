@@ -36,7 +36,7 @@ use std::borrow::Cow;
 
 use crate::cdf::Cdf;
 use crate::range_coder::SymbolSink;
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, Source};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, SourceFetch, plane_rows};
 use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Wiener,
     av1_lr_unit_count,
@@ -163,21 +163,6 @@ struct PlaneUnits {
 pub(crate) struct FrameRestoration {
     params: LrParams,
     planes: [PlaneUnits; 3],
-}
-
-/// [`visible`] of the coded source: the restoration search reads the
-/// whole visible plane.
-fn visible_source<'a>(
-    source: &Source<'a>,
-    plane: PlaneIndex,
-    size: (usize, usize),
-) -> PlaneView<'a> {
-    let (w, h) = plane.size_in(size);
-    source
-        .plane(plane)
-        .view()
-        .sub_view(0, 0, w, h)
-        .expect("the source covers its frame")
 }
 
 /// The visible `width`x`height` frame's view of `plane` of `picture`.
@@ -719,12 +704,12 @@ struct PlaneStats {
     row_step: usize,
 }
 
-/// Gather the statistics of one plane: `source` and `recon` its visible
-/// samples.
+/// Gather the statistics of one plane: plane `index` of `source`, and
+/// `recon` its visible samples.
 fn plane_stats(
     dsp: &Dsp,
     window: Window,
-    (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
+    (source, recon): ((&mut SourceFetch<'_>, PlaneIndex), &PlaneView<'_>),
     (cell, sub): (usize, bool),
     row_step: usize,
 ) -> PlaneStats {
@@ -743,74 +728,72 @@ fn plane_stats(
     let mut window_rows = vec![vec![0i16; width + 2 * reach]; 2 * reach + 1];
     // Vertical pair sums by distance.
     let mut pairs = vec![vec![0i16; width + 2 * reach]; reach + 1];
-    for y in (0..height).step_by(row_step) {
-        for (r, row) in window_rows.iter_mut().enumerate() {
-            let source_row = &recon.row((y + r).saturating_sub(reach).min(height - 1))[..width];
-            let (left, rest) = row.split_at_mut(reach);
-            let (middle, right) = rest.split_at_mut(width);
-            for (sample, &s) in middle.iter_mut().zip(source_row) {
-                *sample = i16::from(s);
-            }
-            left.fill(i16::from(source_row[0]));
-            right.fill(i16::from(source_row[width - 1]));
+    // The source a band at a time (`source` in frame coordinates).
+    let (source, index) = source;
+    for band in source.bands() {
+        let band_rows = plane_rows(index, &band, height);
+        let first = band_rows.start.next_multiple_of(row_step);
+        if first >= band_rows.end {
+            continue;
         }
-        for (d, pair) in pairs.iter_mut().enumerate() {
-            let (above, below) = (&window_rows[reach - d], &window_rows[reach + d]);
-            if d == 0 {
-                pair.copy_from_slice(above);
-                continue;
+        let area = source.fetch_rows(band);
+        let target_plane = area.plane(index);
+        for y in (first..band_rows.end).step_by(row_step) {
+            for (r, row) in window_rows.iter_mut().enumerate() {
+                let source_row = &recon.row((y + r).saturating_sub(reach).min(height - 1))[..width];
+                let (left, rest) = row.split_at_mut(reach);
+                let (middle, right) = rest.split_at_mut(width);
+                for (sample, &s) in middle.iter_mut().zip(source_row) {
+                    *sample = i16::from(s);
+                }
+                left.fill(i16::from(source_row[0]));
+                right.fill(i16::from(source_row[width - 1]));
             }
-            for ((p, &a), &b) in pair.iter_mut().zip(above).zip(below) {
-                *p = a + b;
-            }
-        }
-        let centre = &window_rows[reach][reach..reach + width];
-        for dr in 0..=reach {
-            for dc in 0..=reach {
-                if dr + dc == 0 {
+            for (d, pair) in pairs.iter_mut().enumerate() {
+                let (above, below) = (&window_rows[reach - d], &window_rows[reach + d]);
+                if d == 0 {
+                    pair.copy_from_slice(above);
                     continue;
                 }
-                let multiple = (1 + i16::from(dr > 0)) * (1 + i16::from(dc > 0));
-                let pair = &pairs[dr];
-                let out = &mut features[window.feature(dr, dc)][..width];
-                let left = &pair[reach - dc..reach - dc + width];
-                let lanes = out.iter_mut().zip(left).zip(centre);
-                if dc == 0 {
-                    for ((f, &l), &c) in lanes {
-                        *f = l - multiple * c;
+                for ((p, &a), &b) in pair.iter_mut().zip(above).zip(below) {
+                    *p = a + b;
+                }
+            }
+            let centre = &window_rows[reach][reach..reach + width];
+            for dr in 0..=reach {
+                for dc in 0..=reach {
+                    if dr + dc == 0 {
+                        continue;
                     }
-                } else {
-                    let right = &pair[reach + dc..reach + dc + width];
-                    for (((f, &l), &c), &r) in lanes.zip(right) {
-                        *f = l + r - multiple * c;
+                    let multiple = (1 + i16::from(dr > 0)) * (1 + i16::from(dc > 0));
+                    let pair = &pairs[dr];
+                    let out = &mut features[window.feature(dr, dc)][..width];
+                    let left = &pair[reach - dc..reach - dc + width];
+                    let lanes = out.iter_mut().zip(left).zip(centre);
+                    if dc == 0 {
+                        for ((f, &l), &c) in lanes {
+                            *f = l - multiple * c;
+                        }
+                    } else {
+                        let right = &pair[reach + dc..reach + dc + width];
+                        for (((f, &l), &c), &r) in lanes.zip(right) {
+                            *f = l + r - multiple * c;
+                        }
                     }
                 }
             }
-        }
-        let target = source.row(y);
-        for ((e, &s), &c) in features[window.error()][..width]
-            .iter_mut()
-            .zip(target)
-            .zip(centre)
-        {
-            *e = i16::from(s) - c;
-        }
-        let cell_row = ((y + offset) / cell).min(rows - 1);
-        for column in 0..columns {
-            let start = column * cell;
-            let end = if column + 1 == columns {
-                padded
-            } else {
-                start + cell
-            };
-            let mut slices: [&[i16]; GRAM_MAX_ROWS] = [&[]; GRAM_MAX_ROWS];
-            for (slice, feature) in slices.iter_mut().zip(&features) {
-                *slice = &feature[start..end];
+            let target_row = target_plane.block(0, y, width, 1);
+            let target = target_row.row(0);
+            for ((e, &s), &c) in features[window.error()][..width]
+                .iter_mut()
+                .zip(target)
+                .zip(centre)
+            {
+                *e = i16::from(s) - c;
             }
-            dsp.gram_rows(
-                &slices[..features.len()],
-                cells[cell_row * columns + column].terms_mut(),
-            );
+            let cell_row = ((y + offset) / cell).min(rows - 1);
+            let row_cells = &mut cells[cell_row * columns..(cell_row + 1) * columns];
+            add_row_grams(dsp, &features, row_cells, (cell, padded));
         }
     }
     PlaneStats {
@@ -820,6 +803,30 @@ fn plane_stats(
         rows,
         cells,
         row_step,
+    }
+}
+
+/// Add one sampled row's `features` to the Gram terms of each of the
+/// `cells` of its cell row (`cell` samples wide; the last runs to `padded`).
+fn add_row_grams(
+    dsp: &Dsp,
+    features: &[Vec<i16>],
+    cells: &mut [Stats],
+    (cell, padded): (usize, usize),
+) {
+    let columns = cells.len();
+    for (column, stats) in cells.iter_mut().enumerate() {
+        let start = column * cell;
+        let end = if column + 1 == columns {
+            padded
+        } else {
+            start + cell
+        };
+        let mut slices: [&[i16]; GRAM_MAX_ROWS] = [&[]; GRAM_MAX_ROWS];
+        for (slice, feature) in slices.iter_mut().zip(features) {
+            *slice = &feature[start..end];
+        }
+        dsp.gram_rows(&slices[..features.len()], stats.terms_mut());
     }
 }
 
@@ -918,7 +925,7 @@ fn choose_plane(
 pub(crate) fn search(
     dsp: &Dsp,
     settings: &SearchSettings,
-    (source, recon): (&Source<'_>, &Picture),
+    (source, recon): (&mut SourceFetch<'_>, &Picture),
     size: (usize, usize),
     use_wiener: &Cdf<2>,
 ) -> Option<FrameRestoration> {
@@ -946,10 +953,7 @@ pub(crate) fn search(
             let stats = plane_stats(
                 dsp,
                 Window { reach },
-                (
-                    &visible_source(source, plane, size),
-                    &visible(recon, plane, size),
-                ),
+                ((&mut *source, plane), &visible(recon, plane, size)),
                 (cell, plane.is_subsampled()),
                 settings.row_step.max(1),
             );
@@ -1057,7 +1061,10 @@ mod tests {
             let frame = search(
                 &dsp,
                 &settings(reach, None),
-                (&nc_common::Source::from(&source), &recon),
+                (
+                    &mut SourceFetch::whole(nc_common::Source::from(&source)),
+                    &recon,
+                ),
                 size,
                 &Cdf::new([21198, 0]),
             )

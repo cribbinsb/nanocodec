@@ -30,7 +30,7 @@
 //! solves Yule-Walker equations built from the noise's autocorrelation (one
 //! dot product per offset, no per-sample matrix update).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
 
 /// Largest AR lag (AV1 `ar_coeff_lag` is 0 to 3).
 pub const MAX_LAG: usize = 3;
@@ -283,6 +283,29 @@ fn dot(a: &[i16], b: &[i16]) -> i32 {
 }
 
 /// The visible-plane view of `p`'s plane `index`.
+/// Call `f` with the window of plane `index` of the source that a
+/// [`BlockSplit`] of the `side` block at `origin` reads (the block and one
+/// sample each way, inside the plane), fetched for it, and the block's
+/// origin in the window. The split clamps at the window's edges exactly
+/// where it would at the plane's: the window ends short of a block's
+/// neighbour only at the plane's edge.
+fn with_window<R>(
+    (source, index): (&mut SourceFetch<'_>, PlaneIndex),
+    (x0, y0): (usize, usize),
+    side: usize,
+    f: impl FnOnce(&PlaneView<'_>, (usize, usize)) -> R,
+) -> R {
+    let (width, height) = index.size_in(source.coded_size());
+    let (left, top) = (x0.saturating_sub(1), y0.saturating_sub(1));
+    let (right, bottom) = ((x0 + side + 1).min(width), (y0 + side + 1).min(height));
+    let shift = u32::from(index.is_subsampled());
+    let area = source.fetch(left << shift..right << shift, top << shift..bottom << shift);
+    let window = area
+        .plane(index)
+        .block(left, top, right - left, bottom - top);
+    f(&window, (x0 - left, y0 - top))
+}
+
 fn plane(p: &Picture, index: PlaneIndex) -> PlaneView<'_> {
     p.plane(index).view()
 }
@@ -465,7 +488,7 @@ struct BlockMask {
 impl BlockMask {
     /// The flat blocks of `source` (its luma plane).
     fn new(
-        source: &PlaneView<'_>,
+        source: &mut SourceFetch<'_>,
         (width, height): (usize, usize),
         settings: &MeasureSettings,
     ) -> Self {
@@ -473,13 +496,20 @@ impl BlockMask {
         let selected = (0..rows * columns)
             .map(|i| {
                 let origin = ((i % columns) * BLOCK, (i / columns) * BLOCK);
-                let block = source.sub_view(origin.0, origin.1, BLOCK, BLOCK)?;
-                if !BlockSplit::new(source, origin, BLOCK).is_flat(settings) {
-                    return None;
-                }
-                let sum: u32 = block.rows().flatten().map(|&v| u32::from(v)).sum();
-                let mean = sum as usize / (BLOCK * BLOCK);
-                Some(mean / BIN_WIDTH)
+                with_window(
+                    (&mut *source, PlaneIndex::Y),
+                    origin,
+                    BLOCK,
+                    |window, at| {
+                        let block = window.sub_view(at.0, at.1, BLOCK, BLOCK)?;
+                        if !BlockSplit::new(window, at, BLOCK).is_flat(settings) {
+                            return None;
+                        }
+                        let sum: u32 = block.rows().flatten().map(|&v| u32::from(v)).sum();
+                        let mean = sum as usize / (BLOCK * BLOCK);
+                        Some(mean / BIN_WIDTH)
+                    },
+                )
             })
             .collect();
         Self {
@@ -496,7 +526,7 @@ impl BlockMask {
 /// noise coding removed (the source's noise less the coded picture's), go
 /// into `bins`.
 fn noise_plane(
-    source: &PlaneView<'_>,
+    (source, index): (&mut SourceFetch<'_>, PlaneIndex),
     coded: &PlaneView<'_>,
     mask: &BlockMask,
     block: usize,
@@ -510,7 +540,9 @@ fn noise_plane(
         let Some(bin) = *bin else { continue };
         let origin = ((i % mask.columns) * block, (i / mask.columns) * block);
         active[origin.1..origin.1 + block].fill(true);
-        let split = BlockSplit::new(source, origin, block);
+        let split = with_window((&mut *source, index), origin, block, |window, at| {
+            BlockSplit::new(window, at, block)
+        });
         let noise = split.noise();
         let mean = levels(noise).sum::<f64>() / noise.len() as f64;
         for (y, rows) in noise.chunks_exact(block).enumerate() {
@@ -560,16 +592,16 @@ impl NoiseStats {
     /// `height` (4:2:0).
     #[must_use]
     pub fn measure(
-        source: &Picture,
+        source: &mut SourceFetch<'_>,
         coded: &Picture,
         size: (usize, usize),
         settings: &MeasureSettings,
     ) -> Self {
         let lag = settings.lag.min(MAX_LAG);
-        let mask = BlockMask::new(&plane(source, PlaneIndex::Y), size, settings);
+        let mask = BlockMask::new(source, size, settings);
         let mut samples: [[BinSamples; INTENSITY_BINS]; 3] = Default::default();
         let luma = noise_plane(
-            &plane(source, PlaneIndex::Y),
+            (&mut *source, PlaneIndex::Y),
             &plane(coded, PlaneIndex::Y),
             &mask,
             BLOCK,
@@ -592,7 +624,7 @@ impl NoiseStats {
             let luma_half = downsampled(&luma);
             for (c, index) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
                 let noise = noise_plane(
-                    &plane(source, index),
+                    (&mut *source, index),
                     &plane(coded, index),
                     &mask,
                     BLOCK / 2,
@@ -843,9 +875,14 @@ mod tests {
         let smooth = picture(width, height, |_, _| 100);
         let bin = 100 / BIN_WIDTH;
         let measure = |coded: &Picture| {
-            NoiseStats::measure(&source, coded, (width, height), &SETTINGS)
-                .model()
-                .expect("flat noisy blocks are measured")
+            NoiseStats::measure(
+                &mut SourceFetch::whole(nc_common::Source::from(&source)),
+                coded,
+                (width, height),
+                &SETTINGS,
+            )
+            .model()
+            .expect("flat noisy blocks are measured")
         };
         let (lossy, lossless) = (measure(&smooth), measure(&source));
         let noise = lossy.noise[0][bin].expect("bin measured");
@@ -891,7 +928,8 @@ mod tests {
             |x, y| if (x + y) % 16 == 0 { 40 } else { 200 },
         );
         for source in [ramp_edges, twigs] {
-            let stats = NoiseStats::measure(&source, &source, (width, height), &SETTINGS);
+            let source_fetch = &mut SourceFetch::whole(nc_common::Source::from(&source));
+            let stats = NoiseStats::measure(source_fetch, &source, (width, height), &SETTINGS);
             assert!(!stats.is_measured());
         }
     }

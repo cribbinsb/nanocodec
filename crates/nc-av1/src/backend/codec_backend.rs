@@ -808,13 +808,7 @@ impl CodecBackend for Av1Backend {
                     chroma: self.zero_limits(PlaneIndex::U),
                 }
                 .scaled(bound_scale);
-                zero_vector_residual_is_zero(
-                    &self.dsp,
-                    block,
-                    nc_encoder::source_picture(source),
-                    reference,
-                    limits,
-                )
+                zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
             });
         if accepted {
             copy_zero_vector_prediction(&self.dsp, block, reference, recon);
@@ -1260,7 +1254,7 @@ impl CodecBackend for Av1Backend {
 
     fn filter_superblock_row(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         row: usize,
     ) {
@@ -1288,7 +1282,7 @@ impl CodecBackend for Av1Backend {
             for band in bands {
                 pass.filter_band(
                     &self.dsp,
-                    (source, recon),
+                    (&mut *source, recon),
                     map,
                     band,
                     &mut self.cdef_scratch,

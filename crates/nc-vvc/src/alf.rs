@@ -18,7 +18,7 @@ pub(crate) use clipped::ClippedFilters;
 
 use crate::alf_aps::{CLASSES, Gram, SignalledFilters, Units};
 use crate::{coeff::Bins, contexts::Contexts};
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, Source, SourcePlane, decode::Result};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, SourceFetch, decode::Result};
 use nc_dsp::{
     DepthKernels, Dsp, Moments, Pixel, VVC_ALF_BLOCK as BLOCK, VVC_ALF_DOT_LANES,
     VVC_ALF_GRAM_ALIGN, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES,
@@ -608,7 +608,7 @@ impl Analysis<'_> {
     /// `vvc.alf_bank_interval`).
     pub(crate) fn decide(
         &self,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         lambda: f32,
         contexts: &Contexts,
         skipped: impl Fn(usize) -> bool,
@@ -616,7 +616,6 @@ impl Analysis<'_> {
         reuse: Option<&SignalledFilters>,
         scratch: &mut DecideScratch,
     ) -> Decision {
-        let original = source.plane(PlaneIndex::Y);
         let plan = options.fixed.then(FilterPlan::new);
         debug_assert!(reuse.is_none() || (options.exact && !options.fixed));
         // Kept between pictures: each CTB's entry is overwritten in place.
@@ -632,7 +631,7 @@ impl Analysis<'_> {
             }
             self.statistics(
                 ctb,
-                original,
+                source,
                 options.row_step,
                 &mut scratch.samples,
                 &mut statistics.classes,
@@ -655,7 +654,7 @@ impl Analysis<'_> {
         };
         if let Some(bank) = reuse {
             return self.exact_decision(
-                original,
+                source,
                 bank.clone(),
                 &chooser,
                 options,
@@ -704,7 +703,7 @@ impl Analysis<'_> {
         // squared-error change. Sampled statistics alone turned filtering
         // on where it hurt (crowd, pan: −0.03..−0.08 dB luma at 4-row
         // sampling).
-        self.exact_decision(original, bank, &chooser, options, &mut scratch.filtered)
+        self.exact_decision(source, bank, &chooser, options, &mut scratch.filtered)
     }
 
     /// Each CTB's choice between `bank` (and the fixed sets, if searched)
@@ -713,14 +712,14 @@ impl Analysis<'_> {
     /// copies); every CTB off if that costs less.
     fn exact_decision(
         &self,
-        original: &SourcePlane<'_>,
+        source: &mut SourceFetch<'_>,
         bank: SignalledFilters,
         chooser: &Chooser<'_>,
         options: DecideOptions,
         filtered: &mut Vec<u8>,
     ) -> Decision {
         let changes = self.exact_changes(
-            original,
+            source,
             &bank,
             chooser.ctbs,
             f64::from(options.detail_weight),
@@ -747,7 +746,7 @@ impl Analysis<'_> {
     /// samples are left in `filtered` (a picture-sized luma plane).
     fn exact_changes(
         &self,
-        original: &SourcePlane<'_>,
+        source: &mut SourceFetch<'_>,
         bank: &SignalledFilters,
         statistics: &[CtbStatistics],
         detail_weight: f64,
@@ -781,7 +780,8 @@ impl Analysis<'_> {
                     return 0.;
                 }
                 let (x0, y0, w, h) = ctb;
-                let original = original.block(x0, y0, w, h);
+                let area = source.fetch(x0..x0 + w, y0..y0 + h);
+                let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
                 let after = region_sse(self.dsp, &original, &output, ctb);
                 let before = region_sse(self.dsp, &original, &unfiltered, ctb);
                 // Detail the filter removes (AC energy lost), weighed as
@@ -879,7 +879,7 @@ impl Analysis<'_> {
     fn statistics(
         &self,
         (x0, y0, w, h): Ctb,
-        original: &SourcePlane<'_>,
+        source: &mut SourceFetch<'_>,
         row_step: usize,
         samples: &mut Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
         stats: &mut [ClassStatistics; CLASSES],
@@ -902,7 +902,8 @@ impl Analysis<'_> {
         }
         let mut next = starts;
         let mut sums = [[0; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
-        let original = original.block(x0, y0, w, h);
+        let area = source.fetch(x0..x0 + w, y0..y0 + h);
+        let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
         for y in (y0..y0 + h).step_by(row_step) {
             let (taps, _) = self.tap_rows(y);
             let source = original.row(y - y0);

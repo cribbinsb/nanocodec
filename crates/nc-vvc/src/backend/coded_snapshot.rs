@@ -281,7 +281,6 @@ impl VvcBackend {
         let bits = self.estimated_item_bits(&self.items[first..], &mut contexts);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             let (x, y, w, h) = plane_rect(plane, block);
-            let source = nc_encoder::source_picture(source);
             nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, (x, y, w, h)) as f32
         });
         let lambda = self.lambda;

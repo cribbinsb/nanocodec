@@ -25,7 +25,7 @@
 
 mod fetch;
 
-pub use fetch::{DeinterleaveFn, SourceBuffers, SourceFetch};
+pub use fetch::{DeinterleaveFn, SOURCE_BAND, SourceBuffers, SourceFetch, plane_rows};
 
 use core::ops::Range;
 

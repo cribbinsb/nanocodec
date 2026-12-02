@@ -733,9 +733,6 @@ impl CodecBackend for HevcBackend {
                             ac: plane.inter_zero_limit,
                         });
                 let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
-                // Stays on pictures until every codec reads sources
-                // (docs/handoff/zero-copy-input.md, step 2c).
-                let source = nc_encoder::source_picture(source);
                 zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
             });
         if accepted {
@@ -979,7 +976,7 @@ impl CodecBackend for HevcBackend {
 
     fn filter_superblock_row(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         row: usize,
     ) {

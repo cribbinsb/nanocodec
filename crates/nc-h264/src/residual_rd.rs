@@ -107,12 +107,7 @@ pub fn luma_gains(
 /// The luma squared error of `recon` against `source` over the macroblock
 /// at `(x, y)`.
 pub fn luma_sse(dsp: &Dsp, source: &Source<'_>, recon: &Picture, (x, y): (usize, usize)) -> f32 {
-    nc_encoder::block_sse(
-        dsp,
-        (nc_encoder::source_picture(source), recon),
-        PlaneIndex::Y,
-        (x, y, MB),
-    ) as f32
+    nc_encoder::block_sse(dsp, (source, recon), PlaneIndex::Y, (x, y, MB)) as f32
 }
 
 /// The coded luma quadrants worth their bits at `lambda` (squared error

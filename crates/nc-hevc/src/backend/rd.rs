@@ -109,9 +109,6 @@ impl HevcBackend {
         plane: PlaneIndex,
         (x, y, n): (usize, usize, usize),
     ) -> u64 {
-        // `block_sse` stays on pictures until every codec reads sources
-        // (docs/handoff/zero-copy-input.md, step 2c).
-        let source = nc_encoder::source_picture(source);
         nc_encoder::block_sse(&self.dsp, (source, recon), plane, (x, y, n))
     }
 

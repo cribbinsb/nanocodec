@@ -26,7 +26,9 @@ encoder buffer and no hidden copy anywhere.
 | 2a | `nc_common::Source` / `SourceInput`: frame read in place, edge strips, NV12 chroma by window | landed `fca8a7e3e` |
 | 2b1 | `CodecBackend` and the engine take `&Source<'_>`; codecs bridge to the owned picture | landed `66764f751` |
 | 2c | each codec reads `Source`s and drops its bridge (one agent per codec, parallel) | landed: HEVC `840b48032`, H.264 `d0e3afe5a`, VP9 `d780ace97`, VVC `b59f97c07`, AV2 `557c874df`, AV1 `09f002058` |
-| 2b2 | `SourceFetch` (this step); frame-level passes fetch per superblock (AV1, AV2 agents); engine and analyzer fetch per superblock in place; bridge deleted | open |
+| 2b2.1 | `SourceFetch` | landed `7dfbcbd96` |
+| 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | this step |
+| 2b2.3 | engine and analyzer fetch per superblock from the caller's frame; bridge deleted | open |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
 
@@ -54,8 +56,23 @@ and hands the codec or analysis code a uniform `Source`; codecs read plain block
   line above and 1 column left, plus what VVC's key-planner neighbourhood reads
   (`ChainArea::of_source`: up to twice a 64 transform unit right and below, inside
   the coded picture). Only the copied cases cost anything for the margin.
-- Frame-level passes (row filters, frame-wide strength searches, grain) use the same
-  fetch, a superblock (with its margin) at a time, NV12 chroma converted per fetch.
+- Frame-level passes take `&mut SourceFetch` (`CodecBackend::filter_superblock_row`,
+  `filter_frame`) and fetch what they read: a band (`SourceFetch::bands`, 64 luma
+  rows, whole width) for row passes and sampled sums (AV1 CDEF sampled SSE and luma
+  gains, `picture_variance`, loop-restoration statistics, AV2 CDEF unit rows, SAO
+  rows with 2 lines each side, `PlaneErrorSums` block rows), a unit or CTB for block
+  passes (AV2 CCSO units, VVC ALF CTBs, grain 16x16 blocks with their 1-sample blur
+  margin). Until the engine reads the caller's frame (2b2.3) it passes
+  `SourceFetch::whole` of its own picture: every fetch is the whole picture, free.
+  Their sums are integers per band, so streams are identical.
+- **Known gap (coded width past the input).** A band is fetched across the whole
+  coded width. Inside the input that is in place (free) and NV12 chroma is converted
+  per band, but when the coded width exceeds the input's (widths not a multiple of
+  the codec's 8 or 16; not 1280 or 1920) every band a frame pass fetches is copied
+  whole, not only its edge superblock. A coded height past the input (1080 -> 1088 in
+  the 16-aligned codecs) copies only the last band. Fixing it would mean per-superblock
+  fetches in the row-wise passes (restoration statistics read row by row across the
+  width: about 14k fetches a frame), so it stays until such a width matters.
 
 ## Per-codec recipe (step 2c)
 

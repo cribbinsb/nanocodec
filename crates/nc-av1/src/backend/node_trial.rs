@@ -307,12 +307,8 @@ impl Av1Backend {
         let before = &self.innermost_node_trial().before;
         let block = before.block();
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
-            nc_encoder::block_sse_rect(
-                &self.dsp,
-                (nc_encoder::source_picture(source), recon),
-                plane,
-                plane_rect(plane, &block),
-            ) as f32
+            nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, plane_rect(plane, &block))
+                as f32
         });
         let step_ratio = self.steps.ac as f32 / self.chroma_steps.ac as f32;
         let chroma_weight = step_ratio * step_ratio;

@@ -6,7 +6,7 @@
 use crate::alf::{Analysis, CtbFilter, DecideOptions, DecideScratch, Decision};
 use crate::alf_aps::SignalledFilters;
 use crate::contexts::Contexts;
-use nc_common::{Picture, Source};
+use nc_common::{Picture, SourceFetch};
 use nc_dsp::Dsp;
 
 nc_encoder::param_group! {
@@ -178,7 +178,7 @@ impl AlfSearch {
     pub(super) fn filter(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&Source<'_>, &mut Picture),
+        (source, recon): (&mut SourceFetch<'_>, &mut Picture),
         ctu: usize,
         inter: bool,
         skipped: Option<&[bool]>,

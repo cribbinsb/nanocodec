@@ -23,7 +23,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Side of the blocks [`plane_error_ratio`] sums plane errors over.
@@ -126,16 +126,15 @@ pub fn adaptive_error_weight(gain: f32, error_ratio: f64) -> f64 {
 /// `MSE_Y / MSE_C` of `recon` against `source` on a row subsample, or `None`
 /// when chroma has no error to compare with.
 #[must_use]
-pub fn plane_error_ratio(dsp: &Dsp, source: &Picture, recon: &Picture) -> Option<f64> {
+pub fn plane_error_ratio(dsp: &Dsp, source: &mut SourceFetch<'_>, recon: &Picture) -> Option<f64> {
     let mut sums = PlaneErrorSums::default();
-    let rows = source.height().min(recon.height());
-    sums.add_rows(dsp, &Source::from(source), recon, 0..rows);
+    let rows = source.coded_size().1.min(recon.height());
+    sums.add_rows(dsp, source, recon, 0..rows);
     sums.ratio()
 }
 
 /// [`plane_error_ratio`] summed band by band: a row filter adds each band of
-/// luma rows once its lines settle (and the source's chroma window holds
-/// them), and reads the ratio after the last. Integer sums: the same ratio as
+/// luma rows once its lines settle, and reads the ratio after the last. Integer sums: the same ratio as
 /// the whole-frame measurement, from bands in any order that cover the
 /// frame once.
 #[derive(Debug, Clone, Copy, Default)]
@@ -147,11 +146,13 @@ pub struct PlaneErrorSums {
 impl PlaneErrorSums {
     /// Add the measured blocks of luma rows `rows` (the chroma rows they
     /// cover): every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`]
-    /// blocks, each counted in the band holding its first line.
+    /// blocks, each counted in the band holding its first line. Each block
+    /// row is fetched whole, so a block reaching past `rows.end` reads its
+    /// own lines, not the band's.
     pub fn add_rows(
         &mut self,
         dsp: &Dsp,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &Picture,
         rows: Range<usize>,
     ) {
@@ -159,15 +160,18 @@ impl PlaneErrorSums {
         for (plane, sums) in PlaneIndex::ALL.into_iter().zip(&mut self.planes) {
             let shift = usize::from(plane != PlaneIndex::Y);
             let band = rows.start >> shift..rows.end >> shift;
-            let (source, recon) = (source.plane(plane), recon.plane(plane).view());
-            let columns = source.width().min(recon.width()) / ERROR_BLOCK;
-            let block_rows = source.height().min(recon.height()) / ERROR_BLOCK;
+            let recon = recon.plane(plane).view();
+            let coded = plane.size_in(source.coded_size());
+            let columns = coded.0.min(recon.width()) / ERROR_BLOCK;
+            let block_rows = coded.1.min(recon.height()) / ERROR_BLOCK;
             let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
             for row in (first..block_rows).step_by(ERROR_ROW_PERIOD) {
                 let y = row * ERROR_BLOCK;
                 if y >= band.end {
                     break;
                 }
+                let area = source.fetch_rows(y << shift..(y + ERROR_BLOCK) << shift);
+                let source = area.plane(plane);
                 for x in (0..columns).map(|column| column * ERROR_BLOCK) {
                     let recon = recon
                         .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
@@ -200,6 +204,7 @@ impl PlaneErrorSums {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::{PlaneView, PlaneViewMut, RawFrame, Source, SourceBuffers};
 
     #[test]
     fn bands_sum_to_the_whole_frame_ratio() {
@@ -219,13 +224,41 @@ mod tests {
             }
         }
         let dsp = Dsp::new();
-        let whole = plane_error_ratio(&dsp, &source, &recon).unwrap();
+        let whole = || SourceFetch::whole(Source::from(&source));
+        let ratio = plane_error_ratio(&dsp, &mut whole(), &recon).unwrap();
         let mut sums = PlaneErrorSums::default();
-        let view = Source::from(&source);
         for first in (0..height).step_by(64).rev() {
-            sums.add_rows(&dsp, &view, &recon, first..(first + 64).min(height));
+            sums.add_rows(&dsp, &mut whole(), &recon, first..(first + 64).min(height));
         }
-        assert_eq!(sums.ratio(), Some(whole));
+        assert_eq!(sums.ratio(), Some(ratio));
+        // Bands whose ends fall inside blocks, from a frame fetched area by
+        // area (NV12 chroma copied per fetch: a read outside a fetched area
+        // panics).
+        let packed = nv12(&source);
+        let frame = RawFrame::packed_nv12(&packed, width, height).unwrap();
+        let split = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+            dsp.deinterleave_uv(uv, u, v);
+        };
+        let mut buffers = SourceBuffers::new();
+        let mut fetch = SourceFetch::new(frame, (width, height), &mut buffers, &split);
+        let mut sums = PlaneErrorSums::default();
+        for first in (0..height).step_by(37) {
+            sums.add_rows(&dsp, &mut fetch, &recon, first..(first + 37).min(height));
+        }
+        assert_eq!(sums.ratio(), Some(ratio));
+    }
+
+    /// `p` as tightly packed NV12.
+    fn nv12(p: &Picture) -> Vec<u8> {
+        let (y, cb, cr) = (
+            p.plane(PlaneIndex::Y).view(),
+            p.plane(PlaneIndex::U).view(),
+            p.plane(PlaneIndex::V).view(),
+        );
+        let luma = y.rows().flatten().copied();
+        let chroma = (0..cb.height())
+            .flat_map(|y| cb.row(y).iter().zip(cr.row(y)).flat_map(|(&b, &r)| [b, r]));
+        luma.chain(chroma).collect()
     }
 
     #[test]

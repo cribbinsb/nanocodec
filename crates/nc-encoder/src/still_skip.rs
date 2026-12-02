@@ -16,7 +16,7 @@
 //! samples, so no interpolation is needed for the test or the
 //! reconstruction.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::Dsp;
 
 use crate::partition::Block;
@@ -82,7 +82,7 @@ impl PlaneZeroLimits {
 pub fn zero_vector_residual_is_zero(
     dsp: &Dsp,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     limits: PlaneZeroLimits,
 ) -> bool {
@@ -90,8 +90,12 @@ pub fn zero_vector_residual_is_zero(
         return false;
     }
     PlaneIndex::ALL.into_iter().all(|plane| {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let n = block.size() >> shift;
         let (src, pred) = (
-            co_located(source, plane, block),
+            source
+                .plane(plane)
+                .block(block.x >> shift, block.y >> shift, n, n),
             co_located(reference, plane, block),
         );
         let limits = if plane == PlaneIndex::Y {
@@ -168,7 +172,11 @@ mod tests {
         let (source, reference) = (picture(101), picture(100));
         let block = Block::square(16, 16, 4);
         assert!(zero_vector_residual_is_zero(
-            &dsp, &block, &source, &reference, LIMITS
+            &dsp,
+            &block,
+            &Source::from(&source),
+            &reference,
+            LIMITS
         ));
         let mut recon = picture(0);
         copy_zero_vector_prediction(&dsp, &block, &reference, &mut recon);
@@ -185,11 +193,19 @@ mod tests {
         let block = Block::square(0, 0, 5);
         let dsp = Dsp::new();
         assert!(!zero_vector_residual_is_zero(
-            &dsp, &block, &source, &reference, LIMITS
+            &dsp,
+            &block,
+            &Source::from(&source),
+            &reference,
+            LIMITS
         ));
         let small = Block::square(0, 0, 3);
         assert!(!zero_vector_residual_is_zero(
-            &dsp, &small, &reference, &reference, LIMITS
+            &dsp,
+            &small,
+            &Source::from(&reference),
+            &reference,
+            LIMITS
         ));
     }
 }

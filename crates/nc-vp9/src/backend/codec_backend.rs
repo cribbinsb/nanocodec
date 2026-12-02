@@ -1099,7 +1099,12 @@ impl CodecBackend for Vp9Backend {
         })
     }
 
-    fn filter_superblock_row(&mut self, source: &Source<'_>, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        source: &mut nc_common::SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         let grid = &self.grids.grid;
         loopfilter::apply_row(&self.dsp, recon, grid, &self.header, row);
         let last = (row + 1) * MI_PER_SUPERBLOCK >= grid.rows;
@@ -1205,7 +1210,7 @@ impl Vp9Backend {
     /// (docs/handoff/zero-copy-input.md). Integer sums: the same ratio.
     fn measure_settled_error(
         &mut self,
-        source: &Source<'_>,
+        source: &mut nc_common::SourceFetch<'_>,
         recon: &Picture,
         row: usize,
         last: bool,

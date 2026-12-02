@@ -7,7 +7,7 @@
 //! §8.7.3.2); band statistics cover the whole CTB. Both read the deblocked
 //! picture, which is what SAO classifies (§8.7.3.1).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, SAO_EO_NEIGHBOURS, SaoBandStats, SaoStats};
 
 use super::{EDGE_CLASSES, Settings};
@@ -22,7 +22,7 @@ struct PlaneStats {
 /// One CTB's planes and the statistics gathered from them.
 pub(super) struct CtbStats<'a> {
     dsp: &'a Dsp,
-    source: &'a Picture,
+    source: &'a Source<'a>,
     deblocked: &'a Picture,
     /// The CTB in CTB units, and its luma side.
     position: (usize, usize),
@@ -34,7 +34,7 @@ pub(super) struct CtbStats<'a> {
 impl<'a> CtbStats<'a> {
     pub(super) fn new(
         dsp: &'a Dsp,
-        (source, deblocked): (&'a Picture, &'a Picture),
+        (source, deblocked): (&'a Source<'a>, &'a Picture),
         position: (usize, usize),
         settings: &Settings,
     ) -> Self {
@@ -70,11 +70,22 @@ impl<'a> CtbStats<'a> {
             (deblocked.width(), deblocked.height()),
             self.origin(plane),
         );
+        // The rectangle and the one deblocked neighbour each way that edge
+        // classification reads, as views of the same window: the source is
+        // read only at the rectangle's samples, from its fetched rows.
+        let (x0, y0, x1, y1) = rect;
+        let window = (
+            x0.saturating_sub(1),
+            y0.saturating_sub(1),
+            (x1 + 1).min(deblocked.width()),
+            (y1 + 1).min(deblocked.height()),
+        );
+        let (source, deblocked) = self.window(plane, &deblocked, window);
         let stats = self.dsp.sao_edge_stats_sampled(
             class,
-            &self.source.plane(plane).view(),
+            &source,
             &deblocked,
-            rect,
+            (x0 - window.0, y0 - window.1, x1 - window.0, y1 - window.1),
             self.row_step,
         );
         self.planes[plane as usize].edge[usize::from(class)] = Some(stats);
@@ -94,14 +105,31 @@ impl<'a> CtbStats<'a> {
             (x + side).min(deblocked.width()),
             (y + side).min(deblocked.height()),
         );
-        let stats = self.dsp.sao_band_stats_sampled(
-            &self.source.plane(plane).view(),
-            &deblocked,
-            rect,
-            self.row_step,
-        );
+        let (source, deblocked) = self.window(plane, &deblocked, rect);
+        let (w, h) = (rect.2 - rect.0, rect.3 - rect.1);
+        let stats =
+            self.dsp
+                .sao_band_stats_sampled(&source, &deblocked, (0, 0, w, h), self.row_step);
         self.planes[plane as usize].band = Some(stats);
         stats
+    }
+}
+
+impl CtbStats<'_> {
+    /// The source and `deblocked` samples of `plane` in `(x0, y0, x1, y1)`
+    /// (an empty window is one sample wide or high, never read).
+    fn window<'v>(
+        &self,
+        plane: PlaneIndex,
+        deblocked: &PlaneView<'v>,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) -> (PlaneView<'_>, PlaneView<'v>) {
+        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let source = self.source.plane(plane).block(x0, y0, w, h);
+        let deblocked = deblocked
+            .sub_view(x0, y0, w, h)
+            .expect("the window lies inside the plane");
+        (source, deblocked)
     }
 }
 

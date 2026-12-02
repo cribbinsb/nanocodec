@@ -21,6 +21,17 @@ use crate::view::{PlaneView, PlaneViewMut};
 pub type DeinterleaveFn<'k> =
     &'k dyn Fn(&PlaneView<'_>, &mut PlaneViewMut<'_>, &mut PlaneViewMut<'_>);
 
+/// The luma lines of one band of a frame pass's fetches ([`SourceFetch::bands`]):
+/// a row of the largest superblock, so every band holds whole superblocks.
+pub const SOURCE_BAND: usize = 64;
+
+/// The rows of `plane` (`height` of them) that luma rows `luma` cover.
+#[must_use]
+pub fn plane_rows(plane: PlaneIndex, luma: &Range<usize>, height: usize) -> Range<usize> {
+    let shift = usize::from(plane.is_subsampled());
+    (luma.start >> shift).min(height)..luma.end.div_ceil(1 << shift).min(height)
+}
+
 /// The per-plane buffers of copied areas, reused fetch to fetch.
 #[derive(Debug, Default)]
 pub struct SourceBuffers {
@@ -35,38 +46,71 @@ impl SourceBuffers {
     }
 }
 
-/// One caller frame, fetched area by area for one encode call.
+/// The source of one encode call, fetched area by area: a caller's frame,
+/// or a whole [`Source`] (an owned picture) every fetch hands out as it is.
 pub struct SourceFetch<'a> {
-    frame: RawFrame<'a>,
+    input: Input<'a>,
     coded: (usize, usize),
-    buffers: &'a mut SourceBuffers,
-    deinterleave: DeinterleaveFn<'a>,
+}
+
+/// What a [`SourceFetch`] reads.
+enum Input<'a> {
+    /// A source already whole at the coded size: every fetch is all of it.
+    Whole(Source<'a>),
+    /// A caller's frame, copied where an area cannot be read in place.
+    Frame {
+        frame: RawFrame<'a>,
+        buffers: &'a mut SourceBuffers,
+        deinterleave: DeinterleaveFn<'a>,
+    },
 }
 
 impl core::fmt::Debug for SourceFetch<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SourceFetch")
-            .field("frame", &self.frame)
-            .field("coded", &self.coded)
-            .finish_non_exhaustive()
+        let mut out = f.debug_struct("SourceFetch");
+        match &self.input {
+            Input::Whole(source) => out.field("whole", source),
+            Input::Frame { frame, .. } => out.field("frame", frame),
+        };
+        out.field("coded", &self.coded).finish_non_exhaustive()
     }
 }
 
 impl<'a> SourceFetch<'a> {
     /// `frame` (8-bit 4:2:0, the visible size) coded at `coded` luma size
     /// (at least the frame's).
+    ///
+    /// # Panics
+    ///
+    /// If the frame is empty.
     pub fn new(
         frame: RawFrame<'a>,
         coded: (usize, usize),
         buffers: &'a mut SourceBuffers,
         deinterleave: DeinterleaveFn<'a>,
     ) -> Self {
+        assert!(
+            frame.width() > 0 && frame.height() > 0,
+            "an empty source frame"
+        );
         let coded = (coded.0.max(frame.width()), coded.1.max(frame.height()));
         Self {
-            frame,
+            input: Input::Frame {
+                frame,
+                buffers,
+                deinterleave,
+            },
             coded,
-            buffers,
-            deinterleave,
+        }
+    }
+
+    /// `source` (whole at its coded size, e.g. an owned picture), handed out
+    /// as it is by every fetch: no copy.
+    #[must_use]
+    pub fn whole(source: Source<'a>) -> Self {
+        Self {
+            coded: (source.width(), source.height()),
+            input: Input::Whole(source),
         }
     }
 
@@ -94,29 +138,37 @@ impl<'a> SourceFetch<'a> {
             !x.is_empty() && !y.is_empty(),
             "empty source area {x:?} x {y:?}"
         );
+        let coded = self.coded;
+        let (frame, buffers, deinterleave) = match &mut self.input {
+            Input::Whole(source) => return *source,
+            Input::Frame {
+                frame,
+                buffers,
+                deinterleave,
+            } => (*frame, &mut **buffers, *deinterleave),
+        };
         let mut copied = [None, None, None];
         for index in PlaneIndex::ALL {
             let area = plane_area(index, &x, &y);
-            let in_place = self
-                .in_place(index)
-                .filter(|plane| area.0.end <= plane.width() && area.1.end <= plane.height());
-            if in_place.is_none() {
+            let inside = in_place(frame, index)
+                .is_some_and(|plane| area.0.end <= plane.width() && area.1.end <= plane.height());
+            if !inside {
                 copied[index as usize] = Some(area);
             }
         }
-        self.copy_areas(&copied);
+        copy_areas(frame, buffers, deinterleave, &copied);
         let planes = PlaneIndex::ALL.map(|index| {
-            let coded = ChromaFormat::Yuv420.plane_size(index, self.coded);
+            let coded = ChromaFormat::Yuv420.plane_size(index, coded);
             match &copied[index as usize] {
                 None => SourcePlane {
-                    samples: self.in_place(index).expect("an area read in place"),
+                    samples: in_place(frame, index).expect("an area read in place"),
                     origin: (0, 0),
                     width: coded.0,
                     height: coded.1,
                 },
                 Some((columns, rows)) => SourcePlane {
                     samples: PlaneView::new(
-                        &self.buffers.planes[index as usize],
+                        &buffers.planes[index as usize],
                         columns.len(),
                         columns.len(),
                         rows.len(),
@@ -131,49 +183,73 @@ impl<'a> SourceFetch<'a> {
         Source {
             planes,
             format: ChromaFormat::Yuv420,
-            visible: (self.frame.width(), self.frame.height()),
+            visible: (frame.width(), frame.height()),
             picture: None,
         }
     }
 
-    /// Plane `index` as the caller holds it, when it is read in place.
-    fn in_place(&self, index: PlaneIndex) -> Option<PlaneView<'a>> {
-        match (self.frame, index) {
-            (RawFrame::I420 { y, .. } | RawFrame::Nv12 { y, .. }, PlaneIndex::Y) => Some(y),
-            (RawFrame::I420 { u, .. }, PlaneIndex::U) => Some(u),
-            (RawFrame::I420 { v, .. }, PlaneIndex::V) => Some(v),
-            (RawFrame::Nv12 { .. }, _) => None,
-        }
+    /// The luma rows of each [`SOURCE_BAND`] of the coded picture, top
+    /// down: the bands a frame pass fetches ([`Self::fetch_rows`]).
+    pub fn bands(&self) -> impl Iterator<Item = Range<usize>> + use<> {
+        let height = self.coded.1;
+        (0..height)
+            .step_by(SOURCE_BAND)
+            .map(move |y| y..(y + SOURCE_BAND).min(height))
     }
 
-    /// Copy the `copied` area of each plane into its buffer, edges
-    /// replicated past the input.
-    fn copy_areas(&mut self, copied: &[Option<(Range<usize>, Range<usize>)>; 3]) {
-        for index in PlaneIndex::ALL {
-            let Some((columns, rows)) = &copied[index as usize] else {
-                continue;
-            };
-            let len = columns.len() * rows.len();
-            match (self.in_place(index), self.frame) {
-                (Some(plane), _) => {
-                    let buffer = &mut self.buffers.planes[index as usize];
-                    buffer.clear();
-                    buffer.resize(len, 0);
-                    copy_extended(buffer, &plane, columns, rows);
-                }
-                // Both NV12 chroma planes are split together, on Cb's turn.
-                (None, RawFrame::Nv12 { uv, .. }) if index == PlaneIndex::U => {
-                    let [_, cb, cr] = &mut self.buffers.planes;
-                    for buffer in [&mut *cb, &mut *cr] {
-                        buffer.clear();
-                        buffer.resize(len, 0);
-                    }
-                    split_extended(self.deinterleave, (cb, cr), &uv, columns, rows);
-                }
-                (None, _) => {}
+    /// [`Self::fetch`] of luma rows `y` across the whole coded width: a
+    /// frame pass's band (a superblock row with its margin).
+    pub fn fetch_rows(&mut self, y: Range<usize>) -> Source<'_> {
+        self.fetch(0..self.coded.0, y)
+    }
+}
+
+/// Plane `index` of `frame` as the caller holds it, when it is read in place.
+fn in_place(frame: RawFrame<'_>, index: PlaneIndex) -> Option<PlaneView<'_>> {
+    match (frame, index) {
+        (RawFrame::I420 { y, .. } | RawFrame::Nv12 { y, .. }, PlaneIndex::Y) => Some(y),
+        (RawFrame::I420 { u, .. }, PlaneIndex::U) => Some(u),
+        (RawFrame::I420 { v, .. }, PlaneIndex::V) => Some(v),
+        (RawFrame::Nv12 { .. }, _) => None,
+    }
+}
+
+/// Copy the `copied` area of each plane of `frame` into its buffer, edges
+/// replicated past the input.
+fn copy_areas(
+    frame: RawFrame<'_>,
+    buffers: &mut SourceBuffers,
+    deinterleave: DeinterleaveFn<'_>,
+    copied: &[Option<(Range<usize>, Range<usize>)>; 3],
+) {
+    for index in PlaneIndex::ALL {
+        let Some((columns, rows)) = &copied[index as usize] else {
+            continue;
+        };
+        let len = columns.len() * rows.len();
+        match (in_place(frame, index), frame) {
+            (Some(plane), _) => {
+                let buffer = area_buffer(&mut buffers.planes[index as usize], len);
+                copy_extended(buffer, &plane, columns, rows);
             }
+            // Both NV12 chroma planes are split together, on Cb's turn.
+            (None, RawFrame::Nv12 { uv, .. }) if index == PlaneIndex::U => {
+                let [_, cb, cr] = &mut buffers.planes;
+                let planes = (area_buffer(cb, len), area_buffer(cr, len));
+                split_extended(deinterleave, planes, &uv, columns, rows);
+            }
+            (None, _) => {}
         }
     }
+}
+
+/// The first `len` samples of `buffer`, which only grows: every sample of
+/// an area is written by its copy, so none is cleared first.
+fn area_buffer(buffer: &mut Vec<u8>, len: usize) -> &mut [u8] {
+    if buffer.len() < len {
+        buffer.resize(len, 0);
+    }
+    &mut buffer[..len]
 }
 
 /// The area of `plane` covering luma columns `x` and rows `y`.

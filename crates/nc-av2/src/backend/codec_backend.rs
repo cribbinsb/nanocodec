@@ -792,7 +792,7 @@ impl CodecBackend for Av2Backend {
 
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
-    fn filter_frame(&mut self, source: &nc_common::Source<'_>, recon: &mut Picture) {
+    fn filter_frame(&mut self, source: &mut nc_common::SourceFetch<'_>, recon: &mut Picture) {
         let delta = self.params.deblock_delta.round() as i8;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
@@ -842,8 +842,7 @@ impl CodecBackend for Av2Backend {
             }
         };
         if measures_ratio && self.qindex != 0 {
-            self.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, nc_encoder::source_picture(source), recon);
+            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
     }
 

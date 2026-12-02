@@ -26,7 +26,7 @@ use crate::range_coder::{LiteralSlot, SpanSlot};
 use crate::restoration::{FrameRestoration, SearchSettings, WienerReferences};
 use crate::tables::AC_QLOOKUP;
 use crate::{cdef, loopfilter, restoration};
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, SourceFetch};
 use nc_encoder::{Block, CdefEffort, CodecBackend, FramePlan};
 
 /// `av1.restoration` value that restores key frames only: the key's bits
@@ -107,7 +107,7 @@ impl CdefPass {
     pub(super) fn filter_band(
         &mut self,
         dsp: &nc_dsp::Dsp,
-        pictures: (&Source<'_>, &mut Picture),
+        pictures: (&mut SourceFetch<'_>, &mut Picture),
         map: &CdefMap,
         band: usize,
         scratch: &mut crate::cdef_map::CdefScratch<u8>,
@@ -169,7 +169,7 @@ impl Av1Backend {
 
     /// The filters' frame-end stages, once the last superblock row is
     /// deblocked (and its CDEF run, for a frame filtered band by band).
-    pub(super) fn finish_filters(&mut self, source: &Source<'_>, recon: &mut Picture) {
+    pub(super) fn finish_filters(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         let size = (self.grids.width, self.grids.height);
         if let Some(pass) = self.cdef_pass.take() {
             self.finish_band_cdef(pass);
@@ -199,7 +199,7 @@ impl Av1Backend {
         }
         if self.chroma_trim.is_some() || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()) {
             self.grids.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, nc_encoder::source_picture(source), recon);
+                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
         if let Some(grain) = &mut self.grain {
             let reference =
@@ -261,7 +261,7 @@ impl Av1Backend {
     /// `recon` with it, and code each superblock's units into its place.
     pub(super) fn restore(
         &mut self,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &mut Picture,
         boundaries: &[nc_dsp::av1_restoration::Av1StripeBoundaries; 3],
     ) {
@@ -328,7 +328,11 @@ impl Av1Backend {
     /// a per-superblock frame's luma search or cached selection, or one
     /// fixed strength. `recon` is read only for the chroma strength search,
     /// which runs at frame end.
-    pub(super) fn band_cdef(&mut self, source: &Source<'_>, recon: &Picture) -> Option<CdefPass> {
+    pub(super) fn band_cdef(
+        &mut self,
+        source: &mut SourceFetch<'_>,
+        recon: &Picture,
+    ) -> Option<CdefPass> {
         if self.cdef_needs_frame_search() {
             return None;
         }
@@ -358,8 +362,7 @@ impl Av1Backend {
             && self.kind == FrameKind::Inter
             && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
             && (variance_min <= 0.0
-                || cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view()) as f32
-                    >= variance_min);
+                || cdef::picture_variance(&self.dsp, source) as f32 >= variance_min);
         let candidate = if strong {
             self.strong_luma_candidate(luma_model)
         } else {
@@ -414,12 +417,12 @@ impl Av1Backend {
 
     /// Choose and apply this frame's CDEF strengths on the whole deblocked
     /// picture (the in-loop filter), at frame end.
-    pub(super) fn apply_cdef(&mut self, source: &Source<'_>, recon: &mut Picture) {
+    pub(super) fn apply_cdef(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         if let Some(mut pass) = self.band_cdef(source, recon) {
             for band in 0..self.grids.cdef_map.bands() {
                 pass.filter_band(
                     &self.dsp,
-                    (source, recon),
+                    (&mut *source, recon),
                     &self.grids.cdef_map,
                     band,
                     &mut self.cdef_scratch,
@@ -494,7 +497,7 @@ impl Av1Backend {
     /// may reuse.
     fn key_cdef(
         &mut self,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &mut Picture,
         params: CdefParams,
         max_sets: usize,
@@ -550,7 +553,7 @@ impl Av1Backend {
     /// searched with the luma choices and reused between searched frames.
     fn chroma_strength(
         &mut self,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &Picture,
         params: CdefParams,
         model: (u8, u8),

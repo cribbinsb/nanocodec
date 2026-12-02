@@ -29,7 +29,7 @@
 //! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
 //! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
-use nc_common::{Picture, Source};
+use nc_common::{Picture, Source, SourceFetch};
 
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
@@ -1355,7 +1355,14 @@ pub trait CodecBackend {
 
     /// In-loop filtering, in place, of superblock row `row` by a backend with
     /// a [`CodecBackend::row_filter`], once per row in order (`row_filter.rs`).
-    fn filter_superblock_row(&mut self, source: &Source<'_>, recon: &mut Picture, row: usize) {
+    /// `source` fetches the coded source a band (or superblock) at a time,
+    /// for the filter searches that measure against it.
+    fn filter_superblock_row(
+        &mut self,
+        source: &mut SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         let _ = (source, recon, row);
         unreachable!("a backend with a row filter filters its rows");
     }
@@ -1388,9 +1395,10 @@ pub trait CodecBackend {
     /// without a [`CodecBackend::row_filter`], after the last block and
     /// before `end_frame`; `recon` holds every block's unfiltered
     /// reconstruction (intra prediction must see unfiltered samples).
-    /// `source` is the coded source, for filters whose strength the
-    /// encoder chooses by measuring distortion. The default does nothing.
-    fn filter_frame(&mut self, source: &Source<'_>, recon: &mut Picture) {
+    /// `source` fetches the coded source a band (or superblock) at a time,
+    /// for filters whose strength the encoder chooses by measuring
+    /// distortion. The default does nothing.
+    fn filter_frame(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         let _ = (source, recon);
     }
 

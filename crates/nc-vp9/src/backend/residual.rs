@@ -226,12 +226,7 @@ impl Vp9Backend {
             .map(|plane| {
                 let ss = usize::from(plane != PlaneIndex::Y);
                 let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-                nc_encoder::block_sse(
-                    &self.dsp,
-                    (nc_encoder::source_picture(source), recon),
-                    plane,
-                    (x, y, n),
-                )
+                nc_encoder::block_sse(&self.dsp, (source, recon), plane, (x, y, n))
             })
             .sum()
     }

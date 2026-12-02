@@ -876,7 +876,7 @@ impl CodecBackend for VvcBackend {
 
     fn filter_superblock_row(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         row: usize,
     ) {

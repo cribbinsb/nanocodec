@@ -25,7 +25,7 @@
 //! pre-filter lines. A filter that must run closer behind keeps its own
 //! line buffers and still declares its lag here.
 
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::backend::{CodecBackend, FramePlan};
@@ -217,7 +217,7 @@ impl FilterPass {
         } = self;
         match rows {
             None if signalled_only.is_some() => {}
-            None => backend.filter_frame(source, recon),
+            None => backend.filter_frame(&mut SourceFetch::whole(*source), recon),
             Some(mut pass) => {
                 while pass.next < pass.rows {
                     pass.filter_next(backend, source, recon);
@@ -248,7 +248,7 @@ impl RowPass {
         source: &Source<'_>,
         recon: &mut Picture,
     ) {
-        backend.filter_superblock_row(source, recon, self.next);
+        backend.filter_superblock_row(&mut SourceFetch::whole(*source), recon, self.next);
         self.next += 1;
         let settled = self.settled(recon);
         if let Some(extended) = self.extended.as_mut()
