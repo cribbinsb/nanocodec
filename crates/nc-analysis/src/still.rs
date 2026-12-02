@@ -260,6 +260,7 @@ mod tests {
             source_sads: None,
             sampled: None,
             corrected_sads: None,
+            macroblock_energy: crate::preanalysis::macroblock_energies(&blocks),
             blocks,
             static_fraction: 0.0,
             mean_luma: 0.0,

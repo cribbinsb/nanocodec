@@ -1047,6 +1047,7 @@ mod tests {
             .map(|&sad| BlockStats::new(0, 0, Some(sad), true))
             .collect();
         PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
             source_sads: None,
             sampled: None,
             corrected_sads: None,

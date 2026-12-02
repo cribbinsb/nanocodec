@@ -821,6 +821,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
                 source_sads: None,
                 sampled: None,
                 corrected_sads: None,
@@ -855,6 +856,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
                 source_sads: None,
                 sampled: None,
                 corrected_sads: None,
@@ -889,6 +891,7 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
                 source_sads: None,
                 sampled: None,
                 corrected_sads: None,
@@ -915,6 +918,7 @@ mod tests {
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
             source_sads: None,
             sampled: None,
             corrected_sads: None,
@@ -1036,6 +1040,7 @@ mod tests {
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
             source_sads: None,
             sampled: None,
             corrected_sads: None,

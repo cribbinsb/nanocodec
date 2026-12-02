@@ -413,6 +413,7 @@ mod tests {
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
             source_sads: None,
             sampled: None,
             corrected_sads: None,

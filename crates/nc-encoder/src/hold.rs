@@ -369,6 +369,7 @@ mod tests {
             source_sads: None,
             sampled: None,
             corrected_sads: None,
+            macroblock_energy: Grid::filled(0, 0, 0),
             blocks: Grid::from_cells(blocks.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,

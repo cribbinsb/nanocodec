@@ -100,6 +100,12 @@ const EVEN_ROW_SUB_BLOCK_RATIO: f32 = 1.5;
 pub struct PreAnalysis {
     /// Per-block statistics, on the 8x8 grid.
     pub blocks: Grid<BlockStats>,
+    /// `n · variance` of each whole 16x16 luma block, from its four `blocks`
+    /// cells ([`macroblock_energy_row`]), on the 16x16 grid (a partial block
+    /// at the right or bottom edge has none): what every H.264 leaf decision
+    /// and intra gate reads as the source block's AC energy, one load instead
+    /// of four cells' sums and bounds checks per decision.
+    pub macroblock_energy: Grid<u32>,
     /// Fraction of blocks that are static: the scene's stillness. Against
     /// the reconstruction it is the share of this frame's freshly measured
     /// source-change rows under the noise-relative limit
@@ -288,6 +294,9 @@ impl PreAnalysis {
     pub fn luma_energy(&self, x: usize, y: usize, log2_size: u8) -> Option<u64> {
         let cells = 1usize << log2_size.checked_sub(BLOCK_LOG2)?;
         let (col0, row0) = (x / BLOCK, y / BLOCK);
+        if cells == 2 {
+            return self.luma_energy_16x16(col0, row0);
+        }
         let (mut sum, mut sum_sq) = (0u64, 0u64);
         for r in 0..cells {
             let run = self.blocks.row_run(col0, row0 + r, cells);
@@ -299,9 +308,34 @@ impl PreAnalysis {
                 sum_sq += u64::from(b.sum_sq());
             }
         }
-        // `Variance::n_variance`: the squared-sum term divides rounding down.
-        let area = 1u64 << (2 * log2_size);
-        Some(sum_sq - sum * sum / area)
+        // `Variance::n_variance`: the squared-sum term divides rounding down
+        // (a shift, the area being a power of two).
+        Some(sum_sq - ((sum * sum) >> (2 * log2_size)))
+    }
+
+    /// [`PreAnalysis::luma_energy`] of the 16x16 block whose top-left 8x8
+    /// cell is (`col`, `row`): the macroblock every H.264 leaf decision and
+    /// intra gate reads, straight from its four cells (two row runs, no
+    /// loop), in `u32` (a 16x16 block's squared sum is at most
+    /// 256 * 255^2 < 2^24).
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "inlined into luma_energy, itself always inlined"
+    )]
+    fn luma_energy_16x16(&self, col: usize, row: usize) -> Option<u64> {
+        if col.is_multiple_of(CHROMA_PAIR) && row.is_multiple_of(CHROMA_PAIR) {
+            let (mb_col, mb_row) = (col / CHROMA_PAIR, row / CHROMA_PAIR);
+            return self
+                .macroblock_energy
+                .try_get(mb_col as isize, mb_row as isize)
+                .map(|&energy| u64::from(energy));
+        }
+        let top: &[BlockStats; 2] = self.blocks.row_run(col, row, 2).try_into().ok()?;
+        let bottom: &[BlockStats; 2] = self.blocks.row_run(col, row + 1, 2).try_into().ok()?;
+        Some(u64::from(quad_energy([
+            &top[0], &top[1], &bottom[0], &bottom[1],
+        ])))
     }
 
     /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`), over
@@ -665,7 +699,12 @@ impl PrePass {
             height,
             stat_rows,
             limits,
-            analysis: whole_frame(Grid::filled(cols, rows, BlockStats::default()), 0, 0),
+            analysis: whole_frame(
+                Grid::filled(cols, rows, BlockStats::default()),
+                Grid::filled(cols / CHROMA_PAIR, rows / CHROMA_PAIR, 0),
+                0,
+                0,
+            ),
             moments: vec![Moments::default(); cols],
             quads: vec![[0u16; 4]; cols],
             source_quads: vec![[0u16; 4]; if source_change { cols } else { 0 }],
@@ -785,6 +824,11 @@ impl PrePass {
                 for group in deferred_keep.into_iter().flatten() {
                     change.keep_from_fetch(cur, group, cols, self.height);
                 }
+            }
+            // The strip's two block rows are one row of 16x16 blocks.
+            let analysis = &mut self.analysis;
+            if strip < analysis.macroblock_energy.rows() {
+                macroblock_energy_row(&analysis.blocks, strip, &mut analysis.macroblock_energy);
             }
         }
         self.strips_done = self.strips_done.max(last);
@@ -933,7 +977,12 @@ impl PrePass {
         }
         PreAnalysis {
             corrected_sads: self.analysis.corrected_sads,
-            ..whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
+            ..whole_frame(
+                self.analysis.blocks,
+                self.analysis.macroblock_energy,
+                self.static_count,
+                self.luma_sum,
+            )
         }
     }
 }
@@ -951,15 +1000,62 @@ fn correct_row(quads: &[[u16; 4]], error: &[[u16; 4]], corrected: &mut [u16]) {
     }
 }
 
+/// `n · variance` of the 16x16 block of four 8x8 cells (`Variance::n_variance`:
+/// the squared-sum term divides rounding down), in `u32`: a 16x16 block's
+/// squared sum is at most 256 * 255^2 < 2^24.
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "the macroblock row loop and the unaligned lookup inline it"
+)]
+fn quad_energy(cells: [&BlockStats; 4]) -> u32 {
+    let sum: u32 = cells.iter().map(|c| u32::from(c.sum)).sum();
+    let sum_sq: u32 = cells.iter().map(|c| c.sum_sq()).sum();
+    sum_sq - ((sum * sum) >> (2 * (BLOCK_LOG2 + 1)))
+}
+
+/// Fill row `mb_row` of `energy` (the 16x16 grid of [`PreAnalysis::macroblock_energy`])
+/// from block rows `2 mb_row` and `2 mb_row + 1` of `blocks`, once both are measured.
+fn macroblock_energy_row(blocks: &Grid<BlockStats>, mb_row: usize, energy: &mut Grid<u32>) {
+    let (top, bottom) = (
+        blocks.row_run(0, CHROMA_PAIR * mb_row, blocks.cols()),
+        blocks.row_run(0, CHROMA_PAIR * mb_row + 1, blocks.cols()),
+    );
+    for ((out, t), b) in energy
+        .row_mut(mb_row)
+        .iter_mut()
+        .zip(top.as_chunks::<CHROMA_PAIR>().0)
+        .zip(bottom.as_chunks::<CHROMA_PAIR>().0)
+    {
+        *out = quad_energy([&t[0], &t[1], &b[0], &b[1]]);
+    }
+}
+
+/// [`PreAnalysis::macroblock_energy`] of a whole measured block grid.
+#[must_use]
+pub fn macroblock_energies(blocks: &Grid<BlockStats>) -> Grid<u32> {
+    let mut energy = Grid::filled(blocks.cols() / CHROMA_PAIR, blocks.rows() / CHROMA_PAIR, 0);
+    for mb_row in 0..energy.rows() {
+        macroblock_energy_row(blocks, mb_row, &mut energy);
+    }
+    energy
+}
+
 /// The pre-analysis of a frame from its block grid and the whole frame's
 /// static block count and luma sum.
-fn whole_frame(blocks: Grid<BlockStats>, static_count: usize, luma_sum: u64) -> PreAnalysis {
+fn whole_frame(
+    blocks: Grid<BlockStats>,
+    macroblock_energy: Grid<u32>,
+    static_count: usize,
+    luma_sum: u64,
+) -> PreAnalysis {
     let cells = blocks.cells().len();
     // Integer sums convert to `f64` exactly, as the per-block means did.
     let mean_luma = luma_sum as f64 / cells as f64;
     PreAnalysis {
         static_fraction: static_count as f32 / cells as f32,
         blocks,
+        macroblock_energy,
         mean_luma: mean_luma as f32,
         sample: RowSample::ALL,
         source_sads: None,
@@ -1263,7 +1359,7 @@ mod tests {
         let picture = textured(64, 32, 5);
         let pre = analyze(&dsp, &picture, None, 0.0, None, StatRows::All, None);
         let zeros = [0u8; 32 * 32];
-        for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (32, 0, 5)] {
+        for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (8, 8, 4), (32, 0, 5)] {
             let n = 1usize << log2_size;
             let size = BlockSize::new(n, n).unwrap();
             let block = picture
@@ -1317,6 +1413,7 @@ mod tests {
     #[test]
     fn a_picture_resized_to_the_same_area_does_not_repeat() {
         let flat = |cols, rows| PreAnalysis {
+            macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             source_sads: None,
             sampled: None,
             corrected_sads: None,
