@@ -9,16 +9,19 @@ use super::{
 use crate::macroblock::{
     Prediction, Residual, ResidualKind, ResidualSkip, copy_prediction_views, inter_residual_skip,
     inter_residual_skip_views, predict_inter, predict_inter_chroma, reconstruct_macroblock,
-    transform_macroblock, write_prediction, write_prediction_views,
+    residual_skip_views, residual_skip_within, transform_macroblock, write_prediction,
+    write_prediction_views,
 };
 use crate::mbinfo::{MbPartition, Neighbours};
-use crate::mc::MacroblockViews;
+use crate::mc::{MacroblockViews, whole_sample_macroblock};
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::partition::{Motion, SplitSearch, choose_partition, mvd_bits};
 use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, Mv, PredictionMode, RdWalk, rd_refine_vector};
+use nc_encoder::{
+    Block, CodecBackend, Mv, PredictionMode, RdWalk, StaticSkipTest, rd_refine_vector,
+};
 
 #[inline]
 pub(super) fn inter_mv_bits(mv: Mv, mvp: Mv, overhead: f32) -> f32 {
@@ -597,6 +600,55 @@ impl H264Backend {
         skip
     }
 
+    /// The static skip's test of the macroblock at `pos` with skip vector
+    /// `skip` (`CodecBackend::try_static_skip`): its prediction where the
+    /// skip codes no residual, else `None`. A block within the camera's
+    /// noise, or of a repeat frame, passes at a whole-sample zero vector
+    /// whatever its residual; others pass the zero-residual SAD bounds. A
+    /// whole-sample vector is tested and later copied straight from the
+    /// reference: no prediction buffer, one copy instead of two.
+    pub(super) fn static_skip_holds<'r>(
+        &mut self,
+        pos: (usize, usize),
+        skip: Mv,
+        (source, reference): (&Source<'_>, &'r Picture),
+        test: StaticSkipTest,
+    ) -> Option<SkipPrediction<'r>> {
+        let views = whole_sample_macroblock(reference, pos, skip);
+        if (test.within_noise || test.repeat) && skip == Mv::ZERO {
+            // The engine's noise skip tested the zero vector (a repeat frame
+            // copies it); P_Skip codes it only where the skip vector
+            // predicted from the neighbours (§8.4.1.1) is zero, as it is
+            // throughout a repeat frame's all-skip picture.
+            if let Some((luma, chroma)) = views {
+                return Some(SkipPrediction::Reference(luma, chroma));
+            }
+        }
+        if self.tuning.static_skip < 0.5 {
+            return None;
+        }
+        let limits = self.quantizers.static_skip_limits();
+        if let Some((luma, chroma)) = views {
+            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
+            let zero = self.screen_luma(pos, zero, limits[0]);
+            zero.all()
+                .then_some(SkipPrediction::Reference(luma, chroma))
+        } else {
+            predict_inter(
+                &self.mc,
+                reference,
+                pos.0,
+                pos.1,
+                &[skip; 4],
+                &mut self.static_pred,
+            );
+            let zero =
+                residual_skip_within(&self.dsp, source, &self.static_pred, pos.0, pos.1, limits);
+            let zero = self.screen_luma(pos, zero, limits[0]);
+            zero.all().then_some(SkipPrediction::Interpolated)
+        }
+    }
+
     #[inline(never)]
     fn compute_predicted_vectors(&self, block: &Block) -> PredictedVectors {
         let index = Self::mb_index(block);
@@ -627,4 +679,13 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         Neighbours::of(&self.mbs, self.params.mb_cols, col, row)
     }
+}
+
+/// Where an accepted static skip's prediction is
+/// ([`H264Backend::static_skip_holds`]).
+pub(super) enum SkipPrediction<'r> {
+    /// The reference's own blocks (a whole-sample vector).
+    Reference(PlaneView<'r>, [PlaneView<'r>; 2]),
+    /// Interpolated into the backend's `static_pred`.
+    Interpolated,
 }

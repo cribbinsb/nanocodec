@@ -70,6 +70,7 @@ mod inheritance;
 mod input;
 mod interp_search;
 mod intra_candidates;
+mod intra_choice;
 mod intra_estimate;
 mod intra_gate;
 mod intra_map;

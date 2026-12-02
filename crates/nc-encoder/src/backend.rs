@@ -34,6 +34,7 @@ use nc_common::{Picture, Source, SourceFetch};
 use crate::source_reach::SourceReach;
 
 use crate::config::{ConfigError, EncoderConfig};
+pub use crate::intra_choice::{IntraAxis, IntraChoice};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
@@ -180,61 +181,6 @@ pub struct BlockDecision {
     /// ([`CodecBackend::intra_alternatives`]); the default is its own
     /// first choice on every axis.
     pub intra: IntraChoice,
-}
-
-/// One intra leaf's coding among the alternatives its backend offers
-/// (`leaf_rd.rs`), per axis: 0 is the backend's own choice, `k` its `k`-th
-/// alternative. As the result of [`CodecBackend::intra_alternatives`]:
-/// how many alternatives each axis has for the leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IntraChoice {
-    /// The luma prediction mode: the backend's ranked candidates after its
-    /// own choice.
-    pub luma: u8,
-    /// The transform layout of the leaf (size, split or type).
-    pub transform: u8,
-    /// The chroma prediction mode.
-    pub chroma: u8,
-}
-
-/// An axis of [`IntraChoice`], in the order the leaf search settles them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntraAxis {
-    /// [`IntraChoice::luma`].
-    Luma,
-    /// [`IntraChoice::transform`].
-    Transform,
-    /// [`IntraChoice::chroma`].
-    Chroma,
-}
-
-impl IntraAxis {
-    /// Every axis, luma first: the transform and chroma choices depend on
-    /// the luma mode far more than it depends on them.
-    pub const ALL: [Self; 3] = [Self::Luma, Self::Transform, Self::Chroma];
-}
-
-impl IntraChoice {
-    /// The value on `axis`.
-    #[must_use]
-    pub const fn get(self, axis: IntraAxis) -> u8 {
-        match axis {
-            IntraAxis::Luma => self.luma,
-            IntraAxis::Transform => self.transform,
-            IntraAxis::Chroma => self.chroma,
-        }
-    }
-
-    /// This choice with `axis` set to `value`.
-    #[must_use]
-    pub const fn with(mut self, axis: IntraAxis, value: u8) -> Self {
-        match axis {
-            IntraAxis::Luma => self.luma = value,
-            IntraAxis::Transform => self.transform = value,
-            IntraAxis::Chroma => self.chroma = value,
-        }
-        self
-    }
 }
 
 impl BlockDecision {
@@ -1259,6 +1205,47 @@ pub trait CodecBackend {
     ) -> Option<Mv> {
         let _ = (block, source, reference, recon, test);
         None
+    }
+
+    /// Whether the backend codes skip runs ([`CodecBackend::code_skip_run`])
+    /// under its current settings; the default does not.
+    fn codes_skip_runs(&self) -> bool {
+        false
+    }
+
+    /// [`CodecBackend::try_static_skip`]'s verdict on `block` without its
+    /// side effects (no reconstruction written, nothing armed for
+    /// [`CodecBackend::encode_block`]), true only for a skip at the zero
+    /// vector, given that `after_run` such skips are still to be written
+    /// right before it in its row ([`CodecBackend::code_skip_run`]; the
+    /// codec's skip vector may depend on them).
+    fn joins_skip_run(
+        &mut self,
+        block: &Block,
+        (source, reference): (&Source<'_>, &Picture),
+        test: StaticSkipTest,
+        after_run: usize,
+    ) -> bool {
+        let _ = (block, source, reference, test, after_run);
+        false
+    }
+
+    /// Write `count` blocks of `start`'s size, `start` and the ones right of
+    /// it in its row, as skips at the zero vector, with the state later
+    /// blocks read from them; their reconstruction is left to
+    /// [`CodecBackend::copy_skip_run`]. Only called after
+    /// [`CodecBackend::joins_skip_run`] accepted each of them.
+    fn code_skip_run(&mut self, start: &Block, count: usize) {
+        let _ = (start, count);
+        unreachable!("skip runs are only formed where codes_skip_runs");
+    }
+
+    /// The reconstruction of `count` zero-vector skips from `start`
+    /// rightwards: `reference`'s co-located samples copied into `recon`,
+    /// one copy per sample row of the run.
+    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
+        let _ = (start, count, reference, recon);
+        unreachable!("skip runs are only formed where codes_skip_runs");
     }
 
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an

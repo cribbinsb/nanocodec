@@ -2,7 +2,7 @@
 //! (configuration, frame and macroblock calls, row filtering, frame end), each
 //! delegating to the coding modules beside this one.
 
-use super::inter::inter_mv_bits;
+use super::inter::{SkipPrediction, inter_mv_bits};
 use super::residual::H264Trellis;
 use super::stress::RandomSyntax;
 use super::{
@@ -16,18 +16,18 @@ use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::pps_id;
 use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
 use crate::macroblock::{
-    MbQuantizers, Prediction, Residual, ResidualKind, predict_inter, residual_skip_views,
-    residual_skip_within, write_prediction, write_prediction_views,
+    MbQuantizers, Prediction, Residual, ResidualKind, write_prediction, write_prediction_views,
 };
 use crate::mbqp::QpTracker;
-use crate::mc::{McKernels, whole_sample_macroblock};
+use crate::mc::McKernels;
 use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::skip_pred::NeighbourSads;
+use crate::syntax::CodedMb;
 use crate::{H264Params, deblock};
 use core::cell::Cell;
 use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
-use nc_common::{BitWriter, Picture};
+use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
@@ -398,59 +398,76 @@ impl CodecBackend for H264Backend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> Option<Mv> {
-        let pos = (block.x, block.y);
-        if test.within_noise || test.repeat {
-            // The engine's noise skip tested the zero vector (a repeat frame
-            // copies it); P_Skip codes it only where the skip vector
-            // predicted from the neighbours (H.264 §8.4.1.1) is zero, as it
-            // is throughout a repeat frame's all-skip picture.
-            let skip = self.static_skip_mv(block);
-            if skip == Mv::ZERO
-                && let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip)
-            {
-                if !self.reconstruction_unread {
-                    write_prediction_views(recon, pos, &luma, &chroma);
-                }
-                self.static_skip = Some(Self::mb_index(block));
-                return Some(skip);
-            }
-        }
-        if self.tuning.static_skip < 0.5 {
+        if !(test.within_noise || test.repeat) && self.tuning.static_skip < 0.5 {
             return None;
         }
+        let pos = (block.x, block.y);
         let skip = self.static_skip_mv(block);
-        let limits = self.quantizers.static_skip_limits();
-        // A whole-sample skip vector (nearly always zero on still content)
-        // is tested and copied straight from the reference: no prediction
-        // buffer, one copy instead of two.
-        let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
-            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
-            let zero = self.screen_luma(pos, zero, limits[0]);
-            if zero.all() && !self.reconstruction_unread {
-                write_prediction_views(recon, pos, &luma, &chroma);
+        let prediction = self.static_skip_holds(pos, skip, (source, reference), test)?;
+        if !self.reconstruction_unread {
+            match prediction {
+                SkipPrediction::Reference(luma, chroma) => {
+                    write_prediction_views(recon, pos, &luma, &chroma);
+                }
+                SkipPrediction::Interpolated => {
+                    write_prediction(recon, &self.static_pred, pos.0, pos.1);
+                }
             }
-            zero.all()
-        } else {
-            predict_inter(
-                &self.mc,
-                reference,
-                pos.0,
-                pos.1,
-                &[skip; 4],
-                &mut self.static_pred,
-            );
-            let zero =
-                residual_skip_within(&self.dsp, source, &self.static_pred, pos.0, pos.1, limits);
-            let zero = self.screen_luma(pos, zero, limits[0]);
-            if zero.all() && !self.reconstruction_unread {
-                write_prediction(recon, &self.static_pred, pos.0, pos.1);
-            }
-            zero.all()
-        };
-        if accepted {
-            self.static_skip = Some(Self::mb_index(block));
         }
-        accepted.then_some(skip)
+        self.static_skip = Some(Self::mb_index(block));
+        Some(skip)
+    }
+
+    /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
+    /// it records each tested macroblock's SAD, which a run's members,
+    /// tested without side effects, would leave out.
+    fn codes_skip_runs(&self) -> bool {
+        self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
+    }
+
+    /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
+    /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
+    /// vector); the first of a run asks its coded neighbours.
+    fn joins_skip_run(
+        &mut self,
+        block: &Block,
+        (source, reference): (&nc_common::Source<'_>, &Picture),
+        test: StaticSkipTest,
+        after_run: usize,
+    ) -> bool {
+        if !(test.within_noise || test.repeat) && self.tuning.static_skip < 0.5 {
+            return false;
+        }
+        if after_run == 0 && self.static_skip_mv(block) != Mv::ZERO {
+            return false;
+        }
+        let pos = (block.x, block.y);
+        self.static_skip_holds(pos, Mv::ZERO, (source, reference), test)
+            .is_some()
+    }
+
+    fn code_skip_run(&mut self, start: &Block, count: usize) {
+        let (col, row) = Self::mb_index(start);
+        for i in 0..count {
+            self.write_coded(&CodedMb::Skip(Mv::ZERO), (col + i, row));
+        }
+    }
+
+    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
+        for (plane, side) in [
+            (PlaneIndex::Y, MB_SIZE),
+            (PlaneIndex::U, MB_SIZE / 2),
+            (PlaneIndex::V, MB_SIZE / 2),
+        ] {
+            let scale = MB_SIZE / side;
+            let (x, y) = (start.x / scale, start.y / scale);
+            let columns = x..x + side * count;
+            let from = reference.plane(plane).view();
+            let mut to = recon.plane_mut(plane).view_mut();
+            for r in y..y + side {
+                to.row_mut(r)[columns.clone()].copy_from_slice(&from.row(r)[columns.clone()]);
+            }
+        }
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

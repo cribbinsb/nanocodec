@@ -7,6 +7,7 @@ use super::decision_replay::Coding;
 use super::frame_end::record_depth_evidence;
 use super::frame_schedule::camera_displacement;
 use super::rd_split;
+use super::skip_run::SkipRun;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor;
@@ -278,6 +279,13 @@ impl<B: CodecBackend> Encoder<B> {
         // out of it (`CodecBackend::partition_shapes`).
         let shapes = self.window.is_none();
         let row_watch = watches_rows(sb_log2);
+        // Static superblocks coded as skips in runs (`skip_run.rs`).
+        let mut skip_runs = self.skip_runs(
+            inter,
+            (sb_log2, columns, units / columns),
+            (secondary.is_some(), replays || halfway.is_some()),
+        );
+        let mut run = SkipRun::default();
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
         // The fine-floor gate's frame features (`fine_floor.rs`).
@@ -318,10 +326,29 @@ impl<B: CodecBackend> Encoder<B> {
                         light_params.map_or(regular_decision, |p| p.decision);
                     self.backend.use_light_params(coded_light);
                 }
-                let planner_params = light_params.map_or(planner_params, |p| &p.planner);
                 let reach = self.superblock_reach();
                 let superblock = superblock_source(&mut *frame_source, &sb, reach);
                 let coded_source = &superblock;
+                if let (Some(runs), Some(frame)) = (skip_runs.as_mut(), inter) {
+                    let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
+                    if self.joins_skip_run(&sb, frame, (coded_source, reference), &run) {
+                        self.extend_skip_run(&mut run, sb, unit_index);
+                        if x + (1 << sb_log2) < self.layer.coded_width {
+                            continue;
+                        }
+                        self.flush_skip_run(runs, &mut run, (reference, recon));
+                        let unit = if row_watch { y >> sb_log2 } else { unit_index };
+                        if let Verdict::Recode(bits) = self.end_in_frame_superblock(unit, false) {
+                            stopped = Some(StoppedCoding { bits });
+                            break 'rows;
+                        }
+                        filter.row_coded((&mut self.backend, &self.dsp), (frame_source, recon), y);
+                        continue;
+                    }
+                    self.flush_skip_run(runs, &mut run, (reference, recon));
+                    self.copy_deferred_neighbours(runs, &sb, (reference, recon));
+                }
+                let planner_params = light_params.map_or(planner_params, |p| &p.planner);
                 // The fine-floor gate (`fine_floor.rs`) raises this
                 // superblock's floor one level where it closes.
                 let raised_floor;

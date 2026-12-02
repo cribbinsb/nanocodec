@@ -97,6 +97,7 @@ mod recon_analysis;
 mod reconfigure;
 mod reference_choice;
 mod search_seeds;
+mod skip_run;
 #[path = "spatial_encode.rs"]
 mod spatial_encode;
 mod staging;

@@ -23,6 +23,25 @@ impl<B: CodecBackend> Encoder<B> {
         recon: &mut Picture,
         static_block: bool,
     ) -> Option<Mv> {
+        let test = self.static_skip_test(node, frame, (source, reference), static_block)?;
+        let accepted = self
+            .backend
+            .try_static_skip(node, source, reference, recon, test);
+        if accepted.is_some() {
+            self.note_noise_skip(node, test);
+        }
+        accepted
+    }
+
+    /// The static-skip test `node` is offered with, or `None` where it is
+    /// not offered (neither static nor within the camera's noise).
+    pub(super) fn static_skip_test(
+        &self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Source<'_>, &Picture),
+        static_block: bool,
+    ) -> Option<StaticSkipTest> {
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
             && self.layer.noise_map.explains(
@@ -36,22 +55,19 @@ impl<B: CodecBackend> Encoder<B> {
         if !within_noise && !static_block {
             return None;
         }
-        let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
-        let accepted = self.backend.try_static_skip(
-            node,
-            source,
-            reference,
-            recon,
-            StaticSkipTest {
-                still,
-                within_noise,
-                repeat: false,
-            },
-        );
-        if accepted.is_some() && within_noise {
+        Some(StaticSkipTest {
+            still: frame.still.is_some_and(|still| is_still::<B>(still, node)),
+            within_noise,
+            repeat: false,
+        })
+    }
+
+    /// Count an accepted static skip of `node` that `test` found within the
+    /// camera's noise, for rate control's skip-aware budget.
+    pub(super) fn note_noise_skip(&mut self, node: &Block, test: StaticSkipTest) {
+        if test.within_noise {
             self.layer.noise_skipped_area += node.width() * node.height();
         }
-        accepted
     }
 
     /// Code the static skip of `node` at vector `skip`, and report it to the
