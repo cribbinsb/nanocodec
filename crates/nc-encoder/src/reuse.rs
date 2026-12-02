@@ -439,7 +439,7 @@ impl ReuseTerm {
     /// operations per still cell after a branch-free prefilter.
     pub fn plan(&mut self, frame: &ReuseFrame<'_>) {
         let cols = frame.still.blocks.cols();
-        let runs = frame.still.runs.cells();
+        let runs = frame.still.persistence().0.cells();
         let pre = frame.pre.blocks.cells();
         if self.offsets.len() == runs.len() {
             for &cell in &self.offset_cells {
@@ -568,7 +568,7 @@ impl ReuseTerm {
     /// `chirla` 93 kbps with the cadence flat: 10-14-budget frames at the
     /// level). A cell whose source moved forgets its held step.
     pub fn hold_still(&mut self, frame: &ReuseFrame<'_>, min_run: u8) {
-        let runs = frame.still.runs.cells();
+        let runs = frame.still.persistence().0.cells();
         if frame.key || self.held.len() != runs.len() {
             return;
         }
@@ -706,7 +706,10 @@ impl ReuseTerm {
         let pre = coded.pre.filter(|pre| pre.blocks.cells().len() == cells);
         let runs = coded
             .still
-            .map(|still| (still.static_runs.cells(), still.runs.cells()))
+            .map(|still| {
+                let (runs, static_runs) = still.persistence();
+                (static_runs.cells(), runs.cells())
+            })
             .filter(|(runs, _)| runs.len() == cells);
         if let Some((pre, runs)) = pre.zip(runs).filter(|_| !fresh && !coded.key) {
             self.observe_inter(dsp, (source, &recon), (pre, runs), coded);
@@ -1032,6 +1035,7 @@ mod tests {
             static_runs: Grid::from_cells(cols, 1, runs.clone()),
             runs: Grid::from_cells(cols, 1, runs),
             fraction: 0.,
+            source: None,
         }
     }
 

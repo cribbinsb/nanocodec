@@ -1177,7 +1177,7 @@ impl Analyzer {
             motion.as_ref().filter(|_| link.reference.distance == 1),
             (prev.is_some(), self.recon.is_some()),
         );
-        let still = self.still.update(&pre, self.still_config);
+        let still = self.still.update(&pre, self.still_config, noise_sigma);
         let reconstruction_slot = (self.recon.is_some() && prev.is_some()).then_some(slot);
         self.advance(index, link.refresh);
         self.last_distance = link.reference.distance;

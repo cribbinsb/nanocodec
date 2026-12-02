@@ -179,7 +179,7 @@ impl SampledRows {
     /// its quarter and chroma tests).
     #[must_use]
     pub fn static_fraction(&self, noise_sigma: f32) -> f32 {
-        let limit = StaticLimits::for_noise(noise_sigma).block;
+        let limit = static_block_limit(noise_sigma);
         let still = self
             .sads
             .iter()
@@ -421,6 +421,13 @@ impl SourceChange<'_> {
 /// As [`Plane::new`].
 pub fn kept_rows(cols: usize, rows: usize, period: usize) -> nc_common::Result<Plane> {
     Plane::new(cols * BLOCK, rows.div_ceil(period) * BLOCK, 0)
+}
+
+/// The 8x8 SAD at or under which a block whose source noise is
+/// `noise_sigma` counts as static ([`analyze`]'s block test).
+#[must_use]
+pub fn static_block_limit(noise_sigma: f32) -> u32 {
+    StaticLimits::for_noise(noise_sigma).block
 }
 
 /// The noise sigma whose static limits ([`analyze`]) are at least
