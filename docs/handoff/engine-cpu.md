@@ -459,3 +459,43 @@ interleaved rounds, against main (T0 / T1):
 Instructions -1.7 %. Interleaving the stages per row did not cost
 instruction-cache misses here: L1i refills fell (fewer, shorter whole-frame
 loops), so the owner's I-cache trade-off has not bitten at 64-line strips.
+
+## Skip runs (t1-fast agent, 2026-12-02)
+
+Static macroblocks are coded in runs (`crates/nc-encoder/src/encoder/skip_run.rs`): a
+macroblock the static skip accepts at the zero vector (the same test, offered under the same
+conditions as the leaf walk) only extends a run; the run is written in one CABAC skip-flag loop
+(`nc_h264::syntax::write_skip_run`) and its reconstruction copied one sample row of the run at a
+time, deferred on unread frames to the members a later macroblock's intra prediction reads.
+Exact: 251538da7 (runs), 828ebe9fc (CABAC loop); preset_identity 387/387, read vs unread 54/54,
+landing conformance verified.
+
+Measured with `tools/dev/frame_cost.py` (callgrind Ir per frame; H.264 veryfast, 800 kbps,
+`layers.count=2 layers.adaptive=0`, 16 frames; streams identical), parent of 251538da7 against
+828ebe9fc:
+
+| clip | T0 | T1 | whole |
+|---|---|---|---|
+| pool_wildtrack_cam1 | +2.0 % | −15.6 % | −3.6 % |
+| pool_vidyo4 | +0.5 % | −7.3 % | −2.0 % |
+
+Encode against our decoder on current main (2731bd7a3, `frame_cost.py --decode`, same
+conditions):
+
+| clip | T0 enc | T0 dec | T0 enc/dec | T1 enc | T1 dec | T1 enc/dec | T1/T0 enc |
+|---|---|---|---|---|---|---|---|
+| pool_wildtrack_cam1 | 34.0 M | 10.0 M | 3.39x | 16.2 M | 5.84 M | 2.78x | 48 % |
+| pool_vidyo4 | 39.7 M | 15.9 M | 2.50x | 20.8 M | 6.54 M | 3.17x | 52 % |
+
+**Correction.** Earlier figures on pool_wildtrack_cam1 from `frame_cost.py` before 47c5e6f21
+(T0 −9.0 % / T1 −9.7 %, encode/decode 5.07x / 6.95x, "T1 is 89 % of T0") coded the clip's
+`.mp4` read as raw YUV, i.e. noise: they are invalid. T0 rises slightly with runs (+0.5 to
++2.0 %) and is not yet explained.
+
+Approximate admission on disposable frames (`decision.skip_run_disposable_scale`, off,
+ee2b4c035): a per-8x8 SAD gate at 0.25 bundled with the disposable-frame distortion change
+(be05b3413) improves the front at veryfast with forced layers (local screen, 61 clips, −0.42
+[−0.67, −0.19]) but not with the shipped adaptive layering (stage 1 +0.12, futile); larger
+scales, a still-background gate and a whole-macroblock low-frequency Hadamard gate all lose
+(ledger: h-264-approximate-skip-admission-on-disposable-frames). A per-quadrant Hadamard gate
+against the frame quantizer's dead zones (faf13d6cc, branch t1-bundle) is built but unscreened.
