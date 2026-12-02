@@ -430,3 +430,32 @@ Reading:
 - The target is therefore the 4-at-once penalty and the bytes per pixel,
   not a resolution knee: T1 should cost input + reference-window traffic
   only, T0 that plus the recon written once.
+
+### Step 1 landed: analysis superblock row by superblock row (exact)
+
+Pre-analysis (`preanalysis::PrePass`), the current frame's half and quarter
+levels (`Pyramid::build_band`) and the motion search (`motion::RowSearch`)
+run one 64-line superblock row at a time (`analyzer.rs` `RowMotion`,
+`next_frame_pre`), while the source and reference rows they all read are in
+cache, instead of three whole-frame passes. Each row reads only rows above
+it, so the fields are exactly the separate passes' (`preset_identity`
+387/387). Frame hold's repeat test reads pre-analysis strip by strip and
+stops at the first changed block (`Analyzer::pre_analyze_next_while`,
+`FrameHold::rows_repeat`); the frame's analysis continues that pass with the
+search behind it. Not used where the search reads frame-level pre-analysis
+values (`SearchConfig::reads_frame_preanalysis`: level-1 variance gate,
+zero-gate network); against the reconstruction hold still measures every row
+(the pass keeps input rows for the next frame).
+
+Jetson, H.264 veryfast `layers.count=2`, crop clips, 4 encodes at once, 6
+interleaved rounds, against main (T0 / T1):
+
+| | 360p | 720p | 1080p |
+|---|---|---|---|
+| cycles | -2.0 / -1.0 % | -4.5 / -6.2 % | -4.2 / -4.3 % |
+| L3 refills | -6 / -7 % | -6 / -6 % | -7 / -6 % |
+| L1i refills | -14 / -22 % | -17 / -30 % | -17 / -41 % |
+
+Instructions -1.7 %. Interleaving the stages per row did not cost
+instruction-cache misses here: L1i refills fell (fewer, shorter whole-frame
+loops), so the owner's I-cache trade-off has not bitten at 64-line strips.
