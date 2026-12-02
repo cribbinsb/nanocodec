@@ -191,7 +191,7 @@ impl BlockCoder {
         let chroma_layout = layouts[0].expect("at least one layout");
         // Chroma codings by chroma mode, shared by every luma candidate and layout.
         let mut chroma_codings: Vec<(Mode, Coded)> = Vec::new();
-        'trials: for pair in candidates {
+        for pair in candidates {
             let chroma_index =
                 if let Some(i) = chroma_codings.iter().position(|(m, _)| *m == pair.1) {
                     i
@@ -216,9 +216,6 @@ impl BlockCoder {
                     &chroma_codings[chroma_index].1,
                 )?;
                 let cost = self.intra_coding_cost((x, y), &coded, layout, modes, pair)?;
-                // The best-ranked prediction needs no residual: a split
-                // layout or a worse-ranked mode would only add syntax.
-                let settled = self.options.intra.zero_residual_exit && coded.is_zero();
                 match &best {
                     Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
                     _ => {
@@ -226,9 +223,6 @@ impl BlockCoder {
                             self.recycle(previous);
                         }
                     }
-                }
-                if settled {
-                    break 'trials;
                 }
             }
         }

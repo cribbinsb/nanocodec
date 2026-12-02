@@ -481,8 +481,6 @@ pub(crate) struct IntraSearch {
     /// Every RD candidate tries every transform layout (else candidates
     /// after the first reuse the first one's winning layout).
     pub layouts_per_candidate: bool,
-    /// Stop the RD trials at the first coding without residual.
-    pub zero_residual_exit: bool,
 }
 
 /// The luma modes an intra block ranks.
