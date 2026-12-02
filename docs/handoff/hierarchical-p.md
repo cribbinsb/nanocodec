@@ -1193,9 +1193,23 @@ and slower (`DEFAULT_PARAMS` 4; fast, faster and veryfast pin 0). The veryfast a
 AV1 screens were stopped unfinished for the timing cores (stage-1 means: H.264
 veryfast −0.47; AV1 medium −0.30, veryfast −0.08, slower −0.52).
 
-**Open:** screen H.264 veryfast and AV1, HEVC, VP9 and AV2 at their end rungs and
-medium, with `--both-param analysis.recon_reference=1` where that is not yet the
-default; VVC is neutral and stays off.
+**AV1** (base 430e1865f, AV1's recon reference is its default; 62 clips): medium
+dJ −0.62 %, CPU +1.14 %, score −0.46 [−0.66, −0.27]; slower dJ −0.44 %, +0.47 %,
+−0.41 [−0.56, −0.27]; both IMPROVE. Landed 1057a96b4 on medium, slow and slower;
+fast, faster, veryfast and the l2/l3 SVC presets pin 0. The medium arm's stage 2
+was refused once by box.py's V5 check (a raw clip not wholly in the page cache
+while the PC was loaded) and taken up with `nceval.quick --local --resume`.
+
+**HEVC medium** (`--both-param analysis.recon_reference=1`): dJ −0.47 %, CPU
++1.45 %, score −0.31 [−0.51, −0.13], but NO VERDICT: the local CPU check's time
+(−0.18 %) and instructions (+2.72 %) disagreed by 2.9 points (over the 2-point
+limit). Re-run locally on a quiet PC rather than a paid screen.
+
+**Open:** HEVC (re-run), VP9 and AV2 medium and their slow ends with
+`--both-param analysis.recon_reference=1`, then H.264 veryfast and the fast-end
+switch point per codec. When every codec passes, the value moves to the engine
+default (one switch, fast rungs pinned) instead of per-codec settings. VVC was
+neutral in the fast loop (−0.01) and stays off.
 
 ## Next steps
 
