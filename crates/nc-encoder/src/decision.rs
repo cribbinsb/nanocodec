@@ -18,6 +18,7 @@
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::final_stage::{self, Finalists, InterFinalist};
+use crate::labels::IntraTrialLabel;
 use crate::mv::Mv;
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -298,6 +299,11 @@ pub(crate) struct MeasureScratch {
     /// marks. One per vector measured (whole-sample, sub-sample or a compound
     /// half), whatever its kernel.
     positions: Cell<u64>,
+    /// Price every intra trial, gated or not (the label dump's
+    /// `LabelConfig::intra_trials`).
+    records_intra_trials: Cell<bool>,
+    /// The last trial priced while that is on.
+    intra_trial: Cell<Option<IntraTrialLabel>>,
 }
 
 impl MeasureScratch {
@@ -318,6 +324,19 @@ impl DecisionScratch {
     #[inline]
     pub(crate) fn search_positions(&self) -> u64 {
         self.measure.positions.get()
+    }
+
+    /// Price every intra trial from now on, gated or not (the label dump).
+    pub(crate) fn record_intra_trials(&mut self, on: bool) {
+        self.measure.records_intra_trials.set(on);
+    }
+
+    /// The last intra trial priced, if it was of `block`'s leaf; clears it.
+    pub(crate) fn take_intra_trial(&self, block: &Block) -> Option<IntraTrialLabel> {
+        self.measure
+            .intra_trial
+            .take()
+            .filter(|t| (t.x, t.y, t.log2) == (block.x as u32, block.y as u32, block.log2_width))
     }
 }
 

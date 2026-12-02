@@ -7,8 +7,8 @@
 
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
-    CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, LeafLabel, MOTION_GRID, NodeLabel,
-    PATCH_SIDE, STOP_INPUTS, SuperblockLabel, TRIAL_INPUTS,
+    CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
+    NodeLabel, PATCH_SIDE, STOP_INPUTS, SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -255,4 +255,30 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("static_block", "|u1", [], |r, _| r.static_block),
     col!("search", "|u1", [], |r, _| r.search),
     col!("copied", "|u1", [], |r, _| r.copied),
+    // `--label-intra-trials` (`IntraTrialLabel`): zero or NaN where absent.
+    col!("has_intra_trial", "|u1", [], |r, _| r.intra_trial.is_some()),
+    col!("trial_source_energy", "<f4", [], |r, _| trial(r, |t| t
+        .source_energy)),
+    col!("trial_source_mae", "<u4", [], |r, _| r
+        .intra_trial
+        .map_or(0, |t| t.source_mae)),
+    col!("trial_inter_sad", "<u4", [], |r, _| r
+        .intra_trial
+        .map_or(0, |t| t.inter_sad)),
+    col!("trial_residual", "<f4", [], |r, _| trial(r, |t| t.residual)),
+    col!("trial_lambda", "<f4", [], |r, _| trial(r, |t| t.lambda)),
+    col!("trial_dc_cost", "<f4", [], |r, _| trial(r, |t| t.dc_cost)),
+    col!("trial_directional_cost", "<f4", [], |r, _| trial(r, |t| t
+        .directional_cost)),
+    col!("trial_inter_cost", "<f4", [], |r, _| trial(r, |t| t
+        .inter_cost)),
+    col!("trial_gate_open", "|u1", [], |r, _| r
+        .intra_trial
+        .is_some_and(|t| t.gate_open)),
+    col!("trial_loss", "<f4", [], |r, _| trial(r, |t| t.loss)),
 ];
+
+/// A float field of a leaf's intra trial, NaN without one.
+fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {
+    leaf.intra_trial.as_ref().map_or(f32::NAN, field)
+}

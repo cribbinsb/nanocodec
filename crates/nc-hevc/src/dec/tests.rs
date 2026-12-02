@@ -985,6 +985,7 @@ mod round_trips {
             .enable_labels(nc_encoder::labels::LabelConfig {
                 clock: || 0,
                 tools: Vec::new(),
+                intra_trials: false,
             })
             .unwrap();
         for frame in 0..8 {

@@ -38,6 +38,23 @@ pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
     parse_tools(&specs)
 }
 
+/// The tables of the dump (`--label-tables`).
+const TABLES: [&str; 4] = ["frame", "sb", "node", "leaf"];
+
+/// `--label-tables LIST`: comma-separated names of [`TABLES`].
+pub fn parse_tables(list: &str) -> Result<Vec<String>, String> {
+    list.split(',')
+        .map(|name| {
+            TABLES
+                .contains(&name)
+                .then(|| name.to_owned())
+                .ok_or_else(|| {
+                    format!("--label-tables: no table {name} (of {})", TABLES.join(", "))
+                })
+        })
+        .collect()
+}
+
 /// `--label-tool NAME:PARAM=VALUE[,PARAM=VALUE...]`, each.
 pub fn parse_tools(specs: &[&str]) -> Result<Vec<LabelTool>, String> {
     specs
@@ -160,14 +177,18 @@ pub struct LabelDump {
     dir: PathBuf,
     /// The labelled tools' names, after the preset's own slot.
     tools: Vec<String>,
+    /// `--label-tables`: the tables written (`None`: all).
+    tables: Option<Vec<String>>,
 }
 
 impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
-    /// timed by `clock`) and gather a shard for `DIR`.
+    /// timed by `clock`, and with `--label-intra-trials` every leaf's intra
+    /// trial priced) and gather a shard for `DIR`.
     pub fn start<B: CodecBackend>(
         dir: Option<&Path>,
         tools: &[LabelTool],
+        (intra_trials, tables): (bool, Option<Vec<String>>),
         encoder: &mut Encoder<B>,
     ) -> Result<Option<Self>, String> {
         let Some(dir) = dir else {
@@ -176,13 +197,14 @@ impl LabelDump {
         encoder.enable_labels(LabelConfig {
             clock: clock_ns,
             tools: tools.to_vec(),
+            intra_trials,
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
-        Ok(Some(Self::new(dir.to_path_buf(), names)))
-    }
-
-    fn new(dir: PathBuf, tools: Vec<String>) -> Self {
-        Self { dir, tools }
+        Ok(Some(Self {
+            dir: dir.to_path_buf(),
+            tools: names,
+            tables,
+        }))
     }
 
     /// Write the shard: every table's columns, then `labels.json` naming the
@@ -209,29 +231,35 @@ impl LabelDump {
             nodes.extend(frame.nodes.iter().map(|n| (n, place)));
             leaves.extend(frame.leaves.iter().map(|l| (l, place)));
         }
-        let tables = [
-            (
-                "frame",
-                write_table(
-                    &self.dir.join("frame"),
-                    label_columns::FRAME,
-                    &contexts,
-                    tools,
-                )?,
-            ),
-            (
+        let wanted = |name: &str| {
+            self.tables
+                .as_ref()
+                .is_none_or(|t| t.iter().any(|w| w == name))
+        };
+        let mut tables = Vec::new();
+        if wanted("frame") {
+            let columns = write_table(
+                &self.dir.join("frame"),
+                label_columns::FRAME,
+                &contexts,
+                tools,
+            )?;
+            tables.push(("frame", columns));
+        }
+        if wanted("sb") {
+            tables.push((
                 "sb",
                 write_table(&self.dir.join("sb"), label_columns::SB, &sb, tools)?,
-            ),
-            (
-                "node",
-                write_table(&self.dir.join("node"), label_columns::NODE, &nodes, tools)?,
-            ),
-            (
-                "leaf",
-                write_table(&self.dir.join("leaf"), label_columns::LEAF, &leaves, tools)?,
-            ),
-        ];
+            ));
+        }
+        if wanted("node") {
+            let columns = write_table(&self.dir.join("node"), label_columns::NODE, &nodes, tools)?;
+            tables.push(("node", columns));
+        }
+        if wanted("leaf") {
+            let columns = write_table(&self.dir.join("leaf"), label_columns::LEAF, &leaves, tools)?;
+            tables.push(("leaf", columns));
+        }
         let tables: Vec<String> = tables
             .iter()
             .map(|(name, columns)| format!("\"{name}\": [{}]", columns.join(", ")))

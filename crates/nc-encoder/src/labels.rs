@@ -96,6 +96,9 @@ pub struct LabelConfig {
     /// more as the preset codes it (tool slot 0), so every tool's J and time
     /// compare with the preset's own on the same state.
     pub tools: Vec<LabelTool>,
+    /// Price every leaf's intra trial, gated or not
+    /// ([`LeafLabel::intra_trial`]); the stream stays the preset's own.
+    pub intra_trials: bool,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -372,6 +375,48 @@ pub struct LeafLabel {
     /// reference at the zero vector (`CodecBackend::copied_reference`;
     /// false for codecs that do not report it).
     pub copied: bool,
+    /// Its decision's intra trial, priced whether or not the gate opened
+    /// (`LabelConfig::intra_trials`; `None` when off, for static skips and
+    /// for leaves whose decision runs no trial).
+    pub intra_trial: Option<IntraTrialLabel>,
+}
+
+/// The ranking's intra-against-inter trial of one square leaf
+/// (`decision/intra_choice.rs`), priced in full even where the gate shut it,
+/// so an offline fit (`tools/dev/fit_gate.py`) can weigh each candidate gate
+/// by the J it loses: the features a gate could read, and the outcome.
+/// Costs are the decision's own, distortion + λ · bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IntraTrialLabel {
+    /// The leaf it belongs to (luma position and log2 side).
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// log2 side.
+    pub log2: u8,
+    /// Source block's AC energy, `n · variance` (DC intra's distortion).
+    pub source_energy: f32,
+    /// Source block's mean-removed absolute sum, `Σ|x − mean|` (H.263 TMN's A).
+    pub source_mae: u32,
+    /// Residual SAD at the inter winner's vector, from the bilinear
+    /// prediction the ranking measures.
+    pub inter_sad: u32,
+    /// What the absolute gates test: the inter residual's variance plus its
+    /// DC error (`n ·` per-sample values).
+    pub residual: f32,
+    /// The decision's λ.
+    pub lambda: f32,
+    /// DC intra's cost.
+    pub dc_cost: f32,
+    /// The directional estimate's cost (NaN where it was not estimated).
+    pub directional_cost: f32,
+    /// Inter's cost as intra is compared with it (with its DC error).
+    pub inter_cost: f32,
+    /// Whether the preset's gate opened the trial.
+    pub gate_open: bool,
+    /// J the decision loses without the trial: inter's cost minus the
+    /// cheaper of inter and intra (0 where intra would not win).
+    pub loss: f32,
 }
 
 /// [`LeafLabel::search`]: no motion analysis (key frames, first frame).

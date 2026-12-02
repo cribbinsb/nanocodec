@@ -381,6 +381,16 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "With --label-dump: also code every superblock with these parameters on top of the preset's, the rest of the frame as the preset codes it, recording its J and time (sb/tool_cost, sb/tool_ns); repeatable. Engine decision./planner. parameters, or the codec's per-superblock ones.",
         ),
         opt(
+            "--label-intra-trials",
+            "",
+            "With --label-dump: price every square leaf's intra trial in full, gated or not, into the leaf table (leaf/trial_*: source energy and mean-removed absolute sum, inter SAD and residual, lambda, DC, directional and inter cost, whether the gate opened, and the J lost without the trial), the stream unchanged; for fitting the gate offline (tools/dev/fit_gate.py).",
+        ),
+        opt(
+            "--label-tables",
+            "LIST",
+            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
+        ),
+        opt(
             "--qp-replay",
             "FILE",
             "With --bitrate: impose these quantisers on rate control's plan, by frame.",

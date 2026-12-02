@@ -2,7 +2,9 @@
 //! every codec with node trials, at medium and at a rung with the RD search's
 //! context gate (`slow`: `planner.rd_split_context`), with tool trials on.
 //! The context-gated rung once panicked in the tool trials' undo of the depth
-//! map (2026-11-22: the map was first sized inside a trial).
+//! map (2026-11-22: the map was first sized inside a trial). The intra-trial
+//! labels (`--label-intra-trials`) leave it unchanged too, and
+//! `--label-tables` writes only the tables named.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -67,6 +69,18 @@ fn source() -> Vec<u8> {
 
 /// The stream of `input` at `preset`, with the label dump into `dump` if given.
 fn encode(input: &Path, codec: &str, preset: &str, output: &Path, dump: Option<&Path>) -> Vec<u8> {
+    encode_with(input, codec, preset, output, dump, &[])
+}
+
+/// As [`encode`], with `extra` arguments after the dump's.
+fn encode_with(
+    input: &Path,
+    codec: &str,
+    preset: &str,
+    output: &Path,
+    dump: Option<&Path>,
+    extra: &[&str],
+) -> Vec<u8> {
     let size = |n: usize| n.to_string();
     let mut command = Command::new(env!("CARGO_BIN_EXE_nanocodec"));
     command
@@ -84,6 +98,7 @@ fn encode(input: &Path, codec: &str, preset: &str, output: &Path, dump: Option<&
             command.args(["--label-tool", TRELLIS]);
         }
     }
+    command.args(extra);
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -115,6 +130,50 @@ fn the_dump_leaves_every_stream_unchanged() {
                 "{codec} {preset}: the dump changed the stream"
             );
             assert!(dump.join("labels.json").exists() && dump.join("node/cost.npy").exists());
+        }
+    }
+}
+
+/// The bytes of `.npy` column `path` after its header (format 1.0: a 10-byte
+/// preamble whose last two bytes give the header length).
+fn npy_body(path: &Path) -> Vec<u8> {
+    let bytes = fs::read(path).unwrap();
+    let header = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+    bytes[10 + header..].to_vec()
+}
+
+#[test]
+fn intra_trial_labels_leave_the_stream_unchanged_and_price_the_trials() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("source.yuv");
+    fs::write(&input, source()).unwrap();
+    let extra = ["--label-intra-trials", "--label-tables", "frame,leaf"];
+    for (codec, preset) in [("h264", "veryfast"), ("h264", "medium"), ("hevc", "medium")] {
+        let plain = encode(&input, codec, preset, &scratch.0.join("plain.bin"), None);
+        let dump = scratch.0.join(format!("trials-{codec}-{preset}"));
+        let dumped = encode_with(
+            &input,
+            codec,
+            preset,
+            &scratch.0.join("dump.bin"),
+            Some(&dump),
+            &extra,
+        );
+        assert!(
+            plain == dumped,
+            "{codec} {preset}: the trials changed the stream"
+        );
+        assert!(!dump.join("sb").exists() && !dump.join("node").exists());
+        let trials = npy_body(&dump.join("leaf/has_intra_trial.npy"));
+        assert!(trials.contains(&1), "{codec} {preset}: no trial priced");
+        let losses: Vec<f32> = npy_body(&dump.join("leaf/trial_loss.npy"))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+        for (loss, &has) in losses.iter().zip(&trials) {
+            assert!(has == 0 || *loss >= 0.0, "{codec} {preset}: loss {loss}");
         }
     }
 }

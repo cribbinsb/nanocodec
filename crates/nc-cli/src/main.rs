@@ -140,6 +140,10 @@ struct EncodeArgs {
     label_dump: Option<PathBuf>,
     /// `--label-tool NAME:PARAM=VALUE[,...]`: the tools labelled per superblock.
     label_tools: Vec<nc_encoder::labels::LabelTool>,
+    /// `--label-intra-trials`: price every leaf's intra trial in the dump.
+    label_intra_trials: bool,
+    /// `--label-tables`: the dump's tables to write (`None`: all).
+    label_tables: Option<Vec<String>>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
     sse_log: Option<(PathBuf, PathBuf)>,
     width: usize,
@@ -380,6 +384,10 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         filter_stats: get("--filter-stats").map(PathBuf::from),
         label_dump: get("--label-dump").map(PathBuf::from),
         label_tools: label_dump::tools_from_args(args)?,
+        label_intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
+        label_tables: get("--label-tables")
+            .map(|list| label_dump::parse_tables(&list))
+            .transpose()?,
         sse_log: match (get("--sse-log"), get("--sse-reference")) {
             (Some(log), Some(reference)) => Some((log.into(), reference.into())),
             (None, None) => None,
@@ -1093,7 +1101,12 @@ fn start_encoder<B: CodecBackend>(
     if let Some(log) = &args.transplant.replay {
         encoder.replay_partitions(log.clone());
     }
-    let labels = LabelDump::start(args.label_dump.as_deref(), &args.label_tools, &mut encoder)?;
+    let labels = LabelDump::start(
+        args.label_dump.as_deref(),
+        &args.label_tools,
+        (args.label_intra_trials, args.label_tables.clone()),
+        &mut encoder,
+    )?;
     Ok((encoder, labels))
 }
 

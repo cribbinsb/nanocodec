@@ -307,6 +307,8 @@ impl<B: CodecBackend> Encoder<B> {
                 ));
             }
         }
+        self.decision_scratch
+            .record_intra_trials(config.intra_trials);
         self.labels = Some(Box::new(Labeller::new(config)));
         Ok(())
     }

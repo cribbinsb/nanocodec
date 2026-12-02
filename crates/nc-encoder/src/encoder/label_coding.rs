@@ -304,6 +304,7 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         let measured = self.decision_scratch.search_positions() - positions;
+        let intra_trial = decision.and_then(|_| self.decision_scratch.take_intra_trial(node));
         let (mode, mv) = match decision.map(|d| (d.mode, d.reference)) {
             None => (crate::labels::MODE_STATIC_SKIP, [0, 0]),
             Some((PredictionMode::IntraDc, _)) => (crate::labels::MODE_INTRA, [0, 0]),
@@ -333,6 +334,7 @@ impl<B: CodecBackend> Encoder<B> {
             static_block,
             search,
             copied,
+            intra_trial,
         });
     }
 

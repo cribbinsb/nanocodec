@@ -4,6 +4,7 @@
 
 use super::MeasureScratch;
 use crate::backend::CodecBackend;
+use crate::labels::IntraTrialLabel;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -441,6 +442,59 @@ impl<'a> Measurer<'a> {
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
         energy
+    }
+
+    /// Whether the label dump prices every intra trial
+    /// ([`DecisionScratch::record_intra_trials`]).
+    pub(super) fn records_intra_trials(&self) -> bool {
+        self.scratch.is_some_and(|s| s.records_intra_trials.get())
+    }
+
+    /// Keep `trial` for the label dump (only while it records them).
+    pub(super) fn record_intra_trial(&self, trial: IntraTrialLabel) {
+        if let Some(scratch) = self.scratch {
+            scratch.intra_trial.set(Some(trial));
+        }
+    }
+
+    /// The label dump's sums of an intra trial (`IntraTrialLabel`): the source
+    /// block's `Σ|x − mean|` and the residual SAD at `mv` from the bilinear
+    /// prediction (eighth-sample phases, rounded) the ranking measures, the
+    /// window clamped into the padded reference. Scalar: the dump only.
+    pub(super) fn intra_trial_sums(&self, mv: Mv) -> (u32, u32) {
+        let (w, h) = self.extent();
+        let src: Vec<i32> = self
+            .src
+            .rows()
+            .take(h)
+            .flat_map(|row| row[..w].iter().map(|&v| i32::from(v)))
+            .collect();
+        let area = src.len() as i32;
+        let mean = (src.iter().sum::<i32>() + area / 2) / area;
+        let mae = src.iter().map(|&v| (v - mean).unsigned_abs()).sum();
+        let (x, y, fx, fy) = self.window_of(mv);
+        let clamp = |v: isize, extent: usize, limit: usize| {
+            v.clamp(0, (limit - extent - 1) as isize) as usize
+        };
+        let (x, y) = (
+            clamp(x, w, self.padded.width()),
+            clamp(y, h, self.padded.height()),
+        );
+        let (fx, fy) = (fx as i32, fy as i32);
+        let eighths = SUBPEL_VARIANCE_POSITIONS as i32;
+        let mut sad = 0u32;
+        for r in 0..h {
+            let (top, bottom) = (self.padded.row(y + r), self.padded.row(y + r + 1));
+            for c in 0..w {
+                let at = |row: &[u8], dx: usize| i32::from(row[x + c + dx]);
+                let upper = at(top, 0) * (eighths - fx) + at(top, 1) * fx;
+                let lower = at(bottom, 0) * (eighths - fx) + at(bottom, 1) * fx;
+                let half = eighths * eighths / 2;
+                let pred = (upper * (eighths - fy) + lower * fy + half) / (eighths * eighths);
+                sad += (src[r * w + c] - pred).unsigned_abs();
+            }
+        }
+        (mae, sad)
     }
 
     /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
