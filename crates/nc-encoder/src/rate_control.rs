@@ -98,8 +98,8 @@ impl RateControlConfig {
     /// panels and every measurement use; all settings remain adjustable.
     /// The earlier 500 ms default had no recorded reason and made CLI and
     /// C API runs differ from measured ones: AV2's inter re-code ceiling
-    /// (`rate.recode_overflow_inter` 1.1) re-coded 17-26 of 150 frames on
-    /// `crowd_mot20_02` at 600 kbps with 500 ms, none with 1000 ms.
+    /// (then 1.1 buffers) re-coded 17-26 of 150 frames on `crowd_mot20_02`
+    /// at 600 kbps with 500 ms, none with 1000 ms.
     #[must_use]
     pub const fn new(target_bps: u64) -> Self {
         Self {
@@ -644,8 +644,7 @@ pub(crate) struct InFrameBounds {
 /// Range of the slope a second re-code measures between two codings.
 const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 /// When a frame is coded again into the buffer, and how: the ceiling
-/// (`rate.recode_overflow`, as a multiple of the capacity, 0 = off; inter
-/// frames `rate.recode_overflow_inter` when set), the share of the room the
+/// (`rate.recode_overflow`, as a multiple of the capacity, 0 = off), the share of the room the
 /// re-code aims at (`rate.recode_fill`), the bits-versus-step slope the
 /// first re-code assumes (`rate.recode_first_exponent`) and the re-codes
 /// one frame may spend (`rate.recode_max`). Under the buffer bound a static
@@ -655,7 +654,6 @@ const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecodeRule {
     ceiling: f64,
-    ceiling_inter: f64,
     pub(crate) fill: f64,
     pub(crate) first_exponent: f64,
     pub(crate) max: u32,
@@ -664,7 +662,6 @@ impl RecodeRule {
     pub(crate) fn of(params: &RateParams) -> Self {
         Self {
             ceiling: f64::from(params.recode_overflow),
-            ceiling_inter: f64::from(params.recode_overflow_inter),
             fill: f64::from(params.recode_fill),
             first_exponent: f64::from(params.recode_first_exponent),
             // A count, rounded: the tuner searches it as a real.
@@ -672,18 +669,10 @@ impl RecodeRule {
         }
     }
 
-    /// The re-code ceiling of a key or inter frame (0 = off), one buffer
-    /// under `strict` (`effective_recode_ceiling`). Keys are planned loans
-    /// whose size the budget already bounds; inter frames overflow through
-    /// unplanned static refinement bursts, which a backend may hold to a
-    /// tighter ceiling.
-    pub(crate) fn ceiling(&self, key: bool, strict: bool) -> f64 {
-        let ceiling = if key || self.ceiling_inter <= 0. {
-            self.ceiling
-        } else {
-            self.ceiling_inter
-        };
-        effective_recode_ceiling(ceiling, strict)
+    /// The re-code ceiling (0 = off), one buffer under `strict`
+    /// (`effective_recode_ceiling`).
+    pub(crate) fn ceiling(&self, strict: bool) -> f64 {
+        effective_recode_ceiling(self.ceiling, strict)
     }
 }
 /// Largest debit term, in buffers: the bias it can cancel (frames coming in

@@ -457,7 +457,7 @@ impl RateController {
     /// buffers (`key_reserve_room` keeps a share of it free).
     pub(super) fn empty_key_allowance(&self) -> f64 {
         let s = self.settings;
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling <= 0. {
             f64::INFINITY
         } else if self.holds_still_key() {

@@ -628,9 +628,9 @@ impl SpatialSession {
         }
     }
 
-    fn recode_ceiling(&self, key: bool) -> f64 {
+    fn recode_ceiling(&self) -> f64 {
         let strict = self.rate_config.is_some_and(|c| c.strict_buffer);
-        self.recode.ceiling(key, strict)
+        self.recode.ceiling(strict)
     }
 
     pub(super) fn combined_recode_step(
@@ -645,7 +645,7 @@ impl SpatialSession {
             return None;
         }
         let cbr = self.combined_cbr.as_ref()?;
-        let ceiling = self.recode_ceiling(plan.frame_type == FrameType::Key);
+        let ceiling = self.recode_ceiling();
         let spent = self.current_tu_spent_bits;
         let total_tu_bits = spent.saturating_add(layer_bits);
         if !cbr.would_exceed_ceiling(total_tu_bits, self.current_tu_interval, ceiling) {

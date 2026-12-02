@@ -155,11 +155,11 @@ impl RateController {
     ///
     /// An inter frame may always take the drain of its interval: one that
     /// small does not raise the bucket, so a buffer a planned key left above
-    /// the inter ceiling drains at the key's repayment pace instead of
-    /// starving the frames after it (AV2 `static_cam22` at 300 kbps, key at
-    /// 1.18 buffers, inter ceiling 1.1: worst-1% PSNR-Y BD +22%).
+    /// the ceiling drains at the key's repayment pace instead of starving the
+    /// frames after it (AV2 `static_cam22` at 300 kbps, key at 1.18 buffers
+    /// under a former 1.1 inter ceiling: worst-1% PSNR-Y BD +22%).
     pub(super) fn strict_room(&self, key: bool) -> f64 {
-        let ceiling = self.recode_ceiling(key);
+        let ceiling = self.recode_ceiling();
         let buffer = if ceiling <= 0. {
             f64::INFINITY
         } else {
@@ -217,7 +217,7 @@ impl RateController {
         }
         let peak_drain = s.peak / self.frame_fps;
         let peak = peak_drain + s.capacity - self.occupancy + peak_drain * frames;
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling > 0. {
             ceiling * s.capacity - self.strict_occupancy + self.channel_drain() * frames
         } else {
@@ -249,7 +249,7 @@ impl RateController {
         if self.ledger_transferred_bits != 0. || bonus > 0. {
             debt += self.ledger_transferred_bits - bonus;
         }
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling > 0. {
             let mut s = ceiling * self.settings.capacity - self.strict_occupancy;
             if bonus > 0. {
@@ -277,12 +277,9 @@ impl RateController {
         }
     }
 
-    /// The re-code ceiling of a key or inter frame (0 = off). Keys are
-    /// planned loans whose size the budget already bounds; inter frames
-    /// overflow through unplanned static refinement bursts, which a backend
-    /// may hold to a tighter ceiling (`rate.recode_overflow_inter`).
-    pub(super) fn recode_ceiling(&self, key: bool) -> f64 {
-        self.recode.ceiling(key, self.settings.config.strict_buffer)
+    /// The re-code ceiling (0 = off).
+    pub(super) fn recode_ceiling(&self) -> f64 {
+        self.recode.ceiling(self.settings.config.strict_buffer)
     }
 
     /// Nominal scheduled inter-frame budget (before any layer share).

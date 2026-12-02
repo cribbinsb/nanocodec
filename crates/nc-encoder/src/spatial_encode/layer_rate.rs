@@ -249,7 +249,7 @@ impl<B: CodecBackend> Encoder<B> {
             return LayerShare::WHOLE;
         }
         let sid = spatial.active_spatial_id;
-        let ceiling = spatial.recode_ceiling(rc_key);
+        let ceiling = spatial.recode_ceiling();
         let upper_inter_level = (sid + 1 < spatial.config.layers)
             .then(|| {
                 spatial

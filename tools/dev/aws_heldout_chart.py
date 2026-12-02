@@ -194,7 +194,7 @@ DECODE_CHECKS = 2
 #: strict keeps every frame, the first key included, inside the strict-CBR
 #: receiver's 1 s buffer (re-code at 1 buffer, keys capped at 1 buffer, a key's
 #: debt repaid within 1 s); nohold codes every input frame (no frame hold).
-STRICT_PARAMS = ("rate.recode_overflow=1", "rate.recode_overflow_inter=1",
+STRICT_PARAMS = ("rate.recode_overflow=1",
                  "rate.key_cap_buffer=1", "rate.key_repay_seconds=1")
 EXTRA_VARIANTS = {"strict": STRICT_PARAMS, "nohold": ("hold.enable=0",)}
 #: Our Default (medium) of every codec (nceval.plotted).

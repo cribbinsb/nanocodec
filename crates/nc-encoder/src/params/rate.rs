@@ -297,8 +297,6 @@ param_group! {
             "rate control: bits-versus-step slope the first re-code of a frame assumes (later ones measure it between the last two codings): higher re-codes less coarse, landing nearer its room on steep static bursts",
         recode_max: 2.0, [1.0, 4.0],
             "rate control: re-codes one frame may spend (rounded): more lands a burst nearer its room, at more codings of it",
-        recode_overflow_inter: 0.0, [0.0, 2.0],
-            "rate control: the re-code ceiling of inter frames, as a multiple of the buffer (0 = the main re-code ceiling): lower keeps static refinement bursts inside a strict-CBR receiver's buffer, at the refinement they would have bought",
         /// Off by default (`in_frame_rate.rs`).
         in_frame: 0.0, [0.0, 1.0],
             "rate control: steers the block quantizer superblock by superblock while a frame is coded, from its bits so far against a per-row prediction, so a frame that would pass the re-code ceiling lands inside it without a re-code (1 = on; backends with block QP syntax)",

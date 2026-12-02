@@ -894,39 +894,11 @@ fn drops_hold_the_target_rate_bucket_under_a_higher_peak() {
 }
 
 #[test]
-fn the_inter_ceiling_recodes_bursts_but_not_the_key() {
-    let mut r = controller_with(
-        300_000,
-        &[
-            ("rate.recode_overflow", 1.4),
-            ("rate.recode_overflow_inter", 1.1),
-            ("rate.startup_temporal_ref", 0.),
-        ],
-    );
-    // A long repayment phase, so the key's loan leaves the inter frames
-    // most of their budget.
-    r.period = 300;
-    let capacity = r.settings.capacity;
-    // A key at 1.2 buffers stays (only the 1.4 ceiling applies to keys).
-    r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-    assert_eq!(r.recode_quantizer((1.2 * capacity) as u64), None);
-    r.feedback((1.2 * capacity) as u64);
-    // The next inter frame may still take its drain, above the ceiling.
-    r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-    assert!(r.strict_room(false) >= r.uniform_budget());
-    assert_eq!(r.recode_quantizer(r.uniform_budget() as u64), None);
-    // A burst past 1.1 buffers is re-coded coarser.
-    let q = r.current;
-    let recoded = r.recode_quantizer((0.5 * capacity) as u64);
-    assert!(recoded.is_some_and(|coarser| coarser > q));
-}
-#[test]
 fn a_second_recode_at_a_repeated_step_is_not_sent_to_the_largest_quantizer() {
     let mut r = controller_with(
         300_000,
         &[
             ("rate.recode_overflow", 1.4),
-            ("rate.recode_overflow_inter", 1.1),
             ("rate.startup_temporal_ref", 0.),
         ],
     );
