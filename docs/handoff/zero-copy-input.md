@@ -103,12 +103,23 @@ Work in your own worktree from main; one codec per agent; land on identity.
 | HEVC | `840b48032` (54/54 identical) | SAO statistics of row r-1 are gathered in `filter_superblock_row(r)` and read luma and chroma of row r-1, and of row r on the last row. No whole-frame chroma pass. |
 | AV2 | "AV2 reads the coded source as &Source by block" (identical, all presets) | (1) Key-frame planner `intra_leaf_cost` (`block_coder/intra_search.rs`, with `key_plan_chroma` also chroma): its source DC reads the row above each transform block, so a block on a superblock's top row reads the last row of the superblock row above (luma, and chroma when planning chroma). (2) `filter_frame` is a whole-frame pass over all three planes: the CDEF strength search (`cdef.rs` `unit_errors`: 8x8 luma / 4x4 chroma units on sampled unit rows; luma runs scored up to 256 samples wide in one `block`, which would straddle a right edge strip) and the CCSO search (`ccso_search.rs` `class_sums`: one block per CCSO unit, 256 luma / 128 chroma square, larger than the 64/32 strip alignment, so it needs row reads or smaller blocks once strips exist). Bridged to shared helpers: `block_sse` (`node_trial.rs` `node_trial_terms`), `plane_error_ratio` (`filter_frame`). |
 | AV1 | (this step; all presets identical) | Per-block reads are `block` views of the block being coded. Outside the block: the key-frame planner's DC (`residual.rs` `intra_plane_cost`, from `intra_leaf_cost`) reads the source row above and column left of each node, luma and chroma, so a node at the top of superblock row r reads chroma of row r-1, and its one window (`dc_value_of_window`, x-1, y-1, n+1) straddles the right/bottom edge strip at the partial last superblock. Whole-plane `view()` reads (frame passes, at the last row or row 0): `cdef.rs` `choose_luma` (Y), `choose_chroma` (U, V), `search_sets` (Y, U, V: key CDEF sets), `picture_variance` (Y, `band_cdef` at row 0), `BandCdef::filter_band` (Y, the band's rows only, through a whole view), `restoration.rs` `search` (`visible_source`, Y, U, V); `band_cdef` runs `choose_chroma` over the whole frame's U/V from `filter_superblock_row(0)` when the UV search is on. Bridged to `&Picture`: `zero_vector_residual_is_zero` (`try_static_skip`), `block_sse_rect` (`node_trial_split_price`), `plane_error_ratio` and `nc_analysis` grain `NoiseStats::measure` (whole Y, U, V; `finish_filters`). |
+| H.264 | `d0e3afe5a` (54/54) | None outside the current superblock row; bridges only `block_sse` (`residual_rd.rs`, `backend/residual.rs`). |
+| VP9 | `d780ace97` (90/90) | `recon::source_dc` (key-frame partition planning, `intra_leaf_cost`) reads the source line above the block: the first line of a superblock row reads chroma of the row above. The frame-end `plane_error_ratio` (a whole-frame pass) is now summed row by row as the loop filter settles rows (`nc_encoder::PlaneErrorSums`, `Vp9Backend::measure_settled_error`): row r-1 in `filter_superblock_row(r)`, the last row with it. |
 
-So the NV12 chroma window handed to `filter_superblock_row(r)` covers superblock
-rows r-1 and r (`SourceInput::rows((r - 1) * 64..(r + 1) * 64)`, clipped at the
-picture's top and bottom): two superblock rows of chroma, still a small buffer,
-converted again for each filtered row. Per-block methods get the window of the
-row being coded.
+So the NV12 chroma windows 2b2 hands out are:
+
+- per-block methods while coding superblock row r: luma rows `r * 64 - 2..(r + 1) * 64`
+  (the row plus the one chroma line above it, for intra DC estimates);
+- `filter_superblock_row(r)`: rows `(r - 1) * 64..(r + 1) * 64` (SAO statistics and
+  the error ratio of the row the filter just settled);
+
+each clipped at the picture's top and bottom, converted again for each use: at most
+two superblock rows of chroma.
+
+A whole-frame measurement over the source (`plane_error_ratio`) is summed band by
+band as rows settle (`PlaneErrorSums`) rather than handed a whole frame: AV1 and AV2
+callers do the same where their filters settle rows; a whole-picture filter
+(`filter_frame`) is to be reported.
 
 ## Known engine reads to settle in 2b2
 

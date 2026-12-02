@@ -43,6 +43,9 @@ pub(super) struct LayerGrids {
     /// The current frame's ratio, committed by `commit_frame` (a recoded
     /// frame measures it again).
     pub(super) frame_chroma_error_ratio: Option<f64>,
+    /// The current frame's error sums, added row by row as the loop filter
+    /// settles them (`Vp9Backend::measure_settled_error`).
+    pub(super) error_sums: nc_encoder::PlaneErrorSums,
 }
 
 impl LayerGrids {
@@ -60,6 +63,7 @@ impl LayerGrids {
             contexts: EntropyContexts::new(mi_cols),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
+            error_sums: nc_encoder::PlaneErrorSums::default(),
         }
     }
 }

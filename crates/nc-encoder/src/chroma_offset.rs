@@ -21,7 +21,9 @@
 //!   weight in block decisions (AV2, VP9), where a weight only reshuffles
 //!   decisions at the frame's chroma step.
 
-use nc_common::{Picture, PlaneIndex};
+use core::ops::Range;
+
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Side of the blocks [`plane_error_ratio`] sums plane errors over.
@@ -125,41 +127,106 @@ pub fn adaptive_error_weight(gain: f32, error_ratio: f64) -> f64 {
 /// when chroma has no error to compare with.
 #[must_use]
 pub fn plane_error_ratio(dsp: &Dsp, source: &Picture, recon: &Picture) -> Option<f64> {
-    let mse = |plane| plane_mse(dsp, source, recon, plane);
-    let chroma = f64::midpoint(mse(PlaneIndex::U), mse(PlaneIndex::V));
-    (chroma > 0.0).then(|| mse(PlaneIndex::Y) / chroma)
+    let mut sums = PlaneErrorSums::default();
+    let rows = source.height().min(recon.height());
+    sums.add_rows(dsp, &Source::from(source), recon, 0..rows);
+    sums.ratio()
 }
 
-/// Mean squared error of `plane` over every [`ERROR_ROW_PERIOD`]-th row of
-/// whole [`ERROR_BLOCK`] blocks.
-fn plane_mse(dsp: &Dsp, source: &Picture, recon: &Picture, plane: PlaneIndex) -> f64 {
-    let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
-    let (source, recon) = (source.plane(plane).view(), recon.plane(plane).view());
-    let columns = source.width().min(recon.width()) / ERROR_BLOCK;
-    let rows = source.height().min(recon.height()) / ERROR_BLOCK;
-    let (mut sse, mut samples) = (0u64, 0u64);
-    for row in (0..rows).step_by(ERROR_ROW_PERIOD) {
-        for column in 0..columns {
-            let (x, y) = (column * ERROR_BLOCK, row * ERROR_BLOCK);
-            let source = source.sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK);
-            let recon = recon.sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK);
-            let (source, recon) = source
-                .zip(recon)
-                .expect("whole blocks lie inside the plane");
-            sse += u64::from(dsp.variance(size, &source, &recon).sse);
-            samples += (ERROR_BLOCK * ERROR_BLOCK) as u64;
+/// [`plane_error_ratio`] summed band by band: a row filter adds each band of
+/// luma rows once its lines settle (and the source's chroma window holds
+/// them), and reads the ratio after the last. Integer sums: the same ratio as
+/// the whole-frame measurement, from bands in any order that cover the
+/// frame once.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlaneErrorSums {
+    /// Per plane: squared error, samples.
+    planes: [(u64, u64); 3],
+}
+
+impl PlaneErrorSums {
+    /// Add the measured blocks of luma rows `rows` (the chroma rows they
+    /// cover): every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`]
+    /// blocks, each counted in the band holding its first line.
+    pub fn add_rows(
+        &mut self,
+        dsp: &Dsp,
+        source: &Source<'_>,
+        recon: &Picture,
+        rows: Range<usize>,
+    ) {
+        let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
+        for (plane, sums) in PlaneIndex::ALL.into_iter().zip(&mut self.planes) {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let band = rows.start >> shift..rows.end >> shift;
+            let (source, recon) = (source.plane(plane), recon.plane(plane).view());
+            let columns = source.width().min(recon.width()) / ERROR_BLOCK;
+            let block_rows = source.height().min(recon.height()) / ERROR_BLOCK;
+            let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
+            for row in (first..block_rows).step_by(ERROR_ROW_PERIOD) {
+                let y = row * ERROR_BLOCK;
+                if y >= band.end {
+                    break;
+                }
+                for x in (0..columns).map(|column| column * ERROR_BLOCK) {
+                    let recon = recon
+                        .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
+                        .expect("whole blocks lie inside the plane");
+                    let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
+                    sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
+                    sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
+                }
+            }
         }
     }
-    if samples == 0 {
-        0.0
-    } else {
-        sse as f64 / samples as f64
+
+    /// `MSE_Y / MSE_C` of the rows added, or `None` when chroma has no
+    /// error to compare with.
+    #[must_use]
+    pub fn ratio(&self) -> Option<f64> {
+        let mse = |(sse, samples): (u64, u64)| {
+            if samples == 0 {
+                0.0
+            } else {
+                sse as f64 / samples as f64
+            }
+        };
+        let [luma, cb, cr] = self.planes.map(mse);
+        let chroma = f64::midpoint(cb, cr);
+        (chroma > 0.0).then(|| luma / chroma)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bands_sum_to_the_whole_frame_ratio() {
+        let (width, height) = (96, 200);
+        let mut source = Picture::new(width, height, 0).unwrap();
+        let mut recon = Picture::new(width, height, 0).unwrap();
+        for (k, plane) in PlaneIndex::ALL.into_iter().enumerate() {
+            let (mut s, mut r) = (
+                source.plane_mut(plane).view_mut(),
+                recon.plane_mut(plane).view_mut(),
+            );
+            for y in 0..s.height() {
+                for x in 0..s.width() {
+                    s.row_mut(y)[x] = ((x * 3 + y * 5 + k) % 200) as u8;
+                    r.row_mut(y)[x] = ((x * 7 + y * 2 + k * 3) % 180) as u8;
+                }
+            }
+        }
+        let dsp = Dsp::new();
+        let whole = plane_error_ratio(&dsp, &source, &recon).unwrap();
+        let mut sums = PlaneErrorSums::default();
+        let view = Source::from(&source);
+        for first in (0..height).step_by(64).rev() {
+            sums.add_rows(&dsp, &view, &recon, first..(first + 64).min(height));
+        }
+        assert_eq!(sums.ratio(), Some(whole));
+    }
 
     #[test]
     fn coarse_extra_ramps_between_start_and_end() {

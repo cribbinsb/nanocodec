@@ -1102,11 +1102,9 @@ impl CodecBackend for Vp9Backend {
     fn filter_superblock_row(&mut self, source: &Source<'_>, recon: &mut Picture, row: usize) {
         let grid = &self.grids.grid;
         loopfilter::apply_row(&self.dsp, recon, grid, &self.header, row);
-        // The error ratio measures the filtered frame: after its last row.
         let last = (row + 1) * MI_PER_SUPERBLOCK >= grid.rows;
-        if last && self.measures_chroma_error_ratio() && !self.lossless {
-            self.grids.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, nc_encoder::source_picture(source), recon);
+        if self.measures_chroma_error_ratio() && !self.lossless {
+            self.measure_settled_error(source, recon, row, last);
         }
     }
 
@@ -1194,6 +1192,35 @@ impl CodecBackend for Vp9Backend {
                 std::mem::swap(previous, &mut self.grids.grid);
             }
             previous => *previous = Some(self.grids.grid.clone()),
+        }
+    }
+}
+
+impl Vp9Backend {
+    /// The chroma error ratio of the filtered frame, summed as its rows
+    /// settle rather than re-reading the whole frame after the last: row
+    /// `row`'s loop filter changes the row above (`loopfilter::REACH_ABOVE`),
+    /// so that row is final now, and the last row once it is filtered. The
+    /// source's NV12 chroma window then only needs those two rows
+    /// (docs/handoff/zero-copy-input.md). Integer sums: the same ratio.
+    fn measure_settled_error(
+        &mut self,
+        source: &Source<'_>,
+        recon: &Picture,
+        row: usize,
+        last: bool,
+    ) {
+        let lines = 1usize << SUPERBLOCK_LOG2;
+        let band = |row: usize| row * lines..(row + 1) * lines;
+        let sums = &mut self.grids.error_sums;
+        if row == 0 {
+            *sums = nc_encoder::PlaneErrorSums::default();
+        } else {
+            sums.add_rows(&self.dsp, source, recon, band(row - 1));
+        }
+        if last {
+            sums.add_rows(&self.dsp, source, recon, band(row));
+            self.grids.frame_chroma_error_ratio = sums.ratio();
         }
     }
 }
