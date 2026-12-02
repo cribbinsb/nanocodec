@@ -337,8 +337,6 @@ mod tests {
         // Fast keeps regular interpolation when the Default adopted
         // switchable filters (2026-12-01); the Default's gate value stays.
         expected.set("av1.interp_switchable", 0.0);
-        // Fast keeps analysis on the source frame when the Default adopted
-        // analysis on the reconstruction (2026-12-01; not yet screened).
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
