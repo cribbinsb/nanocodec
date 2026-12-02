@@ -23,6 +23,13 @@
 //! out (H.264: pricing all three planes cost 2-4 % more instructions for
 //! 0.2-0.3 points of J): the coder still runs them on the candidate that
 //! wins.
+//!
+//! The intra screen is VVC's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): the four modes
+//! are predicted together from one gathering of the references, per
+//! transform unit (`intra::predictions_into`); a predictor called per mode
+//! would gather them four times. Its choice is the same rule: the least
+//! whole-CU squared error, the first of equals.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;

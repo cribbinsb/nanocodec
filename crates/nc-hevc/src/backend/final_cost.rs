@@ -27,6 +27,12 @@
 //! left out (H.264: pricing all three planes cost 2-4 % more instructions
 //! for 0.2-0.3 points of J): the coder still runs them on the candidate
 //! that wins.
+//!
+//! The intra screen is HEVC's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): the mode is
+//! chosen on the CU's first transform block alone, not on the error it
+//! reports (the winner's, summed over every transform block), so a 64x64
+//! CU's choice differs from a whole-block minimum.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::BlockSize;

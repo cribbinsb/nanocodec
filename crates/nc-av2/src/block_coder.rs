@@ -661,8 +661,7 @@ pub(crate) struct BlockCoder {
     tx_reconstruction: Vec<u8>,
     /// The final decision stage's last intra screen: the winner's luma
     /// prediction and the block it predicts.
-    final_intra: Vec<u8>,
-    final_intra_block: Option<((usize, usize), usize)>,
+    final_intra: nc_encoder::IntraScreen,
     /// Levels of one ranked intra candidate's transform.
     rank_levels: Vec<i32>,
     ranked_luma: RankedLuma,
@@ -780,8 +779,7 @@ impl BlockCoder {
             type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
-            final_intra: Vec::new(),
-            final_intra_block: None,
+            final_intra: nc_encoder::IntraScreen::default(),
             rank_levels: Vec::new(),
             ranked_luma: RankedLuma::default(),
             pool: Vec::new(),

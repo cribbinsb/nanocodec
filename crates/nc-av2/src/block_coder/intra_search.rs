@@ -20,7 +20,7 @@ use crate::{coeff, interp_filter, intra_edges, intra_modes, tx_partition};
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
-use nc_encoder::{PsyRd, with_neighbours};
+use nc_encoder::{Block, PsyRd, with_neighbours};
 
 impl BlockCoder {
     /// The chroma-from-luma flag's context of an intra block, where the
@@ -583,35 +583,6 @@ impl BlockCoder {
             .collect()
     }
 
-    /// `mode`'s luma prediction of the block from `recon` as one transform
-    /// (the unsplit layout) into `tx_prediction`.
-    fn predict_intra_luma(
-        &mut self,
-        recon: &Picture,
-        (x, y): (usize, usize),
-        size: usize,
-        mode: Mode,
-    ) {
-        let tx = Layout::lossy(size.ilog2(), false).tx(LUMA);
-        let side = tx.width();
-        let target = IntraTarget {
-            plane: LUMA,
-            block: (x, y),
-            block_size: size,
-            tx: (x, y),
-            side,
-        };
-        intra_edges::predict(
-            recon.plane(PlaneIndex::Y),
-            &self.state,
-            target,
-            mode,
-            &self.quantizer.dsp,
-            &mut self.edges,
-            &mut self.tx_prediction[..side * side],
-        );
-    }
-
     /// The reconstruction's squared error and the estimated coefficient
     /// bits of coding the luma prediction in `tx_prediction` of the block
     /// (inter or intra: `is_inter`) as one DCT of the unsplit layout, under
@@ -677,7 +648,8 @@ impl BlockCoder {
     /// The final decision stage's intra screen of the block
     /// (`CodecBackend::final_intra_screen`): the luma squared error of the
     /// best of [`FINAL_SCREEN_MODES`], each predicted from `recon` as one
-    /// transform. The winner's prediction is kept for
+    /// transform (the unsplit layout), by the engine's screen
+    /// (`nc_encoder::IntraScreen`). The winner's prediction is kept for
     /// [`Self::final_luma_cost`].
     pub fn final_intra_screen(
         &mut self,
@@ -685,27 +657,25 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
     ) -> u64 {
-        let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
-        let area = side * side;
-        let mut best = u64::MAX;
-        for mode in FINAL_SCREEN_MODES {
-            self.predict_intra_luma(recon, (x, y), size, mode);
-            let error = sse(
-                &self.quantizer.dsp,
-                source,
-                PlaneIndex::Y,
-                (x, y),
-                side,
-                &self.tx_prediction[..area],
-            );
-            if error < best {
-                best = error;
-                self.final_intra.clear();
-                self.final_intra
-                    .extend_from_slice(&self.tx_prediction[..area]);
-            }
-        }
-        self.final_intra_block = Some(((x, y), size));
+        let target = IntraTarget {
+            plane: LUMA,
+            block: (x, y),
+            block_size: size,
+            tx: (x, y),
+            side: Layout::lossy(size.ilog2(), false).tx(LUMA).width(),
+        };
+        let (dsp, state, edges) = (&self.quantizer.dsp, &self.state, &mut self.edges);
+        let (_, best) = self.final_intra.screen(
+            dsp,
+            source,
+            &screened_block((x, y), size),
+            FINAL_SCREEN_MODES.len(),
+            |mode, out| {
+                let plane = recon.plane(PlaneIndex::Y);
+                let mode = FINAL_SCREEN_MODES[mode];
+                intra_edges::predict(plane, state, target, mode, dsp, edges, out);
+            },
+        );
         best
     }
 
@@ -748,10 +718,8 @@ impl BlockCoder {
                 self.tx_prediction[..area].copy_from_slice(&self.prediction[LUMA][..area]);
             }
         } else {
-            if self.final_intra_block != Some(((x, y), size)) {
-                return None;
-            }
-            self.tx_prediction[..area].copy_from_slice(&self.final_intra[..area]);
+            let (_, screened) = self.final_intra.winner(&screened_block((x, y), size))?;
+            self.tx_prediction[..area].copy_from_slice(&screened[..area]);
         }
         let (distortion, bits, stats) =
             self.tx_prediction_cost(source, (x, y), size, inter.is_some());
@@ -901,4 +869,10 @@ impl BlockCoder {
             _ => TxType::DctDct,
         }
     }
+}
+
+/// The square block at `position` of side `size`, as the engine's intra
+/// screen (`nc_encoder::IntraScreen`) keys its winner.
+fn screened_block((x, y): (usize, usize), size: usize) -> Block {
+    Block::square(x, y, size.ilog2() as u8)
 }
