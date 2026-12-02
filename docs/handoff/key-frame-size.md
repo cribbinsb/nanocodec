@@ -1154,6 +1154,19 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   source. The 36 then lose depth to the superblock mean (-12.5 planned, -8.6 applied at Fast).
   The still runs the reuse term reads (persistence of the source) need the source's own change,
   not the change against the reconstruction.
+- **Fixed (eaf5efab7, 12-02):** the still tracker also keeps runs from the source's own change
+  when matching against the reconstruction (`StillMap::source`, `StillMap::persistence`), and the
+  reuse term reads those. `static_recovery` 13/13 again. Only AV1 fast and medium streams change
+  (`preset_identity`). Long-window fast loop at AV1 medium (ranking): 1/150 +0.36 [-0.68, +1.78],
+  1/300 -0.25 [-0.96, +0.74], mean +0.05; periodic keys x0.88 / x0.86. Landed as a correctness fix;
+  the local adoption screens at AV1 medium and fast follow.
+- **Superblock pooling over the refined cells only: built, not landed.** Pooling the reuse offsets
+  of a quantizer square over the cells that carry one (`Pool::Carried` in `aq.rs`) fails
+  `h264_layered_streams_recover_at_the_next_base_frame` (frame 20: 42.69 against 45.41 dB, bound
+  2.5); every other recovery test passes. Not yet understood (in layered H.264, held cells'
+  positive offsets and refined cells' negative ones share 16x16 squares, and the carried mean
+  weighs them differently). Parked as
+  `~/nanocodec-data/scratch/key-policy/reuse-pool-carried.patch`.
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
