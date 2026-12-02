@@ -51,7 +51,7 @@ light.planner.depth_removal_min_quantizer = 0
 # static key pulse -1.37 dB. (Earlier: QP cadence 1.4, J_real TRAIN -1.9%.)
 nonbase.vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609
-rate.aq_strength = 0.000301923024994135
+rate.aq_strength = 0
 nonbase.vp9.tx_search_min_levels = 5
 nonbase.vp9.lambda_per_step_squared = 0.09828267012310973
 light.planner.lambda_scale = 1.972212232891943
