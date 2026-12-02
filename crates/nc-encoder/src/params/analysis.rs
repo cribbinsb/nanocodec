@@ -16,8 +16,8 @@ param_group! {
             "1 refines the quarter-resolution HME vector at half resolution before the full-pel window; 0 is faster",
         mixed_motion: 1.0, [0.0, 1.0],
             "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
-        // Off by default; H.264 medium to slower set 4 (docs/handoff/hierarchical-p.md
-        // "Quadrant search"). The other codecs wait for their screens.
+        // Off by default; H.264 and AV1 medium to slower set 4 (docs/handoff/
+        // hierarchical-p.md "Quadrant search"). The other codecs wait for their screens.
         quadrant_min_sad_per_pixel: 0.0, [0.0, 64.0],
             "each 32x32 quadrant of a searched superblock whose best SAD per pixel after the full-pel window is at least this searches its own vector at half resolution (±16 x ±8 luma), tried as an extra full-pel position (0 = off; needs `hme_level1`): finds movers over part of a superblock, at more motion search",
         // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);

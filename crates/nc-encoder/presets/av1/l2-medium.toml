@@ -84,3 +84,6 @@ planner.fine_floor_camera = 0
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
 av1.interp_switchable = 0
+# The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
+# until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0

@@ -295,3 +295,6 @@ av1.interp_switchable = 0
 # so do the slow rungs, where the CPU saving is worth less than the quality it costs:
 # slow +1.06 [+0.21, +1.92] (dJ +1.38 %), slower +1.17 [+0.20, +2.18] (dJ +1.78 %).
 analysis.recon_reference = 0
+# The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
+# until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0
