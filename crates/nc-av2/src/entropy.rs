@@ -257,17 +257,22 @@ impl<const N: usize> Cdf<N> {
     }
 
     /// The entries below the coded symbol move towards the top and the
-    /// others towards 0: two loops without a per-entry test (SVT-AV1
-    /// `update_cdf`).
+    /// others towards 0 (SVT-AV1 `update_cdf`). One fixed-length pass with
+    /// a per-entry select rather than two loops split at the symbol: the
+    /// alphabet size is a constant, so the pass vectorises without a
+    /// remainder loop.
+    #[inline]
     fn adapt(&mut self, symbol: usize) {
         let interval = usize::from(self.count > 15) + usize::from(self.count > 31);
         let rate = 2 + self.rate_offsets[interval];
-        let (below, rest) = self.inverse[..N - 1].split_at_mut(symbol);
-        for value in below {
-            *value += ((TOP - u32::from(*value)) >> rate) as u16;
-        }
-        for value in rest {
-            *value -= *value >> rate;
+        for (index, value) in self.inverse[..N - 1].iter_mut().enumerate() {
+            let v = u32::from(*value);
+            // Both arms stay within 0..=TOP, a 15-bit inverse CDF value.
+            *value = if index < symbol {
+                v + ((TOP - v) >> rate)
+            } else {
+                v - (v >> rate)
+            } as u16;
         }
         self.count = (self.count + 1).min(32);
     }
