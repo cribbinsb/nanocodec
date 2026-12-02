@@ -166,3 +166,45 @@ to confirm). Not adopted; the params stay registered for the preset search.
 3. The frame-level still fraction separates static from crowd/lowlight/pan
    with little margin (0.5 vs up to 0.49); MEVA hospital (noisy source)
    reads 0.05-0.11 because the noise estimate is low there.
+
+## Against the reconstruction at HEVC (parked 2026-12-02)
+
+`analysis.recon_reference=1` is on for AV1 fast and medium only. At HEVC medium every
+variant tried lost on the 12-clip fast loop (`nceval.quick --local --fast-loop`; score =
+dJ + 0.106 dCPU):
+
+| static floor | dJ | dCPU | score |
+|---|---|---|---|
+| 0.15 x step (AV1's) | +0.44 % | +2.14 % | +0.66 [-0.43, +2.31] |
+| 0.3 x step | +1.19 % | -4.55 % | +0.71 [-0.38, +2.32] |
+| 1.0 x luma RMS coding error | +0.27 % | +3.41 % | +0.63 [-0.55, +2.43] |
+| 1.5 x luma RMS coding error | +0.63 % | -3.39 % | +0.28 [-0.68, +1.63] |
+
+What is known:
+
+- The step is already one codec-correct definition (`sample_step`: orthonormal-coefficient
+  step for every codec); the static floor is not "scaled for AV1". At matched rates HEVC
+  leaves 1.2-1.4x AV1's luma error per step, so at 0.15 x step HEVC counts far fewer blocks
+  static against the reconstruction (meva 0.51 vs AV1 0.79, source 0.88) and the planner's
+  never-split-static rule stops firing: leaves +78 % (meva), +140 % (chirla). That is the CPU
+  loss (static-camera clips: meva +21.6 %, chirla +19.4 %).
+- An error-relative floor (branch `work/recon-error`, ad257482c) equalises the static share
+  across codecs (1.5: HEVC/AV1 0.956/0.977 chirla, 0.977/0.980 meva) and turns CPU negative,
+  but HEVC still loses quality, almost all on `pool_meva_school_g336` (dJ +6.7..+7.9 % in every
+  arm; without it the 1.5 arm is about +0.07 %). At CBR 1200 recon-off P frames keep refining
+  the still scene from about frame 65 (36-39 dB); recon-on frames stay at 34.8-35.6 dB
+  (35.81 -> 35.17 dB over 150 f).
+- The planner's never-split rule means "residual quantises to zero": a step quantity. Floors
+  clamp at `STATIC_MAX_SAD_PER_PIXEL` (10 SAD/px), so 0.3 x step is capped from HEVC QP ~35.
+- Still detector ruled out: branch `work/recon-static` (d93f8ee07, 4c113e8af; also carries the
+  H.264 agent's `decision.recon_source_static_skip`, default off) makes the still detector also
+  require the block's own source change to be static. Meva CBR 1200 still share fell to
+  0.02-0.14 (recon off 0.45) with leaves back at recon-off levels at 0.3 x step (541 vs 526),
+  yet PSNR stayed 35.19-35.31 dB vs 35.81. Neither still share nor partition depth explains it.
+- A per-block source-moment static test (|d sum|, |d sd|) was checked and dropped: at the
+  thresholds that match the SAD static share it called 20-40 % of moving blocks static (chad,
+  meva, drone).
+- Untested readers that differ from the source path: the reference-error correction
+  (`recon_error_step`: first-key refinement, base MC concentration, persistence) and the
+  search vectors/SADs measured against the reconstruction. Next step if resumed: meva CBR
+  1200 with `recon_error_step` 0 vs 0.15, then per-frame QP/residual on frames 65-125.
