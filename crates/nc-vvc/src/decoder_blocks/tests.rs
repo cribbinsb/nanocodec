@@ -90,7 +90,10 @@ fn fingerprint(hash: &mut u64, values: impl IntoIterator<Item = i32>) {
 }
 
 fn corruptions(rbsp: &[u8], s: &Sequence, p: &PictureParameters, header: &SliceHeader) {
-    for end in (header.payload_offset..rbsp.len() - 2).step_by(97) {
+    for end in (header.payload_offset..rbsp.len())
+        .step_by(97)
+        .chain([rbsp.len() - 1])
+    {
         assert!(
             parse(&rbsp[..end], s, p, header).is_err(),
             "accepted truncated slice at {end}"

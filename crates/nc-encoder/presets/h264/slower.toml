@@ -77,3 +77,11 @@ decision.subpel_seed_shift_zero_mv = 0
 # 62 clips, c8i and c8g timed): -0.13, upper bound +0.05.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+
+# Disposable frames' cheap settings: medium's (DEFAULT_PARAMS, 2026-12-02) pinned
+# off here (Slower's local screen did not improve: score +0.23 over 16 clips).
+decision.nonbase_disposable_only = 0
+nonbase.decision.subpel_half_only = 0
+nonbase.analysis.window_half_width = 4
+nonbase.decision.intra_gate_variance = 16
+nonbase.h264.inter_zero_luma_scale = 1

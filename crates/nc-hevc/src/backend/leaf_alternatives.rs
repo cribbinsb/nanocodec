@@ -13,7 +13,7 @@
 //! The transform tree is already decided by coded cost
 //! (`intra.rs` `code_luma_tree`), so there is no transform axis.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::{Block, IntraChoice};
 
 use super::{HevcBackend, SliceKind};
@@ -28,7 +28,7 @@ impl HevcBackend {
     pub(super) fn key_intra_alternatives(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> IntraChoice {
         // The last CU's ranking buffer is reused.

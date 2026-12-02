@@ -619,7 +619,7 @@ fn changing_chroma_offsets_roundtrip_and_match_frame_headers() {
         encoder.encode_block(
             &block,
             &BlockDecision::new(PredictionMode::IntraDc),
-            &input,
+            &nc_common::Source::from(&input),
             previous.as_ref(),
             &mut expected,
         );
@@ -736,7 +736,7 @@ fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
         encoder.encode_block(
             &block,
             &BlockDecision::new(PredictionMode::IntraDc),
-            &input,
+            &nc_common::Source::from(&input),
             None,
             &mut expected,
         );
@@ -989,7 +989,7 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
         encoder.encode_block(
             &sb,
             &decision(whole),
-            &input,
+            &nc_common::Source::from(&input),
             previous.as_ref(),
             &mut expected,
         );
@@ -1005,14 +1005,18 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
             encoder.encode_block(
                 &leaf,
                 &decision(offset),
-                &input,
+                &nc_common::Source::from(&input),
                 previous.as_ref(),
                 &mut expected,
             );
         }
         // Deblocking reaches transform edges inside the blocks.
         for row in 0..expected.height().div_ceil(64) {
-            encoder.filter_superblock_row(&input, &mut expected, row);
+            encoder.filter_superblock_row(
+                &mut nc_common::SourceFetch::whole(nc_common::Source::from(&input)),
+                &mut expected,
+                row,
+            );
         }
         let packet = encoder.end_frame();
         encoder.commit_frame();
@@ -1176,7 +1180,7 @@ fn coded_size_switches_without_keys_decode_exactly() {
             64,
             &[("layers.adaptive", 0.0), ("debug.recode_identity", 1.0)],
         ),
-        (136, 72, &[("av1.still_skip", 1.0)]),
+        (136, 72, &[("decision.static_skip", 1.0)]),
     ];
     for (case, &(width, height, params)) in cases.iter().enumerate() {
         let mut cfg = config(width, height, 120, 4);

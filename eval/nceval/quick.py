@@ -1,16 +1,19 @@
 """The adoption screen: benchmark runs of base against candidate, on warm pools, sized to decide.
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
-        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
+        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--both-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
-        [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
-        [--local [--timing-cpus 14,15] [--instruction-workers 4]]
+        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop] [--long-window]] [--json OUT]
+        [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one adoption path for a stream-changing change (owner, 2026-11-28: a dev screen IS a
 benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
 `tools/bench/devscreen.py screen`, the benchmark's own tools in a small configuration:
 
+  - `--both-param NAME=V` runs on both sides (with `--base-commit`, both builds); `--param`,
+    `--arm` and plan values run on the candidate only. A `--base-commit` screen prints each
+    arm's two sides in its header and records them in the result (`"sides"`).
   - each arm (--preset with --param, every --arm, every --plan entry) is the rung's
     benchmark family on the day's draw of the dev pool (one clip per source family, the
     pool's class mix, never a sealed or held-out clip), the full CBR ladder under the
@@ -28,10 +31,20 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh
     confirmation of a bundle, or of a day's net progress, against the winner's curse.
   - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
-    for ranking ideas only, never an adoption.
+    for ranking ideas only, never an adoption. Its CPU is instructions by default (owner,
+    2026-12-02: fast loops queued 30+ min on the two timing cores): every job coded untimed
+    under `perf stat -e instructions:u`, `--instruction-workers` (default 8) at once on this
+    PC's general cores, never a timing core and never under the timing lock; it
+    is free and labelled "CPU = instructions". `--timed-fast-loop` times it instead (with
+    `--local` on the timing cores, else on the paid chips).
+  - `--fast-loop --long-window` (tools/bench/longwindow.py) ranks key and rate-control ideas on
+    long windows: the fixed long set, each arm at both key shares (1/150 on 600 frames, 1/300
+    on 900), judged on that window, with a key report (first and periodic keys' bytes and
+    quality from the same points' every-frame scores). The one way to measure long windows: a
+    private window scorer is forbidden (owner, 2026-12-02). Ranking only.
   - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
     chips) runs the same draw, plan, scoring and rule with one series, `pc`: every encode timed
-    on this PC's reserved timing cores, scored on its GPU, and a matched subset's callgrind
+    on this PC's reserved timing cores, scored on its GPU, and a matched subset's perf
     instruction counts checking the times (`tools/bench/localscreen.py`); a gap between the two
     gives "NO VERDICT (paid screen required)". It costs nothing. SIMD kernels, ISA dispatch,
     memory-bound changes and milestone confirmations stay on the paid chips
@@ -44,7 +57,8 @@ them as the screen would (`devscreen.py judge`; an adoption screen goes on to it
 
 Each arm is one lever-ledger row (quality and both chips' CPU; level "devscreen" for an
 adoption screen, "devscreen-fastloop" for a ranking; "devscreen-local" and
-"devscreen-local-fastloop" with the PC's CPU for --local). The packed, untimed screen this replaced
+"devscreen-local-fastloop" with the PC's CPU for --local; "devscreen-local-fastloop-instr" for
+the instruction fast loop, its CPU field the instruction change). The packed, untimed screen this replaced
 and its opt-in CPU step (--cpu-plan, --cpu-summary) are retired: their options are refused
 with this pointer.
 """
@@ -65,6 +79,13 @@ DEVSCREEN = REPO / "tools" / "bench" / "devscreen.py"
 LEVEL, FAST_LOOP_LEVEL = "devscreen", "devscreen-fastloop"
 #: A local screen's rows (one series, this PC): adoption and ranking.
 LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL = "devscreen-local", "devscreen-local-fastloop"
+#: The instruction fast loop's rows (CPU = instructions, ranking only).
+INSTRUCTION_FAST_LOOP_LEVEL = "devscreen-local-fastloop-instr"
+#: A long-window fast loop's rows (one per key share; tools/bench/longwindow.py): its level is
+#: the fast loop's with this suffix, its draw the long set and the share.
+LONG_WINDOW_SUFFIX = "-long"
+INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: perf instructions:u of every "
+                       "encode over the ladder on the PC (ranking only, never an adoption)")
 #: The screen's verdicts (nceval.adoption's).
 IMPROVES, DOES_NOT, NO_VERDICT = adoption.IMPROVES, adoption.DOES_NOT, adoption.NO_VERDICT
 #: How each chip's CPU change is recorded in the ledger.
@@ -133,12 +154,19 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             cpu["x86_how"] += f"; instruction check: {check.get('reason', 'none')}"
             cpu["jetson_how"] = LOCAL_ARM_HOW
         levels = (LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL) if local else (LEVEL, FAST_LOOP_LEVEL)
+        if arm.get("cpu_measure") == "instructions":  # devscreen.CPU_INSTRUCTIONS
+            cpu["x86_how"] = INSTRUCTION_CPU_HOW
+            levels = (None, INSTRUCTION_FAST_LOOP_LEVEL)
+        level = levels[0] if draw else levels[1]
+        draw_name = f"adoption:{draw['seed']}" if draw else "dev-screen"
+        if arm.get("key_period"):  # tools/bench/longwindow.py
+            level += LONG_WINDOW_SUFFIX
+            draw_name = f"dev-long:1/{arm['key_period']}"
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),
             overrides=levers.pairs_to_dict(arm["params"]), rate="cbr",
-            level=levels[0] if draw else levels[1],
-            draw=f"adoption:{draw['seed']}" if draw else "dev-screen", n=quality["clips"],
+            level=level, draw=draw_name, n=quality["clips"],
             j=quality["dj_pct"],
             guards=[f"look: {f['clip']} dJ {f['dj_pct']:+.1f} %" for f in flags] if draw
             else None,
@@ -150,7 +178,7 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> None:
     """Every option but --json goes to `devscreen.py screen` as given (its --help lists them:
-    --preset with --param, repeated --arm RUNG:NAME=V,..., --plan, --base-param, --commit,
+    --preset with --param, repeated --arm RUNG:NAME=V,..., --plan, --both-param, --commit,
     --base-commit, the pool's options)."""
     argv = list(argv if argv is not None else sys.argv[1:])
     refuse_retired(argv)

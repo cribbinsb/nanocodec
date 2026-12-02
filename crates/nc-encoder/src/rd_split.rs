@@ -29,8 +29,7 @@
 //!   leaf at most `rd_split_shallower` levels above the planned leaves;
 //!   the backend's rectangular shapes where a leaf is tried
 //!   (`rd_split_shapes`: everywhere, only at the plan's leaves, or only the
-//!   planned shape), where the motion search separates their parts
-//!   (`rd_split_shape_gate`, the planner's `rect_motion_gate` test);
+//!   planned shape);
 //! - static nodes (pre-analysis) and nodes the planner may not change
 //!   (the picture edge) keep the plan's choice;
 //! - when the planned leaf codes as a skip CU, nothing smaller is tried
@@ -56,9 +55,10 @@
 //!   (docs/handoff/rd-split-gate.md; fixed QP, quick draw, against the
 //!   Default without the search): HEVC Default the full search J -5.4 % at
 //!   +86 % P instructions, the gate -1 / -1 -4.2 % at +40 %; AV1 -4.7 % /
-//!   +128 % and -3.5 % / +61 %; VVC +77 % and +40 % P instructions. The gate
-//!   reads leaves the gated search coded itself, so `rd_split_context_period`
-//!   searches one superblock in that many without it.
+//!   +128 % and -3.5 % / +61 %; VVC +77 % and +40 % P instructions. (A
+//!   refresh rotation searching one superblock in N ungated, so a size the
+//!   gate keeps agreeing with is re-checked, was rejected 2026-11-21 and
+//!   removed 2026-12-02: docs/analysis/param-purge-2026-12-02.md.)
 //!
 //! Key frames (`planner.key_rd_split`): the same search around the key
 //! plan (`key_plan.rs`), whose leaf cost predicts DC from the source and
@@ -125,13 +125,14 @@
 //! (docs/analysis/intra-cheap-2026-11-21.md).
 
 use super::leaf_rd::LeafSearch;
-use super::{Encoder, FrameInputs, FramePictures, search_vector};
+use super::search_seeds::search_vector;
+use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::labels;
 use crate::params::PlannerParams;
 use crate::partition::Block;
-use crate::partition_plan::{Partition, motion_separates};
+use crate::partition_plan::Partition;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 use crate::shape_gradient::DirectionalActivity;
 use crate::stop_inputs::StopEvidence;
@@ -144,7 +145,7 @@ use gates::{
     SHIFT_RESIDUAL_LEVELS, SHIFT_SIZE_ORIGIN,
 };
 use label_dump::candidate_tree;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
 
 // `rd_split` is loaded by `#[path]` from encoder.rs, so its children are found by path too.
@@ -166,7 +167,6 @@ struct RdSplit {
     deeper: u8,
     shallower: u8,
     shapes: ShapeReach,
-    shape_gate: f32,
     /// `planner.key_rd_shape_gradient` on key frames (0: off; inter: 0).
     shape_gradient: f32,
     /// `planner.key_rd_shape_min_cost` on key frames (0: off; inter: 0).
@@ -272,7 +272,6 @@ impl RdSplit {
                 1 => ShapeReach::PlannedLeaves,
                 _ => ShapeReach::Leaves,
             },
-            shape_gate: params.rd_split_shape_gate,
             shape_gradient: 0.0,
             shape_min_cost: 0.0,
             skip_exit: params.rd_split_skip_exit >= 0.5,
@@ -289,7 +288,6 @@ impl RdSplit {
             context: (params.rd_split_context >= 0.5).then(|| ContextGate {
                 deepen: params.rd_split_deepen_context.round() as i8,
                 merge: params.rd_split_merge_context.round() as i8,
-                period: params.rd_split_context_period.round() as u64,
                 shift: ContextShift::of(params),
             }),
             min_log2: params.inter_min_log2.round() as u8,
@@ -317,7 +315,6 @@ impl RdSplit {
                 (true, false) => ShapeReach::PlannedLeaves,
                 (true, true) => ShapeReach::Leaves,
             },
-            shape_gate: 0.0,
             shape_gradient: params.key_rd_shape_gradient,
             shape_min_cost: params.key_rd_shape_min_cost,
             skip_exit: false,
@@ -382,7 +379,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.depths.hold();
                 None
             }
-            rd => rd.map(|rd| self.refreshed(rd, &sb)),
+            rd => rd,
         };
         match (plan, rd) {
             (Some(plan), Some(rd))
@@ -490,24 +487,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.next_index
             .saturating_sub(1)
             .is_multiple_of(rd.frame_period)
-    }
-
-    /// `rd` for superblock `sb`: without the context gate on the
-    /// superblocks its refresh rotation re-checks this frame
-    /// (`planner.rd_split_context_period`). What it costs: an ungated
-    /// search on one superblock in `period`. Why: the gate reads leaves the
-    /// gated search itself coded, so a size it keeps agreeing with would
-    /// otherwise never be re-checked.
-    fn refreshed(&self, mut rd: RdSplit, sb: &Block) -> RdSplit {
-        if let Some(gate) = rd.context.filter(|gate| gate.period > 0) {
-            let log2 = sb.log2_size();
-            let columns = self.layer.coded_width.div_ceil(1 << log2);
-            let index = (sb.y >> log2) * columns + (sb.x >> log2);
-            if (index as u64 + self.depths.frames()).is_multiple_of(gate.period) {
-                rd.context = None;
-            }
-        }
-        rd
     }
 
     /// Code node `node` (`frame`: its inter inputs, `None` on a key frame)
@@ -795,7 +774,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        (frame, source): (Option<&FrameInputs<'_>>, &Picture),
+        (frame, source): (Option<&FrameInputs<'_>>, &Source<'_>),
         rd: RdSplit,
     ) -> Candidates {
         let log2 = node.log2_size();
@@ -864,23 +843,14 @@ impl<B: CodecBackend> Encoder<B> {
             ShapeReach::Leaves => leaf,
         };
         // The backend declares its rectangles (`CodecBackend::
-        // RECTANGULAR_LEAVES`); on inter frames the motion gate may keep
-        // them out, key frames (`planner.key_rd_shapes`) try them all.
+        // RECTANGULAR_LEAVES`); key frames may keep out the shapes across
+        // the block's texture (`planner.key_rd_shape_gradient`).
         if shapes && B::RECTANGULAR_LEAVES {
             let activity = (rd.shape_gradient > 0.0).then(|| DirectionalActivity::of(source, node));
             for shape in self.legal_shapes(node).iter() {
-                let parts = shape.parts(node);
-                let gated = frame.is_some_and(|frame| {
-                    rd.shape_gate > 0.0
-                        && !motion_separates(
-                            frame.motion,
-                            &parts[..shape.part_count()],
-                            rd.shape_gate,
-                        )
-                });
                 let undirected =
                     activity.is_some_and(|activity| !activity.allows(shape, rd.shape_gradient));
-                if !gated && !undirected {
+                if !undirected {
                     candidates.push(Candidate::Shape(shape));
                 }
             }
@@ -945,7 +915,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         planned: Planned<'_>,
         cost: f32,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> StopEvidence {
         let margins = self.plan_margins.as_ref();
@@ -1150,7 +1120,7 @@ impl<B: CodecBackend> Encoder<B> {
         parts: &[Block],
         next: usize,
         frame: Option<&FrameInputs<'_>>,
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
         (fraction, spent, bound): (f32, f32, f32),
     ) -> bool {
         spent >= bound
@@ -1169,7 +1139,7 @@ impl<B: CodecBackend> Encoder<B> {
         parts: &[Block],
         done: usize,
         frame: Option<&FrameInputs<'_>>,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         (fraction, spent, bound): (f32, f32, f32),
     ) -> bool {
         // The estimate predicts from the reference: inter frames only.
@@ -1185,12 +1155,13 @@ impl<B: CodecBackend> Encoder<B> {
             // for cost, including when the coder ultimately picks another
             // vector or intra.
             let side = 8.min(part.width().min(part.height()));
-            let x = (part.x + (part.width() - side) / 2) as isize;
-            let y = (part.y + (part.height() - side) / 2) as isize;
+            let x = part.x + (part.width() - side) / 2;
+            let y = part.y + (part.height() - side) / 2;
             let (dx, dy) = search_vector::<B>(frame.motion, part).full_pel();
             let Some(src) = source.region(x, y, side, side) else {
                 return false;
             };
+            let (x, y) = (x as isize, y as isize);
             let Some(pred) = reference.region(x + dx as isize, y + dy as isize, side, side) else {
                 return false;
             };

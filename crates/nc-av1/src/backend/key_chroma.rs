@@ -19,7 +19,7 @@
 //! the mode's bits. `CfL` competes on that coded cost too, instead of its
 //! prediction gain alone.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, CodecBackend};
 
 use super::mode_syntax::uv_mode_alphabet;
@@ -63,7 +63,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         luma: LumaIntra,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Option<ChromaFromLuma> {
         let mut best = (
@@ -107,7 +107,7 @@ impl Av1Backend {
     fn key_cfl_candidate(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
         let (_, symbols) = uv_mode_alphabet(block);
@@ -125,7 +125,7 @@ impl Av1Backend {
         block: &Block,
         luma: LumaIntra,
         uv: LumaIntra,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> f64 {
         let (allowed, _) = uv_mode_alphabet(block);
@@ -147,7 +147,7 @@ impl Av1Backend {
         block: &Block,
         prediction: &Prediction<'_>,
         mode: IntraMode,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> f64 {
         let tx = TxSize::new(block.log2_width - 1, block.log2_height - 1)

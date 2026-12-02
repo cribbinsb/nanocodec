@@ -66,9 +66,6 @@ impl<const GATHER: bool> QuarterSwitch for FrameQuarter<'_, GATHER> {
     }
 }
 
-/// Area from which `decision.codec_subpel_seed_lambdas_large` applies (32x32).
-const LARGE_BLOCK_AREA: f32 = 32.0 * 32.0;
-
 /// Integer-probe order matches the decision-neutral omitted-candidate oracle.
 const INTEGER_PROBE_CROSS: [(i16, i16); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
@@ -286,19 +283,7 @@ pub(super) fn refine_codec_seed(
     }
 }
 
-/// The seed gate of a block of `area` samples, in λ of residual per sample:
-/// large blocks may take a stricter one.
-pub(super) fn seed_gate_threshold(area: f32, params: &DecisionParams) -> f32 {
-    if area >= LARGE_BLOCK_AREA {
-        params
-            .codec_subpel_seed_lambdas
-            .max(params.codec_subpel_seed_lambdas_large)
-    } else {
-        params.codec_subpel_seed_lambdas
-    }
-}
-
-/// `seed_gate_threshold` plus its linear shift (`decision.subpel_seed_shift_*`,
+/// `decision.codec_subpel_seed_lambdas` plus its linear shift (`decision.subpel_seed_shift_*`,
 /// `linear_threshold.rs`) at the block's λ, size and whether the seed is the
 /// zero vector, clamped at 0. The frame's constant features are already in
 /// the bias (`DecisionParams::with_frame_shift_features`). With every term 0
@@ -309,7 +294,7 @@ pub(super) fn effective_subpel_seed_gate(
     mv: Mv,
     params: &DecisionParams,
 ) -> f32 {
-    let base = seed_gate_threshold(area, params);
+    let base = params.codec_subpel_seed_lambdas;
     let Some(shift) = LinearThreshold::new(
         params.subpel_seed_shift_bias,
         [

@@ -223,6 +223,11 @@ impl<'a, T> CabacSyntax<'a, T> {
         self.engine.terminate()
     }
 
+    /// Check that the slice data ended at its trailing bits.
+    pub fn slice_end(&self) -> Result<()> {
+        self.engine.slice_end()
+    }
+
     /// The bins of an intra `mb_type` after its first bin (Table 9-36):
     /// `I_PCM` by a terminate bin, else `Intra_16x16` coded block patterns and
     /// prediction mode. `suffix` is the P or B suffix's `ctxIdxOffset`, `None`

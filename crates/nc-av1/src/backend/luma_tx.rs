@@ -17,7 +17,7 @@ use crate::transform::{
 };
 use crate::tx_partition::TxSplit;
 use crate::{mds3, tx_partition};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, WorkGate};
 
@@ -95,7 +95,7 @@ impl Av1Backend {
         block: &Block,
         prediction: &Prediction<'_>,
         is_inter: bool,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> (PlaneResidual, TxSplit, LumaLeaves) {
         let (split, prediction_sse) = if is_inter {
@@ -197,7 +197,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         prediction: &Prediction<'_>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> (TxSplit, Option<u32>) {
         if self.tx_mode != TxMode::Select || block.log2_size() < MIN_TX_SPLIT_LOG2 {
@@ -215,10 +215,7 @@ impl Av1Backend {
         let n = block.size();
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
         let size = BlockSize::new(n, n).expect("square AV1 block size");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = recon
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
@@ -396,7 +393,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         prediction: &Prediction<'_>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         split: TxSplit,
     ) -> LumaLeaves {
@@ -433,8 +430,7 @@ impl Av1Backend {
             let size = BlockSize::new(t, t).expect("square transform size");
             let src = source
                 .plane(PlaneIndex::Y)
-                .region(x, y, t, t)
-                .expect("transform inside source");
+                .block(block.x + dx, block.y + dy, t, t);
             let mut dst = recon
                 .plane_mut(PlaneIndex::Y)
                 .region_mut(x, y, t, t)

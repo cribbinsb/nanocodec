@@ -31,6 +31,11 @@ param_group! {
         /// (docs/handoff/rd-depth.md). Positive values replace
         /// `intra_gate_variance` with this multiple of λ per sample: the
         /// gate follows the quantiser, not the content's brightness.
+        /// The analysis' SADs are reused only where it measured the
+        /// block's own reference (`analysis.recon_reference`): see
+        /// `decision::zero_pruned`.
+        analysis_zero_prune: 0.0, [0.0, 16.0],
+            "if > 0, the zero vector is not ranked where the analysis measured it above this multiple of the search vector's SAD against the same reconstruction: lower prunes more (faster)",
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
         /// The shared gate on finer intra sizes (`intra_gate.rs`): H.264
@@ -141,8 +146,6 @@ param_group! {
             "skip integer-neighbor probes below this seed residual variance/sample lambda multiple: 0 preserves unrestricted probes; higher saves work and can lose prediction quality",
         codec_subpel_seed_lambdas: 0.03, [0.0, 64.0],
             "skip sub-pel refinement (exact-filter ranking: of the NEW seed; bilinear ranking: of the winner) when its residual variance/sample is below this lambda multiple (0 disables)",
-        codec_subpel_seed_lambdas_large: 0.0, [0.0, 64.0],
-            "the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
         winner_refine_gate_scale: 1.0, [0.0625, 64.0],
             "multiplies the gate below which the bilinear ranking does not refine its winner to sub-sample precision (the larger of the codec's variance gate and `decision.codec_subpel_seed_lambdas`): higher refines fewer winners (faster)",
         exact_finalists: 0.0, [0.0, 4.0],
@@ -270,6 +273,13 @@ param_group! {
             "the noise skip's still-camera test (`noise_skip::camera_is_still`): 0 the camera model's peak displacement at the picture's corners, 1 its translation alone (the fitted zoom of a still camera is vector noise that the corners magnify)",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
+        // The shared static test (`static_test.rs`, `encoder/static_skip.rs`):
+        // one switch and one bound scale for every codec. The codec supplies
+        // its bounds (`CodecBackend::static_sad_limits`) and skip syntax.
+        static_skip: 0.0, [0.0, 8.0],
+            "the shared static test of a block pre-analysis marks static: 0 = off, else the multiple of the codec's zero-residual SAD bounds within which the block is coded as a zero-vector skip before any search: higher skips more (faster, coarser)",
+        static_skip_chroma_scale: 1.0, [0.25, 4.0],
+            "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

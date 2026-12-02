@@ -18,7 +18,7 @@ use crate::transform::{
     ForwardPolicy, TxSize, dequantize_qm, forward_with, quantize_coded_from_qm,
 };
 use crate::tx_type::{CODED_INTRA_TYPE_COUNT, IntraLumaTypes, intra_luma_types};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Av1TxType, BlockSize, Dsp};
 use nc_encoder::{
     AngleDeltaSearch, Block, CodecBackend, FlatGate, IntraModeSet, directions_by_orientation,
@@ -31,7 +31,7 @@ impl Av1Backend {
     pub(super) fn choose_intra_mode(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> LumaIntra {
         let filter_intra = self.filter_intra_enabled();
@@ -55,7 +55,7 @@ impl Av1Backend {
     fn choose_rect_key_intra_mode(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> LumaIntra {
         self.rank_rect_key_luma(block, source, recon)[0].1
@@ -68,7 +68,7 @@ impl Av1Backend {
     pub(super) fn rank_rect_key_luma(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Vec<(f32, LumaIntra)> {
         let (width, height) = (block.width(), block.height());
@@ -118,7 +118,7 @@ impl Av1Backend {
     fn rect_rd_ranking(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         candidates: &[LumaIntra],
     ) -> Vec<(f32, LumaIntra)> {
@@ -148,7 +148,7 @@ impl Av1Backend {
     fn rect_prediction_cost(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         edges: &nc_dsp::intra_prediction::av1_block::BlockEdges,
         luma: LumaIntra,
     ) -> f32 {
@@ -156,8 +156,7 @@ impl Av1Backend {
         let size = BlockSize::new(width, height).expect("an AV1 block size");
         let src = source
             .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, width, height)
-            .expect("blocks lie inside the picture");
+            .block(block.x, block.y, width, height);
         let prediction = &mut self.scratch.luma_prediction[..width * height];
         let mut dst = nc_common::PlaneViewMut::new(prediction, width, width, height)
             .expect("the scratch holds a block");
@@ -173,7 +172,7 @@ impl Av1Backend {
         block: &Block,
         mode: IntraMode,
         intra: bool,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
         if self.random.is_some() {
@@ -191,7 +190,7 @@ impl Av1Backend {
         &self,
         block: &Block,
         mode: IntraMode,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
         if self.kind != FrameKind::Key
@@ -235,7 +234,7 @@ impl Av1Backend {
     fn choose_key_intra_mode(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> LumaIntra {
         let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
@@ -272,7 +271,7 @@ impl Av1Backend {
     fn key_luma_candidates(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         set: IntraModeSet,
         edges: &mut crate::intra::CachedIntraEdges,
@@ -310,7 +309,7 @@ impl Av1Backend {
     pub(super) fn rank_key_luma(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Vec<(f32, LumaIntra)> {
         let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
@@ -371,7 +370,7 @@ impl Av1Backend {
         block: &Block,
         luma: LumaIntra,
         choice: u8,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Av1TxType {
         if self.kind != FrameKind::Key {
@@ -383,20 +382,9 @@ impl Av1Backend {
         let mut types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
         // The estimate is written for square transforms.
         if types.len() > 1 && tx.is_square() && self.params.keyframe_tx_type_search >= 0.5 {
-            let ranked = match self.params.keyframe_tx_type_ranked.round() as usize {
-                0 => types.len(),
-                limit => limit.min(types.len()),
-            };
             types = match self.scratch.key_tx_ranking {
                 Some((b, l, ranking)) if b == *block && l == luma => ranking,
-                _ => {
-                    let mut ranking =
-                        self.rank_key_tx_types(block, luma, &types[..ranked], source, recon);
-                    for &kind in &types[ranked..] {
-                        ranking.push(kind);
-                    }
-                    ranking
-                }
+                _ => self.rank_key_tx_types(block, luma, &types[..], source, recon),
             };
             self.scratch.key_tx_ranking = Some((*block, luma, types));
         }
@@ -417,7 +405,7 @@ impl Av1Backend {
         block: &Block,
         luma: LumaIntra,
         types: &[Av1TxType],
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> IntraLumaTypes {
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
@@ -443,7 +431,7 @@ impl Av1Backend {
     /// Put the luma residual of key-frame block `block` (its prediction
     /// already in `recon`) into the scratch residual, row-major at the
     /// block's width; returns its energy.
-    fn luma_residual_of(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f64 {
+    fn luma_residual_of(&mut self, block: &Block, source: &Source<'_>, recon: &Picture) -> f64 {
         self.plane_residual_of(block, PlaneIndex::Y, source, recon)
     }
 
@@ -453,20 +441,17 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         plane: PlaneIndex,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f64 {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y) = ((block.x >> shift) as isize, (block.y >> shift) as isize);
+        let (x, y) = (block.x >> shift, block.y >> shift);
         let (width, height) = (block.width() >> shift, block.height() >> shift);
         let size = BlockSize::new(width, height).expect("an AV1 block size");
-        let src = source
-            .plane(plane)
-            .region(x, y, width, height)
-            .expect("blocks lie inside the picture");
+        let src = source.plane(plane).block(x, y, width, height);
         let pred = recon
             .plane(plane)
-            .region(x, y, width, height)
+            .region(x as isize, y as isize, width, height)
             .expect("blocks lie inside the picture");
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, width);
@@ -571,7 +556,7 @@ impl Av1Backend {
     fn choose_key_intra_by_satd(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> LumaIntra {
         if f32::from(block.log2_size()) > self.params.keyframe_rank_max_log2.round() {
@@ -637,7 +622,7 @@ impl Av1Backend {
     pub(super) fn rd_best_luma(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         candidates: &[LumaIntra],
         edges: &mut crate::intra::CachedIntraEdges,
@@ -650,10 +635,7 @@ impl Av1Backend {
             self.predict_square_luma_intra_cached(block, luma, recon, edges);
             let n = block.size();
             let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-            let src = source
-                .plane(PlaneIndex::Y)
-                .region(block.x as isize, block.y as isize, n, n)
-                .expect("block inside source");
+            let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
             let pred = recon
                 .plane(PlaneIndex::Y)
                 .region(block.x as isize, block.y as isize, n, n)
@@ -699,7 +681,7 @@ impl Av1Backend {
     fn key_intra_shortlist(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         base: &[IntraMode],
         edges: &mut crate::intra::CachedIntraEdges,
@@ -767,7 +749,12 @@ impl Av1Backend {
     /// `av1.keyframe_directions` below 8 only the likeliest that many of the
     /// eight by the source block's gradient orientation (the shared
     /// engine's [`directions_by_orientation`]).
-    fn key_directions(&self, block: &Block, source: &Picture, directional: bool) -> Vec<IntraMode> {
+    fn key_directions(
+        &self,
+        block: &Block,
+        source: &Source<'_>,
+        directional: bool,
+    ) -> Vec<IntraMode> {
         let allowed = |mode: &IntraMode| {
             directional || matches!(mode, IntraMode::Vertical | IntraMode::Horizontal)
         };
@@ -781,10 +768,7 @@ impl Av1Backend {
                 .collect();
         }
         let n = block.size();
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         directions_by_orientation(&src)
             .into_iter()
             .filter(allowed)
@@ -797,7 +781,7 @@ impl Av1Backend {
     fn key_intra_satd_cost_cached(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         luma: LumaIntra,
         edges: &mut crate::intra::CachedIntraEdges,
@@ -814,7 +798,7 @@ impl Av1Backend {
     fn key_intra_model_cost(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         luma: LumaIntra,
         edges: &mut crate::intra::CachedIntraEdges,
@@ -822,10 +806,7 @@ impl Av1Backend {
         self.predict_square_luma_intra_cached(block, luma, recon, edges);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = recon
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
@@ -851,7 +832,7 @@ impl Av1Backend {
     fn intra_prediction_sse(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         luma: LumaIntra,
     ) -> u64 {
@@ -865,7 +846,7 @@ impl Av1Backend {
     pub(super) fn intra_prediction_satd_cached(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         luma: LumaIntra,
         edges: &mut crate::intra::CachedIntraEdges,
@@ -873,10 +854,7 @@ impl Av1Backend {
         self.predict_square_luma_intra_cached(block, luma, recon, edges);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = recon
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
@@ -916,7 +894,7 @@ impl Av1Backend {
     fn measure_intra_prediction<R>(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         luma: LumaIntra,
         measure: impl FnOnce(&Dsp, BlockSize, &PlaneView<'_>, &PlaneView<'_>) -> R,
@@ -924,10 +902,7 @@ impl Av1Backend {
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = recon
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)

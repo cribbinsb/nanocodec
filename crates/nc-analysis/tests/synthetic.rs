@@ -401,3 +401,256 @@ fn zero_sads_from_pre_analysis_are_per_visible_pixel_at_the_edge() {
     let ratio = gated(ZeroSads::PreAnalysis) / gated(ZeroSads::Measured);
     assert!((0.8..1.25).contains(&ratio), "{ratio}");
 }
+
+/// Matched against a reconstruction that equals the previous source (a
+/// lossless coding, here coded at a padded size), the analysis is the one
+/// against the source frame: the same changes, stillness and vectors.
+#[test]
+fn a_lossless_reconstruction_matches_like_the_source() {
+    use nc_analysis::{ReferenceSource, SlotMask};
+    let shift = |dx: f64| picture(move |x, y| detailed(x - dx, y));
+    let frames = [shift(0.0), shift(3.0), shift(6.0)];
+    let mut source = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut recon = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    recon
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut reference: Option<Picture> = None;
+    for frame in &frames {
+        let expected = source.analyze(frame).clone();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        refs[0] = reference.as_ref();
+        recon.write_next(frame);
+        let got = recon
+            .analyze_written_against(
+                nc_analysis::FrameLink::PREVIOUS,
+                &refs,
+                &mut nc_analysis::NoTimer,
+            )
+            .clone();
+        assert_eq!(got.pre.blocks, expected.pre.blocks);
+        assert_eq!(got.still, expected.still);
+        assert_eq!(got.motion, expected.motion);
+        assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
+        recon.reconstruction_refreshed(SlotMask::ALL);
+        // The encoder's reconstruction: coded 16 samples larger.
+        let coded = as_reconstruction(frame, 16);
+        reference = Some(coded);
+    }
+}
+
+/// A key frame's refresh names every slot; later refreshes of one slot
+/// still find a free pyramid.
+#[test]
+fn reconstruction_slots_follow_key_and_inter_refreshes() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let reconstruction = as_reconstruction(&frame, 0);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    refs[0] = Some(&reconstruction);
+    for refresh in [
+        SlotMask::ALL,
+        SlotMask::only(0),
+        SlotMask::only(0),
+        SlotMask::ALL,
+    ] {
+        analyzer.write_next(&frame);
+        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        analyzer.reconstruction_refreshed(refresh);
+    }
+}
+
+/// Against the reconstruction, a still source reads no change from its
+/// first measured frame on, though the reference (a poor key) differs: the
+/// rows not yet measured are unknown rather than the coding error, and a
+/// held input or a second pre-analysis of one input keeps its rows fresh.
+#[test]
+fn source_change_against_the_reconstruction_is_the_sources_own() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    analyzer.write_next(&frame);
+    analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+    analyzer.reconstruction_refreshed(SlotMask::ALL);
+    refs[0] = Some(&poor_key);
+    let fresh = |pre: &nc_analysis::preanalysis::PreAnalysis| {
+        let sampled = pre.sampled.as_ref().expect("rows measured");
+        assert!(sampled.sads.iter().all(|&sad| sad == 0));
+        sampled.phase
+    };
+    for frame_number in 1..=6 {
+        analyzer.write_next(&frame);
+        // An input held after its pre-analysis, then pre-analysed again.
+        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        let held_phase = fresh(analyzer.next_pre().unwrap());
+        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        assert_eq!(fresh(analyzer.next_pre().unwrap()), held_phase);
+        analyzer.write_next(&frame);
+        let pre = analyzer
+            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .pre
+            .clone();
+        fresh(&pre);
+        let blocks = pre.blocks.cells().len();
+        let known = (0..blocks).filter(|&c| pre.source_change(c).is_some());
+        assert!(known.clone().all(|c| pre.source_change(c) == Some(0)));
+        // Two inputs a frame: every row is measured from the second frame.
+        if frame_number == 1 {
+            assert!(known.count() < blocks);
+            assert!(pre.blocks.cells().iter().any(|b| b.sad_prev() > Some(0)));
+        } else if frame_number >= 2 {
+            assert_eq!(known.count(), blocks);
+        }
+        analyzer.reconstruction_refreshed(SlotMask::NONE);
+    }
+}
+
+/// A panning camera's noise reads the same against the reconstruction as
+/// against the source: on flat blocks the source's change at the zero
+/// vector holds the pan (here 1.8 per sample over a ramp), which the best
+/// match takes out, so the estimate must not follow the zero vector alone.
+#[test]
+fn a_pans_noise_estimate_against_the_reconstruction_is_the_sources() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    // A ramp (flat blocks, never saturated) moving 12 samples a frame
+    // under noise of +-2.
+    let frames: Vec<Picture> = (0..10)
+        .map(|i| {
+            let shift = f64::from(12 * i);
+            picture(|x, y| {
+                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 5.0 - 2.0;
+                40.0 + 0.15 * (x + shift) + 0.1 * y + grain
+            })
+        })
+        .collect();
+    let on_source = analyze_sequence(&frames).noise_sigma;
+
+    let reconstructions: Vec<Picture> = frames.iter().map(|f| as_reconstruction(f, 0)).collect();
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    let mut on_reconstruction = 0.0;
+    for (frame, reconstruction) in frames.iter().zip(&reconstructions) {
+        analyzer.write_next(frame);
+        on_reconstruction = analyzer
+            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .noise_sigma;
+        analyzer.reconstruction_refreshed(SlotMask::ALL);
+        refs[0] = Some(reconstruction);
+    }
+    assert!(on_source > 0.5 && on_source < 2.5, "source {on_source}");
+    assert!(
+        (on_reconstruction - on_source).abs() < 0.25 * on_source,
+        "reconstruction {on_reconstruction}, source {on_source}"
+    );
+}
+
+/// With its reference's measured coding error, a still source's
+/// zero-vector change against a poor reconstruction reads 0 on every block,
+/// while the SAD against the reference itself is that error; the grid
+/// follows the reconstruction into its slot, and a refresh without one
+/// leaves the SADs as measured.
+#[test]
+fn the_measured_reference_error_is_taken_out_of_a_still_blocks_change() {
+    use nc_analysis::reference_error::ReferenceError;
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let poor = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
+    let dsp = Dsp::new();
+    let (cols, rows) = (WIDTH.div_ceil(8), HEIGHT.div_ceil(8));
+    let mut error = ReferenceError::new(WIDTH, HEIGHT);
+    for row in 0..HEIGHT / 8 {
+        error.measure(
+            &dsp,
+            nc_analysis::preanalysis::StatRows::All,
+            (&block_row(&frame, row), &block_row(&poor, row)),
+            row,
+        );
+    }
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    analyzer.write_next(&frame);
+    let first = analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+    assert_eq!(first.pre.corrected_sad(0), None);
+    assert!(analyzer.reference_error(0).is_none());
+    // A grid of another picture size is handed back, not kept.
+    let other = ReferenceError::new(WIDTH + 8, HEIGHT);
+    assert!(
+        analyzer
+            .reconstruction_refreshed_with(SlotMask::NONE, Some(other))
+            .is_some()
+    );
+    assert!(
+        analyzer
+            .reconstruction_refreshed_with(SlotMask::ALL, Some(error.clone()))
+            .is_none()
+    );
+    assert_eq!(analyzer.reference_error(0), Some(&error));
+    refs[0] = Some(&poor);
+    analyzer.write_next(&frame);
+    let pre = analyzer
+        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+        .pre
+        .clone();
+    let whole = |cell: usize| cell % cols < WIDTH / 8 && cell / cols < HEIGHT / 8;
+    assert!((0..cols * rows).any(|cell| pre.reference_sad(cell) > Some(0)));
+    for cell in (0..cols * rows).filter(|&cell| whole(cell)) {
+        assert_eq!(
+            pre.reference_sad(cell).map(u32::from),
+            Some(error.block(cell))
+        );
+        assert_eq!(pre.corrected_sad(cell), Some(0));
+    }
+    // The slot's next reconstruction comes without a grid: the replaced one
+    // is handed back and the change reads as measured.
+    assert_eq!(
+        analyzer.reconstruction_refreshed_with(SlotMask::ALL, None),
+        Some(error)
+    );
+    analyzer.write_next(&frame);
+    let pre = &analyzer
+        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+        .pre;
+    assert!((0..cols * rows).all(|cell| pre.corrected_sad(cell) == pre.reference_sad(cell)));
+}
+
+/// The 8 luma lines of block row `row` of `picture`, over its whole blocks.
+fn block_row(picture: &Picture, row: usize) -> nc_common::PlaneView<'_> {
+    picture
+        .plane(nc_common::PlaneIndex::Y)
+        .region(0, (row * 8) as isize, WIDTH / 8 * 8, 8)
+        .unwrap()
+}
+
+/// `frame` as the encoder keeps a reconstruction: coded `pad` samples
+/// larger (the edge replicated), with extended borders.
+fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
+    let mut coded = Picture::new(WIDTH + pad, HEIGHT + pad, 64).unwrap();
+    for plane in PlaneIndex::ALL {
+        let (w, h) = (frame.plane(plane).width(), frame.plane(plane).height());
+        let src = frame.plane(plane).view();
+        let mut dst = coded.plane_mut(plane).view_mut();
+        for y in 0..dst.height() {
+            let row = src.row(y.min(h - 1));
+            for (x, s) in dst.row_mut(y).iter_mut().enumerate() {
+                *s = row[x.min(w - 1)];
+            }
+        }
+    }
+    coded.extend_borders();
+    coded
+}

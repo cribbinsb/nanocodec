@@ -219,7 +219,7 @@ impl BlockAq {
             self.offset.resize(pre.blocks.cells().len(), 0.);
         }
         if let Some(persistence) = self.persistence.as_mut() {
-            persistence.observe(motion);
+            persistence.observe(motion, pre);
             persistence.add_offsets(self.cols, &mut self.offset);
         }
         self.reuse_offset.clear();
@@ -369,6 +369,10 @@ impl BlockAq {
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
             return None;
         }
+        // How well the scene predicts itself: against the reconstruction
+        // the key's lost detail, which the refinement re-sends, is taken
+        // out of the matches, and vectors it alone explains are still.
+        let fine_cells = motion.scene_blocks(pre);
         let n = pre_cells.len();
         if pass == 1 {
             self.r1_refined.clear();
@@ -399,12 +403,13 @@ impl BlockAq {
             if pass == 2 && self.r1_refined.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            let mv_mag = f64::from(fine_cells[i].mv.x).hypot(f64::from(fine_cells[i].mv.y));
+            let fine = fine_cells.get(i);
+            let mv_mag = f64::from(fine.mv.x).hypot(f64::from(fine.mv.y));
             if pass == 1 && mv_mag > 0.5 {
                 continue;
             }
             let sigma = (f64::from(pre_cells[i].sum_sq_dev) / CELL_SAMPLES).sqrt();
-            let mc_mae = f64::from(fine_cells[i].sad) / CELL_SAMPLES;
+            let mc_mae = f64::from(fine.sad) / CELL_SAMPLES;
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }
             } else {
@@ -499,6 +504,9 @@ impl BlockAq {
         if eff_qp < 0.25 {
             return;
         }
+        // Confidence in the scene's own predictability (see
+        // `apply_first_key_mc_refine`).
+        let fine_cells = motion.scene_blocks(pre);
         let n = pre_cells.len();
         self.cols = pre.blocks.cols();
         if !self.active || self.offset.len() != n {
@@ -511,7 +519,7 @@ impl BlockAq {
         let span = 0.35_f64; // 0.50 -> 0.85
         for i in 0..n {
             let b = &pre_cells[i];
-            let m = &fine_cells[i];
+            let m = fine_cells.get(i);
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
             let mc_mae = f64::from(m.sad) / 64.0;
             let mv_mag = (f64::from(m.mv.x).powi(2) + f64::from(m.mv.y).powi(2)).sqrt();
@@ -813,6 +821,10 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+                source_sads: None,
+                sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -844,6 +856,10 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+                source_sads: None,
+                sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -875,6 +891,10 @@ mod tests {
             .collect();
         aq.plan(
             &PreAnalysis {
+                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+                source_sads: None,
+                sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -898,6 +918,10 @@ mod tests {
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+            source_sads: None,
+            sampled: None,
+            corrected_sads: None,
             blocks: Grid::from_cells(
                 2,
                 1,
@@ -1016,6 +1040,10 @@ mod tests {
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+            source_sads: None,
+            sampled: None,
+            corrected_sads: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
             mean_luma: 128.,

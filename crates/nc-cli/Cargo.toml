@@ -34,6 +34,8 @@ nc-av1.workspace = true
 nc-h264.workspace = true
 nc-hevc.workspace = true
 nc-vvc.workspace = true
+# The raw input file is read in place (`src/input/mapped.rs`).
+memmap2 = "=0.9.12"
 
 [features]
 # `nanocodec stat` (decoder analysis): an analysis build of the CLI

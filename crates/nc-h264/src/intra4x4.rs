@@ -14,7 +14,7 @@
 
 use core::cmp::Ordering;
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{Dsp, H264Intra4x4Edges, H264Intra4x4Refs, H264Quantizer};
 
 use crate::macroblock::{LumaTrellis, all_zero, scale_4x4};
@@ -397,7 +397,7 @@ fn code_block(
 #[allow(clippy::too_many_arguments)]
 pub fn code_intra_4x4(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &mut Picture,
     (x, y): (usize, usize),
     top_right_mb: bool,
@@ -433,7 +433,7 @@ pub fn code_intra_4x4(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn code_intra_4x4_with(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &mut Picture,
     (x, y): (usize, usize),
     top_right_mb: bool,
@@ -449,10 +449,7 @@ pub(crate) fn code_intra_4x4_with(
     for blk_idx in 0..16 {
         let (bx, by) = block_position(blk_idx);
         let (px, py) = (x + 4 * bx, y + 4 * by);
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(px as isize, py as isize, 4, 4)
-            .expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(px, py, 4, 4);
         let neighbours = Neighbours::gather(
             dsp,
             &recon.plane(PlaneIndex::Y).view(),

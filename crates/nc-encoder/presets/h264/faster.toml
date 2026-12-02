@@ -46,7 +46,12 @@ nonbase.decision.intra_gate_variance = 1024
 # [upper -0.03]; faster (k 0.285) IMPROVES, dJ -1.33 %, dCPU +1.19 %, score -0.99 [upper -0.41].
 # Fast already pins 0, so the ladder is uniform (off everywhere).
 nonbase.analysis.hme_from_seed = 0
-nonbase.h264.deblock_inter = 0
+# Disposable frames keep deblocking (2026-12-02): signalled, so decoders filter, but the encoder
+# runs none of it where nobody reads its reconstruction (the benchmark's timed path,
+# CodecBackend::signals_unseen_filters), so encode work is unchanged (instructions +0.00 %).
+# nceval.quick --local, draw 2026-12-02: veryfast IMPROVES -0.21 [-0.37, -0.07], dJ -0.20 %;
+# faster dJ -0.18 %, stage 1 +0.14 on +1.1 % time with identical instructions (timing noise);
+# fast IMPROVES -0.19 [-0.30, -0.08], dJ -0.19 %. Medium and slower already deblock them.
 nonbase.h264.inter_zero_luma_scale = 3
 # The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
 # windows (held-out / VAL); Fast keeps the engine's.
@@ -135,3 +140,7 @@ decision.intra_split_key_scale = 1
 key.h264.deblock_alpha_offset = 0
 key.h264.deblock_beta_offset = 0
 rate.first_key_bits_per_pixel = 0.072
+# The per-quadrant motion search (H.264 Default and slower rungs, 2026-12-02)
+# stays off until this rung is screened (docs/handoff/hierarchical-p.md
+# "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0

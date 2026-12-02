@@ -110,6 +110,12 @@ impl<'a> RawFrame<'a> {
         })
     }
 
+    /// Whether the chroma is interleaved (NV12).
+    #[must_use]
+    pub fn is_nv12(&self) -> bool {
+        matches!(self, Self::Nv12 { .. })
+    }
+
     /// The luma plane.
     #[must_use]
     pub fn luma(&self) -> PlaneView<'a> {

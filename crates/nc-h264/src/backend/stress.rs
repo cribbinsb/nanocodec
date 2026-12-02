@@ -18,7 +18,7 @@
 //! Real encodes never construct [`RandomSyntax`]; the backend's normal
 //! decision code only checks whether it exists.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
 use super::{H264Backend, MbChoice};
@@ -144,7 +144,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         mode: PredictionMode,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
         sub_vectors: Option<[Mv; 4]>,
@@ -168,7 +168,7 @@ impl H264Backend {
     fn random_intra(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         pred: &mut Prediction,
     ) -> MbChoice {

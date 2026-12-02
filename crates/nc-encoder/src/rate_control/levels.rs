@@ -99,16 +99,43 @@ impl RateController {
                 .map(|d| role(self.cadence.role(d), self.cadence.offset(d, strength)))
                 .collect()
         } else {
-            layer
-                .cycle()
-                .into_iter()
-                .map(|position| {
-                    role(
-                        CadenceRole::of_layer(position),
-                        self.ladder.offset(position),
-                    )
-                })
-                .collect()
+            let positions = layer.cycle();
+            if self.ladder.base_cadence() == 0. || self.cadence.is_flat() {
+                positions
+                    .into_iter()
+                    .map(|position| {
+                        role(
+                            CadenceRole::of_layer(position),
+                            self.ladder.offset(position),
+                        )
+                    })
+                    .collect()
+            } else {
+                // The cadence cycle holding this frame, each frame at its
+                // mini-GOP position and, on T0, its cadence share.
+                let period = u64::from(layer.period);
+                let at = |d: u64| {
+                    let position =
+                        (u64::from(layer.position) + d + period - distance % period) % period;
+                    positions[position as usize]
+                };
+                let base = self.ladder.base_cadence();
+                self.cadence
+                    .cycle(distance)
+                    .map(|d| {
+                        let position = at(d);
+                        let cadence = if position.layer == 0 {
+                            base * self.cadence.offset(d, strength)
+                        } else {
+                            0.
+                        };
+                        role(
+                            CadenceRole::of_layer(position),
+                            self.ladder.offset(position) + cadence,
+                        )
+                    })
+                    .collect()
+            }
         })
     }
 
@@ -238,10 +265,21 @@ impl RateController {
         if key || (layer.is_flat() && self.cadence.is_flat()) {
             0.
         } else if !layer.is_flat() {
-            self.ladder.offset(layer)
+            self.ladder.offset(layer) + self.base_cadence_offset(layer, index, strength)
         } else {
             self.cadence_offset(index, strength)
         }
+    }
+
+    /// The QP cadence's share on a T0 frame of a layered mini-GOP
+    /// (`layers.base_cadence`), at its distance from the key: every
+    /// cadence-period-th frame's T0 is coded finer, so content the T0 chain
+    /// passes on is refined less often but finer, as on flat streams.
+    fn base_cadence_offset(&self, layer: LayerPosition, index: u64, strength: f64) -> f64 {
+        if layer.layer != 0 || self.ladder.base_cadence() == 0. {
+            return 0.;
+        }
+        self.ladder.base_cadence() * self.cadence_offset(index, strength)
     }
 
     /// QP offset from the inter level to the mean step of the mini-GOP

@@ -1,0 +1,393 @@
+//! Reference pictures and motion-vector prediction: picture order counts,
+//! long-term references and reference picture sets, slice reference lists, the
+//! AMVP and merge predictors, and the reference syntax's bits.
+
+use super::inter_coding::mvd_bits;
+use super::{HevcBackend, cost};
+use crate::backend::HevcParams;
+use crate::contexts::SliceKind;
+use crate::headers::{LongTermEntry, ReferenceSet, sps, vps};
+use crate::mvpred::{
+    AMVP_CANDIDATES, List, MergeList, Motion, ReferenceDistances, SliceLists, amvp_candidates,
+    candidate_lists,
+};
+use nc_common::{BitWriter, nal};
+use nc_encoder::{Block, Mv};
+
+/// Predictor lists of the block the engine is currently deciding: the
+/// merge list, and the AMVP list of reference `ref_idx`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Predictors {
+    x: usize,
+    y: usize,
+    log2: u8,
+    pub(super) ref_idx: u8,
+    pub(super) merge: MergeList,
+    pub(super) amvp: [Mv; AMVP_CANDIDATES],
+}
+
+impl Predictors {
+    /// Whether these are the lists of `block` predicted from `ref_idx`.
+    fn of(&self, block: &Block, ref_idx: u8) -> bool {
+        (self.x, self.y, self.log2, self.ref_idx) == (block.x, block.y, block.log2_size(), ref_idx)
+    }
+}
+
+/// The predictor lists of the block being decided, one per reference
+/// index: the engine switches references within a block
+/// (`CodecBackend::select_reference`) and back, and each switch would
+/// otherwise derive the lists again.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PredictorCache {
+    entries: [Option<Predictors>; crate::collocated::MAX_REF_IDX],
+    /// The reference index last stored.
+    last: Option<u8>,
+}
+
+impl PredictorCache {
+    /// The lists of `block` for `ref_idx`, if cached.
+    pub(super) fn get(&self, block: &Block, ref_idx: u8) -> Option<Predictors> {
+        self.entries[usize::from(ref_idx)].filter(|p| p.of(block, ref_idx))
+    }
+
+    /// As [`Self::get`], by reference.
+    pub(super) fn get_ref(&self, block: &Block, ref_idx: u8) -> Option<&Predictors> {
+        self.entries[usize::from(ref_idx)]
+            .as_ref()
+            .filter(|p| p.of(block, ref_idx))
+    }
+
+    /// The lists last stored.
+    pub(super) fn latest(&self) -> Option<Predictors> {
+        self.last.and_then(|r| self.entries[usize::from(r)])
+    }
+
+    /// Keep `p`; lists of another block are dropped.
+    pub(super) fn set(&mut self, p: Predictors) {
+        for entry in &mut self.entries {
+            if entry.is_some_and(|e| (e.x, e.y, e.log2) != (p.x, p.y, p.log2)) {
+                *entry = None;
+            }
+        }
+        self.entries[usize::from(p.ref_idx)] = Some(p);
+        self.last = Some(p.ref_idx);
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// The per-picture slice type of a stream with B slices (`hevc.b_slice_*`):
+/// P pictures where bi-prediction did not pay in the last B picture.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BSchedule {
+    min_share: f32,
+    retry: u32,
+    /// P pictures still to code before the next B picture.
+    p_left: u32,
+}
+
+impl BSchedule {
+    pub(super) fn new(params: &HevcParams) -> Self {
+        let mut schedule = Self {
+            min_share: 0.0,
+            retry: 0,
+            p_left: 0,
+        };
+        schedule.configure(params);
+        schedule
+    }
+
+    pub(super) fn configure(&mut self, params: &HevcParams) {
+        self.min_share = params.b_slice_min_share;
+        self.retry = params.b_slice_retry.round() as u32;
+    }
+
+    /// The next inter picture's slice type, for a stream coding `inter`.
+    pub(super) fn slice(&self, inter: SliceKind) -> SliceKind {
+        if inter == SliceKind::Bi && self.p_left > 0 {
+            SliceKind::Predicted
+        } else {
+            inter
+        }
+    }
+
+    /// An inter picture of a B stream was committed as `slice`, with
+    /// `bi_share` of its inter area bi-predicted.
+    pub(super) fn coded(&mut self, slice: SliceKind, bi_share: f32) {
+        if slice == SliceKind::Bi {
+            if bi_share < self.min_share {
+                self.p_left = self.retry;
+            }
+        } else {
+            self.p_left = self.p_left.saturating_sub(1);
+        }
+    }
+}
+
+/// List 1's AMVP list of one block and reference index.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct L1Amvp {
+    /// The block's `(x, y, log2)` and `ref_idx_l1`.
+    pub(super) key: (usize, usize, u8, u8),
+    pub(super) list: [Mv; AMVP_CANDIDATES],
+}
+
+impl HevcBackend {
+    /// The recovery point SEI (§D.2.8) of a picture starting an intra-refresh
+    /// sweep: decoding from it, pictures are exact from the one the sweep
+    /// completes on, `recovery_poc_cnt` pictures later (POC follows the
+    /// frame index, as the sweep's count does). None past the POC LSB range
+    /// the count must stay within (§D.3.8).
+    pub(super) fn recovery_point(&self) -> Option<Vec<u8>> {
+        let window = self.refresh.as_ref().filter(|w| w.sweep_start)?;
+        let frames = i32::try_from(window.recovery_frames).ok()?;
+        if frames >= 1 << (self.info.poc_lsb_bits - 1) {
+            return None;
+        }
+        let mut w = BitWriter::new();
+        w.put_se(frames); // recovery_poc_cnt
+        w.put_bit(true); // exact_match_flag: clean blocks never read dirty samples
+        w.put_bit(false); // broken_link_flag
+        Some(nal::sei_rbsp(
+            nal::SEI_RECOVERY_POINT,
+            &nal::sei_payload_bytes(w),
+        ))
+    }
+
+    /// The VPS and SPS this picture's coded video sequence needs.
+    pub(super) fn sequence_set_bytes(&self) -> Vec<u8> {
+        [vps(&self.info), sps(&self.info)].concat()
+    }
+
+    /// POC of frame `index`: its distance from the last IDR picture. POC
+    /// follows the frame index, not a count of coded pictures: when rate
+    /// control drops a top-layer picture its POC is simply absent, and the
+    /// SPS reference sets (POC deltas of the structure) stay valid.
+    pub(super) fn picture_order_count(&self, index: u64) -> u32 {
+        u32::try_from(index - self.key_index)
+            .expect("a coded video sequence is shorter than 2^32 frames")
+    }
+
+    /// The slice reference set with a long-term slot (§7.4.8): the picture
+    /// this one predicts from (used), and, kept for later pictures unless
+    /// this one replaces them, slot 0's T0 picture and the long-term slot's
+    /// picture. A recovery picture (predicting from the long-term slot)
+    /// replaces every short-term slot, so the pictures it follows, which
+    /// the receiver may have lost, leave the set. Returns the short-term
+    /// entries (distance, used), nearest first, and the long-term ones.
+    ///
+    /// With an LTR ([`KeptSlot::LongTerm`]) the long-term slot's picture is a long-term
+    /// entry ([`Self::long_term_signalled`]), so its distance is not bound
+    /// by the POC LSBs (§8.3.2); otherwise (the second reference,
+    /// `refs.second`) it is one more short-term entry.
+    pub(super) fn long_term_set(&self) -> (Vec<(u32, bool)>, Vec<LongTermEntry>) {
+        let distance = |slot: usize| self.poc - self.slot_poc[slot];
+        let is_long_term = |slot: usize| self.is_long_term(slot);
+        let mut set: Vec<(u32, bool)> = Vec::new();
+        let mut long_term = Vec::new();
+        let mut list = |slot: usize, used: bool| {
+            if is_long_term(slot) {
+                if long_term.is_empty() {
+                    long_term.push(LongTermEntry::new(
+                        self.slot_poc[slot],
+                        self.poc,
+                        self.info.poc_lsb_bits,
+                        used,
+                    ));
+                }
+            } else if set.iter().all(|&(listed, _)| listed != distance(slot)) {
+                set.push((distance(slot), used));
+            }
+        };
+        list(self.references.reference.slot, true);
+        // The second reference (`refs.second`) is the long-term slot's
+        // picture, used: its POC distance is larger than the first
+        // reference's, so the sorted set lists it second (`ref_idx_l0` 1).
+        if let Some(second) = self.references.secondary {
+            list(second.slot, true);
+        }
+        for kept in [0, self.long_term_slot] {
+            if !self.references.refresh.contains(kept) {
+                list(kept, false);
+            }
+        }
+        set.sort_unstable();
+        (set, long_term)
+    }
+
+    /// Whether the picture in `slot` is a long-term entry of the current
+    /// picture: the long-term slot's picture when it is signalled as one.
+    fn is_long_term(&self, slot: usize) -> bool {
+        self.long_term_signalled() && self.slot_poc[slot] == self.slot_poc[self.long_term_slot]
+    }
+
+    /// Whether the current picture names the long-term slot's picture as a
+    /// long-term entry (`long_term_ref_pics_present_flag`): with an LTR,
+    /// once an earlier picture has, or once neither the picture's reference
+    /// nor its kept T0 picture is that same picture. The pictures right
+    /// after it is marked predict from it as their short-term reference (or
+    /// keep it as T0) and list it so; a picture marked long-term never
+    /// returns to short-term (§8.3.2).
+    pub(super) fn long_term_signalled(&self) -> bool {
+        if !self.info.kept_slot.long_term_refs() {
+            return false;
+        }
+        let held = self.slot_poc[self.long_term_slot];
+        if self.long_term_poc == Some(held) {
+            return true;
+        }
+        let slot = self.references.reference.slot;
+        let reference_is_held = slot != self.long_term_slot && self.slot_poc[slot] == held;
+        let t0_is_held = !self.references.refresh.contains(0) && self.slot_poc[0] == held;
+        !(reference_is_held || t0_is_held)
+    }
+
+    /// The SPS reference picture set of the current picture: its reference
+    /// (used), plus slot 0's T0 picture (kept, not used) when predicting from
+    /// another slot, since the next T0 predicts from it. Adaptive structures
+    /// change the T0 distance per mini-GOP; every combination is in the
+    /// stream's set list.
+    ///
+    /// # Panics
+    ///
+    /// If the engine's structure produced a set the SPS does not list.
+    pub(super) fn reference_set_index(&self, sets: &[ReferenceSet]) -> usize {
+        let slot = self.references.reference.slot;
+        let used = (self.poc - self.slot_poc[slot], true);
+        let kept = (slot != 0).then(|| (self.poc - self.slot_poc[0], false));
+        let wanted = || std::iter::once(used).chain(kept);
+        sets.iter()
+            .position(|set| set.iter().copied().eq(wanted()))
+            .expect("the SPS lists every reference set the structure produces")
+    }
+
+    pub(super) fn predictors(&self, block: &Block) -> Predictors {
+        self.predictors_for(block, self.active_ref)
+    }
+
+    /// The merge list of `block` and its list 0 AMVP list for `ref_idx`.
+    pub(super) fn predictors_for(&self, block: &Block, ref_idx: u8) -> Predictors {
+        let size = block.size();
+        // The collocated picture is `ref_idx_l0` 0 (`collocated_ref_idx` 0).
+        let collocated = self.motion.collocated(self.references.reference.slot);
+        let collocated = self.temporal_mvp().then_some(&collocated);
+        let (merge, amvp) = candidate_lists(
+            &self.grid,
+            collocated,
+            (block.x, block.y, size),
+            (self.slice_lists(), ref_idx),
+        );
+        Predictors {
+            x: block.x,
+            y: block.y,
+            log2: block.log2_size(),
+            ref_idx,
+            merge,
+            amvp,
+        }
+    }
+
+    /// What the current slice's candidate lists depend on.
+    fn slice_lists(&self) -> SliceLists<'_> {
+        SliceLists {
+            merge_len: self.info.merge_candidates,
+            references: &self.reference_list,
+            bi: self.slice == SliceKind::Bi,
+        }
+    }
+
+    /// List 1's AMVP list of `block` for reference `ref_idx` (cached for the
+    /// block being priced).
+    pub(super) fn l1_amvp(&mut self, block: &Block, ref_idx: u8) -> [Mv; AMVP_CANDIDATES] {
+        let key = (block.x, block.y, block.log2_size(), ref_idx);
+        if let Some(cached) = self.l1_amvp.filter(|c| c.key == key) {
+            return cached.list;
+        }
+        let collocated = self.motion.collocated(self.references.reference.slot);
+        let list = amvp_candidates(
+            &self.grid,
+            self.temporal_mvp().then_some(&collocated),
+            (block.x, block.y, block.size()),
+            &self.reference_list,
+            (List::L1, ref_idx),
+        );
+        self.l1_amvp = Some(L1Amvp { key, list });
+        list
+    }
+
+    /// Estimated bits of a bi-predicted unit of `block` with `motion`:
+    /// merge where a candidate is that motion, else AMVP of both lists.
+    pub(super) fn bi_mode_bits(&mut self, block: &Block, motion: Motion) -> f32 {
+        let l1 = motion.l1.expect("bi-predicted motion");
+        let p = self
+            .current
+            .get(block, motion.ref_idx)
+            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
+        if let Some((idx, _)) = p.merge.predicting(motion) {
+            return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
+        }
+        let best = |mv: Mv, list: &[Mv]| {
+            list.iter()
+                .map(|&pred| mvd_bits(mv, pred))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let l1_amvp = self.l1_amvp(block, l1.ref_idx);
+        cost::SKIP_FLAG
+            + cost::MODE_AND_PART
+            + cost::FLAG
+            + cost::INTER_PRED_IDC_BI
+            + 2.0 * (cost::FLAG + self.ref_idx_bits())
+            + best(motion.mv, &p.amvp)
+            + best(l1.mv, &l1_amvp)
+    }
+
+    /// The reference list of the current P slice: the structure's reference,
+    /// and the second reference (`refs.second`) when the engine gave one, by
+    /// POC distance, and which is a long-term picture.
+    pub(super) fn slice_reference_list(&self) -> ReferenceDistances {
+        let distance = |slot: usize| (self.poc - self.slot_poc[slot]) as i32;
+        let slot = self.references.reference.slot;
+        let primary = distance(slot);
+        let list = match self.references.secondary {
+            Some(second) => ReferenceDistances::two(primary, distance(second.slot)),
+            None => ReferenceDistances::one(primary),
+        };
+        // A recovery picture predicts from the long-term picture (§8.5.3.2:
+        // its vectors are never scaled).
+        if self.is_long_term(slot) {
+            list.with_long_term(0)
+        } else {
+            list
+        }
+    }
+
+    /// Estimated bits of a uni-predicted AMVP unit's `inter_pred_idc` (B
+    /// slices only).
+    pub(super) fn uni_inter_pred_idc_bits(&self) -> f32 {
+        if self.slice == SliceKind::Bi {
+            cost::INTER_PRED_IDC_UNI
+        } else {
+            0.0
+        }
+    }
+
+    /// Estimated bits of `ref_idx_l0` in this slice (none with one
+    /// reference).
+    pub(super) fn ref_idx_bits(&self) -> f32 {
+        if self.reference_list.count() > 1 {
+            cost::REF_IDX
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether this picture uses temporal motion vector prediction (TMVP,
+    /// §8.5.3.2.8). Not under intra refresh: after a loss the decoder's
+    /// collocated motion differs from the encoder's, so a merge index would
+    /// select a different vector and the clean region would not recover.
+    pub(super) fn temporal_mvp(&self) -> bool {
+        self.refresh.is_none()
+    }
+}

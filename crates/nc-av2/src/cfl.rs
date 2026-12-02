@@ -16,7 +16,7 @@
 //! the search's AC and DC against it for every slope.
 use crate::intra_modes::Cfl;
 use crate::partition::SUPERBLOCK;
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::Dsp;
 use nc_dsp::av2_dec::ipred::{
     CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_FLT_TYPE_UNIFORM,
@@ -195,7 +195,7 @@ impl CflBlock {
     pub(crate) fn search(
         &self,
         dsp: &Dsp,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
     ) -> CflSearchResult {
         let model = &self.model;
@@ -295,17 +295,13 @@ impl CflBlock {
 }
 
 /// The source's `side` x `side` block of chroma `plane` at `(x, y)`.
-fn source_block(
-    source: &Picture,
+fn source_block<'a>(
+    source: &Source<'a>,
     plane: PlaneIndex,
     (x, y): (usize, usize),
     side: usize,
-) -> PlaneView<'_> {
-    source
-        .plane(plane)
-        .view()
-        .sub_view(x, y, side, side)
-        .expect("chroma blocks lie inside the picture")
+) -> PlaneView<'a> {
+    source.plane(plane).block(x, y, side, side)
 }
 
 const fn flag(set: bool, value: u32) -> u32 {
@@ -377,7 +373,7 @@ mod tests {
                     .copy_from_slice(&predicted[plane][row * 8..row * 8 + 8]);
             }
         }
-        let result = block.search(&Dsp::new(), &source, (16, 24));
+        let result = block.search(&Dsp::new(), &Source::from(&source), (16, 24));
         let alphas = result.alphas.unwrap();
         assert_eq!(result.error, 0);
         assert!(result.flat_error > 0);

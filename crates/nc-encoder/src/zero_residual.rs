@@ -109,6 +109,37 @@ pub fn residual_quantises_to_zero_known(
     answer
 }
 
+/// Whether the residual of a `width` x `height` block with statistics
+/// `stats` provably quantises to all zeros in an orthonormal 2-D transform
+/// of that size, whatever its distribution: the DC coefficient is
+/// `sum / √area`, and every AC coefficient's magnitude is at most the
+/// square root of the mean-removed energy `sse − sum² / area` (Parseval),
+/// so both below their limits (each times [`PROOF_MARGIN`], room for the
+/// codecs' integer transform rounding) leave no level. Unlike
+/// [`residual_quantises_to_zero`] no texture is let through: a `true` here
+/// is what transforming and quantising would find.
+#[must_use]
+pub fn residual_provably_zero(
+    (width, height): (usize, usize),
+    stats: Variance,
+    limits: ZeroLimits,
+) -> bool {
+    let area = (width * height) as f64;
+    let sum = f64::from(stats.sum);
+    let dc = sum.abs() / area.sqrt();
+    let energy = f64::from(stats.sse) - sum * sum / area;
+    let (dc_limit, ac_limit) = (
+        PROOF_MARGIN * f64::from(limits.dc),
+        PROOF_MARGIN * f64::from(limits.ac),
+    );
+    dc < dc_limit && energy < ac_limit * ac_limit
+}
+
+/// The share of the zero limits [`residual_provably_zero`] allows: the
+/// codecs' integer transforms round each stage, so a coefficient may
+/// exceed its orthonormal value by a little.
+const PROOF_MARGIN: f64 = 0.9;
+
 /// Relative margin on the energy bounds of [`settled_by_block_stats`], so
 /// the floating-point sums of the sample test (other operations, other
 /// rounding) cannot fall on the other side of a limit.
@@ -225,6 +256,17 @@ mod tests {
         let src = PlaneView::new(&src, n, n, n).unwrap();
         let pred = PlaneView::new(&pred, n, n, n).unwrap();
         residual_quantises_to_zero(&Dsp::new(), n, &src, &pred, limits, 1.0)
+    }
+
+    #[test]
+    fn a_proof_needs_dc_and_energy_inside_the_margin() {
+        let limits = ZeroLimits { dc: 10.0, ac: 10.0 };
+        let stats = |sse, sum| Variance { sse, sum };
+        // 16x16: DC = sum / 16; energy = sse - sum^2 / 256.
+        assert!(residual_provably_zero((16, 16), stats(80, 0), limits));
+        assert!(!residual_provably_zero((16, 16), stats(82, 0), limits));
+        assert!(residual_provably_zero((16, 16), stats(159, 143), limits));
+        assert!(!residual_provably_zero((16, 16), stats(159, 145), limits));
     }
 
     #[test]

@@ -326,12 +326,13 @@ impl<B: CodecBackend> Encoder<B> {
     /// Whether this frame's codings record their decisions: re-codes may
     /// replay them (`rate.recode_replay` with rate control, or the replay
     /// identity test), and nothing else draws or watches the leaves
-    /// (random decisions, the label dump, a partition transplant, spatial
-    /// layers).
+    /// (random decisions, a partition transplant, spatial layers). The
+    /// label dump records and replays as any encode does, or its stream
+    /// would not be the preset's: a replayed re-code labels its superblocks
+    /// and leaves as it codes them (`code_or_replay_superblock`).
     pub(super) fn records_decisions(&self, coding: Coding) -> bool {
         let free = B::RECODE
             && self.random.is_none()
-            && self.labels.is_none()
             && self.transplant.is_none()
             && self.spatial.is_none();
         free && (self.replay_identity || (self.recode_replay && self.may_overflow(coding)))
@@ -478,6 +479,11 @@ impl<B: CodecBackend> Encoder<B> {
             qp_offset,
             ..decision
         };
+        // The label dump's record of the leaf: no decision ran, so no
+        // search positions.
+        let positions = self.decision_scratch.search_positions();
+        let static_trial =
+            inter.and_then(|frame| self.open_static_trial(&node, frame, (source, reference)));
         let selected: Option<&Picture> = inter.map(|_| match decision.reference {
             ReferenceChoice::Secondary => {
                 secondary.expect("only frames with a secondary reference choose it")
@@ -511,6 +517,8 @@ impl<B: CodecBackend> Encoder<B> {
                 && decision.reference.uses_secondary();
             second.observe_leaf(leaf_area::<B>(&node), from_secondary);
         }
+        let coded = (&decision, qp_offset, positions);
+        self.label_coded_leaf(&node, coded, inter, static_trial, (source, recon));
         let choices = self.backend.coded_leaf_choices();
         self.replay.push(Step::Leaf {
             node: Node::of(node),

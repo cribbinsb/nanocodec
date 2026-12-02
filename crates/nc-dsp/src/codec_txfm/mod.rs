@@ -603,6 +603,22 @@ impl H264Quantizer {
         &QUANT_MF_8X8_SCALED[self.scaling as usize][self.rem]
     }
 
+    /// The 4x4 forward multipliers in words with `(qbits, offset)`, for the
+    /// 16-bit 4x4 quantisers, whose products keep their high word
+    /// (`qbits >= 16`): at `qbits == 15` (`qP < 6`) multipliers and offset
+    /// are doubled and the shift is 16, which rounds exactly as `>> 15`
+    /// (`2 · 13107 = 26214` still fits a word).
+    #[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn words_4x4(&self) -> (&'static [u16; 16], u32, i32) {
+        let (qbits, offset) = self.forward_terms(0);
+        if qbits == 15 {
+            (&QUANT_MF_4X4_WORDS_X2[self.rem], 16, offset << 1)
+        } else {
+            (&QUANT_MF_4X4_WORDS[self.rem], qbits, offset)
+        }
+    }
+
     /// The same multipliers in words for the packed macroblock kernels.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline]
@@ -642,6 +658,16 @@ impl H264Quantizer {
     #[must_use]
     pub fn zero_sad_threshold_chroma_dc(&self) -> u32 {
         self.zero_sad_limits[1]
+    }
+
+    /// The largest DC of a 4x4 core transform (§8.5.12, the sum of the
+    /// residual) that quantises to zero: `|F| · MF + offset < 2^qbits` at
+    /// the DC's multiplier.
+    #[must_use]
+    pub fn zero_dc_threshold_4x4(&self) -> u32 {
+        let (qbits, offset) = self.forward_terms(0);
+        let mf = QUANT_MF_4X4[self.rem][0];
+        (((1i64 << qbits) - i64::from(offset) - 1) / i64::from(mf)) as u32
     }
 
     /// The forward multipliers by position and `qbits` of 4x4 (and chroma
@@ -757,6 +783,30 @@ const fn expand_4x4(classes: &[[i32; 3]; 6], factor: i32) -> [[i32; 16]; 6] {
 pub(crate) const LEVEL_SCALE_4X4: [[i32; 16]; 6] = expand_4x4(&NORM_ADJUST_4X4, 16);
 /// Forward 4x4 multipliers by position.
 pub(crate) const QUANT_MF_4X4_POS: [[i32; 16]; 6] = expand_4x4(&QUANT_MF_4X4, 1);
+
+/// [`QUANT_MF_4X4_POS`] in words (every factor is below `2^14`).
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+const QUANT_MF_4X4_WORDS: [[u16; 16]; 6] = words_4x4(1);
+
+/// [`QUANT_MF_4X4_WORDS`] doubled, for `qbits == 15` ([`H264Quantizer::words_4x4`]).
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+const QUANT_MF_4X4_WORDS_X2: [[u16; 16]; 6] = words_4x4(2);
+
+/// [`QUANT_MF_4X4_POS`] times `scale`, in words.
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+const fn words_4x4(scale: i32) -> [[u16; 16]; 6] {
+    let mut out = [[0u16; 16]; 6];
+    let mut r = 0;
+    while r < 6 {
+        let mut i = 0;
+        while i < 16 {
+            out[r][i] = (QUANT_MF_4X4_POS[r][i] * scale) as u16;
+            i += 1;
+        }
+        r += 1;
+    }
+    out
+}
 
 /// `LevelScale8x8` with flat weights (`16 · normAdjust8x8`).
 pub(crate) const LEVEL_SCALE_8X8: [[i32; 64]; 6] = {

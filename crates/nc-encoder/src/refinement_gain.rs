@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, SOURCE_BAND, SourceFetch};
 use nc_dsp::Dsp;
 
 /// Inter frames in the regression window: eight 4-frame cadence cycles.
@@ -91,7 +91,7 @@ impl RefinementGain {
 /// Luma mean squared error over the whole 8×8 cells of the coded area.
 pub(crate) fn luma_mse(
     dsp: &Dsp,
-    source: &Picture,
+    source: &mut SourceFetch<'_>,
     recon: &Picture,
     width: usize,
     height: usize,
@@ -103,17 +103,18 @@ pub(crate) fn luma_mse(
     if width == 0 || height == 0 {
         return 0.;
     }
-    let (source, recon) = (
-        source.plane(PlaneIndex::Y).view(),
-        recon.plane(PlaneIndex::Y).view(),
-    );
-    let src = source
-        .sub_view(0, 0, width, height)
-        .expect("inside the source");
-    let rec = recon
-        .sub_view(0, 0, width, height)
-        .expect("inside the recon");
-    dsp.sse(&src, &rec) as f64 / (width * height) as f64
+    let recon = recon.plane(PlaneIndex::Y).view();
+    // Band by band: only a band past the input's edge is copied (integer
+    // sums, the whole area's).
+    let mut sse = 0;
+    for top in (0..height).step_by(SOURCE_BAND) {
+        let rows = top..(top + SOURCE_BAND).min(height);
+        let rec = recon
+            .sub_view(0, top, width, rows.len())
+            .expect("inside the recon");
+        sse += dsp.sse(&source.fetch_luma(0..width, rows), &rec);
+    }
+    sse as f64 / (width * height) as f64
 }
 
 #[cfg(test)]

@@ -256,7 +256,7 @@ pub(crate) mod tests {
             &mut self,
             _: &Block,
             _: &BlockDecision,
-            _: &Picture,
+            _: &nc_common::Source<'_>,
             _: Option<&Picture>,
             _: &mut Picture,
         ) {

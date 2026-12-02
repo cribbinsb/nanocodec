@@ -71,6 +71,10 @@ pub struct Pyramid {
     /// How the half level is made (the quarter level is always filtered:
     /// it reads the small half level).
     downsample: Downsample,
+    /// [`Self::build_band`]: the quarter rows built, and the half rows
+    /// whose border is extended, so far.
+    quarter_rows: usize,
+    half_border_rows: usize,
 }
 
 /// How much of a [`Pyramid`] holds the current frame.
@@ -95,6 +99,8 @@ impl Pyramid {
             half_border: false,
             built: Levels::None,
             downsample: Downsample::Filtered,
+            quarter_rows: 0,
+            half_border_rows: 0,
         })
     }
 
@@ -112,6 +118,8 @@ impl Pyramid {
     /// Forget the levels: `luma` holds a new frame.
     pub fn invalidate(&mut self) {
         self.built = Levels::None;
+        self.quarter_rows = 0;
+        self.half_border_rows = 0;
     }
 
     /// Whether every level holds the current frame.
@@ -137,6 +145,16 @@ impl Pyramid {
     ///
     /// If `luma` is not the size this pyramid was created for.
     pub fn build(&mut self, dsp: &Dsp, luma: &Plane) {
+        self.build_view(dsp, &luma.view());
+    }
+
+    /// [`Self::build`] from a view of the luma: the visible area of a larger
+    /// picture (a reconstruction coded at a padded size).
+    ///
+    /// # Panics
+    ///
+    /// If `luma` is not the size this pyramid was created for.
+    pub fn build_view(&mut self, dsp: &Dsp, luma: &PlaneView<'_>) {
         if self.built == Levels::Both {
             return;
         }
@@ -146,13 +164,61 @@ impl Pyramid {
                 (self.half.width(), self.half.height()),
                 "pyramid built from a plane of a different size"
             );
-            self.downsample
-                .fill(dsp, &luma.view(), &mut self.half.view_mut());
+            self.downsample.fill(dsp, luma, &mut self.half.view_mut());
             self.half_border = false;
         }
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
         self.quarter.extend_borders();
         self.built = Levels::Both;
+    }
+
+    /// [`Self::build`]'s quarter level (and, with `half_border`,
+    /// [`Self::ensure_half_border`]) a band at a time, behind pre-analysis
+    /// filling the half level ([`Self::half_to_fill`]): build and extend
+    /// what the first `luma_rows` rows of the frame's luma make, once the
+    /// half level holds them. The bands, in order, give exactly what one
+    /// [`Self::build`] gives; the last (`luma_rows` the luma's height) leaves
+    /// the pyramid built.
+    pub fn build_band(&mut self, dsp: &Dsp, luma_rows: usize, half_border: bool) {
+        if self.built == Levels::Both {
+            return;
+        }
+        let complete = luma_rows / 2 >= self.half.height();
+        let half_rows = if complete {
+            self.half.height()
+        } else {
+            luma_rows / 2
+        };
+        let quarter_rows = if complete {
+            self.quarter.height()
+        } else {
+            (half_rows / 2).min(self.quarter.height())
+        };
+        if quarter_rows > self.quarter_rows {
+            let rows = self.quarter_rows..quarter_rows;
+            let width = self.quarter.width();
+            let source = self
+                .half
+                .view()
+                .sub_view(0, 2 * rows.start, 2 * width, 2 * rows.len())
+                .expect("the half level holds the band's rows");
+            let mut out = self.quarter.view_mut();
+            let mut band = out
+                .sub_view_mut(0, rows.start, width, rows.len())
+                .expect("the band lies inside the quarter level");
+            dsp.downscale_2x(&source, &mut band);
+            self.quarter.extend_border_rows(rows);
+            self.quarter_rows = quarter_rows;
+        }
+        if half_border && half_rows > self.half_border_rows {
+            self.half
+                .extend_border_rows(self.half_border_rows..half_rows);
+            self.half_border_rows = half_rows;
+        }
+        if complete {
+            self.built = Levels::Both;
+            self.half_border |= half_border;
+        }
     }
 
     /// Extend the half level's border, if this build has not yet: before a

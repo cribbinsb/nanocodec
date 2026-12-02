@@ -2,7 +2,7 @@
 //!
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
 use nc_encoder::CodedGroups;
 
@@ -133,6 +133,25 @@ impl Quantizers {
     pub(crate) fn chroma_lambda(&self, lambda: f32) -> f32 {
         let [luma, chroma] = self.qp;
         lambda * 2f32.powf((chroma as f32 - luma as f32) / 3.)
+    }
+
+    /// The inter dead zones `[luma, chroma]`: the largest orthonormal-DCT
+    /// coefficient, in residual sample units, that quantises to level 0.
+    /// The core transform of a `2^log2` block scales orthonormal
+    /// coefficients by `2^(15 − BitDepth − log2)` (H.266 §8.7.4.1, as HEVC),
+    /// the same limit for every size up to integer rounding; taken at 8x8.
+    pub(crate) fn inter_dead_zones(&self) -> [f32; 2] {
+        const LOG2: u8 = 3;
+        const GAIN_8X8: f32 = 16.0;
+        [0, 1].map(|chroma| {
+            let quantizer = VvcQuantizer::rect_with_rounding(
+                self.qp[chroma] as u8,
+                LOG2,
+                LOG2,
+                self.inter_rounding[chroma],
+            );
+            quantizer.largest_zero_coefficient() as f32 / GAIN_8X8
+        })
     }
 
     pub(crate) fn plane(&self, plane: PlaneIndex, intra: bool) -> Quant {
@@ -303,7 +322,7 @@ impl std::fmt::Debug for QuantScratch {
 #[cfg(test)]
 pub(crate) fn quantize<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     plane: PlaneIndex,
     x: usize,
     y: usize,
@@ -330,7 +349,7 @@ pub(crate) fn quantize<'a>(
 /// `quantize` (the tests' square form) for the transform and the levels.
 pub(crate) fn quantize_rect<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     plane: PlaneIndex,
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
@@ -339,10 +358,7 @@ pub(crate) fn quantize_rect<'a>(
     scratch: &'a mut QuantScratch,
 ) -> &'a [i32] {
     let height = pred.len() / width;
-    let source = source
-        .plane(plane)
-        .region(x as isize, y as isize, width, height)
-        .unwrap();
+    let source = source.plane(plane).block(x, y, width, height);
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
     quantize_view(dsp, &source, &prediction, quant, search, scratch)
 }
@@ -371,7 +387,7 @@ pub(crate) fn quantize_view<'a>(
 /// `scratch`: the inputs of transform-domain estimates (`mts::choose`).
 pub(crate) fn transform_levels<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
     quant: Quant,
@@ -379,10 +395,7 @@ pub(crate) fn transform_levels<'a>(
 ) -> (&'a [i16], &'a [i32]) {
     let height = pred.len() / width;
     let samples = width * height;
-    let source = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, width, height)
-        .unwrap();
+    let source = source.plane(PlaneIndex::Y).block(x, y, width, height);
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
     let residual = &mut scratch.residual[..samples];
     let size = BlockSize::new(width, height).unwrap();
@@ -1409,7 +1422,7 @@ mod tests {
             let prediction = [128u8; 64];
             let levels = super::quantize_rect(
                 &dsp,
-                &source,
+                &nc_common::Source::from(&source),
                 nc_common::PlaneIndex::U,
                 (0, 0, 8),
                 &prediction,

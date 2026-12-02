@@ -16,7 +16,7 @@
 //! Repeat frames (`hold.code_skip`): a held frame is coded instead as a
 //! copy of the frame before it, so every input gives a unit, and each such
 //! unit reconstructs exactly the picture before it.
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
     StreamSignal, TimingSignal,
@@ -160,7 +160,173 @@ fn av2_repeats_code_as_their_absence() {
     check::<nc_av2::Av2Backend>(Codec::Av2);
 }
 
-/// Luma PSNR of `recon` against `source`.
+/// Inputs whose luma block statistics never change but whose samples do:
+/// each row alternates four samples of 220 and four of 32, swapped every
+/// frame (`alternating` true), a permutation within every 8x8 block that
+/// keeps its sum and spread; or the same picture repeated (false).
+fn permuted_input(index: usize, alternating: bool) -> Picture {
+    let mut picture = Picture::new(WIDTH, WIDTH, 0).unwrap();
+    let swap = alternating && index % 2 == 1;
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                *v = match plane {
+                    PlaneIndex::Y if (x / 4 % 2 == 0) != swap => 220,
+                    PlaneIndex::Y => 32,
+                    _ => 128,
+                };
+            }
+        }
+    }
+    picture
+}
+
+/// A textured picture (it varies along both axes, as camera content does)
+/// with a band of `BAND_ROWS` rows brighter than the rest, moved
+/// `BAND_ROWS` rows down each input (wrapping): every input changes a few
+/// rows only, across every phase of the kept rows
+/// (`Analyzer::next_repeats_last`). (On a texture that is the same on every
+/// row, a band moving inside one 8-line block row keeps every block's sum
+/// and spread, and the kept rows see it only when they cover that block
+/// row: AV1 Medium held 5 of 16 such inputs. Content constant down a block
+/// is the pathological case the repeat test accepts.)
+fn banded_input(index: usize) -> Picture {
+    const BAND_ROWS: usize = 4;
+    const BRIGHTER: u8 = 16;
+    let mut picture = Picture::new(WIDTH, WIDTH, 0).unwrap();
+    let top = index * BAND_ROWS % (WIDTH - BAND_ROWS);
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                *v = match plane {
+                    PlaneIndex::Y => {
+                        let texture = (32 + (x * 7 + y * 13) % 160) as u8;
+                        let band = (top..top + BAND_ROWS).contains(&y);
+                        texture + if band { BRIGHTER } else { 0 }
+                    }
+                    _ => 128,
+                };
+            }
+        }
+    }
+    picture
+}
+
+/// Inputs held of 16 `input(index)`s at fixed QP with `layers` temporal
+/// layers, matching against the reconstruction or the source, handed over as
+/// pictures or (`raw`) as caller frames read in place (`encode_raw_at`, whose
+/// analysis reads the frame by fetch rather than from its own copy).
+fn held_of<B: CodecBackend>(
+    codec: Codec,
+    (layers, recon_reference): (u8, bool),
+    input: impl Fn(usize) -> Picture,
+    raw: bool,
+) -> usize {
+    const INPUTS: usize = 16;
+    let mut params = ParamOverrides::default();
+    params.set("layers.count", f32::from(layers));
+    params.set("layers.adaptive", 0.0);
+    params.set(
+        "analysis.recon_reference",
+        if recon_reference { 1.0 } else { 0.0 },
+    );
+    let mut encoder = Encoder::<B>::new(EncoderConfig {
+        codec,
+        width: WIDTH,
+        height: WIDTH,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: if codec == Codec::Av1 { 96 } else { 30 },
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: layers,
+        signal: StreamSignal {
+            timing: TimingSignal::Variable,
+            ..StreamSignal::default()
+        },
+        params,
+    })
+    .unwrap();
+    (0..INPUTS)
+        .filter(|&index| {
+            let time = index as i64 * FRAME_US;
+            let input = input(index);
+            let frame = if raw {
+                encoder
+                    .encode_raw_at(&RawFrame::from_picture(&input), time)
+                    .unwrap()
+            } else {
+                encoder.encode_at(&input, time)
+            };
+            frame.metadata.held
+        })
+        .count()
+}
+
+/// A picture whose samples change while every block's statistics stay
+/// equal is never held, whether analysis matched the reconstruction (AV1
+/// Medium held 14 of 16 such inputs, review 2026-12-02) or a layered frame
+/// compared with a source it was not predicted from; the same picture
+/// repeated is held from its second repeat on in each case.
+#[test]
+fn permuted_blocks_are_not_held_and_repeats_still_are() {
+    // 16 identical inputs: the first is coded, the first repeat too (only a
+    // recurring repeat is held), every later one held.
+    const HELD_REPEATS: usize = 14;
+    let alternating = |index| permuted_input(index, true);
+    let repeated = |index| permuted_input(index, false);
+    for raw in [false, true] {
+        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+            assert_eq!(
+                held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, alternating, raw),
+                0,
+                "AV1 {setup:?} raw {raw}"
+            );
+            assert_eq!(
+                held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, repeated, raw),
+                HELD_REPEATS,
+                "AV1 {setup:?} raw {raw} repeats"
+            );
+        }
+        for setup in [(1, false), (2, false)] {
+            assert_eq!(
+                held_of::<nc_h264::H264Backend>(Codec::H264, setup, alternating, raw),
+                0,
+                "H.264 {setup:?} raw {raw}"
+            );
+            assert_eq!(
+                held_of::<nc_h264::H264Backend>(Codec::H264, setup, repeated, raw),
+                HELD_REPEATS,
+                "H.264 {setup:?} raw {raw} repeats"
+            );
+        }
+    }
+}
+
+/// Inputs that change only in a band a few rows tall are never held,
+/// wherever the band lies against the kept rows the repeat test reads.
+#[test]
+fn a_few_changed_rows_are_never_held() {
+    for raw in [false, true] {
+        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+            assert_eq!(
+                held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, banded_input, raw),
+                0,
+                "AV1 {setup:?} raw {raw}"
+            );
+        }
+        for setup in [(1, false), (2, false)] {
+            assert_eq!(
+                held_of::<nc_h264::H264Backend>(Codec::H264, setup, banded_input, raw),
+                0,
+                "H.264 {setup:?} raw {raw}"
+            );
+        }
+    }
+}
+
 fn luma_psnr(source: &Picture, recon: &Picture) -> f64 {
     let (a, b) = (
         source.plane(PlaneIndex::Y).view(),

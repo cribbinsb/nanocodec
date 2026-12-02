@@ -31,7 +31,7 @@
 //! The returned [`Choice`] carries a cost in the ranking's units (what the
 //! secondary-reference decision compares against), not the coded cost.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 use crate::backend::{CodecBackend, FinalCandidate, PredictionMode};
 use crate::decision::{Choice, DecidedMode, PricingHint, is_square_leaf, leaf_area};
@@ -83,7 +83,7 @@ struct Screened {
 /// `reference`, intra from the reconstruction `recon` (none: no intra).
 pub(crate) fn decide<B: CodecBackend>(
     backend: &mut B,
-    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
+    (source, reference, recon): (&Source<'_>, &Picture, Option<&Picture>),
     block: &Block,
     params: &DecisionParams,
     finalists: Finalists,
@@ -172,7 +172,7 @@ fn cheapest(list: impl Iterator<Item = Screened>) -> FinalCandidate {
 /// codec cannot price is left out: the priced ones still compare.
 fn price_close<B: CodecBackend>(
     backend: &mut B,
-    (source, reference): (&Picture, &Picture),
+    (source, reference): (&Source<'_>, &Picture),
     block: &Block,
     screened: &[Option<Screened>; MAX_CANDIDATES],
     (close, uncoded): (impl Fn(&Screened) -> bool, f32),
@@ -226,7 +226,7 @@ mod tests {
         }
         fn final_intra_screen(
             &mut self,
-            _: &Picture,
+            _: &nc_common::Source<'_>,
             _: &Picture,
             _: &Block,
         ) -> Option<(f32, f32)> {
@@ -234,7 +234,7 @@ mod tests {
         }
         fn final_coded_cost(
             &mut self,
-            _: &Picture,
+            _: &nc_common::Source<'_>,
             _: &Picture,
             _: &Block,
             candidate: FinalCandidate,
@@ -252,7 +252,7 @@ mod tests {
             &mut self,
             _: &Block,
             _: &BlockDecision,
-            _: &Picture,
+            _: &nc_common::Source<'_>,
             _: Option<&Picture>,
             _: &mut Picture,
         ) {
@@ -288,7 +288,7 @@ mod tests {
         let block = Block::square(0, 0, 4);
         decide(
             backend,
-            (&picture, &picture, Some(&picture)),
+            (&Source::from(&picture), &picture, Some(&picture)),
             &block,
             &params,
             f,

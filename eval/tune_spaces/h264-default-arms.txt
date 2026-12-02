@@ -22,8 +22,8 @@ h264.inter_rounding_divisor
 h264.eliminate_luma_8x8
 h264.eliminate_luma_mb
 h264.eliminate_chroma_ac
-h264.static_skip_luma_scale
-h264.static_skip_chroma_scale
+decision.static_skip
+decision.static_skip_chroma_scale
 h264.residual_rd_lambda
 h264.intra8x8_gate_satd
 quant.trellis_lambda_scale

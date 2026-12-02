@@ -31,7 +31,7 @@ mod offsets;
 pub mod rate;
 mod stats;
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::Dsp;
 
 pub use rate::SaoContexts;
@@ -198,7 +198,7 @@ fn channel_planes(channel: usize) -> &'static [PlaneIndex] {
 /// merged from a neighbour that is off too.
 pub fn decide<C: SaoContexts>(
     dsp: &Dsp,
-    pictures: (&Picture, &Picture),
+    pictures: (&Source<'_>, &Picture),
     settings: &Settings,
     candidates: Candidates<'_>,
     skipped: Option<&[bool]>,
@@ -211,6 +211,16 @@ pub fn decide<C: SaoContexts>(
         decision.decide_row(dsp, pictures, candidates, row_skipped);
     }
     decision.finish()
+}
+
+/// The luma lines CTB row `row` (of `ctb` lines) reads of the source for
+/// its SAO statistics ([`RowDecision::decide_row`]): the row and the line
+/// each side its edge classes reach (two luma lines, one 4:2:0 chroma
+/// line), for a fetch.
+#[must_use]
+pub fn row_source_lines(row: usize, ctb: usize) -> core::ops::Range<usize> {
+    const REACH: usize = 2;
+    (row * ctb).saturating_sub(REACH)..(row + 1) * ctb + REACH
 }
 
 /// A picture's SAO decision made one CTB row at a time, top to bottom, so
@@ -252,7 +262,7 @@ impl<C: SaoContexts> RowDecision<C> {
     pub fn decide_row(
         &mut self,
         dsp: &Dsp,
-        (source, deblocked): (&Picture, &Picture),
+        (source, deblocked): (&Source<'_>, &Picture),
         candidates: Candidates<'_>,
         skipped: Option<&[bool]>,
     ) {

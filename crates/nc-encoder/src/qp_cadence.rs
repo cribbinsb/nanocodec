@@ -277,6 +277,9 @@ pub(crate) struct LayerLadder {
     offsets: [f64; MAX_TEMPORAL_LAYERS as usize],
     /// Offset of the leaf of a period-2 (two-layer) mini-GOP.
     two_layer_leaf: f64,
+    /// Share of the flat QP cadence's offsets the T0 frames take on top of
+    /// the ladder (`layers.base_cadence`).
+    base_cadence: f64,
 }
 
 /// Mini-GOP length of the two-layer pattern.
@@ -294,12 +297,29 @@ impl LayerLadder {
             return Self {
                 offsets: [0.; MAX_TEMPORAL_LAYERS as usize],
                 two_layer_leaf: 0.,
+                base_cadence: 0.,
             };
         }
         Self {
             offsets: [0., offset(middle, base), offset(1., base)],
             two_layer_leaf: offset(1., base_two),
+            base_cadence: 0.,
         }
+    }
+
+    /// The ladder with the T0 frames also taking `share` of the flat QP
+    /// cadence's offsets.
+    #[must_use]
+    pub fn with_base_cadence(self, share: f32) -> Self {
+        Self {
+            base_cadence: f64::from(share),
+            ..self
+        }
+    }
+
+    /// Share of the flat QP cadence's offsets the T0 frames take.
+    pub fn base_cadence(&self) -> f64 {
+        self.base_cadence
     }
 
     /// Offset of the frame at `position` (0 for T0, positive is coarser).
@@ -336,14 +356,16 @@ impl LayerParams {
         )
     }
 
-    /// The rate-control ladder for `layers` temporal layers.
+    /// The rate-control ladder for `layers` temporal layers; an
+    /// `adaptive` structure takes no base-layer cadence (`layers.base_cadence`).
     #[must_use]
-    pub(crate) fn rate_control_ladder(&self, layers: u8) -> LayerLadder {
+    pub(crate) fn rate_control_ladder(&self, layers: u8, adaptive: bool) -> LayerLadder {
         LayerLadder::new(
             (self.cbr_base_step_ratio, self.cbr_middle_step_ratio),
             self.cbr_base_step_ratio_two,
             layers,
         )
+        .with_base_cadence(if adaptive { 0. } else { self.base_cadence })
     }
 }
 
@@ -548,6 +570,13 @@ mod tests {
             assert!((two.offset(leaf) - 6.).abs() < 1e-6);
             assert!((two.top_offset(leaf) - 6.).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn base_cadence_applies_to_fixed_structures_only() {
+        let params = LayerParams::default();
+        assert_eq!(params.rate_control_ladder(2, false).base_cadence(), 1.);
+        assert_eq!(params.rate_control_ladder(2, true).base_cadence(), 0.);
     }
 
     #[test]

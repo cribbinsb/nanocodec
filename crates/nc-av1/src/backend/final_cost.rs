@@ -28,7 +28,7 @@
 //! bought 0.2-0.3 points of J for 2-4 % instructions there): the coder
 //! still runs them on the candidate that wins.
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, PsyRd, ac_magnitude};
@@ -94,7 +94,7 @@ impl Av1Backend {
     /// See `nc_encoder::CodecBackend::final_intra_screen`.
     pub(super) fn screen_intra(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> (f32, f32) {
@@ -162,7 +162,7 @@ impl Av1Backend {
     /// without a screen of this block.
     pub(super) fn price_final(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -210,7 +210,7 @@ impl Av1Backend {
     /// prediction's error alone).
     fn price_luma(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         prediction: &[u8],
         (is_inter, intra_dir): (bool, usize),
@@ -218,10 +218,7 @@ impl Av1Backend {
     ) -> f32 {
         let n = block.size();
         let size = BlockSize::new(n, n).expect("AV1 blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = PlaneView::new(prediction, n, n, n).expect("prediction covers the block");
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, n);
@@ -285,13 +282,10 @@ impl Av1Backend {
 
     /// Squared luma error of `prediction` (row-major) against `block` of
     /// `source`.
-    fn luma_sse(&self, source: &Picture, block: &Block, prediction: &[u8]) -> u64 {
+    fn luma_sse(&self, source: &Source<'_>, block: &Block, prediction: &[u8]) -> u64 {
         let n = block.size();
         let size = BlockSize::new(n, n).expect("AV1 blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = PlaneView::new(prediction, n, n, n).expect("prediction covers the block");
         u64::from(self.dsp.variance(size, &src, &pred).sse)
     }

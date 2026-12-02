@@ -1,0 +1,805 @@
+//! The [`CodecBackend`] implementation of [`H264Backend`]: the engine's entry points
+//! (configuration, frame and macroblock calls, row filtering, frame end), each
+//! delegating to the coding modules beside this one.
+
+use super::inter::{SkipPrediction, inter_mv_bits};
+use super::residual::H264Trellis;
+use super::stress::RandomSyntax;
+use super::{
+    DEFAULT_PARAMS, ExactLuma, H264Backend, INTER_16X16_OVERHEAD_BITS, INTRA_16X16_BITS,
+    INTRA_ESTIMATE_LOG2, LightTuning, MB_LOG2, MB_SIZE, NAL_REF_IDC_SHIFT, NAL_SEI,
+    NAL_TYPE_IDR_SLICE, NAL_TYPE_NON_IDR_SLICE, PredictedVectors, QP_MAX, RATE_MODEL, SKIP_BITS,
+    frame_weights,
+};
+use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
+use crate::cavlc::{CavlcEncoder, CavlcScratch};
+use crate::chroma_offsets::pps_id;
+use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
+use crate::macroblock::{
+    MbQuantizers, Prediction, Residual, ResidualKind, write_prediction, write_prediction_views,
+};
+use crate::mbqp::QpTracker;
+use crate::mc::McKernels;
+use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
+use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
+use crate::skip_pred::NeighbourSads;
+use crate::syntax::{CodedMb, write_skip_run};
+use crate::{H264Params, deblock};
+use core::cell::Cell;
+use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
+use nc_common::{BitWriter, Picture, PlaneIndex};
+use nc_dsp::Dsp;
+use nc_encoder::{
+    Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
+    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
+    StaticSkipTest, long_term_slot, reference_slots, uses_long_term_slot,
+};
+
+impl CodecBackend for H264Backend {
+    type LeafChoices = ();
+
+    // The second reference is a long-term frame (`references.rs`), named by
+    // its long-term index whatever its age; a held one is marked again within
+    // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the
+    // IDR picture's index 0 is released as the module notes require.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+
+    // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
+    const SUPPORTS_BLOCK_QP: bool = true;
+
+    const BLOCK_QP_LOG2: u8 = MB_LOG2;
+
+    /// `begin_frame` reads only committed state (reference bookkeeping,
+    /// `idr_pic_id`); `commit_frame` advances it.
+    const RECODE: bool = true;
+
+    // Intra refresh: dirty-edge macroblocks keep to DC (no above-right
+    // samples) and no syntax predicts across frames (P slices have no
+    // temporal direct).
+    const INTRA_REFRESH: bool = true;
+
+    // λ past QP 51 also widens the zero-residual bounds and prunes residual
+    // (`quantizers_at`, `residual_rd_multiplier`). CBR 150 f, headroom 2
+    // octaves: crowd_mot20_06 233 kbps 432 -> 242, pan_jaad_0117 200 kbps
+    // 309 -> 204, handheld_mot17_10 200 kbps 301 -> 207.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+
+    /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
+    /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+
+    /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "h264.chroma_qp_offset",
+        "h264.chroma_qp_offset_coarse",
+        "h264.chroma_qp_offset_coarse_start",
+        "h264.chroma_qp_offset_coarse_end",
+        "h264.cavlc",
+        "h264.scaling_list",
+    ];
+
+    /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
+    const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
+
+    /// The shared decision values of the same joint-search set as the
+    /// `H264Params` defaults (measured together; validated for H.264 only).
+    // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
+    // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
+    // 0.8 λ, and the key 8 QP finer than the P frames (6). Fixed QP, matched
+    // QP (nceval.fixedqp, 14-16 pool clips): draw fixedqp-2026-11-14 J -1.9%
+    // [-2.9, -0.8], draw fixedqp-2026-11-14-second -2.9% [-4.6, -1.6]; each
+    // alone -0.4..-1.7%. docs/analysis/fixed-qp-gap-2026-11-14.md
+    // "fixed-QP profile". The Fast presets pin it off.
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
+        ("rate.cadence_leaf_penalty", 2.0),
+        ("rate.cadence_scale", 1.0),
+        ("decision.base_lambda_scale", 0.8),
+        ("h264.keyframe_qp_offset", 8.0),
+    ];
+
+    /// The high-quality picture is the long-term one beside the layer
+    /// pattern's short-term pictures (`references.rs`, "Second reference"):
+    /// both list entries are placed with explicit commands (§8.2.4.3), and
+    /// every picture that carries it is a T0 picture or in a flat mini-GOP.
+    const SECOND_REFERENCE_WITH_LAYERS: bool = true;
+
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = DEFAULT_PARAMS;
+
+    fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
+        if config.quantizer > QP_MAX {
+            return Err(ConfigError::Quantizer {
+                value: config.quantizer,
+                min: 0,
+                max: QP_MAX,
+            });
+        }
+        if config.block_log2 != MB_LOG2 {
+            return Err(ConfigError::BlockSize(config.block_log2));
+        }
+        let qp = config.quantizer as u8;
+        let tuning = H264Params::from_overrides(&config.params);
+        let (rd_lambda, satd_lambda) = frame_weights(qp);
+        let long_term = uses_long_term_slot(&config.params);
+        let mut params = StreamParams::new(config.width, config.height, config.frame_rate)
+            .with_structure(
+                config.temporal_layers,
+                reference_slots(config.temporal_layers),
+            )
+            .with_signal(config.signal);
+        if long_term {
+            params = params.with_long_term_reference();
+        }
+        params.scaling_lists = tuning.scaling_list >= 0.5;
+        let dsp = Dsp::new();
+        let chroma_offset = tuning.chroma_qp_offset();
+        Ok(Self {
+            tuning,
+            intra_split_lambdas: DecisionParams::from_overrides(&config.params).intra_split_lambdas,
+            intra_split_key_scale: DecisionParams::from_overrides(&config.params)
+                .intra_split_key_scale,
+            light: None,
+            refresh: None,
+            mc: McKernels::new(&dsp),
+            dsp,
+            mbs: vec![None; params.mb_count()],
+            mv_range: params.mv_range(),
+            params,
+            rate_control_enabled: false,
+            base_qp: qp,
+            key_qp_offset: config.key_qp_offset,
+            qp,
+            rd_lambda,
+            satd_lambda,
+            lambda_scale: 1.0,
+            mb_qp: qp,
+            chroma_offsets: tuning.chroma_offsets(&config.params),
+            chroma_offset,
+            quantizer_cache: vec![None; QP_MAX as usize + 1],
+            qp_tracker: QpTracker::new(qp),
+            quantizers: MbQuantizers::new(
+                qp,
+                tuning.elimination(),
+                tuning.inter_rounding_divisor.round() as u8,
+                tuning.inter_zero_luma_scale,
+                tuning.inter_zero_chroma_scale,
+                tuning.chroma_qp_offset(),
+                tuning.scaling_list >= 0.5,
+            ),
+            slice: SliceKind::I,
+            references: ReferenceTracker::new(
+                long_term.then(|| long_term_slot(config.temporal_layers)),
+                reference_slots(config.temporal_layers),
+            ),
+            next_references: None,
+            nal_ref_idc: NAL_REF_IDC_IDR,
+            active_references: 1,
+            selected_ref: 0,
+            idr_pic_id: 0,
+            cabac: None,
+            cavlc: None,
+            cavlc_scratch: CavlcScratch::default(),
+            bin_costs: BinCosts::new(),
+            access_unit: Vec::new(),
+            encoder_info: None,
+            sub_vectors: None,
+            split_forced: false,
+            predicted: Cell::new(None),
+            residual: Box::new(Residual::empty(ResidualKind::Inter)),
+            alt_residual: None,
+            static_skip: None,
+            static_pred: Box::new(Prediction::ZERO),
+            neighbour_sads: NeighbourSads::default(),
+            mb_pred: None,
+            rd_pred: None,
+            final_pred: None,
+            screened_intra: None,
+            exact_luma: Cell::new(None),
+            cabac_init_idc: 0,
+            deblock: Deblocking::new(DeblockControl::DEFAULT, chroma_offset),
+            random: None,
+            psy_rd: None,
+            psy_source: std::cell::RefCell::default(),
+            trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
+        })
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        let tuning = H264Params::from_overrides(params);
+        // The cached quantisers embed the zero-residual bounds and rounding.
+        if !tuning.same_quantizers(&self.tuning) {
+            self.quantizer_cache.fill(None);
+        }
+        self.tuning = tuning;
+        let decision = DecisionParams::from_overrides(params);
+        self.intra_split_lambdas = decision.intra_split_lambdas;
+        self.intra_split_key_scale = decision.intra_split_key_scale;
+    }
+
+    fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
+        debug_assert!(
+            self.light.as_ref().is_none_or(|light| !light.in_use),
+            "set between frames, regular settings in use"
+        );
+        self.light = params.map(|overrides| LightTuning {
+            tuning: self
+                .tuning
+                .with_macroblock_settings(&H264Params::from_overrides(overrides)),
+            intra_split_lambdas: DecisionParams::from_overrides(overrides).intra_split_lambdas,
+            quantizer_cache: vec![None; QP_MAX as usize + 1],
+            in_use: false,
+        });
+    }
+
+    fn use_light_params(&mut self, light: bool) {
+        let Some(other) = self.light.as_mut().filter(|other| other.in_use != light) else {
+            return;
+        };
+        std::mem::swap(&mut self.tuning, &mut other.tuning);
+        std::mem::swap(
+            &mut self.intra_split_lambdas,
+            &mut other.intra_split_lambdas,
+        );
+        other.in_use = light;
+        if !self.tuning.same_quantizers(&other.tuning) {
+            std::mem::swap(&mut self.quantizer_cache, &mut other.quantizer_cache);
+            self.quantizers = self.quantizers_at(self.mb_qp);
+        }
+    }
+
+    fn coded_bits(&mut self) -> Option<f64> {
+        match (self.cabac.as_ref(), self.cavlc.as_ref()) {
+            (Some(cabac), _) => Some(cabac.coded_bits()),
+            (None, Some(cavlc)) => Some(cavlc.coded_bits()),
+            (None, None) => None,
+        }
+    }
+
+    fn superblock_log2(&self) -> u8 {
+        MB_LOG2
+    }
+
+    fn min_block_log2(&self) -> u8 {
+        MB_LOG2
+    }
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        // Pictures are whole macroblocks; the SPS cropping window hides the
+        // padding (§7.4.2.1.1, frame_cropping_flag).
+        (
+            width.next_multiple_of(MB_SIZE),
+            height.next_multiple_of(MB_SIZE),
+        )
+    }
+
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
+    }
+
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(RandomSyntax::new(rng));
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    /// Consecutive IDR pictures need different `idr_pic_id`s (§7.4.3): the
+    /// first IDR after a resolution change continues the alternation. The
+    /// changed SPS takes the other parameter set id (`params.rs`).
+    fn continue_from(&mut self, previous: &Self) {
+        self.idr_pic_id = previous.idr_pic_id;
+        self.params.parameter_set_id = previous.params.parameter_set_id ^ 1;
+    }
+
+    /// Slot 1 is then a long-term picture (`references.rs`).
+    fn supports_long_term_reference(&self) -> bool {
+        true
+    }
+
+    /// The long-term picture becomes list index 1 (`references.rs`); each
+    /// macroblock codes `ref_idx_l0` for all its partitions.
+    fn supports_second_reference(&self) -> bool {
+        true
+    }
+
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.selected_ref = reference.single_index();
+    }
+
+    /// `I_NxN` picks a direction per 8x8 (`Intra_8x8`) or 4x4 block; the
+    /// estimate's 8x8 unit stands for both.
+    fn intra_estimate_log2(&self) -> u8 {
+        INTRA_ESTIMATE_LOG2
+    }
+
+    /// SVT's level-8 exit (`h264.subpel_skip_variance`, default 10): refining
+    /// below 10 per sample gains H.264 nothing measurable on the quick clips
+    /// and costs 6 M instructions/frame.
+    fn subpel_skip_variance(&self) -> f32 {
+        let fixed = self.tuning.subpel_skip_variance;
+        if self.tuning.subpel_skip_lambda > 0.0 {
+            fixed.min(self.tuning.subpel_skip_lambda * self.rd_lambda)
+        } else {
+            fixed
+        }
+    }
+
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        (self.tuning.exact_ranking >= 0.5).then_some(nc_dsp::Filter::H264Luma)
+    }
+
+    fn exact_luma_filter(&self) -> Option<nc_dsp::Filter> {
+        Some(nc_dsp::Filter::H264Luma)
+    }
+
+    // Exact ranking, or the exact re-ranking of the bilinear ranking's
+    // finalists (`decision.exact_finalists`), has already filtered the winning
+    // fractional luma; the macroblock reuses it instead of predicting it again
+    // (the cache is matched on position, vector and reference, so a stale
+    // entry is ignored).
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        debug_assert_eq!(filter, nc_dsp::Filter::H264Luma);
+        let mut pixels = [0; MB_SIZE * MB_SIZE];
+        pixels.copy_from_slice(prediction);
+        self.exact_luma.set(Some(ExactLuma {
+            origin: (block.x, block.y),
+            mv,
+            ref_idx: self.selected_ref,
+            pixels,
+        }));
+    }
+
+    fn lambda(&self) -> f32 {
+        self.rd_lambda
+    }
+
+    fn relative_quantizer(&self) -> f32 {
+        f32::from(self.qp) / QP_MAX as f32
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let predicted = self.predicted_vectors(block);
+        out.extend(predicted.skip);
+        out.push(predicted.mvp);
+    }
+
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        self.skip_mv_of(block)
+    }
+
+    // Inline hint: once the engine's leaf walk grew (rectangular leaves),
+    // LLVM stopped inlining this into the static-skip test of
+    // `decide_inter_leaf`. Without the hint H.264 Fast costs 0.1% more
+    // x86 instructions and 0.3-0.7% more Jetson cycles (crowd and bodycam
+    // 720p, 60 frames).
+    #[inline]
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        source: &nc_common::Source<'_>,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> Option<Mv> {
+        let forced = test.within_noise || test.repeat;
+        if !forced && test.limits.is_none() {
+            return None;
+        }
+        let pos = (block.x, block.y);
+        let skip = self.static_skip_mv(block);
+        let prediction = self.static_skip_holds(pos, skip, (source, reference), test)?;
+        match prediction {
+            SkipPrediction::Reference(luma, chroma) => {
+                write_prediction_views(recon, pos, &luma, &chroma);
+            }
+            SkipPrediction::Interpolated => {
+                write_prediction(recon, &self.static_pred, pos.0, pos.1);
+            }
+        }
+        self.static_skip = Some(Self::mb_index(block));
+        Some(skip)
+    }
+
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some(self.quantizers.inter_dead_zones())
+    }
+
+    /// The inter zero-residual SAD bounds: the definition the shared test
+    /// takes.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        Some(self.quantizers.inter_zero_limits())
+    }
+
+    /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
+    /// it records each tested macroblock's SAD, which a run's members,
+    /// tested without side effects, would leave out.
+    fn codes_skip_runs(&self) -> bool {
+        self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
+    }
+
+    /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
+    /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
+    /// vector); the first of a run asks its coded neighbours. Never with
+    /// the neighbour SAD screen on (`h264.skip_pred_sad`): it reads and
+    /// records each tested macroblock's SAD in the backend's own test, so
+    /// the shared test must not decide the block.
+    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
+        self.tuning.skip_pred_sad <= 0.0
+            && (after_run > 0 || self.static_skip_mv(block) == Mv::ZERO)
+    }
+
+    fn joins_skip_run(
+        &mut self,
+        block: &Block,
+        (source, reference): (&nc_common::Source<'_>, &Picture),
+        test: StaticSkipTest,
+        after_run: usize,
+    ) -> bool {
+        if !(test.within_noise || test.repeat) && test.limits.is_none() {
+            return false;
+        }
+        if !self.zero_skip_vector(block, after_run) {
+            return false;
+        }
+        // The engine's shared static test already decided the zero vector.
+        if let Some(verdict) = test
+            .zero_residual
+            .filter(|_| !(test.within_noise || test.repeat))
+        {
+            return verdict;
+        }
+        let pos = (block.x, block.y);
+        self.static_skip_holds(pos, Mv::ZERO, (source, reference), test)
+            .is_some()
+    }
+
+    fn code_skip_run(&mut self, start: &Block, count: usize) {
+        let (col, row) = Self::mb_index(start);
+        match self.cabac.as_mut().filter(|_| self.cavlc.is_none()) {
+            Some(cabac) => {
+                let (mbs, cols) = (&mut self.mbs[..], self.params.mb_cols);
+                let qp = &mut self.qp_tracker;
+                cabac.write(|writer| write_skip_run(writer, (mbs, cols), qp, (col, row), count));
+                self.predicted.set(None);
+            }
+            // CAVLC codes skips as a run count already (§7.3.4 mb_skip_run).
+            None => {
+                for i in 0..count {
+                    self.write_coded(&CodedMb::Skip(Mv::ZERO), (col + i, row));
+                }
+            }
+        }
+    }
+
+    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
+        for (plane, side) in [
+            (PlaneIndex::Y, MB_SIZE),
+            (PlaneIndex::U, MB_SIZE / 2),
+            (PlaneIndex::V, MB_SIZE / 2),
+        ] {
+            let scale = MB_SIZE / side;
+            let (x, y) = (start.x / scale, start.y / scale);
+            let columns = x..x + side * count;
+            let from = reference.plane(plane).view();
+            let mut to = recon.plane_mut(plane).view_mut();
+            for r in y..y + side {
+                to.row_mut(r)[columns.clone()].copy_from_slice(&from.row(r)[columns.clone()]);
+            }
+        }
+    }
+
+    fn copied_reference(&self, block: &Block) -> bool {
+        let (col, row) = Self::mb_index(block);
+        self.mbs[row * self.params.mb_cols + col]
+            .as_ref()
+            .is_some_and(|mb| {
+                !mb.is_intra() && mb.cbp_luma == 0 && mb.ref_idx == 0 && mb.mvs == [Mv::ZERO; 4]
+            })
+    }
+
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv], split: bool) {
+        // A macroblock has four 8x8 sub-blocks.
+        self.sub_vectors = vectors.try_into().ok();
+        self.split_forced = split;
+    }
+
+    fn wants_sub_block_motion(&self) -> bool {
+        self.tuning.partition_search >= 0.5
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        match *mode {
+            PredictionMode::IntraDc => INTRA_16X16_BITS,
+            PredictionMode::Inter(mv) => {
+                // A vector past the level's range cannot be coded (Table
+                // A-1): wide or tall pictures and scaled second-reference
+                // seeds reach it.
+                if !self.mv_range.contains(i32::from(mv.x), i32::from(mv.y)) {
+                    return f32::INFINITY;
+                }
+                let PredictedVectors {
+                    skip,
+                    mvp,
+                    ref_idx_bits,
+                } = self.predicted_vectors(block);
+                if Some(mv) == skip {
+                    return SKIP_BITS;
+                }
+                inter_mv_bits(mv, mvp, INTER_16X16_OVERHEAD_BITS + ref_idx_bits)
+            }
+        }
+    }
+
+    // Hoisting the predictor and reference lookup saves cycles on
+    // Graviton 4. On x86, the inlined rate loop regresses the Faster
+    // preset, so use the engine's ordinary per-candidate pricing there.
+    #[cfg(target_arch = "aarch64")]
+    fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
+        let range = self.mv_range;
+        let PredictedVectors {
+            skip,
+            mvp,
+            ref_idx_bits,
+        } = self.predicted_vectors(block);
+        let overhead = INTER_16X16_OVERHEAD_BITS + ref_idx_bits;
+        move |_, _, mv| {
+            if !range.contains(i32::from(mv.x), i32::from(mv.y)) {
+                f32::INFINITY
+            } else if Some(mv) == skip {
+                SKIP_BITS
+            } else {
+                inter_mv_bits(mv, mvp, overhead)
+            }
+        }
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        Some(self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
+        self.psy_source.get_mut().clear();
+    }
+
+    /// The pricing counts CABAC bits; random decisions bypass it.
+    fn prices_final_candidates(&self) -> bool {
+        self.cabac.is_some() && self.random.is_none()
+    }
+
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.rate_control_enabled = enabled;
+    }
+
+    /// A `user_data_unregistered` SEI (§D.1.7) after the key frames'
+    /// parameter sets.
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload.map(|payload| sei_rbsp(SEI_USER_DATA_UNREGISTERED, &payload));
+    }
+
+    /// The SPS level from the next IDR picture on covers `rate`
+    /// (`StreamParams::with_rate`; the vectors keep the size level's range).
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.params = self.params.with_rate(rate);
+    }
+
+    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
+        self.refresh = window.cloned();
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        self.access_unit.clear();
+        self.predicted.set(None);
+        self.exact_luma.set(None);
+        // Per-macroblock hand-offs never outlive their frame (nor the
+        // frame's recode).
+        self.sub_vectors = None;
+        self.split_forced = false;
+        self.static_skip = None;
+        self.screened_intra = None;
+        if self.tuning.skip_pred_sad > 0.0 {
+            self.neighbour_sads
+                .reset(self.params.mb_cols, self.params.mb_rows);
+        }
+        self.base_qp = plan.quantizer as u8;
+        self.qp = match plan.frame_type {
+            FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(
+                u32::from(self.base_qp),
+                self.key_qp_offset
+                    .unwrap_or(self.tuning.keyframe_qp_offset.round() as i32),
+                0,
+                QP_MAX,
+            ) as u8,
+            _ => self.base_qp,
+        };
+        self.mb_qp = self.qp;
+        self.lambda_scale = plan.lambda_scale;
+        let (pps_index, chroma_offset) = match &self.chroma_offsets {
+            Some(offsets) => offsets.at(self.qp),
+            None => (0, self.tuning.chroma_qp_offset()),
+        };
+        if chroma_offset != self.chroma_offset {
+            self.quantizer_cache.fill(None);
+            if let Some(light) = self.light.as_mut() {
+                light.quantizer_cache.fill(None);
+            }
+        }
+        self.chroma_offset = chroma_offset;
+        let pps = pps_id(self.params.parameter_set_id, pps_index);
+        (self.rd_lambda, self.satd_lambda) = self.weights_at(self.qp);
+        self.quantizers = self.quantizers_at(self.qp);
+        self.qp_tracker = QpTracker::new(self.qp);
+        let mut next_references = self.references.clone();
+        let refs = next_references.next(plan);
+        self.active_references = refs.active_references;
+        self.selected_ref = 0;
+        self.next_references = Some(next_references);
+        self.nal_ref_idc = refs.nal_ref_idc;
+        let mut deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
+        if let Some(random) = self.random.as_mut() {
+            self.cabac_init_idc = random.cabac_init_idc();
+            deblock = random.deblock_control();
+        }
+        self.deblock = Deblocking::new(deblock, self.chroma_offset);
+        let entropy = self.tuning.entropy();
+        let header = match plan.frame_type {
+            FrameType::Key => {
+                self.write_parameter_sets(entropy);
+                let header = idr_slice_header(
+                    pps,
+                    self.idr_pic_id,
+                    &refs.marking,
+                    self.qp,
+                    deblock,
+                    entropy,
+                );
+                self.slice = SliceKind::I;
+                header
+            }
+            FrameType::Inter => {
+                let init_idc = (entropy == Entropy::Cabac).then_some(self.cabac_init_idc);
+                let header = p_slice_header(pps, &refs, self.qp, init_idc, deblock);
+                self.slice = SliceKind::P;
+                header
+            }
+        };
+        let cabac_out = match entropy {
+            Entropy::Cabac => header,
+            Entropy::Cavlc => {
+                self.cavlc = Some(CavlcEncoder::new(
+                    header,
+                    self.slice,
+                    self.active_references,
+                    (self.params.mb_count(), self.params.mb_cols),
+                    std::mem::take(&mut self.cavlc_scratch),
+                ));
+                BitWriter::new()
+            }
+        };
+        self.cabac = Some(CabacEncoder::new(
+            cabac_out,
+            self.slice,
+            self.cabac_init_idc,
+            self.qp,
+        ));
+        self.mbs.fill(None);
+    }
+
+    fn begin_superblock(&mut self, _x: usize, _y: usize) {}
+
+    fn write_partition(&mut self, _node: &Block, _split: bool) {
+        // Macroblocks have no partition syntax at this level.
+    }
+
+    fn encode_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &nc_common::Source<'_>,
+        reference: Option<&Picture>,
+        recon: &mut Picture,
+    ) {
+        debug_assert_eq!(block.log2_size(), MB_LOG2);
+        let sub_vectors = self.sub_vectors.take();
+        let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
+        self.use_qp(mb_qp as u8);
+        self.selected_ref = decision.reference.single_index();
+        self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        // The split override belongs to this macroblock: one the engine
+        // reports no sub-block motion for (a still block's zero vector)
+        // must not inherit it.
+        self.split_forced = false;
+        self.selected_ref = 0;
+        self.use_qp(self.qp);
+    }
+
+    // Intra prediction reads only the line above a macroblock, unfiltered
+    // (§8.3.1.2): one row of lag keeps it so, with no line buffer.
+    fn row_filter(&self) -> Option<RowFilter> {
+        Some(RowFilter {
+            lag: 1,
+            reach_above: deblock::REACH_ABOVE,
+        })
+    }
+
+    /// The slice header signals the deblocking (§7.3.3) whether or not the
+    /// encoder runs it, so an unseen frame needs no filter work at all.
+    fn signals_unseen_filters(&self) -> bool {
+        true
+    }
+
+    fn filter_superblock_row(
+        &mut self,
+        _: &mut nc_common::SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
+        let mbs = (&self.mbs[..], self.params.mb_cols);
+        deblock_mb_row(&self.dsp, recon, mbs, row, &self.deblock);
+    }
+
+    fn end_frame(&mut self) -> Vec<u8> {
+        let cabac = self.cabac.take().expect("end_frame without begin_frame");
+        let slice_data = match self.cavlc.take() {
+            Some(cavlc) => {
+                let (data, scratch) = cavlc.finish();
+                self.cavlc_scratch = scratch;
+                data
+            }
+            None => cabac.finish(),
+        };
+        let nal_type = if self.slice == SliceKind::I {
+            NAL_TYPE_IDR_SLICE
+        } else {
+            NAL_TYPE_NON_IDR_SLICE
+        };
+        let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
+        if let Some(sei) = self.recovery_point() {
+            write_nal_unit(&[NAL_SEI], &sei, &mut self.access_unit);
+        }
+        write_nal_unit(&[nal], &slice_data, &mut self.access_unit);
+        std::mem::take(&mut self.access_unit)
+    }
+
+    fn commit_frame(&mut self) {
+        if let Some(next) = self.next_references.take() {
+            self.references = next;
+        }
+        if self.slice == SliceKind::I {
+            self.idr_pic_id ^= 1;
+        }
+    }
+}

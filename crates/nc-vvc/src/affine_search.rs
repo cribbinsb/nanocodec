@@ -6,7 +6,7 @@
 //! confirms the winner against the vector with full luma RD.
 use crate::affine::Model;
 use crate::motion::Mv16;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp, Filter};
 use nc_encoder::Block;
 
@@ -27,7 +27,7 @@ const MAX_SEARCH_BLOCKS: usize = 64;
 /// A CU's luma, its reference and the kernels to predict and measure it.
 pub(crate) struct Frame<'a> {
     pub dsp: &'a Dsp,
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     pub reference: &'a Picture,
     pub cu: Block,
 }
@@ -57,9 +57,7 @@ impl Frame<'_> {
         let mut total = 0;
         for y in (0..h).step_by(th) {
             for x in (0..w).step_by(tw) {
-                let original = source
-                    .region((self.cu.x + x) as isize, (self.cu.y + y) as isize, tw, th)
-                    .expect("CUs lie inside the coded picture");
+                let original = source.block(self.cu.x + x, self.cu.y + y, tw, th);
                 let predicted = PlaneView::new(&prediction[y * w + x..], w, tw, th)
                     .expect("prediction covers the CU");
                 total += self.dsp.satd(size, &original, &predicted);
@@ -199,10 +197,10 @@ fn fit<const N: usize>(
     let (w, h) = (cu.width(), cu.height());
     let mut normal = [[0f64; N]; N];
     let mut rhs = [0f64; N];
-    let source = frame.source.plane(PlaneIndex::Y).view();
+    let source = frame.source.plane(PlaneIndex::Y).block(cu.x, cu.y, w, h);
     let line = |y: usize| &prediction[y * w..(y + 1) * w];
     for y in (1..h - 1).step_by(FIT_STEP) {
-        let original = &source.row(cu.y + y)[cu.x..cu.x + w];
+        let original = source.row(y);
         let (above, here, below) = (line(y - 1), line(y), line(y + 1));
         let py = y as f64 + 0.5;
         for x in (1..w - 1).step_by(FIT_STEP) {

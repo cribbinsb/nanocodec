@@ -45,7 +45,7 @@ use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
 use crate::partition::Block;
@@ -109,8 +109,21 @@ const CAP_TO_MEDIAN: f32 = 6.;
 struct Cell {
     /// Running luma noise variance.
     variance: f32,
+    /// Whether `variance` holds a measurement of the current still run.
+    learned: bool,
     /// Still frames in a row, saturating at [`MIN_RUN`].
     run: u8,
+}
+
+/// One cell's reading in a frame ([`NoiseMap::update`]).
+#[derive(Debug, Clone, Copy)]
+enum Reading {
+    /// The zero vector does not explain the cell: it moved.
+    Moved,
+    /// Still, with a fresh measurement of its source's own change (its SAD).
+    Still(u32),
+    /// Still, its source change not measured this frame.
+    StillUnmeasured,
 }
 
 /// Per-8x8-cell temporal noise variance of the still parts of the picture.
@@ -119,8 +132,8 @@ pub(crate) struct NoiseMap {
     cells: Grid<Cell>,
     /// Scratch for the frame median.
     samples: Vec<f32>,
-    /// Scratch: each cell's still zero-motion SAD this frame, raster order.
-    still: Vec<Option<u32>>,
+    /// Scratch: each cell's reading this frame, raster order.
+    still: Vec<Option<Reading>>,
 }
 
 impl NoiseMap {
@@ -132,12 +145,20 @@ impl NoiseMap {
         }
     }
 
-    /// Learn from a frame's pre-analysis (each cell's zero-motion SAD
-    /// against the previous source) and its motion analysis: cells the zero
-    /// vector predicts about as well as the best match ([`zero_explains`])
-    /// update their variance from the zero-motion SAD, other cells forget
-    /// theirs. A frame whose camera moves (`camera_still` false,
-    /// [`camera_is_still`]) forgets the whole map.
+    /// Learn from a frame's pre-analysis and its motion analysis: cells the
+    /// zero vector predicts about as well as the best match
+    /// ([`zero_explains`], both against the frame's reference) are still and
+    /// update their variance from their source's own change
+    /// ([`PreAnalysis::source_change`]), other cells forget theirs. A frame
+    /// whose camera moves (`camera_still` false, [`camera_is_still`])
+    /// forgets the whole map.
+    ///
+    /// Against the reconstruction the stillness test reads the zero-vector
+    /// SAD against the reconstruction (as the best match is), and the
+    /// variance only the rows whose source change this frame measured
+    /// (`pre.sampled`): the other rows' source change is a few frames old,
+    /// and folding it in again each frame weighted one measurement four
+    /// times.
     pub(crate) fn update(
         &mut self,
         pre: &PreAnalysis,
@@ -152,22 +173,14 @@ impl NoiseMap {
         if self.cells.cols() != blocks.cols() || self.cells.rows() != blocks.rows() {
             self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
         }
+        self.read(pre, fine);
         let sigma = |sad: u32| sad as f32 / CELL_SAMPLES / MEAN_ABS_DIFF_PER_SIGMA;
-        // Each cell's still zero-motion SAD, found once per frame in raster
-        // order (a row at a time: no per-cell position iterator).
-        self.still.clear();
-        for row in 0..blocks.rows() {
-            let pre_row = blocks.row_run(0, row, blocks.cols());
-            self.still
-                .extend(pre_row.iter().enumerate().map(|(col, block)| {
-                    let zero = u32::from(block.sad_prev()?);
-                    let best = fine.try_get(col as isize, row as isize)?;
-                    zero_explains(zero, best.sad).then_some(zero)
-                }));
-        }
         self.samples.clear();
         self.samples
-            .extend(self.still.iter().filter_map(|&zero| zero).map(sigma));
+            .extend(self.still.iter().filter_map(|reading| match reading {
+                Some(Reading::Still(sad)) => Some(sigma(*sad)),
+                _ => None,
+            }));
         if self.samples.is_empty() {
             self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
             return;
@@ -178,19 +191,68 @@ impl NoiseMap {
         let cols = blocks.cols();
         for row in 0..blocks.rows() {
             let still = &self.still[row * cols..(row + 1) * cols];
-            for (cell, &zero) in self.cells.row_mut(row).iter_mut().zip(still) {
-                match zero {
-                    Some(sad) => {
+            for (cell, &reading) in self.cells.row_mut(row).iter_mut().zip(still) {
+                match reading {
+                    Some(Reading::Still(sad)) => {
                         let s = sigma(sad).clamp(MIN_SIGMA, cap);
                         let sample = s * s;
-                        cell.variance = if cell.run == 0 {
-                            sample
-                        } else {
+                        cell.variance = if cell.learned {
                             cell.variance + SMOOTHING * (sample - cell.variance)
+                        } else {
+                            sample
                         };
+                        cell.learned = true;
                         cell.run = cell.run.saturating_add(1).min(MIN_RUN);
                     }
-                    None => *cell = Cell::default(),
+                    Some(Reading::StillUnmeasured) => {
+                        cell.run = cell.run.saturating_add(1).min(MIN_RUN);
+                    }
+                    Some(Reading::Moved) | None => *cell = Cell::default(),
+                }
+            }
+        }
+    }
+
+    /// Fill [`Self::still`] with each cell's reading this frame, in raster
+    /// order (a row at a time: no per-cell position iterator).
+    fn read(&mut self, pre: &PreAnalysis, fine: &Grid<MotionBlock>) {
+        let blocks = &pre.blocks;
+        let cols = blocks.cols();
+        self.still.clear();
+        match &pre.sampled {
+            // Against the reconstruction: stillness against the reference,
+            // the measurement from the rows measured this frame.
+            Some(sampled) => {
+                for (row, stats) in blocks.cells().chunks_exact(cols).enumerate() {
+                    self.still.extend(stats.iter().enumerate().map(|(col, b)| {
+                        let zero = u32::from(b.sad_prev()?);
+                        let best = fine.try_get(col as isize, row as isize)?;
+                        Some(if zero_explains(zero, best.sad) {
+                            Reading::StillUnmeasured
+                        } else {
+                            Reading::Moved
+                        })
+                    }));
+                }
+                for (cell, sad) in sampled.cells() {
+                    if let Some(Some(reading @ Reading::StillUnmeasured)) = self.still.get_mut(cell)
+                    {
+                        *reading = Reading::Still(u32::from(sad));
+                    }
+                }
+            }
+            // Against the source the zero-vector SAD is the source's change.
+            None => {
+                for row in 0..blocks.rows() {
+                    self.still.extend((0..cols).map(|col| {
+                        let zero = u32::from(pre.source_change(row * cols + col)?);
+                        let best = fine.try_get(col as isize, row as isize)?;
+                        Some(if zero_explains(zero, best.sad) {
+                            Reading::Still(zero)
+                        } else {
+                            Reading::Moved
+                        })
+                    }));
                 }
             }
         }
@@ -209,7 +271,7 @@ impl NoiseMap {
                 self.cells
                     .row_run(col0, row0 + r, cols)
                     .iter()
-                    .all(|c| c.run >= MIN_RUN)
+                    .all(|c| c.run >= MIN_RUN && c.learned)
             })
     }
 
@@ -222,7 +284,7 @@ impl NoiseMap {
         &self,
         dsp: &Dsp,
         block: &Block,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         scale: f32,
         chroma_ratio: f32,
         step: f32,
@@ -250,7 +312,7 @@ impl NoiseMap {
             let run = self.cells.row_run(col0, row0 + r, cols);
             let y = block.y + r * CELL;
             let (src, rf) = (
-                row_view(source, PlaneIndex::Y, block.x, y, width),
+                source.plane(PlaneIndex::Y).block(block.x, y, width, CELL),
                 row_view(reference, PlaneIndex::Y, block.x, y, width),
             );
             dsp.variance_8x8_row(&src, &rf, sse);
@@ -269,7 +331,7 @@ impl NoiseMap {
             (0..rows / 2).all(|r| {
                 let y = block.y / 2 + r * CELL;
                 let (src, rf) = (
-                    row_view(source, plane, block.x / 2, y, width / 2),
+                    source.plane(plane).block(block.x / 2, y, width / 2, CELL),
                     row_view(reference, plane, block.x / 2, y, width / 2),
                 );
                 dsp.variance_8x8_row(&src, &rf, sse);
@@ -351,6 +413,10 @@ mod tests {
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
+            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
+            source_sads: None,
+            sampled: None,
+            corrected_sads: None,
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             mean_luma: 128.,

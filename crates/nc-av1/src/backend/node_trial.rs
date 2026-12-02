@@ -46,7 +46,7 @@
 //! (chroma weighted by the squared luma-to-chroma step ratio, the inverse
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::trial_pixels::TrialPixels;
 use nc_encoder::undo_journal::KeptRun;
 use nc_encoder::{Block, CodecBackend, NodeTrialSummary};
@@ -294,14 +294,14 @@ impl Av1Backend {
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
-    pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn node_trial_price(&self, source: &Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_split_price(source, recon).cost()
     }
 
     /// `CodecBackend::node_trial_parts`.
     pub(super) fn node_trial_split_price(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let before = &self.innermost_node_trial().before;
@@ -422,7 +422,13 @@ mod tests {
         backend.write_partition(&node, depth > 0);
         if depth == 0 {
             let decision = BlockDecision::new(PredictionMode::IntraDc);
-            backend.encode_block(&node, &decision, source, None, recon);
+            backend.encode_block(
+                &node,
+                &decision,
+                &nc_common::Source::from(source),
+                None,
+                recon,
+            );
             return;
         }
         let half = node.size() / 2;

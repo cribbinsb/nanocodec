@@ -28,11 +28,19 @@ impl<'a> Reader<'a> {
     pub fn bin(&mut self, ctx: &mut Context) -> Result<bool, DecodeError> {
         Ok(ctx.decode_bin(&mut self.engine))
     }
-    /// Start the next substream, which follows the byte alignment after a
-    /// terminating bin (H.266 §9.3.2.5: a tile or wavefront row ended).
+    /// Start the next substream after an `end_of_tile_one_bit` or
+    /// `end_of_subset_one_bit` of 1, once its `byte_alignment()` checks
+    /// (H.266 §7.3.11.1, §9.3.2.5, §9.3.4.3.5).
     pub fn restart(&mut self) -> Result<(), DecodeError> {
-        self.engine = CabacReader::new(self.engine.data(), self.engine.next_byte())?;
+        let next = self.engine.substream_end()?;
+        self.engine = CabacReader::new(self.engine.data(), next)?;
         Ok(())
+    }
+    /// Check the end of the slice after its last `end_of_tile_one_bit`:
+    /// `rbsp_slice_trailing_bits()` follows exactly, so a truncated or
+    /// overlong slice is rejected (H.266 §7.3.2.17, §7.3.11.1, §9.3.4.3.5).
+    pub fn finish_slice(&self) -> Result<(), DecodeError> {
+        self.engine.slice_end()
     }
     #[inline(always)]
     pub fn bypass(&mut self) -> Result<bool, DecodeError> {
@@ -84,5 +92,6 @@ mod tests {
             assert_eq!(r.bypass_bits(3).unwrap(), (i % 8) as u32);
         }
         assert!(r.terminate().unwrap());
+        r.finish_slice().unwrap();
     }
 }

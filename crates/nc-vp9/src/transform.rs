@@ -189,6 +189,11 @@ fn level_threshold(steps: Steps, (rounding, min_level): (Rounding, i32)) -> i32 
     min_level * step - step / rounding.divisor()
 }
 
+/// Transform coefficients per orthonormal-DCT coefficient, in residual
+/// sample units, of the 4x4 to 16x16 transforms (the 32x32 one is 4x,
+/// quantized at twice the value: [`TxSize::dequant_shift`]).
+pub(crate) const ORTHONORMAL_GAIN: f32 = 8.0;
+
 /// The levels of a transform block that codes nothing, for callers whose
 /// level buffer was left unspecified ([`quantize`]).
 pub(crate) static ZERO_LEVELS: [i32; TxSize::Tx32.area()] = [0; TxSize::Tx32.area()];

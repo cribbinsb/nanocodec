@@ -18,6 +18,7 @@
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::final_stage::{self, Finalists, InterFinalist};
+use crate::labels::IntraTrialLabel;
 use crate::mv::Mv;
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -32,7 +33,7 @@ use measurer::FORBIDDEN_STATS;
 use nc_analysis::Grid;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_dsp::{Dsp, Filter, Variance};
 use ranking::{
     ExactPrune, GateOutcomes, RankBand, SeedGate, holds, rank, rank_cached_exact, rank_with_stats,
@@ -54,7 +55,7 @@ mod measurer;
 mod ranking;
 mod refine;
 pub(crate) use measurer::{
-    Measurer, is_square_leaf, leaf_area, leaf_extent, leaf_log2_min_side, n_variance,
+    MeasureSetup, Measurer, is_square_leaf, leaf_area, leaf_extent, leaf_log2_min_side, n_variance,
     source_variance,
 };
 pub(crate) use refine::refined_vector;
@@ -116,7 +117,7 @@ impl QuarterStage {
 }
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
-const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
+pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// Whether every 8x8 block covered by `block` is static in pre-analysis
 /// (unchanged since the previous *source* frame, noise-aware; see
 /// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
@@ -287,7 +288,7 @@ pub(crate) struct DecisionScratch {
     pub(crate) evidence: FrameEvidence,
 }
 
-/// What a leaf decision's measurers share ([`Measurer::with_scratch`]).
+/// What a leaf decision's measurers share ([`MeasureSetup::scratch`]).
 #[derive(Debug, Default)]
 pub(crate) struct MeasureScratch {
     /// The exact-filter prediction of one candidate.
@@ -298,6 +299,11 @@ pub(crate) struct MeasureScratch {
     /// marks. One per vector measured (whole-sample, sub-sample or a compound
     /// half), whatever its kernel.
     positions: Cell<u64>,
+    /// Price every intra trial, gated or not (the label dump's
+    /// `LabelConfig::intra_trials`).
+    records_intra_trials: Cell<bool>,
+    /// The last trial priced while that is on.
+    intra_trial: Cell<Option<IntraTrialLabel>>,
 }
 
 impl MeasureScratch {
@@ -319,6 +325,50 @@ impl DecisionScratch {
     pub(crate) fn search_positions(&self) -> u64 {
         self.measure.positions.get()
     }
+
+    /// Price every intra trial from now on, gated or not (the label dump).
+    pub(crate) fn record_intra_trials(&mut self, on: bool) {
+        self.measure.records_intra_trials.set(on);
+    }
+
+    /// The last intra trial priced, if it was of `block`'s leaf; clears it.
+    pub(crate) fn take_intra_trial(&self, block: &Block) -> Option<IntraTrialLabel> {
+        self.measure
+            .intra_trial
+            .take()
+            .filter(|t| (t.x, t.y, t.log2) == (block.x as u32, block.y as u32, block.log2_width))
+    }
+}
+
+/// A block's analysis SADs against the reference it predicts from (the
+/// encoder's `analysis_sads`): estimates for ranking and gating only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnalysisSads {
+    /// At the zero vector.
+    pub zero: u32,
+    /// At the motion search's whole-sample vector for the block.
+    pub search: u32,
+}
+
+/// Whether the zero vector is left out of the ranking
+/// (`decision.analysis_zero_prune`): the analysis measured it at more than
+/// `ratio` times the search vector's SAD against the same reference.
+/// What it skips: measuring and pricing the zero candidate. Why that is
+/// safe: a zero vector that far behind the search vector rarely wins even
+/// with its cheaper signalling; the codec's skip vector, the cheap vectors
+/// and the search vector are still ranked, so a zero that is also one of
+/// those is kept. Measured effect: at the parameter (0, the default, keeps
+/// every candidate).
+fn zero_pruned(
+    sads: Option<AnalysisSads>,
+    (search_mv, skip_vector, cheap): (Mv, Option<Mv>, &[Mv]),
+    ratio: f32,
+) -> bool {
+    ratio > 0.0
+        && search_mv != Mv::ZERO
+        && skip_vector != Some(Mv::ZERO)
+        && !holds(cheap, Mv::ZERO)
+        && sads.is_some_and(|s| s.zero as f32 > ratio * s.search as f32)
 }
 
 /// Choose the mode of an inter-frame block: rank the zero vector, the
@@ -334,11 +384,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
+    (source, reference, recon): (&Source<'_>, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    analysis: (Option<&PreAnalysis>, bool),
+    analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -381,11 +431,11 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
+    (source, reference, recon): (&Source<'_>, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
-    analysis: (Option<&PreAnalysis>, bool),
+    analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -402,7 +452,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     bilinear.clear();
     // Unchanged since the previous source frame (noise-aware pre-analysis):
     // its true motion is zero, so a sub-sample walk only fits noise.
-    let (source_moments, static_block) = analysis;
+    let (source_moments, static_block, sads) = analysis;
     candidates.push(Mv::ZERO);
     let skip_vector = backend.ranking_vectors(block, candidates);
     backend.mv_seeds(block, seeds);
@@ -434,17 +484,22 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             };
         }
     }
-    let measurer = Measurer::new::<B>(dsp, source, reference, block)
-        .with_refresh(refresh)
-        .with_scratch(measure)
-        .with_prediction_energy(params.psy_strength > 0.0)
-        .with_row_step(params.distortion_row_step)
-        .with_source_moments(source_moments);
+    let setup = MeasureSetup {
+        scratch: Some(measure),
+        ..MeasureSetup::of(params, refresh, source_moments)
+    };
+    let measurer = Measurer::with_setup::<B>(dsp, source, reference, block, setup);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
+    let pruned = zero_pruned(
+        sads,
+        (search_mv, skip_vector, &candidates[1..cheap]),
+        params.analysis_zero_prune,
+    );
     let known_stats = |mv: Mv| match planned {
         _ if !measurer.allows(mv) => Some(FORBIDDEN_STATS),
+        _ if pruned && mv == Mv::ZERO => Some(FORBIDDEN_STATS),
         Some(p) if mv == search_mv => Some(p.search),
         Some(p) if mv == Mv::ZERO => Some(p.zero),
         _ => None,
@@ -455,7 +510,9 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     let stats_of_four = |mvs: [Mv; 4]| {
         let mut stats = measurer.measure_four(mvs);
         for (stats, mv) in stats.iter_mut().zip(mvs) {
-            if let Some(p) = planned.filter(|_| measurer.allows(mv)) {
+            if pruned && mv == Mv::ZERO {
+                *stats = FORBIDDEN_STATS;
+            } else if let Some(p) = planned.filter(|_| measurer.allows(mv)) {
                 if mv == search_mv {
                     *stats = p.search;
                 } else if mv == Mv::ZERO {
@@ -810,7 +867,7 @@ fn final_stage_on<B: CodecBackend>(backend: &B, params: &DecisionParams) -> bool
 /// the pictures, the codec's skip vector, the exact filter (if the codec
 /// ranks with one) and the winner's prediction error.
 struct Finish<'p> {
-    pictures: (&'p Picture, &'p Picture, Option<&'p Picture>),
+    pictures: (&'p Source<'p>, &'p Picture, Option<&'p Picture>),
     skip_vector: Option<Mv>,
     filter: Option<Filter>,
     winner_sse: f32,
@@ -932,7 +989,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     seed: Mv,
     (primary_cost, refine_margin, include_dc): (f32, f32, bool),
@@ -954,12 +1011,11 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         candidates.push(seed);
     }
     let lambda = backend.lambda() * params.lambda_scale;
-    let measurer = Measurer::new::<B>(dsp, source, reference, block)
-        .with_refresh(refresh)
-        .with_scratch(measure)
-        .with_prediction_energy(params.psy_strength > 0.0)
-        .with_row_step(params.distortion_row_step)
-        .with_source_moments(source_moments);
+    let setup = MeasureSetup {
+        scratch: Some(measure),
+        ..MeasureSetup::of(params, refresh, source_moments)
+    };
+    let measurer = Measurer::with_setup::<B>(dsp, source, reference, block, setup);
     let psy = Psy::of(params, &measurer);
     let ((mut cost, _, mut mv), mut winner_stats) = match backend.luma_filter() {
         Some(filter) => {

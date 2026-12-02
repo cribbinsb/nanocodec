@@ -21,7 +21,7 @@
 //!
 //! Real encodes never construct [`RandomSyntax`].
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, DebugRng};
 
@@ -241,7 +241,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         intra: bool,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
         if !intra || uv_mode_alphabet(block).0 != CFL_ALLOWED {

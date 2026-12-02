@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 7)
+# nn dataset: shard schema (format version 8)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -15,7 +15,12 @@ read only through `eval/nceval/nndata` (no private parsers).
   be byte-identical, or the shard is quarantined. First shard: HEVC slow and
   medium, identical.
 - **Only the kept coding is recorded.** When rate control re-codes a frame,
-  the records of the discarded coding are dropped.
+  the records of the discarded coding are dropped. A re-code that replays
+  the decisions of the coding before it (`rate.recode_replay`, as every
+  encode does) records its superblocks and leaves as it codes them, but
+  searches and prices nothing: its superblocks have no `node/` rows and a
+  NaN `sb/cost`. (Until 2026-12-02 the dump decided every re-code afresh,
+  so a re-coded frame's stream differed from the plain encode's.)
 - **Costs are the engine's own J.** That is distortion plus λ·rate, all
   planes, with entropy-coded bits (`CodecBackend::node_trial_cost`), in the
   units the RD search compares.
@@ -185,6 +190,18 @@ engine's state, so only the kept leaves remain).
 | mv | i2 [2] | vector into the primary reference (quarter samples) |
 | qp_offset | i2 | block quantizer offset |
 | positions | u2 | block predictions its leaf decision measured (`cand_positions` units; 0 on key frames and static skips) (v6) |
+| static_block | u1 | pre-analysis marks every 8x8 cell of it static: it was offered to the static skip (0 on key frames) (v8) |
+| search | u1 | the analysis motion search's path for the 64x64 superblock holding its top-left sample: 0 static bypass, 1 one position, 2 window at zero, 3 hierarchical, 255 none (key frames) (v8) |
+| copied | u1 | its coding left the luma an exact zero-vector copy of the primary reference, no luma residual (`CodecBackend::copied_reference`: H.264 and AV1 report it, others 0) (v8) |
+| has_static_trial | u1 | with `--label-static-trials`: the leaf is on an inter frame and the shared static test covers it (whole 16x16 units inside the pictures); the `static_*` columns below are 0 or NaN without it |
+| static_sads | u4 [6] | zero-vector SADs against the reference the leaf predicts from: luma of the block, of its worst 8x8 cell, of its worst 4x4 block; chroma (both planes) of the block, of its worst 8x8 cell, of its worst 4x4 block (`nc_encoder::static_test::ZeroSads`) |
+| static_limits | u4 [3] | the codec's bounds for the test: luma 4x4 SAD, chroma 4x4 SAD, chroma 8x8 SAD (`CodecBackend::static_sad_limits`, before the preset's scale `decision.static_skip`; 0 where the codec reports none) |
+| static_low | u4 [6] | each 8x8 cell's residual downscaled 2:1 to 4x4 and Walsh-Hadamard transformed, the largest magnitude over the block's cells, as plain sums of the 16 downscaled samples: luma DC, the two lowest frequencies, any AC; then chroma the same |
+| static_dead_zones | f4 [2] | the frame quantizer's luma and chroma dead zones: the largest orthonormal coefficient that quantises to zero, sample units (`CodecBackend::dead_zones`; NaN where the codec reports none) |
+| static_step, static_lambda | f4 | the frame quantizer's step in sample units; the backend's λ |
+| static_copy_error | f4 | squared error of the zero-vector copy, every plane |
+| static_coded_error, static_coded_bits | f4 | squared error (every plane, before the loop filters) and bits (`CodecBackend::coded_bits`) of the leaf as coded; NaN for a static skip (mode 4), and bits NaN where the codec reports none |
+| static_analysis_sad | u4 | pre-analysis' zero-vector luma SAD of the block (`PreAnalysis::reference_sad`, summed) where it measured the reference the leaf predicts from; 0xFFFFFFFF elsewhere |
 
 ### Medium's inter search
 

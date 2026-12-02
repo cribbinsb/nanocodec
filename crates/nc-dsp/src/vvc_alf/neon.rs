@@ -234,10 +234,11 @@ pub(super) unsafe fn samples(
     count: usize,
     out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
-    if count < VVC_ALF_SAMPLES || source.len() < 4 * VVC_ALF_SAMPLES {
+    if count < VVC_ALF_SAMPLES {
         super::samples(rows, source, transposes, count, out);
         return;
     }
+    let source = &super::source_window(source);
     let phases = [
         row_phases(rows[0]),
         row_phases(rows[1]),

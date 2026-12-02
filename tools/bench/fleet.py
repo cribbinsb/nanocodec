@@ -123,7 +123,7 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
 #: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 1050.0
+ACCOUNT_STOP_USD = 56.54
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 
@@ -362,12 +362,22 @@ def stage_tools(run: Path, bin_dir: Path, cfg_dir: Path) -> Path:
     return out
 
 
+#: A box's setup may legitimately be silent for long (a slow apt mirror, 30 clips decompressing);
+#: it gets longer than the encode phase's `STALL_MINUTES` before it counts as hung (owner,
+#: 2026-12-02: two c8i boxes were killed at 5 min of silence, cause unknown).
+SETUP_STALL_MINUTES = 12
+
+
 def prepare_command() -> str:
-    """A box's setup: packages, the clips' tmpfs, and any clips staged with it."""
-    return (f"sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq "
-            f"install -y {APT} >/dev/null && sudo mkdir -p {TMPFS} && "
+    """A box's setup: packages, the clips' tmpfs, and any clips staged with it. Every step
+    announces itself and keeps its own output, so a stall shows which step and the stall
+    watch sees life (2026-12-02: a fully silent setup was killed twice with no clue)."""
+    return (f"echo 'setup: apt update' && sudo apt-get update && "
+            f"echo 'setup: apt install' && sudo DEBIAN_FRONTEND=noninteractive apt-get "
+            f"install -y {APT} && echo 'setup: tmpfs' && sudo mkdir -p {TMPFS} && "
             f"sudo mount -t tmpfs -o size=90% tmpfs {TMPFS} && sudo chmod 777 {TMPFS} && "
             f"for c in bench/clips/*.yuv.zst; do [ -e \"$c\" ] || continue; "
+            f"echo \"setup: clip $(basename \"$c\")\"; "
             f"zstd -dq --rm \"$c\" -o {TMPFS}/$(basename \"$c\" .zst); "
             # streams go to the tmpfs too: a metal box's 15 GB root filled with a run's clips
             # and streams and killed its halfload mid-run (2026-11-26)
@@ -942,7 +952,8 @@ def serve_box(fleet: Fleet, name: str, zone: str) -> str:
             session.append(s)
             row.update(zone=s.zone, instance=s.instance_id, price=s.price)
             s.upload(box_stage(a.run, "queue"), "bench")
-            s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
+            s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0,
+                       stall_minutes=SETUP_STALL_MINUTES)
             feed = BoxFeed(fleet, s, name, first[0]["input"])
             refs = references(first, a.run / "stage" / "bin")
             feed.write("bench/canaries.json", json.dumps(canary_jobs(
@@ -1450,7 +1461,8 @@ def score_on(spec: SessionSpec, staged: Path, work: Path, run: Path, name: str,
     empty or the box's lifetime is nearly used."""
     with Session(spec, stop, clients) as s:
         s.upload(staged, "bench")
-        s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0)
+        s.run_detached(prepare_command(), "bench/prepare.log", 15, max_errors=0,
+                       stall_minutes=SETUP_STALL_MINUTES)
         s.run_detached(SCORE_READY_COMMAND, "bench/ready.log", 2, max_errors=0)
         checkpoint = ScoreCheckpoint(s, work / "scores.jsonl")
         try:
@@ -2207,7 +2219,8 @@ def serve_machine(a, plan: dict, jobs: dict[str, dict], checks: dict, families: 
         first = f"bench-{a.run.name}" if adopt else "bench"
         s.upload(staged, first)
         s.run_detached(next_stage_command(first) if adopt else prepare_command(),
-                       f"{first}/prepare.log", 20, max_errors=0)
+                       f"{first}/prepare.log", 20, max_errors=0,
+                       stall_minutes=SETUP_STALL_MINUTES)
         last_remote, last_run = first, a.run
         first_served: Path | None = None  # the run whose records hold the start check set
         if claim_run(a.run, a.series, name):

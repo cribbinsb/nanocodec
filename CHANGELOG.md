@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.12.0 (2026-12-02)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+### Results
+
+- Figures below are from our development checks (the day's rotating clip draw, J = PSNR-YUV, VMAF v1
+  and MS-SSIM in equal thirds, CBR benchmark conditions), against the build before the change at the
+  same preset; negative is better. They are not the benchmark pages' results.
+- Release check for AV1 (local screen, this release's code against the build before its two rate
+  control reader fixes): fast score -0.18 [-0.49, +0.13] over 62 clips (dJ +0.02 %, CPU -1.33 %);
+  medium +0.20 [-0.17, +0.66] over 16 clips (dJ +0.29 %, CPU -0.63 %). Neither differs from zero
+  at 95 %.
+
+### Encoders
+
+- **AV1 and VP9:** per-quadrant motion search on from medium to slower.
+- **Analysis on the reconstruction:** the engine's static test and reference-error measurement now
+  read the reconstruction (one shared static test, H.264's, in the engine for every codec); rate
+  control's temporal hint and the noise estimate read the scene's own change (defect fixes).
+- **In-loop filtering per superblock row** now also in AV1, HEVC and VVC (VVC's ALF on the last
+  row), so the reconstruction is filtered while still in cache.
+- **Zero-copy input:** the caller's frame is read in place, area by area, instead of copied into an
+  encoder buffer first.
+- **Exact speed-ups (identical streams):** chroma residuals proven to quantise to nothing skip the
+  transform (AV1); a vectorised VVC dependent-quantisation trellis; H.264 skip runs and AV2 CDF
+  adaptation in fewer passes; the whole-input source taken once per frame.
+
+### Decoders
+
+- Every decoder checks the coded end of each slice and tile, so truncated packets are refused. The
+  H.264 CABAC slice-end check accepts the extra end bit x264 writes.
+
+### Build and code
+
+- Large modules across every codec, the engine and nc-dsp are split into smaller ones (pure moves).
+
 ## 0.11.0 (2026-12-01)
 
 Builds published on crates.io carry source only; no PGO.

@@ -275,6 +275,19 @@ def test_moving_a_doc_comment_line_passes(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_moving_a_function_into_a_child_module_with_wider_visibility_passes(tmp_path):
+    """A function upstream added moves to a child module and gains `pub(super)`
+    (2026-12-01: splitting nc-vp9's backend.rs moved `fn refining_block`)."""
+    kept = function("kept", lines("k", 4))
+    added = function("added", lines("a", 4))
+    repo = new_repo(tmp_path, {"backend.rs": kept})
+    land(repo, [({"backend.rs": kept + "\n" + added}, "upstream: add a function")],
+         {"backend.rs": kept, "child.rs": added.replace("fn added", "pub(super) fn added")},
+         stale=False)
+    result = guard(repo)
+    assert result.returncode == 0, result.stderr
+
+
 def test_dropping_part_of_an_upstream_commit_in_a_rewrite_passes(tmp_path):
     """6a74262c vs 3f5a7dd8: a rewrite restores one old condition of a many-hunk commit."""
     parts = [function(name, lines(name, 4) + [f"if {name}_ready {{ run(); }}"]) for name in "pqrs"]

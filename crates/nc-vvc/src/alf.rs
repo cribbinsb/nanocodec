@@ -18,7 +18,7 @@ pub(crate) use clipped::ClippedFilters;
 
 use crate::alf_aps::{CLASSES, Gram, SignalledFilters, Units};
 use crate::{coeff::Bins, contexts::Contexts};
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, decode::Result};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, SourceFetch, decode::Result};
 use nc_dsp::{
     DepthKernels, Dsp, Moments, Pixel, VVC_ALF_BLOCK as BLOCK, VVC_ALF_DOT_LANES,
     VVC_ALF_GRAM_ALIGN, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES,
@@ -608,7 +608,7 @@ impl Analysis<'_> {
     /// `vvc.alf_bank_interval`).
     pub(crate) fn decide(
         &self,
-        source: &Picture,
+        source: &mut SourceFetch<'_>,
         lambda: f32,
         contexts: &Contexts,
         skipped: impl Fn(usize) -> bool,
@@ -616,7 +616,6 @@ impl Analysis<'_> {
         reuse: Option<&SignalledFilters>,
         scratch: &mut DecideScratch,
     ) -> Decision {
-        let original = source.plane(PlaneIndex::Y).view();
         let plan = options.fixed.then(FilterPlan::new);
         debug_assert!(reuse.is_none() || (options.exact && !options.fixed));
         // Kept between pictures: each CTB's entry is overwritten in place.
@@ -632,7 +631,7 @@ impl Analysis<'_> {
             }
             self.statistics(
                 ctb,
-                &original,
+                source,
                 options.row_step,
                 &mut scratch.samples,
                 &mut statistics.classes,
@@ -655,7 +654,7 @@ impl Analysis<'_> {
         };
         if let Some(bank) = reuse {
             return self.exact_decision(
-                &original,
+                source,
                 bank.clone(),
                 &chooser,
                 options,
@@ -704,7 +703,7 @@ impl Analysis<'_> {
         // squared-error change. Sampled statistics alone turned filtering
         // on where it hurt (crowd, pan: −0.03..−0.08 dB luma at 4-row
         // sampling).
-        self.exact_decision(&original, bank, &chooser, options, &mut scratch.filtered)
+        self.exact_decision(source, bank, &chooser, options, &mut scratch.filtered)
     }
 
     /// Each CTB's choice between `bank` (and the fixed sets, if searched)
@@ -713,14 +712,14 @@ impl Analysis<'_> {
     /// copies); every CTB off if that costs less.
     fn exact_decision(
         &self,
-        original: &PlaneView<'_>,
+        source: &mut SourceFetch<'_>,
         bank: SignalledFilters,
         chooser: &Chooser<'_>,
         options: DecideOptions,
         filtered: &mut Vec<u8>,
     ) -> Decision {
         let changes = self.exact_changes(
-            original,
+            source,
             &bank,
             chooser.ctbs,
             f64::from(options.detail_weight),
@@ -747,7 +746,7 @@ impl Analysis<'_> {
     /// samples are left in `filtered` (a picture-sized luma plane).
     fn exact_changes(
         &self,
-        original: &PlaneView<'_>,
+        source: &mut SourceFetch<'_>,
         bank: &SignalledFilters,
         statistics: &[CtbStatistics],
         detail_weight: f64,
@@ -780,8 +779,11 @@ impl Analysis<'_> {
                 if !statistics.candidate {
                     return 0.;
                 }
-                let after = region_sse(self.dsp, original, &output, ctb);
-                let before = region_sse(self.dsp, original, &unfiltered, ctb);
+                let (x0, y0, w, h) = ctb;
+                let area = source.fetch(x0..x0 + w, y0..y0 + h);
+                let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
+                let after = region_sse(self.dsp, &original, &output, ctb);
+                let before = region_sse(self.dsp, &original, &unfiltered, ctb);
                 // Detail the filter removes (AC energy lost), weighed as
                 // squared error: VMAF NEG fell where Wiener filtering gained
                 // PSNR by smoothing (bodycam_antare_0815 at 105 kbps: Y
@@ -877,7 +879,7 @@ impl Analysis<'_> {
     fn statistics(
         &self,
         (x0, y0, w, h): Ctb,
-        original: &PlaneView<'_>,
+        source: &mut SourceFetch<'_>,
         row_step: usize,
         samples: &mut Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
         stats: &mut [ClassStatistics; CLASSES],
@@ -900,9 +902,11 @@ impl Analysis<'_> {
         }
         let mut next = starts;
         let mut sums = [[0; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
+        let area = source.fetch(x0..x0 + w, y0..y0 + h);
+        let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
         for y in (y0..y0 + h).step_by(row_step) {
             let (taps, _) = self.tap_rows(y);
-            let source = original.row(y);
+            let source = original.row(y - y0);
             let row = (y - self.origin.1) / BLOCK;
             let class_row = &self.classes[row * self.block_columns..][..self.block_columns];
             // Runs of up to `VVC_ALF_SAMPLES` sampled columns per kernel call.
@@ -920,8 +924,13 @@ impl Analysis<'_> {
                 let windows = taps.map(|row| &row[self.column(start, VVC_ALF_REACH)..]);
                 // Tap sums (at most 510) in the order of the untransposed
                 // coefficients, then the error.
-                self.dsp
-                    .vvc_alf_samples(&windows, &source[start..], &transposes, count, &mut sums);
+                self.dsp.vvc_alf_samples(
+                    &windows,
+                    &source[start - x0..],
+                    &transposes,
+                    count,
+                    &mut sums,
+                );
                 for (&[class, _], sample) in classes.iter().zip(&sums) {
                     let at = &mut next[usize::from(class)];
                     samples[*at] = *sample;
@@ -1419,12 +1428,13 @@ fn alf_aps_bank(ctbs: &[CtbStatistics], chosen: &[bool], units: Units) -> Option
     crate::alf_aps::derive(&grams, units)
 }
 
-/// Squared error between `first` and `second` over the rectangle
-/// `(x0, y0, width, height)` (sides multiples of 4), in the largest
+/// Squared error between `original` (the rectangle's own samples) and
+/// `second` (the whole picture) over the rectangle `(x0, y0, width,
+/// height)` (sides multiples of 4), in the largest
 /// power-of-two blocks the SSE kernels take.
 fn region_sse(
     dsp: &Dsp,
-    first: &PlaneView<'_>,
+    original: &PlaneView<'_>,
     second: &PlaneView<'_>,
     (x0, y0, width, height): Ctb,
 ) -> u64 {
@@ -1442,9 +1452,9 @@ fn region_sse(
     for (dy, rows) in tiles(height) {
         for (dx, columns) in tiles(width) {
             let size = nc_dsp::BlockSize::new(columns, rows).expect("a power-of-two block");
-            let first = first
-                .sub_view(x0 + dx, y0 + dy, columns, rows)
-                .expect("inside the picture");
+            let first = original
+                .sub_view(dx, dy, columns, rows)
+                .expect("inside the CTB");
             let second = second
                 .sub_view(x0 + dx, y0 + dy, columns, rows)
                 .expect("inside the picture");

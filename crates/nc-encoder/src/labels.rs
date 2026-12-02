@@ -17,12 +17,13 @@
 //! after every frame ([`Encoder::take_labels`](crate::Encoder::take_labels))
 //! and writes them (`nc-cli` `--label-dump`).
 
+use crate::static_test::{LowFrequencies, ZeroSads};
 use nc_analysis::MotionAnalysis;
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
 use crate::depth_context::DepthContext;
@@ -96,6 +97,13 @@ pub struct LabelConfig {
     /// more as the preset codes it (tool slot 0), so every tool's J and time
     /// compare with the preset's own on the same state.
     pub tools: Vec<LabelTool>,
+    /// Price every leaf's intra trial, gated or not
+    /// ([`LeafLabel::intra_trial`]); the stream stays the preset's own.
+    pub intra_trials: bool,
+    /// Record the static test's evidence and outcome of every inter leaf
+    /// it covers ([`LeafLabel::static_trial`]); the stream stays the
+    /// preset's own.
+    pub static_trials: bool,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -360,7 +368,104 @@ pub struct LeafLabel {
     /// Block predictions its leaf decision measured (`NodeLabel::positions`;
     /// saturating).
     pub positions: u16,
+    /// Whether pre-analysis marks every 8x8 cell of it static: the leaf was
+    /// offered to the static skip (inter frames only).
+    pub static_block: bool,
+    /// How the analysis motion search searched the superblock holding the
+    /// leaf's top-left sample: `nc_analysis::motion::SbSearch` as `u8`
+    /// (static 0, one position 1, window at zero 2, hierarchical 3), or
+    /// [`SEARCH_NONE`].
+    pub search: u8,
+    /// Whether its coding left the luma an exact copy of the primary
+    /// reference at the zero vector (`CodecBackend::copied_reference`;
+    /// false for codecs that do not report it).
+    pub copied: bool,
+    /// Its decision's intra trial, priced whether or not the gate opened
+    /// (`LabelConfig::intra_trials`; `None` when off, for static skips and
+    /// for leaves whose decision runs no trial).
+    pub intra_trial: Option<IntraTrialLabel>,
+    /// The static test's evidence for it and what its coding cost
+    /// (`LabelConfig::static_trials`; `None` when off, on key frames and
+    /// for leaves the test does not cover).
+    pub static_trial: Option<StaticTrialLabel>,
 }
+
+/// The ranking's intra-against-inter trial of one square leaf
+/// (`decision/intra_choice.rs`), priced in full even where the gate shut it,
+/// so an offline fit (`tools/dev/fit_gate.py`) can weigh each candidate gate
+/// by the J it loses: the features a gate could read, and the outcome.
+/// Costs are the decision's own, distortion + λ · bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IntraTrialLabel {
+    /// The leaf it belongs to (luma position and log2 side).
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// log2 side.
+    pub log2: u8,
+    /// Source block's AC energy, `n · variance` (DC intra's distortion).
+    pub source_energy: f32,
+    /// Source block's mean-removed absolute sum, `Σ|x − mean|` (H.263 TMN's A).
+    pub source_mae: u32,
+    /// Residual SAD at the inter winner's vector, from the bilinear
+    /// prediction the ranking measures.
+    pub inter_sad: u32,
+    /// What the absolute gates test: the inter residual's variance plus its
+    /// DC error (`n ·` per-sample values).
+    pub residual: f32,
+    /// The decision's λ.
+    pub lambda: f32,
+    /// DC intra's cost.
+    pub dc_cost: f32,
+    /// The directional estimate's cost (NaN where it was not estimated).
+    pub directional_cost: f32,
+    /// Inter's cost as intra is compared with it (with its DC error).
+    pub inter_cost: f32,
+    /// Whether the preset's gate opened the trial.
+    pub gate_open: bool,
+    /// J the decision loses without the trial: inter's cost minus the
+    /// cheaper of inter and intra (0 where intra would not win).
+    pub loss: f32,
+}
+
+/// The static test's view of one inter leaf (`static_test.rs`) beside what
+/// the full path made of it, so an offline replay (`tools/dev/fit_gate.py`,
+/// decision `static`) can weigh a hierarchy of bounds by the J its skips
+/// lose. Every measure is of the zero-vector residual against the
+/// reference the leaf predicts from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticTrialLabel {
+    /// Levels 1 and 2: the block's and its worst cell's SADs.
+    pub sads: ZeroSads,
+    /// Level 3: the downscaled cells' lowest frequencies.
+    pub low: LowFrequencies,
+    /// The codec's finer bounds `[luma 4x4, chroma 4x4, chroma DC]`
+    /// (`CodecBackend::static_sad_limits`, before the preset's scale; 0 where it reports none).
+    pub limits: [u32; 3],
+    /// The frame quantizer's `[luma, chroma]` dead zones
+    /// (`CodecBackend::dead_zones`; NaN where the codec reports none).
+    pub dead_zones: [f32; 2],
+    /// The frame quantizer's step in sample units.
+    pub step: f32,
+    /// The backend's mode-decision λ.
+    pub lambda: f32,
+    /// Squared error of the zero-vector copy, every plane.
+    pub copy_error: f32,
+    /// Squared error of the leaf as coded, every plane, before the loop
+    /// filters (NaN for a static skip, whose coding is the test's own).
+    pub coded_error: f32,
+    /// Bits its coding took (`CodecBackend::coded_bits`; NaN where the
+    /// codec reports none, and for a static skip).
+    pub coded_bits: f32,
+    /// The pre-analysis' zero-vector SAD of the block's 8x8 cells, when it
+    /// measured this frame against the reference the leaf predicts from
+    /// (`u32::MAX` otherwise): what the test reads instead of
+    /// `sads.luma` with analysis on the reconstruction.
+    pub analysis_sad: u32,
+}
+
+/// [`LeafLabel::search`]: no motion analysis (key frames, first frame).
+pub const SEARCH_NONE: u8 = u8::MAX;
 
 /// One frame's records.
 #[derive(Debug, Clone)]
@@ -606,7 +711,7 @@ pub(crate) fn shape_slot(shape: PartitionShape) -> u8 {
 
 /// The inputs a superblock's features read.
 pub(crate) struct FeatureInputs<'a> {
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     /// The primary reference and the superblock's search vector (inter).
     pub reference: Option<(&'a Picture, Mv)>,
     /// The second reference and the search vector scaled to its distance.
@@ -628,7 +733,7 @@ pub(crate) fn superblock_record(
     let mut residual = Box::new([0i16; PATCH_CELLS]);
     let side = sb.width();
     let luma = inputs.source.plane(PlaneIndex::Y);
-    if let Some(view) = luma.region(sb.x as isize, sb.y as isize, side, side) {
+    if let Some(view) = luma.region(sb.x, sb.y, side, side) {
         let rows: Vec<&[u8]> = (0..side).map(|y| &view.row(y)[..side]).collect();
         source_statistics(&rows, &mut features);
         downscale(
@@ -710,9 +815,15 @@ pub(crate) fn superblock_record(
 fn cell_grid(inputs: &FeatureInputs<'_>, sb: &Block) -> Box<CellGrid> {
     let mut grid = Box::new([[[0u16; CELL_FEATURES]; MOTION_GRID]; MOTION_GRID]);
     let side = sb.width();
+    // One sample of margin for the central differences: a superblock at
+    // the picture's edge (or past the source fetched for it) has none, and
+    // keeps an empty grid (label dumps only, never streams).
     let luma = inputs.source.plane(PlaneIndex::Y);
-    // One sample of margin for the central differences.
-    let Some(view) = luma.region(sb.x as isize - 1, sb.y as isize - 1, side + 2, side + 2) else {
+    let Some(view) =
+        sb.x.checked_sub(1)
+            .zip(sb.y.checked_sub(1))
+            .and_then(|(x, y)| luma.region(x, y, side + 2, side + 2))
+    else {
         return grid;
     };
     let cells = (side / CELL).max(1);

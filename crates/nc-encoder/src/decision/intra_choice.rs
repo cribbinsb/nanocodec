@@ -6,11 +6,12 @@ use super::{Choice, DecidedMode, PricingHint};
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::intra_estimate;
 use crate::intra_gate::IntraGate;
+use crate::labels::IntraTrialLabel;
 use crate::mv::Mv;
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::psy::psy_penalty;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 use nc_dsp::{Dsp, Variance};
 
 /// The psychovisual term of the inter ranking for one block
@@ -91,7 +92,7 @@ pub(super) fn dc_error<B: CodecBackend>(
 #[inline]
 pub(super) fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    (measurer, source): (&Measurer<'_>, &Picture),
+    (measurer, source): (&Measurer<'_>, &Source<'_>),
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
@@ -99,16 +100,22 @@ pub(super) fn intra_or_inter<B: CodecBackend>(
 ) -> Choice {
     let area = leaf_area::<B>(block) as f32;
     // Rectangular leaves are inter only (`CodecBackend::partition_shapes`).
-    if is_square_leaf::<B>(block)
-        && intra_gate(params).admits_above(inter.distortion + inter.dc, area, lambda)
-    {
-        // The DC prediction's residual is the source about its mean: its
-        // distortion is the source's AC energy.
-        let intra_distortion = measurer.source_energy() as f32;
-        // The DC prediction keeps none of the source's AC energy: its whole
-        // energy is the psy penalty ([`crate::psy`]).
-        let mode_bits = backend.mode_bits(block, &PredictionMode::IntraDc);
-        let dc_cost = intra_distortion * (1. + params.psy_strength) + lambda * mode_bits;
+    let square = is_square_leaf::<B>(block);
+    let residual = inter.distortion + inter.dc;
+    let gate_open = square && intra_gate(params).admits_above(residual, area, lambda);
+    if square && measurer.records_intra_trials() {
+        record_intra_trial(
+            backend,
+            (measurer, source),
+            block,
+            lambda,
+            params,
+            inter,
+            gate_open,
+        );
+    }
+    if gate_open {
+        let (dc_cost, mode_bits) = dc_intra_cost(backend, measurer, block, lambda, params);
         let inter_cost = inter.cost + inter.dc;
         if dc_cost < inter_cost {
             return Choice {
@@ -164,6 +171,72 @@ pub(super) fn intra_or_inter<B: CodecBackend>(
     }
 }
 
+/// DC intra's cost and its mode bits. The DC prediction's residual is the
+/// source about its mean: its distortion is the source's AC energy, and as it
+/// keeps none of that energy, its whole energy is the psy penalty
+/// ([`crate::psy`]).
+fn dc_intra_cost<B: CodecBackend>(
+    backend: &B,
+    measurer: &Measurer<'_>,
+    block: &Block,
+    lambda: f32,
+    params: &DecisionParams,
+) -> (f32, f32) {
+    let intra_distortion = measurer.source_energy() as f32;
+    let mode_bits = backend.mode_bits(block, &PredictionMode::IntraDc);
+    (
+        intra_distortion * (1. + params.psy_strength) + lambda * mode_bits,
+        mode_bits,
+    )
+}
+
+/// Price `block`'s intra trial in full, whether or not the gate opened it, for
+/// the label dump ([`crate::labels::IntraTrialLabel`]): the decision itself
+/// is unchanged (the source energy it caches is the value the trial reads).
+#[cold]
+#[inline(never)]
+fn record_intra_trial<B: CodecBackend>(
+    backend: &B,
+    (measurer, source): (&Measurer<'_>, &Source<'_>),
+    block: &Block,
+    lambda: f32,
+    params: &DecisionParams,
+    inter: InterChoice,
+    gate_open: bool,
+) {
+    let (dc_cost, mode_bits) = dc_intra_cost(backend, measurer, block, lambda, params);
+    let inter_cost = inter.cost + inter.dc;
+    let directional = (params.intra_directional >= 0.5)
+        .then(|| {
+            directional_intra_cost(
+                backend,
+                (measurer.dsp, source),
+                block,
+                (lambda, mode_bits),
+                params,
+                (dc_cost, inter_cost),
+            )
+        })
+        .flatten();
+    let intra_cost = directional.map_or(dc_cost, |cost| cost.min(dc_cost));
+    let (source_mae, inter_sad) = measurer.intra_trial_sums(inter.mv);
+    measurer.record_intra_trial(IntraTrialLabel {
+        x: block.x as u32,
+        y: block.y as u32,
+        log2: block.log2_width,
+        source_energy: measurer.source_energy() as f32,
+        source_mae,
+        inter_sad,
+        residual: inter.distortion + inter.dc,
+        lambda,
+        dc_cost,
+        directional_cost: directional.unwrap_or(f32::NAN),
+        inter_cost,
+        gate_open,
+        loss: (inter_cost - intra_cost).max(0.0),
+    });
+}
+
 /// The ranking's DC-intra gate ([`IntraGate`]): `decision.intra_gate_lambdas`
 /// λ of inter residual variance per luma sample where set, else the fixed
 /// `decision.intra_gate_variance`.
@@ -192,7 +265,7 @@ pub(super) fn final_intra_gate(params: &DecisionParams) -> IntraGate {
 #[inline(never)]
 fn directional_intra_cost<B: CodecBackend>(
     backend: &B,
-    (dsp, source): (&Dsp, &Picture),
+    (dsp, source): (&Dsp, &Source<'_>),
     block: &Block,
     (lambda, mode_bits): (f32, f32),
     params: &DecisionParams,

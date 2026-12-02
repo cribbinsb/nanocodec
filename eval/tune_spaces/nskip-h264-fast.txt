@@ -6,8 +6,8 @@
 # -6..-8 % cycles: on or off the front, so the strictness is searched.
 # Format (nceval.tune_pool): name [low high] [int|log]
 decision.neighbour_skip 0 1
-h264.static_skip_luma_scale 0.5 1.5
-h264.static_skip_chroma_scale 0.5 1.5
+decision.static_skip 0.5 1.5
+decision.static_skip_chroma_scale 0.5 1.5
 effort.regular_fraction 0.5 1
 effort.light_nonbase_only 0 1 int
 light.h264.inter_intra_dc_only 0 1 int

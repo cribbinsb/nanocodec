@@ -1,0 +1,547 @@
+//! The shared static test's evidence: what a block's zero-vector residual
+//! (source less the co-located samples of the reconstruction it predicts
+//! from) looks like against the frame quantizer, cheapest first.
+//!
+//! The test is a hierarchy, as the real-time references decide a skip
+//! (`docs/handoff/fast-analysis.md`, "The shared static test"): an energy
+//! measure against the quantizer with an accept bound and a reject bound at
+//! each level, and a small transform only for the undecided middle. It is
+//! not a proof that every coefficient quantises to zero: its bounds are
+//! fitted on the J a skip loses against what the full decision codes
+//! (`tools/dev/fit_gate.py`, decision `static`).
+//!
+//! 1. [`ZeroSads::luma`], [`ZeroSads::chroma`]: the block's total SADs.
+//! 2. [`ZeroSads::luma_cell`], [`ZeroSads::chroma_cell`]: its worst 8x8
+//!    cell's (a chroma cell is the 8x8 chroma block of a 16x16 luma unit).
+//! 3. The finer check, H.264's static skip made the shared one:
+//!    [`ZeroSads::luma_block`] and [`ZeroSads::chroma_block`], the worst
+//!    4x4 block's SADs, with `chroma_cell` as the chroma DC's, against the
+//!    codec's bounds ([`crate::CodecBackend::static_sad_limits`]). Beside
+//!    it [`LowFrequencies`]: each cell's residual downscaled 2:1 to 4x4 and
+//!    Walsh-Hadamard transformed, its DC and lowest frequencies against the
+//!    quantizer's dead zone ([`crate::CodecBackend::dead_zones`]).
+//!
+//! With analysis on the reconstruction (`analysis.recon_reference`) the
+//! luma cells' SADs are the pre-analysis' own
+//! (`PreAnalysis::reference_sad`), in hand before any sample is read. They
+//! settle most blocks ([`luma_implied`], [`chroma_implied`]): clearly over
+//! the bounds, the normal path (exact); clearly under them, a skip
+//! ([`GATE_ACCEPT_BOUNDS`]); the finer check only runs for the undecided
+//! middle.
+
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
+use nc_dsp::{BlockSize, Dsp};
+
+use crate::partition::Block;
+
+/// Side of the luma units the evidence is gathered over: four 8x8 luma
+/// cells and one 8x8 cell of each 4:2:0 chroma plane. A tested block is a
+/// whole number of them.
+pub const UNIT: usize = 16;
+/// Side of a cell.
+const CELL: usize = 8;
+/// Side of a cell downscaled 2:1: one 4x4 transform.
+const TILE: usize = CELL / 2;
+/// Entries of a tile.
+const TILE_AREA: usize = TILE * TILE;
+/// The two lowest frequencies of a 4x4 Walsh-Hadamard transform in raster
+/// order: one sign change across, one down.
+const LOWEST: [usize; 2] = [1, TILE];
+
+/// Levels 1 and 2: zero-vector SADs of a block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ZeroSads {
+    /// Luma, the whole block.
+    pub luma: u32,
+    /// The largest of its 8x8 luma cells.
+    pub luma_cell: u32,
+    /// The largest of its 4x4 luma blocks.
+    pub luma_block: u32,
+    /// Both chroma planes, the whole block.
+    pub chroma: u32,
+    /// The largest 8x8 chroma cell of either plane.
+    pub chroma_cell: u32,
+    /// The largest 4x4 chroma block of either plane.
+    pub chroma_block: u32,
+}
+
+/// Level 3: the largest magnitudes over a block's cells of the 4x4
+/// Walsh-Hadamard transform of each cell's residual downscaled 2:1. In
+/// sums over the 16 downscaled samples: a quarter of the 8x8 cell's own
+/// sum, so twice an orthonormal 8x8 transform's coefficient.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LowFrequencies {
+    /// Luma DC.
+    pub luma_dc: u32,
+    /// Luma, the two lowest frequencies after DC.
+    pub luma_low: u32,
+    /// Luma, every frequency but DC.
+    pub luma_ac: u32,
+    /// Chroma DC, either plane.
+    pub chroma_dc: u32,
+    /// Chroma, the two lowest frequencies after DC.
+    pub chroma_low: u32,
+    /// Chroma, every frequency but DC.
+    pub chroma_ac: u32,
+}
+
+/// Samples of a 4x4 block's side and of a chroma cell's: an orthonormal
+/// transform's DC is the block's sum over its side.
+const DC_GAIN_4X4: f32 = 4.0;
+/// As [`DC_GAIN_4X4`] for an 8x8 cell.
+const DC_GAIN_8X8: f32 = 8.0;
+
+/// The finer bounds `[luma 4x4, chroma 4x4, chroma DC]`
+/// ([`crate::CodecBackend::static_sad_limits`]) of a codec with dead zones
+/// `[luma, chroma]`: the SAD bounds a block's sum, so a block's DC is
+/// inside the dead zone while its SAD is within the dead zone times the
+/// block's side (H.264's bounds are the same idea in its integer
+/// transform's units).
+#[must_use]
+pub fn sad_limits([luma, chroma]: [f32; 2]) -> [u32; 3] {
+    [
+        (DC_GAIN_4X4 * luma) as u32,
+        (DC_GAIN_4X4 * chroma) as u32,
+        (DC_GAIN_8X8 * chroma) as u32,
+    ]
+}
+
+/// A codec's bounds at the preset's scales `[luma, chroma]`
+/// (`decision.static_skip`, times `decision.static_skip_chroma_scale` for
+/// chroma).
+#[must_use]
+pub fn scaled([luma, block, dc]: [u32; 3], [luma_scale, chroma_scale]: [f32; 2]) -> [u32; 3] {
+    let scale = |bound: u32, by: f32| (bound as f32 * by) as u32;
+    [
+        scale(luma, luma_scale),
+        scale(block, chroma_scale),
+        scale(dc, chroma_scale),
+    ]
+}
+
+/// Every 8x8 luma quadrant of a unit within its bound
+/// (`nc_dsp::MacroblockSad::luma_quadrants`).
+const ALL_QUADRANTS: u8 = 0b1111;
+
+/// The shared static test's finer check, H.264's static skip test for
+/// every codec: whether each [`UNIT`] of `block` (which [`covers`] holds
+/// for) has every 4x4 luma SAD, every 4x4 chroma SAD and each 8x8 chroma
+/// SAD of its zero-vector residual within `limits`
+/// ([`crate::CodecBackend::static_sad_limits`]). `None` where the pictures
+/// do not hold the whole block.
+#[must_use]
+#[inline]
+pub fn within_limits(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    reference: &Picture,
+    limits: [u32; 3],
+) -> Option<bool> {
+    let [luma, u, v] = block_views(block, source, reference)?;
+    let passes = |luma: PlanePair<'_>, u: PlanePair<'_>, v: PlanePair<'_>| {
+        let sad = dsp.macroblock_sad((&luma.0, &luma.1), [(&u.0, &u.1), (&v.0, &v.1)], limits);
+        sad.luma_quadrants == ALL_QUADRANTS && sad.chroma == [true; 2]
+    };
+    // One unit (an H.264 macroblock): the block's own views.
+    if block.width() == UNIT && block.height() == UNIT {
+        return Some(passes(luma, u, v));
+    }
+    for (x, y) in unit_offsets(block) {
+        let luma = pair_at(&luma, (x, y), UNIT)?;
+        let u = pair_at(&u, (x / 2, y / 2), CELL)?;
+        let v = pair_at(&v, (x / 2, y / 2), CELL)?;
+        if !passes(luma, u, v) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// 4x4 blocks of an 8x8 cell.
+const BLOCKS_PER_CELL: u32 = 4;
+
+/// 4x4 bounds within which an 8x8 cell's SAD passes without its 4x4 blocks
+/// being read (the accept gate).
+///
+/// Speed heuristic. What it skips: the 4x4 test of a cell whose SAD is
+/// within two 4x4 bounds (one bound would be exact: every 4x4 block is then
+/// within it; four is the most the test can pass). Why it is safe: such a
+/// cell fails the 4x4 test only when over half its SAD sits in one 4x4
+/// block, and replayed offline on all six codecs (`tools/dev/fit_gate.py
+/// --decision static --gate 2`, five clips, two rates, base and disposable
+/// frames; docs/handoff/fast-analysis.md "The offline proof") it accepts
+/// at most 0.6 points more of the offered area and loses at most 0.003
+/// points more of the frames' J than the exact gate, while the 4x4 test
+/// runs on 2 to 10 times less area. Acts only where pre-analysis measured
+/// the reference (`analysis.recon_reference`); measured CPU there:
+/// docs/handoff/fast-analysis.md "The accept gate".
+const GATE_ACCEPT_BOUNDS: u32 = 2;
+
+/// What the worst 8x8 luma cell's SAD says of the finer check's luma half:
+/// within [`GATE_ACCEPT_BOUNDS`] 4x4 bounds the block passes
+/// (`Some(true)`); over four times the bound some 4x4 block is over it,
+/// exactly (`Some(false)`); between them the samples decide (`None`).
+#[must_use]
+pub fn luma_implied(worst_cell: u32, luma_limit: u32) -> Option<bool> {
+    if worst_cell <= GATE_ACCEPT_BOUNDS * luma_limit {
+        Some(true)
+    } else if worst_cell > BLOCKS_PER_CELL * luma_limit {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// As [`luma_implied`] for one 8x8 chroma cell's SAD against the 4x4 and
+/// DC bounds (`limits[1]`, `limits[2]`): the DC bound is on the cell's own
+/// SAD.
+#[must_use]
+pub fn chroma_implied(cell: u32, [_, block_limit, dc_limit]: [u32; 3]) -> Option<bool> {
+    if cell <= (GATE_ACCEPT_BOUNDS * block_limit).min(dc_limit) {
+        Some(true)
+    } else if cell > dc_limit || cell > BLOCKS_PER_CELL * block_limit {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The finer check's chroma half from the chroma cells' SADs alone, where
+/// they settle it ([`chroma_implied`] of every cell of both planes);
+/// `None` where a cell's 4x4 blocks must be read, or the pictures do not
+/// hold the whole block.
+#[must_use]
+pub fn chroma_cells_implied(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    reference: &Picture,
+    limits: [u32; 3],
+) -> Option<bool> {
+    let cell = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        let pair = plane_pair(plane, block, source, reference)?;
+        for (x, y) in unit_offsets(block) {
+            let (src, from) = pair_at(&pair, (x / 2, y / 2), CELL)?;
+            if !chroma_implied(dsp.sad(cell, &src, &from), limits)? {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Whether `block` is one the static test covers: whole [`UNIT`]s.
+#[must_use]
+pub fn covers(block: &Block) -> bool {
+    block.width().is_multiple_of(UNIT) && block.height().is_multiple_of(UNIT)
+}
+
+/// A plane's source and reference samples under a block.
+type PlanePair<'a> = (PlaneView<'a>, PlaneView<'a>);
+
+/// The source and reference samples of every plane under `block` (4:2:0),
+/// or `None` where the pictures do not hold them: fetched once a block,
+/// its units are sub-views.
+#[inline]
+fn block_views<'a>(
+    block: &Block,
+    source: &Source<'a>,
+    reference: &'a Picture,
+) -> Option<[PlanePair<'a>; 3]> {
+    Some([
+        plane_pair(PlaneIndex::Y, block, source, reference)?,
+        plane_pair(PlaneIndex::U, block, source, reference)?,
+        plane_pair(PlaneIndex::V, block, source, reference)?,
+    ])
+}
+
+/// The source and reference samples of `plane` under `block` (4:2:0).
+// Inline hint: three calls per tested block; out of line each cost about
+// 85 instructions of argument passing and checks (callgrind, H.264
+// veryfast, 2026-12-02).
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "three calls per tested block, see the comment above"
+)]
+fn plane_pair<'a>(
+    plane: PlaneIndex,
+    block: &Block,
+    source: &Source<'a>,
+    reference: &'a Picture,
+) -> Option<PlanePair<'a>> {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (x, y) = (block.x >> shift, block.y >> shift);
+    let (width, height) = (block.width() >> shift, block.height() >> shift);
+    let from = reference
+        .plane(plane)
+        .region(x as isize, y as isize, width, height)?;
+    Some((source.plane(plane).region(x, y, width, height)?, from))
+}
+
+/// The `side`-square part of `pair` at `(x, y)` within it.
+#[inline]
+fn pair_at<'a>(pair: &PlanePair<'a>, (x, y): (usize, usize), side: usize) -> Option<PlanePair<'a>> {
+    Some((
+        pair.0.sub_view(x, y, side, side)?,
+        pair.1.sub_view(x, y, side, side)?,
+    ))
+}
+
+/// The luma offsets of `block`'s units within it.
+fn unit_offsets(block: &Block) -> impl Iterator<Item = (usize, usize)> {
+    let (width, height) = (block.width(), block.height());
+    (0..height)
+        .step_by(UNIT)
+        .flat_map(move |y| (0..width).step_by(UNIT).map(move |x| (x, y)))
+}
+
+/// The top-left luma corners of `block`'s units.
+fn units(block: &Block) -> impl Iterator<Item = (usize, usize)> {
+    let (x0, y0, width, height) = (block.x, block.y, block.width(), block.height());
+    (y0..y0 + height)
+        .step_by(UNIT)
+        .flat_map(move |y| (x0..x0 + width).step_by(UNIT).map(move |x| (x, y)))
+}
+
+/// The source and reference samples of `plane` under the unit at luma
+/// `(x, y)` (4:2:0), or `None` where the reference does not hold them.
+fn unit_views<'a>(
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    source: &Source<'a>,
+    reference: &'a Picture,
+) -> Option<(PlaneView<'a>, PlaneView<'a>)> {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let side = UNIT >> shift;
+    let (x, y) = (x >> shift, y >> shift);
+    let from = reference
+        .plane(plane)
+        .region(x as isize, y as isize, side, side)?;
+    Some((source.plane(plane).region(x, y, side, side)?, from))
+}
+
+/// Levels 1 and 2 of `block` (which [`covers`] holds for), measured from
+/// the samples; `None` where the pictures do not hold the whole block.
+#[must_use]
+pub fn zero_sads(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    reference: &Picture,
+) -> Option<ZeroSads> {
+    let cell = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
+    let small = BlockSize::new(TILE, TILE).expect("4x4 is a block size");
+    let mut sads = ZeroSads::default();
+    for unit in units(block) {
+        let (src, from) = unit_views(PlaneIndex::Y, unit, source, reference)?;
+        for quad in dsp.sad_quads_16x16(&src, &from) {
+            let sad: u32 = quad.iter().map(|&s| u32::from(s)).sum();
+            sads.luma += sad;
+            sads.luma_cell = sads.luma_cell.max(sad);
+            let worst = quad.iter().copied().max().unwrap_or(0);
+            sads.luma_block = sads.luma_block.max(u32::from(worst));
+        }
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let (src, from) = unit_views(plane, unit, source, reference)?;
+            let sad = dsp.sad(cell, &src, &from);
+            sads.chroma += sad;
+            sads.chroma_cell = sads.chroma_cell.max(sad);
+            for (bx, by) in [(0, 0), (TILE, 0), (0, TILE), (TILE, TILE)] {
+                let views = (
+                    src.sub_view(bx, by, TILE, TILE)?,
+                    from.sub_view(bx, by, TILE, TILE)?,
+                );
+                let sad = dsp.sad(small, &views.0, &views.1);
+                sads.chroma_block = sads.chroma_block.max(sad);
+            }
+        }
+    }
+    Some(sads)
+}
+
+/// Level 3 of `block` (which [`covers`] holds for); `None` where the
+/// pictures do not hold the whole block.
+#[must_use]
+pub fn low_frequencies(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    reference: &Picture,
+) -> Option<LowFrequencies> {
+    let gain = transform_gain(dsp);
+    let mut low = LowFrequencies::default();
+    for unit in units(block) {
+        let (src, from) = unit_views(PlaneIndex::Y, unit, source, reference)?;
+        for (cx, cy) in [(0, 0), (CELL, 0), (0, CELL), (CELL, CELL)] {
+            let views = (
+                src.sub_view(cx, cy, CELL, CELL)?,
+                from.sub_view(cx, cy, CELL, CELL)?,
+            );
+            let [dc, lowest, ac] = cell_frequencies(dsp, &views.0, &views.1, gain);
+            low.luma_dc = low.luma_dc.max(dc);
+            low.luma_low = low.luma_low.max(lowest);
+            low.luma_ac = low.luma_ac.max(ac);
+        }
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let (src, from) = unit_views(plane, unit, source, reference)?;
+            let [dc, lowest, ac] = cell_frequencies(dsp, &src, &from, gain);
+            low.chroma_dc = low.chroma_dc.max(dc);
+            low.chroma_low = low.chroma_low.max(lowest);
+            low.chroma_ac = low.chroma_ac.max(ac);
+        }
+    }
+    Some(low)
+}
+
+/// The transform kernel's DC of an all-ones tile: its output is brought to
+/// plain sums (a DC of [`TILE_AREA`]) by this.
+fn transform_gain(dsp: &Dsp) -> u32 {
+    dsp.h264_hadamard_4x4(&[1; TILE_AREA])[0]
+        .unsigned_abs()
+        .max(1)
+}
+
+/// `[DC, lowest two, every AC]`: the largest magnitudes of the transform
+/// of one 8x8 cell's downscaled residual, as plain sums.
+fn cell_frequencies(dsp: &Dsp, src: &PlaneView<'_>, from: &PlaneView<'_>, gain: u32) -> [u32; 3] {
+    let mut tiles = [[0u8; TILE_AREA]; 2];
+    for (view, tile) in [src, from].into_iter().zip(&mut tiles) {
+        let mut out =
+            PlaneViewMut::new(tile, TILE, TILE, TILE).expect("the buffer holds a 4x4 tile");
+        dsp.downscale_2x(view, &mut out);
+    }
+    let residual: [i32; TILE_AREA] =
+        std::array::from_fn(|i| i32::from(tiles[0][i]) - i32::from(tiles[1][i]));
+    let coefficients = dsp.h264_hadamard_4x4(&residual);
+    let sums = |c: i32| c.unsigned_abs() * TILE_AREA as u32 / gain;
+    let lowest = LOWEST.iter().map(|&k| sums(coefficients[k])).max();
+    let ac = coefficients[1..].iter().map(|&c| sums(c)).max();
+    [sums(coefficients[0]), lowest.unwrap_or(0), ac.unwrap_or(0)]
+}
+
+/// The squared error of `block` against `reference`'s co-located samples
+/// (the error of coding it as a zero-vector copy, or with the
+/// reconstruction for `reference`, as coded): every plane, unweighted; `None` where the pictures do not
+/// hold the whole block.
+#[must_use]
+pub fn block_error(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    reference: &Picture,
+) -> Option<u64> {
+    let mut error = 0;
+    for plane in PlaneIndex::ALL {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y) = (block.x >> shift, block.y >> shift);
+        let (width, height) = (block.width() >> shift, block.height() >> shift);
+        let from = reference
+            .plane(plane)
+            .region(x as isize, y as isize, width, height)?;
+        let src = source.plane(plane).region(x, y, width, height)?;
+        error += dsp.sse(&src, &from);
+    }
+    Some(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(value: u8) -> Picture {
+        let mut p = Picture::new(64, 64, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            p.plane_mut(plane).view_mut().fill(value);
+        }
+        p
+    }
+
+    #[test]
+    fn a_level_shift_shows_in_the_sads_and_the_dc_only() {
+        let dsp = Dsp::new();
+        let (source, reference) = (picture(103), picture(100));
+        let block = Block::square(16, 16, 5);
+        assert!(covers(&block));
+        let source = Source::from(&source);
+        let sads = zero_sads(&dsp, &block, &source, &reference).unwrap();
+        // 3 per sample: 32x32 luma, two 16x16 chroma planes, 8x8 cells.
+        assert_eq!(
+            sads,
+            ZeroSads {
+                luma: 3 * 1024,
+                luma_cell: 3 * 64,
+                luma_block: 3 * 16,
+                chroma: 3 * 512,
+                chroma_cell: 3 * 64,
+                chroma_block: 3 * 16,
+            }
+        );
+        let low = low_frequencies(&dsp, &block, &source, &reference).unwrap();
+        // A tile's DC is the sum of its 16 downscaled samples.
+        assert_eq!((low.luma_dc, low.chroma_dc), (48, 48));
+        assert_eq!((low.luma_ac, low.chroma_ac), (0, 0));
+        assert_eq!(
+            block_error(&dsp, &block, &source, &reference),
+            Some(9 * (1024 + 512))
+        );
+    }
+
+    #[test]
+    fn the_cell_gates_agree_with_the_finer_check_wherever_they_answer() {
+        let dsp = Dsp::new();
+        let reference = picture(100);
+        let block = Block::square(16, 16, 4);
+        // A few shapes of change, each at several strengths.
+        for pattern in 0..4usize {
+            for strength in 0..40u8 {
+                let mut source = picture(100);
+                for plane in PlaneIndex::ALL {
+                    let mut view = source.plane_mut(plane).view_mut();
+                    for y in 0..view.height() {
+                        for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                            let on = match pattern {
+                                0 => true,
+                                1 => (x + y) % 2 == 0,
+                                2 => x % 8 < 2 && y % 8 < 2,
+                                _ => plane != PlaneIndex::Y,
+                            };
+                            if on {
+                                *sample += strength;
+                            }
+                        }
+                    }
+                }
+                let source = Source::from(&source);
+                let limits = [40, 30, 90];
+                let sads = zero_sads(&dsp, &block, &source, &reference).unwrap();
+                let full = within_limits(&dsp, &block, &source, &reference, limits).unwrap();
+                let luma = luma_implied(sads.luma_cell, limits[0]);
+                let chroma = chroma_cells_implied(&dsp, &block, &source, &reference, limits);
+                if luma == Some(false) || chroma == Some(false) {
+                    assert!(!full, "pattern {pattern} strength {strength}");
+                }
+                // The accept gate passes only cells within its bounds, and
+                // within one bound it agrees with the finer check.
+                if luma == Some(true) {
+                    assert!(sads.luma_cell <= GATE_ACCEPT_BOUNDS * limits[0]);
+                }
+                if sads.luma_cell <= limits[0] && sads.chroma_cell <= limits[1] {
+                    assert_eq!((luma, chroma), (Some(true), Some(true)));
+                    assert!(full, "pattern {pattern} strength {strength}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_outside_the_pictures_or_off_the_unit_grid_is_not_tested() {
+        let dsp = Dsp::new();
+        let (source, reference) = (picture(1), picture(1));
+        let outside = Block::square(64, 0, 4);
+        assert!(zero_sads(&dsp, &outside, &Source::from(&source), &reference).is_none());
+        assert!(!covers(&Block::square(0, 0, 3)));
+    }
+}

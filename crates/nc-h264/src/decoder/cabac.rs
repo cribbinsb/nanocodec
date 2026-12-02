@@ -130,6 +130,14 @@ impl<'a> Cabac<'a> {
         self.reader.terminate()
     }
 
+    /// Check the end of the slice after an `end_of_slice_flag` of 1: no bit
+    /// was read past the slice data, the last bit read is the stop bit and
+    /// only zero words follow its byte (§7.3.2.10, §9.3.3.2.2.3, §9.3.4.5),
+    /// allowing x264's extra end bit (`CabacReader::slice_end_in_byte`).
+    pub fn slice_end(&self) -> Result<()> {
+        self.reader.slice_end_in_byte()
+    }
+
     /// The `k`-th order exp-Golomb bypass suffix of `UEGk` binarisations
     /// (§9.3.2.3): the unary prefix bin by bin, the suffix as one run.
     pub fn exp_golomb(&mut self, mut order: u32) -> Result<u32> {

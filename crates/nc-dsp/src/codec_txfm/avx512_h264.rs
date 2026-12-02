@@ -1,8 +1,8 @@
 //! Four H.264 4x4 blocks per vector through the shared one-dimensional
 //! transform lines. Row-before-column order and the final inverse rounding
 //! are preserved. Short batches retain the existing four-lane driver.
-use super::generic::{self as g, H264_MAX_LEVEL, H264Fdct4, H264Fdct8Paired, H264Idct4, Line};
-use super::{CodecTxfmFns, H264Quantizer, QUANT_MF_4X4_POS};
+use super::generic::{self as g, H264Fdct4, H264Fdct8Paired, H264Idct4, Line};
+use super::{CodecTxfmFns, H264Quantizer};
 use crate::simd::{
     I32Lanes,
     avx2::{I32x4, I32x8},
@@ -20,36 +20,6 @@ use core::arch::x86_64::{
     _mm512_cmplt_epi16_mask, _mm512_loadu_si512, _mm512_mask_add_epi16, _mm512_mask_sub_epi16,
     _mm512_mulhi_epu16, _mm512_mullo_epi16, _mm512_set1_epi16, _mm512_setzero_si512,
     _mm512_srl_epi16, _mm512_storeu_si512, _mm512_test_epi16_mask,
-};
-
-const MF_4X4_WORDS: [[u16; 16]; 6] = {
-    let mut out = [[0u16; 16]; 6];
-    let mut r = 0;
-    while r < 6 {
-        let mut i = 0;
-        while i < 16 {
-            out[r][i] = QUANT_MF_4X4_POS[r][i] as u16;
-            i += 1;
-        }
-        r += 1;
-    }
-    out
-};
-
-/// Doubled 4x4 multipliers for `qbits == 15` (`qp < 6`), turning `>> 15` into
-/// `>> 16` without overflow (`2 * 13107 = 26214 <= i16::MAX`).
-const MF_4X4_WORDS_X2: [[u16; 16]; 6] = {
-    let mut out = [[0u16; 16]; 6];
-    let mut r = 0;
-    while r < 6 {
-        let mut i = 0;
-        while i < 16 {
-            out[r][i] = (QUANT_MF_4X4_POS[r][i] * 2) as u16;
-            i += 1;
-        }
-        r += 1;
-    }
-    out
 };
 
 pub(crate) fn install(table: &mut CodecTxfmFns) {
@@ -154,21 +124,10 @@ unsafe fn quantize_8x8_words(block: &mut [i16; 64], q: &H264Quantizer) -> u32 {
     }
 }
 
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn terms_4x4(q: &H264Quantizer) -> (&'static [u16; 16], u32, i32) {
-    let (raw_qbits, raw_offset) = q.forward_terms(0);
-    if raw_qbits == 15 {
-        (&MF_4X4_WORDS_X2[q.rem], 16, raw_offset << 1)
-    } else {
-        (&MF_4X4_WORDS[q.rem], raw_qbits, raw_offset)
-    }
-}
-
 /// 32-wide 16-bit H.264 4x4 quantisation in place (two blocks per ZMM).
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn quantize_luma_words(blocks: &mut [[i16; 16]], q: &H264Quantizer) -> u32 {
-    let (mf16, qbits, offset) = terms_4x4(q);
+    let (mf16, qbits, offset) = q.words_4x4();
     let shift = _mm_cvtsi32_si128(qbits as i32 - 16);
     // SAFETY: mf16 has 16 words; AVX-512F/BW/VL enabled.
     let scale256 = unsafe { _mm256_loadu_si256(mf16.as_ptr().cast()) };
@@ -200,7 +159,7 @@ unsafe fn quantize_luma_from_words(
     out: &mut [[i16; 16]; 16],
     q: &H264Quantizer,
 ) {
-    let (mf16, qbits, offset) = terms_4x4(q);
+    let (mf16, qbits, offset) = q.words_4x4();
     let shift = _mm_cvtsi32_si128(qbits as i32 - 16);
     // SAFETY: mf16 has 16 words; AVX-512F/BW/VL enabled.
     let scale = _mm512_broadcast_i64x4(unsafe { _mm256_loadu_si256(mf16.as_ptr().cast()) });
@@ -231,21 +190,8 @@ unsafe fn quantize_luma_from_words(
 #[allow(clippy::inline_always)]
 #[inline(always)]
 unsafe fn quantize_chroma_words(q: &H264Quantizer, ac: &mut [[i16; 16]; 4]) -> ([i16; 4], u32) {
-    let c = [ac[0][0], ac[1][0], ac[2][0], ac[3][0]];
-    let mut dc = [
-        c[0] + c[1] + c[2] + c[3],
-        c[0] - c[1] + c[2] - c[3],
-        c[0] + c[1] - c[2] - c[3],
-        c[0] - c[1] - c[2] + c[3],
-    ];
-    let (dc_qbits, dc_offset) = q.forward_terms(1);
-    let mf = &QUANT_MF_4X4_POS[q.rem];
-    // SAFETY: scalar lane type needs no ISA.
-    unsafe { g::quantize::<i32, i16>(&mut dc, &mf[..1], dc_offset, dc_qbits, H264_MAX_LEVEL) };
-    for block in ac.iter_mut() {
-        block[0] = 0;
-    }
-    let (mf16, qbits, offset) = terms_4x4(q);
+    let dc = g::h264_quantize_chroma_dc(q, ac);
+    let (mf16, qbits, offset) = q.words_4x4();
     let ptr = ac.as_flattened_mut().as_mut_ptr();
     // SAFETY: caller enables AVX-512F/BW/VL; mf16 has 16 words and ac has 64.
     let nonzero = unsafe {

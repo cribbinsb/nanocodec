@@ -25,14 +25,17 @@ pub fn apply_planned_dead_zone<L>(levels: &mut [L], min_level: i32) -> usize
 where
     L: Copy + Default + PartialEq + Into<i32>,
 {
-    let mut nonzero = 0;
+    // Branch-free select and count so the loop vectorises (the branching
+    // form ran scalar: ~7 instructions a level, 9 % of an H.264 inter frame
+    // planned past QP 51, callgrind 2026-12-02).
+    let threshold = min_level.unsigned_abs();
+    let mut nonzero = 0u32;
     for level in levels.iter_mut() {
-        if (*level).into().unsigned_abs() < min_level.unsigned_abs() {
-            *level = L::default();
-        }
-        nonzero += usize::from(*level != L::default());
+        let keep = (*level).into().unsigned_abs() >= threshold;
+        *level = if keep { *level } else { L::default() };
+        nonzero += u32::from(*level != L::default());
     }
-    nonzero
+    nonzero as usize
 }
 
 #[cfg(test)]

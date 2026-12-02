@@ -4,13 +4,14 @@
 
 use super::MeasureScratch;
 use crate::backend::CodecBackend;
+use crate::labels::IntraTrialLabel;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::psy::ac_energy;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance, WindowVariance};
 use std::cell::Cell;
 
@@ -123,20 +124,74 @@ pub(super) const FORBIDDEN_STATS: Variance = Variance {
     sum: 0,
 };
 
+/// How a [`Measurer`] measures beyond its block. The default: no refresh
+/// window, no shared scratch, no prediction energy, every row.
+///
+/// One value given to [`Measurer::with_setup`], so the measurer is built in
+/// place: a chain of by-value builder steps copied the whole measurer (272
+/// bytes) once per leaf decision, +0.26 % instructions at H.264 veryfast.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MeasureSetup<'a> {
+    /// Intra refresh: the vectors this window forbids measure as
+    /// [`FORBIDDEN_STATS`].
+    pub(crate) refresh: Option<&'a RefreshWindow>,
+    /// Predict exact candidates into this scratch's buffer instead of a
+    /// fresh one, and count the positions measured in it
+    /// ([`DecisionScratch::search_positions`]).
+    pub(crate) scratch: Option<&'a MeasureScratch>,
+    /// Exact predictions also measure their AC energy.
+    pub(crate) energy: bool,
+    /// Whole-sample and exact distortions on every `row_step`th row only
+    /// (1 or 2; blocks below 8x8 keep every row).
+    pub(crate) row_step: f32,
+    /// Take the source block's AC energy from these 8x8 moments, which must
+    /// describe exactly the source samples the block covers.
+    pub(crate) source_moments: Option<&'a PreAnalysis>,
+}
+
+impl<'a> MeasureSetup<'a> {
+    /// The decision parameters' setup: prediction energy where the psy term
+    /// is on, their row step, `refresh` and `source_moments`.
+    pub(crate) fn of(
+        params: &DecisionParams,
+        refresh: Option<&'a RefreshWindow>,
+        source_moments: Option<&'a PreAnalysis>,
+    ) -> Self {
+        Self {
+            refresh,
+            scratch: None,
+            energy: params.psy_strength > 0.0,
+            row_step: params.distortion_row_step,
+            source_moments,
+        }
+    }
+}
+
 impl<'a> Measurer<'a> {
-    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]).
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]), set up
+    /// by default.
     pub(crate) fn new<B: CodecBackend>(
         dsp: &'a Dsp,
-        source: &'a Picture,
+        source: &'a Source<'a>,
         reference: &'a Picture,
         block: &Block,
     ) -> Self {
+        Self::with_setup::<B>(dsp, source, reference, block, MeasureSetup::default())
+    }
+
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]) with
+    /// `setup`.
+    #[inline]
+    pub(crate) fn with_setup<B: CodecBackend>(
+        dsp: &'a Dsp,
+        source: &'a Source<'a>,
+        reference: &'a Picture,
+        block: &Block,
+        setup: MeasureSetup<'a>,
+    ) -> Self {
         let (w, h) = leaf_extent::<B>(block);
         let plane = reference.plane(PlaneIndex::Y);
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, w, h)
-            .expect("blocks lie inside the coded picture");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, w, h);
         let padded = plane.padded_view();
         let size = BlockSize::new(w, h).expect("engine blocks are kernel sizes");
         Self {
@@ -151,12 +206,14 @@ impl<'a> Measurer<'a> {
             ),
             block: *block,
             size,
-            refresh: None,
-            scratch: None,
-            energy: false,
-            even_rows: None,
+            refresh: setup.refresh,
+            scratch: setup.scratch,
+            energy: setup.energy,
+            even_rows: (setup.row_step >= 1.5)
+                .then(|| BlockSize::new(block.width(), block.height() / 2))
+                .flatten(),
             source_energy: Cell::new(None),
-            source_moments: None,
+            source_moments: setup.source_moments,
         }
     }
 
@@ -164,16 +221,6 @@ impl<'a> Measurer<'a> {
     #[inline]
     pub(super) fn extent(&self) -> (usize, usize) {
         (self.block.width(), self.block.height())
-    }
-
-    /// Whole-sample and exact distortions on every `row_step`th row only
-    /// (1 or 2; blocks below 8x8 keep every row).
-    pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
-        let (w, h) = self.extent();
-        self.even_rows = (row_step >= 1.5)
-            .then(|| BlockSize::new(w, h / 2))
-            .flatten();
-        self
     }
 
     /// Residual statistics of `pred` against the source: over every row,
@@ -193,21 +240,6 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// This measurer with the vectors `refresh` forbids for the block made
-    /// unattractive ([`FORBIDDEN_STATS`]).
-    pub(crate) fn with_refresh(mut self, refresh: Option<&'a RefreshWindow>) -> Self {
-        self.refresh = refresh;
-        self
-    }
-
-    /// Predict exact candidates into `scratch`'s buffer instead of a fresh
-    /// one, and count the positions measured in it
-    /// ([`DecisionScratch::search_positions`]).
-    pub(crate) fn with_scratch(mut self, scratch: &'a MeasureScratch) -> Self {
-        self.scratch = Some(scratch);
-        self
-    }
-
     /// Note `count` block predictions measured, where they are counted.
     #[inline]
     fn count_positions(&self, count: u64) {
@@ -220,22 +252,6 @@ impl<'a> Measurer<'a> {
     #[inline]
     pub(crate) fn allows(&self, mv: Mv) -> bool {
         self.refresh.is_none_or(|w| w.allows(&self.block, mv))
-    }
-
-    /// Exact predictions also measure their AC energy when `on`.
-    pub(crate) fn with_prediction_energy(mut self, on: bool) -> Self {
-        self.energy = on;
-        self
-    }
-
-    pub(super) fn with_prediction_energy_and_rows(
-        self,
-        params: &DecisionParams,
-        source_moments: Option<&'a PreAnalysis>,
-    ) -> Self {
-        self.with_prediction_energy(params.psy_strength > 0.0)
-            .with_row_step(params.distortion_row_step)
-            .with_source_moments(source_moments)
     }
 
     /// Predict the block at `mv` into compound `i16` precision (`AV1 §7.11.3.4`).
@@ -411,13 +427,6 @@ impl<'a> Measurer<'a> {
         (stats, Some(energy))
     }
 
-    /// Take the source block's AC energy from `pre`'s 8x8 moments, which
-    /// must describe exactly the source samples the block covers.
-    pub(crate) fn with_source_moments(mut self, pre: Option<&'a PreAnalysis>) -> Self {
-        self.source_moments = pre;
-        self
-    }
-
     /// The source block's AC energy ([`crate::psy::ac_energy`]), found once
     /// and only when asked for: from the pre-analysis moments where they
     /// cover the block (the same value), else with a variance pass.
@@ -433,6 +442,59 @@ impl<'a> Measurer<'a> {
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
         energy
+    }
+
+    /// Whether the label dump prices every intra trial
+    /// ([`DecisionScratch::record_intra_trials`]).
+    pub(super) fn records_intra_trials(&self) -> bool {
+        self.scratch.is_some_and(|s| s.records_intra_trials.get())
+    }
+
+    /// Keep `trial` for the label dump (only while it records them).
+    pub(super) fn record_intra_trial(&self, trial: IntraTrialLabel) {
+        if let Some(scratch) = self.scratch {
+            scratch.intra_trial.set(Some(trial));
+        }
+    }
+
+    /// The label dump's sums of an intra trial (`IntraTrialLabel`): the source
+    /// block's `Σ|x − mean|` and the residual SAD at `mv` from the bilinear
+    /// prediction (eighth-sample phases, rounded) the ranking measures, the
+    /// window clamped into the padded reference. Scalar: the dump only.
+    pub(super) fn intra_trial_sums(&self, mv: Mv) -> (u32, u32) {
+        let (w, h) = self.extent();
+        let src: Vec<i32> = self
+            .src
+            .rows()
+            .take(h)
+            .flat_map(|row| row[..w].iter().map(|&v| i32::from(v)))
+            .collect();
+        let area = src.len() as i32;
+        let mean = (src.iter().sum::<i32>() + area / 2) / area;
+        let mae = src.iter().map(|&v| (v - mean).unsigned_abs()).sum();
+        let (x, y, fx, fy) = self.window_of(mv);
+        let clamp = |v: isize, extent: usize, limit: usize| {
+            v.clamp(0, (limit - extent - 1) as isize) as usize
+        };
+        let (x, y) = (
+            clamp(x, w, self.padded.width()),
+            clamp(y, h, self.padded.height()),
+        );
+        let (fx, fy) = (fx as i32, fy as i32);
+        let eighths = SUBPEL_VARIANCE_POSITIONS as i32;
+        let mut sad = 0u32;
+        for r in 0..h {
+            let (top, bottom) = (self.padded.row(y + r), self.padded.row(y + r + 1));
+            for c in 0..w {
+                let at = |row: &[u8], dx: usize| i32::from(row[x + c + dx]);
+                let upper = at(top, 0) * (eighths - fx) + at(top, 1) * fx;
+                let lower = at(bottom, 0) * (eighths - fx) + at(bottom, 1) * fx;
+                let half = eighths * eighths / 2;
+                let pred = (upper * (eighths - fy) + lower * fy + half) / (eighths * eighths);
+                sad += (src[r * w + c] - pred).unsigned_abs();
+            }
+        }
+        (mae, sad)
     }
 
     /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
@@ -636,12 +698,13 @@ fn clamped_window(plane: &Plane, x0: isize, y0: isize, width: usize, height: usi
 /// `n · variance` of the source luma of `block`: the residual variance of a
 /// flat (DC) prediction, used as intra's distortion when ranking (the
 /// block's AC energy, [`crate::psy::ac_energy`]).
-pub(crate) fn source_variance<B: CodecBackend>(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
+pub(crate) fn source_variance<B: CodecBackend>(
+    dsp: &Dsp,
+    source: &Source<'_>,
+    block: &Block,
+) -> u64 {
     let (w, h) = leaf_extent::<B>(block);
     let size = BlockSize::new(w, h).expect("partition blocks are kernel sizes");
-    let src = source
-        .plane(PlaneIndex::Y)
-        .region(block.x as isize, block.y as isize, w, h)
-        .expect("block inside the picture");
+    let src = source.plane(PlaneIndex::Y).block(block.x, block.y, w, h);
     ac_energy(dsp, size, &src)
 }

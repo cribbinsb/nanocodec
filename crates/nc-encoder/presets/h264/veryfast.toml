@@ -51,7 +51,12 @@ layers.adaptive_max_repeat_share = 0.25
 layers.adaptive_max_static = 0.68
 layers.adaptive_max_camera_jitter = 2
 decision.nonbase_disposable_only = 1
-nonbase.h264.deblock_inter = 0
+# Disposable frames keep deblocking (2026-12-02): signalled, so decoders filter, but the encoder
+# runs none of it where nobody reads its reconstruction (the benchmark's timed path,
+# CodecBackend::signals_unseen_filters), so encode work is unchanged (instructions +0.00 %).
+# nceval.quick --local, draw 2026-12-02: veryfast IMPROVES -0.21 [-0.37, -0.07], dJ -0.20 %;
+# faster dJ -0.18 %, stage 1 +0.14 on +1.1 % time with identical instructions (timing noise);
+# fast IMPROVES -0.19 [-0.30, -0.08], dJ -0.19 %. Medium and slower already deblock them.
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
@@ -99,7 +104,7 @@ decision.skip_no_refine_lambdas = 0.105
 # along the ladder). nceval.quick --unify, draw 2026-11-30, 62 clips, c8i / c8g: mean +0.07
 # (upper +0.18 under the +0.3 allowance), dJ +0.13 %, dCPU -0.20 / -0.15 %, no worst-clip flag.
 analysis.one_position_sad_per_pixel = 1.3333334
-h264.static_skip_chroma_scale = 1.56
+decision.static_skip_chroma_scale = 1.56
 # Intra modes by coded cost (Default since 2026-11-13, study
 # h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
 h264.intra_rd = 0
@@ -212,3 +217,7 @@ key.h264.deblock_beta_offset = -2
 # callgrind subset. Screened at this rung only (the fast end of a CPU-saving lever); the other
 # rungs keep the whole frame until screened.
 analysis.frame_sample_rows = 4
+# The per-quadrant motion search (H.264 Default and slower rungs, 2026-12-02)
+# stays off until this rung is screened (docs/handoff/hierarchical-p.md
+# "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0

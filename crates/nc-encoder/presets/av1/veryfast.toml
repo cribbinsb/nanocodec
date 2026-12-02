@@ -210,10 +210,9 @@ analysis.zero_sads_from_pre = 1
 # +0.10] n=34; cycles -0.7 / -0.6 / -0.1 % (Graviton 3 / 4, Zen 5).
 quant.rd_trim = 1
 quant.rd_trim_block = 1
-# Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
-# (2026-11-22) were screened on medium only.
+# Medium's key RD search (2026-11-21) and key trellis (2026-11-22) were screened on
+# medium only.
 planner.key_rd_split = 0
-rate.key_level_finer = 0
 quant.trellis_key = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
@@ -289,3 +288,13 @@ rate.first_key_bits_per_pixel = 0.03
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
 av1.interp_switchable = 0
+# Non-monotone: analysis.recon_reference is on at fast and medium only (local screens,
+# draw 2026-12-02, score = dJ + k dCPU): fast IMPROVES -0.60 [-1.18, -0.08] (dJ -0.34 %,
+# dCPU -1.74 %), medium -0.71 [-1.19, -0.22] (2026-12-01). The layered rungs lose: faster
+# +1.64 [+0.29, +2.99] (dJ +2.68 %), veryfast +0.29 [-0.42, +1.07] (CPU unchanged, +0.05 %);
+# so do the slow rungs, where the CPU saving is worth less than the quality it costs:
+# slow +1.06 [+0.21, +1.92] (dJ +1.38 %), slower +1.17 [+0.20, +2.18] (dJ +1.78 %).
+analysis.recon_reference = 0
+# The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
+# until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0

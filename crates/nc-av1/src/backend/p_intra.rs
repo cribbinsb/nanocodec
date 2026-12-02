@@ -15,7 +15,7 @@
 //! the reconstruction, and codes the cheaper (x264 compares intra with
 //! inter the same way in P frames).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
@@ -80,7 +80,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         marked: Option<Mv>,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&'r Picture>,
         recon: &mut Picture,
     ) -> InterFrameIntra<'r> {
@@ -122,7 +122,7 @@ impl Av1Backend {
     fn inter_frame_shortlist(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
@@ -163,7 +163,7 @@ impl Av1Backend {
     fn inter_rd_cost(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         mv: Mv,
         recon: &mut Picture,
@@ -176,10 +176,7 @@ impl Av1Backend {
         self.predict_plane(block, PlaneIndex::Y, &prediction, recon);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = recon
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)

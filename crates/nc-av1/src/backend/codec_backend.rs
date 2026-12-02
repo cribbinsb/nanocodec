@@ -55,9 +55,9 @@ use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
-    SearchEvidence, ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    TrellisSettings, copy_zero_vector_prediction, zero_vector_residual_is_zero,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, SearchEvidence,
+    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
+    copy_zero_vector_prediction,
 };
 use std::rc::Rc;
 
@@ -677,7 +677,7 @@ impl CodecBackend for Av1Backend {
         true
     }
 
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
         let (above, left) = self.key_mode_context(block);
         let (cfl, _) = uv_mode_alphabet(block);
         let mode_bits = self.cdfs.kf_y_mode[above][left].bits(DC_PRED)
@@ -690,8 +690,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip, which needs no
-        // `av1.still_skip`.
+        // Also the vector of the engine's noise skip.
         Some(Mv::ZERO)
     }
 
@@ -703,13 +702,13 @@ impl CodecBackend for Av1Backend {
         self.open_node_pricing(node);
     }
 
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_price(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
         Some(self.node_trial_split_price(source, recon))
@@ -747,7 +746,7 @@ impl CodecBackend for Av1Backend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
@@ -757,7 +756,7 @@ impl CodecBackend for Av1Backend {
 
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
@@ -782,39 +781,48 @@ impl CodecBackend for Av1Backend {
         self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
     }
 
-    /// `av1.still_skip`: a still block whose zero-vector residual would
-    /// quantise to zero in every plane is coded as the zero vector with no
-    /// residual (`nc_encoder::still_skip`); so is one the engine's noise
-    /// skip passes (`test.within_noise`).
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
+    }
+
+    /// The dead zones' bounds. None against a held reference, which
+    /// predicts scaled, not from the picture the engine tests.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        self.held_reference()
+            .is_none()
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(nc_encoder::static_test::sad_limits)
+    }
+
+    /// A block the engine's shared static test accepts
+    /// (`test.zero_residual`, `decision.static_skip`) is coded as the zero
+    /// vector with no residual; so is one the engine's noise skip passes
+    /// (`test.within_noise`).
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        _source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         // A held reference predicts scaled, not the engine's proxy.
         if self.held_reference().is_some() {
-            return false;
+            return None;
         }
-        let still = test.still && self.params.still_skip >= 0.5;
-        let bound_scale = self.params.still_skip_limit_scale;
-        let accepted = test.within_noise
-            || test.repeat
-            || (still && {
-                let limits = PlaneZeroLimits {
-                    luma: self.zero_limits(PlaneIndex::Y),
-                    chroma: self.zero_limits(PlaneIndex::U),
-                }
-                .scaled(bound_scale);
-                zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
-            });
+        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
         if accepted {
             copy_zero_vector_prediction(&self.dsp, block, reference, recon);
             self.still_skipped = Some((block.x, block.y));
         }
-        accepted
+        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -1078,7 +1086,6 @@ impl CodecBackend for Av1Backend {
         self.restoration.chosen = None;
         let deferred = self.cdef_frame.per_superblock || self.restoration.frame;
         self.writer.restart(deferred, self.adapts_cdfs());
-        self.grids.mode_info.clear();
         self.grids
             .cdef_map
             .start_frame(self.grids.mode_info.mi_cols, self.grids.mode_info.mi_rows);
@@ -1090,6 +1097,14 @@ impl CodecBackend for Av1Backend {
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.delta_q.start_superblock();
+        // No information crosses frames: the superblock's mode info starts
+        // reset (`ModeInfoGrid::clear_rect`). Blocks read only cells of
+        // superblocks begun before them.
+        let (mi_col, mi_row) = (x >> MI_LOG2, y >> MI_LOG2);
+        let side = 1 << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
+        self.grids
+            .mode_info
+            .clear_rect(mi_row..mi_row + side, mi_col..mi_col + side);
         // Restoration units precede the partition (AV1 §5.11.57) but are
         // chosen after CDEF: keep their place.
         if self.restoration.frame {
@@ -1121,7 +1136,7 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
         self.scratch.key_luma_ranking = None;
@@ -1155,7 +1170,7 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
@@ -1210,7 +1225,7 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         primary_ref: &Picture,
         secondary_ref: &Picture,
         recon: &mut Picture,
@@ -1245,7 +1260,12 @@ impl CodecBackend for Av1Backend {
         })
     }
 
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        source: &mut nc_common::SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         let band = row << SUPERBLOCK_LOG2..((row + 1) << SUPERBLOCK_LOG2).min(recon.height());
         let last = band.end == recon.height();
         loopfilter::apply(
@@ -1270,7 +1290,7 @@ impl CodecBackend for Av1Backend {
             for band in bands {
                 pass.filter_band(
                     &self.dsp,
-                    (source, recon),
+                    (&mut *source, recon),
                     map,
                     band,
                     &mut self.cdef_scratch,

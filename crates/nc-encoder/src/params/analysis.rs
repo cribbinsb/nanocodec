@@ -16,6 +16,10 @@ param_group! {
             "1 refines the quarter-resolution HME vector at half resolution before the full-pel window; 0 is faster",
         mixed_motion: 1.0, [0.0, 1.0],
             "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
+        // Off by default; H.264, AV1, VP9 and AV2 medium to slower set 4 (docs/handoff/
+        // hierarchical-p.md "Quadrant search"). HEVC waits for its screen; VVC was neutral.
+        quadrant_min_sad_per_pixel: 0.0, [0.0, 64.0],
+            "each 32x32 quadrant of a searched superblock whose best SAD per pixel after the full-pel window is at least this searches its own vector at half resolution (±16 x ±8 luma), tried as an extra full-pel position (0 = off; needs `hme_level1`): finds movers over part of a superblock, at more motion search",
         // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);
         // defaults are the unchanged search. Measured P-frame instructions
         // (callgrind, crowd_mot17_09 720p, AV1 q180, analysis 8.76M of 104.3M):
@@ -114,6 +118,20 @@ param_group! {
             "1 takes pre-analysis' statistics (moments, change against the previous frame, chroma) from even rows only, scaled: faster, noisier statistics",
         pyramid_downsample: 0.0, [0.0, 2.0],
             "half-resolution search level: 0 2x2 box means, 1 even rows with horizontal pair means, 2 even rows and columns (decimated): higher reads fewer rows, aliases more",
+        // The analysis-on-reconstruction programme
+        // (`feature/recon-simple`): off until measured. Its two steps are on
+        // by default, at the values AV1 medium adopted it with, so no codec
+        // runs `recon_reference` without them: without the reference error,
+        // layer propagation and the first-key refinement read every still
+        // block's coding error as motion (fast loop, 12 DEV clips, medium,
+        // 2026-12-02: VVC dJ +6.2 % with both steps 0, +0.39 % with them;
+        // AV2 +5.2 % against +0.75 %).
+        recon_reference: 0.0, [0.0, 1.0],
+            "1 matches pre-analysis and motion search against the encoder's reconstructed reference instead of the previous source frame (`nc_analysis::ReferenceSource`): no source ring; the noise estimates read the source's own change, sampled rows against the input before",
+        recon_error_step: 0.10, [0.0, 1.0],
+            "with `recon_reference`: the coding error a reference is expected to carry, per sample, as this times the last key or high-quality frame's quantizer step: the per-block readers fitted on source matches (first-key refinement, base MC concentration, persistence) read best-match SADs against the reconstruction less it (0 = none)",
+        recon_static_step: 0.15, [0.0, 2.0],
+            "with `recon_reference`: a block whose change against the reconstruction is under this times the last frame's quantizer step (SAD per pixel) counts as static (0 = the noise-relative limit alone)",
         zero_sads_from_pre: 0.0, [0.0, 1.0],
             "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
     }
@@ -194,6 +212,16 @@ impl AnalysisParams {
         }
     }
 
+    /// What the analysis matches each frame against.
+    #[must_use]
+    pub fn reference_source(&self) -> nc_analysis::ReferenceSource {
+        if self.recon_reference >= 0.5 {
+            nc_analysis::ReferenceSource::Reconstruction
+        } else {
+            nc_analysis::ReferenceSource::Source
+        }
+    }
+
     /// How the pyramid's half level is made.
     #[must_use]
     pub fn downsample(&self) -> nc_analysis::pyramid::Downsample {
@@ -220,6 +248,11 @@ impl AnalysisParams {
                 f32::INFINITY
             },
             mixed_motion: self.mixed_motion >= 0.5,
+            quadrant_min_sad_per_pixel: if self.quadrant_min_sad_per_pixel > 0.0 {
+                self.quadrant_min_sad_per_pixel
+            } else {
+                f32::INFINITY
+            },
             hme_from_seed: self.hme_from_seed >= 0.5,
             zero_sads: if self.zero_sads_from_pre >= 0.5 {
                 nc_analysis::motion::ZeroSads::PreAnalysis

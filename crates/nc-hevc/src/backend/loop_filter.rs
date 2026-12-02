@@ -23,7 +23,7 @@
 //! kept for reuse, the outcome tracker) after the last row. Streams are
 //! identical to filtering the whole picture after its last block.
 
-use nc_common::Picture;
+use nc_common::{Picture, SourceFetch};
 use nc_encoder::sao::RowDecision;
 use nc_encoder::{CodecBackend, RowFilter};
 
@@ -72,7 +72,12 @@ impl HevcBackend {
     /// Filter behind coding at CTB row `row` (the module doc): deblock
     /// it, decide the SAO of the row above and apply the SAO of the row
     /// above that; after the last row, finish the picture.
-    pub(super) fn filter_ctb_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    pub(super) fn filter_ctb_row(
+        &mut self,
+        source: &mut SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         self.deblock_row(recon, row);
         let last = row + 1 == recon.height().div_ceil(1 << LOG2_CTB);
         if self.random.is_some() {
@@ -147,7 +152,7 @@ impl HevcBackend {
     /// Decide CTB row `row`'s SAO: its CTBs whose CUs are all skipped
     /// (`hevc.sao_skip_unchanged`) or that the usage gate skips are off
     /// without statistics.
-    fn decide_sao_row(&mut self, source: &Picture, recon: &Picture, row: usize) {
+    fn decide_sao_row(&mut self, source: &mut SourceFetch<'_>, recon: &Picture, row: usize) {
         let predicted = self.slice.is_inter();
         let counts: Vec<(usize, usize)> = self.grid.ctb_row_skip_counts(row).collect();
         let shares: Vec<f32> = counts
@@ -174,8 +179,9 @@ impl HevcBackend {
         } else {
             Candidates::Reuse(&self.sao_classes)
         };
+        let source = source.fetch_rows(nc_encoder::sao::row_source_lines(row, 1 << LOG2_CTB));
         rows.decision
-            .decide_row(&self.dsp, (source, recon), candidates, skipped.as_deref());
+            .decide_row(&self.dsp, (&source, recon), candidates, skipped.as_deref());
         if let (Some(all), Some(row_skipped)) = (rows.skipped.as_mut(), skipped) {
             all.extend(row_skipped);
         }

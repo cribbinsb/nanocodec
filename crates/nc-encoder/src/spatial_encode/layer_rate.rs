@@ -4,7 +4,8 @@
 
 use super::{SpatialReferenceStats, UpperLayerDone, operating_point_mask};
 use crate::backend::{CodecBackend, FramePlan};
-use crate::encoder::{Encoder, max_quantizer};
+use crate::encoder::Encoder;
+use crate::encoder::construct::max_quantizer;
 use crate::params::RateParams;
 use crate::rate_control::{
     LayerShare, RateControlConfig, RateControlError, RateControlStats, RateController, RateModel,

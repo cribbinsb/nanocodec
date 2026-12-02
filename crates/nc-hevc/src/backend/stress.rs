@@ -22,12 +22,14 @@
 //! the subset decodes and `deblocking_filter_override_enabled_flag`. Real
 //! encodes never construct [`RandomSyntax`].
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
-use super::{
-    HevcBackend, Predicted, Quantisation, TuPositions, copy_square, plane_rect, transform_units,
-};
+use super::residual::TuPositions;
+use super::residual::copy_square;
+use super::residual::plane_rect;
+use super::residual::transform_units;
+use super::{HevcBackend, Predicted, Quantisation};
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::mvpred::Motion;
@@ -219,7 +221,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         mode: PredictionMode,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
@@ -244,7 +246,7 @@ impl HevcBackend {
 
     /// An intra CU with random luma and chroma modes, partition (`PART_NxN`
     /// for 8x8 CUs) and transform tree.
-    fn random_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
+    fn random_intra_cu(&mut self, block: &Block, source: &Source<'_>, recon: &mut Picture) {
         // Only DC avoids the above-right samples, dirty past intra
         // refresh's range (see `choose_intra_luma`); such CUs stay unsplit.
         let dirty_edge = self
@@ -347,7 +349,7 @@ impl HevcBackend {
         plane: PlaneIndex,
         (x, y, n): (usize, usize, usize),
         mode: u8,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> PlaneResidual {
         let is_luma = plane == PlaneIndex::Y;
@@ -376,7 +378,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         mv: Mv,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
     ) {

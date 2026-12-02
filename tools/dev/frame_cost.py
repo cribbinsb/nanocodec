@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+"""Per-frame and per-layer instruction counts of an encode, and where they go (callgrind).
+
+    python3 tools/dev/frame_cost.py run --codec h264 --preset veryfast --clip quick:crowd_mot17_09 \\
+        --frames 30 --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
+        [--rung 500 | --kbps N] [--cache-sim] [--decode] [--remote --expect-minutes M] --out DIR
+    python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line] [--top 40]
+        [--match REGEX]
+
+THE way to get per-frame, per-layer or per-function instruction counts of our encoder (owner,
+2026-12-02: no private measurement scripts). It replaces the agents' N-frame-minus-(N-1)-frame
+callgrind runs, their `callgrind_annotate` scrapers and the frame-sync patch.
+
+What it measures (every figure is labelled with it):
+  - **Instructions (Ir)** of our encoder's user-space code under callgrind: exact and
+    deterministic, machine-independent for one binary; not time, and blind to cache and
+    memory stalls (use tools/dev/concurrency_counters.py for those). With `--cache-sim` also
+    callgrind's SIMULATED cache misses (its cache model, not the hardware's).
+  - **Per frame**: the encoder calls `frame_boundary::frame_done` after each input frame
+    (crates/nc-cli/src/frame_boundary.rs) and callgrind dumps there (`--dump-after`), so dump k
+    is exactly input frame k's work; frame 0's dump also holds start-up and is reported as the
+    key. The frame's type and temporal layer come from the encoder's own `--rate-log`.
+  - **Classes**: `key`, `T0`, `T1`, ... (inter frames by temporal layer), `held`, `dropped`;
+    per class the mean per frame, and with `--skip N` the first N inter frames left out
+    (warm-up).
+  - **Decode** (`--decode`): our own decoder (`nanocodec decode`) on each arm's stream, under
+    callgrind the same way: the CLI marks each shown picture (`frame_done` again), so dump k is
+    the decode of the k-th coded frame (frames that coded no access unit, dropped ones, are
+    left out), classed as its encode was. The report then adds each class's decode cost and
+    the encode/decode ratio.
+  - **Attribution** (`report --by`): exclusive (self) cost per function (`fn`, inlined code
+    counted in the function it was inlined into), per source file (`file`, inlined code
+    counted in its own file) or per source line (`line`), as a mean per frame of a class.
+
+Conditions: the benchmark's CBR command for the rung's family (nceval.fairness.command, the
+one definition the benchmark and the dev screens use) at the clip's ladder rate
+(nceval.rate_ladder, refused above the 50 % source cap), plus `--param` (both arms) and each
+arm's own parameters. Clips come from the clip sets under ~/nanocodec-data/clips (`SET:NAME`,
+nceval.clips); a clip the pool stores encoded (or measures from a rotated start frame) is
+served to the encoder through a FIFO by nceval.clipframes, one decode shared by both arms
+(no YUV file is written).
+
+A/B: each arm's stream is hashed. The report says whether the arms' streams are IDENTICAL
+(the difference is pure CPU) or DIFFER (the arms coded different frames: their per-class
+costs compare different work, so read them with the bytes and quality change beside them).
+
+Where: callgrind slows an encode about 40x; anything over about 2 core-minutes goes to the
+build box (CLAUDE.md): `--remote` runs this same command there through nc-remote (the clip
+goes up with `--clip` and is deleted there; copies of the binaries with `--data`) and fetches
+DIR. Each run has its own job directory on the box (named from the worktree and DIR), so
+several runs from one worktree may run at once. Run it from the worktree with DIR inside it, best under the git-ignored `remote-out/`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+from nceval import fairness, rate_ladder  # noqa: E402
+from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
+
+#: The dump boundary (crates/nc-cli/src/frame_boundary.rs).
+BOUNDARY = "*frame_boundary*frame_done*"
+#: The label every report starts with.
+MEASURE_LABEL = ("callgrind instructions (Ir, user space, exact; not time, no memory stalls)")
+CACHE_LABEL = "callgrind SIMULATED cache misses (its cache model, not the hardware)"
+#: The 720p30 rung used when neither --rung nor --kbps is given: the ladder's middle.
+DEFAULT_RUNG = rate_ladder.LADDER_720P30_KBPS[len(rate_ladder.LADDER_720P30_KBPS) // 2]
+NC_REMOTE = Path.home() / "nanocodec-data" / "bin" / "nc-remote"
+CLIP_SETS = Path.home() / "nanocodec-data" / "clips"
+RESULT = "frame_cost.json"
+#: Above this share of cost without a source position, `--by file|line` says to use a build
+#: with debug info (release builds have symbols but no line tables).
+UNKNOWN_SOURCE_SHARE = 0.5
+
+
+# --- callgrind's output format ---------------------------------------------------------------
+
+#: Which name-compression table each specification line uses (callgrind format manual,
+#: "Name compression"): files, functions and objects each have one table.
+FILE_KEYS = ("fl", "fi", "fe", "cfi", "cfl")
+FUNCTION_KEYS = ("fn", "cfn")
+OBJECT_KEYS = ("ob", "cob")
+SPEC = re.compile(r"^(fl|fi|fe|fn|ob|cfi|cfl|cfn|cob)=(.*)$")
+COMPRESSED = re.compile(r"^\((\d+)\)(?: (.*))?$")
+
+
+@dataclass
+class Profile:
+    """One callgrind dump: its events, totals, and self cost per (file, line, function)."""
+    events: list[str]
+    totals: list[int]
+    self_cost: dict[tuple[str, int, str], list[int]] = field(default_factory=dict)
+
+    def by(self, key: str) -> dict[str, list[int]]:
+        """Self cost per function (`fn`), source file (`file`) or `file:line` (`line`)."""
+        out: dict[str, list[int]] = {}
+        for (path, line, function), cost in self.self_cost.items():
+            name = {"fn": function, "file": path, "line": f"{path}:{line}"}[key]
+            acc = out.setdefault(name, [0] * len(self.events))
+            for i, value in enumerate(cost):
+                acc[i] += value
+        return out
+
+
+def parse_callgrind(text: str) -> Profile:
+    """Parse a callgrind output file (positions: line) into self costs.
+
+    Call costs (the line after `calls=`) are inclusive costs of the callee and are not
+    self cost; they still move the position for subposition compression. The parsed self
+    costs must add up to the file's own `totals:`/`summary:` line, else it raises."""
+    names: dict[str, dict[str, str]] = {"file": {}, "fn": {}, "ob": {}}
+    events: list[str] = []
+    totals: list[int] | None = None
+    cost: dict[tuple[str, int, str], list[int]] = {}
+    current_file = source = function = "???"
+    last_line = 0
+    call_cost_next = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("events:"):
+            events = line.split()[1:]
+            continue
+        if line.startswith("positions:") and line.split()[1:] != ["line"]:
+            raise ValueError(f"unsupported positions {line!r} (run without --dump-instr)")
+        if line.startswith(("totals:", "summary:")):
+            totals = [int(v) for v in line.split()[1:]]
+            continue
+        spec = SPEC.match(line)
+        if spec:
+            key, value = spec.groups()
+            table = names["file" if key in FILE_KEYS else "fn" if key in FUNCTION_KEYS else "ob"]
+            compressed = COMPRESSED.match(value)
+            if compressed:
+                ident, name = compressed.groups()
+                if name is not None:
+                    table[ident] = name
+                value = table.get(ident, "???")
+            if key == "fl":
+                current_file = source = value
+            elif key in ("fi", "fe"):
+                source = value
+            elif key == "fn":
+                function, source = value, current_file
+            continue
+        if line.startswith("calls="):
+            call_cost_next = True
+            continue
+        if not (line[0].isdigit() or line[0] in "+-*"):
+            continue  # other header lines (version, creator, cmd, desc, ...)
+        fields = line.split()
+        position = fields[0]
+        if position == "*":
+            number = last_line
+        elif position[0] in "+-":
+            number = last_line + int(position)
+        else:
+            number = int(position)
+        last_line = number
+        if call_cost_next:
+            call_cost_next = False
+            continue
+        values = [int(v) for v in fields[1:]]
+        acc = cost.setdefault((source, number, function), [0] * len(events))
+        for i, value in enumerate(values):
+            acc[i] += value
+    profile = Profile(events, totals or [], cost)
+    summed = [sum(c[i] for c in cost.values()) for i in range(len(events))]
+    if totals is not None and summed[:len(totals)] != totals[:len(summed)]:
+        raise ValueError(f"self costs add up to {summed}, the file says {totals}")
+    if totals is None:
+        profile.totals = summed
+    return profile
+
+
+# --- the encode ------------------------------------------------------------------------------
+
+@dataclass
+class Arm:
+    name: str
+    binary: Path
+    params: list[str]
+
+    @staticmethod
+    def parse(spec: str) -> "Arm":
+        """`NAME=BINARY[,name=value,...]`."""
+        name, _, rest = spec.partition("=")
+        binary, *params = rest.split(",")
+        if not name or not binary:
+            raise argparse.ArgumentTypeError(f"--arm {spec!r}: give NAME=BINARY[,param=value]")
+        return Arm(name, Path(binary).expanduser().resolve(), [p for p in params if p])
+
+
+@dataclass(frozen=True)
+class ClipInfo:
+    """What an encode needs of a clip: its stored file (raw I420, or an encoded file the
+    pool keeps, decoded on the fly: `encoded`) and the fields of its clip-set entry."""
+    name: str
+    yuv: Path
+    width: int
+    height: int
+    fps: float
+    frames: int
+    source_kbps: float
+    #: First frame a measurement reads (the pool rotates it, nceval.pool).
+    start_frame: int = 0
+
+    @property
+    def encoded(self) -> bool:
+        """Stored as an encoded file: its frames are served by a decode (nceval.clipframes)."""
+        from nceval.clips import RAW_SUFFIX
+        return self.yuv.suffix != RAW_SUFFIX
+
+    def as_clip(self):
+        """The nceval clip of this entry, for nceval.clipframes (which serves its frames)."""
+        from nceval.clips import Clip
+        return Clip(self.name, self.yuv, self.width, self.height, self.fps, self.frames,
+                    self.source_kbps, content_class="", split="", start_frame=self.start_frame)
+
+    def to_json(self) -> dict:
+        """The entry with its file named from the home directory (`~/...`), so the same entry
+        serves on the build box, whose home differs."""
+        return {**self.__dict__, "yuv": "~/" + str(self.yuv.relative_to(Path.home()))}
+
+
+def find_clip(spec: str, clip_root: Path | None = None) -> ClipInfo:
+    """`SET:NAME` (default set `quick`) from the clip sets under ~/nanocodec-data/clips, or a
+    clip entry file (`*.json`, what `--remote` sends to the box); with `clip_root`, its raw
+    file is read from there instead (`clip_root/NAME.yuv`: a RAM disk)."""
+    if spec.endswith(".json"):
+        entry = json.loads(Path(spec).read_text())
+        clip = ClipInfo(**{**entry, "yuv": Path(entry["yuv"]).expanduser()})
+    else:
+        from nceval.clips import load_clipset
+        set_name, _, name = spec.rpartition(":")
+        path = CLIP_SETS / f"{set_name or 'quick'}.json"
+        clips = {c.name: c for c in load_clipset(path, CLIP_SETS.parent).clips}
+        if name not in clips:
+            raise SystemExit(f"{spec}: no clip {name!r} in {path}")
+        c = clips[name]
+        clip = ClipInfo(c.name, Path(c.yuv), c.width, c.height, c.fps, c.frames,
+                        c.source_kbps, c.start_frame)
+    if clip_root is not None:
+        clip = replace(clip, yuv=Path(clip_root) / f"{clip.name}.yuv")
+    return clip
+
+
+def planned_kbps(clip, rung: int | None, kbps: int | None) -> int:
+    """The clip's rate at a 720p30 ladder rung, or an explicit rate (not yet checked)."""
+    return kbps or rate_ladder.scaled_kbps(rung or DEFAULT_RUNG, clip.width, clip.height,
+                                           clip.fps)
+
+
+def cap_problem(clip, rate: int) -> str | None:
+    """Why `rate` may not be coded from `clip` (over the 50 % source cap), or None."""
+    if rate_ladder.allowed(rate, clip.source_kbps):
+        return None
+    return (f"{clip.name}: {rate} kbps is above half its source rate "
+            f"({clip.source_kbps:.0f} kbps)")
+
+
+def input_problems(arms: list["Arm"], clips: list) -> list[str]:
+    """Every missing input an encode needs, found before any encode starts: the benchmark's
+    command record, each arm's binary and each clip's raw file (a repo copy without the
+    record otherwise fails every encode)."""
+    problems = []
+    if not fairness.RECORD.is_file():
+        problems.append(f"no benchmark command record {fairness.RECORD} (nceval.fairness)")
+    for arm in arms:
+        if not (arm.binary.is_file() and os.access(arm.binary, os.X_OK)):
+            problems.append(f"arm {arm.name}: {arm.binary} is not an executable file")
+    for clip in clips:
+        if not Path(clip.yuv).is_file():
+            problems.append(f"{clip.name}: no raw file {clip.yuv}")
+    return problems
+
+
+def refuse(problems: list[str]) -> None:
+    """Stop before launch, naming every problem at once."""
+    if problems:
+        raise SystemExit("refused before launch:\n  - " + "\n  - ".join(problems))
+
+
+def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
+                params: list[str], output: Path, rate_log: Path | None = None) -> list[str]:
+    """The benchmark's CBR command for `nanocodec-CODEC@PRESET` (nceval.fairness), then the
+    shared and the arm's parameters, writing `output` (and `--rate-log` when given)."""
+    num, den = rate_ladder.frame_rate(clip.fps)
+    argv = fairness.command(f"nanocodec-{codec}@{preset}", "cbr", {
+        "BIN": str(arm.binary.parent), "INPUT": str(clip.yuv), "OUTPUT": str(output),
+        "W": clip.width, "H": clip.height, "FPS_NUM": num, "FPS_DEN": den, "N": frames,
+        "KEYINT": KEY_INTERVAL, "KBPS": kbps, "CFG": ""})
+    argv[0] = str(arm.binary)
+    for p in [*params, *arm.params]:
+        argv += ["--param", p]
+    return argv + (["--rate-log", str(rate_log)] if rate_log else [])
+
+
+@contextlib.contextmanager
+def served_frames(clip: ClipInfo, frames: int):
+    """The clip with its `yuv` replaced by what the encoder reads: its own file when that
+    holds the measured frames from byte 0 (raw, from frame 0), else a fresh FIFO per
+    `reader()` fed by nceval.clipframes (one shared ffmpeg decode of a stored clip; no YUV
+    file is written). Yields a function returning one encode's input clip."""
+    if not clip.encoded and clip.start_frame == 0:
+        yield lambda: clip
+        return
+    from nceval import clipframes, tempdirs
+    with tempdirs.temp_dir("frame-cost") as scratch, \
+            clipframes.ClipFrames(clip.as_clip(), frames, Path(scratch)) as served:
+        yield lambda: replace(clip, yuv=served.reader())
+
+
+def callgrind_dumps(argv: list[str], work: Path, name: str, cache_sim: bool) -> list[Path]:
+    """Run `argv` under callgrind with a dump after every frame boundary; the dumps in
+    order (`work/name.N`; the final one, after the last boundary, holds the tail)."""
+    tool = ["valgrind", "--tool=callgrind", f"--dump-after={BOUNDARY}", "--dump-instr=no",
+            f"--callgrind-out-file={work}/{name}"]
+    if cache_sim:
+        tool.append("--cache-sim=yes")
+    done = subprocess.run([*tool, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True)
+    if done.returncode:
+        raise SystemExit(f"{work.name}: callgrind run failed:\n{done.stderr[-1500:]}")
+    return sorted(work.glob(f"{name}.*"), key=lambda p: int(p.suffix[1:]))
+
+
+def per_frame(arm: Arm, rows: list[dict], dumps: list[Path], what: str) -> dict:
+    """The summary of one dump per row (refusing a binary without the frame boundary)."""
+    if len(dumps) < len(rows):
+        raise SystemExit(f"{arm.name}: {len(dumps)} per-frame {what} dumps for {len(rows)} "
+                         "frames: the binary predates the frame boundary (frame_boundary.rs); "
+                         "use a build of a commit after it")
+    return summarise(arm, rows, [parse_callgrind(p.read_text()) for p in dumps[:len(rows)]])
+
+
+def decoded_rows(rows: list[dict]) -> list[dict]:
+    """The encode's frames in the order the decoder shows them: those that coded an access
+    unit (a dropped frame codes none; a held frame is coded, as a repeat)."""
+    return [row for row in rows if int(row["bytes"]) > 0]
+
+
+def decode_argv(binary: Path, codec: str, stream: Path) -> list[str]:
+    """Our decoder on `stream`, the shown pictures written nowhere."""
+    return [str(binary), "decode", "--codec", codec, "--input", str(stream),
+            "--output", "/dev/null"]
+
+
+#: `--labels`: the analysis search path of a leaf's superblock (labels.rs `LeafLabel::search`,
+#: `nc_analysis::motion::SbSearch` as u8).
+SEARCH_NAMES = ("static", "one-position", "window-at-zero", "hierarchical")
+#: labels.rs `MODE_INTRA` and `MODE_STATIC_SKIP`.
+MODE_INTRA, MODE_STATIC_SKIP = 0, 4
+
+
+def label_shares(leaves: dict, rows: list[dict]) -> dict[str, dict[str, float]]:
+    """Per frame class of `rows` (frame 0 left out), the share of the coded leaf area in each
+    decision the label dump's leaf table records: offered to the static skip (pre-analysis
+    marks every cell static), coded by the static skip, left an exact copy of the reference,
+    coded with no residual, intra, and each analysis search path."""
+    area: dict[str, float] = defaultdict(float)
+    sums: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    columns = zip(leaves["frame"], leaves["log2"], leaves["mode"], leaves["skip"],
+                  leaves["static_block"], leaves["search"], leaves["copied"])
+    for frame, log2, mode, skip, static, search, copied in columns:
+        frame = int(frame)
+        if frame == 0 or frame >= len(rows):
+            continue
+        cls, size = frame_class(rows[frame]), float(1 << (int(log2[0]) + int(log2[1])))
+        area[cls] += size
+        marks = {"static-offered": static, "static-skip": mode == MODE_STATIC_SKIP,
+                 "copied": copied, "no-residual": skip, "intra": mode == MODE_INTRA}
+        if int(search) < len(SEARCH_NAMES):
+            marks["search " + SEARCH_NAMES[int(search)]] = True
+        for name, on in marks.items():
+            if on:
+                sums[cls][name] += size
+    return {cls: {name: total / area[cls] for name, total in sorted(sums[cls].items())}
+            for cls in area}
+
+
+def arm_labels(argv: list[str], work: Path, rows: list[dict]) -> dict:
+    """`--labels`: `argv` (the arm's encode, with an input of its own: a served clip's FIFO
+    feeds one encode) run natively with `--label-dump` (the labelled stream is the preset's
+    own, labels.rs), and its leaf table summarised."""
+    import numpy as np
+    shard = work / "labels"
+    done = subprocess.run([*argv, "--label-dump", str(shard)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        raise SystemExit(f"{work.name}: label dump failed:\n{done.stderr[-1500:]}")
+    names = ("frame", "log2", "mode", "skip", "static_block", "search", "copied")
+    leaves = {name: np.load(shard / "leaf" / f"{name}.npy") for name in names}
+    shutil.rmtree(shard)
+    (work / "labels.bin").unlink(missing_ok=True)
+    return label_shares(leaves, rows)
+
+
+def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
+            decode: str | None = None, labels_argv: list[str] | None = None) -> dict:
+    """Run one arm under callgrind, cutting a dump after every frame; summarise it, and with
+    `decode` (the codec) our decoder's cost on its stream the same way; with `labels_argv`
+    (the same encode reading its own input) its decision shares (`arm_labels`). An arm that logged other than `frames` frames is an
+    error, never a partial result."""
+    work = out / arm.name
+    work.mkdir(parents=True, exist_ok=True)
+    dumps = callgrind_dumps(argv, work, "cg.out", cache_sim)
+    rows = read_rate_log(work / "rate.csv")
+    if len(rows) != frames:
+        raise SystemExit(f"{arm.name}: the encoder logged {len(rows)} frames, not {frames}")
+    stream = Path(argv[argv.index("--output") + 1])
+    result = per_frame(arm, rows, dumps, "encode")
+    if decode:
+        shown = decoded_rows(rows)
+        decode_dumps = callgrind_dumps(decode_argv(arm.binary, decode, stream), work,
+                                       "dec.out", cache_sim)
+        result["decode"] = per_frame(arm, shown, decode_dumps, "decode")
+        dumps += decode_dumps
+    if labels_argv:
+        result["labels"] = arm_labels(labels_argv, work, rows)
+    result["stream_sha256"] = hashlib.sha256(stream.read_bytes()).hexdigest()
+    result["stream_bytes"] = stream.stat().st_size
+    result["argv"] = argv
+    for path in [*dumps, stream, work / "cg.out", work / "dec.out"]:
+        path.unlink(missing_ok=True)
+    return result
+
+
+def read_rate_log(path: Path) -> list[dict]:
+    import csv
+    with path.open(newline="") as log:
+        rows = list(csv.DictReader(log))
+    if rows and "temporal_layer" not in rows[0]:
+        raise SystemExit(f"{path}: no temporal_layer column: the binary predates it")
+    return rows
+
+
+def frame_class(row: dict) -> str:
+    kind = row["type"]
+    if kind in ("Held", "Dropped"):
+        return kind.lower()
+    if kind == "Key":
+        return "key"
+    return f"T{row['temporal_layer']}"
+
+
+def summarise(arm: Arm, rows: list[dict], profiles: list[Profile]) -> dict:
+    """Per frame: class and event totals; per class: summed self cost by function, file and
+    line (`report` divides by the frames it keeps)."""
+    events = profiles[0].events
+    frames, by_class = [], {}
+    for index, (row, profile) in enumerate(zip(rows, profiles)):
+        cls = frame_class(row)
+        frames.append({"index": index, "class": cls, "bytes": int(row["bytes"]),
+                       "totals": dict(zip(events, profile.totals))})
+        if index == 0:
+            continue  # start-up is in frame 0's dump: its totals only, no attribution
+        acc = by_class.setdefault(cls, {"fn": {}, "file": {}, "line": {}})
+        for key in acc:
+            for name, cost in profile.by(key).items():
+                slot = acc[key].setdefault(name, [0] * len(events))
+                for i, value in enumerate(cost):
+                    slot[i] += value
+    attributed = {cls: {"frames": [f["index"] for f in frames[1:] if f["class"] == cls], **acc}
+                  for cls, acc in by_class.items()}
+    return {"arm": arm.name, "binary": str(arm.binary), "params": arm.params,
+            "events": events, "frames": frames, "attribution": attributed}
+
+
+# --- the report ------------------------------------------------------------------------------
+
+def class_means(result: dict, skip: int) -> dict[str, dict[str, float]]:
+    """{class: {"frames": n, event: mean per frame}}, inter frames before `skip` left out."""
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for f in result["frames"]:
+        if f["class"].startswith("T") and f["index"] < skip:
+            continue
+        groups[f["class"]].append(f["totals"])
+    return {cls: {"frames": len(ts), **{e: sum(t[e] for t in ts) / len(ts)
+                                        for e in result["events"]}}
+            for cls, ts in groups.items()}
+
+
+def attribution(result: dict, cls: str, by: str) -> dict[str, float]:
+    """Mean Ir per frame of `cls` per name (frame 0 never counted: it holds start-up)."""
+    entry = result["attribution"].get(cls)
+    if not entry or not entry["frames"]:
+        return {}
+    n = len(entry["frames"])
+    return {name: cost[0] / n for name, cost in entry[by].items()}
+
+
+def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
+           skip: int) -> str:
+    arms = data["arms"]
+    lines = [f"measured: {MEASURE_LABEL}" + (f"; {CACHE_LABEL}" if data["cache_sim"] else ""),
+             f"encode: {data['codec']}@{data['preset']} {data['clip']} {data['frames']} frames "
+             f"at {data['kbps']} kbps, the benchmark's CBR command (nceval.fairness)"
+             + (f" + {' '.join(data['params'])}" if data["params"] else "")]
+    if len(arms) > 1:
+        lines.append(identity_line(arms, data["frames"]))
+    means = {a["arm"]: class_means(a, skip) for a in arms}
+    base = arms[0]["arm"]
+    lines.append(f"\nper frame, mean Ir (frame 0 = key + start-up; inter frames before {skip} "
+                 "left out):")
+    classes = sorted({c for m in means.values() for c in m}, key=class_order)
+    for c in classes:
+        for a in arms:
+            m = means[a["arm"]].get(c)
+            if not m:
+                continue
+            delta = ""
+            ref = means[base].get(c)
+            if a["arm"] != base and ref:
+                delta = f"  {100 * (m['Ir'] / ref['Ir'] - 1):+.2f} % vs {base}"
+            extra = " ".join(f"{e}={m[e]:,.0f}" for e in a["events"][1:])
+            lines.append(f"  {c:7s} {a['arm']:10s} n={m['frames']:3d}  Ir {m['Ir']:15,.0f}"
+                         f"{delta}" + (f"  [{extra}]" if extra else ""))
+    lines += decode_lines(arms, classes, skip)
+    lines += label_lines(arms, classes)
+    total = {a["arm"]: sum(f["totals"]["Ir"] for f in a["frames"]) for a in arms}
+    for a in arms:
+        lines.append(f"  whole    {a['arm']:10s} Ir {total[a['arm']]:15,} bytes "
+                     f"{a['stream_bytes']:,}")
+    cls = cls or next((c for c in classes if c.startswith("T")), None)
+    if cls is None:
+        return "\n".join(lines)
+    pattern = re.compile(match) if match else None
+    tables = {a["arm"]: attribution(a, cls, by) for a in arms}
+    unknown = sum(v for n, v in tables[base].items() if n.startswith("???"))
+    if by != "fn" and unknown > UNKNOWN_SOURCE_SHARE * max(sum(tables[base].values()), 1):
+        lines.append("\nnote: most cost has no source line: the binary has no debug info; "
+                     "build `--profile profiling` for --by file or line")
+    names = {n for t in tables.values() for n in t if not pattern or pattern.search(n)}
+    lines.append(f"\n{cls} frames: self Ir per frame by {by}"
+                 + (f" matching {match!r}" if match else ""))
+    if len(arms) == 1:
+        rows = sorted(names, key=lambda n: -tables[base][n])[:top]
+        lines += [f"  {tables[base][n]:14,.0f}  {n[:150]}" for n in rows]
+    else:
+        other = arms[1]["arm"]
+        diff = {n: tables[other].get(n, 0.0) - tables[base].get(n, 0.0) for n in names}
+        lines.append(f"  {other + ' - ' + base:>14s} {base:>14s} {other:>14s}")
+        for n in sorted(names, key=lambda n: -abs(diff[n]))[:top]:
+            lines.append(f"  {diff[n]:+14,.0f} {tables[base].get(n, 0):14,.0f} "
+                         f"{tables[other].get(n, 0):14,.0f}  {n[:130]}")
+    return "\n".join(lines)
+
+
+def identity_line(arms: list[dict], frames: int) -> str:
+    """The stream verdict: IDENTICAL only when every arm has a stream and all its frames."""
+    missing = [a["arm"] for a in arms
+               if not a.get("stream_sha256") or len(a.get("frames", [])) != frames]
+    if missing:
+        return f"streams: NO VERDICT (no complete result for {missing})"
+    if len({a["stream_sha256"] for a in arms}) == 1:
+        return "streams: IDENTICAL (the difference is pure CPU)"
+    return ("streams: DIFFER (different frames coded: read costs with the bytes and quality "
+            "change)")
+
+
+def decode_lines(arms: list[dict], classes: list[str], skip: int) -> list[str]:
+    """Per class and arm, our decoder's mean Ir per frame and the encode/decode ratio
+    (arms run with `--decode`; none without)."""
+    decoded = [a for a in arms if "decode" in a]
+    if not decoded:
+        return []
+    lines = ["\nour decoder on the same streams, mean Ir per frame (frame 0 = key + start-up):"]
+    for c in classes:
+        for a in decoded:
+            enc = class_means(a, skip).get(c)
+            dec = class_means(a["decode"], skip).get(c)
+            if not enc or not dec:
+                continue
+            lines.append(f"  {c:7s} {a['arm']:10s} n={dec['frames']:3d}  Ir {dec['Ir']:15,.0f}"
+                         f"  encode/decode {enc['Ir'] / dec['Ir']:.2f}x")
+    return lines
+
+
+def label_lines(arms: list[dict], classes: list[str]) -> list[str]:
+    """Per class, each arm's decision shares of the coded leaf area (arms run with
+    `--labels`; none without)."""
+    labelled = [a for a in arms if "labels" in a]
+    if not labelled:
+        return []
+    lines = ["\ndecisions, share of the coded leaf area (label dump; frame 0 left out):"]
+    for c in classes:
+        names = sorted({n for a in labelled for n in a["labels"].get(c, {})})
+        if not names:
+            continue
+        lines.append(f"  {c:7s} {'':24s}" + "".join(f"{a['arm']:>10s}" for a in labelled))
+        for name in names:
+            lines.append(f"  {'':7s} {name:24s}" + "".join(
+                f"{100 * a['labels'].get(c, {}).get(name, 0.0):9.1f}%" for a in labelled))
+    return lines
+
+
+def class_order(cls: str) -> tuple[int, str]:
+    return (0 if cls == "key" else 1 if cls.startswith("T") else 2, cls)
+
+
+# --- the command line ------------------------------------------------------------------------
+
+def box_path(path: Path) -> str:
+    """A worktree path as the build box's job sees it (its tree mirrors the worktree)."""
+    path = path.resolve()
+    if not path.is_relative_to(Path.cwd()):
+        raise SystemExit(f"--remote: {path} must be inside the worktree (run from it)")
+    return str(path.relative_to(Path.cwd()))
+
+
+def remote_job_name(out: Path) -> str:
+    """The box job directory of the run writing `out`: the worktree's name and the run's
+    output directory, so runs from one worktree in parallel each sync their own copy (one
+    shared job directory had their syncs collide: rsync exit 23). nc-remote removes the
+    directory from the box once the worktree is gone."""
+    relative = box_path(out)
+    tag = re.sub(r"[^A-Za-z0-9_.-]+", "-", relative).strip("-")[-40:]
+    digest = hashlib.sha256(relative.encode()).hexdigest()[:8]
+    return f"{Path.cwd().name}-fc-{tag}-{digest}"
+
+
+def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
+    """This run on the build box (nc-remote, from the worktree), and the staging directory
+    to remove after it: the clip goes up with --clip (deleted there when the box stops); the
+    clip's entry and a copy of each binary go up with --data under DIR/box (the box's target
+    directory is its own, and DIR may be git-ignored, e.g. remote-out/); DIR comes back."""
+    out = Path(a.out).resolve()
+    stage = out / "box"
+    stage.mkdir(parents=True, exist_ok=True)
+    entry = stage / "clip.json"
+    entry.write_text(json.dumps(clip.to_json()) + "\n")
+    inner = ["python3", "tools/dev/frame_cost.py", "run", "--codec", a.codec,
+             "--preset", a.preset, "--clip", box_path(entry), "--frames", str(a.frames),
+             "--skip", str(a.skip), "--out", box_path(out)]
+    for arm in a.arm:
+        staged = stage / arm.name / "nanocodec"
+        staged.parent.mkdir(exist_ok=True)
+        shutil.copy2(arm.binary, staged)
+        inner += ["--arm", ",".join([f"{arm.name}={box_path(staged)}", *arm.params])]
+    for param in a.param:
+        inner += ["--param", param]
+    for flag, value in (("--rung", a.rung), ("--kbps", a.kbps)):
+        if value is not None:
+            inner += [flag, str(value)]
+    if a.cache_sim:
+        inner.append("--cache-sim")
+    if a.decode:
+        inner.append("--decode")
+    if a.labels:
+        inner.append("--labels")
+    command = [str(NC_REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
+               "--name", remote_job_name(out), "--clip", str(clip.yuv),
+               "--data", box_path(stage), "--fetch", box_path(out)]
+    return [*command, "--", *inner], stage
+
+
+def run(a) -> None:
+    clip = find_clip(a.clip)
+    if a.remote:
+        if a.expect_minutes is None:
+            raise SystemExit("--remote needs --expect-minutes (plan before launch)")
+        command, stage = remote_command(a, clip)
+        try:
+            done = subprocess.run(command)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)  # the fetched copy of the staging too
+        if done.returncode:
+            raise SystemExit(done.returncode)
+        return  # the box printed the report; `report DIR` prints it again here
+    if a.frames > clip.frames:
+        raise SystemExit(f"{clip.name} has {clip.frames} frames, not {a.frames}")
+    kbps = planned_kbps(clip, a.rung, a.kbps)
+    refuse([p for p in [cap_problem(clip, kbps), *input_problems(a.arm, [clip])] if p])
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    with served_frames(clip, a.frames) as encode_input:
+        jobs = []
+        for arm in a.arm:
+            (out / arm.name).mkdir(parents=True, exist_ok=True)
+            argv_arm = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
+                                   a.param, out / arm.name / "stream.bin",
+                                   out / arm.name / "rate.csv")
+            labels_argv = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
+                                      a.param, out / arm.name / "labels.bin") if a.labels else None
+            jobs.append((arm, argv_arm, labels_argv))
+        with ThreadPoolExecutor(len(jobs)) as pool:
+            # map re-raises an arm's error here (after the other arm ends): never a partial run.
+            decode = a.codec if a.decode else None
+            results = list(pool.map(
+                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2]), jobs))
+    data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
+            "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
+            "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
+    (out / RESULT).write_text(json.dumps(data) + "\n")
+    print(report(data, None, "fn", 25, None, a.skip))
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="frame_cost.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("run", help="callgrind each arm, one dump per frame")
+    r.add_argument("--codec", required=True)
+    r.add_argument("--preset", required=True)
+    r.add_argument("--clip", required=True, help="SET:NAME of ~/nanocodec-data/clips/SET.json")
+    r.add_argument("--frames", type=int, default=30)
+    r.add_argument("--arm", type=Arm.parse, action="append", required=True,
+                   help="NAME=BINARY[,name=value,...]; the first is the base; at most two")
+    r.add_argument("--param", action="append", default=[], help="name=value for every arm")
+    r.add_argument("--rung", type=int, help=f"720p30 ladder rung (default {DEFAULT_RUNG})")
+    r.add_argument("--kbps", type=int, help="explicit rate in place of --rung")
+    r.add_argument("--cache-sim", action="store_true", help="add callgrind's simulated cache")
+    r.add_argument("--decode", action="store_true",
+                   help="also our decoder's per-frame cost on each arm's stream")
+    r.add_argument("--labels", action="store_true",
+                   help="also each arm's decision shares from a label dump (static offers, "
+                        "static skips, copies, analysis search paths)")
+    r.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")
+    r.add_argument("--remote", action="store_true", help="run on the build box (nc-remote)")
+    r.add_argument("--expect-minutes", type=float, help="the box run's expected wall")
+    r.add_argument("--out", required=True)
+    s = sub.add_parser("report", help="the per-class table and attribution of a run")
+    s.add_argument("dir")
+    s.add_argument("--class", dest="cls", help="frame class to attribute (default: T0)")
+    s.add_argument("--by", choices=("fn", "file", "line"), default="fn")
+    s.add_argument("--top", type=int, default=40)
+    s.add_argument("--match", help="only names matching this regex")
+    s.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")
+    a = p.parse_args(argv)
+    if a.command == "run":
+        if len(a.arm) > 2:
+            p.error("at most two arms (base and candidate)")
+        if len({arm.name for arm in a.arm}) != len(a.arm):
+            p.error("arm names must differ")
+        run(a)
+    else:
+        data = json.loads((Path(a.dir) / RESULT).read_text())
+        print(report(data, a.cls, a.by, a.top, a.match, a.skip))
+
+
+if __name__ == "__main__":
+    main()

@@ -70,6 +70,146 @@ def test_a_clip_without_quality_gives_no_verdict():
     assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
 
 
+#: vc1k_android_indoor_slowmotion_darklight, H.264 veryfast (2026-12-02): the BASE's MS-SSIM
+#: and PSNR do not rise with rate (300 -> 1200 kbps) while its VMAF does; the candidate matches.
+FLAT_MS_SSIM = (0.98546, 0.98526, 0.98526, 0.98539)
+
+
+def flat_base(points: dict, clip: str) -> dict:
+    """`points` with both arms' MS-SSIM and PSNR flat on `clip` (the base's curves refused)."""
+    out = {}
+    for pid, p in points.items():
+        if p["input"] == clip:
+            i = RUNGS.index(p["rung"])
+            pooled = {**p["pooled"], "ms_ssim": FLAT_MS_SSIM[i] + (0.0001 if CAND in pid else 0),
+                      "psnr_y": 38.0, "psnr_u": 43.0, "psnr_v": 43.0}
+            p = {**p, "pooled": pooled}
+        out[pid] = p
+    return out
+
+
+def test_a_clip_the_base_curve_refuses_leaves_the_view_without_voiding_the_screen():
+    """V14 as the benchmark's report has it: the base is the anchor, so a clip whose BASE curve
+    breaks the rules is out of view for both arms, recorded, and the screen judges the rest."""
+    clips = [f"c{i:02d}" for i in range(12)]
+    points = flat_base(series(clips, gain_db=0.5), "c03")
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, clips)
+    assert result["verdict"] == devscreen.FAST_BETTER and not result["missing"]
+    assert all(chip["clips"] == 11 and "c03" not in chip["per_clip"]
+               for chip in result["chips"].values())
+    view = result["out_of_view"]
+    assert (view["clips"], view["planned"]) == (1, 12)
+    assert view["clip_metrics"] == {"psnr_yuv": 1, "ms_ssim": 1}
+    assert set(next(iter(view["why"]["c03"].values()))) == {"psnr_yuv", "ms_ssim"}
+    assert "out of view" in devscreen.describe({**result, "codec": "h264", "preset": "veryfast",
+                                                "params": [], "base_params": []})
+    json.dumps(result)  # recorded in the result JSON as it stands
+
+
+def test_too_much_of_the_draw_out_of_view_gives_no_verdict_with_the_reason():
+    points = flat_base(series(CLIPS, gain_db=0.5), "b")
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT
+    assert "1 of 3 clips out of view" in result["missing"][devscreen.DRAW]["out of view"]
+    assert set(result["chips"]) == {"c8i", "c8g"}  # the figures still shown beside it
+
+
+def test_a_candidate_curve_the_rules_refuse_is_still_missing():
+    """Only the base's (the anchor's) curve takes a clip out of view; the candidate's own
+    refusal is a finding about the candidate."""
+    points = {pid: p for pid, p in series(CLIPS, gain_db=0.5).items()}
+    for pid, p in points.items():
+        if p["input"] == "b" and p["family"] == CAND:
+            points[pid] = {**p, "pooled": {**p["pooled"], "ms_ssim": 0.9}}
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
+    assert result["out_of_view"]["clips"] == 0
+
+
+def shifted(points: dict, clip: str, gain_db: float) -> dict:
+    """`points` with the candidate's quality on `clip` raised by `gain_db` on every metric."""
+    out = {}
+    for pid, p in points.items():
+        if p["input"] == clip and p["family"] == CAND:
+            q = p["pooled"]["psnr_y"] + gain_db
+            p = {**p, "pooled": point(CAND, clip, p["rung"], q, p["cpu_s"])["pooled"]}
+        out[pid] = p
+    return out
+
+
+@pytest.mark.parametrize("gain_db, kind, label, verdict", [
+    (20.0, devscreen.CANDIDATE_ABOVE, "CANDIDATE BETTER EVERYWHERE", devscreen.FAST_BETTER),
+    (-20.0, devscreen.CANDIDATE_BELOW, "CANDIDATE WORSE EVERYWHERE", devscreen.NO_VERDICT)])
+def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db, kind, label,
+                                                                       verdict):
+    """vc1k_android_indoor_slowmotion_darklight, H.264 veryfast (2026-12-02): the candidate's
+    MS-SSIM lay wholly above the base's, so BD had no common range and the whole screen gave NO
+    VERDICT. As the report's V14 (the family loses the clip, which leaves the common set), the
+    clip leaves the view for both arms, never extrapolated, recorded with its direction."""
+    clips = [f"c{i:02d}" for i in range(12)]
+    points = shifted(series(clips, gain_db=0.5), "c03", gain_db)
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, clips)
+    assert result["verdict"] == verdict
+    assert all(chip["clips"] == 11 for chip in result["chips"].values())
+    view = result["out_of_view"]
+    assert view["kinds"] == {"c03": kind} and view["by_kind"] == {kind: 1}
+    assert set(next(iter(view["why"]["c03"].values()))) == set(devscreen.bdj.METRICS)
+    assert kind in view["reason"]
+    text = devscreen.describe({**result, "codec": "h264", "preset": "veryfast", "params": [],
+                               "base_params": []})
+    assert f"DROPPED c03: {label}" in text and "kbps against the base's" in text
+    json.dumps(result)
+
+
+def test_a_dropped_loser_never_lets_the_candidate_through():
+    """Coordinator, 2026-12-02: a clip dropped with the candidate below the base would raise
+    its mean, so it is NO VERDICT with a LOOK, however small a share of the draw; a clip
+    dropped with the candidate above is not (it can only lower the mean)."""
+    clips = [f"c{i:02d}" for i in range(20)]
+    worse = devscreen.verdict({"pc": shifted(series(clips, gain_db=0.5), "c07", -20.0)},
+                              BASE, CAND, 0.4, clips, ("pc",))
+    assert worse["verdict"] == devscreen.NO_VERDICT
+    assert worse["missing"] == {devscreen.DRAW: {
+        "c07": "candidate worse everywhere on c07: look"}}
+    assert worse["look"] == [{"clip": "c07", "reason": "candidate worse everywhere on c07: look"}]
+    text = devscreen.describe({**worse, "codec": "h264", "preset": "veryfast", "params": [],
+                               "base_params": []})
+    assert "LOOK: candidate worse everywhere on c07: look" in text
+    better = devscreen.verdict({"pc": shifted(series(clips, gain_db=0.5), "c07", 20.0)},
+                               BASE, CAND, 0.4, clips, ("pc",))
+    assert better["verdict"] == devscreen.FAST_BETTER and not better["look"]
+
+
+def test_a_mixed_drop_is_a_loser_too():
+    """Metrics that disagree on the direction (one wholly below) give NO VERDICT as well."""
+    clips = [f"c{i:02d}" for i in range(20)]
+    points = {}
+    for pid, p in shifted(series(clips, gain_db=0.5), "c07", 20.0).items():
+        if p["input"] == "c07" and p["family"] == CAND:  # VMAF wholly below, the rest above
+            p = {**p, "pooled": {**p["pooled"], "vmaf_v1": p["pooled"]["vmaf_v1"] - 80}}
+        points[pid] = p
+    result = devscreen.verdict({"pc": points}, BASE, CAND, 0.4, clips, ("pc",))
+    assert result["out_of_view"]["kinds"] == {"c07": devscreen.MIXED}
+    assert result["verdict"] == devscreen.NO_VERDICT and result["look"]
+
+
+def test_non_overlap_counts_against_the_out_of_view_limit():
+    points = shifted(series(CLIPS, gain_db=0.5), "b", 20.0)
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT
+    assert "1 of 3 clips out of view" in result["missing"][devscreen.DRAW]["out of view"]
+
+
+def test_a_short_curve_that_does_not_overlap_is_still_missing():
+    """Only whole curves leave the view: a candidate missing a rung is a failed encode or
+    score, missing and retried, whichever way its remaining points lie."""
+    points = {pid: p for pid, p in shifted(series(CLIPS, gain_db=0.5), "b", 20.0).items()
+              if not (p["input"] == "b" and p["family"] == CAND and p["rung"] == 300)}
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
+    assert result["out_of_view"]["clips"] == 0
+
+
 def test_the_verdict_charges_k_times_the_cpu_of_the_same_encodes():
     better = series(CLIPS, gain_db=0.5, cpu_ratio=1.01)
     result = devscreen.verdict({"c8i": better, "c8g": better}, BASE, CAND, 0.4, CLIPS)
@@ -160,6 +300,27 @@ def test_arms_come_from_arm_plan_and_param_each_on_the_base(tmp_path):
         devscreen.arms_of(screen_args())
     with pytest.raises(SystemExit):
         devscreen.arms_of(screen_args(arm=["faster"]))
+
+
+def test_both_param_reaches_both_sides_and_arm_params_the_candidate_only():
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    a = p.parse_args(["--codec", "h264", "--base-commit", "old", "--arm",
+                      "fast:layers.count=2,layers.adaptive=0", "--both-param", "x=1",
+                      "--base-param", "y=2"])  # --base-param: the old spelling, same list
+    assert a.base_param == ["x=1", "y=2"]
+    [arm] = devscreen.arms_of(a)
+    assert arm.sides("new", "old") == {
+        "base": {"commit": "old", "params": ["x=1", "y=2"]},
+        "cand": {"commit": "new", "params": ["x=1", "y=2", "layers.count=2",
+                                             "layers.adaptive=0"]}}
+    header = devscreen.sides_header([devscreen.Arm("fast", ("layers.count=2",))], "new", "old")
+    assert header[0] == "fast: base old: <none>; cand new: layers.count=2"
+    assert "candidate only" in header[1] and "--both-param" in header[1]
+    assert devscreen.sides_header([devscreen.Arm("fast", ("a=1",))], "new", None) == []
+    forced = devscreen.Arm("fast", (), ("layers.count=2",))
+    assert devscreen.sides_header([forced], "new", "old") == [
+        "fast: base old: layers.count=2; cand new: layers.count=2"]
 
 
 def test_a_chips_jobs_name_their_screen_and_build(tmp_path):
@@ -564,3 +725,106 @@ def test_a_local_encode_timed_out_twice_counts_for_quality_only(tmp_path):
         points = report.load_series(run, {"j1": job}, check_speed=False)["pc"]
         assert points["j1"]["untimed"]
     assert "c" not in devscreen.clip_cpu(points, BASE, CAND)  # no time to pair
+
+
+def fast_loop_run(tmp_path) -> tuple[Path, list[dict]]:
+    """An instruction fast loop's run: two clips, one of them long-window."""
+    jobs = []
+    for clip, frames in (("c1", 150), ("c2", 600)):
+        for rung in RUNGS:
+            for family in (BASE, CAND):
+                jobs.append({"id": f"{family}|{clip}|cbr{rung}", "family": family,
+                             "input": clip, "rung": rung, "frames": frames, "w": 64, "h": 64,
+                             "windows": sorted({150, frames})})
+    run = tmp_path / "run-pc"
+    (run / "series" / "pc").mkdir(parents=True)
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    devscreen.write_arm(run, "av1", devscreen.Arm("faster", ("a.b=1",), ()), "c" * 40, None,
+                        cpu=devscreen.CPU_INSTRUCTIONS)
+    return run, jobs
+
+
+def test_the_fast_loop_ranks_on_every_encodes_instructions_without_timing(tmp_path):
+    """Owner, 2026-12-02: fast loops queued 30+ min on the two timing cores. By default the
+    fast loop's CPU is each clip's instructions over its ladder, counted on every encode (no
+    time at all, so the points are untimed), labelled so nobody reads it as an adoption."""
+    run, jobs = fast_loop_run(tmp_path)
+    assert devscreen.by_instructions(run)
+    points = {pid: {**p, "untimed": True, "cpu_s": 99.0} for pid, p in
+              series(["c1", "c2"], gain_db=0.5).items()}
+    for job in jobs:  # the candidate 1 % more instructions at every rung
+        points[job["id"]]["instructions"] = 1010 if job["family"] == CAND else 1000
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": points})
+    assert terms["pc"]["c1"] == pytest.approx(math.log(1.01))
+    result = devscreen.verdict({"pc": points}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",), terms)
+    assert result["verdict"] == devscreen.FAST_BETTER_INSTR
+    assert result["chips"]["pc"]["dcpu_pct"] == pytest.approx(1.0)
+    assert "CPU = instructions" in result["verdict"] and "ranking only" in result["verdict"]
+    assert "CPU = instructions (perf" in devscreen.describe(
+        {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": []})
+    arm = {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": [],
+           "commit": "c" * 40}
+    [row] = quick.ledger_rows({"arms": [arm]}, "test")
+    assert row["level"] == quick.INSTRUCTION_FAST_LOOP_LEVEL and row["x86_pct"] == \
+        pytest.approx(1.0)
+    assert "CPU = instructions" in row["x86_how"]
+    # one encode without its count leaves that clip without CPU: no verdict
+    del points[jobs[0]["id"]]["instructions"]
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": points})
+    assert isinstance(terms["pc"]["c1"], str) and isinstance(terms["pc"]["c2"], float)
+    assert devscreen.verdict({"pc": points}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",),
+                             terms)["verdict"] == devscreen.NO_VERDICT
+
+
+def test_the_fast_loops_count_comes_from_perf_or_the_encode_is_refused(tmp_path):
+    import localscreen
+    out = tmp_path / "perf.csv"
+    command = localscreen.perf_command(out)
+    assert command[5:7] == ["perf", "stat"] and "instructions:u" in command
+    assert command[-1] == "--" and "LD_LIBRARY_PATH" in command
+    out.write_text("# started\n\n11514488816,,instructions:u,970491366,100.00,,\n")
+    assert localscreen.read_perf(out) == 11514488816
+    out.write_text("<not counted>,,instructions:u,0,0.00,,\n")
+    with pytest.raises(localscreen.box.JobFailure):
+        localscreen.read_perf(out)
+
+
+def test_the_instruction_fast_loop_is_the_default_and_never_uses_the_timing_cores(monkeypatch):
+    import localscreen
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    parse = lambda *extra: p.parse_args(["--codec", "av1", *extra])  # noqa: E731
+    assert devscreen.instruction_fast_loop(parse("--fast-loop"))
+    assert devscreen.instruction_fast_loop(parse("--fast-loop", "--local"))
+    assert not devscreen.instruction_fast_loop(parse("--fast-loop", "--timed-fast-loop"))
+    assert not devscreen.instruction_fast_loop(parse("--local"))  # adoption: unchanged
+    with pytest.raises(SystemExit):
+        devscreen.instruction_fast_loop(parse("--timed-fast-loop"))
+    monkeypatch.setattr(localscreen, "away_from_timing", lambda: set(range(32)))
+    cpus = localscreen.fast_loop_cpus(localscreen.FAST_LOOP_WORKERS)
+    assert len(cpus) == 8 and not set(cpus) & {14, 15, 30, 31}
+    monkeypatch.setattr(localscreen, "away_from_timing", lambda: {14, 15, 30, 31, 3})
+    assert localscreen.fast_loop_cpus(20) == [3]
+    assert "host-timed" not in " ".join(localscreen.fastloop_command(Path("r"), 8))
+
+
+def test_the_local_screens_instruction_check_counts_with_perf_not_callgrind(tmp_path,
+                                                                             monkeypatch):
+    """Owner, 2026-12-02: callgrind's ~40x slowdown put 23 processes on the PC. The matched
+    subset's counts come from native encodes under the CPU's instruction counter."""
+    import localscreen
+    seen = []
+
+    def run(command, cwd, **_kw):
+        seen.append(command)
+        out = Path(command[command.index("-o") + 1])
+        out.write_text("1234,,instructions:u,1,100.00,,\n")
+        (cwd / "stream.ivf").write_bytes(b"s")
+        return argparse.Namespace(returncode=0, stderr="")
+    monkeypatch.setattr(localscreen.subprocess, "run", run)
+    monkeypatch.setattr(localscreen, "strip", lambda stream, codec: 0)
+    job = {"id": "j", "codec": "av1", "binary_source": "/bin/nanocodec",
+           "argv": ["{BIN}/nanocodec-x", "encode", "--input", "{INPUT}", "--output", "{OUTPUT}"]}
+    rec = localscreen.count_instructions(job, tmp_path / "c.yuv", tmp_path / "w")
+    assert rec["instructions"] == 1234 and rec["stream_sha256"]
+    assert "perf" in seen[0] and not any("valgrind" in a or "callgrind" in a for a in seen[0])

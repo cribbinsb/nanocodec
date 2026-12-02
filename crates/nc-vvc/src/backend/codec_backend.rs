@@ -1,0 +1,1036 @@
+//! The [`CodecBackend`] implementation of [`VvcBackend`]: the engine's entry points
+//! (configuration, frame and block calls, filters, frame end), each delegating to
+//! the coding modules beside this one.
+
+use super::alf_search::{AlfSearch, AlfSearchParams};
+use super::references::{PRIMARY_REF_IDX, sequence_tools};
+use super::sao_search::{SaoSearch, SaoSearchParams};
+use super::unit_coding::Rounding;
+use super::{
+    ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, LAMBDA_AT_QP12,
+    LEAF_SIZES, RATE_MODEL, VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config,
+    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop, node_trial,
+};
+use crate::cabac::CabacWriter;
+use crate::chroma_qp::ChromaQpTable;
+use crate::coding_tree::TreeSplit;
+use crate::contexts::Contexts;
+use crate::motion::{MotionGrid, Mv16};
+use crate::references::References;
+use crate::{VvcParams, headers, syntax, transform_tree};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::{Dsp, Filter};
+use nc_encoder::{
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
+    PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, StaticSkipTest,
+    copy_zero_vector_prediction,
+};
+
+impl CodecBackend for VvcBackend {
+    type LeafChoices = ();
+
+    // A long-held second reference widens the POC LSBs to 16 bits
+    // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+
+    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
+        [
+            (nc_encoder::FilterTool::Sao, self.sao_outcome.frame()),
+            (nc_encoder::FilterTool::Alf, self.alf_search.outcome()),
+        ]
+        .into_iter()
+        .filter_map(|(tool, outcome)| outcome.map(|outcome| (tool, outcome)))
+        .collect()
+    }
+
+    const RECODE: bool = true;
+
+    // Intra refresh: TMVP is off under it (`ph_temporal_mvp_enabled_flag`,
+    // `temporal_mvp_enabled`).
+    const INTRA_REFRESH: bool = true;
+
+    // Multi-type tree leaves (`vvc.mtt`) are rectangular.
+    const RECTANGULAR_LEAVES: bool = true;
+
+    const NODE_TRIALS: bool = true;
+
+    // Depth removal (dropping blocks below 32x32 where the motion analysis
+    // says they barely help) only at coarse quantizers, as HEVC Default:
+    // the analysis statistics it reads are per 64x64 superblock, so it acts
+    // from `vvc.ctu_size` 64 on, where everywhere it cost detail (worst-1%
+    // VMAF NEG +2.3, crowd/pan/lowlight NEG +2.5%). See `DEFAULT_CTU_SIZE`.
+    //
+    // The rest is one jointly tuned point (real-use TPE study
+    // `vvc-quality-rt3`, trial 27 rounded; docs/handoff/vvc.md): a lower
+    // mode-decision λ, a planner that splits less, finer intra and chroma
+    // inter dead zones, a coarser luma inter one, less luma SAO smoothing,
+    // a slightly wider shave, and depth removal from a little finer
+    // quantizers. Staged J_real TRAIN (18 clips, 150 f, k 0.1) vs the
+    // previous defaults: BETTER, J_real -3.6% (full -3.4%, low -4.0%;
+    // PSNR-YUV -4.8%, NEG -3.9%, MS-SSIM -1.4%, worst-1% Y -1.8%, NEG
+    // -3.7%), 1/18 clips worse (crowd_mot17_09 +0.8%), no guard, periodic
+    // pulse -0.02 dB, dCPU +0.4%. Long GOP (900 f, one key, 300 kbps, Y by
+    // thirds): pan_bdd +0.07 / 0.00 / +0.08 dB, chirla -0.20 / -0.09 /
+    // -0.04 dB (YUV -0.06): no drift.
+    // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
+    // frame (HEVC's profile). Fixed QP, matched QP (nceval.fixedqp, two pool
+    // draws of 16 clips): J -1.0% [-1.9, -0.1] and -1.0% [-1.6, -0.4]; CPU
+    // unchanged. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
+
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = DEFAULT_PARAMS;
+
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
+        VvcParams::SPECS,
+        AlfSearchParams::SPECS,
+        SaoSearchParams::SPECS,
+    ];
+
+    /// The ALF search settings are read when a picture is filtered, so each
+    /// may take a non-base picture value (`nonbase.vvc.alf_*`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
+        &[AlfSearchParams::SPECS, SaoSearchParams::SPECS];
+
+    const SUPPORTS_BLOCK_QP: bool = true;
+
+    // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
+    // 64x64 square's offset (an exact, slightly redundant delta).
+    const BLOCK_QP_LOG2: u8 = 6;
+
+    /// Single-layer streams only: our decoder takes `cu_qp_delta` in the
+    /// subset's own parameter sets, while a layered SPS goes to its general
+    /// path, which has no `cu_qp_delta` yet (`decoder_blocks::validate_tools`).
+    /// Layered streams keep one QP per picture until it does.
+    fn enable_block_qp(&mut self) {
+        if self.temporal_layers == 1 {
+            self.block_qp = Some(block_qp::BlockQp::new());
+        }
+    }
+
+    /// An estimate: the slice is entropy coded only at `end_frame`, so the
+    /// recorded items are priced as the coding will adapt its contexts,
+    /// from where the last reading stopped (afresh when a node trial cut
+    /// them back past it).
+    fn coded_bits(&mut self) -> Option<f64> {
+        let mut pricing = self
+            .item_pricing
+            .take()
+            .filter(|p| p.next <= self.items.len())
+            .unwrap_or_else(|| ItemPricing {
+                next: 0,
+                bits: 0.,
+                contexts: self.contexts.clone(),
+            });
+        let added = self.estimated_item_bits(&self.items[pricing.next..], &mut pricing.contexts);
+        pricing.bits += f64::from(added);
+        pricing.next = self.items.len();
+        let bits = pricing.bits;
+        self.item_pricing = Some(pricing);
+        Some(bits)
+    }
+
+    /// The engine's offset where block QP is coded, else the picture's.
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        if self.block_qp.is_some() {
+            requested
+        } else {
+            0
+        }
+    }
+
+    // A flat field-by-field initialisation of the backend's state.
+    #[allow(clippy::too_many_lines)]
+    fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
+        check_config(config)?;
+        let params = VvcParams::from_overrides(&config.params);
+        let ctu_log2 = params.ctu_log2()?;
+        let partitioning = crate::coding_tree::Partitioning::of_modes(
+            params.mtt.round() as u8,
+            params.intra_mtt.round() as u8,
+            ctu_log2,
+        );
+        let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
+            .with_partitioning(partitioning);
+        let (long_term_slot, tools) = sequence_tools(&params, config);
+        let trellis = crate::trellis::TrellisQuant::from_params(
+            &nc_encoder::QuantParams::from_overrides(&config.params),
+            params.trellis_round_up >= 0.5,
+            params.trellis_key_lambda_scale,
+        );
+        Ok(Self {
+            geometry,
+            qp: config.quantizer,
+            inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
+            inter_zero_texture_percent: (params.zero_residual_texture * 100.).round() as u32,
+            shave_gap: params.shave_gap.round() as usize,
+            unit_zero_rd: params.unit_zero_rd,
+            unit_zero_rd_max_levels: params.unit_zero_rd_max_levels,
+            forward: forward_mode(&params, trellis.is_some() || params.dep_quant >= 0.5),
+            rounding: Rounding::of(&params),
+            chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
+                Some(policy) => ChromaQpTable::policy(policy),
+                None => chroma_qp_table(&params),
+            },
+            colour: config.signal.colour,
+            timing: headers::Timing::from_signal(config.signal.timing, config.frame_rate),
+            level_idc: headers::level_idc(&geometry, config.frame_rate, None),
+            frame_rate: config.frame_rate,
+            key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
+                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
+                    + params.key_qp_offset_delta.round() as i32
+            }),
+            rate_control: false,
+            refresh: None,
+            chroma_search: [
+                params.chroma_search >= 0.5,
+                params.chroma_search >= 0.5 && params.chroma_search_inter >= 0.5,
+            ],
+            chroma_rd_candidates: params.chroma_rd_candidates.round() as usize,
+            sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
+            sao_outcome: nc_encoder::OutcomeTracker::default(),
+            filter_usage: None,
+            repeat_block: None,
+            key_intra_search: params.key_intra_search(&config.params),
+            shape_modes: (
+                params.shape_inherited_modes.round() as usize,
+                params.shape_rd_candidates.round() as usize,
+            ),
+            leaf_modes: [None; LEAF_SIZES],
+            split_modes: params.split_inherited_modes.round() as usize,
+            inter_intra_search: params.inter_intra_search(&config.params),
+            trellis,
+            // Used only where dependent quantisation and the trellis are off
+            // (`reconstruct_unit`).
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
+            dep_quant_search: crate::dep_quant::Settings {
+                lambda_scales: [
+                    params.dep_quant_lambda_scale,
+                    params.dep_quant_chroma_scale,
+                    params.dep_quant_key_scale,
+                ],
+                decide: params.dep_quant_decide >= 0.5,
+            },
+            isp_search: params.isp_search(),
+            affine_search: params.affine_search(),
+            mts_search: params.mts_search(),
+            lfnst_search: params.lfnst_search(),
+            pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
+            pairwise_merge_check: params.pairwise_merge_check >= 0.5,
+            pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
+            amvr_precisions: crate::motion::Amvr::searched(params.amvr_search.round() as u8),
+            amvr_search_min_mvd: params.amvr_search_min_mvd,
+            early_merge_lambdas: params.early_merge_lambdas,
+            quant_scratch: Box::default(),
+            planning_scratch: std::cell::RefCell::default(),
+            final_screen: final_cost::ScreenedIntra::default(),
+            items: Vec::new(),
+            item_pricing: None,
+            sao: nc_encoder::sao::PictureSao::default(),
+            in_loop: in_loop::InLoopRows::default(),
+            tools,
+            alf: crate::alf::Decision::default(),
+            alf_search: AlfSearch::new(&AlfSearchParams::from_overrides(&config.params)),
+            current: None,
+            cached_luma: None,
+            cached_luma_samples: Vec::new(),
+            inter_predictions: Default::default(),
+            unit_prediction: Vec::new(),
+            cclm: crate::cclm::CclmScratch::default(),
+            cclm_lambda_scale: params.cclm_lambda_scale,
+            mip_rd_candidates: params.mip_rd_candidates.round() as usize,
+            rd_prediction: std::cell::RefCell::default(),
+            rd_best_prediction: std::cell::RefCell::default(),
+            amvr_prediction: std::cell::RefCell::default(),
+            contexts: Contexts::new(config.quantizer, false),
+            inter: false,
+            encoder_info: None,
+            poc: 0,
+            next_poc: 0,
+            temporal_layers: config.temporal_layers,
+            references: References::new(config.temporal_layers, long_term_slot, &tools),
+            active_ref: PRIMARY_REF_IDX,
+            lambda: 1.,
+            psy_rd: None,
+            dsp: Dsp::new(),
+            motion: MotionGrid::new(
+                geometry.coded_width,
+                geometry.coded_height,
+                ctu_log2,
+                tools.merge_candidates,
+            )
+            .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
+            block_qp: None,
+            deblock_offsets: params.deblock_offsets(),
+            cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
+            node_trials: node_trial::NodeTrials::default(),
+        })
+    }
+
+    fn superblock_log2(&self) -> u8 {
+        self.geometry.ctu_log2
+    }
+
+    /// The key-frame planner's neighbourhood of a transform unit reaches
+    /// twice its side right and below (`intra::ChainArea::of_source`): one
+    /// largest unit past the CTU.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach {
+            right: crate::intra::MAX_SIDE,
+            below: crate::intra::MAX_SIDE,
+            ..nc_encoder::SourceReach::DEFAULT
+        }
+    }
+
+    /// A 64x64 CU with `vvc.tx64` is one 64-point unit coding its 32x32
+    /// lowest frequencies (H.266 §7.4.11.x zero-out); without it, four
+    /// 32x32 units code every frequency.
+    fn full_spectrum_log2(&self) -> u8 {
+        if self.tools.large_transforms {
+            transform_tree::MAX_TB_LOG2
+        } else {
+            self.geometry.ctu_log2
+        }
+    }
+
+    fn min_block_log2(&self) -> u8 {
+        headers::MIN_QT_LOG2
+    }
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        let geometry = headers::Geometry::new(width, height, self.geometry.ctu_log2);
+        (geometry.coded_width, geometry.coded_height)
+    }
+
+    /// Deblocking's long luma filter modifies up to 7 samples beside an
+    /// edge between 32-sample blocks (§8.8.3), SAO's edge offset reads
+    /// one more (§8.8.4), and ALF then filters each sample over a 7x7
+    /// diamond (3 more, §8.8.5.2) with a class taken from a window reaching
+    /// 6 samples past its 4x4 block (§8.8.5.3): about 14 luma samples (12
+    /// for chroma: 3 deblocked, 1 SAO, 2 ALF chroma samples); 16 with
+    /// margin, as AV1. The default 8 covers deblocking and SAO only.
+    fn loop_filter_reach(&self) -> usize {
+        VVC_LOOP_FILTER_REACH
+    }
+
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn luma_filter(&self) -> Option<Filter> {
+        Some(Filter::HevcLuma)
+    }
+
+    // Exact: VVC's quarter-sample luma filter is HEVC's (`inter.rs`), the
+    // filter the engine ranks with, and the reference does not change during
+    // the picture walk, so the cached samples equal a fresh prediction.
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        if filter != Filter::HevcLuma {
+            return;
+        }
+        self.cached_luma_samples.clear();
+        self.cached_luma_samples.extend_from_slice(prediction);
+        self.cached_luma = Some((*block, mv, self.active_ref));
+    }
+
+    fn lambda(&self) -> f32 {
+        self.lambda
+    }
+
+    fn supports_intra_leaf_cost(&self) -> bool {
+        true
+    }
+
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
+        let quant = self.quantizers().plane(PlaneIndex::Y, true);
+        Some(crate::intra::leaf_cost(
+            &self.dsp,
+            source,
+            (block, self.tools.max_tb_log2()),
+            &self.contexts,
+            quant,
+            self.lambda,
+            &mut self.quant_scratch[0],
+        ))
+    }
+
+    fn inter_leaf_cost(
+        &self,
+        source: &nc_common::Source<'_>,
+        reference: &Picture,
+        block: &Block,
+        mv: Mv,
+    ) -> Option<f32> {
+        let quant = self.quantizers().plane(PlaneIndex::Y, false);
+        let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
+            &self.dsp,
+            (source, None),
+            reference,
+            (block, mv, None),
+            &self.contexts.coeff,
+            (quant, self.tools.max_tb_log2()),
+            &mut self.planning_scratch.borrow_mut(),
+        );
+        // The planner measures the previous picture, which is the active
+        // reference between CU decisions (`encode_block` restores it).
+        debug_assert_eq!(self.active_ref, PRIMARY_REF_IDX);
+        let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
+        Some(sse + self.lambda * (coefficient_bits + mode_bits))
+    }
+
+    // Merge candidates off the quarter-sample grid (merged from affine
+    // neighbours, pairwise averages) are not offered: the engine prices
+    // quarter samples only. Each vector is offered once (the engine measures
+    // every entry; longer merge lists repeat the zero vector). Only the
+    // candidates into the reference being decided are offered.
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let ref_idx = self.active_ref;
+        let p = self.cache_predictors(block);
+        let start = out.len();
+        let amvp = &p.amvp[crate::motion::Amvr::Quarter as usize];
+        for mv in p
+            .merge
+            .vectors_into(ref_idx)
+            .chain(amvp.iter().copied())
+            .filter_map(Mv16::quarter)
+        {
+            if !out[start..].contains(&mv) {
+                out.push(mv);
+            }
+        }
+    }
+
+    fn begin_cu_trial(&mut self, block: &Block, recon: &Picture) -> bool {
+        self.save_cu_trial(block, recon)
+    }
+
+    fn cu_trial_cost(
+        &mut self,
+        block: &Block,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+    ) -> f32 {
+        self.coded_cu_cost(block, source, recon)
+    }
+
+    fn undo_cu_trial(&mut self, recon: &mut Picture) {
+        self.restore_cu_trial(recon);
+    }
+
+    fn end_cu_trial(&mut self) {
+        self.cu_trial.end();
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        // The screen predicts and measures whole square CUs; a multi-type
+        // tree leaf (`vvc.mtt`) has none, as `begin_cu_trial` has no trial.
+        (self.prices_final_candidates() && block.is_square())
+            .then(|| self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
+        self.psy_rd = psy;
+    }
+
+    /// The pricing predicts from the primary reference only.
+    fn prices_final_candidates(&self) -> bool {
+        self.active_ref == PRIMARY_REF_IDX
+    }
+
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.open_node_trial(node, recon);
+    }
+
+    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
+        self.open_node_pricing(node);
+    }
+
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
+        self.node_trial_price(source, recon)
+    }
+
+    fn node_trial_parts(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+    ) -> Option<nc_encoder::NodeTrialParts> {
+        Some(self.node_trial_split_price(source, recon))
+    }
+
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        Some(self.node_trial_coded_summary())
+    }
+
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.undo_node(recon);
+    }
+
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.keep_node(recon);
+    }
+
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.restore_kept_node(recon);
+    }
+
+    fn end_node_trial(&mut self) {
+        self.close_node_trial();
+    }
+
+    fn last_cu_skipped(&self) -> bool {
+        self.last_leaf_skipped()
+    }
+
+    /// The zero vector, not the first merge vector the default would
+    /// offer: VVC's static skips are only the two below.
+    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
+        Some(Mv::ZERO)
+    }
+
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some(self.quantizers().inter_dead_zones())
+    }
+
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        self.dead_zones().map(nc_encoder::static_test::sad_limits)
+    }
+
+    /// A CU the engine's shared static test accepts (`test.zero_residual`,
+    /// `decision.static_skip`), a repeat frame's CUs
+    /// (`StaticSkipTest::repeat`) and the CUs the engine's noise skip passes
+    /// (`test.within_noise`, `decision.noise_skip`): coded at the zero
+    /// vector with no residual, a skip CU where a merge candidate is zero
+    /// (H.266 §7.3.11.5).
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        _source: &nc_common::Source<'_>,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> Option<Mv> {
+        if !(test.repeat || test.within_noise || test.zero_residual == Some(true)) {
+            return None;
+        }
+        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
+        self.repeat_block = Some((block.x, block.y));
+        Some(Mv::ZERO)
+    }
+
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        let ref_idx = self.active_ref;
+        self.cache_predictors(block)
+            .merge
+            .first_into(ref_idx)
+            .and_then(Mv16::quarter)
+    }
+
+    /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
+    /// a leaf whose first merge candidate is the planner's whole-sample
+    /// vector and already predicts it within the threshold (SSE per sample
+    /// in λ) is coded with it, skipping the engine's candidate measurements,
+    /// sub-sample refinements and exact predictions. Such a block's residual
+    /// is about to quantise away, and merge index 0 is its cheapest vector
+    /// signalling, so another candidate rarely pays. VVC Default, Jetson
+    /// cycles (chart clips, 150 f, CBR 600) / L1 J (2026-11-14 draw): 0.03
+    /// -0.9% / +0.27% [-0.07, +0.67]; 0.1 failed L1 (J +2.7%, crowd and
+    /// low-light quality guards).
+    fn prefer_cached_inter(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        stats: nc_dsp::Variance,
+        lambda: f32,
+    ) -> bool {
+        self.early_merge_lambdas > 0.0
+            && self.inter
+            && mv.is_full_pel()
+            && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
+            && self
+                .cache_predictors(block)
+                .merge
+                .first_into(PRIMARY_REF_IDX)
+                == Some(Mv16::from_quarter(mv))
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let computed;
+        let p = match &self.current {
+            Some((cached, p)) if cached == block => p,
+            _ => {
+                computed = self.motion.predictors(block, self.active_ref);
+                &computed
+            }
+        };
+        let c = &self.contexts;
+        match *mode {
+            PredictionMode::IntraDc => {
+                // Price the shared engine's DC candidate with the actual MPM list.
+                // Direction refinement happens after the engine selects intra.
+                let direction = crate::intra::mode_bits(c, p.mpm, crate::intra::DC);
+                let isp =
+                    if self.tools.isp && crate::isp::signalled(block, self.tools.max_tb_log2()) {
+                        c.isp_mode.bits(false)
+                    } else {
+                        0.
+                    };
+                c.skip[p.skip_ctx].bits(false)
+                    + c.intra[p.intra_ctx].bits(true)
+                    + direction
+                    + isp
+                    + c.chroma_mode.bits(false)
+            }
+            PredictionMode::Inter(mv) => self.vector_bits(block, p, Mv16::from_quarter(mv)),
+        }
+    }
+
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
+    }
+
+    fn relative_quantizer(&self) -> f32 {
+        self.qp as f32 / headers::MAX_QP as f32
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    /// The last high-quality picture as a second entry of RPL0
+    /// (`references.rs`) and `ref_idx_l0` 1 per CU (§7.3.11.7).
+    fn supports_second_reference(&self) -> bool {
+        true
+    }
+
+    /// RPL0 keeps the long-term slot's picture listed on every picture and
+    /// a recovery picture lists it alone (`references.rs`).
+    fn supports_long_term_reference(&self) -> bool {
+        true
+    }
+
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.set_active_ref(reference.single_index());
+    }
+
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.rate_control = enabled;
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        self.alf_search
+            .configure(&AlfSearchParams::from_overrides(params));
+        self.sao_search
+            .configure(&SaoSearchParams::from_overrides(params));
+    }
+
+    fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
+        self.refresh = window.cloned();
+    }
+
+    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
+        self.filter_usage = effort.usage;
+    }
+
+    /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after
+    /// the key pictures' parameter sets.
+    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
+        self.encoder_info = payload.map(|payload| {
+            nc_common::nal::sei_rbsp(nc_common::nal::SEI_USER_DATA_UNREGISTERED, &payload)
+        });
+    }
+
+    /// The SPS level from the next IRAP picture on covers `rate`.
+    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
+        self.level_idc = headers::level_idc(&self.geometry, self.frame_rate, rate);
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        // Directions are inherited only from this picture's leaves.
+        self.leaf_modes = [None; LEAF_SIZES];
+        self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
+            nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, 0, headers::MAX_QP)
+        } else {
+            plan.quantizer
+        };
+        self.items.clear();
+        self.item_pricing = None;
+        self.sao = nc_encoder::sao::PictureSao::default();
+        self.sao_search.pending = None;
+        self.alf_search.begin_picture();
+        self.sao_outcome.begin_picture();
+        self.alf = crate::alf::Decision::default();
+        self.inter = plan.frame_type == FrameType::Inter;
+        self.inter_intra_search.begin_picture();
+        self.poc = if self.inter { self.next_poc } else { 0 };
+        self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
+        self.contexts =
+            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        let decision =
+            (self.tools.dep_quant && self.dep_quant_search.decide).then_some(&self.contexts.coeff);
+        for scratch in &mut *self.quant_scratch {
+            scratch.set_decision_contexts(decision);
+        }
+        self.begin_block_qp_frame();
+        self.references.begin(plan.references, self.poc, self.inter);
+        self.motion.select_references(
+            plan.references.reference.slot,
+            self.references.syntax.active_references(),
+        );
+        self.active_ref = PRIMARY_REF_IDX;
+        self.motion.reset(self.temporal_mvp());
+        self.current = None;
+        self.cached_luma = None;
+        // The engine codes every accepted static skip at once; a picture
+        // starts with none pending and no intra screen of its own.
+        self.repeat_block = None;
+        self.final_screen.begin_picture();
+    }
+
+    fn begin_superblock(&mut self, x: usize, y: usize) {
+        self.items.push(syntax::Item::Ctu { x, y });
+        self.begin_quant_group(x, y);
+        self.motion.begin_ctu(x);
+        self.current = None;
+    }
+
+    fn write_partition(&mut self, node: &Block, split: bool) {
+        let split = if split {
+            TreeSplit::Quad
+        } else {
+            TreeSplit::None
+        };
+        self.push_split(node, split);
+    }
+
+    /// The cheapest inter leaf at the current probabilities, for the
+    /// shared planner: a skipped CU on merge candidate 0 (`cu_skip_flag`
+    /// at its cheapest context, `merge_idx` bin 0). Without it a split paid
+    /// only its split bins, and whole-sample variance gains worth under a
+    /// bit split 64x64 CUs, which the 64-point transform (`vvc.tx64`) codes
+    /// more cheaply than four 32x32 ones (see the AV1 backend's estimate).
+    fn planner_leaf_bits(&self) -> f32 {
+        let skip = self
+            .contexts
+            .skip
+            .iter()
+            .map(|&c| c.bits(true))
+            .fold(f32::INFINITY, f32::min);
+        skip + self.contexts.merge_idx.bits(false)
+    }
+
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        let split = if split {
+            TreeSplit::Quad
+        } else {
+            TreeSplit::None
+        };
+        let (allowed, contexts) = self.split_choices(node);
+        crate::coding_tree::bits(&self.contexts.tree, allowed, contexts, split)
+    }
+
+    // Intra slices declare shapes only with `vvc.intra_mtt` (their split
+    // constraints allow none otherwise).
+    fn partition_shapes(&self, node: &Block) -> ShapeSet {
+        if !node.is_inside(self.geometry.coded_width, self.geometry.coded_height) {
+            return ShapeSet::EMPTY;
+        }
+        let (allowed, _) = self.split_choices(node);
+        PartitionShape::ALL
+            .into_iter()
+            .filter(|&shape| allowed.permits(TreeSplit::Shape(shape)))
+            .fold(ShapeSet::EMPTY, ShapeSet::with)
+    }
+
+    fn shape_bits(&self, node: &Block, shape: PartitionShape) -> f32 {
+        let (allowed, contexts) = self.split_choices(node);
+        crate::coding_tree::bits(
+            &self.contexts.tree,
+            allowed,
+            contexts,
+            TreeSplit::Shape(shape),
+        )
+    }
+
+    fn write_shape(&mut self, node: &Block, shape: PartitionShape) {
+        self.push_split(node, TreeSplit::Shape(shape));
+    }
+
+    fn encode_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &nc_common::Source<'_>,
+        reference: Option<&Picture>,
+        reconstruction: &mut Picture,
+    ) {
+        self.begin_block_qp(decision.qp_offset);
+        self.set_active_ref(decision.reference.single_index());
+        let (mode, (intra_mode, mut chroma_mode, isp)) =
+            self.block_mode(block, decision, source, reference, reconstruction);
+        let motion = self.block_motion(block, mode, source, reference);
+        // A sub-partitioned luma quantised to nothing is coded whole instead.
+        let mut isp_luma = isp.and_then(|split| {
+            self.reconstruct_isp(block, split, intra_mode, source, reconstruction)
+                .map(|luma| (split, luma))
+        });
+        let isp = isp_luma.as_ref().map(|&(split, _)| split);
+        let mut levels: [Vec<i32>; 3] = Default::default();
+        let max_tb_log2 = self.tools.max_tb_log2();
+        let count = transform_tree::count(block, max_tb_log2);
+        let quantizers = self.quantizers();
+        let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
+        let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
+        let (mut mts, mut lfnst) = (0, 0);
+        let intra_direction = motion.is_none().then_some(intra_mode);
+        let search = self.transform_search(block, intra_direction);
+        for plane in PlaneIndex::ALL {
+            if plane == PlaneIndex::Y
+                && let Some((_, luma)) = isp_luma.take()
+            {
+                levels[0] = luma;
+                continue;
+            }
+            if plane == PlaneIndex::U && motion.is_none() {
+                let modes = (crate::mip::as_direction(intra_mode), chroma_mode);
+                chroma_mode = self.choose_cclm(source, reconstruction, block, modes);
+            }
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let mut buffer = std::mem::take(&mut self.inter_predictions[plane as usize]);
+            let inter_prediction = motion.map(|motion| {
+                self.inter_prediction(
+                    block,
+                    &motion,
+                    plane,
+                    reference.expect("inter frame reference"),
+                    &mut buffer,
+                );
+                &buffer
+            });
+            let mut quant = quantizers.plane(plane, motion.is_none());
+            quant.lfnst_zero_out = plane != PlaneIndex::Y && lfnst != 0;
+            // Implicit MTS leaves a MIP CU the DCT-II (§8.7.4.1).
+            if crate::mip::Mip::of(intra_mode).is_some() && motion.is_none() {
+                quant.transform = crate::mts::Selection::Dct2;
+            }
+            let searched = plane == PlaneIndex::Y && (search.mts || search.lfnst);
+            let direction = [intra_mode, chroma_mode][shift];
+            for (index, tu) in transform_tree::units(block, max_tb_log2).enumerate() {
+                let prediction = match &inter_prediction {
+                    Some(prediction) if tu == *block => prediction,
+                    Some(prediction) => {
+                        transform_tree::extract(
+                            prediction,
+                            block,
+                            &tu,
+                            shift,
+                            &mut unit_prediction,
+                        );
+                        &unit_prediction
+                    }
+                    None => {
+                        let unit = (&tu, block);
+                        let mode = (plane, direction);
+                        self.intra_prediction(reconstruction, unit, mode, &mut unit_prediction);
+                        &unit_prediction
+                    }
+                };
+                let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
+                let (level, unit_mts, unit_lfnst) = self.code_unit(
+                    (source, reconstruction),
+                    (block, plane, intra_direction, searched.then_some(search)),
+                    (unit, prediction),
+                    (quant, lambdas),
+                );
+                mts = mts.max(unit_mts);
+                lfnst = lfnst.max(unit_lfnst);
+                transform_tree::place(&mut levels[plane as usize], count, index, level);
+            }
+            self.inter_predictions[plane as usize] = buffer;
+        }
+        self.unit_prediction = unit_prediction;
+        let residual =
+            transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2()).any();
+        let qp_delta = self.end_block_qp(block, residual);
+        self.push_leaf(
+            block,
+            motion,
+            levels,
+            (intra_mode, chroma_mode, isp),
+            qp_delta,
+            (mts, lfnst),
+        );
+        self.current = None;
+        self.repeat_block = None;
+        // The next CU's decision starts from the previous picture.
+        self.active_ref = PRIMARY_REF_IDX;
+    }
+
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        Some(self.in_loop_row_filter())
+    }
+
+    fn filter_superblock_row(
+        &mut self,
+        source: &mut nc_common::SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
+        self.filter_ctu_row(source, recon, row);
+    }
+
+    fn commit_frame(&mut self) {
+        // Recode attempts and dropped frames must not advance the reference
+        // POC or replace the collocated motion.
+        self.next_poc = self.poc.wrapping_add(1);
+        if self.tools.temporal_mvp {
+            for slot in 0..nc_encoder::reference_slots(self.temporal_layers) {
+                if self.references.plan.refresh.contains(slot) {
+                    self.motion.store_motion_field(slot);
+                }
+            }
+        }
+        self.references.commit(self.poc);
+        let samples = self.geometry.coded_width * self.geometry.coded_height;
+        self.inter_intra_search.commit(self.inter, samples);
+        if let Some(classes) = self.sao_search.pending.take() {
+            self.sao_search.classes = classes;
+        }
+        if self.tools.alf {
+            self.alf_search.commit();
+        }
+        self.sao_outcome.commit();
+    }
+
+    fn end_frame(&mut self) -> Vec<u8> {
+        // A picture whose CTBs all leave ALF off disables it in its slice.
+        let alf_enabled = self.alf.ctbs.iter().any(Option::is_some);
+        let signalled = self.alf.signalled.is_some();
+        let mut cabac = CabacWriter::new();
+        let mut contexts =
+            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        for item in &self.items {
+            match item {
+                syntax::Item::Ctu { x, y } => {
+                    let ctu = self.geometry.ctu_size();
+                    let columns = self.geometry.coded_width.div_ceil(ctu);
+                    let index = y / ctu * columns + x / ctu;
+                    let params = |i: usize| {
+                        self.sao.ctbs.get(i).copied().unwrap_or((
+                            crate::sao::CtbSao::default(),
+                            crate::sao::Signal::Explicit,
+                        ))
+                    };
+                    crate::sao::code(
+                        &mut cabac,
+                        &mut contexts,
+                        params(index),
+                        (*x > 0).then(|| params(index - 1).0),
+                        (*y > 0).then(|| params(index - columns).0),
+                    )
+                    .expect("valid SAO");
+                    if alf_enabled {
+                        let decision = |i: usize| self.alf.ctbs[i];
+                        crate::alf::code(
+                            &mut cabac,
+                            &mut contexts,
+                            decision(index),
+                            (
+                                (*x > 0).then(|| decision(index - 1)),
+                                (*y > 0).then(|| decision(index - columns)),
+                            ),
+                            signalled,
+                        )
+                        .expect("valid ALF");
+                    }
+                }
+                &syntax::Item::Split {
+                    allowed,
+                    contexts: split_contexts,
+                    split,
+                } => {
+                    crate::coding_tree::code(
+                        &mut cabac,
+                        &mut contexts.tree,
+                        allowed,
+                        split_contexts,
+                        split,
+                    )
+                    .expect("an allowed split");
+                }
+                syntax::Item::Leaf {
+                    contexts: neighbours,
+                    coding,
+                } => {
+                    syntax::block(
+                        &mut cabac,
+                        &mut contexts,
+                        &self.dsp,
+                        (self.inter, self.references.syntax.active, self.tools),
+                        neighbours,
+                        coding,
+                    );
+                }
+            }
+        }
+        cabac.encode_terminate(true);
+        let mut coded = cabac.finish();
+        coded.trailing_bits();
+        let mut slice = self.slice_header();
+        slice.extend(coded.into_bytes());
+        let mut out = Vec::new();
+        if !self.inter {
+            self.write_parameter_sets(&mut out);
+            // Prefix SEI precedes the picture's first slice (H.266 §7.4.2.4.4).
+            if let Some(sei) = &self.encoder_info {
+                headers::nal(headers::PREFIX_SEI_NUT, sei, &mut out);
+            }
+        }
+        // Each picture carries the bank it uses, so no picture depends on
+        // another's APS (a lost picture never breaks a later one).
+        if let Some(bank) = self.alf.signalled.as_ref().filter(|_| alf_enabled) {
+            headers::temporal_nal(
+                headers::PREFIX_APS_NUT,
+                self.references.plan.position.layer,
+                &bank.rbsp(ALF_APS_ID),
+                &mut out,
+            );
+        }
+        headers::temporal_nal(
+            self.picture_kind().nal_type(),
+            self.references.plan.position.layer,
+            &slice,
+            &mut out,
+        );
+        out
+    }
+}

@@ -35,7 +35,7 @@
 //! from the codec ([`CodecBackend::cu_trial_cost`]), which also restores
 //! its own state ([`CodecBackend::undo_cu_trial`]).
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
@@ -50,7 +50,7 @@ use crate::psy_rd::{PsyRd, SourceEnergies};
 /// without one).
 fn intra_screen_passes<B: CodecBackend>(
     backend: &mut B,
-    (source, recon): (&Picture, &Picture),
+    (source, recon): (&Source<'_>, &Picture),
     block: &Block,
     hint: PricingHint,
     params: &DecisionParams,
@@ -72,7 +72,7 @@ fn alternative<B: CodecBackend>(
     decision: &BlockDecision,
     hint: PricingHint,
     params: &DecisionParams,
-    pictures: (&Picture, &Picture),
+    pictures: (&Source<'_>, &Picture),
 ) -> Option<BlockDecision> {
     let per_sample = backend.lambda() * leaf_area::<B>(block) as f32;
     match decision.mode {
@@ -116,7 +116,7 @@ pub(crate) fn code_leaf<B: CodecBackend>(
     decision: BlockDecision,
     hint: PricingHint,
     (params, mut psy): (&DecisionParams, Option<(PsyRd, &Dsp, &mut SourceEnergies)>),
-    (source, reference, primary): (&Picture, Option<&Picture>, &Picture),
+    (source, reference, primary): (&Source<'_>, Option<&Picture>, &Picture),
     recon: &mut Picture,
 ) -> BlockDecision {
     // The coded cost with the texture-energy term (`psy_rd.rs`) while on.
