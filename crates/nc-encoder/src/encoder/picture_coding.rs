@@ -12,7 +12,7 @@ use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, Stopp
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor;
 use crate::fine_floor::FineFloorGate;
-use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, watch_grid, watches_rows};
+use crate::in_frame_rate::{FrameStart, Verdict, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::params::PlannerParams;
 use crate::partition::Block;
@@ -170,14 +170,13 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Superblock `unit` (raster order) is coded: in-frame rate control
-    /// reads the bits so far and says what follows (a wind-back only where
-    /// the superblock is `undoable`).
-    pub(super) fn end_in_frame_superblock(&mut self, unit: usize, undoable: bool) -> Verdict {
+    /// reads the bits so far and says what follows.
+    pub(super) fn end_in_frame_superblock(&mut self, unit: usize) -> Verdict {
         let Some(control) = self.in_frame.as_mut().filter(|c| c.watching()) else {
             return Verdict::Continue;
         };
         match self.backend.coded_bits() {
-            Some(bits) => control.end_superblock(unit, bits, undoable),
+            Some(bits) => control.end_superblock(unit, bits),
             None => Verdict::Continue,
         }
     }
@@ -352,7 +351,7 @@ impl<B: CodecBackend> Encoder<B> {
                         }
                         self.flush_skip_run(runs, &mut run, (reference, recon));
                         let unit = if row_watch { y >> sb_log2 } else { unit_index };
-                        if let Verdict::Recode(bits) = self.end_in_frame_superblock(unit, false) {
+                        if let Verdict::Recode(bits) = self.end_in_frame_superblock(unit) {
                             stopped = Some(StoppedCoding { bits });
                             break 'rows;
                         }
@@ -447,17 +446,6 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
-                // A superblock in-frame rate control may wind back is coded
-                // inside a node trial it can undo.
-                let undoable = inter.is_some()
-                    && !row_watch
-                    && self.rd_split_applies()
-                    && sb.is_inside(self.layer.coded_width, self.layer.coded_height)
-                    && self.in_frame.as_ref().is_some_and(InFrameRate::winds_back);
-                let mark = undoable.then(|| self.engine_mark());
-                if undoable {
-                    self.backend.begin_node_trial(&sb, recon);
-                }
                 let pictures = FramePictures {
                     source: coded_source,
                     reference,
@@ -479,41 +467,11 @@ impl<B: CodecBackend> Encoder<B> {
                     (y >> sb_log2) * columns + (x >> sb_log2)
                 };
                 let row_end = x + (1 << sb_log2) >= self.layer.coded_width;
-                let mut verdict = if row_watch && !row_end {
+                let verdict = if row_watch && !row_end {
                     Verdict::Continue
                 } else {
-                    self.end_in_frame_superblock(unit, undoable)
+                    self.end_in_frame_superblock(unit)
                 };
-                if let (Verdict::WindBack, Some(mark)) = (verdict, mark.as_ref()) {
-                    // Coded again from where it began, at the raised offset,
-                    // with the same planned partition: nothing of the first
-                    // coding stays (`engine_trial.rs`).
-                    self.backend.undo_node_trial(recon);
-                    self.undo_engine(mark);
-                    if let (Some(control), Some(bits)) =
-                        (self.in_frame.as_mut(), self.backend.coded_bits())
-                    {
-                        control.wound_back(bits);
-                    }
-                    let pictures = FramePictures {
-                        source: coded_source,
-                        reference,
-                        secondary,
-                        recon: &mut *recon,
-                    };
-                    self.replay.begin_superblock(unit_index);
-                    self.code_or_replay_superblock(
-                        sb,
-                        (plan.as_ref(), replay),
-                        pictures,
-                        inter,
-                        (planner_params, light),
-                    );
-                    verdict = self.end_in_frame_superblock(unit, false);
-                }
-                if undoable {
-                    self.backend.end_node_trial();
-                }
                 self.replay.end_superblock();
                 if halfway == Some(unit_index) {
                     stopped = Some(StoppedCoding { bits: 0. });

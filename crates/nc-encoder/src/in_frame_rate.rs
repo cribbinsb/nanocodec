@@ -36,11 +36,6 @@
 //!   the whole frame starts evenly coarser by the offset that fits it, and
 //!   superblocks then correct it by at most `rate.in_frame_correct_qp`
 //!   either way.
-//! - **Wind-back** (`rate.in_frame_windback`, with `rate.in_frame`): a
-//!   superblock that takes the projection past that multiple of the aim is
-//!   undone (the backend's node trial, `CodecBackend::undo_node_trial`) and
-//!   coded again at the raised offset, so the overshoot is caught at the
-//!   superblock that caused it rather than in the ones after it.
 //!
 //! The steering offset rides on the block-quantizer path block AQ uses
 //! (H.264 `mb_qp_delta`, HEVC/VVC `cu_qp_delta`, AV1/AV2 `delta_q`; VP9 codes
@@ -75,13 +70,6 @@ const WATCH_ARMING: f64 = 0.5;
 /// smaller at qindex 177, its re-code stopped a step finer, and the
 /// recovery frame after it lost 1.15 dB.
 const STEER_MIN_UNITS: usize = 8;
-
-/// Share of the wind-back threshold the projection must reach before the
-/// engine opens a node trial around each superblock: a trial on every
-/// superblock of every frame cost AV1 +1.6..+6.7 % cycles (`aws_cpu_ab`,
-/// fast and medium, both key shares, 2026-11-23), and frames far under
-/// their room never wind back.
-const WINDBACK_ARMING: f64 = 0.75;
 
 /// log2 of the smallest superblock watched on its own: smaller ones (H.264
 /// macroblocks) are watched a row at a time. Per macroblock the watch cost
@@ -126,9 +114,6 @@ struct Steer {
     /// With proactive steering, how far superblocks may move the starting
     /// offset, in QP units; reactive steering moves it within `[0, max_qp]`.
     proactive_correction: Option<f64>,
-    /// With wind-back, the multiple of the aim a superblock must take the
-    /// projection past to be coded again.
-    windback: Option<f64>,
 }
 
 /// When a coding is abandoned for an early re-code (`rate.recode_early*`).
@@ -148,8 +133,6 @@ struct Settings {
     /// Weight of the last frame's actual shares against the analysis'
     /// complexity shares.
     history: f64,
-    /// Whether key frames are watched too (`rate.in_frame_keys`).
-    keys: bool,
     /// Share of the room the projection aims under (`rate.in_frame_aim`).
     aim: f64,
     /// Bits-versus-step slope of the predictions (`rate.in_frame_exponent`).
@@ -191,8 +174,6 @@ pub(crate) struct FrameStart {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Verdict {
     Continue,
-    /// Undo the superblock and code it again at the raised offset.
-    WindBack,
     /// Stop coding and re-code the frame, as if it had taken this many bits.
     Recode(f64),
 }
@@ -219,10 +200,6 @@ struct Coding {
     /// in QP units.
     offset: f64,
     initial: f64,
-    /// The superblock last wound back (it is not wound back twice).
-    wound: Option<usize>,
-    /// Whether the projection has come near the wind-back threshold.
-    armed: bool,
     /// How this coding is steered (`None`: watched for an early re-code only).
     steer: Option<Steer>,
 }
@@ -253,8 +230,6 @@ impl InFrameRate {
             exponent: f64::from(params.in_frame_exponent),
             proactive_correction: (params.in_frame_proactive >= 0.5)
                 .then_some(f64::from(params.in_frame_correct_qp)),
-            windback: (params.in_frame_windback > 0.)
-                .then_some(f64::from(params.in_frame_windback)),
         });
         let early = (params.recode_early >= 0.5).then(|| EarlyRecode {
             share: f64::from(params.recode_early_share),
@@ -265,7 +240,6 @@ impl InFrameRate {
                 steer,
                 early,
                 history: f64::from(params.in_frame_history),
-                keys: params.in_frame_keys >= 0.5,
                 aim: f64::from(params.in_frame_aim),
                 exponent: f64::from(params.in_frame_exponent),
             },
@@ -297,18 +271,18 @@ impl InFrameRate {
     /// Whether a frame (`key` or inter) may be coded off its quantizer, so
     /// its blocks must carry block-QP syntax (`FramePlan::block_qp`).
     pub(crate) fn steers_frame(&self, key: bool) -> bool {
-        self.steers() && (!key || self.settings.keys)
+        self.steers() && !key
     }
 
     /// Whether a frame (`key` or inter) with rate control's `predicted` bits
-    /// and `room`, planned at `step`, is watched (a key only with
-    /// `rate.in_frame_keys`): its larger prediction
+    /// and `room`, planned at `step`, is watched (never a key: a key is a
+    /// planned loan the key cap sizes near its room): its larger prediction
     /// (rate control's, or the last watched frame of its kind's bits at this
     /// step, [`past_frame_size`]) comes within [`WATCH_ARMING`] of the aim.
     /// It reads no superblock weights, so a frame that is not watched costs
     /// none ([`superblock_weights`] is computed only for watched frames).
     pub(crate) fn watches(&self, key: bool, (predicted, room): (f64, f64), step: f64) -> bool {
-        if key && !self.settings.keys || !room.is_finite() {
+        if key || !room.is_finite() {
             return false;
         }
         let past = &self.past[usize::from(key)];
@@ -339,15 +313,6 @@ impl InFrameRate {
         self.coding.is_some()
     }
 
-    /// Whether the next superblock of the coding under way may be wound
-    /// back (the engine then opens a node trial around it): only once the
-    /// projection has come near the threshold ([`WINDBACK_ARMING`]).
-    pub(crate) fn winds_back(&self) -> bool {
-        self.coding
-            .as_ref()
-            .is_some_and(|c| c.armed && c.steer.is_some_and(|s| s.windback.is_some()))
-    }
-
     /// Start watching a coding of a frame. Without a finite room there is
     /// nothing to watch for, and the frame codes as without this control.
     pub(crate) fn begin(&mut self, frame: &FrameStart) {
@@ -356,7 +321,7 @@ impl InFrameRate {
         if self.weights.len() != units {
             self.weights = vec![1.; units];
         }
-        let watched = !frame.key || self.settings.keys;
+        let watched = !frame.key;
         if !watched
             || units == 0
             || !frame.room.is_finite()
@@ -410,8 +375,6 @@ impl InFrameRate {
             bits: Vec::with_capacity(units),
             offset: initial,
             initial,
-            wound: None,
-            armed: false,
             steer,
         });
     }
@@ -422,10 +385,9 @@ impl InFrameRate {
     }
 
     /// Superblock `unit` (in coding order) is coded and the coder stands at
-    /// `coded` bits: decide what follows (a wind-back only where `undoable`),
-    /// and with steering move the offset towards what keeps the projected
-    /// frame under the aim.
-    pub(crate) fn end_superblock(&mut self, unit: usize, coded: f64, undoable: bool) -> Verdict {
+    /// `coded` bits: decide what follows, and with steering move the offset
+    /// towards what keeps the projected frame under the aim.
+    pub(crate) fn end_superblock(&mut self, unit: usize, coded: f64) -> Verdict {
         let settings = self.settings;
         let Some(c) = self.coding.as_mut() else {
             return Verdict::Continue;
@@ -469,32 +431,8 @@ impl InFrameRate {
             ),
             None => (0., steer.max_qp),
         };
-        if let Some(margin) = steer.windback {
-            c.armed = projected > WINDBACK_ARMING * margin * steer.aim * c.room;
-        }
-        let before = c.offset;
         c.offset = (c.offset + wanted.clamp(-steer.step_qp, steer.step_qp)).clamp(low, high);
-        let wind = undoable
-            && c.wound != Some(unit)
-            && c.offset > before
-            && steer
-                .windback
-                .is_some_and(|margin| projected > margin * steer.aim * c.room);
-        if wind {
-            c.wound = Some(unit);
-            Verdict::WindBack
-        } else {
-            Verdict::Continue
-        }
-    }
-
-    /// The last superblock was undone for a wind-back and the coder stands
-    /// at `coded` bits again: forget its bits, keep the raised offset.
-    pub(crate) fn wound_back(&mut self, coded: f64) {
-        if let Some(c) = self.coding.as_mut() {
-            c.bits.pop();
-            c.last = coded;
-        }
+        Verdict::Continue
     }
 
     /// The coding is done: hold its bits until the frame is committed (the last coding of a
@@ -653,7 +591,7 @@ mod tests {
         r.begin(&frame(&[1.; 4], 1000., 4000.));
         for unit in 0..4 {
             assert_eq!(
-                r.end_superblock(unit, 250. * (unit + 1) as f64, true),
+                r.end_superblock(unit, 250. * (unit + 1) as f64),
                 Verdict::Continue
             );
             assert_eq!(r.offset_qp(), 0.);
@@ -665,10 +603,10 @@ mod tests {
         let mut r = control(&[("rate.in_frame", 1.)]);
         r.begin(&frame(&[1.; 8], 1000., 4000.));
         // Ten times its prediction: the projection passes the room.
-        r.end_superblock(0, 1250., true);
+        r.end_superblock(0, 1250.);
         let first = r.offset_qp();
         assert!(first > 0.);
-        r.end_superblock(1, 2500., true);
+        r.end_superblock(1, 2500.);
         assert!(r.offset_qp() > first);
         assert!(r.offset_qp() <= f64::from(RateParams::default().in_frame_max_qp));
     }
@@ -678,10 +616,7 @@ mod tests {
         let mut r = control(&[("rate.recode_early", 1.)]);
         assert!(!r.steers());
         r.begin(&frame(&[1.; 8], 1000., 4000.));
-        assert_eq!(
-            r.end_superblock(0, 4100., true),
-            Verdict::Recode(8. * 4100.)
-        );
+        assert_eq!(r.end_superblock(0, 4100.), Verdict::Recode(8. * 4100.));
     }
 
     #[test]
@@ -689,12 +624,9 @@ mod tests {
         let mut r = control(&[("rate.recode_early", 1.)]);
         r.begin(&frame(&[1.; 8], 1000., 4000.));
         // 1/8 coded, projecting 2.4 rooms: too early to decide.
-        assert_eq!(r.end_superblock(0, 1200., true), Verdict::Continue);
+        assert_eq!(r.end_superblock(0, 1200.), Verdict::Continue);
         // 1/4 coded, projecting 2.4 rooms: past the 1.5 margin.
-        assert_eq!(
-            r.end_superblock(1, 2400., true),
-            Verdict::Recode(4. * 2400.)
-        );
+        assert_eq!(r.end_superblock(1, 2400.), Verdict::Recode(4. * 2400.));
     }
 
     #[test]
@@ -704,7 +636,7 @@ mod tests {
             recodable: false,
             ..frame(&[1.; 8], 1000., 4000.)
         });
-        assert_eq!(r.end_superblock(0, 1e9, true), Verdict::Continue);
+        assert_eq!(r.end_superblock(0, 1e9), Verdict::Continue);
     }
 
     #[test]
@@ -716,14 +648,14 @@ mod tests {
             let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
             r.begin(&frame(&[1.; 8], 1000., 1e6));
             for unit in 0..8 {
-                r.end_superblock(unit, 1000. * (unit + 1) as f64, true);
+                r.end_superblock(unit, 1000. * (unit + 1) as f64);
             }
             r.finish();
             r.commit();
             if trial {
                 r.begin(&frame(&[1.; 8], 1000., 4000.));
                 for unit in 0..8 {
-                    r.end_superblock(unit, 1e5 * (unit + 1) as f64, true);
+                    r.end_superblock(unit, 1e5 * (unit + 1) as f64);
                 }
                 r.finish();
             }
@@ -741,7 +673,7 @@ mod tests {
             let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_proactive", 1.)]);
             r.begin(&frame(&[1.; 8], 1000., 1e6));
             for unit in 0..8 {
-                r.end_superblock(unit, 1e5 * (unit + 1) as f64, true);
+                r.end_superblock(unit, 1e5 * (unit + 1) as f64);
             }
             r.finish();
             if recoded {
@@ -761,7 +693,7 @@ mod tests {
         // The last frame took 8000 bits at the same step and complexity.
         r.begin(&frame(&[1.; 8], 1000., 1e6));
         for unit in 0..8 {
-            r.end_superblock(unit, 1000. * (unit + 1) as f64, true);
+            r.end_superblock(unit, 1000. * (unit + 1) as f64);
         }
         r.finish();
         r.commit();
@@ -769,30 +701,15 @@ mod tests {
         let start = r.offset_qp();
         assert!(start > 0.);
         // Superblocks move it at most the correction band.
-        r.end_superblock(0, 1e5, true);
+        r.end_superblock(0, 1e5);
         assert!(r.offset_qp() <= start + f64::from(RateParams::default().in_frame_correct_qp));
-    }
-
-    #[test]
-    fn a_superblock_that_bursts_is_wound_back_once() {
-        let mut r = control(&[("rate.in_frame", 1.), ("rate.in_frame_windback", 1.2)]);
-        r.begin(&frame(&[1.; 8], 1000., 4000.));
-        assert_eq!(r.end_superblock(0, 125., true), Verdict::Continue);
-        assert_eq!(r.end_superblock(1, 3000., true), Verdict::WindBack);
-        r.wound_back(125.);
-        // Coded again, still over: kept this time.
-        assert_eq!(r.end_superblock(1, 2500., true), Verdict::Continue);
-        assert_eq!(
-            r.coding.as_ref().map(|c| c.bits.clone()),
-            Some(vec![125., 2375.])
-        );
     }
 
     #[test]
     fn a_picture_of_a_few_superblocks_is_not_steered() {
         let mut r = control(&[("rate.in_frame", 1.)]);
         r.begin(&frame(&[1.; 2], 1000., 4000.));
-        r.end_superblock(0, 1e5, true);
+        r.end_superblock(0, 1e5);
         assert_eq!(r.offset_qp(), 0.);
     }
 
@@ -800,7 +717,7 @@ mod tests {
     fn without_a_room_nothing_is_steered() {
         let mut r = control(&[("rate.in_frame", 1.)]);
         r.begin(&frame(&[1.; 8], 1000., f64::INFINITY));
-        r.end_superblock(0, 1e9, true);
+        r.end_superblock(0, 1e9);
         assert_eq!(r.offset_qp(), 0.);
     }
 }
