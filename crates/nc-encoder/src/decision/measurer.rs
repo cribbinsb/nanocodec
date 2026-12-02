@@ -168,6 +168,9 @@ impl<'a> Measurer<'a> {
 
     /// Whole-sample and exact distortions on every `row_step`th row only
     /// (1 or 2; blocks below 8x8 keep every row).
+    // Inlined: out of line each builder step moved the whole measurer
+    // (about 60 x86 instructions a call, five per leaf decision).
+    #[inline]
     pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
         let (w, h) = self.extent();
         self.even_rows = (row_step >= 1.5)
@@ -195,6 +198,9 @@ impl<'a> Measurer<'a> {
 
     /// This measurer with the vectors `refresh` forbids for the block made
     /// unattractive ([`FORBIDDEN_STATS`]).
+    // Inlined: out of line each builder step moved the whole measurer
+    // (about 60 x86 instructions a call, five per leaf decision).
+    #[inline]
     pub(crate) fn with_refresh(mut self, refresh: Option<&'a RefreshWindow>) -> Self {
         self.refresh = refresh;
         self
@@ -203,6 +209,9 @@ impl<'a> Measurer<'a> {
     /// Predict exact candidates into `scratch`'s buffer instead of a fresh
     /// one, and count the positions measured in it
     /// ([`DecisionScratch::search_positions`]).
+    // Inlined: out of line each builder step moved the whole measurer
+    // (about 60 x86 instructions a call, five per leaf decision).
+    #[inline]
     pub(crate) fn with_scratch(mut self, scratch: &'a MeasureScratch) -> Self {
         self.scratch = Some(scratch);
         self
@@ -223,6 +232,9 @@ impl<'a> Measurer<'a> {
     }
 
     /// Exact predictions also measure their AC energy when `on`.
+    // Inlined: out of line each builder step moved the whole measurer
+    // (about 60 x86 instructions a call, five per leaf decision).
+    #[inline]
     pub(crate) fn with_prediction_energy(mut self, on: bool) -> Self {
         self.energy = on;
         self
@@ -413,6 +425,9 @@ impl<'a> Measurer<'a> {
 
     /// Take the source block's AC energy from `pre`'s 8x8 moments, which
     /// must describe exactly the source samples the block covers.
+    // Inlined: out of line each builder step moved the whole measurer
+    // (about 60 x86 instructions a call, five per leaf decision).
+    #[inline]
     pub(crate) fn with_source_moments(mut self, pre: Option<&'a PreAnalysis>) -> Self {
         self.source_moments = pre;
         self
