@@ -114,6 +114,7 @@ pub(super) fn decode_slice(
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
+    reader.finish_slice()?;
     let deblock_qp = crate::filter::DeblockQp {
         frame: [qp, chroma_qp.map(qp)],
         blocks: block_qp_map.as_ref().map(|map| (map, chroma_qp)),

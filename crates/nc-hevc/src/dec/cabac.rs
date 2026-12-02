@@ -44,6 +44,20 @@ impl<'a> Engine<'a> {
         self.0.bits_consumed()
     }
 
+    /// Where the next substream starts after an `end_of_subset_one_bit` of
+    /// 1, once its `byte_alignment()` checks (§7.3.8.1, §9.3.4.3.5).
+    pub fn substream_end(&self) -> Result<usize, DecodeError> {
+        self.0.substream_end()
+    }
+
+    /// Check the end of the slice segment after an
+    /// `end_of_slice_segment_flag` of 1: `rbsp_slice_segment_trailing_bits()`
+    /// follows exactly, so a truncated or overlong segment is rejected
+    /// (§7.3.2.11, §9.3.4.3.5).
+    pub fn slice_end(&self) -> Result<(), DecodeError> {
+        self.0.slice_end()
+    }
+
     /// Whether decoding has read well past the end of its data.
     pub fn overrun(&self) -> bool {
         self.0.overrun()

@@ -912,6 +912,8 @@ pub struct Reader<'a> {
 struct SymbolReader<'a> {
     /// The tile's data not yet in the window.
     data: &'a [u8],
+    /// The whole tile, for the trailing bits `exit_symbol` checks.
+    tile: &'a [u8],
     /// The value in the top [`VALUE_BITS`], then the next stream bits.
     window: u64,
     /// Stream bits in the window below the value; negative when a shift
@@ -948,6 +950,7 @@ impl<'a> Reader<'a> {
         }
         let mut state = SymbolReader {
             data,
+            tile: data,
             window: 0,
             bits: -INIT_BITS,
             consumed: INIT_BITS as usize,
@@ -1005,6 +1008,29 @@ impl<'a> Reader<'a> {
     /// Rejects invalid intervals and exhausted input.
     pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
         self.state.symbol(cdf)
+    }
+
+    /// `exit_symbol()` after the tile's last symbol (AV1 §8.2.4, which
+    /// AV2 keeps): the bit at `trailingBitPosition`, the count of bits
+    /// renormalisation shifted in, is 1 and every later bit of the tile is
+    /// 0. A tile cut short reads implicit zeros past its end and is
+    /// rejected here, as is one that ended away from its trailing bit.
+    /// # Errors
+    /// `Truncated` when the symbols read past the tile's data, `Malformed`
+    /// when the trailing and padding bits do not follow them.
+    pub fn exit(&self) -> Result<()> {
+        let tile = self.state.tile;
+        let trailing = self.state.consumed - INIT_BITS as usize;
+        let byte = trailing / 8;
+        let Some(&last) = tile.get(byte) else {
+            return Err(DecodeError::Truncated);
+        };
+        let tail_bits = 8 - trailing % 8;
+        let tail = u32::from(last) & ((1 << tail_bits) - 1);
+        if tail != 1 << (tail_bits - 1) || tile[byte + 1..].iter().any(|&b| b != 0) {
+            return Err(DecodeError::Malformed("AV2 tile trailing bits"));
+        }
+        Ok(())
     }
 
     /// Read true bypass bits with no probability scaling or adaptation.

@@ -566,9 +566,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
             }
             let mut reader = SymbolReader::new(bytes).adapting(adapting);
             self.tile(&mut reader, tiles.bounds(index))?;
-            if reader.overran() {
-                return Err(DecodeError::Truncated);
-            }
+            reader.exit()?;
             if start.is_some() && index == tiles.context_update_tile_id {
                 kept = Some(self.cdfs.clone());
             }

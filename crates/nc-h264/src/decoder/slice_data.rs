@@ -174,7 +174,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
             })?;
             addr = self.next_addr(addr);
             if syntax.end_of_slice() {
-                return Ok(());
+                return syntax.slice_end();
             }
         }
     }
@@ -195,13 +195,13 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
                     addr = self.next_addr(addr);
                 }
                 if run > 0 && !syntax.more_rbsp_data() {
-                    return Ok(());
+                    return syntax.rbsp_end();
                 }
             }
             self.macroblock(syntax, addr, |_, _| false)?;
             addr = self.next_addr(addr);
             if !syntax.more_rbsp_data() {
-                return Ok(());
+                return syntax.rbsp_end();
             }
         }
     }
@@ -266,7 +266,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
             self.pair_macroblock(syntax, top + 1, field, skip_bottom)?;
             top += 2;
             if syntax.end_of_slice() {
-                return Ok(());
+                return syntax.slice_end();
             }
         }
     }
@@ -302,7 +302,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
                     addr += 1;
                 }
                 if run > 0 && !syntax.more_rbsp_data() {
-                    return Ok(());
+                    return syntax.rbsp_end();
                 }
             }
             if addr.is_multiple_of(2) {
@@ -312,7 +312,7 @@ impl<T: H264Sample> SliceDecoder<'_, T> {
             self.pair_macroblock(syntax, addr, field, false)?;
             addr += 1;
             if !syntax.more_rbsp_data() {
-                return Ok(());
+                return syntax.rbsp_end();
             }
         }
     }

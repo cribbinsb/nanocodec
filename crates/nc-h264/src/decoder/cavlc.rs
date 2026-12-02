@@ -338,6 +338,9 @@ pub(super) trait CavlcSlice: MbSyntax {
     fn mb_skip_run(&mut self) -> Result<u32>;
     /// `more_rbsp_data()`.
     fn more_rbsp_data(&self) -> bool;
+    /// Check, at the end of the slice data, that every partition's
+    /// syntax ended at its `rbsp_stop_one_bit`.
+    fn rbsp_end(&self) -> Result<()>;
 }
 
 impl<T> CavlcSlice for CavlcSyntax<'_, '_, T> {
@@ -349,6 +352,9 @@ impl<T> CavlcSlice for CavlcSyntax<'_, '_, T> {
     #[inline]
     fn more_rbsp_data(&self) -> bool {
         self.reader.more_rbsp_data()
+    }
+    fn rbsp_end(&self) -> Result<()> {
+        self.reader.rbsp_end()
     }
 }
 

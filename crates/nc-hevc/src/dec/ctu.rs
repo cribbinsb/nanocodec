@@ -462,6 +462,7 @@ impl<T: Pixel> SegmentDecoder<'_, '_, T> {
             }
             ts += 1;
             if end {
+                e.slice_end()?;
                 carry.dependent = Some(self.ctx.clone());
                 carry.last_qp = self.last_qp;
                 return Ok(());
@@ -477,7 +478,7 @@ impl<T: Pixel> SegmentDecoder<'_, '_, T> {
                 if !e.terminate() {
                     return Err(DecodeError::Malformed("end_of_subset_one_bit"));
                 }
-                e = Engine::new(data, e.next_byte())?;
+                e = Engine::new(data, e.substream_end()?)?;
             }
         }
     }

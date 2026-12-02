@@ -500,7 +500,7 @@ pub(crate) fn parse_filtered_into(
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("VVC slice CABAC termination"));
     }
-    Ok(())
+    reader.finish_slice()
 }
 impl<'a> Parser<'a> {
     fn new(
