@@ -1225,8 +1225,8 @@ veryslow dJ −0.32 %, +0.03 %, −0.32 [−0.46, −0.18]: both IMPROVE.
 
 **Fast-end switch point.** H.264 fast DOES NOT IMPROVE: dJ −0.83 % for CPU
 +3.22 %, score +0.06 [−0.38, +0.48]. With veryfast also out, the switch is between
-fast and medium. The fast rungs pay more for the search (about +3 % CPU against
-+0.5–1.6 % on the slower rungs) because their remaining motion work is smaller.
+fast and medium. The fast rungs paid more CPU for the search (+2.9 to +3.2 %
+against +0.1 to +1.6 % from medium down); why is not measured.
 
 **One engine default (2db94a59a).** `analysis.quadrant_min_sad_per_pixel` is 4 in
 the engine; the per-codec values are gone. Every codec's fast rungs pin 0 (H.264
