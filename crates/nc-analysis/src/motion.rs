@@ -44,7 +44,7 @@
 //! and happens later, against reconstructed references. Live camera input
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
-use nc_common::{Plane, PlaneView};
+use nc_common::{Plane, PlaneView, SourceFetch, SourcePlane};
 use nc_dsp::{
     BlockSize, Dsp, GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows,
     prefetch_block,
@@ -430,10 +430,12 @@ pub struct MotionFields {
 /// Everything the search reads.
 #[derive(Debug)]
 pub struct MotionInputs<'a> {
-    /// Full-resolution luma of the current frame (borders of at least
-    /// `SB - 1`, which an SB overhanging the picture's edge reads).
-    pub cur: &'a Plane,
-    /// Full-resolution luma of the previous frame (same borders).
+    /// Visible luma `(width, height)` of the frame being searched.
+    pub size: (usize, usize),
+    /// Full-resolution luma of the current frame (at least the SB row being
+    /// searched, extended to `SB`-aligned edges).
+    pub cur: SourcePlane<'a>,
+    /// Full-resolution luma of the previous frame (borders of at least `SB - 1`).
     pub prev: &'a Plane,
     /// Quarter-resolution luma of the current frame.
     pub cur_quarter: &'a Plane,
@@ -468,13 +470,34 @@ pub struct MotionInputs<'a> {
 /// Search every SB of the frame.
 #[must_use]
 pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
-    let mut rows = RowSearch::new(
-        inputs.cur.width(),
-        inputs.cur.height(),
-        level1_enabled(inputs),
-    );
+    let mut rows = RowSearch::new(inputs.size.0, inputs.size.1, level1_enabled(inputs));
     while !rows.is_done() {
         rows.search_row(dsp, inputs, effort);
+    }
+    rows.finish()
+}
+
+/// [`search`] fetching each SB row's current luma from `cur`.
+#[must_use]
+pub fn search_fetch(
+    dsp: &Dsp,
+    cur: &mut SourceFetch<'_>,
+    inputs: &MotionInputs<'_>,
+    effort: &mut MotionEffort,
+) -> MotionFields {
+    let (width, height) = inputs.size;
+    let coded = (width.next_multiple_of(SB), height.next_multiple_of(SB));
+    let mut rows = RowSearch::new(width, height, level1_enabled(inputs));
+    let mut sb_row = 0;
+    while !rows.is_done() {
+        let y0 = sb_row * SB;
+        let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
+        let row_inputs = MotionInputs {
+            cur: SourcePlane::from_area(luma, (0, y0), coded.0, coded.1),
+            ..*inputs
+        };
+        rows.search_row(dsp, &row_inputs, effort);
+        sb_row += 1;
     }
     rows.finish()
 }
@@ -493,13 +516,13 @@ pub fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
 /// A source plane, the reference plane it is matched against, and the
 /// reference's padded view (blocks are addressed by position + vector).
 struct Level<'a> {
-    cur: &'a Plane,
+    cur: SourcePlane<'a>,
     reference: PlaneView<'a>,
     border: (isize, isize),
 }
 
 impl<'a> Level<'a> {
-    fn new(cur: &'a Plane, prev: &'a Plane) -> Self {
+    fn new(cur: SourcePlane<'a>, prev: &'a Plane) -> Self {
         Self {
             cur,
             reference: prev.padded_view(),
@@ -507,10 +530,17 @@ impl<'a> Level<'a> {
         }
     }
 
+    fn from_plane(cur: &'a Plane, prev: &'a Plane) -> Self {
+        let w = cur.width() + cur.border_x();
+        let h = cur.height() + cur.border_y();
+        let view = cur
+            .region(0, 0, w, h)
+            .expect("bordered plane covers its extended size");
+        Self::new(SourcePlane::from_area(view, (0, 0), w, h), prev)
+    }
+
     fn source(&self, x: isize, y: isize, size: usize) -> PlaneView<'a> {
-        self.cur
-            .region(x, y, size, size)
-            .expect("block inside padded plane")
+        self.cur.block(x as usize, y as usize, size, size)
     }
 
     /// Hint the reference rows of the full-pel window of SB (`sb_col`,
@@ -1522,7 +1552,7 @@ mod tests {
             }
         }
         plane.extend_borders();
-        let level = Level::new(&plane, &plane);
+        let level = Level::from_plane(&plane, &plane);
         let mut block = [0u8; SB * SB];
         for (x, y) in [(0, 0), (64, 0), (128, 64), (96, 32)] {
             for mv in [(-130, -3), (40, 70), (-70, 100), (0, 0), (127, -128)] {

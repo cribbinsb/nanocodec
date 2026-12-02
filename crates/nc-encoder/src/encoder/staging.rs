@@ -42,9 +42,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// dropped by rate control is finished here, returned as the error.
     pub(super) fn begin_frame(
         &mut self,
+        raw: Option<RawFrame<'_>>,
         timestamp_us: Option<i64>,
     ) -> Result<FrameStart, EncodedFrame> {
-        let held = self.hold_due();
+        let held = self.hold_due(raw);
         if held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats) {
             return Err(self.hold_frame(timestamp_us));
         }
@@ -67,15 +68,30 @@ impl<B: CodecBackend> Encoder<B> {
     /// The startup look-ahead: the first frame's `source` and the second
     /// frame, handed over before it, profile the opening scene for the
     /// moving-camera structure and rate control.
-    pub(super) fn observe_startup_scene(&mut self, source: &Picture) {
-        if let Some(next) = self.lookahead.take()
-            && let Some((peak, still)) = startup_scene_profile(
-                &self.config,
-                (self.layer.width, self.layer.height),
-                source,
-                &next,
-            )
-        {
+    pub(super) fn observe_startup_scene(
+        &mut self,
+        source: Option<&Picture>,
+        raw: Option<RawFrame<'_>>,
+    ) {
+        let Some(next) = self.lookahead.take() else {
+            return;
+        };
+        let mut owned = None;
+        let first = if let Some(frame) = raw {
+            let Ok(mut pic) = Picture::new(self.layer.width, self.layer.height, 0) else {
+                return;
+            };
+            write_raw(&self.dsp, &frame, &mut pic);
+            owned.insert(pic)
+        } else {
+            source.expect("the encoder has an input buffer")
+        };
+        if let Some((peak, still)) = startup_scene_profile(
+            &self.config,
+            (self.layer.width, self.layer.height),
+            first,
+            &next,
+        ) {
             self.moving_camera.observe_startup(peak, f64::from(still));
             if let Some(controller) = self.layer.rate_control.as_mut() {
                 controller.observe_startup_scene(peak, f64::from(still));
@@ -160,8 +176,10 @@ impl<B: CodecBackend> Encoder<B> {
         timestamp_us: Option<i64>,
     ) -> Result<EncodedFrame, nc_common::Error> {
         frame.check(self.config.width, self.config.height)?;
-        let dsp = self.dsp;
-        write_raw(&dsp, frame, self.source_mut());
+        if self.scaler.is_some() || self.spatial.is_some() {
+            let dsp = self.dsp;
+            write_raw(&dsp, frame, self.source_mut());
+        }
         Ok(self.encode_frame((None, Some(*frame)), timestamp_us))
     }
 

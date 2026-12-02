@@ -52,8 +52,8 @@ impl RowSearch {
         let sb_row = self.next_row;
         let sb_cols = self.sb_stats.cols();
         let full = Level::new(inputs.cur, inputs.prev);
-        let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
-        let half = Level::new(inputs.cur_half, inputs.prev_half);
+        let quarter = Level::from_plane(inputs.cur_quarter, inputs.prev_quarter);
+        let half = Level::from_plane(inputs.cur_half, inputs.prev_half);
         for sb_col in 0..sb_cols {
             let sb = SbSearchContext {
                 dsp,

@@ -20,7 +20,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, PlaneIndex, Result};
+use nc_common::{Picture, PlaneIndex, Result, Source, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 
@@ -734,6 +734,28 @@ impl Analyzer {
         &mut self,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
+        keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
+    ) -> bool {
+        self.pre_analyze_inner(None, link, refs, keep_going)
+    }
+
+    /// [`Analyzer::pre_analyze_next_while`] reading the current frame from
+    /// `cur` instead of the analyzer's own buffer (zero-copy input).
+    pub fn pre_analyze_source_while(
+        &mut self,
+        cur: &mut SourceFetch<'_>,
+        link: FrameLink,
+        refs: &ReferencePictures<'_>,
+        keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
+    ) -> bool {
+        self.pre_analyze_inner(Some(cur), link, refs, keep_going)
+    }
+
+    fn pre_analyze_inner(
+        &mut self,
+        mut cur: Option<&mut SourceFetch<'_>>,
+        link: FrameLink,
+        refs: &ReferencePictures<'_>,
         mut keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
     ) -> bool {
         self.pending = None;
@@ -743,14 +765,23 @@ impl Analyzer {
         let mut run = self.start_pre(
             builds_pyramid,
             (source_noise, link.reference.distance),
+            cur.is_some(),
             &mut NoTimer,
         );
         let rows = run.pass.rows();
         let stops = self.recon.is_none();
         let mut kept = true;
+        let retain_copy = self.recon.is_none() && !link.refresh.is_empty();
         while run.pass.done() < rows {
             let before = run.pass.done();
-            self.measure_pre(&mut run, (slot, refs), before + 1, None);
+            self.measure_pre(
+                cur.as_deref_mut(),
+                retain_copy,
+                &mut run,
+                (slot, refs),
+                before + 1,
+                None,
+            );
             kept = kept
                 && keep_going(
                     run.pass.so_far(),
@@ -765,7 +796,7 @@ impl Analyzer {
                 return false;
             }
         }
-        let pre = self.finish_pre(run);
+        let pre = self.finish_pre(cur, run, !link.refresh.is_empty());
         self.pending = Some(PendingPre {
             reference_slot: slot,
             state: PreState::Done(pre),
@@ -790,6 +821,7 @@ impl Analyzer {
     /// it) the search is left to the caller (`motion` holds no fields).
     fn next_frame_pre(
         &mut self,
+        mut cur: Option<&mut SourceFetch<'_>>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         skip_pyramid: bool,
@@ -803,21 +835,35 @@ impl Analyzer {
                 reference_slot,
                 state,
             }) if reference_slot == slot => match state {
-                PreState::Done(pre) => return pre,
+                PreState::Done(pre) => {
+                    if cur.is_some() && self.recon.is_none() && !link.refresh.is_empty() {
+                        self.frames[self.next].picture.extend_borders();
+                    }
+                    return pre;
+                }
                 PreState::Measuring(run) => *run,
             },
             _ => self.start_pre(
                 !skip_pyramid,
                 (source_noise, link.reference.distance),
+                cur.is_some(),
                 timer,
             ),
         };
+        let retain_copy = self.recon.is_none() && !link.refresh.is_empty();
         let rows = run.pass.rows();
         let motion = motion.filter(|_| run.half);
         timed(timer, Stage::PreAnalysis, || {
-            self.measure_pre(&mut run, (slot, refs), rows, motion);
+            self.measure_pre(
+                cur.as_deref_mut(),
+                retain_copy,
+                &mut run,
+                (slot, refs),
+                rows,
+                motion,
+            );
         });
-        self.finish_pre(run)
+        self.finish_pre(cur, run, retain_copy)
     }
 
     /// Whether `slot` holds a reference to match against.
@@ -859,6 +905,13 @@ impl Analyzer {
             }
     }
 
+    /// Mutable access to the most recently analysed frame's buffer (used when
+    /// a scene cut upgrades a disposable raw frame into a reference before
+    /// [`Analyzer::refresh_current`]).
+    pub fn current_frame_mut(&mut self) -> &mut Picture {
+        &mut self.frames[self.current].picture
+    }
+
     /// Make the most recently analysed frame the reference source of every
     /// slot in `refresh` as well: a frame analysed as an inter frame and then
     /// coded as a key frame (a scene cut) refreshes every slot.
@@ -868,7 +921,8 @@ impl Analyzer {
         if self.recon.is_some() {
             return;
         }
-        // A reference needs its levels: later frames search against them.
+        // A reference needs its border and levels: later frames search against them.
+        self.frames[self.current].picture.extend_borders();
         self.frames[self.current].build_pyramid(&self.dsp);
         for (slot, held) in self.slots.iter_mut().enumerate().take(self.slots_kept) {
             if refresh.contains(slot) {
@@ -926,7 +980,7 @@ impl Analyzer {
         link: FrameLink,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
-        self.analyze_written_with(link, &NO_REFERENCE_PICTURES, None, true, timer)
+        self.analyze_with(None, link, &NO_REFERENCE_PICTURES, None, true, timer)
     }
 
     /// [`Analyzer::analyze_written_timed`] with the encoder's reference
@@ -938,20 +992,33 @@ impl Analyzer {
         refs: &ReferencePictures<'_>,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
-        self.analyze_written_with(link, refs, None, true, timer)
+        self.analyze_with(None, link, refs, None, true, timer)
+    }
+
+    /// [`Analyzer::analyze_written_against`] reading the current frame from
+    /// `cur` instead of the analyzer's own buffer (zero-copy input).
+    pub fn analyze_source_against(
+        &mut self,
+        cur: &mut SourceFetch<'_>,
+        link: FrameLink,
+        refs: &ReferencePictures<'_>,
+        timer: &mut impl StageTimer,
+    ) -> &FrameAnalysis {
+        self.analyze_with(Some(cur), link, refs, None, true, timer)
     }
 
     /// Build missing HME pyramids (and half-resolution borders when level 1 is
     /// active) for `index` and its reference `slot`.
     fn ensure_hme_pyramids(
         &mut self,
+        cur: Option<&mut SourceFetch<'_>>,
         index: usize,
         slot: usize,
         refs: &ReferencePictures<'_>,
         timer: &mut impl StageTimer,
     ) {
         self.ensure_reference_levels(slot, refs, timer);
-        self.ensure_frame_levels(index, timer);
+        self.ensure_frame_levels(cur, index, timer);
     }
 
     /// The levels of the reference in `slot` (its reconstruction's, or its
@@ -974,17 +1041,29 @@ impl Analyzer {
             });
         }
         if let Some(prev) = self.slots[slot] {
-            self.ensure_frame_levels(prev, timer);
+            self.ensure_frame_levels(None, prev, timer);
         }
     }
 
     /// The levels of source frame `index`, built and bordered for the
     /// search.
-    fn ensure_frame_levels(&mut self, index: usize, timer: &mut impl StageTimer) {
+    fn ensure_frame_levels(
+        &mut self,
+        cur: Option<&mut SourceFetch<'_>>,
+        index: usize,
+        timer: &mut impl StageTimer,
+    ) {
         let dsp = self.dsp;
         let frame = &mut self.frames[index];
         if !frame.pyramid.is_built() {
-            timed(timer, Stage::Pyramid, || frame.build_pyramid(&dsp));
+            timed(timer, Stage::Pyramid, || match cur {
+                Some(fetch) => {
+                    let (w, h) = (frame.picture.width(), frame.picture.height());
+                    let luma = fetch.fetch_luma(0..w, 0..h);
+                    frame.pyramid.build_view(&dsp, &luma);
+                }
+                None => frame.build_pyramid(&dsp),
+            });
         }
         if self.search.hme_level1 {
             frame.pyramid.ensure_half_border();
@@ -1016,7 +1095,8 @@ impl Analyzer {
         run_motion: bool,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
-        self.analyze_written_with(
+        self.analyze_with(
+            None,
             link,
             &NO_REFERENCE_PICTURES,
             external_hme,
@@ -1065,9 +1145,10 @@ impl Analyzer {
         })
     }
 
-    /// The analysis behind every `analyze_written_*` entry point.
-    fn analyze_written_with(
+    /// The analysis behind every `analyze_*` entry point.
+    fn analyze_with(
         &mut self,
+        mut cur_fetch: Option<&mut SourceFetch<'_>>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         external_hme: Option<&Grid<Mv>>,
@@ -1080,10 +1161,11 @@ impl Analyzer {
             "reference slot {} not kept",
             link.reference.slot
         );
-        let (sb_cols, sb_rows) = {
+        let size = {
             let pic = &self.frames[self.next].picture;
-            (pic.width().div_ceil(SB), pic.height().div_ceil(SB))
+            (pic.width(), pic.height())
         };
+        let (sb_cols, sb_rows) = (size.0.div_ceil(SB), size.1.div_ceil(SB));
         let external_hme = external_hme.filter(|g| g.cols() >= sb_cols && g.rows() >= sb_rows);
         let seeded = self.reuses_hme_seeds(link) || external_hme.is_some();
         let slot = link.reference.slot;
@@ -1101,6 +1183,7 @@ impl Analyzer {
             self.ensure_reference_levels(slot, refs, timer);
         }
         let pre = self.next_frame_pre(
+            cur_fetch.as_deref_mut(),
             link,
             refs,
             skip_pyramid,
@@ -1109,7 +1192,7 @@ impl Analyzer {
         );
         let index = self.next;
         if builds_levels && row_motion.as_ref().is_none_or(|r| r.fields.is_none()) {
-            self.ensure_hme_pyramids(index, slot, refs, timer);
+            self.ensure_hme_pyramids(cur_fetch.as_deref_mut(), index, slot, refs, timer);
         }
         let cur = &self.frames[index];
         let prev: Option<(&Picture, &Pyramid)> = match self.recon.as_ref() {
@@ -1123,18 +1206,16 @@ impl Analyzer {
         let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
             let dsp = &self.dsp;
             let (fields, effort) = searched.unwrap_or_else(|| {
-                let inputs = motion_inputs(
-                    (&cur.picture, &cur.pyramid),
+                search_frame_motion(
+                    dsp,
+                    cur_fetch,
+                    (size, cur),
                     (prev, prev_levels),
                     &pre,
                     (seeds.as_ref().map(TemporalSeeds::view), external_hme),
                     (self.search, noise_hint),
-                );
-                let mut effort = MotionEffort::default();
-                let fields = timed(timer, Stage::Motion, || {
-                    motion::search(dsp, &inputs, &mut effort)
-                });
-                (fields, effort)
+                    timer,
+                )
             });
             let global = timed(timer, Stage::GlobalMotion, || {
                 global::fit(
@@ -1215,16 +1296,65 @@ fn replicate_edges(picture: &mut Picture) {
     }
 }
 
+/// Run full-frame motion search when row-interleaved search did not run.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper extracted from Analyzer::analyze_with"
+)]
+fn search_frame_motion(
+    dsp: &Dsp,
+    cur_fetch: Option<&mut SourceFetch<'_>>,
+    (size, cur): ((usize, usize), &SourceFrame),
+    (prev, prev_levels): (&Picture, &Pyramid),
+    pre: &PreAnalysis,
+    (seeds, external_hme): (Option<SeedView<'_>>, Option<&Grid<Mv>>),
+    (config, noise_sigma): (SearchConfig, f32),
+    timer: &mut impl StageTimer,
+) -> (motion::MotionFields, MotionEffort) {
+    let mut effort = MotionEffort::default();
+    let fields = timed(timer, Stage::Motion, || {
+        if let Some(fetch) = cur_fetch {
+            let placeholder = SourcePlane::from_area(
+                cur.picture.plane(PlaneIndex::Y).view(),
+                (0, 0),
+                size.0,
+                size.1,
+            );
+            let inputs = motion_inputs(
+                (size, placeholder, &cur.pyramid),
+                (prev, prev_levels),
+                pre,
+                (seeds, external_hme),
+                (config, noise_sigma),
+            );
+            motion::search_fetch(dsp, fetch, &inputs, &mut effort)
+        } else {
+            let coded = (size.0.next_multiple_of(SB), size.1.next_multiple_of(SB));
+            let source = Source::from_bordered_picture(&cur.picture, coded);
+            let inputs = motion_inputs(
+                (size, *source.plane(PlaneIndex::Y), &cur.pyramid),
+                (prev, prev_levels),
+                pre,
+                (seeds, external_hme),
+                (config, noise_sigma),
+            );
+            motion::search(dsp, &inputs, &mut effort)
+        }
+    });
+    (fields, effort)
+}
+
 /// What the motion search of `cur` against `reference` reads.
 fn motion_inputs<'a>(
-    (cur, cur_levels): (&'a Picture, &'a Pyramid),
+    (size, cur, cur_levels): ((usize, usize), SourcePlane<'a>, &'a Pyramid),
     (reference, reference_levels): (&'a Picture, &'a Pyramid),
     pre: &'a PreAnalysis,
     (seeds, external_hme): (Option<SeedView<'a>>, Option<&'a Grid<Mv>>),
     (config, noise_sigma): (SearchConfig, f32),
 ) -> MotionInputs<'a> {
     MotionInputs {
-        cur: cur.plane(PlaneIndex::Y),
+        size,
+        cur,
         prev: reference.plane(PlaneIndex::Y),
         cur_quarter: cur_levels.quarter(),
         prev_quarter: reference_levels.quarter(),

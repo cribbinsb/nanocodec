@@ -50,6 +50,7 @@ impl<B: CodecBackend> Encoder<B> {
         start: &FrameStart,
         schedule: &FrameSchedule,
         analyzer: Option<&mut Analyzer>,
+        raw_direct: Option<nc_common::RawFrame<'_>>,
     ) -> FrameDecision {
         let (index, time, held) = (start.index, start.time, start.held);
         let FrameSchedule {
@@ -113,6 +114,11 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let referenced = self.feedback.coded(index, (key, recovery), &references);
         if let (true, Some(a)) = (cut, analyzer) {
+            if let Some(frame) = raw_direct
+                && schedule.planned.link().refresh.is_empty()
+            {
+                crate::input::write_raw(&self.dsp, &frame, a.current_frame_mut());
+            }
             a.refresh_current(references.refresh);
         }
         FrameDecision {

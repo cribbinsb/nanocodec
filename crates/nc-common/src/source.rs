@@ -56,6 +56,23 @@ impl<'a> SourcePlane<'a> {
         }
     }
 
+    /// A plane area `samples` whose top-left sample is at `origin`, inside a
+    /// plane coded at `(width, height)`.
+    #[must_use]
+    pub fn from_area(
+        samples: PlaneView<'a>,
+        origin: (usize, usize),
+        width: usize,
+        height: usize,
+    ) -> Self {
+        Self {
+            samples,
+            origin,
+            width,
+            height,
+        }
+    }
+
     /// Width the plane is coded at.
     #[must_use]
     pub fn width(&self) -> usize {
@@ -137,6 +154,28 @@ impl<'a> Source<'a> {
             planes: PlaneIndex::ALL
                 .map(|index| SourcePlane::whole_view(picture.plane(index).view())),
             format: picture.chroma_format(),
+            visible: (picture.width(), picture.height()),
+        }
+    }
+
+    /// A bordered `picture` read whole up to its extended `coded` luma size
+    /// (for each plane, `coded` clamped to `plane.width() + plane.border_x()`
+    /// and `plane.height() + plane.border_y()`).
+    #[must_use]
+    pub fn from_bordered_picture(picture: &'a Picture, coded: (usize, usize)) -> Self {
+        let format = picture.chroma_format();
+        Self {
+            planes: PlaneIndex::ALL.map(|index| {
+                let plane = picture.plane(index);
+                let (cw, ch) = format.plane_size(index, coded);
+                let w = cw.min(plane.width() + plane.border_x());
+                let h = ch.min(plane.height() + plane.border_y());
+                let view = plane
+                    .region(0, 0, w, h)
+                    .expect("bordered plane covers its extended size");
+                SourcePlane::whole_view(view)
+            }),
+            format,
             visible: (picture.width(), picture.height()),
         }
     }

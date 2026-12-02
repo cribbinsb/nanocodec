@@ -532,8 +532,9 @@ impl<B: CodecBackend> Encoder<B> {
         // (resampled when frames are coded smaller than the stream): frame
         // hold decides from its pre-analysis.
         let stream_input = input;
+        let raw_direct = raw.filter(|_| self.scaler.is_none());
         let input = self.stage_input(input);
-        let start = match self.begin_frame(timestamp_us) {
+        let start = match self.begin_frame(raw_direct, timestamp_us) {
             Ok(start) => start,
             Err(not_coded) => return not_coded,
         };
@@ -543,38 +544,57 @@ impl<B: CodecBackend> Encoder<B> {
         let schedule = self.schedule_frame(&start);
         let mut analyzer = self.layer.analyzer.take();
         let own_input = self.layer.input.take();
-        self.pre_pass(analyzer.as_mut(), start.index, &schedule);
-        let decision = self.decide_structure(&start, &schedule, analyzer.as_mut());
-        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
-        self.observe_planned_motion(analysis, &schedule.planned);
-        let input = input.or(own_input.as_ref());
-        let source = analyzed
-            .as_deref()
-            .or(input)
-            .expect("the encoder has an input buffer");
-        self.observe_startup_scene(source);
-        // Per-block analysis, then the frame's quantizer and rate plan.
-        let blocks = self.plan_blocks(start.index, &decision, analysis);
-        let plan = self.plan_rate(
-            start.index,
-            &decision,
-            analysis,
-            source.plane(PlaneIndex::Y).view(),
-            blocks.key_reuse_offset,
-        );
-        let padding = self.layer.padding.take();
-        let coded_size = (self.layer.coded_width, self.layer.coded_height);
-        // The caller's frame is coded in place, unless resampled.
-        let source_for_coding = match raw.filter(|_| self.scaler.is_none()) {
-            Some(frame) => CodedSource::Raw(frame),
-            None => coded_source(analyzed, input, coded_size),
-        };
         let mut buffers = std::mem::take(&mut self.source_buffers);
         let dsp = self.dsp;
         let deinterleave =
             move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
                 dsp.deinterleave_uv(uv, u, v);
             };
+        {
+            let analysis_size = (
+                self.layer.width.next_multiple_of(64),
+                self.layer.height.next_multiple_of(64),
+            );
+            let mut raw_fetch = raw_direct.map(|frame| {
+                SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave)
+            });
+            self.pre_pass(
+                analyzer.as_mut(),
+                raw_fetch.as_mut(),
+                start.index,
+                &schedule,
+            );
+        }
+        let decision = self.decide_structure(&start, &schedule, analyzer.as_mut(), raw_direct);
+        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
+        self.observe_planned_motion(analysis, &schedule.planned);
+        let input = input.or(own_input.as_ref());
+        self.observe_startup_scene(analyzed.as_deref().or(input), raw_direct);
+        // Per-block analysis, then the frame's quantizer and rate plan.
+        let blocks = self.plan_blocks(start.index, &decision, analysis);
+        let plan_luma = match raw_direct {
+            Some(frame) => frame.luma(),
+            None => analyzed
+                .as_deref()
+                .or(input)
+                .expect("the encoder has an input buffer")
+                .plane(PlaneIndex::Y)
+                .view(),
+        };
+        let plan = self.plan_rate(
+            start.index,
+            &decision,
+            analysis,
+            plan_luma,
+            blocks.key_reuse_offset,
+        );
+        let padding = self.layer.padding.take();
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        // The caller's frame is coded in place, unless resampled.
+        let source_for_coding = match raw_direct {
+            Some(frame) => CodedSource::Raw(frame),
+            None => coded_source(analyzed, input, coded_size),
+        };
         let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
         let inter = frame_inputs(analysis, &decision);
         let tools = self.configure_frame_tools(start.index, &decision, analysis);

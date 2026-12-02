@@ -13,13 +13,13 @@ use crate::row_filter::FilterPass;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
-use nc_common::{Picture, Source};
+use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether the next input, written into the analyzer's buffer, is held
     /// (`hold.rs`). Never the first frame, a requested key frame or a loss
     /// recovery, which the receiver needs.
-    pub(super) fn hold_due(&mut self) -> bool {
+    pub(super) fn hold_due(&mut self, raw: Option<RawFrame<'_>>) -> bool {
         let waiting = self.force_keyframe
             || self
                 .ltr
@@ -43,11 +43,16 @@ impl<B: CodecBackend> Encoder<B> {
             self.apply_search_role(a, self.next_index, &planned, false);
         }
         self.layer.analyzer = analyzer;
+        let dsp = self.dsp;
+        let (width, height) = (self.layer.width, self.layer.height);
+        let mut buffers = std::mem::take(&mut self.source_buffers);
         let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.layer.analyzer.as_mut())
         else {
+            self.source_buffers = buffers;
             return false;
         };
         if analyzer.analysis().is_none() {
+            self.source_buffers = buffers;
             return false;
         }
         // The frame's analysis reuses this pre-analysis if it is coded,
@@ -56,15 +61,29 @@ impl<B: CodecBackend> Encoder<B> {
         // rows of a coded frame.
         let referenced = hold_compares_sads(analyzer, link);
         let may_repeat = hold.may_repeat(steps);
-        let repeat = analyzer.pre_analyze_next_while(
-            link,
-            &slot_pictures(self.layer.references.as_ref()),
-            |next, last, rows| {
+        let refs = slot_pictures(self.layer.references.as_ref());
+        let repeat = match raw {
+            Some(frame) => {
+                let deinterleave =
+                    move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                        dsp.deinterleave_uv(uv, u, v);
+                    };
+                let analysis_size = (width.next_multiple_of(64), height.next_multiple_of(64));
+                let mut fetch = SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave);
+                analyzer.pre_analyze_source_while(&mut fetch, link, &refs, |next, last, rows| {
+                    may_repeat
+                        && last.is_some_and(|pre| {
+                            hold.rows_repeat(next, (pre, referenced), steps.0, rows)
+                        })
+                })
+            }
+            None => analyzer.pre_analyze_next_while(link, &refs, |next, last, rows| {
                 may_repeat
                     && last
                         .is_some_and(|pre| hold.rows_repeat(next, (pre, referenced), steps.0, rows))
-            },
-        ) && (referenced || analyzer.next_repeats_last());
+            }),
+        } && (referenced || analyzer.next_repeats_last());
+        self.source_buffers = buffers;
         let fullness = self
             .layer
             .rate_control

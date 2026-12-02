@@ -37,7 +37,7 @@
 //! global lighting or exposure jumps (IR day/night switching, auto-exposure)
 //! by comparing consecutive frames. Live camera input has no scene cuts.
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, Source, SourceFetch};
 use nc_dsp::{AnalysisChanges, Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
@@ -383,17 +383,18 @@ impl SourceChange<'_> {
         self.phase.max(self.next_phase())
     }
 
-    /// Visit block row `row` of `cur` (`luma`, its 8 input rows): measure it
-    /// if it is one of this frame's, and keep its group's row for the next
-    /// frame. `quads` is scratch of one entry per block.
+    /// Visit block row `row` (`luma`, its 8 input rows): measure it if it is
+    /// one of this frame's, and keep its group's row for the next frame.
+    /// Returns `Some(group)` when the row to keep lies earlier in the group
+    /// (the wrap from the last phase to phase 0) and must be fetched from
+    /// `cur` after the current strip borrow ends.
     fn visit_row(
         &mut self,
         dsp: &Dsp,
-        cur: &Picture,
         luma: &PlaneView<'_>,
         row: usize,
         quads: &mut [[u16; 4]],
-    ) {
+    ) -> Option<usize> {
         let (group, within) = (row / self.period, row % self.period);
         let cols = quads.len();
         if within == self.phase && self.measure {
@@ -408,28 +409,48 @@ impl SourceChange<'_> {
             }
         }
         if within == self.copy_point() {
-            self.keep(cur, group, cols);
+            if self.next_phase() == within {
+                self.copy_into_slot(group, cols, luma);
+                None
+            } else {
+                Some(group)
+            }
+        } else {
+            None
         }
     }
 
-    /// After the last row of `cur` (`rows` block rows): keep the last
-    /// group's row for the next frame if its copy point lies past the
-    /// picture.
-    fn finish(&mut self, cur: &Picture, rows: usize, cols: usize) {
+    /// After the last row of `cur` (`rows` block rows, `height` luma rows):
+    /// keep the last group's row for the next frame if its copy point lies
+    /// past the picture.
+    fn finish(&mut self, cur: &mut SourceFetch<'_>, rows: usize, cols: usize, height: usize) {
         let group = (rows - 1) / self.period;
         if group * self.period + self.copy_point() >= rows {
-            self.keep(cur, group, cols);
+            self.keep_from_fetch(cur, group, cols, height);
         }
     }
 
-    /// Copy block row `group * period + next phase` of `cur`, if the
+    /// Fetch and copy block row `group * period + next phase` of `cur`, if the
     /// picture has it, into slot `group`.
-    fn keep(&mut self, cur: &Picture, group: usize, cols: usize) {
+    fn keep_from_fetch(
+        &mut self,
+        cur: &mut SourceFetch<'_>,
+        group: usize,
+        cols: usize,
+        height: usize,
+    ) {
         let row = group * self.period + self.next_phase();
-        if row * BLOCK >= cur.height().next_multiple_of(BLOCK) {
+        if row * BLOCK >= height.next_multiple_of(BLOCK) {
             return;
         }
-        let source = luma_row(cur, row, cols);
+        let y = row * BLOCK;
+        let source = cur.fetch_luma(0..cols * BLOCK, y..y + BLOCK);
+        self.copy_into_slot(group, cols, &source);
+    }
+
+    /// Copy `source` (an 8-row luma view of `cols * BLOCK` columns) into slot
+    /// `group`.
+    fn copy_into_slot(&mut self, group: usize, cols: usize, source: &PlaneView<'_>) {
         let mut slot = self
             .kept
             .region_mut(0, (group * BLOCK) as isize, cols * BLOCK, BLOCK)
@@ -537,11 +558,17 @@ pub fn analyze(
     source_change: Option<SourceChange<'_>>,
 ) -> PreAnalysis {
     let mut source_change = source_change;
-    let mut pass = PrePass::new(cur, noise_sigma, stat_rows, source_change.is_some());
+    let size = (cur.width(), cur.height());
+    let coded = (
+        size.0.next_multiple_of(CHROMA_PAIR * BLOCK),
+        size.1.next_multiple_of(CHROMA_PAIR * BLOCK),
+    );
+    let mut fetch = SourceFetch::whole(Source::from_bordered_picture(cur, coded));
+    let mut pass = PrePass::new(size, noise_sigma, stat_rows, source_change.is_some());
     let rows = pass.rows();
     let half = half_level.as_mut().map(|(plane, d)| (&mut **plane, *d));
-    pass.run_to(dsp, (cur, prev, source_change.as_mut()), rows, half);
-    pass.finish(cur, source_change.as_mut())
+    pass.run_to(dsp, (&mut fetch, prev, source_change.as_mut(), None), rows, half);
+    pass.finish(&mut fetch, source_change.as_mut())
 }
 
 /// [`analyze`] in steps: a frame's pre-analysis measured a few block rows
@@ -553,6 +580,7 @@ pub fn analyze(
 /// hold).
 #[derive(Debug)]
 pub struct PrePass {
+    height: usize,
     stat_rows: StatRows,
     limits: StaticLimits,
     /// The grid so far: rows before [`PrePass::done`] hold their
@@ -571,22 +599,30 @@ pub struct PrePass {
     luma_sum: u64,
     /// Strips (pairs of block rows) measured so far.
     strips_done: usize,
+    /// Strips copied into the retained reference buffer so far.
+    strips_copied: usize,
 }
 
 impl PrePass {
-    /// A pass over a frame the size of `cur`, nothing measured yet; with
-    /// `source_change` each step is given the frame's [`SourceChange`]
-    /// (other arguments as [`analyze`]).
+    /// A pass over a frame of luma `size` `(width, height)`, nothing measured
+    /// yet; with `source_change` each step is given the frame's
+    /// [`SourceChange`] (other arguments as [`analyze`]).
     #[must_use]
-    pub fn new(cur: &Picture, noise_sigma: f32, stat_rows: StatRows, source_change: bool) -> Self {
-        let cols = cur.width().div_ceil(BLOCK);
-        let rows = cur.height().div_ceil(BLOCK);
+    pub fn new(
+        (width, height): (usize, usize),
+        noise_sigma: f32,
+        stat_rows: StatRows,
+        source_change: bool,
+    ) -> Self {
+        let cols = width.div_ceil(BLOCK);
+        let rows = height.div_ceil(BLOCK);
         let limits = match stat_rows {
             StatRows::All => StaticLimits::for_noise(noise_sigma),
             StatRows::Even => StaticLimits::for_noise(noise_sigma).for_even_rows(),
         };
         let chroma_cols = cols.div_ceil(CHROMA_PAIR);
         Self {
+            height,
             stat_rows,
             limits,
             analysis: whole_frame(Grid::filled(cols, rows, BlockStats::default()), 0, 0),
@@ -599,6 +635,7 @@ impl PrePass {
             static_count: 0,
             luma_sum: 0,
             strips_done: 0,
+            strips_copied: 0,
         }
     }
 
@@ -624,70 +661,154 @@ impl PrePass {
     /// Measure block rows of `cur` against `prev` up to `end` (rounded up to
     /// a whole strip of [`CHROMA_PAIR`] rows, at most the frame's),
     /// downscaling each luma block row into `half_level` while it is in cache
-    /// (as [`analyze`]).
+    /// (as [`analyze`]). When `copy_into` is `Some`, each strip's visible
+    /// samples are copied into it while they are hot in cache (for the
+    /// retained reference on the source-analysis path).
     pub fn run_to(
         &mut self,
         dsp: &Dsp,
-        (cur, prev, mut source_change): (&Picture, Option<&Picture>, Option<&mut SourceChange<'_>>),
+        (cur, prev, mut source_change, mut copy_into): (
+            &mut SourceFetch<'_>,
+            Option<&Picture>,
+            Option<&mut SourceChange<'_>>,
+            Option<&mut Picture>,
+        ),
         end: usize,
         mut half_level: Option<(&mut Plane, Downsample)>,
     ) {
         let cols = self.analysis.blocks.cols();
         let strips = self.rows().div_ceil(CHROMA_PAIR);
         let last = end.div_ceil(CHROMA_PAIR).min(strips);
+        if let Some(dst) = copy_into.as_deref_mut()
+            && self.strips_copied < self.strips_done
+        {
+            let width = self.chroma[0].len() * CHROMA_PAIR * BLOCK;
+            for strip in self.strips_copied..self.strips_done {
+                let y0 = strip * CHROMA_PAIR * BLOCK;
+                let source = cur.fetch(0..width, y0..y0 + CHROMA_PAIR * BLOCK);
+                copy_strip_into(dsp, &source, dst, strip);
+            }
+            self.strips_copied = self.strips_done;
+        }
+        let chroma_fetch_w = self.chroma[0].len() * CHROMA_PAIR * BLOCK;
         for strip in self.strips_done..last {
-            self.strip_changes(dsp, (cur, prev), strip, strips);
-            let block_rows = self.rows();
-            let rows =
-                (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < block_rows);
-            for (half, row) in rows.enumerate() {
-                let luma = luma_row(cur, row, cols);
-                match self.stat_rows {
-                    StatRows::All => dsp.moments_8x8_row(&luma, &mut self.moments),
-                    StatRows::Even => {
-                        let even =
-                            PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
-                                .expect("a block row holds its even rows");
-                        dsp.moments_8x4_row(&even, &mut self.moments);
-                        for m in &mut self.moments {
-                            m.sum *= EVEN_ROW_SCALE;
-                            m.sum_sq *= EVEN_ROW_SCALE;
-                        }
-                    }
+            let y0 = strip * CHROMA_PAIR * BLOCK;
+            let need_chroma = prev.is_some() || copy_into.is_some();
+            let pair_even = prev.is_some()
+                && self.stat_rows == StatRows::Even
+                && strip.is_multiple_of(CHROMA_PAIR)
+                && strip + 1 < strips;
+            let fetch_rows = if pair_even {
+                2 * CHROMA_PAIR * BLOCK
+            } else {
+                CHROMA_PAIR * BLOCK
+            };
+            let mut deferred_keep = [None; CHROMA_PAIR];
+            if need_chroma {
+                let source = cur.fetch(0..chroma_fetch_w, y0..y0 + fetch_rows);
+                if let Some(dst) = copy_into.as_deref_mut() {
+                    copy_strip_into(dsp, &source, dst, strip);
                 }
-                if let Some((level, downsample)) = half_level.as_mut() {
-                    downscale_block_row(dsp, &luma, row, level, *downsample);
-                }
-                if let Some(change) = source_change.as_deref_mut() {
-                    change.visit_row(dsp, cur, &luma, row, &mut self.source_quads);
-                }
-                let out = self.analysis.blocks.row_mut(row);
-                let Some(prev) = prev else {
-                    self.luma_sum += dsp.analysis_stats_row(&self.moments, None, out).mean_sum;
-                    continue;
-                };
-                match self.stat_rows {
-                    StatRows::All => {
-                        dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
-                    }
-                    StatRows::Even => spread_luma_halves(&self.luma_halves, half, &mut self.quads),
-                }
-                let totals = dsp.analysis_stats_row(
-                    &self.moments,
-                    Some(AnalysisChanges {
-                        luma: &self.quads,
-                        chroma: [&self.chroma[0], &self.chroma[1]],
-                        bottom: half != 0,
-                        block_limit: self.limits.block,
-                        quarter_limit: self.limits.sub_block,
-                    }),
-                    out,
+                self.strip_changes(dsp, (&source, prev), strip, strips);
+                self.run_strip_rows(
+                    dsp,
+                    &source.plane(PlaneIndex::Y).block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK),
+                    prev,
+                    strip,
+                    source_change.as_deref_mut(),
+                    half_level.as_mut(),
+                    &mut deferred_keep,
                 );
-                self.static_count += totals.static_blocks;
-                self.luma_sum += totals.mean_sum;
+            } else {
+                let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + CHROMA_PAIR * BLOCK);
+                self.run_strip_rows(
+                    dsp,
+                    &luma_strip,
+                    prev,
+                    strip,
+                    source_change.as_deref_mut(),
+                    half_level.as_mut(),
+                    &mut deferred_keep,
+                );
+            }
+            if let Some(change) = source_change.as_deref_mut() {
+                for group in deferred_keep.into_iter().flatten() {
+                    change.keep_from_fetch(cur, group, cols, self.height);
+                }
             }
         }
         self.strips_done = self.strips_done.max(last);
+        if copy_into.is_some() {
+            self.strips_copied = self.strips_copied.max(last);
+        }
+    }
+
+    /// Run the (up to two) luma block rows of `strip` from its 16-row `luma_strip`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "strip-level inner helper sharing PrePass scratch"
+    )]
+    fn run_strip_rows(
+        &mut self,
+        dsp: &Dsp,
+        luma_strip: &PlaneView<'_>,
+        prev: Option<&Picture>,
+        strip: usize,
+        mut source_change: Option<&mut SourceChange<'_>>,
+        mut half_level: Option<&mut (&mut Plane, Downsample)>,
+        deferred_keep: &mut [Option<usize>; CHROMA_PAIR],
+    ) {
+        let cols = self.analysis.blocks.cols();
+        let block_rows = self.rows();
+        let rows = (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < block_rows);
+        for (half, row) in rows.enumerate() {
+            let luma = luma_strip
+                .sub_view(0, half * BLOCK, cols * BLOCK, BLOCK)
+                .expect("strip holds its block row");
+            match self.stat_rows {
+                StatRows::All => dsp.moments_8x8_row(&luma, &mut self.moments),
+                StatRows::Even => {
+                    let even =
+                        PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
+                            .expect("a block row holds its even rows");
+                    dsp.moments_8x4_row(&even, &mut self.moments);
+                    for m in &mut self.moments {
+                        m.sum *= EVEN_ROW_SCALE;
+                        m.sum_sq *= EVEN_ROW_SCALE;
+                    }
+                }
+            }
+            if let Some((level, downsample)) = half_level.as_deref_mut() {
+                downscale_block_row(dsp, &luma, row, level, *downsample);
+            }
+            if let Some(change) = source_change.as_deref_mut() {
+                deferred_keep[half] = change.visit_row(dsp, &luma, row, &mut self.source_quads);
+            }
+            let out = self.analysis.blocks.row_mut(row);
+            let Some(prev) = prev else {
+                self.luma_sum += dsp.analysis_stats_row(&self.moments, None, out).mean_sum;
+                continue;
+            };
+            match self.stat_rows {
+                StatRows::All => {
+                    dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
+                }
+                StatRows::Even => spread_luma_halves(&self.luma_halves, half, &mut self.quads),
+            }
+            let totals = dsp.analysis_stats_row(
+                &self.moments,
+                Some(AnalysisChanges {
+                    luma: &self.quads,
+                    chroma: [&self.chroma[0], &self.chroma[1]],
+                    bottom: half != 0,
+                    block_limit: self.limits.block,
+                    quarter_limit: self.limits.sub_block,
+                }),
+                out,
+            );
+            self.static_count += totals.static_blocks;
+            self.luma_sum += totals.mean_sum;
+        }
     }
 
     /// The chroma (and, on even rows, luma) changes of strip `strip` of
@@ -695,7 +816,7 @@ impl PrePass {
     fn strip_changes(
         &mut self,
         dsp: &Dsp,
-        (cur, prev): (&Picture, Option<&Picture>),
+        (cur, prev): (&Source<'_>, Option<&Picture>),
         strip: usize,
         strips: usize,
     ) {
@@ -721,12 +842,19 @@ impl PrePass {
                 }
                 let width = self.analysis.blocks.cols() * BLOCK;
                 dsp.sad_quads_8x8_row(
-                    &even_rows(cur, PlaneIndex::Y, strip, width),
+                    &even_rows_source(cur, PlaneIndex::Y, strip, width),
                     &even_rows(prev, PlaneIndex::Y, strip, width),
                     &mut self.luma_halves,
                 );
             }
         }
+    }
+
+    /// Whether every strip of this pass has been copied into a retained
+    /// reference buffer.
+    #[must_use]
+    pub fn copied_all(&self) -> bool {
+        self.strips_copied == self.rows().div_ceil(CHROMA_PAIR)
     }
 
     /// The frame's pre-analysis (of `cur`, with its [`SourceChange`]), once
@@ -738,13 +866,13 @@ impl PrePass {
     #[must_use]
     pub fn finish(
         self,
-        cur: &Picture,
+        cur: &mut SourceFetch<'_>,
         source_change: Option<&mut SourceChange<'_>>,
     ) -> PreAnalysis {
         assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
         let (rows, cols) = (self.rows(), self.analysis.blocks.cols());
         if let Some(change) = source_change {
-            change.finish(cur, rows, cols);
+            change.finish(cur, rows, cols, self.height);
         }
         whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
     }
@@ -799,6 +927,29 @@ fn downscale_block_row(
     downsample.fill(dsp, luma, &mut out);
 }
 
+/// Copy the visible rows of `strip` from `source` into `dst` (all three planes).
+fn copy_strip_into(dsp: &Dsp, source: &Source<'_>, dst: &mut Picture, strip: usize) {
+    let y0 = strip * CHROMA_PAIR * BLOCK;
+    for index in PlaneIndex::ALL {
+        let shift = usize::from(index.is_subsampled());
+        let row0 = y0 >> shift;
+        let max_rows = (CHROMA_PAIR * BLOCK) >> shift;
+        let plane = dst.plane_mut(index);
+        let height = plane.height();
+        let rows = max_rows.min(height.saturating_sub(row0));
+        if rows == 0 {
+            continue;
+        }
+        let width = plane.width();
+        let src = source.plane(index).block(0, row0, width, rows);
+        let mut view = plane.view_mut();
+        let mut out = view
+            .sub_view_mut(0, row0, width, rows)
+            .expect("strip lies inside destination plane");
+        dsp.copy_plane(&src, &mut out);
+    }
+}
+
 /// The even rows of `plane`'s rows `16 * strip ..` (luma: a two-block-row
 /// strip; chroma: a pair of chroma strips) as an 8-row view of `width`.
 fn even_rows(picture: &Picture, plane: PlaneIndex, strip: usize, width: usize) -> PlaneView<'_> {
@@ -806,6 +957,19 @@ fn even_rows(picture: &Picture, plane: PlaneIndex, strip: usize, width: usize) -
         .plane(plane)
         .region(0, (strip * 2 * BLOCK) as isize, width, 2 * BLOCK)
         .expect("strip inside padded plane");
+    PlaneView::new(rows.data(), 2 * rows.stride(), width, BLOCK).expect("even rows of the strip")
+}
+
+/// [`even_rows`] on a fetched [`Source`].
+fn even_rows_source<'a>(
+    source: &'a Source<'a>,
+    plane: PlaneIndex,
+    strip: usize,
+    width: usize,
+) -> PlaneView<'a> {
+    let rows = source
+        .plane(plane)
+        .block(0, strip * 2 * BLOCK, width, 2 * BLOCK);
     PlaneView::new(rows.data(), 2 * rows.stride(), width, BLOCK).expect("even rows of the strip")
 }
 
@@ -825,7 +989,7 @@ fn spread_luma_halves(halves: &[[u16; 4]], half: usize, quads: &mut [[u16; 4]]) 
 /// of the first strip, then of the second.
 fn chroma_pair_halves(
     dsp: &Dsp,
-    cur: &Picture,
+    cur: &Source<'_>,
     prev: &Picture,
     strip: usize,
     out: &mut [Vec<[u16; 4]>; 2],
@@ -835,7 +999,7 @@ fn chroma_pair_halves(
     for (plane, halves) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
         let width = halves.len() * BLOCK;
         dsp.sad_quads_8x8_row(
-            &even_rows(cur, plane, pair, width),
+            &even_rows_source(cur, plane, pair, width),
             &even_rows(prev, plane, pair, width),
             halves,
         );
@@ -865,22 +1029,19 @@ fn spread_chroma_halves(halves: &[Vec<[u16; 4]>; 2], which: usize, out: &mut [Ve
 /// luma already moved do not need it.
 fn chroma_strip_sads(
     dsp: &Dsp,
-    cur: &Picture,
+    cur: &Source<'_>,
     prev: &Picture,
     strip: usize,
     out: &mut [Vec<[u16; 4]>; 2],
 ) {
-    let y = (strip * BLOCK) as isize;
+    let y = strip * BLOCK;
     for (plane, quads) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
         let width = quads.len() * BLOCK;
-        let (a, b) = (
-            cur.plane(plane).region(0, y, width, BLOCK),
-            prev.plane(plane).region(0, y, width, BLOCK),
-        );
-        let (a, b) = (
-            a.expect("chroma block row inside padded plane"),
-            b.expect("chroma block row inside padded plane"),
-        );
+        let a = cur.plane(plane).block(0, y, width, BLOCK);
+        let b = prev
+            .plane(plane)
+            .region(0, y as isize, width, BLOCK)
+            .expect("chroma block row inside padded plane");
         dsp.sad_quads_8x8_row(&a, &b, quads);
     }
 }
