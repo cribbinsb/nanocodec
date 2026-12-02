@@ -127,7 +127,7 @@ def test_a_chip_whose_scoring_failed_is_neither_recoded_nor_pruned(tmp_path, mon
         retried.append(set(lacking)) or ({}, {})))
     monkeypatch.setattr(devscreen.devpool, "done", lambda _run, _series: True)
     monkeypatch.setattr(devscreen.fleet, "prune", lambda _run, series, modes: pruned.append(series))
-    arm = argparse.Namespace(preset="medium")
+    arm = devscreen.Arm("medium", ())
     a = argparse.Namespace(codec="av1")
     _, failures, _ = devscreen.gather(a, arm, runs, {"x86_64": Path("/dec")}, {}, 0.1)
     assert retried == [{"c8g"}]  # only the chip that lacks encodes is coded again

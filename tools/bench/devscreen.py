@@ -11,6 +11,9 @@
     python3 tools/bench/devscreen.py judge RUN [RUN ...]   # take up screens already submitted
     python3 tools/bench/devscreen.py select        # (re)write the fast loop's DEV clip set
     python3 tools/bench/devscreen.py clips         # its raw clips, DEV_CLIPS (once)
+    python3 tools/bench/devscreen.py screen --codec av1 --preset medium --param rate.x=1 \
+        --fast-loop --long-window        # key / rate ideas on long windows at both key shares
+    python3 tools/bench/devscreen.py select-long   # (re)write the long set (longwindow.py)
 
 `nceval.quick` runs `screen`; it is the one adoption path (owner, 2026-11-28: a dev screen IS
 a benchmark run; 2026-11-29: "improve the methodology so it's reliable"). Nothing here times,
@@ -60,6 +63,10 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     under the CPU's instruction counter (`perf stat`), on this PC's general cores, never the
     timing cores (localscreen.py `fastloop`), ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR.
     `--timed-fast-loop` times it instead (with `--local` on the timing cores, else the chips).
+  - **Long windows (`--fast-loop --long-window`, longwindow.py):** the fast loop on the fixed
+    long set, each arm once per key share (1/150 on 600 frames, 1/300 on 900), judged on that
+    window alone, with a key report (first and periodic keys' bytes and quality) from the same
+    points' stored scores: the one way to rank key and rate-control ideas on long windows.
   - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
     scoring and decision with one series, `pc`, in place of the chips: every encode timed on
     this PC's reserved timing cores, a matched subset's perf instruction counts checking
@@ -69,6 +76,7 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import fcntl
 import hashlib
@@ -95,6 +103,7 @@ import build_cache  # noqa: E402
 import devpool  # noqa: E402  (beside this file)
 import fleet  # noqa: E402
 import localscreen  # noqa: E402
+import longwindow  # noqa: E402
 import plan  # noqa: E402
 import report  # noqa: E402
 from nceval import (adoption, bdj, checkrun, front_k, heartbeat, launch, levers,  # noqa: E402
@@ -147,6 +156,9 @@ LOCAL_MINUTES = 25.0
 #: The instruction fast loop's expected wall: its encodes at native speed, eight at once (an
 #: H.264 medium 720p 150-frame encode takes about 1 s), then the GPU scoring.
 INSTRUCTION_FAST_LOOP_MINUTES = 5.0
+#: A long-window arm's cost against a fast-loop arm's (one key share): it codes 7200 or 10800
+#: frames a rung (12 clips at 600 or 900) where the DEV set codes 4050 (5 at 600, 7 at 150).
+LONG_WINDOW_COST = 2.5
 #: The run's CPU measure (`write_arm`): the instruction fast loop's.
 CPU_INSTRUCTIONS = "instructions"
 LOCAL_JUSTIFY = ("the sized sequential screen is the adoption rule; local mode costs no money "
@@ -224,7 +236,8 @@ def check_unsealed(clips: list[dict]) -> None:
                  REPO / "eval" / "clipset" / "history-set.json",
                  *(REPO / "eval" / "clipset").glob("heldout*.json")]:
         sealed |= strings(json.loads(path.read_text()))
-    bad = [c["name"] for c in clips if c["name"] in sealed or c["family"] in sealed]
+    bad = [c["name"] for c in clips
+           if {c["name"], c.get("source", c["name"]), c["family"]} & sealed]
     if bad:
         raise SystemExit(f"refused: DEV clips that are sealed or held out: {bad}")
 
@@ -324,6 +337,45 @@ def write_wide_sets() -> None:
             "clips": clips}, indent=1) + "\n")
         print(f"{len(clips)} clips ({sum(c['frames_available'] == LONG for c in clips)} long) "
               f"-> {path}")
+
+
+def select_long(pool: list) -> list[dict]:
+    """The long set (longwindow.py): per class (longwindow.LONG_COUNTS) grade A first, then
+    the most frames, then the name; one clip per source family, none of the DEV set's (the
+    two fast loops rank on different clips; the wide sets leave too few long clips); each with
+    longwindow.LONGEST frames or more and the whole ladder."""
+    taken_families = {c["family"] for c in dev_clips()}
+    chosen = []
+    for content_class, count in longwindow.LONG_COUNTS.items():
+        members = sorted((c for c in pool if c.content_class == content_class
+                          and c.frames >= longwindow.LONGEST and whole_ladder(c)
+                          and c.name not in WIDE_EXCLUDED),
+                         key=lambda c: (c.grade != "A", -c.frames, c.name))
+        taken = 0
+        for clip in members:
+            if taken == count:
+                break
+            if clip.family in taken_families:
+                continue
+            chosen.append(clip_entry(clip, longwindow.LONGEST))
+            taken_families.add(clip.family)
+            taken += 1
+        if taken < count:
+            raise SystemExit(f"the dev pool has {taken} usable long {content_class} clips, "
+                             f"not {count}")
+    check_unsealed(chosen)
+    return chosen
+
+
+def write_long_set() -> None:
+    clips = select_long(pool_clips())
+    longwindow.LONG_SET.write_text(json.dumps({
+        "name": "dev-long",
+        "_comment": "The long-window fast loop's fixed set (tools/bench/devscreen.py "
+                    "select-long, longwindow.py): from the dev pool, one clip per family, none "
+                    "of the DEV set's families, never a sealed or held-out clip.",
+        "clips": clips}, indent=1) + "\n")
+    print(f"{len(clips)} clips -> {longwindow.LONG_SET}")
 
 
 def dev_clips() -> list[dict]:
@@ -462,7 +514,8 @@ def make_clip(entry: dict, pooled: dict, made: dict[str, int], decoder_environme
                              f"not {frames}")
         return
     partial = target.with_suffix(".zst.part")
-    decode = subprocess.Popen(frames_command(pooled[entry["name"]], frames),
+    # a long-window clip is its source's first frames under its own name (longwindow.py)
+    decode = subprocess.Popen(frames_command(pooled[entry.get("source", entry["name"])], frames),
                               stdout=subprocess.PIPE, env=decoder_environment())
     subprocess.run(["zstd", "-q", "-f", "-o", str(partial)], stdin=decode.stdout, check=True)
     if decode.wait() != 0:
@@ -487,12 +540,15 @@ def with_params(argv: list[str], params: list[str]) -> list[str]:
 
 
 def screen_jobs(codec: str, preset: str, params: list[str], base_params: list[str],
-                clips: list[dict]) -> list[dict]:
+                clips: list[dict], key_period: int | None = None) -> list[dict]:
     """The base family's benchmark jobs and the candidate's twins, one unit per clip, in
-    interleaved order (A B on the clip's first rung, B A on the next, ...)."""
+    interleaved order (A B on the clip's first rung, B A on the next, ...). With `key_period`
+    (a long-window arm) each clip is coded at that key share's window, a key every period."""
     base_family = f"nanocodec-{codec}@{preset}"
-    base_jobs = plan.plan(clips, [base_family], "cbr", list(plan.LADDER_720P30), SHORT, KEYINT,
-                          long_frames=LONG)
+    keyint, long_frames = ((key_period, longwindow.share_of(key_period).window) if key_period
+                           else (KEYINT, LONG))
+    base_jobs = plan.plan(clips, [base_family], "cbr", list(plan.LADDER_720P30), SHORT, keyint,
+                          long_frames=long_frames)
     if not base_jobs:
         raise SystemExit(f"{base_family}: the benchmark record plans no CBR job")
     jobs, rung_of_clip = [], {}
@@ -514,6 +570,20 @@ class Arm:
     preset: str
     params: tuple[str, ...]
     base_params: tuple[str, ...] = ()
+    #: A long-window arm's key share (frames per key, longwindow.py); None: the usual windows.
+    key_period: int | None = None
+
+    def clips(self, clips: list[dict]) -> list[dict]:
+        """The arm's clips out of the call's: a long-window arm's share only."""
+        if self.key_period is None:
+            return clips
+        window = longwindow.share_of(self.key_period).window
+        return [c for c in clips if c["frames_available"] == window]
+
+    @property
+    def window(self) -> int | None:
+        """The one window a long-window arm is judged on."""
+        return longwindow.share_of(self.key_period).window if self.key_period else None
 
     @staticmethod
     def parse(spec: str, base_params: list[str], code_change: bool = False) -> "Arm":
@@ -560,7 +630,8 @@ def run_name(codec: str, arm: Arm, commit: str, base_commit: str | None = None) 
                                        ).encode()
                             ).hexdigest()[:8]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    return f"{stamp}-{codec}-{arm.preset}-{digest}"
+    share = f"-k{arm.key_period}" if arm.key_period else ""
+    return f"{stamp}-{codec}-{arm.preset}-{digest}{share}"
 
 
 def binaries(commit: str, series: dict[str, tuple[str, str]] = SERIES) -> dict[str, Path]:
@@ -631,7 +702,8 @@ def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | N
     (run / ARM_FILE).write_text(json.dumps({
         "codec": codec, "preset": arm.preset, "params": list(arm.params),
         "base_params": list(arm.base_params), "commit": commit, "base_commit": base_commit,
-        **({"sequential": stage} if stage else {}), **({"cpu": cpu} if cpu else {})},
+        **({"sequential": stage} if stage else {}), **({"cpu": cpu} if cpu else {}),
+        **({"key_period": arm.key_period} if arm.key_period else {})},
         indent=1) + "\n")
 
 
@@ -707,7 +779,8 @@ def resume(a) -> dict:
                 devpool.adopt(series, run)
         a.codec = arm["codec"]
         by_commit.setdefault((arm["commit"], arm["base_commit"]), []).append(
-            (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"])), runs))
+            (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"]),
+                 arm.get("key_period")), runs))
     pool = pool_settings(a)
     series = series_for(a.local)
     results = []
@@ -718,7 +791,7 @@ def resume(a) -> dict:
         print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
         results += judge_all(a, submitted, commit, binaries(commit, series), pool)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
-            "ladders": ladder_choices(results)}
+            "ladders": ladder_choices(results), **long_window_summary(results)}
 
 # --- the price -----------------------------------------------------------------------------
 
@@ -888,13 +961,16 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
 
 # --- the verdict ---------------------------------------------------------------------------
 
-def clip_quality(points: dict[str, dict], base: str, cand: str) -> dict[str, float | str]:
-    """{clip: the candidate's BD-J log rate ratio against the base (the mean over its windows),
-    or why it has none}."""
+def clip_quality(points: dict[str, dict], base: str, cand: str,
+                 judged_window: int | None = None) -> dict[str, float | str]:
+    """{clip: the candidate's BD-J log rate ratio against the base (the mean over its windows;
+    with `judged_window`, that window's alone), or why it has none}."""
     test, _ = report.curves(report.with_windows(points))
     per_window: dict[str, list[float]] = {}
     out: dict[str, float | str] = {}
     for window in sorted(set(test.get(base, {})) | set(test.get(cand, {}))):
+        if judged_window and not window.endswith(f"{report.WINDOW_SEP}{judged_window}"):
+            continue
         clip = report.base_clip(window)
         b, c = test.get(base, {}).get(window, []), test.get(cand, {}).get(window, [])
         try:
@@ -956,21 +1032,23 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
 
 def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: float,
             planned_clips: list[str], series: tuple[str, ...] = tuple(SERIES),
-            instructions: dict[str, dict[str, float | str]] | None = None) -> dict:
+            instructions: dict[str, dict[str, float | str]] | None = None,
+            window: int | None = None) -> dict:
     """Each chip's figures over the planned clips (module doc), or what is missing (NO
     VERDICT), with the fast loop's ranking: FAST_BETTER when the score is below 0 on both
     chips. An adoption screen decides on these chips with `nceval.adoption` instead.
     `series_points`: {series: {job id: point}} from the benchmark report's loader; every
     one of `series` (the chips, or the local mode's) must be there. `instructions`: the
     instruction fast loop's CPU term ({series: localscreen.instruction_cpu}) in place of the
-    encodes' times, ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR."""
+    encodes' times, ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR. `window`: a long-window arm's
+    one judged window."""
     chips, missing = {}, {}
     for name in series:
         points = series_points.get(name)
         if not points:
             missing[name] = {"all": "no timed and scored points"}
             continue
-        quality = clip_quality(points, base, cand)
+        quality = clip_quality(points, base, cand, window)
         cpu = instructions[name] if instructions else clip_cpu(points, base, cand)
         lacking = {}
         for clip in planned_clips:
@@ -1030,6 +1108,8 @@ def describe(result: dict) -> str:
                  "never an adoption verdict")
     lines = [f"{result['codec']}@{result['preset']} {' '.join(result['params'])}"
              + (f" on {' '.join(result['base_params'])}" if result["base_params"] else "")
+             + (f" [{longwindow.label(result['key_period'])}]" if result.get("key_period")
+                else "")
              + f": {result['verdict']} (k = {result['k']:.3f}; score = dJ + k dCPU; {rule})"]
     if sequential:
         lines.append(f"  {sequential['clips']} clips: mean {sequential['mean']:+.2f}, upper "
@@ -1047,6 +1127,8 @@ def describe(result: dict) -> str:
     for series, lacking in result["missing"].items():
         for clip, why in lacking.items():
             lines.append(f"  {series} {clip}: missing ({why})")
+    if result.get("key_report"):
+        lines.append(longwindow.describe_key_report(result["key_report"]))
     return "\n".join(lines)
 
 
@@ -1117,7 +1199,7 @@ def gather(a, arm: Arm, runs: dict[str, Path], builds: dict[str, Path], pool: di
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points = {s: load_points(r) for s, r in runs.items()}
     first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs),
-                    instruction_terms(runs, points))
+                    instruction_terms(runs, points), arm.window)
     # a chip whose scoring failed lacks scores, not encodes: never coded again (2026-11-29: a
     # killed scoring pass re-encoded all 368 jobs of a chip), and its streams stay to be scored
     unscored = rescorable(failures)
@@ -1152,8 +1234,13 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     base = f"nanocodec-{a.codec}@{arm.preset}"
     instructions = instruction_terms(runs, points)
     result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs),
-                     instructions)
+                     instructions, arm.window)
     result["retried"] = retried
+    if arm.key_period:  # longwindow.py: the share's key figures, from the same points
+        series = "c8i" if "c8i" in runs else LOCAL  # the primary run's (`primary`)
+        result["key_period"] = arm.key_period
+        result["key_report"] = longwindow.key_report(primary(runs), series, base,
+                                                     base + CAND_SUFFIX, arm.key_period)
     if LOCAL in runs and not instructions:  # the instruction fast loop has no times to check
         local_check(result, [runs[LOCAL]], points)
     return arm_result(a, arm, commit, runs, result, k, k_source, failures, started)
@@ -1300,7 +1387,9 @@ def screen_clips(a) -> tuple[list[dict], dict | None]:
     """The call's first clips and, for an adoption screen, the stage record its arms share
     (`write_arm`): the draw's stage 1 and the rest for stage 2; the fast loop's DEV set."""
     if a.fast_loop:
-        return dev_clips(), None
+        return (longwindow.all_share_clips() if a.long_window else dev_clips()), None
+    if a.long_window:
+        raise SystemExit("--long-window is a fast loop's option (ranking only): give --fast-loop")
     if os.environ.get("NC_DEV_SET"):
         raise SystemExit("NC_DEV_SET names a fixed set: that is the fast loop (--fast-loop, "
                          "ranking only); adoption codes the day's draw of the dev pool")
@@ -1324,6 +1413,9 @@ def screen(a) -> dict:
     if a.base_commit_canonical == commit:
         raise SystemExit(f"--base-commit {a.base_commit} builds the same binary as --commit")
     arms = arms_of(a)
+    if a.long_window:  # each arm once per key share (longwindow.py)
+        arms = [dataclasses.replace(arm, key_period=share.period) for arm in arms
+                for share in longwindow.SHARES]
     for arm in arms:  # before any box or build: a rung without a front slope is refused
         front_k.resolve(a.codec, arm.preset, a.k)
     a.instruction_fast_loop = instruction_fast_loop(a)
@@ -1331,8 +1423,9 @@ def screen(a) -> dict:
         a.local = True  # this PC's general cores: no box, no spend
     clips, stage = screen_clips(a)
     planned = {arm: screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
-                                clips) for arm in arms}
+                                arm.clips(clips), arm.key_period) for arm in arms}
     encodes = sum(len(j) for j in planned.values())
+    long_cost = LONG_WINDOW_COST if a.long_window else 1.0
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
     series = series_for(a.local)
     if a.instruction_fast_loop:
@@ -1341,13 +1434,13 @@ def screen(a) -> dict:
                     f"each counted by perf, on up to "
                     f"{a.instruction_workers or localscreen.FAST_LOOP_WORKERS} general cores "
                     f"(never the timing cores), scored on this PC's GPU",
-                    INSTRUCTION_FAST_LOOP_MINUTES * len(arms), 0.0, a.justify)
+                    INSTRUCTION_FAST_LOOP_MINUTES * len(arms) * long_cost, 0.0, a.justify)
     elif a.local:
         launch.gate(f"local {'adoption screen' if stage else 'fast loop'} {a.codec}: "
                     f"{len(arms)} arm(s), {encodes} encodes in stage 1 of {len(clips)} clips"
                     + (f", up to {len(stage['next'])} more clips each in stage 2" if stage else "")
                     + f", timed on this PC's CPUs {a.timing_cpus}, scored on its GPU",
-                    LOCAL_MINUTES * len(arms) if stage else EXPECTED_MINUTES, 0.0,
+                    LOCAL_MINUTES * len(arms) if stage else EXPECTED_MINUTES * long_cost, 0.0,
                     a.justify or (LOCAL_JUSTIFY if stage else None))
     elif stage:
         launch.gate(f"adoption screen {a.codec}: {len(arms)} arm(s), {encodes} encodes per "
@@ -1357,7 +1450,8 @@ def screen(a) -> dict:
                     a.justify or SEQUENTIAL_JUSTIFY)
     else:
         launch.gate(f"fast loop {a.codec}: {len(arms)} arm(s), {encodes} encodes per chip on "
-                    f"the warm pools ({sizing} boxes)", EXPECTED_MINUTES, EXPECTED_USD,
+                    f"the warm pools ({sizing} boxes)", EXPECTED_MINUTES * long_cost,
+                    EXPECTED_USD * long_cost,
                     a.justify)
     make_clips(clips)
     builds = binaries(commit, series)
@@ -1390,7 +1484,16 @@ def screen(a) -> dict:
     print(f"{len(arms)} arm(s) in {wall} s", flush=True)
     ladders = ladder_choices(results)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "commit": commit,
-            "wall_seconds": wall, "arms": results, "ladders": ladders}
+            "wall_seconds": wall, "arms": results, "ladders": ladders,
+            **long_window_summary(results)}
+
+
+def long_window_summary(results: list[dict]) -> dict:
+    """A long-window call's shares together (longwindow.shares_summary), printed."""
+    rows = longwindow.shares_summary(results)
+    for row in rows:
+        print(longwindow.describe_summary(row), flush=True)
+    return {"long_window": rows} if rows else {}
 
 
 def instruction_fast_loop(a) -> bool:
@@ -1410,7 +1513,10 @@ def ladder_choices(results: list[dict]) -> list[dict]:
         chips = result.get("chips") or {}
         if result.get("verdict") in (NO_VERDICT, localscreen.PAID_REQUIRED) or not chips:
             continue
-        by_change.setdefault(tuple(result["params"]), []).append(preset_monotone.RungResult(
+        # a long-window arm's rungs are compared within its key share
+        change = (*result["params"], *([f"key share 1/{result['key_period']}"]
+                                        if result.get("key_period") else []))
+        by_change.setdefault(change, []).append(preset_monotone.RungResult(
             result["preset"], max(c["score"] for c in chips.values()),
             result["verdict"] in (IMPROVES, FAST_BETTER, FAST_BETTER_INSTR),
             sum(c["dcpu_pct"] for c in chips.values()) / len(chips)))
@@ -1462,6 +1568,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                    help="the fixed 12-clip DEV set, one stage: a ranking, never an adoption; "
                         "its CPU is perf instruction counts on this PC's general cores (no timed "
                         "encode, no timing-core lock) unless --timed-fast-loop")
+    p.add_argument("--long-window", action="store_true",
+                   help="--fast-loop on the long set, each arm at both key shares (1/150 on "
+                        "600 frames, 1/300 on 900), judged on that window, with a key report "
+                        "(longwindow.py): key and rate-control ideas; ranking only")
     p.add_argument("--timed-fast-loop", action="store_true",
                    help="--fast-loop with timed encodes: on the PC's timing cores with --local, "
                         "else on the paid chips")
@@ -1511,12 +1621,15 @@ def main(argv: list[str] | None = None) -> None:
     add_local_arguments(judge_p)  # --local itself is read from the runs
     sub.add_parser("select")
     sub.add_parser("select-wide")
+    sub.add_parser("select-long")
     sub.add_parser("clips")
     a = ap.parse_args(argv)
     if a.step == "select":
         write_set()
     elif a.step == "select-wide":
         write_wide_sets()
+    elif a.step == "select-long":
+        write_long_set()
     elif a.step == "clips":
         make_clips()
     else:

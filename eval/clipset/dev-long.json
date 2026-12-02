@@ -1,0 +1,138 @@
+{
+ "name": "dev-long",
+ "_comment": "The long-window fast loop's fixed set (tools/bench/devscreen.py select-long, longwindow.py): from the dev pool, one clip per family, none of the DEV set's families, never a sealed or held-out clip.",
+ "clips": [
+  {
+   "name": "pool_meva_bus_g506",
+   "width": 644,
+   "height": 360,
+   "fps": 30.0,
+   "source_kbps": 1632.0,
+   "content_class": "static",
+   "frames_available": 900,
+   "family": "2018-03-07.17-00-00.17-05-00.bus.g506.r13",
+   "grade": "A"
+  },
+  {
+   "name": "pool_meva_hospital_g301",
+   "width": 640,
+   "height": 360,
+   "fps": 30.0,
+   "source_kbps": 1117.3,
+   "content_class": "static",
+   "frames_available": 900,
+   "family": "2018-03-11.11-40-08.11-45-08.hospital.g301.r13",
+   "grade": "A"
+  },
+  {
+   "name": "pool_otw_homes_00004",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8046.2,
+   "content_class": "static",
+   "frames_available": 900,
+   "family": "00004",
+   "grade": "A"
+  },
+  {
+   "name": "pool_otw_homes_00168",
+   "width": 1080,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 6808.4,
+   "content_class": "static",
+   "frames_available": 900,
+   "family": "00168",
+   "grade": "A"
+  },
+  {
+   "name": "pool_wildtrack_cam1",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8068.2,
+   "content_class": "crowd",
+   "frames_available": 900,
+   "family": "wt-cam-01",
+   "grade": "A"
+  },
+  {
+   "name": "pool_wildtrack_cam3",
+   "width": 1280,
+   "height": 720,
+   "fps": 30.0,
+   "source_kbps": 8067.8,
+   "content_class": "crowd",
+   "frames_available": 900,
+   "family": "wt-cam-03",
+   "grade": "A"
+  },
+  {
+   "name": "pool_chad_1_093",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 8046.3,
+   "content_class": "crowd",
+   "frames_available": 900,
+   "family": "1_093_1",
+   "grade": "A"
+  },
+  {
+   "name": "pool_lowlight_bdd100_bdd_00cee0e0_5e25daa7",
+   "width": 640,
+   "height": 360,
+   "fps": 29.97,
+   "source_kbps": 1071.0,
+   "content_class": "lowlight",
+   "frames_available": 900,
+   "family": "00cee0e0-5e25daa7",
+   "grade": "B"
+  },
+  {
+   "name": "pool_lowlight_bdd100_bdd_00db9030_5102ed41",
+   "width": 640,
+   "height": 360,
+   "fps": 29.97,
+   "source_kbps": 1217.4,
+   "content_class": "lowlight",
+   "frames_available": 900,
+   "family": "00db9030-5102ed41",
+   "grade": "B"
+  },
+  {
+   "name": "pool_external_bdd_night_new_720p_360p",
+   "width": 640,
+   "height": 360,
+   "fps": 29.97,
+   "source_kbps": 1225.5,
+   "content_class": "lowlight",
+   "frames_available": 900,
+   "family": "00d15d58-9197cde5",
+   "grade": "B"
+  },
+  {
+   "name": "long_pan_bdd_00c12bd0",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 5784.6,
+   "content_class": "pan",
+   "frames_available": 900,
+   "family": "00c12bd0-bb46e479",
+   "grade": "A"
+  },
+  {
+   "name": "pool_pan_bdd100_bdd_00d7268f_fd4487be",
+   "width": 1280,
+   "height": 720,
+   "fps": 29.97,
+   "source_kbps": 4693.6,
+   "content_class": "pan",
+   "frames_available": 900,
+   "family": "00d7268f-fd4487be",
+   "grade": "A"
+  }
+ ]
+}

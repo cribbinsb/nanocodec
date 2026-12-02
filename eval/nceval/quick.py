@@ -3,7 +3,7 @@
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
-        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop]] [--json OUT]
+        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop] [--long-window]] [--json OUT]
         [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
@@ -34,6 +34,11 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     PC's general cores, never a timing core and never under the timing lock; it
     is free and labelled "CPU = instructions". `--timed-fast-loop` times it instead (with
     `--local` on the timing cores, else on the paid chips).
+  - `--fast-loop --long-window` (tools/bench/longwindow.py) ranks key and rate-control ideas on
+    long windows: the fixed long set, each arm at both key shares (1/150 on 600 frames, 1/300
+    on 900), judged on that window, with a key report (first and periodic keys' bytes and
+    quality from the same points' every-frame scores). The one way to measure long windows: a
+    private window scorer is forbidden (owner, 2026-12-02). Ranking only.
   - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
     chips) runs the same draw, plan, scoring and rule with one series, `pc`: every encode timed
     on this PC's reserved timing cores, scored on its GPU, and a matched subset's perf
@@ -73,6 +78,9 @@ LEVEL, FAST_LOOP_LEVEL = "devscreen", "devscreen-fastloop"
 LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL = "devscreen-local", "devscreen-local-fastloop"
 #: The instruction fast loop's rows (CPU = instructions, ranking only).
 INSTRUCTION_FAST_LOOP_LEVEL = "devscreen-local-fastloop-instr"
+#: A long-window fast loop's rows (one per key share; tools/bench/longwindow.py): its level is
+#: the fast loop's with this suffix, its draw the long set and the share.
+LONG_WINDOW_SUFFIX = "-long"
 INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: perf instructions:u of every "
                        "encode over the ladder on the PC (ranking only, never an adoption)")
 #: The screen's verdicts (nceval.adoption's).
@@ -146,12 +154,16 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
         if arm.get("cpu_measure") == "instructions":  # devscreen.CPU_INSTRUCTIONS
             cpu["x86_how"] = INSTRUCTION_CPU_HOW
             levels = (None, INSTRUCTION_FAST_LOOP_LEVEL)
+        level = levels[0] if draw else levels[1]
+        draw_name = f"adoption:{draw['seed']}" if draw else "dev-screen"
+        if arm.get("key_period"):  # tools/bench/longwindow.py
+            level += LONG_WINDOW_SUFFIX
+            draw_name = f"dev-long:1/{arm['key_period']}"
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),
             overrides=levers.pairs_to_dict(arm["params"]), rate="cbr",
-            level=levels[0] if draw else levels[1],
-            draw=f"adoption:{draw['seed']}" if draw else "dev-screen", n=quality["clips"],
+            level=level, draw=draw_name, n=quality["clips"],
             j=quality["dj_pct"],
             guards=[f"look: {f['clip']} dJ {f['dj_pct']:+.1f} %" for f in flags] if draw
             else None,

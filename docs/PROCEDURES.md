@@ -1200,6 +1200,8 @@ a small configuration, and is the one adoption path:
 #    free, on the PC's general cores: no timing-core queue)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --fast-loop \
     [--instruction-workers 8] [--timed-fast-loop [--local]]
+# 1b. key and rate-control ideas on long windows (the fixed long set, both key shares)
+python3 -m nceval.quick --codec av1 --preset medium --param rate.x=1 --fast-loop --long-window
 # 2. adoption: the day's draw, 16 clips then 48 more (--key-size for a key-frame-size change)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--key-size] \
@@ -1211,6 +1213,25 @@ python3 -m nceval.adoption              # the rule's false accepts and power (no
 python3 tools/bench/devpool.py status | plan | stop --series c8i
 ```
 
+- **Long windows (`--fast-loop --long-window`, tools/bench/longwindow.py; owner, 2026-12-02:
+  nothing makes up its own measurement).** The one way to measure key frames, periodic keys
+  and rate control over long windows. It is the instruction fast loop on the fixed long set
+  (`eval/clipset/dev-long.json`, 12 clips of 900+ frames: static 4, crowd 3, lowlight 3,
+  pan 2; one per family, none of the DEV set's, never sealed; `devscreen.py select-long`
+  rewrites it). Each arm runs at both key shares ("Key shares"): 1 key in 150 on 600 frames
+  and 1 in 300 on 900, each source's window its own raw clip (`<clip>-w600`, `-w900`). Each
+  share is judged on that window alone (BD-J of PSNR-YUV, VMAF v1 and MS-SSIM, every frame
+  scored by score.py), CPU = instructions. The change ranks LONG WINDOW BETTER only when it
+  wins at both shares, with the shares' mean beside it. A key report per share comes from the
+  same points' stored per-frame scores and frame sizes: the first key's bytes as a share of
+  the 1 s buffer, the periodic keys' bytes ratio and the PSNR-YUV and VMAF v1 change at the
+  first and periodic keys. It describes and never ranks. Ledger rows have level
+  `devscreen-local-fastloop-instr-long` and draw `dev-long:1/150` or `dev-long:1/300`. This
+  is ranking only; adoption is the sized screen, whose draw codes the 600-frame window on its
+  long clips. Private window scripts with their own encode loop or scorer are forbidden
+  (2026-12-02: one sampled MS-SSIM on every 8th frame and coded sealed history clips).
+  Expect about 2.5 times a fast-loop arm per share (LONG_WINDOW_COST). The first call
+  makes the 24 raw clips (about 8 GB, kept with the DEV clips).
 - **Monotone presets (owner, 2026-11-29).** A feature's on/off pattern across a codec's
   presets is monotone along the speed ladder, never a checkerboard. Screen each change at the
   two end rungs of the range that can use it and at medium, each on its accepted state. All
@@ -2062,6 +2083,9 @@ how much quality/cpu to put into the key ... at a minimum we must consider at le
   not a share: the first key follows other rate-control rules (`rate.key_level_finer`
   acts only on periodic keys and was inert there). The first key stays in the window,
   not scored apart.
+- **Ranking on long windows:** `python3 -m nceval.quick --fast-loop --long-window` measures
+  both shares on the fixed long set ("Three-stage checks": Long windows). Never use a private
+  window scorer.
 - **Where:** the long-window L3 (`nceval.screen --final-frames`, `nceval.levels
   final-check`, `nceval.train`'s final check) and `nceval.quick`'s probe measure every
   share. L1, L2 and the 150 f L3 stay one-key rankers; their CPU charge is the 1/150
