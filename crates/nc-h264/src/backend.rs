@@ -1129,6 +1129,19 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("layers.adaptive_max_static", 0.68),
     ("layers.adaptive_max_camera_jitter", 2.0),
     ("layers.adaptive_max_noise_residual", 1.8),
+    // Disposable frames (the top layer) run Fast's cheap settings
+    // (2026-12-02, the Fast rungs' overlay carried up the ladder): half-sample
+    // vectors, a narrower full-pel window, intra only past variance 1024 and
+    // a wider luma zero bound. nceval.quick --local, draw 2026-12-02, 62
+    // clips: IMPROVES THE FRONT, dJ -0.10 %, dCPU -0.47 %, score -0.20
+    // [-0.40, -0.01] (instructions -1.26 % on the CPU check). Slow and Slower
+    // did not improve (16 clips: Slow dJ +0.21 %, dCPU -1.06 %, score +0.11;
+    // Slower dJ +0.25 %, dCPU -1.22 %, score +0.23): they pin the base values.
+    ("decision.nonbase_disposable_only", 1.0),
+    ("nonbase.decision.subpel_half_only", 1.0),
+    ("nonbase.analysis.window_half_width", 1.0),
+    ("nonbase.decision.intra_gate_variance", 1024.0),
+    ("nonbase.h264.inter_zero_luma_scale", 3.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still
     // scenes), with the key reserve sized by the last key and the still
