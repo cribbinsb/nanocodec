@@ -114,8 +114,12 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let referenced = self.feedback.coded(index, (key, recovery), &references);
         if let (true, Some(a)) = (cut, analyzer) {
+            // A frame read in place whose input the analyzer did not keep
+            // (planned as disposable) becomes a reference searched against:
+            // copy it now. Against the reconstruction nothing is searched.
             if let Some(frame) = raw_direct
-                && schedule.planned.link().refresh.is_empty()
+                && a.reference_source() == nc_analysis::ReferenceSource::Source
+                && !a.retains_input(schedule.planned.link())
             {
                 crate::input::write_raw(&self.dsp, &frame, a.current_frame_mut());
             }

@@ -555,9 +555,8 @@ impl<B: CodecBackend> Encoder<B> {
                 self.layer.width.next_multiple_of(64),
                 self.layer.height.next_multiple_of(64),
             );
-            let mut raw_fetch = raw_direct.map(|frame| {
-                SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave)
-            });
+            let mut raw_fetch = raw_direct
+                .map(|frame| SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave));
             self.pre_pass(
                 analyzer.as_mut(),
                 raw_fetch.as_mut(),

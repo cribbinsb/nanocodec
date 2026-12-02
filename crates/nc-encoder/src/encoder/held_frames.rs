@@ -65,7 +65,9 @@ impl<B: CodecBackend> Encoder<B> {
         let repeat = match raw {
             Some(frame) => {
                 let deinterleave =
-                    move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                    move |uv: &PlaneView<'_>,
+                          u: &mut PlaneViewMut<'_>,
+                          v: &mut PlaneViewMut<'_>| {
                         dsp.deinterleave_uv(uv, u, v);
                     };
                 let analysis_size = (width.next_multiple_of(64), height.next_multiple_of(64));

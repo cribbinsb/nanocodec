@@ -567,7 +567,12 @@ pub fn analyze(
     let mut pass = PrePass::new(size, noise_sigma, stat_rows, source_change.is_some());
     let rows = pass.rows();
     let half = half_level.as_mut().map(|(plane, d)| (&mut **plane, *d));
-    pass.run_to(dsp, (&mut fetch, prev, source_change.as_mut(), None), rows, half);
+    pass.run_to(
+        dsp,
+        (&mut fetch, prev, source_change.as_mut(), None),
+        rows,
+        half,
+    );
     pass.finish(&mut fetch, source_change.as_mut())
 }
 
@@ -712,7 +717,9 @@ impl PrePass {
                 self.strip_changes(dsp, (&source, prev), strip, strips);
                 self.run_strip_rows(
                     dsp,
-                    &source.plane(PlaneIndex::Y).block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK),
+                    &source
+                        .plane(PlaneIndex::Y)
+                        .block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK),
                     prev,
                     strip,
                     source_change.as_deref_mut(),

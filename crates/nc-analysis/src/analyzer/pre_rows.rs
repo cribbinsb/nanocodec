@@ -8,8 +8,8 @@ use nc_common::{Picture, Source, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
 use super::{
-    Analyzer, ReferencePictures, SeedView, SourceFrame, Stage, StageTimer, motion_inputs,
-    replicate_edges, timed,
+    Analyzer, ReferencePictures, SeedView, SourceFrame, Stage, StageTimer,
+    frame_motion::motion_inputs, replicate_edges, timed,
 };
 use crate::effort::MotionEffort;
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};

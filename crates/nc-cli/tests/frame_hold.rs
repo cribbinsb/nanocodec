@@ -16,7 +16,7 @@
 //! Repeat frames (`hold.code_skip`): a held frame is coded instead as a
 //! copy of the frame before it, so every input gives a unit, and each such
 //! unit reconstructs exactly the picture before it.
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
     StreamSignal, TimingSignal,
@@ -183,11 +183,14 @@ fn permuted_input(index: usize, alternating: bool) -> Picture {
 }
 
 /// Inputs held of 16 [`permuted_input`]s at fixed QP with `layers` temporal
-/// layers, matching against the reconstruction or the source.
+/// layers, matching against the reconstruction or the source, handed over as
+/// pictures or (`raw`) as caller frames read in place (`encode_raw_at`, whose
+/// analysis reads the frame by fetch rather than from its own copy).
 fn held_of_permuted<B: CodecBackend>(
     codec: Codec,
     (layers, recon_reference): (u8, bool),
     alternating: bool,
+    raw: bool,
 ) -> usize {
     const INPUTS: usize = 16;
     let mut params = ParamOverrides::default();
@@ -217,10 +220,15 @@ fn held_of_permuted<B: CodecBackend>(
     (0..INPUTS)
         .filter(|&index| {
             let time = index as i64 * FRAME_US;
-            encoder
-                .encode_at(&permuted_input(index, alternating), time)
-                .metadata
-                .held
+            let input = permuted_input(index, alternating);
+            let frame = if raw {
+                encoder
+                    .encode_raw_at(&RawFrame::from_picture(&input), time)
+                    .unwrap()
+            } else {
+                encoder.encode_at(&input, time)
+            };
+            frame.metadata.held
         })
         .count()
 }
@@ -235,33 +243,34 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
     // 16 identical inputs: the first is coded, the first repeat too (only a
     // recurring repeat is held), every later one held.
     const HELD_REPEATS: usize = 14;
-    for setup in [(1, true), (1, false), (2, false), (3, false)] {
-        assert_eq!(
-            held_of_permuted::<nc_av1::Av1Backend>(Codec::Av1, setup, true),
-            0,
-            "AV1 {setup:?}"
-        );
-        assert_eq!(
-            held_of_permuted::<nc_av1::Av1Backend>(Codec::Av1, setup, false),
-            HELD_REPEATS,
-            "AV1 {setup:?} repeats"
-        );
-    }
-    for setup in [(1, false), (2, false)] {
-        assert_eq!(
-            held_of_permuted::<nc_h264::H264Backend>(Codec::H264, setup, true),
-            0,
-            "H.264 {setup:?}"
-        );
-        assert_eq!(
-            held_of_permuted::<nc_h264::H264Backend>(Codec::H264, setup, false),
-            HELD_REPEATS,
-            "H.264 {setup:?} repeats"
-        );
+    for raw in [false, true] {
+        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+            assert_eq!(
+                held_of_permuted::<nc_av1::Av1Backend>(Codec::Av1, setup, true, raw),
+                0,
+                "AV1 {setup:?} raw {raw}"
+            );
+            assert_eq!(
+                held_of_permuted::<nc_av1::Av1Backend>(Codec::Av1, setup, false, raw),
+                HELD_REPEATS,
+                "AV1 {setup:?} raw {raw} repeats"
+            );
+        }
+        for setup in [(1, false), (2, false)] {
+            assert_eq!(
+                held_of_permuted::<nc_h264::H264Backend>(Codec::H264, setup, true, raw),
+                0,
+                "H.264 {setup:?} raw {raw}"
+            );
+            assert_eq!(
+                held_of_permuted::<nc_h264::H264Backend>(Codec::H264, setup, false, raw),
+                HELD_REPEATS,
+                "H.264 {setup:?} raw {raw} repeats"
+            );
+        }
     }
 }
 
-/// Luma PSNR of `recon` against `source`.
 fn luma_psnr(source: &Picture, recon: &Picture) -> f64 {
     let (a, b) = (
         source.plane(PlaneIndex::Y).view(),

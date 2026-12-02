@@ -44,7 +44,7 @@
 //! and happens later, against reconstructed references. Live camera input
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
-use nc_common::{Plane, PlaneView, SourceFetch, SourcePlane};
+use nc_common::{Plane, PlaneView, SourcePlane};
 use nc_dsp::{
     BlockSize, Dsp, GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows,
     prefetch_block,
@@ -60,7 +60,7 @@ use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
 mod row_search;
-pub use row_search::RowSearch;
+pub use row_search::{RowSearch, search, search_fetch};
 
 /// Superblock edge, luma samples.
 pub const SB: usize = 64;
@@ -467,41 +467,6 @@ pub struct MotionInputs<'a> {
     pub noise_sigma: f32,
 }
 
-/// Search every SB of the frame.
-#[must_use]
-pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
-    let mut rows = RowSearch::new(inputs.size.0, inputs.size.1, level1_enabled(inputs));
-    while !rows.is_done() {
-        rows.search_row(dsp, inputs, effort);
-    }
-    rows.finish()
-}
-
-/// [`search`] fetching each SB row's current luma from `cur`.
-#[must_use]
-pub fn search_fetch(
-    dsp: &Dsp,
-    cur: &mut SourceFetch<'_>,
-    inputs: &MotionInputs<'_>,
-    effort: &mut MotionEffort,
-) -> MotionFields {
-    let (width, height) = inputs.size;
-    let coded = (width.next_multiple_of(SB), height.next_multiple_of(SB));
-    let mut rows = RowSearch::new(width, height, level1_enabled(inputs));
-    let mut sb_row = 0;
-    while !rows.is_done() {
-        let y0 = sb_row * SB;
-        let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
-        let row_inputs = MotionInputs {
-            cur: SourcePlane::from_area(luma, (0, y0), coded.0, coded.1),
-            ..*inputs
-        };
-        rows.search_row(dsp, &row_inputs, effort);
-        sb_row += 1;
-    }
-    rows.finish()
-}
-
 /// Whether this frame runs HME level 1: always when configured without a
 /// variance limit; otherwise only on frames whose mean 8x8 luma variance is
 /// below it (SVT M12 runs level 1 on low-variance frames only).
@@ -530,13 +495,22 @@ impl<'a> Level<'a> {
         }
     }
 
+    /// A level whose current plane is a bordered `cur`: its size is the
+    /// plane's own (the HME block slides back inside it, `SbSearchContext::hme`),
+    /// and its samples reach into the border.
     fn from_plane(cur: &'a Plane, prev: &'a Plane) -> Self {
-        let w = cur.width() + cur.border_x();
-        let h = cur.height() + cur.border_y();
         let view = cur
-            .region(0, 0, w, h)
+            .region(
+                0,
+                0,
+                cur.width() + cur.border_x(),
+                cur.height() + cur.border_y(),
+            )
             .expect("bordered plane covers its extended size");
-        Self::new(SourcePlane::from_area(view, (0, 0), w, h), prev)
+        Self::new(
+            SourcePlane::from_area(view, (0, 0), cur.width(), cur.height()),
+            prev,
+        )
     }
 
     fn source(&self, x: isize, y: isize, size: usize) -> PlaneView<'a> {
