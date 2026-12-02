@@ -50,17 +50,11 @@ nc_encoder::param_group! {
             "vvc.angular_step for intra CUs in P frames",
         rd_candidates: 0.0, [0.0, 16.0],
             "full-RD directions per key-frame intra leaf: the cheapest this many by the SATD proxy among the core modes and the angular shortlist (0: all of them): lower is faster",
-        rd_proxy_margin: 0.0, [0.0, 2000.0],
-            "full-RD directions per key-frame intra leaf are only those whose SATD proxy is within this many ‰ of the cheapest (0: no margin, every shortlisted direction): lower is faster",
-        inter_rd_candidates: 0.0, [0.0, 16.0],
-            "vvc.rd_candidates for intra CUs in P frames",
         // Off until screened (docs/handoff/vvc.md "Intra multi-type tree").
         shape_inherited_modes: 0.0, [0.0, 4.0],
             "key pictures with vvc.intra_mtt: a shape's part searches planar, DC, its MPMs and this many best directions of the square leaf it splits, instead of the angular sweep (0: the full search): lower is faster",
-        shape_rd_candidates: 0.0, [0.0, 16.0],
-            "with vvc.shape_inherited_modes, full-RD directions per shape part: the cheapest this many by the SATD proxy (0: all of them): lower is faster",
         split_inherited_modes: 0.0, [0.0, 4.0],
-            "key pictures, under the key RD partition search: a quadrant of a square leaf searched just before searches planar, DC, its MPMs and this many best directions of that leaf, with vvc.shape_rd_candidates of them in full RD, instead of the angular sweep (0: the full search): lower is faster",
+            "key pictures, under the key RD partition search: a quadrant of a square leaf searched just before searches planar, DC, its MPMs and this many best directions of that leaf, all in full RD, instead of the angular sweep (0: the full search): lower is faster",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
         inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
@@ -132,8 +126,6 @@ nc_encoder::param_group! {
         // -3.9 / -4.0 / -1.4%, 2 -3.4 / -3.2 / -1.3%. Default 2 (`DEFAULT_PARAMS`).
         coarse_rd_candidates: 0.0, [0.0, 10.0],
             "with vvc.coarse_inter_intra, full RD only for this many of the core modes and MPMs, the cheapest by the SATD proxy (HEVC Default codes its single cheapest; 0: all of them): lower is faster, coarser intra",
-        inter_intra_estimated_only: 0.0, [0.0, 1.0],
-            "with vvc.coarse_inter_intra, 1 codes P-frame intra CUs outside intra-dense pictures with DC (chroma derived) where DC intra beat inter outright, keeping the coarse search for those the engine's directional estimate chose: faster, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs outside intra-dense pictures with DC and the derived chroma direction, without a search (HEVC's hevc.inter_intra_dc_only; overrides vvc.coarse_inter_intra): faster, coarser intra",
         // 0.3: see `inter_intra` (worst frames 56-99% intra, crowd and
@@ -162,19 +154,6 @@ nc_encoder::param_group! {
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
-        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
-        // chroma offset fades out at fine quantisers, where it cost the
-        // direct loop at high rates. VVC folds it into the SPS table, by
-        // luma QP. Off (0): not adopted, 2026-11-28,
-        // VVC Medium +2 with -3 over 26..34: loop -1.6 % BD at 4-9 Mbit/s,
-        // but pool quick L1 J +0.77 % (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 9).
-        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
-            "extra chroma QP offset folded into the SPS chroma QP table, reached at vvc.chroma_qp_offset_coarse_end, ramped linearly from zero at vvc.chroma_qp_offset_coarse_start (by luma QP; 0 off): with vvc.chroma_qp_offset 2, chroma follows luma at fine QPs",
-        chroma_qp_offset_coarse_start: 26.0, [0.0, 63.0],
-            "luma QP at which vvc.chroma_qp_offset_coarse starts to apply",
-        chroma_qp_offset_coarse_end: 34.0, [1.0, 63.0],
-            "luma QP from which the whole vvc.chroma_qp_offset_coarse applies",
         trial_full_intra: 0.0, [0.0, 1.0],
             "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
@@ -212,8 +191,6 @@ nc_encoder::param_group! {
             "with vvc.amvr_search, the coarse vectors are searched only where the vector's quarter-sample AMVP difference (from the nearer predictor) is at least this many whole samples long (|x| + |y|): 0 searches every AMVP CU, higher skips short differences, where a coarser precision saves few bits, faster",
         pairwise_merge_sure_ratio: 0.0, [0.0, 1.0],
             "with vvc.pairwise_merge_check, an off-grid merge candidate whose SATD cost is at most this fraction of the engine vector's is taken without the luma rate-distortion check; 0 always checks: higher is faster",
-        early_merge_lambdas: 0.0, [0.0, 1.0],
-            "P-picture leaves whose first merge candidate is the planner's whole-sample vector with SSE per sample at most this many lambdas take it without the engine's ranking (HEVC Fast's hevc.early_merge_lambdas): 0 off, higher is faster",
         // Default off until screened (docs/handoff/vvc.md "vvc-mts").
         mts: 0.0, [0.0, 1.0],
             "1 enables multiple transform selection (sps_mts_enabled_flag): luma may use DST-VII and DCT-VIII as well as the DCT-II; intra sub-partitions then use them implicitly by size: sharper residuals, more transform work",
@@ -287,19 +264,9 @@ const DEFAULT_CTU_SIZE: f32 = 64.;
 /// longer part of the adoption rule.
 const CHROMA_QP_OFFSET: f32 = -3.;
 
-/// The SPS chroma QP table of `vvc.chroma_qp_offset` and its ramp.
+/// The SPS chroma QP table of `vvc.chroma_qp_offset`.
 fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
-    let ramp = nc_encoder::ChromaRamp {
-        base: params.chroma_qp_offset,
-        extra: params.chroma_qp_offset_coarse,
-        start: params.chroma_qp_offset_coarse_start,
-        end: params.chroma_qp_offset_coarse_end,
-    };
-    if ramp.is_ramped() {
-        ChromaQpTable::hevc_ramped(ramp)
-    } else {
-        ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
-    }
+    ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
 }
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
@@ -481,9 +448,9 @@ pub struct VvcBackend {
     repeat_block: Option<(usize, usize)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
-    /// Key shapes' parts (`vvc.shape_inherited_modes`, `_rd_candidates`):
-    /// directions inherited from the square leaf (0: the full search).
-    shape_modes: (usize, usize),
+    /// Key shapes' parts (`vvc.shape_inherited_modes`): directions
+    /// inherited from the square leaf (0: the full search).
+    shape_modes: usize,
     /// Key quadrants of a searched leaf (`vvc.split_inherited_modes`).
     split_modes: usize,
     /// The last searched square key leaf of each size (8 to 64) and its
@@ -512,8 +479,6 @@ pub struct VvcBackend {
     /// `vvc.amvr_search_min_mvd`: the AMVP difference length (whole
     /// samples) from which the coarse precisions are searched.
     amvr_search_min_mvd: f32,
-    /// `vvc.early_merge_lambdas` (`CodecBackend::prefer_cached_inter`).
-    early_merge_lambdas: f32,
     /// How dependent quantisation searches (`vvc.dep_quant_*`).
     dep_quant_search: crate::dep_quant::Settings,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -643,7 +608,7 @@ impl VvcParams {
 
     /// The direction search of key-frame intra leaves; the shared staged
     /// cut of `overrides` (`decision.intra_stage_*`), where on, in place of
-    /// `vvc.rd_candidates` and `vvc.rd_proxy_margin`.
+    /// `vvc.rd_candidates`.
     fn key_intra_search(
         &self,
         overrides: &nc_encoder::ParamOverrides,
@@ -652,7 +617,7 @@ impl VvcParams {
         let (rd_candidates, rd_margin) = if stage.is_active() {
             (stage.keep(), stage.band_permille())
         } else {
-            (self.rd_candidates.round() as usize, self.rd_proxy_margin)
+            (self.rd_candidates.round() as usize, 0.0)
         };
         crate::intra::DirectionSearch::Ranked {
             angular_candidates: self.angular_candidates.round() as usize,
@@ -665,13 +630,13 @@ impl VvcParams {
     /// The direction search of P-picture intra CUs: the ranked search, and
     /// outside intra-dense pictures the coarse one, if enabled; the shared
     /// staged cut of `overrides` (`decision.inter_intra_stage_*`), where on, in
-    /// place of `vvc.inter_rd_candidates`.
+    /// place of a full RD of every shortlisted direction.
     fn inter_intra_search(&self, overrides: &nc_encoder::ParamOverrides) -> InterIntraSearch {
         let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(false);
         let (rd_candidates, rd_margin) = if stage.is_active() {
             (stage.keep(), stage.band_permille())
         } else {
-            (self.inter_rd_candidates.round() as usize, 0.0)
+            (0, 0.0)
         };
         InterIntraSearch::new(
             crate::intra::DirectionSearch::Ranked {
@@ -690,7 +655,6 @@ impl VvcParams {
                 None
             },
             self.coarse_intra_dense_share,
-            self.inter_intra_estimated_only >= 0.5,
         )
     }
 }

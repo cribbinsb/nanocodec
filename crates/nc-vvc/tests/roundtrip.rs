@@ -498,7 +498,6 @@ fn intra_multi_type_tree_streams_reconstruct_exactly() {
             c.params.set("planner.key_shape_ratio", ratio);
             if cheap {
                 c.params.set("vvc.shape_inherited_modes", 2.);
-                c.params.set("vvc.shape_rd_candidates", 3.);
                 c.params.set("vvc.split_inherited_modes", 2.);
                 c.params.set("planner.key_rd_shape_gradient", 1.);
             }

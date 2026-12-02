@@ -712,13 +712,9 @@ pub(crate) enum DirectionSearch {
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
     /// A key shape's part (`vvc.shape_inherited_modes`): planar, DC, the
-    /// part's MPMs and the best `modes` of the square leaf it splits,
-    /// without the angular sweep; with a non-zero `rd_candidates`, only that
-    /// many of them, the cheapest by the SATD proxy, get full RD.
-    Inherited {
-        modes: InheritedModes,
-        rd_candidates: usize,
-    },
+    /// part's MPMs and the best modes of the square leaf it splits, all in
+    /// full RD, without the angular sweep.
+    Inherited(InheritedModes),
 }
 
 /// The most directions a key leaf hands to the parts of its shapes.
@@ -1043,17 +1039,14 @@ fn rd_directions(
                 |m| proxy.cost(m, contexts, candidates),
             );
         }
-        DirectionSearch::Inherited {
-            modes: inherited,
-            rd_candidates,
-        } => {
+        DirectionSearch::Inherited(inherited) => {
             let mut modes = vec![PLANAR, DC];
             for &m in inherited.as_slice().iter().chain(&candidates) {
                 if !modes.contains(&m) {
                     modes.push(m);
                 }
             }
-            (modes, rd_candidates)
+            return modes;
         }
         DirectionSearch::CoreAndMpm { rd_candidates } => {
             let mut modes = CORE_MODES.to_vec();

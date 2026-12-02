@@ -18,7 +18,6 @@ vvc.key_qp_offset_delta int
 vvc.rd_candidates int
 vvc.coarse_rd_candidates int
 vvc.angular_candidates int
-vvc.rd_proxy_margin
 vvc.pre_transform_zero_scale
 vvc.shave_gap int
 vvc.sao_luma_lambda_scale

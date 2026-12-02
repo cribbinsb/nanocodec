@@ -191,10 +191,7 @@ impl CodecBackend for VvcBackend {
             filter_usage: None,
             repeat_block: None,
             key_intra_search: params.key_intra_search(&config.params),
-            shape_modes: (
-                params.shape_inherited_modes.round() as usize,
-                params.shape_rd_candidates.round() as usize,
-            ),
+            shape_modes: params.shape_inherited_modes.round() as usize,
             leaf_modes: [None; LEAF_SIZES],
             split_modes: params.split_inherited_modes.round() as usize,
             inter_intra_search: params.inter_intra_search(&config.params),
@@ -219,7 +216,6 @@ impl CodecBackend for VvcBackend {
             pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
             amvr_precisions: crate::motion::Amvr::searched(params.amvr_search.round() as u8),
             amvr_search_min_mvd: params.amvr_search_min_mvd,
-            early_merge_lambdas: params.early_merge_lambdas,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             final_screen: final_cost::ScreenedIntra::default(),
@@ -525,34 +521,6 @@ impl CodecBackend for VvcBackend {
             .merge
             .first_into(ref_idx)
             .and_then(Mv16::quarter)
-    }
-
-    /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
-    /// a leaf whose first merge candidate is the planner's whole-sample
-    /// vector and already predicts it within the threshold (SSE per sample
-    /// in λ) is coded with it, skipping the engine's candidate measurements,
-    /// sub-sample refinements and exact predictions. Such a block's residual
-    /// is about to quantise away, and merge index 0 is its cheapest vector
-    /// signalling, so another candidate rarely pays. VVC Default, Jetson
-    /// cycles (chart clips, 150 f, CBR 600) / L1 J (2026-11-14 draw): 0.03
-    /// -0.9% / +0.27% [-0.07, +0.67]; 0.1 failed L1 (J +2.7%, crowd and
-    /// low-light quality guards).
-    fn prefer_cached_inter(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        stats: nc_dsp::Variance,
-        lambda: f32,
-    ) -> bool {
-        self.early_merge_lambdas > 0.0
-            && self.inter
-            && mv.is_full_pel()
-            && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
-            && self
-                .cache_predictors(block)
-                .merge
-                .first_into(PRIMARY_REF_IDX)
-                == Some(Mv16::from_quarter(mv))
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {

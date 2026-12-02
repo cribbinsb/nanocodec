@@ -351,9 +351,8 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
   COST_CLIPS geometric mean): `vvc.chroma_rd_candidates` (full chroma RD only for the N
   cheapest by SATD; range 1-4) 2 -2.4%, 1 -3.8%; `vvc.isp_residual_gate` 1 (no ISP where
   the best whole-CU direction codes no luma residual) -0.7%; both (2 + 1) -3.1%. P frames
-  unchanged. Existing key levers with more headroom: `vvc.rd_candidates`,
-  `vvc.rd_proxy_margin` (cost-ratio cut of the RD list, VVenC's early termination),
-  `vvc.angular_step`, `vvc.angular_candidates`, `vvc.isp_modes`.
+  unchanged. Existing key levers with more headroom: `vvc.rd_candidates`
+  (`vvc.rd_proxy_margin` removed 2026-12-02, param purge round 2), `vvc.angular_step`, `vvc.angular_candidates`, `vvc.isp_modes`.
 - Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
   `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
 
@@ -640,7 +639,7 @@ the 600-frame window before they are trusted): `rate.first_key_boost_scale`
 QP cadence (`rate.cadence_startup_period` / `_base_boost` / `_frames`: 100 of
 150 frames), `rate.cadence_scale` per preset (H.264 Faster 1.15, VP9 Fast 1.3,
 AV1 1.4, the held VP9 Faster #4 at 1.7); key-frame quantiser offsets
-(`h264.keyframe_qp_offset`, `hevc.key_qp_offset_delta`, `av1/vp9.keyframe_step_permille`,
+(`h264.keyframe_qp_offset`, `hevc.key_qp_offset_delta` (removed 2026-12-02, param purge round 2), `av1/vp9.keyframe_step_permille`,
 `av2.key_dc_delta_q`, `av2.key_rounding_q7`, `av1.keyframe_rounding_q7`);
 key-frame trellis (`quant.trellis_key`, `vvc.trellis_key_lambda_scale`);
 key-frame quality arms (VVC `vvc.isp` and key chroma search, AV1

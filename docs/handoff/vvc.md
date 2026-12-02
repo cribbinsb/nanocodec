@@ -917,7 +917,7 @@ time to HEVC Default (51.0 / 121.0): 1.83x Jetson, 1.69x x86; to AV2 Default (31
   lookup per visit saved 0.01% of the encode, per-plane lazy QPs cost +1% of the walk.
 - Pairwise merge: `vvc.pairwise_merge_check` 0 (tuner).
 - Key picture: the coefficient pricing walk (469 M, 18%), the SATD proxy (433 M) and the RD of
-  4 candidates; levers `vvc.rd_candidates`, `rd_proxy_margin`, `chroma_rd_candidates`,
+  4 candidates; levers `vvc.rd_candidates`, `chroma_rd_candidates`,
   `isp_residual_gate` (tuner).
 - P-picture intra search on crowd: `block_mode` 11 M per P picture (8%), lever
   `vvc.inter_intra_dc_only` (tuner).
@@ -1028,7 +1028,7 @@ against the 1.3x bar. The structural list is exhausted; what remains:
   runs only on CTBs that may be filtered (candidates; on reuse pictures the previously
   filtered ones).
 - Lever values (tuner, tuning.md): P intra (`vvc.inter_intra_dc_only`,
-  `decision.intra_directional`), key search (`vvc.rd_candidates`, `rd_proxy_margin`,
+  `decision.intra_directional`), key search (`vvc.rd_candidates`,
   `angular_step`, `chroma_rd_candidates`, `isp_residual_gate`), ALF intervals.
 - Kernels (Astra): `vvc_intra` angular predict, the rectangular forward DCT, and
   deblocking (about +8 M per P frame over HEVC, mostly kernels).
@@ -3362,7 +3362,7 @@ Landed (6fe2e9c5 and after):
   P -7.6%, pulse 0.00 dB; long GOP no drift.
 - **Key-frame intra search** `vvc.angular_candidates` 3 / `vvc.angular_step`
   4: key -32%, TRAIN J full +0.1%, J_real -0.2%, pulse -0.03 dB.
-- `vvc.rd_candidates` / `vvc.inter_rd_candidates` (params; 0 = every
+- `vvc.rd_candidates` / `vvc.inter_rd_candidates` (the latter removed 2026-12-02, param purge round 2; 0 = every
   shortlisted direction): full RD only for the cheapest N by the proxy,
   core modes included. Bundle 4 (key) / 3 (P) was WORSE: proxy-6 J full
   +0.9%, worst-1% NEG guard +3.4 (bodycam_antare_0815 worst-1% NEG +12%,

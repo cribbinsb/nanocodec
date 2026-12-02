@@ -26,7 +26,7 @@
 //! (`decision.inter_intra_stage_*` for the latter): their intra blocks are
 //! of different kinds (a whole picture against a few repairs), and the
 //! codecs already count their candidates separately (AV2
-//! `av2.p_intra_rd_candidates`, VVC `vvc.inter_rd_candidates`). Measured:
+//! `av2.p_intra_rd_candidates`). Measured:
 //! VVC with a 30 % band on both was 1.3 % better on one-frame keys but
 //! 0.3 % worse over 150 frames.
 //!
@@ -88,7 +88,7 @@ pub struct IntraCut {
 impl IntraCut {
     /// A cut keeping at most `keep` candidates (0: all) within
     /// `band_permille` ‰ above the best (0: no band); for codecs that
-    /// register their own (VVC `vvc.rd_proxy_margin`).
+    /// register their own.
     #[must_use]
     pub fn new(keep: usize, band_permille: f32) -> Self {
         Self {
