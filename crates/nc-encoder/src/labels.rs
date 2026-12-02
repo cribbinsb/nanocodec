@@ -360,7 +360,22 @@ pub struct LeafLabel {
     /// Block predictions its leaf decision measured (`NodeLabel::positions`;
     /// saturating).
     pub positions: u16,
+    /// Whether pre-analysis marks every 8x8 cell of it static: the leaf was
+    /// offered to the static skip (inter frames only).
+    pub static_block: bool,
+    /// How the analysis motion search searched the superblock holding the
+    /// leaf's top-left sample: `nc_analysis::motion::SbSearch` as `u8`
+    /// (static 0, one position 1, window at zero 2, hierarchical 3), or
+    /// [`SEARCH_NONE`].
+    pub search: u8,
+    /// Whether its coding left the luma an exact copy of the primary
+    /// reference at the zero vector (`CodecBackend::copied_reference`;
+    /// false for codecs that do not report it).
+    pub copied: bool,
 }
+
+/// [`LeafLabel::search`]: no motion analysis (key frames, first frame).
+pub const SEARCH_NONE: u8 = u8::MAX;
 
 /// One frame's records.
 #[derive(Debug, Clone)]

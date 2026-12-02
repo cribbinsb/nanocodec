@@ -252,4 +252,7 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("mv", "<i2", [2], |r, _| r.mv),
     col!("qp_offset", "<i2", [], |r, _| r.qp_offset),
     col!("positions", "<u2", [], |r, _| r.positions),
+    col!("static_block", "|u1", [], |r, _| r.static_block),
+    col!("search", "|u1", [], |r, _| r.search),
+    col!("copied", "|u1", [], |r, _| r.copied),
 ];

@@ -113,6 +113,58 @@ Mean instructions fall on every rung; the cycle increases (AV1 Fast pan +1.15 %,
 AV1 Veryfast pan +0.79 %) are on clips where the instructions fall, within
 the code-layout spread `docs/handoff/avx512.md` measures (up to ~2 %).
 
+## Static blocks on disposable frames: where the work goes (2026-12-02)
+
+Question (from the absolute profile audit, `docs/analysis/absolute-profile-2026-12-02.md`):
+do motion search and mode decision run in full on static blocks, so that an exact early
+exit from the pre-pass's zero-vector SAD would save 39-54 % of T1 instructions?
+
+Measured with the label dump's per-leaf outcome columns (format 8: `leaf/static_block`,
+`leaf/search`, `leaf/copied`, beside `mode`, `skip`, `positions`;
+`docs/analysis/nn-dataset-schema.md`): 16 frames, the benchmark's CBR command at the
+800 kbps rung, `layers.count=2 layers.adaptive=0` (the audit's conditions), main
+`8ab0b8a41`. Area in 16x16 units per T1 frame (3,600 = the whole 720p frame).
+"Bypassed" = the analysis search's static path (zz SAD gate, no search).
+
+| codec@preset clip | static skip (no decision) | decided, pre-analysis static | decided, not static, ends copy/skip | of which in bypassed SBs | decided, coded | search positions | SB area bypassed |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| h264@veryfast vidyo4 | 2,083 | 0 | 546 | 370 | 970 | 5,622 | 2,276 |
+| h264@veryfast wildtrack | 2,912 | 1 | 454 | 279 | 233 | 3,576 | 3,000 |
+| av1@veryfast vidyo4 | 0 | 703 | 2,445 | 1,629 | 452 | 1,424 | 2,276 |
+| av1@veryfast wildtrack | 0 | 1,586 | 1,895 | 1,488 | 119 | 863 | 3,000 |
+| hevc@faster vidyo4 | 0 | 771 | 2,320 | 1,562 | 509 | 897 | 2,276 |
+
+Findings (measured):
+
+- **The analysis motion search already exits exactly on static superblocks:** 63 % (vidyo4)
+  and 83 % (wildtrack) of T1 area is in SBs on the static path, with no search. Search
+  cost sits in SBs that hold motion; the static-skip blocks inside searched SBs are 190
+  (vidyo4) and 194 (wildtrack) areas a frame on H.264.
+- **H.264 already skips mode decision on every block the exact static test admits:** 58 %
+  (vidyo4) and 81 % (wildtrack) of T1 area, 0 search positions, in skip runs. No block
+  pre-analysis marks static reaches the decision on T1 (0-1 areas). So the exact exit the
+  audit proposed exists on H.264; its average Ir/MB mixes these cheap blocks with the
+  1,516 (vidyo4) / 687 (wildtrack) decided MBs a frame.
+- **AV1 and HEVC take no static skips on these runs:** their static skip
+  (`av1.still_skip`, `hevc.still_skip`) is offered only to blocks the stillness detector
+  (`nc_analysis::still`, several frames static) marks, so 703-1,586 pre-analysis-static
+  areas a frame go through `choose_inter_mode`, and all end as zero-vector copies or skips;
+  their decisions measure only 22-33 search positions a frame (already limited to the
+  zero vector).
+- **The largest group on every codec is not provably static:** leaves pre-analysis does
+  not mark all-static (one 8x8 cell over its noise-aware bound) that are decided in full
+  and end as zero-vector copies or skips: 15 % (H.264 vidyo4) to 68 % (AV1 vidyo4) of T1
+  area, most of it inside SBs the analysis bypassed. A shortcut there changes streams.
+
+Conclusion: no exact early exit of the proposed kind is left to build: where the exact
+test proves a block static, H.264 and the analysis already exit, and on AV1/HEVC offering
+the static skip without the stillness gate changes streams (the backend's skip may differ
+from the decision's choice). The remaining waste is approximate-only: (a) AV1/HEVC static
+skip offered on pre-analysis static (not only still) blocks; (b) the static-skip offer
+extended to leaves in bypassed SBs. Both need a fast loop then a screen. Related records:
+`codec-zero-vector-skip-tests-read-analysis` (exact, slower), `h264-neighbour-skip` (quality
+loss), `static-skip-texture` (held).
+
 ## Non-exact candidates
 
 Three registered analysis levers carry the cheaper analysis other rungs

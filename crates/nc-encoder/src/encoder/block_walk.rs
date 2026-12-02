@@ -253,7 +253,7 @@ impl<B: CodecBackend> Encoder<B> {
                     self.replay.push(Step::Decide {
                         node: Node::of(node),
                     });
-                    return self.record_leaf_label(&node, None, (0, positions));
+                    return self.record_leaf_label(&node, None, Some(frame), (0, positions));
                 };
                 let picture = match chosen {
                     ReferenceChoice::Primary
@@ -283,7 +283,7 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         );
         self.record_coded_leaf(node, decision, inter.is_some());
-        self.record_leaf_label(&node, Some(&decision), (qp_offset, positions));
+        self.record_leaf_label(&node, Some(&decision), inter, (qp_offset, positions));
         self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
     }
 

@@ -7,11 +7,13 @@ use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{
     BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice,
 };
+use crate::decision::is_static;
 use crate::frame_role::FrameRole;
 use crate::labels::{FeatureInputs, FrameContext, LabelTool};
 use crate::params::{ParamOverrides, PlannerParams};
 use crate::partition::Block;
 use crate::partition_plan::Partition;
+use nc_analysis::motion::SB;
 use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -278,9 +280,26 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         decision: Option<&BlockDecision>,
+        inter: Option<&FrameInputs<'_>>,
         (qp_offset, positions): (i16, u64),
     ) {
+        if self.labels.is_none() {
+            return;
+        }
         let skip = decision.is_some() && self.backend.last_cu_skipped();
+        let copied = decision.is_some_and(|d| d.reference == ReferenceChoice::Primary)
+            && self.backend.copied_reference(node);
+        let static_block = inter
+            .and_then(|frame| frame.pre)
+            .is_some_and(|pre| is_static::<B>(pre, node));
+        let search = inter
+            .and_then(|frame| frame.motion)
+            .and_then(|motion| {
+                motion
+                    .sb
+                    .try_get((node.x / SB) as isize, (node.y / SB) as isize)
+            })
+            .map_or(crate::labels::SEARCH_NONE, |stats| stats.search as u8);
         let Some(labeller) = self.labels.as_mut() else {
             return;
         };
@@ -311,6 +330,9 @@ impl<B: CodecBackend> Encoder<B> {
             mv,
             qp_offset,
             positions: u16::try_from(measured).unwrap_or(u16::MAX),
+            static_block,
+            search,
+            copied,
         });
     }
 

@@ -1,4 +1,4 @@
-# nn dataset: shard schema (format version 7)
+# nn dataset: shard schema (format version 8)
 
 The labelled dataset that learned encoder models train and are judged on
 (nn-lead's per-superblock policy network, the probe agent's trial gate and
@@ -185,6 +185,9 @@ engine's state, so only the kept leaves remain).
 | mv | i2 [2] | vector into the primary reference (quarter samples) |
 | qp_offset | i2 | block quantizer offset |
 | positions | u2 | block predictions its leaf decision measured (`cand_positions` units; 0 on key frames and static skips) (v6) |
+| static_block | u1 | pre-analysis marks every 8x8 cell of it static: it was offered to the static skip (0 on key frames) (v8) |
+| search | u1 | the analysis motion search's path for the 64x64 superblock holding its top-left sample: 0 static bypass, 1 one position, 2 window at zero, 3 hierarchical, 255 none (key frames) (v8) |
+| copied | u1 | its coding left the luma an exact zero-vector copy of the primary reference, no luma residual (`CodecBackend::copied_reference`: H.264 and AV1 report it, others 0) (v8) |
 
 ### Medium's inter search
 
