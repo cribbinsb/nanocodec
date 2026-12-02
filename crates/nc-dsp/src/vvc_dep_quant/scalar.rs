@@ -1,7 +1,7 @@
 //! The scalar reference of the dependent-quantisation search
 //! ([`super`]): one path at a time.
 use super::{
-    Decision, NONE, SKIP, START, VVC_DQ_BIT, VVC_DQ_GROUP, VVC_DQ_MAX_POSITIONS,
+    Decision, NONE, SKIP, START, Step, VVC_DQ_BIT, VVC_DQ_GROUP, VVC_DQ_MAX_POSITIONS,
     VVC_DQ_RICE_VALUES, VvcDqBlock, VvcDqKind, VvcDqPosition, VvcDqRates, VvcDqScratch,
     vvc_dq_remainder_bits,
 };
@@ -74,17 +74,32 @@ impl Path {
 
 /// A level as the templates read it, in a byte: exact below 254, its parity
 /// (which the first-pass magnitude reads) kept above.
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn stored(level: u16) -> u8 {
     level.min(254 + (level & 1)) as u8
 }
 
 /// A neighbour's magnitude as the first pass knows it (`sumAbsPass1`).
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn pass_one(level: u16) -> u8 {
     level.min(PASS_ONE_LIMIT + (level & 1)) as u8
 }
 
 /// The Rice parameter of a template whose whole sum is `sum`, above a base
 /// of `base` per neighbour (§9.3.3.2 `locSumAbs`).
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn rice_parameter(sum: u8, base: u8) -> u8 {
     match sum.saturating_sub(5 * base).min(31) {
         0..=6 => 0,
@@ -95,7 +110,12 @@ pub(super) fn rice_parameter(sum: u8, base: u8) -> u8 {
 }
 
 /// Remainder bits from the table, or computed past it.
-fn remainder(rates: &VvcDqRates, value: u32, rice: u8) -> i32 {
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
+pub(super) fn remainder(rates: &VvcDqRates, value: u32, rice: u8) -> i32 {
     match rates.rice[usize::from(rice)].get(value as usize) {
         Some(&bits) => bits,
         None => vvc_dq_remainder_bits(value, u32::from(rice)),
@@ -106,19 +126,24 @@ fn remainder(rates: &VvcDqRates, value: u32, rice: u8) -> i32 {
 /// against zero, in cost units.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Candidate {
-    level: u16,
+    pub(super) level: u16,
     pub(super) distortion: i64,
 }
 
 /// A position's candidates: per quantiser (Q0, Q1), its even- and
 /// odd-level candidate (`None`: only the odd level 1, near zero).
 pub(super) struct Candidates {
-    even: [Option<Candidate>; 2],
+    pub(super) even: [Option<Candidate>; 2],
     pub(super) odd: [Candidate; 2],
 }
 
 impl Candidates {
     /// [`candidates`].
+    #[allow(
+        clippy::inline_always,
+        reason = "inline into ISA-enabled search loops"
+    )]
+    #[inline(always)]
     pub(super) fn of(magnitude: f32, scale: f32, max_level: u16) -> Self {
         candidates(magnitude, scale, max_level)
     }
@@ -127,7 +152,11 @@ impl Candidates {
 /// The candidates of a coefficient `magnitude` steps large: the two
 /// reconstruction indices of each quantiser around it (§8.7.3: index `2k`
 /// in Q0, `2k − 1` in Q1, each half a step), or near zero their level 1.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 fn candidates(magnitude: f32, scale: f32, max_level: u16) -> Candidates {
     // (m − r)² − m² = r (r − 2m): no cancellation of the large squares.
     let (magnitude, scale) = (f64::from(magnitude), f64::from(scale));
@@ -165,7 +194,11 @@ fn candidates(magnitude: f32, scale: f32, max_level: u16) -> Candidates {
 pub(super) type Decisions = [Decision; STATES];
 
 /// Offer a step of `cost` with `level` from `from` into state `to`.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn offer(decisions: &mut Decisions, to: usize, cost: i64, level: u16, from: i8) {
     let slot = &mut decisions[to];
     if cost < slot.cost {
@@ -212,7 +245,11 @@ fn check(
 
 /// Price the steps of the path whose [`Head`] is `path` (in `state`) at a
 /// position of `kind`.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn check_head(
     rates: &VvcDqRates,
     (path, state): (&Head, usize),
@@ -301,7 +338,11 @@ pub(super) fn check_head(
 /// Price a path that starts at this position (its last level: inferred
 /// significance, the level contexts' first set, a zero template), from
 /// state 0, at `last_bits` for its coordinates.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "inline into ISA-enabled search loops"
+)]
+#[inline(always)]
 pub(super) fn check_start(
     rates: &VvcDqRates,
     last_bits: i32,
@@ -504,7 +545,9 @@ pub fn vvc_dep_quant_scalar(
     scratch: &mut VvcDqScratch,
     levels: &mut [u16],
 ) -> Option<i64> {
-    let VvcDqScratch { trellis, buffers } = scratch;
+    let VvcDqScratch {
+        trellis, buffers, ..
+    } = scratch;
     let mut search = Search {
         block,
         rates,
@@ -513,6 +556,7 @@ pub fn vvc_dep_quant_scalar(
         skip: [Path::DEAD; STATES],
         generation: 0,
     };
+    let mut final_costs = [Decision::NONE.cost; STATES];
     for sp in (0..=block.first).rev() {
         let position = &block.positions[sp];
         std::mem::swap(&mut search.prev, &mut search.curr);
@@ -542,34 +586,39 @@ pub fn vvc_dep_quant_scalar(
                 }
             }
         }
-        trellis[sp][..STATES].copy_from_slice(&decisions);
+        let steps = decisions.map(Decision::step);
+        trellis[sp][..STATES].copy_from_slice(&steps);
         if sp > 0 {
             search.update(sp, &decisions, buffers);
             if inside == 0 {
-                trellis[sp][STATES..].copy_from_slice(&decisions);
+                trellis[sp][STATES..].copy_from_slice(&steps);
             }
             if position.kind == VvcDqKind::GroupStart {
                 std::mem::swap(&mut search.prev, &mut search.skip);
             }
+        } else {
+            final_costs = decisions.map(|d| d.cost);
         }
     }
-    backtrack(block, trellis, levels)
+    backtrack(block, trellis, final_costs, levels)
 }
 
 /// The levels of the cheapest final path into `levels`; its cost, or
 /// `None` when the all-zero block is cheaper.
 pub(super) fn backtrack(
     block: &VvcDqBlock<'_>,
-    trellis: &[[Decision; 8]],
+    trellis: &[[Step; 8]],
+    final_costs: [i64; STATES],
     levels: &mut [u16],
 ) -> Option<i64> {
     levels[..block.positions.len()].fill(0);
-    let (mut from, cost) = trellis[0][..STATES]
+    let (mut from, cost) = final_costs
         .iter()
+        .copied()
         .enumerate()
-        .filter(|(_, d)| d.cost < 0)
-        .min_by_key(|(_, d)| d.cost)
-        .map(|(state, d)| (state as i8, d.cost))?;
+        .filter(|&(_, c)| c < 0)
+        .min_by_key(|&(_, c)| c)
+        .map(|(state, c)| (state as i8, c))?;
     for (sp, row) in trellis.iter().enumerate() {
         let decision = row[from as usize];
         levels[usize::from(block.positions[sp].raster)] = decision.level;
