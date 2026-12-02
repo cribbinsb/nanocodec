@@ -724,9 +724,9 @@ pub(super) fn source_analyzer(
             .set_reference_source(analysis.reference_source())
             .ok()?;
     }
-    // Frame hold confirms a repeat against the last coded input
-    // (`hold.rs`, "Decision").
-    analyzer.set_last_input_kept(crate::hold::holds_frames(config));
+    // Frame hold confirms a repeat on the kept rows of the input before
+    // (`hold.rs`, "Decision"; `Analyzer::next_repeats_last`).
+    analyzer.set_repeat_test(crate::hold::holds_frames(config));
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_frame_sample(analysis.frame_sample());

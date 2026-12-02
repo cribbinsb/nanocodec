@@ -1,6 +1,6 @@
 //! The analyzer's state between frames: the source-change sample against
 //! the reconstruction (its period on short pictures, its layout across a
-//! resize) and the last input it keeps for an exact repeat test.
+//! resize) and the kept rows frame hold's exact repeat test reads.
 
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, NO_REFERENCE_PICTURES, NoTimer, ReferenceLink,
@@ -129,11 +129,11 @@ fn a_resize_to_another_shape_restarts_source_change() {
     }
 }
 
-/// A layered frame no slot keeps stays kept while the next input is
-/// written (`set_last_input_kept`), so an input equal to it is recognised
-/// and one whose blocks only permute is not.
+/// Frame hold's repeat test reads the kept rows of the input before, on
+/// either path: an input equal to the one before repeats it; one whose
+/// blocks only permute does not; without the test enabled nothing repeats.
 #[test]
-fn the_last_input_is_kept_for_the_exact_repeat_test() {
+fn the_repeat_test_reads_the_kept_rows_of_the_input_before() {
     let (width, height) = (128, 64);
     let stripes = |swap: bool| {
         picture(width, height, move |x, _| {
@@ -147,14 +147,23 @@ fn the_last_input_is_kept_for_the_exact_repeat_test() {
         },
         refresh: SlotMask::NONE,
     };
-    for kept in [false, true] {
-        let mut analyzer = Analyzer::new(width, height, Dsp::new()).unwrap();
-        analyzer.set_last_input_kept(kept);
-        analyzer.analyze(&stripes(false));
-        analyzer.analyze_linked(&stripes(true), top_layer);
-        analyzer.write_next(&stripes(true));
-        assert_eq!(analyzer.next_repeats_last(), kept, "kept {kept}");
-        analyzer.write_next(&stripes(false));
-        assert!(!analyzer.next_repeats_last(), "kept {kept}");
+    for source in [ReferenceSource::Source, ReferenceSource::Reconstruction] {
+        for enabled in [false, true] {
+            let mut analyzer = Analyzer::new(width, height, Dsp::new()).unwrap();
+            analyzer.set_reference_source(source).unwrap();
+            analyzer.set_repeat_test(enabled);
+            analyzer.analyze(&stripes(false));
+            analyzer.analyze_linked(&stripes(true), top_layer);
+            analyzer.write_next(&stripes(true));
+            analyzer.pre_analyze_next(top_layer);
+            assert_eq!(
+                analyzer.next_repeats_last(),
+                enabled,
+                "{source:?} {enabled}"
+            );
+            analyzer.write_next(&stripes(false));
+            analyzer.pre_analyze_next(top_layer);
+            assert!(!analyzer.next_repeats_last(), "{source:?} {enabled}");
+        }
     }
 }

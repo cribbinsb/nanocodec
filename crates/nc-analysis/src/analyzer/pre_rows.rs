@@ -79,8 +79,12 @@ impl Analyzer {
             size.0.div_ceil(preanalysis::BLOCK),
             size.1.div_ceil(preanalysis::BLOCK),
         );
-        let pass = preanalysis::PrePass::new(size, noise_hint, self.stat_rows, against_recon);
-        if against_recon
+        // The source change's kept rows: read by the readers of the source's
+        // own change against the reconstruction, and by frame hold's repeat
+        // test (`Analyzer::next_repeats_last`) on either path.
+        let keeps_rows = against_recon || self.repeat_test;
+        let pass = preanalysis::PrePass::new(size, noise_hint, self.stat_rows, keeps_rows);
+        if keeps_rows
             && !self
                 .source_change
                 .as_ref()
@@ -93,7 +97,7 @@ impl Analyzer {
         let change = self
             .source_change
             .as_mut()
-            .filter(|_| against_recon)
+            .filter(|_| keeps_rows)
             .and_then(|c| c.begin(input));
         PreRun {
             pass,
@@ -199,9 +203,13 @@ impl Analyzer {
         if copied_all && extend_retained {
             self.frames[self.next].picture.extend_borders();
         }
-        let against_recon = self.recon.is_some();
-        if let Some(rows) = self.source_change.as_mut().filter(|_| against_recon) {
-            rows.finish(&mut pre, turn, (source_noise, distance));
+        if let Some(rows) = self.source_change.as_mut() {
+            rows.record(turn);
+            // Against the source, the frame-level values come from the
+            // source frame itself: the rows are kept for frame hold only.
+            if self.recon.is_some() {
+                rows.publish(&mut pre, (source_noise, distance));
+            }
         }
         pre
     }

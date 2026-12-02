@@ -1,6 +1,8 @@
 //! The source's own frame-to-frame change while analysis matches against the
 //! encoder's reconstruction ([`crate::preanalysis::SourceChange`] measures
-//! it inside pre-analysis; this keeps its state between inputs).
+//! it inside pre-analysis; this keeps its state between inputs). Frame
+//! hold's repeat test reads the same kept rows on either path
+//! ([`SourceChangeRows::repeats_input`]).
 //!
 //! Each input measures a rotating share of the block rows against the same
 //! rows of the input before, and keeps its own rows of the next phase for
@@ -101,17 +103,10 @@ impl SourceChangeRows {
         }
     }
 
-    /// After the pre-analysis of `turn` ([`Self::begin`]): give `pre` the
-    /// input's freshly measured rows
-    /// (`sampled`, with the static share they give at noise `noise_sigma`,
-    /// for a reference `distance` inputs back) and every block's last
-    /// measured change (`source_sads`).
-    pub(crate) fn finish(
-        &mut self,
-        pre: &mut PreAnalysis,
-        turn: Option<ChangeTurn>,
-        (noise_sigma, distance): (f32, u32),
-    ) {
+    /// After the pre-analysis of `turn` ([`Self::begin`]): keep the rows
+    /// the input freshly measured, for [`Self::publish`] and
+    /// [`Self::repeats_input`].
+    pub(crate) fn record(&mut self, turn: Option<ChangeTurn>) {
         let measured = turn.filter(|t| t.measure).map(|t| t.phase);
         if let (Some(phase), Some((_, rows))) = (measured, self.last.as_mut()) {
             *rows = Some(SampledRows::from_grid(
@@ -121,6 +116,25 @@ impl SourceChangeRows {
                 phase,
             ));
         }
+    }
+
+    /// Whether input `input` measured its rows ([`Self::record`]) and every
+    /// block of them equals the same block of the input before (SAD 0):
+    /// frame hold's repeat test (`Analyzer::next_repeats_last`).
+    pub(crate) fn repeats_input(&self, input: u64) -> bool {
+        self.last.as_ref().is_some_and(|(by, rows)| {
+            *by == input
+                && rows
+                    .as_ref()
+                    .is_some_and(|rows| rows.sads.iter().all(|&sad| sad == 0))
+        })
+    }
+
+    /// Give `pre` the input's freshly measured rows ([`Self::record`];
+    /// `sampled`, with the static share they give at noise `noise_sigma`,
+    /// for a reference `distance` inputs back) and every block's last
+    /// measured change (`source_sads`).
+    pub(crate) fn publish(&self, pre: &mut PreAnalysis, (noise_sigma, distance): (f32, u32)) {
         if let Some(sampled) = self.last.as_ref().and_then(|(_, rows)| rows.clone()) {
             pre.static_fraction = if distance > 1 {
                 sampled.static_fraction_over(noise_sigma, pre.blocks.cells())

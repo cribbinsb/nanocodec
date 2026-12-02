@@ -304,9 +304,9 @@ pub struct Analyzer {
     frame_sample: RowSample,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
-    /// Keep the most recently analysed input while the next is written, so
-    /// the two can be compared ([`Analyzer::set_last_input_kept`]).
-    keep_last_input: bool,
+    /// Frame hold's repeat test ([`Analyzer::set_repeat_test`]): the source
+    /// change's kept rows are kept on the source path too.
+    repeat_test: bool,
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
@@ -374,7 +374,7 @@ impl Analyzer {
             stat_rows: preanalysis::StatRows::All,
             frame_sample: RowSample::ALL,
             detect_repeats: false,
-            keep_last_input: false,
+            repeat_test: false,
             external_hme_seeded: false,
             pending: None,
         })
@@ -575,61 +575,47 @@ impl Analyzer {
         self.detect_repeats = detect;
     }
 
-    /// Keep the most recently analysed input whole while the next one is
-    /// written and pre-analysed, so [`Analyzer::next_repeats_last`] can
-    /// compare them (frame hold does). Against the reconstruction it always
-    /// is (the source ring holds both); against the source a frame no slot
-    /// keeps (a top-layer frame) would otherwise take the next input, so
-    /// the ring keeps one frame more.
-    ///
-    /// # Panics
-    ///
-    /// If a frame has been analysed already.
-    pub fn set_last_input_kept(&mut self, keep: bool) {
-        assert!(
-            self.last.is_none(),
-            "the input ring is sized before the first frame"
-        );
-        self.keep_last_input = keep;
-        if self.recon.is_none() {
-            let (width, height) = (
-                self.frames[0].picture.width(),
-                self.frames[0].picture.height(),
-            );
-            let downsample = self.frames[0].pyramid.downsample();
-            self.frames.resize_with(self.source_ring_len(), || {
-                let mut frame = SourceFrame::new(width, height)
-                    .expect("the size was valid for the first frame");
-                frame.pyramid.set_downsample(downsample);
-                frame
-            });
-        }
+    /// Enable [`Analyzer::next_repeats_last`] (frame hold's exact repeat
+    /// test). Against the reconstruction the kept rows it reads exist
+    /// anyway (the source change); against the source they are kept for it
+    /// alone, and read by nothing else.
+    pub fn set_repeat_test(&mut self, enabled: bool) {
+        self.repeat_test = enabled;
     }
 
-    /// Source frames kept when matching against the source: one per slot,
-    /// the one being written, and the last analysed one if it is kept.
+    /// Source frames kept when matching against the source: one per slot
+    /// and the one being written.
     fn source_ring_len(&self) -> usize {
-        self.slots_kept + 1 + usize::from(self.keep_last_input)
+        self.slots_kept + 1
     }
 
-    /// Whether the written next input equals the most recently analysed one
-    /// sample for sample, on every plane: the exact test behind frame hold's
-    /// block statistics, which a permutation within a block keeps. False
-    /// when that input is no longer kept (written over by this one, without
-    /// [`Analyzer::set_last_input_kept`]) or the sizes differ.
+    /// Whether the pre-analysed next input repeats the input before it on
+    /// the kept rows: frame hold's exact test behind its block statistics,
+    /// which a permutation within a block keeps.
+    ///
+    /// The test reads the source change's kept rows ([`SourceChangeRows`]):
+    /// one 8-line block row in every four, its phase stepping by one each
+    /// input, compared with the same rows of the input before (like for
+    /// like: the rows the previous input kept are the rows this one
+    /// measures). A repeat needs every block of those rows equal (SAD 0),
+    /// luma only. It cannot see a change confined to the 24 lines between
+    /// kept rows that also keeps every 8x8 block's sum and spread (the
+    /// statistics test against the last coded frame sees any other change):
+    /// such content is taken as pathological (owner, 2026-12-02). Stepping
+    /// the phase does not bound that to one held frame: each input is
+    /// compared with the input before it, so a change that stays is never
+    /// seen by the later inputs either; one that keeps changing (an
+    /// alternating pattern) is seen within `PERIOD` inputs. False without a
+    /// measurement of this input (its first frame, a new grid) and unless
+    /// [`Analyzer::set_repeat_test`] enabled it.
     #[must_use]
     pub fn next_repeats_last(&self) -> bool {
-        if self.last.is_none() || self.next == self.current {
-            return false;
-        }
-        let (next, last) = (
-            &self.frames[self.next].picture,
-            &self.frames[self.current].picture,
-        );
-        PlaneIndex::ALL.into_iter().all(|plane| {
-            let (a, b) = (next.plane(plane).view(), last.plane(plane).view());
-            (a.width(), a.height()) == (b.width(), b.height()) && a.rows().eq(b.rows())
-        })
+        self.repeat_test
+            && self.last.is_some()
+            && self
+                .source_change
+                .as_ref()
+                .is_some_and(|rows| rows.repeats_input(self.inputs))
     }
 
     /// Whether normal inter frames receive external HME centres
@@ -803,7 +789,7 @@ impl Analyzer {
                 return false;
             }
         }
-        let pre = self.finish_pre(cur, run, self.searches_input(link));
+        let pre = self.finish_pre(cur, run, self.retains_input(link));
         self.pending = Some(PendingPre {
             reference_slot: slot,
             state: PreState::Done(pre),
@@ -865,24 +851,16 @@ impl Analyzer {
                 motion,
             );
         });
-        self.finish_pre(cur, run, self.searches_input(link))
+        self.finish_pre(cur, run, self.retains_input(link))
     }
 
     /// Whether the input of a frame analysed for `link` and read from the
-    /// caller's frame is copied into the analyzer's own buffer: when later
-    /// frames search against it (a reference, matching against the source),
-    /// or when frame hold may compare the next input with it sample for
-    /// sample ([`Analyzer::next_repeats_last`], whenever the last input is
-    /// kept). Otherwise only its sampled rows are kept.
+    /// caller's frame is copied into the analyzer's own buffer (with its
+    /// border): when later frames search against it (a reference, matching
+    /// against the source). Otherwise only the source change's kept rows are
+    /// kept.
     #[must_use]
     pub fn retains_input(&self, link: FrameLink) -> bool {
-        self.searches_input(link) || self.keep_last_input
-    }
-
-    /// Whether later frames search against the input of a frame analysed
-    /// for `link` (a reference, matching against the source), so its copy
-    /// needs its border.
-    fn searches_input(&self, link: FrameLink) -> bool {
         self.recon.is_none() && !link.refresh.is_empty()
     }
 

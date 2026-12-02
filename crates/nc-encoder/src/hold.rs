@@ -38,12 +38,14 @@
 //!   matched against the reconstruction, whose SADs also hold the coding
 //!   error) only an exact repeat is held: every block's sum and spread
 //!   equal the last coded frame's, a test that costs nothing and rejects
-//!   almost every changed frame, and then every sample of every plane
-//!   equals that frame's source (`Analyzer::next_repeats_last`), since the
-//!   statistics alone keep any permutation within a block (an alternating
-//!   pattern swapped every frame was held as a still picture: AV1 Medium,
-//!   review 2026-12-02). Only a frame whose statistics match pays for the
-//!   comparison, which stops at the first differing row.
+//!   almost every changed frame, and then the analyzer's kept rows (one
+//!   8-line luma block row in four, its phase stepping each input) equal the
+//!   same rows of the input before (`Analyzer::next_repeats_last`), since
+//!   the statistics alone keep any permutation within a block (an
+//!   alternating pattern swapped every frame was held as a still picture:
+//!   AV1 Medium, review 2026-12-02). No full copy of an input is kept for
+//!   it (owner, 2026-12-02): a block-preserving change confined to the rows
+//!   between kept rows is not seen, which real content does not do.
 //!
 //! A frame is held whole or not at all.
 //!
