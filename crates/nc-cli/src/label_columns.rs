@@ -8,7 +8,7 @@
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
     CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
-    NodeLabel, PATCH_SIDE, STOP_INPUTS, SuperblockLabel, TRIAL_INPUTS,
+    NodeLabel, PATCH_SIDE, STOP_INPUTS, StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -276,9 +276,64 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
         .intra_trial
         .is_some_and(|t| t.gate_open)),
     col!("trial_loss", "<f4", [], |r, _| trial(r, |t| t.loss)),
+    // `--label-static-trials` (`StaticTrialLabel`): zero or NaN where absent.
+    col!("has_static_trial", "|u1", [], |r, _| r
+        .static_trial
+        .is_some()),
+    col!("static_sads", "<u4", [6], |r, _| r.static_trial.map_or(
+        [0; 6],
+        |t| [
+            t.sads.luma,
+            t.sads.luma_cell,
+            t.sads.luma_block,
+            t.sads.chroma,
+            t.sads.chroma_cell,
+            t.sads.chroma_block
+        ]
+    )),
+    col!("static_limits", "<u4", [3], |r, _| r
+        .static_trial
+        .map_or([0; 3], |t| t.limits)),
+    col!("static_low", "<u4", [6], |r, _| r.static_trial.map_or(
+        [0; 6],
+        |t| [
+            t.low.luma_dc,
+            t.low.luma_low,
+            t.low.luma_ac,
+            t.low.chroma_dc,
+            t.low.chroma_low,
+            t.low.chroma_ac
+        ]
+    )),
+    col!("static_dead_zones", "<f4", [2], |r, _| r
+        .static_trial
+        .map_or([f32::NAN; 2], |t| t.dead_zones)),
+    col!("static_step", "<f4", [], |r, _| static_trial(r, |t| t.step)),
+    col!("static_lambda", "<f4", [], |r, _| static_trial(r, |t| t
+        .lambda)),
+    col!("static_copy_error", "<f4", [], |r, _| static_trial(
+        r,
+        |t| t.copy_error
+    )),
+    col!("static_coded_error", "<f4", [], |r, _| static_trial(
+        r,
+        |t| t.coded_error
+    )),
+    col!("static_coded_bits", "<f4", [], |r, _| static_trial(
+        r,
+        |t| t.coded_bits
+    )),
+    col!("static_analysis_sad", "<u4", [], |r, _| r
+        .static_trial
+        .map_or(u32::MAX, |t| t.analysis_sad)),
 ];
 
 /// A float field of a leaf's intra trial, NaN without one.
 fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {
     leaf.intra_trial.as_ref().map_or(f32::NAN, field)
+}
+
+/// A float field of a leaf's static trial, NaN without one.
+fn static_trial(leaf: &LeafLabel, field: impl Fn(&StaticTrialLabel) -> f32) -> f32 {
+    leaf.static_trial.as_ref().map_or(f32::NAN, field)
 }

@@ -142,6 +142,9 @@ struct EncodeArgs {
     label_tools: Vec<nc_encoder::labels::LabelTool>,
     /// `--label-intra-trials`: price every leaf's intra trial in the dump.
     label_intra_trials: bool,
+    /// `--label-static-trials`: record every inter leaf's static-test
+    /// evidence in the dump.
+    label_static_trials: bool,
     /// `--label-tables`: the dump's tables to write (`None`: all).
     label_tables: Option<Vec<String>>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
@@ -385,6 +388,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         label_dump: get("--label-dump").map(PathBuf::from),
         label_tools: label_dump::tools_from_args(args)?,
         label_intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
+        label_static_trials: args.iter().any(|a| a == "--label-static-trials"),
         label_tables: get("--label-tables")
             .map(|list| label_dump::parse_tables(&list))
             .transpose()?,
@@ -1104,7 +1108,11 @@ fn start_encoder<B: CodecBackend>(
     let labels = LabelDump::start(
         args.label_dump.as_deref(),
         &args.label_tools,
-        (args.label_intra_trials, args.label_tables.clone()),
+        (
+            args.label_intra_trials,
+            args.label_static_trials,
+            args.label_tables.clone(),
+        ),
         &mut encoder,
     )?;
     Ok((encoder, labels))

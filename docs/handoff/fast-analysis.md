@@ -165,6 +165,165 @@ extended to leaves in bypassed SBs. Both need a fast loop then a screen. Related
 `codec-zero-vector-skip-tests-read-analysis` (exact, slower), `h264-neighbour-skip` (quality
 loss), `static-skip-texture` (held).
 
+## The shared static test: references and diagnosis (static-test agent, 2026-12-02)
+
+### How the references decide a static block cheaply
+
+**SVT-AV1 v4.3.0, read** (`~/nanocodec-data/ext/svt-av1-v4.3.0/Source/Lib/Codec/`; this checkout):
+
+- No single "static" flag; three levels, each cheaper than the next stage it guards.
+- *Motion estimation, per 64x64, source against source:* `get_zz_sad` (`motion_estimation.c:1540`,
+  every other row). `me_static_b64_bypass` (`:2833`): with `rtc_tune` the bound is one grey
+  level per sample (`me_static_b64_th = 64*64`, `enc_mode_config.c:840`), not quantizer
+  dependent; it skips HME and integer search, sets every vector to zero and drops the other
+  references. `me_early_exit_th = 64*64*8` trims the search in three steps (`th`, `th/4`, `th/6`).
+- *Per superblock:* `pd0_detector`, `lpd1_detector_skip_pd0` (`enc_dec_process.c:2394, 2213`)
+  use the 8x8 ME cost variance and the 64x64 distortion against `picture_qp` multiples and the
+  neighbours' and co-located superblock's skip/intra flags; they pick the lighter decision
+  path, they never force a skip.
+- *Per block, light PD1, on the real prediction:* `lpd1_should_perform_tx`
+  (`product_coding_loop.c:6330`) scores the block and skips the luma transform, quantisation
+  and coefficient rate: `100 * SSE < dist_energy_th * (bw * bh * qp_index)` (th 30-40), the
+  left and above blocks both skip or both NEARESTMV, and an estimated skip cost against a rate
+  threshold. `zero_y_coeff_exit` (`:6593`) then skips chroma unless the source chroma variance
+  is high; `lpd1_chroma_energy_skip` (`:6458`) drops a chroma plane whose SAD (every other
+  row) is under `5/8` per sample. After a transform, `lpd1_blk_skip_luma_rd` (`:6421`) zeroes
+  the block when `skip_cost * pct < coded_cost * 100`, pct 90/75/60.
+- Its skip is the NEAREST vector of the reference stack, not a literal zero vector
+  (`mode_decision.c:1450`); a zero-vector-only candidate set exists but is off
+  (`lpd1_globalmv_bypass_th = 0`).
+- Read so: SVT's cheap test is distortion against `area * qindex` (energy, not a proof that
+  every coefficient is in the dead zone), backed by neighbour context, and its "is it worth
+  coding" check is an RD comparison biased towards skip.
+
+**libvpx VP9 real-time, libaom real-time, openh264: recalled, not read** (no source on disk):
+
+- libvpx/libaom non-RD pick mode (`vp9_pickmode.c` / `nonrd_pickmode.c`, `model_rd_for_sb_y`,
+  the "skip txfm" check): block variance and SSE of the zero/nearest prediction against
+  thresholds built from the squared DC and AC quantizer steps; under both, the transform is
+  skipped (`SKIP_TXFM_AC_DC`), with a chroma SSE check before the whole block is a skip. A
+  per-superblock source-SAD pass against the last source (`avg_source_sad`, content state)
+  and the co-located block's last mode bias the zero vector and prune partitions.
+- openh264 (`svc_base_layer_md.cpp`, `svc_mode_decision.cpp`): the P_Skip check runs first
+  (`WelsMdInterJudgePskip`): the skip vector's SAD against a bound taken from the neighbouring
+  and co-located macroblocks' skip SADs, then a real transform-and-quantise "all zero" test of
+  luma and chroma (`WelsTryPYskip`, `WelsTryPUVskip`). Its background detection and screen
+  content static check (8x8 SADs of the pre-pass, co-located skip) accept without the transform.
+- x264 is GPL: nothing taken from it.
+
+Common shape: a cheap SAD or SSE with a quantizer-relative accept bound and a reject bound,
+context from neighbours and the co-located block, and a small transform only for the
+undecided middle. None proves "every coefficient quantises to zero" by an energy bound.
+
+### Diagnosis: why AV1's and HEVC's tests reject what the decision codes as copies
+
+Measured from the label dumps of 425afc54c (vidyo4, 800 kbps, two forced layers, T1 frames,
+area shares of the blocks offered: pre-analysis static or in a bypassed superblock):
+
+| | static test accepts | rejected, then decided as a zero-vector skip CU | decided, zero vector, coded | decided, other vector |
+|---|--:|--:|--:|--:|
+| AV1 veryfast, test off | 0 % | 95.6 % | 0.1 % | 4.3 % |
+| AV1 veryfast, `still_skip` + both offers | 16.6 % | 79.7 % | 0.1 % | 3.6 % |
+| HEVC faster, test off | 0 % | 97.0 % | 0.9 % | 2.1 % |
+| H.264 veryfast (its own test, shipping) | 84.5 % | 0 % (15.0 % a zero-vector luma copy, not `P_Skip`) | 0.1 % | 0.4 % |
+
+Read in the code:
+
+- **The quantity.** `zero_vector_residual_is_zero` (`still_skip.rs`, `zero_residual.rs`) is a
+  Parseval proof: each 8x8 cell's whole mean-removed energy, and the cells' means, must be
+  under ONE coefficient's squared zero limit, in luma and both chroma planes. Noise spreads
+  its energy over 63 coefficients, so the bound is about 8 times (in amplitude) what
+  quantising needs. H.264's test bounds a 4x4 block by its SAD: the same kind of bound on a
+  quarter of the samples, which is why it accepts five times as much.
+- **The decision measures something else.** It does not ask "does every coefficient
+  quantise to zero"; it compares J: AV1 drops a coded luma residual when
+  `pct * D_skip < 100 * (D_coded + lambda * R)` (`drop_unprofitable_luma_residual`, pct 60
+  under `skip_bias_energy`), HEVC by its root-cbf cost. So a block can fail a zero proof and
+  still be a skip by RD, which is what 80-97 % of the offered area does.
+- **Rounding and threshold.** Not the cause: both use the frame's own zero limits (AV1 at the
+  planned dead zone, `Quantizers::zero_limits`; HEVC `orthonormal_zero_limit`) at scale 1.
+- **Skip vector.** AV1 and HEVC accept at the zero vector whatever the candidate list holds,
+  so no vector mismatch rejects a block. 2-4 % of the offered area is decided at a non-zero
+  vector (not yet known whether those are better matches or noise); H.264 codes 15 % of it
+  as a zero-vector luma copy that is not `P_Skip` (its skip vector there is not zero, or
+  chroma is coded: not yet separated).
+
+Not yet measured (needs the static test's inputs in the label dump): how far the rejected
+blocks' SADs sit from a dead-zone bound, and the J lost by skipping each.
+
+### What is built (2026-12-02), in the owner's order
+
+The test is H.264's static skip test, made the engine's (`nc_encoder::static_test`,
+`encoder/static_skip.rs`): every 16x16 unit of an offered block has each 4x4 luma SAD, each
+4x4 chroma SAD and each 8x8 chroma SAD of its zero-vector residual within the codec's bounds
+(`Dsp::macroblock_sad`). A codec supplies only `CodecBackend::static_sad_limits` (H.264: its
+own static skip bounds; AV1, HEVC: `static_test::sad_limits` of their dead zones,
+`CodecBackend::dead_zones`), `zero_skip_vector` (whether its skip codes the zero vector) and
+its skip syntax. The verdict reaches the backend as `StaticSkipTest::zero_residual`. Where
+H.264's `P_Skip` vector is not zero the block stays with H.264's own test of that vector's
+prediction (syntax reason: the vector is predicted, §8.4.1.1).
+
+1. **One shared test, at its current place.** The Parseval variant of AV1 and HEVC
+   (`zero_vector_residual_is_zero`, `PlaneZeroLimits`) and `decision.static_skip_static` are
+   removed; `av1.still_skip` / `hevc.still_skip` (still off in every preset) now switch the
+   shared test on for every block pre-analysis marks static, as H.264's is offered.
+2. **Exact gates from the analysis SADs** (`static_test::luma_implied`, `chroma_implied`):
+   where pre-analysis measured the reference the block predicts from, on every row
+   (`analysis.recon_reference`, `PreAnalysis::reference_sad`), a worst 8x8 cell over four 4x4
+   bounds fails the test without reading a sample, and cells all within one bound pass its
+   luma half, leaving two chroma cell SADs. Same verdicts, fewer tests.
+   CPU of 1 and 2 together with the edge copies below (`tools/dev/frame_cost.py`, callgrind
+   instructions per frame, H.264 veryfast, 800 kbps, two forced layers, 30 frames, main
+   a16f6825a built in the same profile; streams identical):
+
+   | clip, analysis | T0 | T1 |
+   |---|--:|--:|
+   | pool_vidyo4, on the reconstruction | -0.42 % | -1.68 % |
+   | pool_vidyo4, on the source (gates idle) | -0.63 % | -1.54 % |
+   | pool_wildtrack_cam1, on the reconstruction | -0.97 % | -3.54 % |
+
+   The three parts were not built separately, so their shares are not measured. An earlier
+   build of 1 and 2 alone, before the test's views were fetched once per block and the
+   backend stopped rebuilding them, cost +1.0 % T0 and +1.2 % T1 on the source and +1.0 % /
+   -1.0 % on the reconstruction. The gates' accept path (two chroma cell SADs for the 4x4
+   test) is about a wash per block; a chroma zero-vector SAD per cell from analysis would
+   make it free.
+3. **Not done: the test before the motion search at the fast presets** (a speed/quality
+   trade, to be screened), and AV1/HEVC switched on.
+4. **Not done: fitted bounds, the Hadamard middle.** The evidence for the fit is recorded
+   (`--label-static-trials`, below); `tools/dev/fit_gate.py` (branch `intra-gate-ratio`, not
+   landed) has no `static` decision yet.
+
+Offline evidence so far, from `--label-dump --label-static-trials` (the benchmark's CBR
+command, two forced layers, `analysis.recon_reference=1`; one clip each, so a first look,
+not a fit):
+
+- The pre-analysis SAD equals the SAD measured from the samples on 100 % of leaves (H.264,
+  AV1, HEVC; pool_vidyo4 60 f at 800 kbps and pool_meva_school_g336 150 f at 424 kbps): the
+  analysis SAD is the block's real zero-vector luma residual.
+- H.264 veryfast, vidyo4, blocks pre-analysis marks static: the test accepts 62 % of T0 area
+  and 86 % of T1 area. The gates settle 29 % of the offered T0 area (25 % accepted, 3 %
+  rejected) and 90 % of the offered T1 area without the 4x4 test.
+- H.264's bounds are 7.3 (luma 4x4), 3.7 (chroma 4x4) and 12.5 (chroma 8x8) times its dead
+  zones. AV1 and HEVC with those multiples, on blocks marked static: accept 42-54 % of T0 and
+  70-76 % of T1 area on vidyo4; 5-9 % of the area is accepted where the full path codes
+  something other than a zero-vector skip. The J those lose, as a share of the decided
+  leaves' J, is 0.4-1.1 % on T0 and 1.8-3.3 % on T1 (H.264's own: 0.01 %); on
+  meva_school it is under 0.01 %. So the H.264 multiples are not yet shown safe for AV1 and
+  HEVC: fit them before switching on.
+- Offering the test to every block instead of the static ones (the "before the search"
+  step) accepts 5.9 % (H.264 T1) to 16.5 % (HEVC T1) of the area where the full path codes
+  something else: a real quality trade, as expected.
+
+### The label dump under re-codes (fixed 2026-12-02)
+
+`--label-dump` decided every re-coded frame afresh while a plain encode replays the first
+coding's decisions (`rate.recode_replay`), so the dump's stream differed on every re-coded
+frame, on every codec (HEVC medium, meva_school, 424 kbps: from byte 31936). The dump now
+records and replays as any encode does and labels the kept coding as it is replayed
+(`code_or_replay_superblock`). `crates/nc-cli/tests/label_dump_cli.rs` has a rate-controlled
+case that re-codes frames on all six codecs.
+
 ## Non-exact candidates
 
 Three registered analysis levers carry the cheaper analysis other rungs

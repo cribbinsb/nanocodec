@@ -3,12 +3,21 @@
 //! `decision.static_skip_bypassed`, one whose superblocks the analysis motion
 //! search bypassed as static) is offered to the backend's skip before the
 //! partition walk descends into it.
+//!
+//! One test decides an offered block for every codec (`static_test.rs`):
+//! H.264's static skip test of the zero-vector residual, against the bounds
+//! the codec derives from its frame quantizer
+//! (`CodecBackend::static_sad_limits`). The codec supplies those bounds and
+//! its skip syntax, nothing else. Where its skip vector is not zero (H.264
+//! `P_Skip` beside motion) the block is left to the codec's own test of
+//! that vector's prediction.
 
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode};
-use crate::decision::{is_still, leaf_extent};
+use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
+use crate::static_test;
 use crate::still_skip::StaticSkipTest;
 use nc_analysis::motion::{SB, SbSearch};
 use nc_common::{Picture, Source};
@@ -26,7 +35,7 @@ impl<B: CodecBackend> Encoder<B> {
         recon: &mut Picture,
         static_block: bool,
     ) -> Option<Mv> {
-        let test = self.static_skip_test(node, frame, (source, reference), static_block)?;
+        let test = self.static_skip_test(node, frame, (source, reference), (static_block, 0))?;
         let accepted = self
             .backend
             .try_static_skip(node, source, reference, recon, test);
@@ -38,12 +47,14 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The static-skip test `node` is offered with, or `None` where it is
     /// not offered (neither static nor within the camera's noise).
+    /// `after_run`: the zero-vector skips still to be written right
+    /// before it in its row (`CodecBackend::zero_skip_vector`).
     pub(super) fn static_skip_test(
-        &self,
+        &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
-        static_block: bool,
+        (static_block, after_run): (bool, usize),
     ) -> Option<StaticSkipTest> {
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
@@ -60,12 +71,80 @@ impl<B: CodecBackend> Encoder<B> {
         if !within_noise && !offered {
             return None;
         }
+        let zero_residual = (offered && !within_noise)
+            .then(|| self.zero_residual_verdict(node, frame, (source, reference), after_run))
+            .flatten();
         Some(StaticSkipTest {
-            still: (offered && params.static_skip_static >= 0.5)
-                || frame.still.is_some_and(|still| is_still::<B>(still, node)),
+            zero_residual,
             within_noise,
             repeat: false,
         })
+    }
+
+    /// The shared static test of `node` at the zero vector
+    /// (`static_test::within_limits`), or `None` where it does not apply:
+    /// a codec without bounds, a block the test does not cover, a block
+    /// whose skip would not code the zero vector (asked last: H.264
+    /// predicts the vector from the neighbours).
+    ///
+    /// Where the analysis measured the reference the block predicts from,
+    /// on every row, its 8x8 SADs settle most blocks before a sample is
+    /// read (`static_test::luma_implied`): a cell over four 4x4 bounds
+    /// fails the test, and cells all within one bound pass its luma half,
+    /// leaving the chroma cells' SADs. Exact: the verdict is the test's
+    /// own; only blocks between the bounds run it.
+    fn zero_residual_verdict(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Source<'_>, &Picture),
+        after_run: usize,
+    ) -> Option<bool> {
+        let limits = self.backend.static_sad_limits()?;
+        if !static_test::covers(node) || !self.backend.zero_skip_vector(node, after_run) {
+            return None;
+        }
+        let test = || static_test::within_limits(&self.dsp, node, source, reference, limits);
+        let implied = self
+            .worst_analysis_cell(frame, node)
+            .and_then(|worst| static_test::luma_implied(worst, limits[0]));
+        match implied {
+            Some(false) => Some(false),
+            Some(true) => {
+                static_test::chroma_cells_implied(&self.dsp, node, source, reference, limits)
+                    .or_else(test)
+            }
+            None => test(),
+        }
+    }
+
+    /// The largest zero-vector SAD of `node`'s 8x8 luma cells against the
+    /// reference it predicts from, as pre-analysis measured them
+    /// (`PreAnalysis::reference_sad`); `None` unless it measured that
+    /// picture, on every row, for every cell of the node.
+    fn worst_analysis_cell(&self, frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
+        let pre = frame
+            .pre
+            .filter(|_| frame.on_reference && self.recon.exact_sads())?;
+        let grid_columns = pre.blocks.cols();
+        let (col0, row0) = (
+            node.x >> PRE_ANALYSIS_BLOCK_LOG2,
+            node.y >> PRE_ANALYSIS_BLOCK_LOG2,
+        );
+        let (columns, rows) = (
+            node.width() >> PRE_ANALYSIS_BLOCK_LOG2,
+            node.height() >> PRE_ANALYSIS_BLOCK_LOG2,
+        );
+        if col0 + columns > grid_columns {
+            return None;
+        }
+        let mut worst = 0;
+        for row in row0..row0 + rows {
+            for col in col0..col0 + columns {
+                worst = worst.max(pre.reference_sad(row * grid_columns + col)?);
+            }
+        }
+        Some(u32::from(worst))
     }
 
     /// Count an accepted static skip of `node` that `test` found within the

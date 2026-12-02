@@ -986,6 +986,7 @@ mod round_trips {
                 clock: || 0,
                 tools: Vec::new(),
                 intra_trials: false,
+                static_trials: false,
             })
             .unwrap();
         for frame in 0..8 {

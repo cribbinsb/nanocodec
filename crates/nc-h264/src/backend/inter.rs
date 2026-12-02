@@ -601,8 +601,10 @@ impl H264Backend {
     /// The static skip's test of the macroblock at `pos` with skip vector
     /// `skip` (`CodecBackend::try_static_skip`): its prediction where the
     /// skip codes no residual, else `None`. A block within the camera's
-    /// noise, or of a repeat frame, passes at a whole-sample zero vector
-    /// whatever its residual; others pass the zero-residual SAD bounds. A
+    /// noise, of a repeat frame, or that the engine's shared static test
+    /// accepted (`test.zero_residual`) passes at a whole-sample zero vector;
+    /// at another skip vector the block passes the same SAD bounds here, on
+    /// that vector's prediction (`P_Skip`'s vector is predicted, §8.4.1.1). A
     /// whole-sample vector is tested and later copied straight from the
     /// reference: no prediction buffer, one copy instead of two.
     pub(super) fn static_skip_holds<'r>(
@@ -612,12 +614,17 @@ impl H264Backend {
         (source, reference): (&Source<'_>, &'r Picture),
         test: StaticSkipTest,
     ) -> Option<SkipPrediction<'r>> {
+        // The engine's shared test of the zero vector found a residual.
+        if test.zero_residual == Some(false) && skip == Mv::ZERO && !test.within_noise {
+            return None;
+        }
         let views = whole_sample_macroblock(reference, pos, skip);
-        if (test.within_noise || test.repeat) && skip == Mv::ZERO {
-            // The engine's noise skip tested the zero vector (a repeat frame
-            // copies it); P_Skip codes it only where the skip vector
-            // predicted from the neighbours (§8.4.1.1) is zero, as it is
-            // throughout a repeat frame's all-skip picture.
+        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
+        if accepted && skip == Mv::ZERO {
+            // The engine's noise skip and static test tested the zero vector
+            // (a repeat frame copies it); P_Skip codes it only where the
+            // skip vector predicted from the neighbours (§8.4.1.1) is zero,
+            // as it is throughout a repeat frame's all-skip picture.
             if let Some((luma, chroma)) = views {
                 return Some(SkipPrediction::Reference(luma, chroma));
             }

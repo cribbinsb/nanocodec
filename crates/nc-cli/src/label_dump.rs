@@ -183,12 +183,13 @@ pub struct LabelDump {
 
 impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
-    /// timed by `clock`, and with `--label-intra-trials` every leaf's intra
-    /// trial priced) and gather a shard for `DIR`.
+    /// timed by `clock`, with `--label-intra-trials` every leaf's intra
+    /// trial priced, and with `--label-static-trials` every inter leaf's
+    /// static-test evidence recorded) and gather a shard for `DIR`.
     pub fn start<B: CodecBackend>(
         dir: Option<&Path>,
         tools: &[LabelTool],
-        (intra_trials, tables): (bool, Option<Vec<String>>),
+        (intra_trials, static_trials, tables): (bool, bool, Option<Vec<String>>),
         encoder: &mut Encoder<B>,
     ) -> Result<Option<Self>, String> {
         let Some(dir) = dir else {
@@ -198,6 +199,7 @@ impl LabelDump {
             clock: clock_ns,
             tools: tools.to_vec(),
             intra_trials,
+            static_trials,
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
         Ok(Some(Self {

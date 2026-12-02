@@ -56,7 +56,8 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Code superblock `sb` as its previous coding did, where `replay`
     /// holds that coding's steps (`decision_replay.rs`), else by
-    /// [`Self::code_labelled_superblock`].
+    /// [`Self::code_labelled_superblock`]. Either way the dump, while on,
+    /// records the superblock of the coding that is kept.
     pub(super) fn code_or_replay_superblock(
         &mut self,
         sb: Block,
@@ -65,9 +66,31 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         params: (&PlannerParams, bool),
     ) {
-        match replay {
-            Some(replay) => self.replay_superblock(replay, pictures, inter),
-            None => self.code_labelled_superblock(sb, plan, pictures, inter, params),
+        let Some(replay) = replay else {
+            return self.code_labelled_superblock(sb, plan, pictures, inter, params);
+        };
+        if self.labels.is_none() {
+            return self.replay_superblock(replay, pictures, inter);
+        }
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        // The dump records a replayed superblock's inputs, leaves and time;
+        // nothing is searched or priced, so it has no nodes and no cost.
+        let labelled = self.open_superblock_label(&sb, (source, reference, secondary), inter);
+        let started = labelled.map(|_| self.start_superblock_label(&sb, false, recon));
+        let pictures = FramePictures {
+            source,
+            reference,
+            secondary,
+            recon: &mut *recon,
+        };
+        self.replay_superblock(replay, pictures, inter);
+        if let Some(started) = started {
+            self.close_superblock_label((started, false), source, recon);
         }
     }
 
@@ -113,6 +136,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// Record superblock `sb`'s inputs before it is coded; returns whether
     /// it is priced (inside the picture, the backend has node trials), or
     /// `None` while the dump is off.
+    #[inline]
     pub(super) fn open_superblock_label(
         &mut self,
         sb: &Block,
@@ -282,6 +306,7 @@ impl<B: CodecBackend> Encoder<B> {
         decision: Option<&BlockDecision>,
         inter: Option<&FrameInputs<'_>>,
         (qp_offset, positions): (i16, u64),
+        static_trial: Option<crate::labels::StaticTrialLabel>,
     ) {
         if self.labels.is_none() {
             return;
@@ -335,6 +360,7 @@ impl<B: CodecBackend> Encoder<B> {
             search,
             copied,
             intra_trial,
+            static_trial,
         });
     }
 

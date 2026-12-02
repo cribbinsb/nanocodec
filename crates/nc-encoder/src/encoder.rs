@@ -102,6 +102,7 @@ mod skip_run;
 mod spatial_encode;
 mod staging;
 mod static_skip;
+mod static_trial;
 mod unseen;
 use frame_end::coded_frame;
 use picture_coding::frame_inputs;

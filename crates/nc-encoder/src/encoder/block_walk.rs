@@ -193,6 +193,7 @@ impl<B: CodecBackend> Encoder<B> {
         let qp_offset = self.leaf_qp_offset(&node);
         // The leaf decision's search positions count from here (`labels.rs`).
         let positions = self.decision_scratch.search_positions();
+        let mut static_trial = None;
         let (mode, chosen, intra_fallback, selected_ref, pricing) = match inter {
             None => (
                 PredictionMode::IntraDc,
@@ -229,6 +230,7 @@ impl<B: CodecBackend> Encoder<B> {
                 if self.decision_params.ssim_rd_strength > 0.0 {
                     self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
+                static_trial = self.open_static_trial(&node, frame, (source, reference));
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
                 if self.spatial.is_some() {
@@ -249,7 +251,8 @@ impl<B: CodecBackend> Encoder<B> {
                     self.replay.push(Step::Decide {
                         node: Node::of(node),
                     });
-                    return self.record_leaf_label(&node, None, Some(frame), (0, positions));
+                    let trial = static_trial.map(|(label, _)| label);
+                    return self.record_leaf_label(&node, None, Some(frame), (0, positions), trial);
                 };
                 let picture = match chosen {
                     ReferenceChoice::Primary
@@ -279,7 +282,8 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         );
         self.record_coded_leaf(node, decision, inter.is_some());
-        self.record_leaf_label(&node, Some(&decision), inter, (qp_offset, positions));
+        let coded = (&decision, qp_offset, positions);
+        self.label_coded_leaf(&node, coded, inter, static_trial, (source, recon));
         self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
     }
 

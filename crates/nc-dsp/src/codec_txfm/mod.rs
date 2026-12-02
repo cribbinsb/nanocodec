@@ -660,6 +660,16 @@ impl H264Quantizer {
         self.zero_sad_limits[1]
     }
 
+    /// The largest DC of a 4x4 core transform (§8.5.12, the sum of the
+    /// residual) that quantises to zero: `|F| · MF + offset < 2^qbits` at
+    /// the DC's multiplier.
+    #[must_use]
+    pub fn zero_dc_threshold_4x4(&self) -> u32 {
+        let (qbits, offset) = self.forward_terms(0);
+        let mf = QUANT_MF_4X4[self.rem][0];
+        (((1i64 << qbits) - i64::from(offset) - 1) / i64::from(mf)) as u32
+    }
+
     /// The forward multipliers by position and `qbits` of 4x4 (and chroma
     /// AC) blocks: `|c| · mf[pos] / 2^qbits` is a coefficient's magnitude
     /// in quantisation steps, before rounding (encoders' rate-distortion

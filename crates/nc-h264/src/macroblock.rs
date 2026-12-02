@@ -499,6 +499,17 @@ impl MbQuantizers {
         }
     }
 
+    /// The inter dead zones `[luma, chroma]` in orthonormal coefficient
+    /// units (`CodecBackend::dead_zones`): the largest 4x4 block sum that
+    /// quantises to zero, over the block's side.
+    pub fn inter_dead_zones(&self) -> [f32; 2] {
+        const SIDE: f32 = 4.0;
+        [
+            self.luma[1].zero_dc_threshold_4x4() as f32 / SIDE,
+            self.chroma[1].zero_dc_threshold_4x4() as f32 / SIDE,
+        ]
+    }
+
     /// The static skip's SAD bounds ([`Self::with_static_skip_scales`];
     /// the unscaled inter bounds until then).
     pub fn static_skip_limits(&self) -> [u32; 3] {

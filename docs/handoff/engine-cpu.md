@@ -499,3 +499,19 @@ ee2b4c035): a per-8x8 SAD gate at 0.25 bundled with the disposable-frame distort
 scales, a still-background gate and a whole-macroblock low-frequency Hadamard gate all lose
 (ledger: h-264-approximate-skip-admission-on-disposable-frames). A per-quadrant Hadamard gate
 against the frame quantizer's dead zones (faf13d6cc, branch t1-bundle) is built but unscreened.
+
+**Edge copies on unread frames (static-test agent, 2026-12-02).** A deferred run member was
+copied whole (luma and chroma) when a neighbour reached the decision path. Intra prediction
+reads only its edges (H.264 §8.3), so `copy_deferred_neighbours` now copies the right column
+for the superblock right of it, the bottom row for the ones below and below-left, and the
+bottom-right sample for the one below-right (`skip_run.rs` `Edge`, per-member pending bits).
+Only H.264 forms skip runs, so no other codec's intra reach is involved yet; a codec that
+gains runs must check its own (HEVC and AV1 read further along the above row and the
+below-left). Exact: identity and the combined `frame_cost` figures are in
+`docs/handoff/fast-analysis.md`, "What is built".
+
+**Owner of this code since 2026-12-02: the static-test work** (`docs/handoff/fast-analysis.md`,
+"The shared static test"). The run's admission test is now the engine's shared static test.
+Still to fold in: the approximate admission (`decision.skip_run_disposable_scale`, off) and
+the t1-bundle Hadamard gate are to be replaced by fitted bounds of the shared test, and the
+T0 cost of runs is still unexplained.

@@ -397,7 +397,8 @@ impl CodecBackend for H264Backend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> Option<Mv> {
-        if !(test.within_noise || test.repeat) && self.tuning.static_skip < 0.5 {
+        let forced = test.within_noise || test.repeat;
+        if !forced && self.tuning.static_skip < 0.5 {
             return None;
         }
         let pos = (block.x, block.y);
@@ -413,6 +414,18 @@ impl CodecBackend for H264Backend {
         }
         self.static_skip = Some(Self::mb_index(block));
         Some(skip)
+    }
+
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some(self.quantizers.inter_dead_zones())
+    }
+
+    /// The static skip's own bounds: the definition the shared test takes.
+    /// None with the neighbour SAD screen on (`h264.skip_pred_sad`), which
+    /// reads and records each tested macroblock's SAD in the backend's test.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        (self.tuning.static_skip >= 0.5 && self.tuning.skip_pred_sad <= 0.0)
+            .then(|| self.quantizers.static_skip_limits())
     }
 
     /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
@@ -451,6 +464,13 @@ impl CodecBackend for H264Backend {
         }
         if !self.zero_skip_vector(block, after_run) {
             return false;
+        }
+        // The engine's shared static test already decided the zero vector.
+        if let Some(verdict) = test
+            .zero_residual
+            .filter(|_| !(test.within_noise || test.repeat))
+        {
+            return verdict;
         }
         let pos = (block.x, block.y);
         self.static_skip_holds(pos, Mv::ZERO, (source, reference), test)

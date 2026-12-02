@@ -351,7 +351,7 @@ impl<B: CodecBackend> Encoder<B> {
                         continue;
                     }
                     self.flush_skip_run(runs, &mut run, (reference, recon));
-                    self.copy_deferred_neighbours(runs, &sb, (reference, recon));
+                    Self::copy_deferred_neighbours(runs, &sb, (reference, recon));
                 }
                 let planner_params = light_params.map_or(planner_params, |p| &p.planner);
                 // The fine-floor gate (`fine_floor.rs`) raises this

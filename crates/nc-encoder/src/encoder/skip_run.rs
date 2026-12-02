@@ -24,10 +24,12 @@
 //! offered the exact test.
 //!
 //! On a frame nobody reads (`frame_reconstruction_unread`) a run's copy is
-//! deferred: only a later superblock whose intra prediction may read a
-//! member (its left, above-left, above and above-right neighbours, the H.264
-//! §8.3 neighbourhood) copies it, just before it is coded, so every sample
-//! intra prediction reads is the one coded.
+//! deferred, and then only the samples a later superblock's intra prediction
+//! may read are copied, just before that superblock is coded (H.264 §8.3:
+//! luma 16x16, 8x8 and 4x4 with their above-right samples, and chroma): the
+//! right column of its left neighbour, the bottom row of the ones above and
+//! above-right, the bottom-right corner of the one above-left. Nothing else
+//! reads such a frame: it is not deblocked and its error is not measured.
 
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs};
@@ -63,9 +65,32 @@ pub(super) struct SkipRuns {
     approximate: Option<[u32; 2]>,
     /// Superblock columns of the frame.
     columns: usize,
-    /// Per superblock, raster order: a run member whose copy was deferred
-    /// (unread frames only; empty otherwise).
-    deferred: Vec<bool>,
+    /// Per superblock, raster order: the edges of a run member whose copy
+    /// was deferred that are still to be copied ([`Edge`] bits; unread
+    /// frames only, empty otherwise).
+    deferred: Vec<u8>,
+}
+
+/// The part of a deferred run member a neighbour's intra prediction reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// Its right column: read by the superblock right of it.
+    Right = 0b001,
+    /// Its bottom row: read by the superblocks below and below-left of it.
+    Bottom = 0b010,
+    /// Its bottom-right sample: read by the superblock below-right of it.
+    Corner = 0b100,
+}
+
+impl Edge {
+    /// Every edge of a member nothing has copied yet.
+    const ALL: u8 = Self::Right as u8 | Self::Bottom as u8 | Self::Corner as u8;
+
+    /// The pending bits copying this edge settles: the corner lies in both
+    /// lines.
+    fn settles(self) -> u8 {
+        self as u8 | Self::Corner as u8
+    }
 }
 
 impl SkipRuns {
@@ -108,7 +133,7 @@ impl<B: CodecBackend> Encoder<B> {
             .flatten()
             .map(|bounds| bounds.map(|bound| (bound as f32 * scale) as u32));
         let deferred = if self.frame_reconstruction_unread {
-            vec![false; columns * rows]
+            vec![0; columns * rows]
         } else {
             Vec::new()
         };
@@ -140,7 +165,8 @@ impl<B: CodecBackend> Encoder<B> {
             return true;
         }
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
-        let Some(test) = self.static_skip_test(sb, frame, (source, reference), static_block) else {
+        let offer = (static_block, run.count);
+        let Some(test) = self.static_skip_test(sb, frame, (source, reference), offer) else {
             return false;
         };
         let joins = self
@@ -257,7 +283,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.copy_skip_run(&start, count, reference, recon);
         } else {
             let first = runs.unit(&start);
-            runs.deferred[first..first + count].fill(true);
+            runs.deferred[first..first + count].fill(Edge::ALL);
         }
         let reuse_frame = self.reuse_frame.is_some();
         let step = self.sample_step(self.frame_quantizer);
@@ -269,10 +295,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Before superblock `sb` is walked: copy the deferred run members its
-    /// intra prediction may read.
+    /// Before superblock `sb` is walked: copy the edges of the deferred run
+    /// members its intra prediction may read.
     pub(super) fn copy_deferred_neighbours(
-        &self,
         runs: &mut SkipRuns,
         sb: &Block,
         (reference, recon): (&Picture, &mut Picture),
@@ -285,21 +310,46 @@ impl<B: CodecBackend> Encoder<B> {
         let left = col.checked_sub(1);
         let above = row.checked_sub(1);
         let right = Some(col + 1).filter(|&c| c < runs.columns);
-        for (c, r) in [
-            (left, Some(row)),
-            (left, above),
-            (Some(col), above),
-            (right, above),
+        for (c, r, edge) in [
+            (left, Some(row), Edge::Right),
+            (left, above, Edge::Corner),
+            (Some(col), above, Edge::Bottom),
+            (right, above, Edge::Bottom),
         ] {
             let (Some(c), Some(r)) = (c, r) else {
                 continue;
             };
             let unit = r * runs.columns + c;
-            if runs.deferred[unit] {
-                runs.deferred[unit] = false;
+            if runs.deferred[unit] & edge as u8 != 0 {
+                runs.deferred[unit] &= !edge.settles();
                 let member = Block::square(c << log2, r << log2, log2);
-                self.backend.copy_skip_run(&member, 1, reference, recon);
+                copy_edge(&member, edge, reference, recon);
             }
+        }
+    }
+}
+
+/// Copy `edge` of `member` from `reference`'s co-located samples into
+/// `recon`, in every plane (4:2:0): what a zero-vector skip's
+/// reconstruction holds there.
+fn copy_edge(member: &Block, edge: Edge, reference: &Picture, recon: &mut Picture) {
+    for plane in PlaneIndex::ALL {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y) = (member.x >> shift, member.y >> shift);
+        let side = member.width() >> shift;
+        let (last_x, last_y) = (x + side - 1, y + side - 1);
+        let from = reference.plane(plane).view();
+        let mut to = recon.plane_mut(plane).view_mut();
+        match edge {
+            Edge::Bottom => {
+                to.row_mut(last_y)[x..=last_x].copy_from_slice(&from.row(last_y)[x..=last_x]);
+            }
+            Edge::Right => {
+                for r in y..=last_y {
+                    to.row_mut(r)[last_x] = from.row(r)[last_x];
+                }
+            }
+            Edge::Corner => to.row_mut(last_y)[last_x] = from.row(last_y)[last_x],
         }
     }
 }

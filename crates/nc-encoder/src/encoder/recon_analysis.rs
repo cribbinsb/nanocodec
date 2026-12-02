@@ -44,6 +44,10 @@ pub(crate) struct ReconSettings {
     static_step: f64,
     /// `analysis.recon_error_step`.
     error_step: f64,
+    /// Whether pre-analysis reads every row (`analysis.preanalysis_rows`
+    /// 0): its 8x8 SADs are then the samples' own, not an even-row
+    /// estimate.
+    exact_sads: bool,
     /// Quantizer of the last coded frame of each temporal layer (a key sets
     /// them all): the step a frame of that layer is likely coded at.
     layer_quantizers: [u32; MAX_TEMPORAL_LAYERS as usize],
@@ -58,10 +62,16 @@ impl ReconSettings {
         Self {
             static_step: f64::from(params.recon_static_step),
             error_step: f64::from(params.recon_error_step),
+            exact_sads: params.stat_rows() == nc_analysis::preanalysis::StatRows::All,
             layer_quantizers: [0; MAX_TEMPORAL_LAYERS as usize],
             last_quantizer: None,
             slot_quantizers: [None; MAX_REFERENCE_SLOTS],
         }
+    }
+
+    /// Whether the pre-analysis' 8x8 SADs are exact (every row read).
+    pub(crate) fn exact_sads(&self) -> bool {
+        self.exact_sads
     }
 
     /// A frame of temporal layer `layer` was coded at `quantizer`.

@@ -30,9 +30,9 @@ use nc_common::{BitWriter, Picture, nal};
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
-    ReferenceChoice, RefreshWindow, StaticSkipTest, ZeroLimits, copy_zero_vector_prediction,
-    long_term_slot, luma_level, reference_slots, zero_vector_residual_is_zero,
+    FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
+    RefreshWindow, StaticSkipTest, copy_zero_vector_prediction, long_term_slot, luma_level,
+    reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -706,14 +706,38 @@ impl CodecBackend for HevcBackend {
         Some(Mv::ZERO)
     }
 
-    /// `hevc.still_skip`: a still CU whose zero-vector residual would
-    /// quantise to zero in every plane is coded as the zero vector with no
-    /// residual (`nc_encoder::still_skip`); so is one the engine's noise
-    /// skip passes (`test.within_noise`).
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some(
+            self.frame_quantization
+                .planes
+                .each_ref()
+                .map(|plane| plane.inter_zero_limit),
+        )
+    }
+
+    /// With `hevc.still_skip`: the dead zones' bounds, times
+    /// `hevc.still_skip_limit_scale`.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        let scale = self.still_skip_limit_scale;
+        (scale > 0.0 && self.random.is_none())
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(|zones| nc_encoder::static_test::sad_limits(zones.map(|zone| zone * scale)))
+    }
+
+    /// A CU the engine's shared static test accepts (`test.zero_residual`,
+    /// with `hevc.still_skip`) is coded as the zero vector with no
+    /// residual; so is one the engine's noise skip passes
+    /// (`test.within_noise`).
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &nc_common::Source<'_>,
+        _source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -721,20 +745,7 @@ impl CodecBackend for HevcBackend {
         if self.random.is_some() {
             return None;
         }
-        let accepted = test.within_noise
-            || test.repeat
-            || (test.still && self.still_skip_limit_scale > 0.0 && {
-                let [luma, chroma] =
-                    self.frame_quantization
-                        .planes
-                        .each_ref()
-                        .map(|plane| ZeroLimits {
-                            dc: plane.inter_zero_limit,
-                            ac: plane.inter_zero_limit,
-                        });
-                let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
-                zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
-            });
+        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
         if accepted {
             copy_zero_vector_prediction(&self.dsp, block, reference, recon);
             self.still_skipped = Some((block.x, block.y));

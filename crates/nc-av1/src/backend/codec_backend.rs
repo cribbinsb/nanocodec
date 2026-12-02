@@ -55,9 +55,9 @@ use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
-    SearchEvidence, ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    TrellisSettings, copy_zero_vector_prediction, zero_vector_residual_is_zero,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, SearchEvidence,
+    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
+    copy_zero_vector_prediction,
 };
 use std::rc::Rc;
 
@@ -782,14 +782,35 @@ impl CodecBackend for Av1Backend {
         self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
     }
 
-    /// `av1.still_skip`: a still block whose zero-vector residual would
-    /// quantise to zero in every plane is coded as the zero vector with no
-    /// residual (`nc_encoder::still_skip`); so is one the engine's noise
-    /// skip passes (`test.within_noise`).
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
+    }
+
+    /// With `av1.still_skip`: the dead zones' bounds, times
+    /// `av1.still_skip_limit_scale`. None against a held reference, which
+    /// predicts scaled, not from the picture the engine tests.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        let scale = self.params.still_skip_limit_scale;
+        (self.params.still_skip >= 0.5 && self.held_reference().is_none())
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(|zones| nc_encoder::static_test::sad_limits(zones.map(|zone| zone * scale)))
+    }
+
+    /// A block the engine's shared static test accepts
+    /// (`test.zero_residual`, with `av1.still_skip`) is coded as the zero
+    /// vector with no residual; so is one the engine's noise skip passes
+    /// (`test.within_noise`).
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &nc_common::Source<'_>,
+        _source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -798,18 +819,7 @@ impl CodecBackend for Av1Backend {
         if self.held_reference().is_some() {
             return None;
         }
-        let still = test.still && self.params.still_skip >= 0.5;
-        let bound_scale = self.params.still_skip_limit_scale;
-        let accepted = test.within_noise
-            || test.repeat
-            || (still && {
-                let limits = PlaneZeroLimits {
-                    luma: self.zero_limits(PlaneIndex::Y),
-                    chroma: self.zero_limits(PlaneIndex::U),
-                }
-                .scaled(bound_scale);
-                zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits)
-            });
+        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
         if accepted {
             copy_zero_vector_prediction(&self.dsp, block, reference, recon);
             self.still_skipped = Some((block.x, block.y));

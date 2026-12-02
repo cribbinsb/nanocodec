@@ -5,6 +5,11 @@
 //! map (2026-11-22: the map was first sized inside a trial). The intra-trial
 //! labels (`--label-intra-trials`) leave it unchanged too, and
 //! `--label-tables` writes only the tables named.
+//!
+//! Under rate control too, on frames that are coded again: a re-code replays
+//! the decisions of the coding before it (`rate.recode_replay`), and the
+//! dump once decided them afresh instead, so every re-coded frame's stream
+//! differed from the plain encode's (2026-12-02; every codec).
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -175,5 +180,104 @@ fn intra_trial_labels_leave_the_stream_unchanged_and_price_the_trials() {
         for (loss, &has) in losses.iter().zip(&trials) {
             assert!(has == 0 || *loss >= 0.0, "{codec} {preset}: loss {loss}");
         }
+    }
+}
+
+/// Frames coded again under rate control: frames in the re-code case.
+const RECODE_FRAMES: usize = 12;
+/// A rate the re-code case overflows at its scene change (kbps).
+const RECODE_KBPS: &str = "120";
+
+/// Noisy checkered frames drifting right, with a scene change half way:
+/// the frames after it overflow a tight buffer and are coded again.
+fn recoded_source() -> Vec<u8> {
+    const DRIFT: usize = 2;
+    let luma = WIDTH * HEIGHT;
+    let mut bytes = Vec::with_capacity(RECODE_FRAMES * luma * 3 / 2);
+    for frame in 0..RECODE_FRAMES {
+        let changed = frame >= RECODE_FRAMES / 2;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let u = x + frame * DRIFT;
+                let i = (y * WIDTH + x + frame * 977) as u32;
+                // A linear congruential step: +-12 of noise per sample.
+                let noise = (i.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) % 25;
+                let stripes = if changed { 40 * ((x / 32) % 2) } else { 0 };
+                let value = (128 + 60 * ((u / 16 + y / 16) % 2) + u % 16 + stripes) % 256;
+                bytes.push((value as i32 + noise as i32 - 12).clamp(0, 255) as u8);
+            }
+        }
+        bytes.resize(bytes.len() + luma / 2, 128);
+    }
+    bytes
+}
+
+/// The rate-controlled stream of `input` and the most codings any of its
+/// frames took (the rate log's `codings` column), with the dump (every
+/// table, and the static trials) into `dump` if given.
+fn encode_recoded(
+    input: &Path,
+    codec: &str,
+    scratch: &Path,
+    dump: Option<&Path>,
+) -> (Vec<u8>, u32) {
+    let (output, log) = (scratch.join("recoded.bin"), scratch.join("rate.csv"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nanocodec"));
+    command
+        .args(["encode", "--codec", codec, "--preset", "medium"])
+        .args(["--input", input.to_str().unwrap()])
+        .args(["--output", output.to_str().unwrap()])
+        .args([
+            "--width",
+            &WIDTH.to_string(),
+            "--height",
+            &HEIGHT.to_string(),
+        ])
+        .args(["--fps", "30", "--frames", &RECODE_FRAMES.to_string()])
+        .args(["--bitrate", RECODE_KBPS, "--peak-bitrate", RECODE_KBPS])
+        .args(["--buffer-ms", "500", "--strict-buffer"])
+        .args(["--rate-log", log.to_str().unwrap()]);
+    if let Some(dump) = dump {
+        command.args(["--label-dump", dump.to_str().unwrap()]);
+        command.arg("--label-static-trials");
+    }
+    let result = command.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{codec} (dump {}): {}",
+        dump.is_some(),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = fs::read_to_string(&log).unwrap();
+    let mut lines = text.lines();
+    let column = lines
+        .next()
+        .and_then(|header| header.split(',').position(|name| name == "codings"))
+        .expect("the rate log has a codings column");
+    let codings = lines
+        .filter_map(|line| line.split(',').nth(column)?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    (fs::read(output).unwrap(), codings)
+}
+
+#[test]
+fn the_dump_leaves_recoded_frames_unchanged() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("recoded.yuv");
+    fs::write(&input, recoded_source()).unwrap();
+    for codec in ["h264", "hevc", "av1", "vp9", "av2", "vvc"] {
+        let (plain, codings) = encode_recoded(&input, codec, &scratch.0, None);
+        assert!(codings > 1, "{codec}: the case re-codes no frame");
+        let dump = scratch.0.join(format!("{codec}-recoded"));
+        let (dumped, _) = encode_recoded(&input, codec, &scratch.0, Some(&dump));
+        assert!(
+            plain == dumped,
+            "{codec}: the dump changed a re-coded frame's stream"
+        );
+        // Every coded frame has its leaves, replayed codings too.
+        let frames = fs::read(dump.join("leaf/frame.npy")).unwrap();
+        assert!(!frames.is_empty(), "{codec}: no leaf rows");
+        assert!(dump.join("leaf/static_sads.npy").exists());
     }
 }

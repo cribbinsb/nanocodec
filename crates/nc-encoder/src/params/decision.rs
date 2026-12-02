@@ -282,12 +282,10 @@ param_group! {
             "the noise skip's still-camera test (`noise_skip::camera_is_still`): 0 the camera model's peak displacement at the picture's corners, 1 its translation alone (the fitted zoom of a still camera is vector noise that the corners magnify)",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
-        // The static skip's offers (`encoder/static_skip.rs`); the backend's
-        // own zero-residual test still decides each offered block.
-        static_skip_static: 0.0, [0.0, 1.0],
-            "1 offers the still-block zero-residual skip (`av1.still_skip`, `hevc.still_skip`) every block pre-analysis marks static, not only those the stillness detector marks still, as H.264's static skip is: faster on static content",
+        // The static skip's offers (`encoder/static_skip.rs`); the shared
+        // static test still decides each offered block.
         static_skip_bypassed: 0.0, [0.0, 1.0],
-            "1 also offers the static skip to leaves all of whose superblocks the analysis motion search bypassed as static (zero-vector SAD gate), as if pre-analysis marked them static; the backend's zero-residual test decides: faster on static content",
+            "1 also offers the static skip to leaves all of whose superblocks the analysis motion search bypassed as static (zero-vector SAD gate), as if pre-analysis marked them static; the static test decides: faster on static content",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

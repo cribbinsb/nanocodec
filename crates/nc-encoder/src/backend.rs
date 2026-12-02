@@ -1179,22 +1179,26 @@ pub trait CodecBackend {
 
     /// Offered for inter blocks that pre-analysis marks static (unchanged
     /// since the previous source frame, against a noise-aware bound), before
-    /// any mode decision; `test.still` says whether the stillness detector
-    /// (`nc_analysis::still`: static for several frames, away from motion)
-    /// also marks the whole block, and `test.within_noise` that its
+    /// any mode decision. `test.zero_residual` is the shared static test's
+    /// verdict at the zero vector where the engine ran it
+    /// ([`StaticSkipTest::zero_residual`]): on `Some(true)` a backend whose
+    /// skip vector is zero accepts; on `Some(false)` it declines; on `None`
+    /// its own test of its skip vector's prediction, if it has one, decides
+    /// (H.264 `P_Skip` at a predicted vector). `test.within_noise` says the
     /// zero-vector residual is within the camera's noise
-    /// (`decision.noise_skip`), in which case a backend whose skip vector
-    /// is zero should accept it whatever its own test says. Return the
-    /// block's [`CodecBackend::static_skip_vector`] to code `block` in the
-    /// codec's skip mode at it, which the engine then passes to
+    /// (`decision.noise_skip`): a backend whose skip vector is zero then
+    /// accepts whatever any test says. Return the block's
+    /// [`CodecBackend::static_skip_vector`] to code `block` in the codec's
+    /// skip mode at it, which the engine then passes to
     /// [`CodecBackend::encode_block`] as the inter vector without measuring
-    /// candidates (returned here so the engine need not ask for it again). A backend should accept only when its own
-    /// residual test of the skip prediction passes, so the shortcut saves
-    /// decision work without forcing skips on blocks that need a residual
-    /// (the forced static skip removed in `ac3cd9d` hurt clean content).
-    /// An accepting backend writes the block's reconstruction into `recon`
-    /// here; a declining one may also have written it (the normal path then
-    /// overwrites it). The default declines, leaving the normal decision.
+    /// candidates (returned here so the engine need not ask for it again).
+    /// The test accepts only residuals the frame quantizer would leave
+    /// uncoded, so the shortcut saves decision work without forcing skips on
+    /// blocks that need a residual (the forced static skip removed in
+    /// `ac3cd9d` hurt clean content). An accepting backend writes the
+    /// block's reconstruction into `recon` here; a declining one may also
+    /// have written it (the normal path then overwrites it). The default
+    /// declines, leaving the normal decision.
     fn try_static_skip(
         &mut self,
         block: &Block,
@@ -1204,6 +1208,26 @@ pub trait CodecBackend {
         test: StaticSkipTest,
     ) -> Option<Mv> {
         let _ = (block, source, reference, recon, test);
+        None
+    }
+
+    /// The frame quantizer's inter dead zones `[luma, chroma]`: the largest
+    /// magnitude of an orthonormal transform coefficient, in residual
+    /// sample units, that still quantises to zero at the quantizer the
+    /// frame's blocks are coded at. The one number per plane the shared
+    /// static test (`static_test.rs`) reads from a codec; `None` (the
+    /// default) where the codec takes no part in it.
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        None
+    }
+
+    /// The shared static test's finer bounds `[luma 4x4, chroma 4x4,
+    /// chroma DC]`: the SADs of a 4x4 luma block, a 4x4 chroma block and an
+    /// 8x8 chroma block within which the frame quantizer leaves the
+    /// zero-vector residual uncoded (H.264's static skip bounds, the
+    /// definition every codec shares). `None` (the default) where the codec
+    /// takes no part in the test.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
         None
     }
 
@@ -1221,9 +1245,12 @@ pub trait CodecBackend {
         None
     }
 
-    /// Whether `block`'s skip vector is zero, given that `after_run`
-    /// zero-vector skips are still to be written right before it in its
-    /// row ([`CodecBackend::code_skip_run`]).
+    /// Whether a static skip of `block` would code the zero vector, given
+    /// that `after_run` zero-vector skips are still to be written right
+    /// before it in its row ([`CodecBackend::code_skip_run`]; 0 outside
+    /// runs). Where it would, the engine's shared static test decides the
+    /// block (`encoder/static_skip.rs`); the default, `false`, leaves every
+    /// block to the backend.
     fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
         let _ = (block, after_run);
         false

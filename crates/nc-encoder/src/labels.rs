@@ -17,6 +17,7 @@
 //! after every frame ([`Encoder::take_labels`](crate::Encoder::take_labels))
 //! and writes them (`nc-cli` `--label-dump`).
 
+use crate::static_test::{LowFrequencies, ZeroSads};
 use nc_analysis::MotionAnalysis;
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
@@ -99,6 +100,10 @@ pub struct LabelConfig {
     /// Price every leaf's intra trial, gated or not
     /// ([`LeafLabel::intra_trial`]); the stream stays the preset's own.
     pub intra_trials: bool,
+    /// Record the static test's evidence and outcome of every inter leaf
+    /// it covers ([`LeafLabel::static_trial`]); the stream stays the
+    /// preset's own.
+    pub static_trials: bool,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -379,6 +384,10 @@ pub struct LeafLabel {
     /// (`LabelConfig::intra_trials`; `None` when off, for static skips and
     /// for leaves whose decision runs no trial).
     pub intra_trial: Option<IntraTrialLabel>,
+    /// The static test's evidence for it and what its coding cost
+    /// (`LabelConfig::static_trials`; `None` when off, on key frames and
+    /// for leaves the test does not cover).
+    pub static_trial: Option<StaticTrialLabel>,
 }
 
 /// The ranking's intra-against-inter trial of one square leaf
@@ -417,6 +426,42 @@ pub struct IntraTrialLabel {
     /// J the decision loses without the trial: inter's cost minus the
     /// cheaper of inter and intra (0 where intra would not win).
     pub loss: f32,
+}
+
+/// The static test's view of one inter leaf (`static_test.rs`) beside what
+/// the full path made of it, so an offline replay (`tools/dev/fit_gate.py`,
+/// decision `static`) can weigh a hierarchy of bounds by the J its skips
+/// lose. Every measure is of the zero-vector residual against the
+/// reference the leaf predicts from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticTrialLabel {
+    /// Levels 1 and 2: the block's and its worst cell's SADs.
+    pub sads: ZeroSads,
+    /// Level 3: the downscaled cells' lowest frequencies.
+    pub low: LowFrequencies,
+    /// The codec's finer bounds `[luma 4x4, chroma 4x4, chroma DC]`
+    /// (`CodecBackend::static_sad_limits`; 0 where it reports none).
+    pub limits: [u32; 3],
+    /// The frame quantizer's `[luma, chroma]` dead zones
+    /// (`CodecBackend::dead_zones`; NaN where the codec reports none).
+    pub dead_zones: [f32; 2],
+    /// The frame quantizer's step in sample units.
+    pub step: f32,
+    /// The backend's mode-decision λ.
+    pub lambda: f32,
+    /// Squared error of the zero-vector copy, every plane.
+    pub copy_error: f32,
+    /// Squared error of the leaf as coded, every plane, before the loop
+    /// filters (NaN for a static skip, whose coding is the test's own).
+    pub coded_error: f32,
+    /// Bits its coding took (`CodecBackend::coded_bits`; NaN where the
+    /// codec reports none, and for a static skip).
+    pub coded_bits: f32,
+    /// The pre-analysis' zero-vector SAD of the block's 8x8 cells, when it
+    /// measured this frame against the reference the leaf predicts from
+    /// (`u32::MAX` otherwise): what the test reads instead of
+    /// `sads.luma` with analysis on the reconstruction.
+    pub analysis_sad: u32,
 }
 
 /// [`LeafLabel::search`]: no motion analysis (key frames, first frame).

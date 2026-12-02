@@ -1,0 +1,128 @@
+//! The label dump's static trials (`LabelConfig::static_trials`): beside
+//! each inter leaf the shared static test covers, the test's evidence and
+//! what the leaf's coding cost, for the offline fit of the test's bounds
+//! (`tools/dev/fit_gate.py`, decision `static`). Measures only: the leaf is
+//! decided and coded as the preset does.
+
+use super::{Encoder, FrameInputs};
+use crate::backend::{BlockDecision, CodecBackend};
+use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
+use crate::labels::StaticTrialLabel;
+use crate::partition::Block;
+use crate::static_test;
+use nc_common::{Picture, Source};
+
+/// A static trial begun before its leaf is decided: the evidence, and the
+/// backend's bit count then.
+pub(super) type OpenStaticTrial = (StaticTrialLabel, Option<f64>);
+
+impl<B: CodecBackend> Encoder<B> {
+    /// Whether the dump records static trials.
+    #[inline]
+    pub(super) fn records_static_trials(&self) -> bool {
+        self.labels.as_ref().is_some_and(|l| l.config.static_trials)
+    }
+
+    /// The static test's evidence for inter leaf `node` against
+    /// `reference`, before the leaf is decided; `None` with the trials off
+    /// or for a leaf the test does not cover.
+    #[inline]
+    pub(super) fn open_static_trial(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: (&Source<'_>, &Picture),
+    ) -> Option<OpenStaticTrial> {
+        if !self.records_static_trials() {
+            return None;
+        }
+        self.measure_static_trial(node, frame, pictures)
+    }
+
+    /// [`Self::open_static_trial`] with the trials on: out of line, away
+    /// from every plain encode's leaf walk.
+    #[cold]
+    #[inline(never)]
+    fn measure_static_trial(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Source<'_>, &Picture),
+    ) -> Option<OpenStaticTrial> {
+        if !static_test::covers(node) {
+            return None;
+        }
+        let sads = static_test::zero_sads(&self.dsp, node, source, reference)?;
+        let low = static_test::low_frequencies(&self.dsp, node, source, reference)?;
+        let copy_error = static_test::block_error(&self.dsp, node, source, reference)?;
+        let label = StaticTrialLabel {
+            sads,
+            low,
+            limits: self.backend.static_sad_limits().unwrap_or([0; 3]),
+            dead_zones: self.backend.dead_zones().unwrap_or([f32::NAN; 2]),
+            step: self.sample_step(self.frame_quantizer) as f32,
+            lambda: self.backend.lambda(),
+            copy_error: copy_error as f32,
+            coded_error: f32::NAN,
+            coded_bits: f32::NAN,
+            analysis_sad: analysis_zero_sad(frame, node).unwrap_or(u32::MAX),
+        };
+        Some((label, self.backend.coded_bits()))
+    }
+
+    /// The dump's record of leaf `node`, just coded as `decision` at
+    /// `qp_offset` (its decision began at search position count
+    /// `positions`), with its static trial closed.
+    pub(super) fn label_coded_leaf(
+        &mut self,
+        node: &Block,
+        (decision, qp_offset, positions): (&BlockDecision, i16, u64),
+        inter: Option<&FrameInputs<'_>>,
+        trial: Option<OpenStaticTrial>,
+        pictures: (&Source<'_>, &Picture),
+    ) {
+        let trial = trial.map(|open| self.close_static_trial(open, node, pictures));
+        self.record_leaf_label(node, Some(decision), inter, (qp_offset, positions), trial);
+    }
+
+    /// `trial` with what coding its leaf `node` into `recon` cost.
+    fn close_static_trial(
+        &mut self,
+        (mut label, bits_before): OpenStaticTrial,
+        node: &Block,
+        (source, recon): (&Source<'_>, &Picture),
+    ) -> StaticTrialLabel {
+        if let Some(error) = static_test::block_error(&self.dsp, node, source, recon) {
+            label.coded_error = error as f32;
+        }
+        if let Some((before, after)) = bits_before.zip(self.backend.coded_bits()) {
+            label.coded_bits = (after - before) as f32;
+        }
+        label
+    }
+}
+
+/// The pre-analysis' zero-vector SAD of `node`'s 8x8 cells, where it
+/// measured the reference the frame predicts from.
+fn analysis_zero_sad(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
+    let pre = frame.pre.filter(|_| frame.on_reference)?;
+    let (col0, row0) = (
+        node.x >> PRE_ANALYSIS_BLOCK_LOG2,
+        node.y >> PRE_ANALYSIS_BLOCK_LOG2,
+    );
+    let (cols, rows) = (
+        node.width() >> PRE_ANALYSIS_BLOCK_LOG2,
+        node.height() >> PRE_ANALYSIS_BLOCK_LOG2,
+    );
+    let grid_columns = pre.blocks.cols();
+    if col0 + cols > grid_columns {
+        return None;
+    }
+    let mut total = 0;
+    for row in row0..row0 + rows {
+        for col in col0..col0 + cols {
+            total += u32::from(pre.reference_sad(row * grid_columns + col)?);
+        }
+    }
+    Some(total)
+}
