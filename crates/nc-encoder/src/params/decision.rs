@@ -165,8 +165,6 @@ param_group! {
             "skip integer-neighbor probes below this seed residual variance/sample lambda multiple: 0 preserves unrestricted probes; higher saves work and can lose prediction quality",
         codec_subpel_seed_lambdas: 0.03, [0.0, 64.0],
             "skip sub-pel refinement (exact-filter ranking: of the NEW seed; bilinear ranking: of the winner) when its residual variance/sample is below this lambda multiple (0 disables)",
-        codec_subpel_seed_lambdas_large: 0.0, [0.0, 64.0],
-            "the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
         winner_refine_gate_scale: 1.0, [0.0625, 64.0],
             "multiplies the gate below which the bilinear ranking does not refine its winner to sub-sample precision (the larger of the codec's variance gate and `decision.codec_subpel_seed_lambdas`): higher refines fewer winners (faster)",
         exact_finalists: 0.0, [0.0, 4.0],

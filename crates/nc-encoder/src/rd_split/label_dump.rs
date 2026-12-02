@@ -60,7 +60,6 @@ impl<B: CodecBackend> Encoder<B> {
             merge_margin: 0.0,
             context: None,
             deepen_residual: 0.0,
-            shape_gate: 0.0,
             shape_gradient: 0.0,
             shape_min_cost: 0.0,
             gate: 0,

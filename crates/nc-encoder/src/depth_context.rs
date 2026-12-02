@@ -37,8 +37,6 @@ pub(crate) struct DepthContext {
     /// Whether the frame being coded skipped the search by its frame
     /// period: the co-located record stays the last searched frame's.
     held: bool,
-    /// Frames committed so far (the gate's refresh rotation).
-    frames: u64,
 }
 
 /// A node's cells of the current map and the record flag, saved before a
@@ -77,7 +75,6 @@ impl DepthContext {
                 previous: vec![UNKNOWN; cols * rows],
                 recorded: false,
                 held: false,
-                frames: self.frames,
             };
         }
     }
@@ -164,12 +161,6 @@ impl DepthContext {
         }
         self.recorded = false;
         self.held = false;
-        self.frames += 1;
-    }
-
-    /// Frames committed so far.
-    pub fn frames(&self) -> u64 {
-        self.frames
     }
 
     /// The context of the square `node` (inside the maps).
