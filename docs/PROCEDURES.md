@@ -1562,6 +1562,48 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
 
 ### Measure speed
 
+- **No private measurement scripts (owner, 2026-12-02).** Every measurement goes through a
+  standard, tested, documented tool; an agent never writes its own scorer, counter loop or
+  callgrind scraper (2026-12-02: a private MS-SSIM window scorer that sampled every 8th
+  frame steered key-policy decisions with wrong numbers). A need no tool covers is added to
+  the tool (with a test and a line here), not scripted beside it. The tools:
+  - **Per-frame / per-layer instruction counts and attribution:**
+    `tools/dev/frame_cost.py` (callgrind, one dump per frame at the encoder's
+    `frame_boundary::frame_done`; the frame's type and layer from the rate log's
+    `temporal_layer` column). Two arms are A/B'd with a stream-identity line.
+
+    ```sh
+    python3 tools/dev/frame_cost.py run --codec h264 --preset veryfast --clip quick:crowd_mot17_09 \
+        --frames 30 --param layers.count=2 --arm base=BIN_A --arm cand=BIN_B[,a.b=1] \
+        --remote --expect-minutes 8 --out remote-out/fc1   # on the build box; local without --remote
+    python3 tools/dev/frame_cost.py report remote-out/fc1 --class T1 --by fn|file|line [--match REGEX]
+    ```
+
+    Conditions are the benchmark's CBR command (`nceval.fairness`) at the clip's ladder rate
+    (`--rung`, default the middle rung). Binaries built before the frame boundary landed
+    are refused (no per-frame dumps). `--by file|line` needs line tables: a `profiling` build
+    (release builds attribute by function only). A 6-frame 720p veryfast arm takes ~2 s of
+    callgrind; anything over about 2 core-minutes goes `--remote`.
+  - **Cycles, instructions and cache refills under concurrency (PC, Jetson, Mac):**
+    `tools/dev/concurrency_counters.py`: N concurrent encodes per arm, arms interleaved per
+    round, whole-encode user-space counters (jperf's perf_event_open; Jetson/Graviton Armv8
+    L2/L3 refill and bus events, the PC's Zen 3 L2/L3/DRAM events; on the Mac P-core cycles
+    from proc_pid_rusage per `bench/bp4-mac/TIMING-METHOD.md`), stream identity per clip.
+
+    ```sh
+    python3 tools/dev/concurrency_counters.py --codec h264 --preset medium --frames 60 \
+        --arm base=BIN_A --arm cand=BIN_B --concurrency 4 --rounds 3 --cores 0,2,4,6 \
+        --clips quick:crowd_mot17_09,quick:pan_jaad_0117,quick:lowlight_pp22_004,quick:bodycam_airport \
+        --json remote-out/cc1.json
+    ```
+
+    PC: never the timing cores (refused); Jetson: under `jetson-timed.sh`, from a repo
+    copy; Mac: under `caffeinate -i`, `--clip-root` on the RAM disk, `--concurrency 3`.
+  - **Long-window quality (keys, rate control):** `nceval.quick --fast-loop --long-window`
+    ("Three-stage checks", "Long windows"; both key shares); never a private window scorer.
+  - **Whole-encode instruction counts of a screen's encodes:** the local screen's
+    `perf stat` counts (`tools/bench/localscreen.py`); **hot-path audit:**
+    `tools/dev/hotpath_audit.py` (below); **Jetson single-encode counts:** `jperf.py`.
 - **Host instructions** (preferred): `valgrind --tool=callgrind <binary>
   encode ...`, `callgrind_annotate --inclusive=yes`. openh264-baseline is
   44.3M instructions/frame on `crowd_mot17_09` 720p QP 36. Callgrind counts

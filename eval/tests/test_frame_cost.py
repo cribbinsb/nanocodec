@@ -1,0 +1,165 @@
+"""tools/dev/frame_cost.py: the callgrind format parser, frame classes, the benchmark command,
+and the report's labels and stream-identity line."""
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+import frame_cost  # noqa: E402
+
+#: A callgrind file with name compression, an inlined file (fi/fe), subposition compression
+#: and a call whose inclusive cost must not count as self cost.
+CALLGRIND = """# callgrind format
+version: 1
+positions: line
+events: Ir
+summary: 160
+
+ob=(1) /bin/nanocodec
+fl=(1) src/main.rs
+fn=(1) main
+10 5
++2 5
+cfl=(2) src/enc.rs
+cfn=(2) encode
+calls=3 20
+* 100
+fi=(3) src/kernel.rs
+40 50
+fe=(1)
+-28 0
+fl=(2)
+fn=(2)
+20 100
+"""
+
+
+def test_parse_self_costs_by_function_file_and_line():
+    # self costs: main 5+5+50+0 (the call line's 100 is the callee's inclusive cost)
+    text = CALLGRIND.replace("summary: 160", "summary: 160")
+    profile = frame_cost.parse_callgrind(text)
+    assert profile.events == ["Ir"]
+    assert profile.by("fn") == {"main": [60], "encode": [100]}
+    assert profile.by("file") == {"src/main.rs": [10], "src/kernel.rs": [50],
+                                  "src/enc.rs": [100]}
+    lines = profile.by("line")
+    assert lines["src/main.rs:10"] == [5] and lines["src/main.rs:12"] == [5]
+    assert lines["src/kernel.rs:40"] == [50] and lines["src/enc.rs:20"] == [100]
+    assert lines["src/main.rs:12"] == [5]          # '*' and -28 resolved against the last line
+    assert profile.totals == [160]
+
+
+def test_parse_refuses_costs_that_do_not_add_up():
+    with pytest.raises(ValueError, match="add up"):
+        frame_cost.parse_callgrind(CALLGRIND.replace("summary: 160", "summary: 161"))
+
+
+def test_parse_refuses_instruction_positions():
+    with pytest.raises(ValueError, match="dump-instr"):
+        frame_cost.parse_callgrind("positions: instr line\nevents: Ir\n")
+
+
+def test_frame_classes():
+    assert frame_cost.frame_class({"type": "Key", "temporal_layer": "0"}) == "key"
+    assert frame_cost.frame_class({"type": "Inter", "temporal_layer": "1"}) == "T1"
+    assert frame_cost.frame_class({"type": "Held", "temporal_layer": "0"}) == "held"
+
+
+def clip():
+    return SimpleNamespace(name="c", yuv=Path("/clips/c.yuv"), width=1280, height=720,
+                           fps=30.0, frames=300, source_kbps=3000.0)
+
+
+def test_encode_argv_is_the_benchmark_command_plus_params():
+    arm = frame_cost.Arm("cand", Path("/b/nanocodec-x"), ["a.b=1"])
+    argv = frame_cost.encode_argv(arm, "h264", "veryfast", clip(), 30, 500, ["layers.count=2"],
+                                  Path("/o/s.264"), Path("/o/rate.csv"))
+    assert argv[0] == "/b/nanocodec-x"
+    assert argv[argv.index("--preset") + 1] == "veryfast"
+    assert argv[argv.index("--bitrate") + 1] == "500"
+    assert argv[argv.index("--frames") + 1] == "30"
+    assert "--strict-buffer" in argv                    # the record's CBR conditions
+    assert argv[-6:] == ["--param", "layers.count=2", "--param", "a.b=1",
+                         "--rate-log", "/o/rate.csv"]
+
+
+def test_rate_above_the_source_cap_is_refused():
+    with pytest.raises(SystemExit, match="half its source"):
+        frame_cost.target_kbps(clip(), None, 2000)
+
+
+def test_arm_parse():
+    arm = frame_cost.Arm.parse("cand=/x/nanocodec,a.b=1,c.d=2")
+    assert (arm.name, arm.params) == ("cand", ["a.b=1", "c.d=2"])
+
+
+def profile(ir_main, ir_kernel):
+    return frame_cost.Profile(["Ir"], [ir_main + ir_kernel],
+                              {("m.rs", 1, "main"): [ir_main], ("k.rs", 2, "kernel"): [ir_kernel]})
+
+
+def result(name, kernel_cost, sha):
+    rows = [{"type": "Key", "temporal_layer": "0", "bytes": "900"},
+            {"type": "Inter", "temporal_layer": "0", "bytes": "100"},
+            {"type": "Inter", "temporal_layer": "1", "bytes": "50"},
+            {"type": "Inter", "temporal_layer": "0", "bytes": "100"}]
+    profiles = [profile(1000, 0), profile(10, kernel_cost), profile(10, 5), profile(10, kernel_cost)]
+    out = frame_cost.summarise(frame_cost.Arm(name, Path("/b"), []), rows, profiles)
+    out.update(stream_sha256=sha, stream_bytes=1150)
+    return out
+
+
+def data(arms):
+    return {"codec": "h264", "preset": "veryfast", "clip": "c", "frames": 4, "kbps": 500,
+            "params": [], "cache_sim": False, "arms": arms}
+
+
+def test_class_means_and_attribution():
+    base = result("base", 90, "s")
+    means = frame_cost.class_means(base, 0)
+    assert means["T0"] == {"frames": 2, "Ir": 100.0}
+    assert means["key"]["Ir"] == 1000.0               # frame 0: key with start-up
+    assert frame_cost.attribution(base, "T0", "fn") == {"main": 10.0, "kernel": 90.0}
+    assert frame_cost.class_means(base, 2)["T0"]["frames"] == 1    # --skip
+
+
+def test_report_labels_identity_and_diff():
+    text = frame_cost.report(data([result("base", 90, "s"), result("cand", 80, "s")]),
+                             "T0", "fn", 5, None, 0)
+    assert text.startswith("measured: callgrind instructions")
+    assert "streams: IDENTICAL" in text
+    assert "-10.00 % vs base" in text
+    assert "kernel" in text.split("T0 frames")[1].splitlines()[2]   # largest change first
+    differ = frame_cost.report(data([result("base", 90, "s"), result("cand", 80, "t")]),
+                               None, "fn", 5, None, 0)
+    assert "streams: DIFFER" in differ
+
+
+def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    binary = tmp_path / "elsewhere" / "nanocodec"
+    binary.parent.mkdir()
+    binary.write_bytes(b"bin")
+    clip_info = frame_cost.ClipInfo("c", Path.home() / "nanocodec-data/clips/quick/c.yuv",
+                                    1280, 720, 30.0, 300, 3000.0)
+    a = SimpleNamespace(out="remote-out/fc", expect_minutes=5.0, codec="h264",
+                        preset="veryfast", frames=10, skip=0, param=["layers.count=2"],
+                        rung=None, kbps=None, cache_sim=False,
+                        arm=[frame_cost.Arm("base", binary, []),
+                             frame_cost.Arm("cand", binary, ["a.b=1"])])
+    command, stage = frame_cost.remote_command(a, clip_info)
+    split = command.index("--")
+    outer, inner = command[:split], command[split + 1:]
+    assert outer[outer.index("--clip") + 1] == str(clip_info.yuv)
+    assert outer[outer.index("--data") + 1] == "remote-out/fc/box"
+    assert outer[outer.index("--fetch") + 1] == "remote-out/fc"
+    assert "base=remote-out/fc/box/base/nanocodec" in inner
+    assert "cand=remote-out/fc/box/cand/nanocodec,a.b=1" in inner
+    assert (stage / "cand" / "nanocodec").read_bytes() == b"bin"
+    entry = json.loads((stage / "clip.json").read_text())
+    assert entry["yuv"] == "~/nanocodec-data/clips/quick/c.yuv"
+    assert frame_cost.find_clip(str(stage / "clip.json")).yuv == clip_info.yuv

@@ -36,6 +36,7 @@ mod colour;
 mod decode;
 mod display;
 mod extract;
+mod frame_boundary;
 mod framing;
 mod help;
 mod input;
@@ -789,7 +790,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
 /// (smaller than the stream while adaptive resolution codes at half size),
 /// the controller's plan of the frame (`RatePlanTrace`), and the wall time
 /// of reading and encoding it (microseconds; a re-coded frame's includes
-/// every coding).
+/// every coding), and last its temporal layer (0 for a base-layer frame).
 fn write_rate_row(
     log: &mut impl Write,
     index: u32,
@@ -807,7 +808,7 @@ fn write_rate_row(
     };
     writeln!(
         log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0}",
+        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0},{}",
         frame.metadata.quantizer,
         stats.current_quantizer,
         frame.data.len(),
@@ -833,7 +834,8 @@ fn write_rate_row(
         stats.plan.camera_motion,
         stats.plan.compensable,
         stats.plan.first_coding_bits,
-        stats.plan.room_bits
+        stats.plan.room_bits,
+        frame.metadata.temporal_layer
     )
 }
 
@@ -1128,7 +1130,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     let (mut encoder, labels) = start_encoder::<B>(args, config)?;
     let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
     if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits").map_err(|error|error.to_string())?;
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits,temporal_layer").map_err(|error|error.to_string())?;
     }
     let mut analysis_log = args
         .analysis_log
@@ -1201,6 +1203,7 @@ fn run<B: CodecBackend, S: FrameSink>(
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
         recon_out.write(index, &frame, &encoder, coded, lost)?;
+        frame_boundary::frame_done(index);
     }
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;
