@@ -96,6 +96,18 @@ Work in your own worktree from main; one codec per agent; land on identity.
    view), so identity is the check; a hot path that now builds a `Source` per call
    (`Source::from`) is a regression to remove, not to measure.
 
+## Codec reports (2c) and what 2b2 must serve
+
+| Codec | Landed | Source reads 2b2 must serve |
+| --- | --- | --- |
+| HEVC | `840b48032` (54/54 identical) | SAO statistics of row r-1 are gathered in `filter_superblock_row(r)` and read luma and chroma of row r-1, and of row r on the last row. No whole-frame chroma pass. |
+
+So the NV12 chroma window handed to `filter_superblock_row(r)` covers superblock
+rows r-1 and r (`SourceInput::rows((r - 1) * 64..(r + 1) * 64)`, clipped at the
+picture's top and bottom): two superblock rows of chroma, still a small buffer,
+converted again for each filtered row. Per-block methods get the window of the
+row being coded.
+
 ## Known engine reads to settle in 2b2
 
 - `labels.rs` `cell_grid`: one sample of margin around a superblock (outside the
