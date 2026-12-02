@@ -26,7 +26,7 @@ use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, leaf_extent};
 use crate::partition::Block;
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 
 /// The superblocks of a row still to be written as skips: `count` of them,
 /// from `start` rightwards.
@@ -203,46 +203,77 @@ impl<B: CodecBackend> Encoder<B> {
         let left = col.checked_sub(1);
         let above = row.checked_sub(1);
         let right = Some(col + 1).filter(|&c| c < runs.columns);
-        for (c, r, edge) in [
+        // The pending edges first, so the planes' views are taken once per
+        // superblock, not per edge, and not at all where nothing is pending
+        // (a view per edge and plane was most of the copy's ~850
+        // instructions; the copy was 6.5 % of a static H.264 veryfast
+        // disposable frame, callgrind).
+        let mut pending = [None; MAX_READ_EDGES];
+        let neighbours = [
             (left, Some(row), Edge::Right),
             (left, above, Edge::Corner),
             (Some(col), above, Edge::Bottom),
             (right, above, Edge::Bottom),
-        ] {
+        ];
+        for (slot, (c, r, edge)) in pending.iter_mut().zip(neighbours) {
             let (Some(c), Some(r)) = (c, r) else {
                 continue;
             };
             let unit = r * runs.columns + c;
             if runs.deferred[unit] & edge as u8 != 0 {
                 runs.deferred[unit] &= !edge.settles();
-                let member = Block::square(c << log2, r << log2, log2);
-                copy_edge(&member, edge, reference, recon);
+                *slot = Some((Block::square(c << log2, r << log2, log2), edge));
+            }
+        }
+        if pending.iter().all(Option::is_none) {
+            return;
+        }
+        for plane in PlaneIndex::ALL {
+            let from = reference.plane(plane).view();
+            let mut to = recon.plane_mut(plane).view_mut();
+            let shift = usize::from(plane != PlaneIndex::Y);
+            for (member, edge) in pending.iter().flatten() {
+                copy_edge(member, *edge, shift, &from, &mut to);
             }
         }
     }
 }
 
-/// Copy `edge` of `member` from `reference`'s co-located samples into
-/// `recon`, in every plane (4:2:0): what a zero-vector skip's
-/// reconstruction holds there.
-fn copy_edge(member: &Block, edge: Edge, reference: &Picture, recon: &mut Picture) {
-    for plane in PlaneIndex::ALL {
-        let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y) = (member.x >> shift, member.y >> shift);
-        let side = member.width() >> shift;
-        let (last_x, last_y) = (x + side - 1, y + side - 1);
-        let from = reference.plane(plane).view();
-        let mut to = recon.plane_mut(plane).view_mut();
-        match edge {
-            Edge::Bottom => {
-                to.row_mut(last_y)[x..=last_x].copy_from_slice(&from.row(last_y)[x..=last_x]);
-            }
-            Edge::Right => {
-                for r in y..=last_y {
-                    to.row_mut(r)[last_x] = from.row(r)[last_x];
-                }
-            }
-            Edge::Corner => to.row_mut(last_y)[last_x] = from.row(last_y)[last_x],
+/// The neighbours a superblock's intra prediction reads: left, above-left,
+/// above and above-right.
+const MAX_READ_EDGES: usize = 4;
+
+/// Copy `edge` of `member` from the reference plane `from`'s co-located
+/// samples into the reconstruction plane `to` (subsampled by `shift`,
+/// 4:2:0): what a zero-vector skip's reconstruction holds there.
+fn copy_edge(
+    member: &Block,
+    edge: Edge,
+    shift: usize,
+    from: &PlaneView<'_>,
+    to: &mut PlaneViewMut<'_>,
+) {
+    let (x, y) = (member.x >> shift, member.y >> shift);
+    let side = member.width() >> shift;
+    let (last_x, last_y) = (x + side - 1, y + side - 1);
+    match edge {
+        Edge::Bottom => {
+            to.row_mut(last_y)[x..=last_x].copy_from_slice(&from.row(last_y)[x..=last_x]);
         }
+        // One walk down the column at each plane's stride, not a checked
+        // row per sample.
+        Edge::Right => {
+            let (from_stride, to_stride) = (from.stride(), to.stride());
+            let column = from.data()[y * from_stride + last_x..]
+                .iter()
+                .step_by(from_stride);
+            let copied = to.data_mut()[y * to_stride + last_x..]
+                .iter_mut()
+                .step_by(to_stride);
+            for (to, &from) in copied.zip(column).take(side) {
+                *to = from;
+            }
+        }
+        Edge::Corner => to.row_mut(last_y)[last_x] = from.row(last_y)[last_x],
     }
 }
