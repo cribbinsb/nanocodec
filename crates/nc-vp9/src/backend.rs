@@ -631,7 +631,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (docs/analysis/remediation-2026-11-28.md "VP9 replay chain").
     ("decision.nonbase_min_quantizer", 0.5),
     ("rate.key_cap_buffer", 0.85),
-    ("rate.key_cap_buffer_still", 1.0),
     // Key intra modes by coded cost among the SATD-best three, trials
     // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
     // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
@@ -657,17 +656,16 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // VAL BETTER -6.5% (static -22.0%, crowd -7.8%, bodycam -2.2%), pulse
     // +0.19 dB. Long GOP (900 f, one key, CBR 300): chirla Y 37.14 ->
     // 37.18, pan_bdd 30.67 -> 30.70.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
     // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
     // J -1.33% [-2.53, -0.32] BETTER, no guard; static -5.5%, crowd +0.2%,
     // pan and lowlight unchanged; achieved/target max 1.007 -> 1.000; re-codes
     // on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames.
-    // Inert within one key period. The other VP9 presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
     // only (2026-11-18); pinned off here until this codec is screened.
     ("rate.still_level_damping", 0.0),

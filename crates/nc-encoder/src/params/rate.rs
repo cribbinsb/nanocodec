@@ -8,13 +8,13 @@ param_group! {
             "pseudo-layer period (SVT flat IPP uses 4); 1 codes every P frame at the same quantizer",
         cadence_base_boost: 3.0, [0.0, 12.0],
             "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
-        cadence_startup_period: 0.0, [0.0, 16.0],
+        cadence_startup_period: 8.0, [0.0, 16.0],
             "pseudo-layer period of the first `rate.cadence_startup_frames` after a key (0 = `rate.cadence_period` throughout): a deeper start-up cadence refines what the frames after a key inherit, the ordinary period keeps long static scenes from spending most bits on rare base frames",
         cadence_startup_base_boost: 0.0, [0.0, 12.0],
             "with `rate.cadence_startup_period`, QP units finer on its base frames (0 = `rate.cadence_base_boost`)",
         cadence_startup_frames: 100.0, [0.0, 3600.0],
             "with `rate.cadence_startup_period`, frames after a key it covers (rounded up to its next base frame)",
-        cadence_motion_gate: 0.0, [0.0, 1.0],
+        cadence_motion_gate: 1.0, [0.0, 1.0],
             "1 also gives the full cadence to frames with little camera motion and a low compensable share (clean low-motion scenes whose still-block share is low, e.g. conference); 0 scales it by the still share alone",
         cadence_max_camera_motion: 2.0, [0.0, 16.0],
             "motion gate: camera motion (luma samples per frame) at which it stops adding strength (full below 75% of it): higher keeps the cadence under more camera motion",
@@ -85,7 +85,7 @@ param_group! {
         // AV2 -0.12% [-0.32, +0.09], HEVC +0.02% [-0.40, +0.43], H.264 +0.15% [-0.25, +0.64],
         // VVC +0.35% [-0.09, +0.78], VP9 +0.42% [+0.12, +0.75] (0 guards on all 6 codecs).
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        key_cap_buffer_still: 0.0, [0.0, 4.0],
+        key_cap_buffer_still: 1.0, [0.0, 4.0],
             "rate control: periodic-key buffer cap lifted linearly toward this multiple on fixed-camera scenes (`still_share > 0.8`, via `fixed_camera(still_share)`) so static GOPs avoid the two-stage re-quantization tax while moving/talking-head scenes keep the tighter `rate.key_cap_buffer` (0 = off)",
         // Causal R2 first-key refinement (L3 n=98, 150f, --strict-buffer, 2026-11-26):
         // H.264 J -1.15% [-1.40, -0.33], VVC -0.83% [-1.15, -0.27], AV1 -0.50% [-0.84, -0.10]
@@ -469,7 +469,7 @@ param_group! {
             "QP units finer a key frame is coded on a fixed camera (scaled by how still the scene is: the running unchanged-block share, or the start-up lookahead's for the first key, from 0.8 to 1), its loan repaid on schedule by the frames after it (0 = off): higher invests more in the picture a still scene's later frames inherit",
         key_hold_still: 0.0, [0.0, 4.0],
             "buffers a periodic key of a still scene (running unchanged-block share at least `rate.key_repay_still_from`) may take whatever the debt, planned at the quality the inter frames hold rather than by its repay phase or the debt correction (0 = off): the frames after it repay it",
-        period_ceiling: 0.0, [0.0, 1.0],
+        period_ceiling: 1.0, [0.0, 1.0],
             "1 holds the target as a ceiling over every key period: an inter frame may take at most what the rest of the period can repay of the stream's spend above the target line (`period_ledger.rs`), and is re-coded coarser past it; 0 corrects debt through budgets only",
         // 0 since 2026-11-20 (docs/handoff/rate-control.md "The still boost on
         // short key periods"): 2 s keys, 600 f, 12 pool clips, BD PSNR-YUV

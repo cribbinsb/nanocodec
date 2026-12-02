@@ -723,17 +723,16 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // worst-1% Y -6.8%, window flicker +0.09 dB, within the headroom below
     // SVT-AV1 rtc. Long GOP (900 f, one key, CBR 300): chirla Y 37.94 ->
     // 38.08, pan_bdd 31.09 -> 31.11.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 6.0),
-    ("rate.cadence_motion_gate", 1.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
     // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
     // J -0.83% [-1.46, -0.30] BETTER, no guard; static -3.3%, moving classes
     // unchanged; achieved/target max 1.020 -> 0.999; re-codes on the 22 static
     // and crowd points 4.9 -> 6.7 per 1000 frames.
-    // Inert within one key period. The other VVC presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -1.67% [-2.18, -0.39]; L2 -2.78% [-3.62, -1.89];
@@ -766,8 +765,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.0%, pan -0.4%, bodycam -0.3%). Jetson cycles, with the depth on
     // in both arms: +0.6% (lowlight +0.7, crowd +1.5, bodycam -0.3),
     // instructions +0.5%. Landing conformance with it on: every stream
-    // bit-exact in VVdeC, ffmpeg and ours. The other VVC presets pin it
-    // off.
+    // bit-exact in VVdeC, ffmpeg and ours. Every VVC rung runs it
+    // (Faster, Fast and Slower also set it).
     ("structure.unified", 1.0),
     ("planner.depth_removal_min_quantizer", 0.8),
     // The zero-trial split selector at half its fitted shift (engine
@@ -1072,7 +1071,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first
     // key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
     ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
     // 8x8 inter CUs where finer motion pays (`fine_floor.rs`), HEVC's gate
     // (docs/analysis/salvage-review-2026-11-29.md): per superblock the floor is 8x8 where
     // the 8x8 vectors' SAD is at least 5 % under the 16x16 vectors' (motion gain 1, bias

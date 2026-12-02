@@ -444,12 +444,15 @@ mod tests {
         o.set("rate.cadence_base_boost", boost);
         o.set("rate.cadence_leaf_penalty", penalty);
         o.set("rate.cadence_static_scaling", 0.);
+        o.set("rate.cadence_startup_period", 0.);
         QpCadence::from_params(&RateParams::from_overrides(&o))
     }
 
     #[test]
-    fn default_is_the_static_scaled_four_frame_cadence() {
-        let c = QpCadence::from_params(&RateParams::default());
+    fn default_after_start_up_is_the_static_scaled_four_frame_cadence() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.cadence_startup_period", 0.);
+        let c = QpCadence::from_params(&RateParams::from_overrides(&o));
         assert_eq!(c.cycle(1).count(), 4);
         assert_eq!(c.offset(4, c.strength(1., None)), -3.);
         assert_eq!(c.offset(4, c.strength(0., None)), 0.);
@@ -530,7 +533,8 @@ mod tests {
         assert!((c.strength(0.3, motion(3., 0.1)) - 0.3).abs() < 1e-12);
         assert!((c.strength(0.3, motion(0.1, 0.9)) - 0.3).abs() < 1e-12);
         assert!((c.strength(0.3, None) - 0.3).abs() < 1e-12);
-        let off = QpCadence::from_params(&RateParams::default());
+        o.set("rate.cadence_motion_gate", 0.);
+        let off = QpCadence::from_params(&RateParams::from_overrides(&o));
         assert!((off.strength(0.1, motion(0.2, 0.3)) - 0.1).abs() < 1e-12);
     }
 

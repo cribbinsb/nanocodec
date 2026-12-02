@@ -893,7 +893,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 0.85. The first key's setup is the engine's uniform one
     // (docs/handoff/key-frame-size.md).
     ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
     // Start-up QP cadence (period 8, base frames 6 QP finer, for the
     // first 100 frames after a key, then the engine's period 4 / -3 / +1)
     // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
@@ -905,9 +904,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // +0.12 dB, within the headroom below SVT-AV1 rtc. Long GOP (900 f,
     // one key, CBR 300): chirla Y 37.66 -> 37.63 at -0.4% rate, pan_bdd
     // 30.37 -> 30.40.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 6.0),
-    ("rate.cadence_motion_gate", 1.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
     // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
@@ -916,8 +913,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per
     // 1000 frames. (Before the quiet second: J -0.84%, static -3.4%,
     // achieved/target max 1.008 -> 1.000.)
-    // Inert within one key period. The other HEVC presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // `rate.still_level_damping` (engine 0.5) off: its final-check (2026-11-19,
     // 600 f, keys every 10 s) was J -0.36 % [-0.59, -0.14] with a pulse
     // guard of +1.03 dB from a real loss on meva_hospital_g301 (75 kbps:
@@ -945,8 +943,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // bodycam +0.2), instructions +1.6%. 600-frame final-check (27 clips,
     // keys every 10 s): J -0.19% [-0.63, +0.25], no guard; crowd -1.2%,
     // static -0.4%, lowlight +0.5%: a small gain. Landing conformance with it on:
-    // every stream bit-exact in HM, ffmpeg and ours. The other HEVC
-    // presets pin it off.
+    // every stream bit-exact in HM, ffmpeg and ours. Every HEVC rung runs
+    // it (Faster, Fast and Slower also set it).
     ("structure.unified", 1.0),
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,

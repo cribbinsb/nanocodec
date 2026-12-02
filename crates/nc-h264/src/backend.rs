@@ -923,7 +923,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (+0.15 / +0.12, +0.17 / +0.19) but not at the ends (veryfast +0.24 / +0.39, slower
     // +0.36 / +0.36); 0.4 failed at every rung (medium +0.55 / +0.57).
     ("rate.key_cap_buffer", 0.85),
-    ("rate.key_cap_buffer_still", 1.0),
     // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
     // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
     // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first
@@ -948,9 +947,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (static -22.5%, crowd -4.5%, bodycam +2.2%), pulse +0.05 dB. Long
     // GOP (900 f, one key, CBR 300): chirla Y 38.14 -> 38.18, pan_bdd
     // 27.04 -> 27.06.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
     // QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up
     // base -5.6), re-tuned once MS-SSIM was scored on every frame
     // instead of every 4th (mostly base frames). J_real (k 0.1) vs 1:
@@ -1155,9 +1152,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.75%, the moving classes unchanged; periodic-key pulse -0.36 dB;
     // achieved/target max 0.997 -> 0.999, worst 1 s window max 2.52 ->
     // 2.32 x target; re-codes on the 22 static and crowd points 6.6 ->
-    // 7.3 per 1000 frames. Inert within one key period. The other H.264
-    // presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // 7.3 per 1000 frames. Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -0.70% [-1.01, +0.01]; L2 -1.95% [-2.64, -1.26];

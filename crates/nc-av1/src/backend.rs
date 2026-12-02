@@ -966,8 +966,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.10 dB; achieved/target max 1.033 -> 1.000 (static median 0.993
     // -> 0.977); re-codes on the 22 static and crowd points 6.1 -> 11.0
     // per 1000 frames. Inert within one key period (150-frame levels and
-    // single-key streams unchanged). The other AV1 presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // single-key streams unchanged).
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // Proactive in-frame rate steering under strict CBR (504d4ebfa, Brief 21), replayed
     // 2026-11-29 on the 11-23 baseline: timed dev screen (12 clips, CBR ladder, c8i / c8g,
     // k 0.1412) dJ +0.06 / +0.06 %, dCPU -1.80 / -1.86 %, score -0.20 / -0.21. The other
@@ -981,7 +982,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // +0.33 / +0.32). The first key's setup is the engine's uniform one
     // (docs/handoff/key-frame-size.md).
     ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
     // Replayed 2026-11-29 on the 11-23 baseline under the monotone-ladder rule (each change
     // screened at both ends of its range and at medium, timed dev screen, c8i / c8g, score
     // dJ + k dCPU; docs/analysis/remediation-2026-11-28.md, AV1 replay chain).
@@ -1028,8 +1028,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (owner, 2026-11-14); the full decision on those frames gave -0.61%
     // at +4.0% cycles. Final-check on f151cc10 (with the key still boost
     // above; 600-frame L3, ladder, 31 clips): J -0.58% [-0.82, -0.37]
-    // BETTER, no guard. docs/handoff/unified-structure.md section 11. The
-    // other AV1 presets pin it off.
+    // BETTER, no guard. docs/handoff/unified-structure.md section 11.
+    // Veryfast, Faster, Fast, Slow and the fast SVC files pin it off;
+    // Slower and the medium SVC files inherit it.
     ("structure.unified", 1.0),
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
@@ -1054,9 +1055,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // dB; VAL BETTER -6.5% (static_otw_homes390 -25%, crowd -6.9%,
     // bodycam +1.2%), pulse -0.08 dB. Long GOP (900 f, one key, CBR
     // 300): chirla Y 37.46 -> 37.58, pan_bdd 30.96 -> 30.98.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
     ("decision.intra_test_dc", 0.0),
     ("planner.depth_removal_min_quantizer", 0.8),
     // The zero-trial split selector at half its fitted shift (engine

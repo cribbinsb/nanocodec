@@ -933,7 +933,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's
     // setup is the engine's uniform one (docs/handoff/key-frame-size.md).
     ("rate.key_cap_buffer", 0.4),
-    ("rate.key_cap_buffer_still", 1.0),
     // Where the winner walk runs (Slow), it also walks a winner at the
     // skip vector (the first reference vector,
     // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
@@ -1033,17 +1032,16 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -6.3%), pulse -0.11 dB. Long GOP (900 f, one key, CBR 300): chirla
     // Y 37.20 -> 37.27, pan_bdd 31.25 -> 31.26. AV2 Fast (k 0.6,
     // proxy-6) BETTER -2.2%, pulse -0.16 dB.
-    ("rate.cadence_startup_period", 8.0),
     ("rate.cadence_startup_base_boost", 5.0),
-    ("rate.cadence_motion_gate", 1.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
     // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
     // J -0.62% [-1.38, +0.05] BETTER, no guard; static -2.8%, crowd +0.3%,
     // pan and lowlight unchanged; achieved/target max 0.999 -> 1.000; re-codes
     // on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames.
-    // Inert within one key period. The other AV2 presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -1.46% [-2.07, -0.31]; L2 -1.69% [-2.36, -1.03];
@@ -1082,7 +1080,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // kept no slot for the plan's first high-quality frame after a key
     // (`physical`, below), which that frame then named: fixed with this
     // adoption, and the final-check measures the fixed streams. AV2
-    // Fast pins it off.
+    // Faster pins it off; Fast, Slow and Slower inherit it.
     ("structure.unified", 1.0),
     // Depth removal at half the engine's threshold scale (SVT
     // `qp_scale_factor`): the scale grows with the headroom below the
@@ -1138,9 +1136,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // base f953cd97d): L3 (n 108) -0.37 % [-0.82, +0.02] BETTER, final-check (n 34) -0.82 % [-1.19, -0.35]
     // BETTER; whole encode cycles
     // Graviton3 +1.45 %, Zen 5 +2.38 %
-    // (docs/handoff/temporal-lambda.md). Fast,
-    // Faster (layered: the layered form lost there), Slow and Slower pin it
-    // off.
+    // (docs/handoff/temporal-lambda.md). Fast and Faster (layered: the
+    // layered form lost there) pin it off; Slow and Slower inherit it.
     ("layers.propagation", 1.0),
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),

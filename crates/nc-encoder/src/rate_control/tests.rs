@@ -16,7 +16,7 @@ fn controller(target: u64) -> RateController {
 }
 /// `controller` with extra parameter overrides.
 fn controller_with(target: u64, overrides: &[(&str, f32)]) -> RateController {
-    let mut params = crate::ParamOverrides::default();
+    let mut params = settled_engine();
     params.set("rate.first_key_boost_scale", 1.);
     params.set("rate.recode_overflow", 0.);
     params.set("rate.key_cap_buffer", 0.);
@@ -38,7 +38,22 @@ fn controller_with(target: u64, overrides: &[(&str, f32)]) -> RateController {
     )
     .unwrap()
 }
-/// A controller with the engine's default parameters for `config`.
+/// The engine's defaults with the four rate rows every codec used to set (engine defaults
+/// since 2026-12-02: start-up cadence, motion gate, still key cap, period ceiling) off, as
+/// these tests were written: they test the controller's mechanisms one at a time.
+fn settled_engine() -> crate::ParamOverrides {
+    let mut params = crate::ParamOverrides::default();
+    for name in [
+        "rate.cadence_startup_period",
+        "rate.cadence_motion_gate",
+        "rate.key_cap_buffer_still",
+        "rate.period_ceiling",
+    ] {
+        params.set(name, 0.);
+    }
+    params
+}
+/// A controller with the engine's default parameters (`settled_engine`) for `config`.
 fn controller_for(config: RateControlConfig) -> Result<RateController, RateControlError> {
     RateController::new(
         config,
@@ -48,7 +63,7 @@ fn controller_for(config: RateControlConfig) -> Result<RateController, RateContr
         32,
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
-        &RateParams::from_overrides(&crate::ParamOverrides::default()),
+        &RateParams::from_overrides(&settled_engine()),
         crate::LayerParams::default().rate_control_ladder(1, false),
     )
 }
