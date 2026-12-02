@@ -1,7 +1,7 @@
 """The adoption screen: benchmark runs of base against candidate, on warm pools, sized to decide.
 
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
-        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
+        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--both-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop] [--long-window]] [--json OUT]
         [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
@@ -11,6 +11,9 @@ The one adoption path for a stream-changing change (owner, 2026-11-28: a dev scr
 benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
 `tools/bench/devscreen.py screen`, the benchmark's own tools in a small configuration:
 
+  - `--both-param NAME=V` runs on both sides (with `--base-commit`, both builds); `--param`,
+    `--arm` and plan values run on the candidate only. A `--base-commit` screen prints each
+    arm's two sides in its header and records them in the result (`"sides"`).
   - each arm (--preset with --param, every --arm, every --plan entry) is the rung's
     benchmark family on the day's draw of the dev pool (one clip per source family, the
     pool's class mix, never a sealed or held-out clip), the full CBR ladder under the
@@ -175,7 +178,7 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> None:
     """Every option but --json goes to `devscreen.py screen` as given (its --help lists them:
-    --preset with --param, repeated --arm RUNG:NAME=V,..., --plan, --base-param, --commit,
+    --preset with --param, repeated --arm RUNG:NAME=V,..., --plan, --both-param, --commit,
     --base-commit, the pool's options)."""
     argv = list(argv if argv is not None else sys.argv[1:])
     refuse_retired(argv)

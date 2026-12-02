@@ -162,6 +162,27 @@ def test_arms_come_from_arm_plan_and_param_each_on_the_base(tmp_path):
         devscreen.arms_of(screen_args(arm=["faster"]))
 
 
+def test_both_param_reaches_both_sides_and_arm_params_the_candidate_only():
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    a = p.parse_args(["--codec", "h264", "--base-commit", "old", "--arm",
+                      "fast:layers.count=2,layers.adaptive=0", "--both-param", "x=1",
+                      "--base-param", "y=2"])  # --base-param: the old spelling, same list
+    assert a.base_param == ["x=1", "y=2"]
+    [arm] = devscreen.arms_of(a)
+    assert arm.sides("new", "old") == {
+        "base": {"commit": "old", "params": ["x=1", "y=2"]},
+        "cand": {"commit": "new", "params": ["x=1", "y=2", "layers.count=2",
+                                             "layers.adaptive=0"]}}
+    header = devscreen.sides_header([devscreen.Arm("fast", ("layers.count=2",))], "new", "old")
+    assert header[0] == "fast: base old: <none>; cand new: layers.count=2"
+    assert "candidate only" in header[1] and "--both-param" in header[1]
+    assert devscreen.sides_header([devscreen.Arm("fast", ("a=1",))], "new", None) == []
+    forced = devscreen.Arm("fast", (), ("layers.count=2",))
+    assert devscreen.sides_header([forced], "new", "old") == [
+        "fast: base old: layers.count=2; cand new: layers.count=2"]
+
+
 def test_a_chips_jobs_name_their_screen_and_build(tmp_path):
     binary = tmp_path / "nanocodec"
     binary.write_bytes(b"build")

@@ -2,7 +2,7 @@
 """The dev screen: changes against their base, each measured as a benchmark run on both chips.
 
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
-        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
+        [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--both-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop]] [--json OUT]
         [--pool-boxes MAX] [--dry-run]
@@ -21,7 +21,8 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
 
   - **Arms:** every `--arm RUNG:NAME=V,...`, every `--plan` entry and `--preset` with
     `--param` is one screen, all submitted at once and judged as each comes back; each runs on
-    top of `--base-param` (a base not yet accepted is a speculative chain's next step).
+    top of `--both-param` (alias `--base-param`: on both sides, both builds with
+    `--base-commit`; a base not yet accepted is a speculative chain's next step).
   - **Clips (`draw`):** a draw of the dev pool, one clip per source family, classes in the
     pool's mix, never a sealed or held-out clip, every ladder rung within the 50 % cap; a clip
     of 600 frames or more is coded at the long window. The draw rotates daily (`--draw`, the
@@ -594,6 +595,33 @@ class Arm:
             raise SystemExit(f"--arm {spec!r}: give RUNG:name=value[,name=value...]")
         return Arm(preset, tuple(params.split(",")) if params else (), tuple(base_params))
 
+    def sides(self, commit: str, base_commit: str | None) -> dict[str, dict]:
+        """Exactly what each family runs: its build and its parameters (the candidate's are the
+        base's plus the arm's; `screen_jobs`)."""
+        return {"base": {"commit": base_commit or commit, "params": list(self.base_params)},
+                "cand": {"commit": commit, "params": [*self.base_params, *self.params]}}
+
+
+def describe_sides(sides: dict[str, dict]) -> str:
+    """`base <commit>: <params>; cand <commit>: <params>`, `<none>` for no parameters."""
+    return "; ".join(f"{side} {s['commit'][:12]}: {' '.join(s['params']) or '<none>'}"
+                     for side, s in sides.items())
+
+
+def sides_header(arms: list[Arm], commit: str, base_commit: str | None) -> list[str]:
+    """A code change's run header: each arm's two sides, and a warning where an arm's
+    parameters reach the candidate only (2026-12-02: `--arm RUNG:layers.count=2,...` meant for
+    both sides screened forced against adaptive layering: -12 % CPU and +0.69 % dJ, not real)."""
+    if not base_commit:
+        return []
+    lines = []
+    for arm in arms:
+        lines.append(f"{arm.preset}: {describe_sides(arm.sides(commit, base_commit))}")
+        if arm.params:
+            lines.append(f"  note: {' '.join(arm.params)} run on the candidate only; to force a "
+                         "condition on both builds give it as --both-param NAME=V")
+    return lines
+
 
 def arms_of(a) -> list[Arm]:
     """The call's screens: `--arm` (repeated), `--plan` (a JSON list of {"preset", "params",
@@ -1111,6 +1139,8 @@ def describe(result: dict) -> str:
              + (f" [{longwindow.label(result['key_period'])}]" if result.get("key_period")
                 else "")
              + f": {result['verdict']} (k = {result['k']:.3f}; score = dJ + k dCPU; {rule})"]
+    if result.get("base_commit") and result.get("sides"):
+        lines.append(f"  sides: {describe_sides(result['sides'])}")
     if sequential:
         lines.append(f"  {sequential['clips']} clips: mean {sequential['mean']:+.2f}, upper "
                      f"bound {sequential['upper']:+.2f}; {sequential['reason']}")
@@ -1218,7 +1248,8 @@ def arm_result(a, arm: Arm, commit: str, runs: dict[str, Path], judged: dict, k:
     judged.update({"status": "done", "stage": "devscreen", "codec": a.codec,
                    "preset": arm.preset, "params": list(arm.params),
                    "base_params": list(arm.base_params), "commit": commit,
-                   "base_commit": a.base_commit_canonical, "k_source": k_source,
+                   "base_commit": a.base_commit_canonical,
+                   "sides": arm.sides(commit, a.base_commit_canonical), "k_source": k_source,
                    "runs": {s: str(r) for s, r in runs.items()}, "failures": failures,
                    "wall_seconds": round(time.monotonic() - started)})
     print(describe(judged), flush=True)
@@ -1355,7 +1386,8 @@ def judge_all(a, submitted: list[tuple[Arm, dict[str, Path]]], commit: str,
             results[index] = {"status": "failed", "verdict": NO_VERDICT, "codec": a.codec,
                               "preset": arm.preset, "params": list(arm.params),
                               "base_params": list(arm.base_params), "commit": commit,
-                              "base_commit": a.base_commit_canonical, "chips": {},
+                              "base_commit": a.base_commit_canonical,
+                              "sides": arm.sides(commit, a.base_commit_canonical), "chips": {},
                               "missing": {"all": repr(why)},
                               "runs": {s: str(r) for s, r in runs.items()}}
     threads = [threading.Thread(target=one, args=(i,)) for i in range(len(submitted))]
@@ -1413,6 +1445,8 @@ def screen(a) -> dict:
     if a.base_commit_canonical == commit:
         raise SystemExit(f"--base-commit {a.base_commit} builds the same binary as --commit")
     arms = arms_of(a)
+    for line in sides_header(arms, commit, a.base_commit_canonical):
+        print(line, flush=True)
     if a.long_window:  # each arm once per key share (longwindow.py)
         arms = [dataclasses.replace(arm, key_period=share.period) for arm in arms
                 for share in longwindow.SHARES]
@@ -1474,7 +1508,8 @@ def screen(a) -> dict:
               flush=True)
     if a.dry_run:  # planned and written: nothing submitted, no pool started
         return {"status": "staged", "commit": commit, "arms": [
-            {"preset": arm.preset, "params": list(arm.params), "runs": {
+            {"preset": arm.preset, "params": list(arm.params),
+             "sides": arm.sides(commit, a.base_commit_canonical), "runs": {
                 s: str(r) for s, r in runs.items()}} for arm, runs in submitted]}
     if not a.local:
         for chip in SERIES:
@@ -1541,9 +1576,12 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                    help="one more screen, at its own rung (repeatable; all run at once)")
     p.add_argument("--plan", help="a JSON list of arms: {\"preset\", \"params\", "
                                   "\"base_params\"}")
-    p.add_argument("--base-param", action="append", default=[],
-                   help="name=value on both sides of every arm: the change is judged on top of "
-                        "it (a base not yet accepted: a speculative chain's next step)")
+    p.add_argument("--both-param", "--base-param", dest="base_param", action="append",
+                   default=[], metavar="NAME=V",
+                   help="name=value on BOTH sides of every arm (base and candidate; with "
+                        "--base-commit, both builds): a condition forced for the comparison, "
+                        "or a base not yet accepted (a speculative chain's next step). --param "
+                        "and --arm values reach the candidate only")
     p.add_argument("--commit", default="HEAD", help="the build both families run (default HEAD)")
     p.add_argument("--base-commit", help="the base family's build instead (a code change: the "
                                          "build before against --commit's, the same values)")

@@ -1206,6 +1206,10 @@ python3 -m nceval.quick --codec av1 --preset medium --param rate.x=1 --fast-loop
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--key-size] \
     [--draw SEED] [--json OUT] [--pool-boxes MAX] [--idle-minutes 20] [--dry-run]
+# 2b. a code change (two builds): --both-param forces a condition on BOTH builds; --arm and
+#     --param values reach the candidate only (the header and the result's "sides" show each)
+python3 -m nceval.quick --codec h264 --arm fast: --base-commit SHA --commit HEAD \
+    --both-param layers.count=2 --both-param layers.adaptive=0 --fast-loop
 # 3. fresh confirmation of a bundle or a day's net progress: families the first did not code
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1,e.f=2 \
     --disjoint-from RESULT.json
@@ -1254,8 +1258,15 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   that assignment is the default.
 - **Arms:** `--preset` with `--param`, every `--arm RUNG:NAME=V,...` and every `--plan` entry
   (`{"preset", "params", "base_params"}`) is one screen; a call submits them all at once and
-  judges each as it comes back. `--base-param` is the base of every arm: a base not yet
-  accepted, so a chain can screen step n+1 on top of step n while n's verdict is pending.
+  judges each as it comes back. `--both-param` (old spelling `--base-param`) is on both sides
+  of every arm: a condition forced for the comparison, or a base not yet accepted, so a chain
+  can screen step n+1 on top of step n while n's verdict is pending. `--param`, `--arm` and a
+  plan's `params` reach the candidate only. With `--base-commit` that matters: forcing
+  `layers.count=2 layers.adaptive=0` in `--arm` alone screened forced against adaptive layering
+  (2026-12-02: -12 % CPU and +0.69 % dJ that were not real). A `--base-commit` screen prints
+  each arm's two sides in its header (`fast: base <sha>: <none>; cand <sha>: layers.count=2`,
+  with a note for candidate-only values), and every arm's result carries `"sides"` (each
+  side's build and full parameter list) and prints them under its verdict.
 - **Warm pools (`tools/bench/devpool.py`):** the first screen starts one driver per chip with
   spot timing boxes (c8i.2xlarge, c8g.2xlarge; fleet.py's queue boxes), staged once with the
   DEV clips; every screen of every call takes boxes from them. The size is automatic: each
@@ -1299,7 +1310,7 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   keeps the frames it was first made with, `clips/frames.json`); at most the pool, ~22 GB.
 - **Plan:** `tools/bench/plan.py` for the rung's benchmark family (the record's CBR
   conditions, the full ladder); base = the commit's release build at the preset plus
-  `--base-param`, candidate = the same plus `--param` (family `~cand`). AV1 faster: 96
+  `--both-param`, candidate = the same plus `--param` (family `~cand`). AV1 faster: 96
   encodes per chip.
 - **Timing:** the warm pools' boxes (`box.py`: one timed encode at a time on vCPU 1,
   V2/V4/V5/V7/V8/V9, references, canaries). Each queue unit is one clip of one arm with both
