@@ -790,14 +790,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
     // and stays (coordinator decision); a screen of it alone is queued.
     ("rate.key_level_finer", 2.0),
-    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
-    // window searches its own vector at half resolution (nc_analysis
-    // `motion/quadrant.rs`; docs/handoff/hierarchical-p.md "Quadrant
-    // search"). Local screens (draw 2026-12-02, 62 clips, recon reference on
-    // both sides): medium dJ -0.48 % dCPU +1.52 % score -0.23 [-0.42,
-    // -0.04], slower dJ -0.46 % +0.48 % -0.42 [-0.57, -0.28]; both IMPROVE.
-    // Fast, faster, veryfast and the SVC presets pin it off until screened.
-    ("analysis.quadrant_min_sad_per_pixel", 4.0),
 ];
 
 impl Vp9Backend {

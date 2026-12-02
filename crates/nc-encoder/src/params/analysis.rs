@@ -16,9 +16,17 @@ param_group! {
             "1 refines the quarter-resolution HME vector at half resolution before the full-pel window; 0 is faster",
         mixed_motion: 1.0, [0.0, 1.0],
             "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
-        // Off by default; H.264, AV1, VP9 and AV2 medium to slower set 4 (docs/handoff/
-        // hierarchical-p.md "Quadrant search"). HEVC waits for its screen; VVC was neutral.
-        quadrant_min_sad_per_pixel: 0.0, [0.0, 64.0],
+        // On from each codec's medium to its slow end; the fast rungs pin 0
+        // (docs/handoff/hierarchical-p.md "Quadrant search"). Local screens
+        // (draw 2026-12-02, 62 clips, PC timed; HEVC, VP9 and AV2 with the
+        // analysis on the reconstruction on both sides), score = dJ + k dCPU:
+        // H.264 medium -0.48 [-0.72, -0.24] (dJ -0.83 %, CPU +1.60 %), slower
+        // -0.47; AV1 medium -0.46, slower -0.41; VP9 medium -0.23, slower
+        // -0.42; AV2 medium -0.37, slower -0.41; HEVC medium -0.31 [-0.50,
+        // -0.13], veryslow -0.32 [-0.46, -0.18]: all IMPROVE. H.264 fast does
+        // not (+0.06 [-0.38, +0.48]: dJ -0.83 % for CPU +3.22 %), nor
+        // veryfast (-0.24 [-0.79, +0.36]). VVC keeps 0 (its DEFAULT_PARAMS).
+        quadrant_min_sad_per_pixel: 4.0, [0.0, 64.0],
             "each 32x32 quadrant of a searched superblock whose best SAD per pixel after the full-pel window is at least this searches its own vector at half resolution (±16 x ±8 luma), tried as an extra full-pel position (0 = off; needs `hme_level1`): finds movers over part of a superblock, at more motion search",
         // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);
         // defaults are the unchanged search. Measured P-frame instructions

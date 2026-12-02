@@ -703,6 +703,11 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // The engine's per-quadrant motion search stays off: VVC medium's fast loop
+    // (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions,
+    // score -0.01 [-0.33, +0.38], where every other codec gained -0.20 to -0.56
+    // (docs/handoff/hierarchical-p.md "Quadrant search").
+    ("analysis.quadrant_min_sad_per_pixel", 0.0),
     // The AMVR search, whole and four samples, where the AMVP difference is at least one
     // sample (`backend/motion_choice.rs`; docs/handoff/vvc.md "AMVR search"). Adoption
     // screens (draw 2026-12-01, both chips): faster IMPROVES (60 clips, dJ -2.14 %, dCPU
