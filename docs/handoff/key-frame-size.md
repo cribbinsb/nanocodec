@@ -1077,6 +1077,18 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   loss-recovery key, which the screens do not measure. The fix, if wanted, is in the reuse term
   (refine degraded still cells toward the quality they held before the key, not the key's
   target), then re-screen; branch `key-policy` holds the preset change uncommitted.
+- **The recovery shortfall, traced (12-02, the reuse term's plan printed in the test; no fix
+  landed).** After the starved key (AV1 Fast with `key_level_finer` 0), frame 17 plans every
+  still cell at its reuse price, -12.5 QP from the inter level (step 16.75 -> about 4, expected
+  error about 1.3), with a target of 0.7-1.8 (the error at the inter level, better than the
+  pre-key error of 4-15). The coded result is 39.69 dB (mean error about 7), and since that is
+  within the measurement spread of the pre-key error the cell counts as back and is not refined
+  again. So the shortfall is not the term's target: the planned offset is not realised. Not yet
+  determined where (candidates: AV1's delta-q pooled over the 64x64 superblock, which in this
+  128x64 test spans static and moving columns; the frame quantizer rising to pay for it).
+  An aim-at-target variant of the refinement (the finer of price and the step back to the
+  target, `persist.reuse_restore_aim`) changes nothing here (its aim is 0 QP: the target is the
+  at-level error) and was not kept (`~/nanocodec-data/scratch/key-policy/reuse-restore-aim.patch`).
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
