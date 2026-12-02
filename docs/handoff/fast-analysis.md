@@ -306,8 +306,8 @@ prediction (syntax reason: the vector is predicted, §8.4.1.1).
    records the SADs the screen reads). Removed as dead: `decision.static_skip_bypassed`
    and the approximate skip runs (`decision.skip_run_disposable_scale`,
    `CodecBackend::skip_run_bounds`).
-3. **Not done: the test before the motion search at the fast presets** (a speed/quality
-   trade, to be screened), and AV1/HEVC switched on.
+3. **Measured, not adopted: the test before the motion search, and the test switched on
+   outside H.264** ("Switching the test on" and "The early test" below).
 4. **The offline fit is built** (`fit_gate.py --decision static`, "The offline proof"
    below). Not done: the Hadamard middle (`static_low` is recorded and unused).
 
@@ -432,6 +432,76 @@ What still costs in the 64x64 codecs: the test is offered top-down (a 64x64 node
 same 16x16 units up to three times, and one cell over the gate sends all of a node's units
 to the 4x4 test. Next step, exact: one verdict per 16x16 unit, kept for the superblock, a
 node passing when all its units do.
+
+### Switching the test on outside H.264 (2026-12-02): does not improve
+
+Local instruction fast loops (`nceval.quick --local --fast-loop`, 12 DEV clips, shipped
+layering, `analysis.recon_reference=1` on both sides, main c81ed0551 with the two-bound
+gate; ranking only):
+
+| arm | dJ | dCPU (instructions) | score |
+|---|--:|--:|--:|
+| HEVC faster, `decision.static_skip` 0.5 | +0.85 % | -0.32 % | +0.75 [+0.29, +1.27] WORSE |
+| HEVC faster, 0.25 | +0.05 % | +0.10 % | +0.08 [-0.09, +0.26] WORSE |
+| AV1 veryfast, 0.7 | +0.71 % | -0.78 % | +0.26 [+0.08, +0.44] WORSE |
+| VVC faster, 0.5 | +0.56 % | -0.55 % | +0.50 [+0.03, +1.08] WORSE |
+
+All five non-H.264 codecs stay at `decision.static_skip` 0 (the engine default; no pins).
+AV2 and VP9 were not looped: their instruction saving on the most static clip is under
+1 % of the encode (table above; VP9's is a cost).
+
+- The saving is small because these codecs' full path already codes a static block as one
+  large skip CU cheaply; the test's own cost is a third to all of what it saves.
+- **Open: the screened dJ is about ten times the replay's loss.** HEVC at 0.5 replays as
+  0.03 % of the frames' J pooled (0.25 % worst clip) and screens at +0.85 % dJ. Not yet
+  explained. Not checked: what the static skip's syntax costs in HEVC, AV1 and VVC when the
+  zero vector is not a merge / NEAREST candidate (the replay prices every skip at one bit),
+  and how much error a skipped block passes to the frames that predict from it (the replay
+  counts a leaf's loss once). Until this is explained the replay ranks bounds but does not
+  predict a screen, and H.264's own scale (shipped at 1; the replay would pick 0.35) should
+  not be moved on the replay alone: a fast loop of H.264 veryfast at 0.5 against 1 is the
+  cheap check.
+
+### The early test, before the search, on every block (2026-12-02): built, measured, not landed
+
+Built as `decision.static_skip_early` (the test offered to blocks pre-analysis does not
+mark static, at its own smaller scale: a dozen lines in `Encoder::static_skip_test`, the
+scale of a non-static block being the smaller of the two; not kept) and measured before
+any screen:
+
+- Offline (`fit_gate.py fit --decision static --offer all --gate 2`): up to scale 0.35 the
+  early offer adds 0-3 points of skipped area (H.264 T1: 7-10) over the static-block offer;
+  at 0.5-0.7 it adds 5-10 points at 2 to 50 times the loss (AV1 T1 at 0.7: 54 % against
+  44 % of the area, 1.07 % against 0.15 % of the frames' J; H.264 T1 at 0.5: 73 % against
+  59 %, 6.6 % against 0.14 %). A block pre-analysis does not mark static and whose SAD is
+  still small is where the full path gains most.
+- Instructions (`frame_cost.py`, two forced layers, 24 frames, early 0.35 against 0):
+  H.264 veryfast pool_vidyo1 T0 +4.96 %, T1 -0.85 %; pool_wildtrack_cam1 T0 +3.65 %, T1
+  -1.77 %; AV1 veryfast (static_skip 0.35) T0 +0.42 %, T1 +0.62 %; VVC faster T0 +0.28 %,
+  T1 +0.31 %. Stream sizes move by 0-3 bytes: it accepts almost nothing new and pays for
+  the offers (in H.264 a block whose `P_Skip` vector is not zero builds that vector's
+  prediction for its own test).
+
+So there is no threshold at which the early test pays on this evidence: under 0.35 it costs
+instructions for no skips, above 0.5 the loss grows faster than the area. No parameter was
+landed (it would be 0 in every preset). What would change this: a rejection that costs
+nothing for H.264's non-zero skip vector (a SAD bound from the analysis vector field), and
+the unit-verdict cache below.
+
+### Next steps (in order of expected value)
+
+1. Explain the replay-against-screen gap above (it decides whether any bound can pass).
+2. One verdict per 16x16 unit kept for the superblock (exact): removes the repeated tests
+   of a declined 64x64 node's children in HEVC, AV1, VP9, AV2 and VVC.
+3. Skip runs' T0 cost (H.264 veryfast, pool_vidyo1, T0, `frame_cost.py report --by fn`,
+   test on against off): `flush_skip_run` 0.79 M Ir per frame self (the CABAC run writer
+   `write_skip_run` and the reuse-term notes are inlined into it; about 400 Ir per skipped
+   macroblock), `within_limits` 0.63 M, `static_skip_test` 0.79 M (0.28 M with the test
+   off), `static_skip_mv` 0.22 M, of 33.2 M. Not yet split by line (needs a `--profile
+   profiling` build); candidates read in the code, unmeasured: `Neighbours::of` per run
+   member in `write_skip_run` (the left neighbour of every member after the first is the
+   run's own skip) and one `MbInfo` store per member.
+4. The Hadamard middle (`static_low` is recorded; no replay form yet).
 
 ### The label dump under re-codes (fixed 2026-12-02)
 
