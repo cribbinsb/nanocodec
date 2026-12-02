@@ -10,11 +10,11 @@ use crate::effort::MotionEffort;
 use crate::grid::Grid;
 use crate::mv::Mv;
 
-/// [`search`] one SB row at a time, so a caller can run each row while the
+/// [`super::search`] one SB row at a time, so a caller can run each row while the
 /// rows it reads are in cache (the analyzer runs it right behind
 /// pre-analysis). Row `r` reads this frame's results of rows up to `r` only
 /// (its own pre-analysis blocks and the neighbours above and left), so the
-/// rows searched in order give exactly [`search`]'s fields.
+/// rows searched in order give exactly [`super::search`]'s fields.
 #[derive(Debug)]
 pub struct RowSearch {
     fields: Fields,
