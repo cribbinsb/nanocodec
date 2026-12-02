@@ -359,6 +359,46 @@ impl PreAnalysis {
         sum * self.sample.scale(&self.blocks, BLOCK)
     }
 
+    /// `per_sad` of each block's change against the reference, summed and
+    /// scaled to the whole frame: the scene's own change. Against a
+    /// reconstruction `blocks`' SADs also hold the reference's coding error
+    /// (HEVC medium, meva 360p at 424 kbps: the sum of `1 + sqrt(SAD)` read
+    /// 55,000 on every frame, against 10,000 on the source and 36,000 on
+    /// the frame where the scene moved), so:
+    ///
+    /// - a frame matched against the input before it (`adjacent`) reads its
+    ///   freshly measured source-change rows ([`PreAnalysis::sampled`]),
+    ///   the same measurement as against a source frame on a share of the
+    ///   rows (same clip, the sum over 149 frames: 11,050 against 10,972);
+    /// - a reference further back, or a frame with no row measured yet,
+    ///   reads the corrected SADs of the sampled superblock rows
+    ///   ([`PreAnalysis::corrected_sad`], a lower bound of the change: the
+    ///   sampled rows measure one input's change only).
+    ///
+    /// Against a source frame, the blocks' own SADs. A block without a
+    /// reference counts as 0.
+    pub fn scene_change_sum(&self, adjacent: bool, per_sad: impl Fn(u16) -> f64) -> f64 {
+        let fresh = self
+            .sampled
+            .as_ref()
+            .filter(|rows| adjacent && !rows.sads.is_empty());
+        if let Some(rows) = fresh {
+            let sum: f64 = rows.sads.iter().map(|&sad| per_sad(sad)).sum();
+            return sum * self.blocks.cells().len() as f64 / rows.sads.len() as f64;
+        }
+        let Some(corrected) = &self.corrected_sads else {
+            return self.frame_sum(|b| per_sad(b.sad_prev().unwrap_or(0)));
+        };
+        let sum: f64 = corrected
+            .chunks(self.blocks.cols().max(1))
+            .enumerate()
+            .filter(|(row, _)| self.sample.keeps(*row, BLOCK))
+            .flat_map(|(_, sads)| sads)
+            .map(|&sad| per_sad(sad))
+            .sum();
+        sum * self.sample.scale(&self.blocks, BLOCK)
+    }
+
     /// How many blocks the sampled rows hold.
     #[must_use]
     pub fn sampled_count(&self) -> usize {
@@ -1424,5 +1464,33 @@ mod tests {
         };
         assert!(repeats(&flat(4, 2), &flat(4, 2)));
         assert!(!repeats(&flat(2, 4), &flat(4, 2)));
+    }
+
+    /// The scene's change reads the fresh source rows of a frame matched
+    /// against the input before it, the corrected SADs of one matched
+    /// further back, and against a source frame the blocks' own.
+    #[test]
+    fn the_scene_change_sum_reads_like_for_like_measurements() {
+        // 4 x 4 blocks whose SAD against the reference is 100 each.
+        let against = |sampled, corrected| PreAnalysis {
+            macroblock_energy: Grid::filled(0, 0, 0),
+            source_sads: None,
+            sampled,
+            corrected_sads: corrected,
+            blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
+            static_fraction: 0.,
+            mean_luma: 0.,
+            sample: crate::row_sample::RowSample::ALL,
+        };
+        let sum = |pre: &PreAnalysis, adjacent| pre.scene_change_sum(adjacent, f64::from);
+        let source = against(None, None);
+        assert_eq!((sum(&source, true), sum(&source, false)), (1600., 1600.));
+        // One fresh row of four blocks (change 3 each) stands for the frame;
+        // the corrected SADs (1 each) serve a reference further back.
+        let rows = super::SampledRows::from_grid(&[3; 16], 4, 4, 1);
+        let recon = against(Some(rows), Some(vec![1; 16]));
+        assert_eq!((sum(&recon, true), sum(&recon, false)), (48., 16.));
+        // No row measured yet: the corrected SADs.
+        assert_eq!(sum(&against(None, Some(vec![1; 16])), true), 16.);
     }
 }

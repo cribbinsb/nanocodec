@@ -118,7 +118,8 @@ impl<B: CodecBackend> Encoder<B> {
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
-            let mut hint = Complexity::from_preanalysis(pre);
+            let adjacent = references.reference.distance == 1;
+            let mut hint = Complexity::from_preanalysis(pre, adjacent);
             if controller.wants_temporal_noise() {
                 hint.residual_sigma = temporal_noise(motion, pre);
             }
