@@ -1,9 +1,7 @@
 //! Frame-level chroma quantizer offset adjustments, shared by the codecs that
 //! code a frame chroma delta (AV1 `DeltaQUAc`, AV2 `u_ac_delta_q`, VP9
-//! `delta_q_uv`) or a QP-dependent chroma QP offset (H.264 one PPS per
-//! offset, HEVC slice offsets, the VVC SPS chroma QP table). Each moves the
-//! codec's own chroma offset (codec qindex or QP units); callers round and
-//! clamp to their syntax range.
+//! `delta_q_uv`). Each moves the codec's own chroma offset (codec qindex
+//! units); callers round and clamp to their syntax range.
 //!
 //! - [`noise_attenuated_chroma_offset`]: a finer chroma quantizer pays on
 //!   clean content but would spend bits coding sensor noise, so the offset
@@ -63,36 +61,6 @@ pub fn noise_attenuated_chroma_offset(base: f32, sigma: f32, scale: f32) -> f32 
 pub fn coarse_chroma_extra(qindex: f32, extra: f32, start: f32, end: f32) -> f32 {
     let span = (end - start).max(1.0);
     extra * ((qindex - start) / span).clamp(0.0, 1.0)
-}
-
-/// A codec's chroma offset with [`coarse_chroma_extra`] on top: `base` at
-/// every quantizer, plus `extra` ramped in from `start` to `end` (codec
-/// quantizer units). The H.26x codecs read it at each QP to build their
-/// QP-dependent offsets.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChromaRamp {
-    /// Offset at every quantizer.
-    pub base: f32,
-    /// Further offset, none at or below `start`, all of it from `end` on.
-    pub extra: f32,
-    /// Quantizer at which `extra` starts to apply.
-    pub start: f32,
-    /// Quantizer from which all of `extra` applies.
-    pub end: f32,
-}
-
-impl ChromaRamp {
-    /// The offset at quantizer `q`.
-    #[must_use]
-    pub fn offset(&self, q: f32) -> f32 {
-        self.base + coarse_chroma_extra(q, self.extra, self.start, self.end)
-    }
-
-    /// Whether the offset depends on the quantizer at all.
-    #[must_use]
-    pub fn is_ramped(&self) -> bool {
-        self.extra != 0.0
-    }
 }
 
 /// The chroma qindex change for a frame whose last measured luma/chroma
@@ -267,16 +235,6 @@ mod tests {
         assert_eq!(coarse_chroma_extra(150.0, -12.0, 120.0, 180.0), -6.0);
         assert_eq!(coarse_chroma_extra(255.0, -12.0, 120.0, 180.0), -12.0);
         assert_eq!(coarse_chroma_extra(121.0, -12.0, 120.0, 120.0), -12.0);
-        let ramp = ChromaRamp {
-            base: 1.0,
-            extra: -3.0,
-            start: 26.0,
-            end: 32.0,
-        };
-        assert_eq!(
-            (ramp.offset(20.0), ramp.offset(29.0), ramp.offset(40.0)),
-            (1.0, -0.5, -2.0)
-        );
     }
 
     #[test]

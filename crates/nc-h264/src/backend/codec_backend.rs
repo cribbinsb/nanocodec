@@ -13,7 +13,7 @@ use super::{
 };
 use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
 use crate::cavlc::{CavlcEncoder, CavlcScratch};
-use crate::chroma_offsets::pps_id;
+use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
 use crate::macroblock::{
     MbQuantizers, Prediction, Residual, ResidualKind, write_prediction, write_prediction_views,
@@ -29,6 +29,7 @@ use core::cell::Cell;
 use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::Dsp;
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
     FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
@@ -71,14 +72,8 @@ impl CodecBackend for H264Backend {
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
     /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
-        "h264.chroma_qp_offset",
-        "h264.chroma_qp_offset_coarse",
-        "h264.chroma_qp_offset_coarse_start",
-        "h264.chroma_qp_offset_coarse_end",
-        "h264.cavlc",
-        "h264.scaling_list",
-    ];
+    const STREAM_FIXED_PARAMS: &'static [&'static str] =
+        &["h264.chroma_qp_offset", "h264.cavlc", "h264.scaling_list"];
 
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
     const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
@@ -154,7 +149,9 @@ impl CodecBackend for H264Backend {
             satd_lambda,
             lambda_scale: 1.0,
             mb_qp: qp,
-            chroma_offsets: tuning.chroma_offsets(&config.params),
+            // The QP-dependent offsets of the engine chroma policy, one PPS each;
+            // `None` keeps the single PPS of `h264.chroma_qp_offset`.
+            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::policy),
             chroma_offset,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),

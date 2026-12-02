@@ -9,8 +9,8 @@ use crate::cabac::SliceKind;
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
-    ALL_QUADRANTS, IntraModes, IntraNxnLevels, LumaTrellis, Prediction, Residual, ResidualKind,
-    ResidualSkip, TrellisSettings, intra_nxn_residual, predict_intra, reconstruct_macroblock,
+    ALL_QUADRANTS, IntraModes, IntraNxnLevels, Prediction, Residual, ResidualKind, ResidualSkip,
+    intra_nxn_residual, predict_intra, reconstruct_macroblock,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
 use crate::predict::ChromaMode;
@@ -160,8 +160,7 @@ impl H264Backend {
         // `h264.trellis_intra_final`: the trials quantise plainly and the winning
         // I_NxN type is coded again with the trellis.
         let defer = self.tuning.trellis_intra_final >= 0.5;
-        let final_8x8 = defer && self.nxn_trellis_covers(ResidualKind::Intra8x8);
-        let final_4x4 = defer && self.nxn_trellis_covers(ResidualKind::Intra4x4);
+        let final_8x8 = defer && self.intra_8x8_trellis_covers();
         let mut best = MbChoice::Intra16x16(modes);
         let mut luma_8x8 = None;
         if try_8x8
@@ -189,15 +188,7 @@ impl H264Backend {
             }
         }
         let i4 = try_4x4
-            .then(|| {
-                self.code_intra_4x4_mb(
-                    source,
-                    recon,
-                    (col, row),
-                    (rd, !defer),
-                    abort_above(best_cost),
-                )
-            })
+            .then(|| self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost)))
             .flatten();
         if let Some(i4) = i4 {
             let cost = if rd {
@@ -207,12 +198,6 @@ impl H264Backend {
                 i4.cost
             };
             if cost < best_cost {
-                let i4 = if final_4x4 {
-                    self.code_intra_4x4_mb(source, recon, (col, row), (rd, true), f32::INFINITY)
-                        .expect("a trial without a bound runs to the end")
-                } else {
-                    i4
-                };
                 let i4 = MbChoice::Intra4x4 {
                     modes,
                     i4: Box::new(i4),
@@ -305,19 +290,17 @@ impl H264Backend {
         }
     }
 
-    /// Whether `I_NxN` luma coded as `kind` (`Intra_4x4` or `Intra_8x8`) is
-    /// trellised in the current slice.
-    fn nxn_trellis_covers(&self, kind: ResidualKind) -> bool {
+    /// Whether `Intra_8x8` luma is trellised in the current slice.
+    fn intra_8x8_trellis_covers(&self) -> bool {
         self.lambda_scale <= 1.0
             && self
                 .trellis
                 .as_ref()
-                .is_some_and(|t| t.covers(kind, self.slice, &self.tuning))
+                .is_some_and(|t| t.covers(ResidualKind::Intra8x8, self.slice, &self.tuning))
     }
 
     /// Code the luma of macroblock `(col, row)` as `Intra_4x4` into `recon`,
-    /// each block trellised if `trellis` is set and the trellis covers
-    /// `Intra_4x4`, and its mode chosen by rate-distortion cost if `rd`.
+    /// each block's mode chosen by rate-distortion cost if `rd`.
     // Out of line, so the block loop and its predictors are optimised as
     // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
     // a call and key frames cost 5% more instructions.
@@ -327,57 +310,26 @@ impl H264Backend {
         source: &Source<'_>,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        (rd, trellis): (bool, bool),
+        rd: bool,
         abort_above: f32,
     ) -> Option<Intra4x4Result> {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
-        let covered = trellis && self.nxn_trellis_covers(ResidualKind::Intra4x4);
-        let cabac = self.cabac.as_ref().filter(|_| covered || rd);
+        let cabac = self.cabac.as_ref().filter(|_| rd);
         let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
-        let luma = bins.as_ref().map(|bins| {
-            let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
-                cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
-            };
-            let (lambda, max_states, csf_tilt) =
-                self.trellis.as_ref().map_or((self.rd_lambda, 1, 0.0), |t| {
-                    (
-                        t.lambda(
-                            self.rd_lambda,
-                            ResidualKind::Intra4x4,
-                            self.slice,
-                            &self.tuning,
-                        ),
-                        t.settings.states_for(self.slice == SliceKind::I),
-                        t.settings.csf_tilt,
-                    )
-                });
-            LumaTrellis {
-                settings: TrellisSettings {
-                    bins,
-                    lambda,
-                    max_states,
-                    csf_tilt,
-                },
-                left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
-                above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
-            }
-        });
-        let mut own_search = None;
-        let search = match self.trellis.as_mut() {
-            Some(t) => &mut t.search,
-            None => own_search.get_or_insert_with(TrellisQuantizer::default),
+        let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
+            cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
         };
-        let rdo = luma.as_ref().map(|luma| Intra4x4Rdo {
-            luma,
-            search,
-            trellis: covered,
-            mode_rd: rd.then(|| ModeRd {
+        let rdo = bins.as_ref().map(|bins| Intra4x4Rdo {
+            bins,
+            left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
+            above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
+            mode_rd: ModeRd {
                 lambda: self.rd_lambda,
                 satd_lambda: self.satd_lambda,
                 candidates: self.tuning.intra_rd_candidates.round() as usize,
-            }),
+            },
         });
         code_intra_4x4(
             &self.dsp,
@@ -388,7 +340,7 @@ impl H264Backend {
             self.quantizers.luma_intra(),
             (self.satd_lambda, self.tuning.intra4x4_all_modes >= 0.5),
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
-            rdo,
+            rdo.as_ref(),
             abort_above,
         )
     }
@@ -415,7 +367,7 @@ impl H264Backend {
         let trellis = self
             .trellis
             .as_ref()
-            .filter(|_| trellis && self.nxn_trellis_covers(ResidualKind::Intra8x8))
+            .filter(|_| trellis && self.intra_8x8_trellis_covers())
             .map(|t| {
                 (
                     t.lambda(

@@ -28,10 +28,12 @@ pub use residual_skip::{
     ResidualSkip, inter_residual_skip, inter_residual_skip_views, residual_skip_views,
     residual_skip_within,
 };
+#[cfg(test)]
+pub(crate) use trellis::scale_4x4;
+pub(crate) use trellis::scale_8x8;
 pub use trellis::{
     ChromaTrellis, LumaTrellis, TrellisSettings, rate_trim_luma, trellis_chroma_ac, trellis_luma,
 };
-pub(crate) use trellis::{scale_4x4, scale_8x8};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
 const MB: usize = 16;

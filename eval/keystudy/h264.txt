@@ -5,7 +5,7 @@ aq2: rate.aq_strength=2
 bias900: planner.intra_bias=900
 bias1250: planner.intra_bias=1250
 trellis_chroma1: quant.trellis_chroma=1
-trellis_intra: h264.trellis_i16x16=1 h264.trellis_i4x4=1
+trellis_intra: h264.trellis_i16x16=1
 trellis_key0: quant.trellis_key=0
 trellis_l0.8: quant.trellis_lambda_scale=0.8
 trellis_l2: quant.trellis_lambda_scale=2

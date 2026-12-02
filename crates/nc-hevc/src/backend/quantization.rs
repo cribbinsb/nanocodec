@@ -7,7 +7,6 @@ use crate::dec::params::ScalingLists;
 use crate::quant;
 use crate::quant::{chroma_qp, largest_zero_coefficient};
 use nc_dsp::{Dsp, HevcQuantizer, HevcScaling};
-use nc_encoder::ChromaRamp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use std::rc::Rc;
 
@@ -213,13 +212,12 @@ pub(super) fn rounding_of(params: &HevcParams) -> [(i32, i32); 2] {
 
 impl HevcBackend {
     /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
-    /// offset, or the engine chroma policy's or the ramp's for the picture
-    /// QP (the PPS offset plus the slice offset).
+    /// offset, or the engine chroma policy's for the picture QP (the PPS
+    /// offset plus the slice offset).
     pub(super) fn chroma_offset(&self) -> i32 {
-        match (self.info.chroma_policy, self.info.chroma_ramp) {
-            (Some(policy), _) => policy_chroma_offset(policy, self.qp),
-            (None, Some(ramp)) => ramp_chroma_offset(ramp, self.info.chroma_qp_offset, self.qp),
-            (None, None) => self.info.chroma_qp_offset,
+        match self.info.chroma_policy {
+            Some(policy) => policy_chroma_offset(policy, self.qp),
+            None => self.info.chroma_qp_offset,
         }
     }
 
@@ -248,15 +246,4 @@ fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
         f64::from(qp),
         |offset| f64::from(chroma_qp(qp + offset)),
     )
-}
-
-/// The ramp's chroma QP offset at picture QP `qp`, within HEVC's range for
-/// the total and for the slice offset on top of `pps_offset` (§7.4.7.1).
-fn ramp_chroma_offset(ramp: ChromaRamp, pps_offset: i32, qp: i32) -> i32 {
-    (ramp.offset(qp as f32).round() as i32)
-        .clamp(-CHROMA_OFFSET_LIMIT, CHROMA_OFFSET_LIMIT)
-        .clamp(
-            pps_offset - CHROMA_OFFSET_LIMIT,
-            pps_offset + CHROMA_OFFSET_LIMIT,
-        )
 }

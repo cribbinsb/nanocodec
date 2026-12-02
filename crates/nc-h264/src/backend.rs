@@ -25,14 +25,11 @@ use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
 use nc_common::{BitWriter, Picture, Source};
 use nc_dsp::Dsp;
-use nc_encoder::chroma_policy::ChromaPolicy;
 use residual::H264Trellis;
 use stress::RandomSyntax;
 
 use nc_common::nal::{SEI_RECOVERY_POINT, sei_payload_bytes, sei_rbsp, write_nal_unit};
-use nc_encoder::{
-    Block, BlockDecision, ChromaRamp, FrameType, Mv, ParamOverrides, PredictionMode, RefreshWindow,
-};
+use nc_encoder::{Block, BlockDecision, FrameType, Mv, PredictionMode, RefreshWindow};
 
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualSkip,
@@ -160,18 +157,6 @@ nc_encoder::param_group! {
         // instructions +1.15% (crowd09 QP36): J = -1.68.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
-        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
-        // chroma offset fades out at fine quantisers, where it cost the
-        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
-        // H.264 Medium 26..34: loop -6.7 % BD at 4-9 Mbit/s, but pool quick
-        // L1 J +1.02 %; 14..22 +0.17 % (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 9).
-        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
-            "extra chroma_qp_index_offset reached at h264.chroma_qp_offset_coarse_end, ramped linearly from zero at h264.chroma_qp_offset_coarse_start (one PPS per offset; 0 off): with h264.chroma_qp_offset 0, chroma is finer only at coarse QPs",
-        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
-            "picture QP at which h264.chroma_qp_offset_coarse starts to apply",
-        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
-            "picture QP from which the whole h264.chroma_qp_offset_coarse applies",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
@@ -198,11 +183,6 @@ nc_encoder::param_group! {
         /// chroma AC), in key frames only when `quant.trellis_key` is 1.
         trellis_i16x16: 0.0, [0.0, 1.0],
             "1 also trellis-quantises I_16x16 macroblocks' luma AC (and chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
-        /// As `trellis_i16x16` for `I_NxN` macroblocks: each 4x4 block is
-        /// trellised before it is reconstructed, so later blocks predict
-        /// from the trellised reconstruction.
-        trellis_i4x4: 0.0, [0.0, 1.0],
-            "1 also trellis-quantises Intra_4x4 luma blocks (and the macroblock's chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
         /// Coded inter luma uses the 8x8 transform (`inter_residual_kind`);
         /// this also codes it with 4x4 transforms and keeps the one with the
         /// lower squared error plus λ times its CABAC bits.
@@ -256,8 +236,8 @@ nc_encoder::param_group! {
         /// all three kinds +1.9 %); at 0.4-0.7 of it Intra_8x8 gains -2.1 %.
         trellis_intra_lambda_ratio: 1.0, [0.1, 2.0],
             "the intra macroblocks' trellis lambda as a multiple of the inter trellis lambda: lower keeps more intra levels",
-        /// Where the `I_NxN` trellis runs (`trellis_i8x8`, `trellis_i4x4`): 0 in every
-        /// `Intra_8x8` / `Intra_4x4` trial, so the macroblock type is decided on trellised
+        /// Where the `Intra_8x8` trellis runs (`trellis_i8x8`): 0 in every
+        /// `Intra_8x8` trial, so the macroblock type is decided on trellised
         /// levels; 1 only once the type is decided, by coding the winning `I_NxN` type again
         /// with it (x264's `trellis 1`). The trials quantise plainly, so their later blocks
         /// predict from a slightly different reconstruction and a few decisions change; the
@@ -428,9 +408,8 @@ pub struct H264Backend {
     /// Quantisers of every QP used so far at `chroma_offset` (the tuning
     /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
-    /// The engine chroma policy's offsets (`chroma.policy` 1) or the
-    /// chroma offset ramp's, one PPS each; `None` keeps the single PPS of
-    /// `h264.chroma_qp_offset`.
+    /// The engine chroma policy's offsets (`chroma.policy` 1), one PPS
+    /// each; `None` keeps the single PPS of `h264.chroma_qp_offset`.
     chroma_offsets: Option<ChromaOffsets>,
     /// The current picture's `chroma_qp_index_offset`.
     chroma_offset: i8,
@@ -869,25 +848,6 @@ impl H264Params {
     /// The PPS `chroma_qp_index_offset`, rounded to a whole QP step.
     fn chroma_qp_offset(&self) -> i8 {
         self.chroma_qp_offset.round() as i8
-    }
-
-    /// The chroma offset with its quantiser ramp (`h264.chroma_qp_offset_coarse*`).
-    fn chroma_ramp(&self) -> ChromaRamp {
-        ChromaRamp {
-            base: self.chroma_qp_offset,
-            extra: self.chroma_qp_offset_coarse,
-            start: self.chroma_qp_offset_coarse_start,
-            end: self.chroma_qp_offset_coarse_end,
-        }
-    }
-
-    /// The QP-dependent offsets, one PPS each: the engine chroma policy's
-    /// or the ramp's; `None` keeps the single PPS of `h264.chroma_qp_offset`.
-    fn chroma_offsets(&self, params: &ParamOverrides) -> Option<ChromaOffsets> {
-        let ramp = self.chroma_ramp();
-        ChromaPolicy::from_params(params)
-            .map(ChromaOffsets::policy)
-            .or_else(|| ramp.is_ramped().then(|| ChromaOffsets::ramp(ramp)))
     }
 
     /// The slice deblocking control of a `frame_type` frame.

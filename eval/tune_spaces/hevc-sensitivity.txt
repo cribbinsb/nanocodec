@@ -20,7 +20,6 @@ hevc.lambda_scale
 hevc.sao_luma_lambda_scale
 hevc.deblock_beta_offset int
 hevc.deblock_tc_offset int
-hevc.key_qp_offset_delta int
 hevc.early_merge_lambdas
 hevc.pre_transform_zero_scale
 hevc.tu16_chroma_concentration

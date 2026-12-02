@@ -17,11 +17,10 @@ use core::cmp::Ordering;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{Dsp, H264Intra4x4Edges, H264Intra4x4Refs, H264Quantizer};
 
-use crate::macroblock::{LumaTrellis, all_zero, scale_4x4};
-use crate::residual::trellis::{RateModel, TrellisBlock, TrellisQuantizer};
+use crate::cabac::BitCounter;
+use crate::macroblock::all_zero;
 use crate::residual::{BlockCat, SCAN_4X4, write_residual_block};
 use crate::syntax::write_intra_4x4_mode;
-use crate::tables::ZIGZAG_4X4;
 
 use crate::intra_nxn::mode_bits;
 use crate::intra_nxn::{
@@ -143,18 +142,17 @@ pub struct Intra4x4Result {
 /// A block's chosen mode, its prediction and its cost.
 pub(crate) type ModeChoice = (u8, [u8; 16], f32);
 
-/// Rate-distortion coding of each block (`h264.intra_rd`) and its trellis
-/// quantisation (`quant.trellis` with `h264.trellis_i4x4`): the CABAC
-/// prices and the `coded_block_flag` neighbours outside the macroblock
-/// (`luma`, whose λ is the trellis's), and the search's buffers.
+/// Rate-distortion mode choice of each block (`h264.intra_rd`): the CABAC
+/// prices (`bins`) and the `coded_block_flag` neighbours outside the
+/// macroblock.
 pub struct Intra4x4Rdo<'a, 'b> {
-    pub luma: &'a LumaTrellis<'b>,
-    pub search: &'a mut TrellisQuantizer,
-    /// Trellis-quantise each block's levels.
-    pub trellis: bool,
-    /// If set, choose each block's mode by rate-distortion cost instead of
-    /// by SATD.
-    pub mode_rd: Option<ModeRd>,
+    pub bins: &'a BitCounter<'b>,
+    /// Whether the 4x4 block left of row `by` (in the left macroblock) is
+    /// coded, as `condTermFlagA` (§9.3.3.1.1.9).
+    pub left_coded: [bool; 4],
+    /// Whether the 4x4 block above column `bx` is coded (`condTermFlagB`).
+    pub above_coded: [bool; 4],
+    pub mode_rd: ModeRd,
 }
 
 /// Rate-distortion mode choice of `Intra_4x4` blocks.
@@ -176,45 +174,14 @@ impl Intra4x4Rdo<'_, '_> {
         let a = if bx > 0 {
             coded(bx - 1, by)
         } else {
-            self.luma.left_coded[by]
+            self.left_coded[by]
         };
         let b = if by > 0 {
             coded(bx, by - 1)
         } else {
-            self.luma.above_coded[bx]
+            self.above_coded[bx]
         };
         usize::from(a) + 2 * usize::from(b)
-    }
-
-    /// Trellis-quantise the plain `levels` of a block with `coded_block_flag`
-    /// context `cbf_ctx_inc` from its transform coefficients `coeffs`.
-    fn quantize(
-        &mut self,
-        cbf_ctx_inc: usize,
-        coeffs: &[i16; 16],
-        quantizer: &H264Quantizer,
-        levels: &mut [i16; 16],
-    ) {
-        let settings = self.luma.settings;
-        let mut model = RateModel::new(
-            settings.bins,
-            TrellisBlock::Small {
-                cat: BlockCat::Luma4x4,
-                cbf_ctx_inc,
-            },
-        );
-        self.search.quantize(
-            &mut model,
-            coeffs,
-            &ZIGZAG_4X4,
-            (
-                scale_4x4(quantizer),
-                settings.lambda,
-                settings.max_states,
-                settings.csf_tilt,
-            ),
-            levels,
-        );
     }
 
     /// The mode of one block with the lowest squared error plus λ times its
@@ -224,17 +191,16 @@ impl Intra4x4Rdo<'_, '_> {
     /// lower SATD cost, then the lower mode). Returns the mode, its cost and
     /// its coded block, which the caller keeps rather than coding the chosen
     /// mode again.
-    #[allow(clippy::too_many_arguments)]
     fn best_mode(
-        &mut self,
+        &self,
         dsp: &Dsp,
         src: &PlaneView<'_>,
         neighbours: &Neighbours,
         predicted: u8,
         quantizer: &H264Quantizer,
         cbf_ctx_inc: usize,
-        rd: ModeRd,
     ) -> (u8, f32, CodedBlock) {
+        let rd = self.mode_rd;
         let allowed = (0..MODE_COUNT).filter(|&m| neighbours.allows(m));
         let mut best: Option<(u8, f32, CodedBlock)> = None;
         if rd.candidates >= allowed.clone().count() {
@@ -323,7 +289,7 @@ impl Intra4x4Rdo<'_, '_> {
     /// bits (as [`Self::best_mode`] prices it) and the coded block.
     #[allow(clippy::too_many_arguments)]
     fn rd_cost(
-        &mut self,
+        &self,
         dsp: &Dsp,
         src: &PlaneView<'_>,
         (m, pred): (u8, &[u8; 16]),
@@ -332,13 +298,9 @@ impl Intra4x4Rdo<'_, '_> {
         cbf_ctx_inc: usize,
         lambda: f32,
     ) -> (f32, CodedBlock) {
-        let (levels, recon) = code_block(dsp, src, pred, quantizer, |coeffs, levels| {
-            if self.trellis {
-                self.quantize(cbf_ctx_inc, coeffs, quantizer, levels);
-            }
-        });
+        let (levels, recon) = code_block(dsp, src, pred, quantizer);
         let distortion = dsp.sse_4x4_packed(src, &recon);
-        let mut counter = self.luma.settings.bins.fresh();
+        let mut counter = self.bins.fresh();
         write_intra_4x4_mode(&mut counter, m, predicted);
         write_residual_block(
             &mut counter,
@@ -362,21 +324,17 @@ enum Chosen {
     Predicted([u8; 16]),
 }
 
-/// Transform and quantise `src - pred` of one 4x4 block, letting
-/// `requantize(coefficients, levels)` revise the levels; returns the levels
+/// Transform and quantise `src - pred` of one 4x4 block; returns the levels
 /// and the reconstruction `pred` + residual (raster).
 fn code_block(
     dsp: &Dsp,
     src: &PlaneView<'_>,
     pred: &[u8; 16],
     quantizer: &H264Quantizer,
-    requantize: impl FnOnce(&[i16; 16], &mut [i16; 16]),
 ) -> CodedBlock {
     let mut coeffs = [[0i16; 16]; 1];
     dsp.h264_forward_4x4_pixels(src, pred, &mut coeffs[0]);
-    let transformed = coeffs[0];
     dsp.h264_quantize_4x4(&mut coeffs, quantizer);
-    requantize(&transformed, &mut coeffs[0]);
     let mut recon = *pred;
     let mut dst = PlaneViewMut::new(&mut recon, 4, 4, 4).expect("4x4 buffer");
     dsp.h264_add_inverse_4x4(&coeffs, None, quantizer, 1, &mut dst);
@@ -388,8 +346,8 @@ fn code_block(
 /// `predIntra4x4PredMode` of block `(bx, by)` given the modes chosen so far
 /// in this macroblock (raster order). `lambda` weighs mode bits against SATD;
 /// `all_modes` evaluates every mode instead of the shortlist. With `rdo`,
-/// each block's levels may be trellis-quantised and its mode chosen by
-/// rate-distortion cost (the result's `cost` is then that cost).
+/// each block's mode is chosen by rate-distortion cost (the result's `cost`
+/// is then that cost).
 ///
 /// Returns `None`, with the reconstruction partly written, as soon as the
 /// cost reaches `abort_above`: a caller that keeps the cheapest choice
@@ -404,7 +362,7 @@ pub fn code_intra_4x4(
     quantizer: &H264Quantizer,
     (lambda, all_modes): (f32, bool),
     predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
-    rdo: Option<Intra4x4Rdo<'_, '_>>,
+    rdo: Option<&Intra4x4Rdo<'_, '_>>,
     abort_above: f32,
 ) -> Option<Intra4x4Result> {
     code_intra_4x4_with(
@@ -440,7 +398,7 @@ pub(crate) fn code_intra_4x4_with(
     quantizer: &H264Quantizer,
     predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
     mut choose_mode: impl FnMut(&PlaneView<'_>, &Neighbours, u8) -> ModeChoice,
-    mut rdo: Option<Intra4x4Rdo<'_, '_>>,
+    rdo: Option<&Intra4x4Rdo<'_, '_>>,
     abort_above: f32,
 ) -> Option<Intra4x4Result> {
     let mut modes = [DC; 16];
@@ -460,20 +418,18 @@ pub(crate) fn code_intra_4x4_with(
             top_right_mb,
         );
         let predicted = predicted_mode(bx, by, &modes);
-        let cbf_ctx_inc = rdo.as_ref().map(|r| r.cbf_ctx_inc((bx, by), &levels));
-        let mode_rd = rdo.as_ref().and_then(|r| r.mode_rd);
         // Each block is transformed, quantised and reconstructed before the
         // next one predicts from it. The rate-distortion choice has coded
         // every candidate already and hands back the chosen one's block.
-        let (mode, mode_cost, chosen) =
-            if let (Some(r), Some(inc), Some(rd)) = (rdo.as_mut(), cbf_ctx_inc, mode_rd) {
-                let (mode, mode_cost, coded) =
-                    r.best_mode(dsp, &src, &neighbours, predicted, quantizer, inc, rd);
-                (mode, mode_cost, Chosen::Coded(coded))
-            } else {
-                let (mode, pred, mode_cost) = choose_mode(&src, &neighbours, predicted);
-                (mode, mode_cost, Chosen::Predicted(pred))
-            };
+        let (mode, mode_cost, chosen) = if let Some(r) = rdo {
+            let inc = r.cbf_ctx_inc((bx, by), &levels);
+            let (mode, mode_cost, coded) =
+                r.best_mode(dsp, &src, &neighbours, predicted, quantizer, inc);
+            (mode, mode_cost, Chosen::Coded(coded))
+        } else {
+            let (mode, pred, mode_cost) = choose_mode(&src, &neighbours, predicted);
+            (mode, mode_cost, Chosen::Predicted(pred))
+        };
         modes[by * 4 + bx] = mode;
         cost += mode_cost;
         if cost >= abort_above {
@@ -481,15 +437,7 @@ pub(crate) fn code_intra_4x4_with(
         }
         let (block_levels, block_recon) = match chosen {
             Chosen::Coded(coded) => coded,
-            Chosen::Predicted(pred) => {
-                code_block(dsp, &src, &pred, quantizer, |coeffs, block_levels| {
-                    if let (Some(r), Some(inc)) = (rdo.as_mut(), cbf_ctx_inc)
-                        && r.trellis
-                    {
-                        r.quantize(inc, coeffs, quantizer, block_levels);
-                    }
-                })
-            }
+            Chosen::Predicted(pred) => code_block(dsp, &src, &pred, quantizer),
         };
         levels[by * 4 + bx] = block_levels;
         let mut dst = recon

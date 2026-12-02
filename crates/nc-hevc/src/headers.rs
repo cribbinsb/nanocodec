@@ -243,10 +243,6 @@ pub struct StreamInfo {
     /// `pps_slice_chroma_qp_offsets_present_flag`, and each slice carries
     /// its picture's offset ([`SliceQp::chroma_offset`]).
     pub chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
-    /// The chroma offset ramped by picture QP (`hevc.chroma_qp_offset_coarse`),
-    /// if on and the policy is off: each slice carries the ramp's change
-    /// from the PPS offset.
-    pub chroma_ramp: Option<nc_encoder::ChromaRamp>,
     /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
     pub deblock_offsets_div2: (i32, i32),
     /// `deblocking_filter_override_enabled_flag`: slices may override the
@@ -281,10 +277,10 @@ pub struct StreamInfo {
 
 impl StreamInfo {
     /// `pps_slice_chroma_qp_offsets_present_flag`: the chroma offset
-    /// changes with the picture QP (the engine chroma policy or the ramp).
+    /// changes with the picture QP (the engine chroma policy).
     #[must_use]
     pub fn slice_chroma_offsets(&self) -> bool {
-        self.chroma_policy.is_some() || self.chroma_ramp.is_some()
+        self.chroma_policy.is_some()
     }
 
     /// The reference picture sets of this stream's structure.

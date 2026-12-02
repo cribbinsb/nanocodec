@@ -516,7 +516,8 @@ first-key cap), the running camera motion of the inter frames for later keys. Th
 none at 1 luma sample per frame (rate control's still / moving threshold) to all of it at
 `rate.cadence_max_camera_motion` (2, where the cadence's motion gate gives up), and fades on a fixed
 camera (`period_ledger::fixed_camera` of the still-block share, from 0.8). `rate.fixed_qp_moving_cadence`
-1 scales the cadence by the still-block share under camera motion. Both are engine parameters, off
+1 scaled the cadence by the still-block share under camera motion (removed 2026-12-02, param purge
+round 2). Both were engine parameters, off
 by default (1da82dfc8: 306/306 preset streams identical; +0.5 % instructions on a 30-frame still clip
 for the one lookahead analysis).
 
@@ -1558,7 +1559,7 @@ Against openh264-baseline: PSNR-YUV −43.1%, VMAF-NEG −44.8%.
 - `chroma_qp_offset`, `intra_rounding`, `inter_rounding`;
 - `sao_luma`, `sao_chroma`, `sao_luma_lambda_scale`;
 - `deblock_beta_offset`, `deblock_tc_offset`;
-- `lambda_scale`, `shave_gap`, `key_qp_offset_delta`.
+- `lambda_scale`, `shave_gap`, `key_qp_offset_delta` (removed 2026-12-02, param purge round 2).
 
 Every non-default combination tried is bit-exact with HM and ffmpeg.
 

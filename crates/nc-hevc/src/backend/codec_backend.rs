@@ -75,12 +75,8 @@ impl CodecBackend for HevcBackend {
         "hevc.scaling_list",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
-        "hevc.chroma_qp_offset_coarse",
-        "hevc.chroma_qp_offset_coarse_start",
-        "hevc.chroma_qp_offset_coarse_end",
         "hevc.deblock_beta_offset",
         "hevc.deblock_tc_offset",
-        "hevc.key_qp_offset_delta",
         "hevc.key_intra_coarse",
         "hevc.intra_rd_candidates",
         "hevc.intra_leaf_cost",
@@ -235,7 +231,6 @@ impl CodecBackend for HevcBackend {
             rate_control_enabled: false,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
-                    + params.key_qp_offset_delta.round() as i32
             }),
             rounding,
             frame_quantization,
