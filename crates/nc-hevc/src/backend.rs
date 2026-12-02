@@ -189,9 +189,8 @@ fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
     }
 }
 
-/// The staged (AV1-butterfly) passes of the 16- and 32-point forwards:
-/// rows (`hevc.fast_forward16`, `hevc.fast_forward32`) and, on top of the
-/// 32-point rows, columns (`hevc.fast_forward32_columns`); and whether the
+/// The staged (AV1-butterfly) row passes of the 16- and 32-point forwards
+/// (`hevc.fast_forward16`, `hevc.fast_forward32`); and whether the
 /// exact column pass skips proven-zero column groups
 /// (`hevc.forward_zero_columns`, [`HevcForwardMode::zero_columns`]); and
 /// which sizes keep only their low frequencies on inter residuals
@@ -213,23 +212,19 @@ impl FastForward {
             low_frequencies: false,
         };
         Self {
-            // No 16-point column lever: see `fast_forward32_columns`.
-            mode16: mode(Self::staging_of(params.fast_forward16, 0.0)),
-            mode32: mode(Self::staging_of(
-                params.fast_forward32,
-                params.fast_forward32_columns,
-            )),
+            mode16: mode(Self::staging_of(params.fast_forward16)),
+            mode32: mode(Self::staging_of(params.fast_forward32)),
             partial16: params.partial_forward >= 1.5,
             partial32: params.partial_forward >= 0.5,
         }
     }
 
-    /// From the rows and columns levers of one size.
-    fn staging_of(rows: f32, columns: f32) -> HevcForwardStaging {
-        match (rows >= 0.5, columns >= 0.5) {
-            (false, _) => HevcForwardStaging::Exact,
-            (true, false) => HevcForwardStaging::Rows,
-            (true, true) => HevcForwardStaging::RowsAndColumns,
+    /// From the rows lever of one size.
+    fn staging_of(rows: f32) -> HevcForwardStaging {
+        if rows >= 0.5 {
+            HevcForwardStaging::Rows
+        } else {
+            HevcForwardStaging::Exact
         }
     }
 
@@ -736,15 +731,6 @@ nc_encoder::param_group! {
             "encoder-only staged16-point row approximation retaining column zero bound",
         fast_forward32: 1.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
-        // Staged 32-point columns on top of staged rows (needs the rows
-        // lever on): relative coefficient error 1.0% against 0.73% for rows
-        // alone (codec_txfm tests); the 2-D DC stays exact. Jetson
-        // (crowd 720p HEVC Fast QP 47): staged32_bounded 2.69% -> 1.72% of
-        // cycles. Staged 16-point columns saved nothing there (6.46% ->
-        // 6.56%), so they have no lever. Default off (byte-identical)
-        // until screened.
-        fast_forward32_columns: 0.0, [0.0, 1.0],
-            "encoder-only staged32-point column approximation on top of staged rows",
         // Skip the exact column pass's 8-column groups the bound proves
         // all quantise to zero, writing zero coefficients (levels unchanged;
         // sign hiding and the trellis see zeros there). Applies with staged
@@ -1165,7 +1151,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.intra_nxn",
     "hevc.fast_forward16",
     "hevc.fast_forward32",
-    "hevc.fast_forward32_columns",
     "hevc.forward_zero_columns",
     "hevc.partial_forward",
     "hevc.column_zero_scale",

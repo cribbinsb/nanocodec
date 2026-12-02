@@ -176,7 +176,7 @@ clips: the 60f single-clip worst-1% swings by about 2 points).
 - `decision.static_zero_vector` (fast-levers): crowd +7.3 (crowd backgrounds
   flagged static). HEVC L1T2: crowd +2.5, lowlight +2.0/+2.8. Not in Fast.
 - `hevc.fast_forward32_columns`: quality-neutral pass, no Jetson CPU gain;
-  not applied. `hevc.sao_skip_unchanged`: neutral pass, shipped (05b3166a).
+  not applied (removed 2026-12-02, param purge round 2). `hevc.sao_skip_unchanged`: neutral pass, shipped (05b3166a).
   `hevc.key_intra_coarse`: passes the SVT bar but the long GOP fails
   (lowlight Q_low +3.8%); off.
 

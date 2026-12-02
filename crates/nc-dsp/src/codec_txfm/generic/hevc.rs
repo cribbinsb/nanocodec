@@ -2,11 +2,7 @@
 //! bounded and staged forward passes (with their NEON and SIMD128 row forms),
 //! the inverse over its nonzero extent, and dequantisation and scaling.
 
-#[cfg(target_arch = "aarch64")]
-use super::super::HevcForwardStaging;
 use super::super::{DST4, HevcForwardMode, HevcQuantizer};
-#[cfg(target_arch = "aarch64")]
-use super::proven_zero;
 use super::{
     Element, Line, MAX_AREA, MAX_SIDE, Pass, as_uninit, columns_bounded, columns_then_rows,
     rows_then_columns, rows_then_columns_bounded, written,
@@ -130,8 +126,7 @@ where
     unsafe { columns_bounded::<V, T, _, N>(m, second, out, Some(zero_limit), mode) }
 }
 
-/// Packed staged rows, followed by the 4-lane column pass (exact, or staged
-/// for [`HevcForwardStaging::RowsAndColumns`]).
+/// Packed staged rows, followed by the exact 4-lane column pass.
 /// # Safety
 /// NEON must be available; residual and output slices cover the N-square block.
 #[cfg(target_arch = "aarch64")]
@@ -147,40 +142,20 @@ pub(crate) unsafe fn hevc_forward_neon_rows<
     out: &mut [i16],
     mode: HevcForwardMode,
 ) -> bool {
-    let staged_columns = mode.staging == HevcForwardStaging::RowsAndColumns;
     let mut m = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     // SAFETY: checked caller slices; this function shares the NEON contract.
     unsafe { crate::txfm::neon_forward::hevc_rows::<N>(residual, stride, &mut m[..N * N]) };
     // SAFETY: packed rows initialized the complete N-square intermediate.
     let m = unsafe { written(&m, N * N) };
     let (_, second) = hevc_forward_passes(LOG2);
-    if !staged_columns {
-        // SAFETY: initialized block, supported ISA and checked output.
-        return unsafe {
-            columns_bounded::<crate::simd::neon::I32x4, T, _, N>(
-                m,
-                second,
-                out,
-                Some(zero_limit),
-                mode,
-            )
-        };
+    // SAFETY: initialized block, supported ISA and checked output.
+    unsafe {
+        columns_bounded::<crate::simd::neon::I32x4, T, _, N>(m, second, out, Some(zero_limit), mode)
     }
-    let kept = if mode.low_frequencies { N / 2 } else { N };
-    if proven_zero::<crate::simd::neon::I32x4, N>(m, second, zero_limit, kept, &mut [0; N]) {
-        return false;
-    }
-    // SAFETY: checked output; this function shares the NEON contract.
-    unsafe { crate::txfm::neon_forward::hevc_columns::<N>(m, second.shift, out) };
-    if mode.low_frequencies {
-        keep_low_frequencies::<N>(out);
-    }
-    true
 }
 
 /// SIMD128 packed staged rows (`txfm::simd128_forward::hevc_rows`),
-/// followed by the 4-lane column pass (exact, or the generic staged columns
-/// for [`HevcForwardStaging::RowsAndColumns`]).
+/// followed by the exact 4-lane column pass.
 /// # Safety
 /// Residual and output slices cover the N-square block.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -211,16 +186,6 @@ pub(crate) unsafe fn hevc_forward_simd128_rows<
             Some(zero_limit),
             mode,
         )
-    }
-}
-
-/// Zeroes all but the low `N/2 x N/2` coefficients of a row-major block
-/// ([`HevcForwardMode::low_frequencies`]).
-#[cfg(target_arch = "aarch64")]
-fn keep_low_frequencies<const N: usize>(out: &mut [i16]) {
-    for (v, row) in out[..N * N].as_chunks_mut::<N>().0.iter_mut().enumerate() {
-        let from = if v < N / 2 { N / 2 } else { 0 };
-        row[from..].fill(0);
     }
 }
 
