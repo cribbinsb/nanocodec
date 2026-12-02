@@ -1136,15 +1136,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // [-0.49, -0.11] BETTER, no guards.
     ("av1.cdef_search_row_step", 1.0),
     ("av1.keyframe_cfl", 1.0),
-    // Periodic keys planned 3 QP units finer than the inter level, adopted
-    // with the key-frame RD partition search (3ebca4466). The search itself
-    // is off at medium (reverted 2026-11-22): on the published front's chart
-    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-    // and stays (coordinator decision); a screen of it alone is queued.
-    ("rate.key_level_finer", 3.0),
     // Analysis on the reconstruction (`nc_encoder::recon_analysis`): pre-analysis
     // and motion search against the encoder's reconstructed reference, a
     // quarter of the previous input's luma rows kept, static floor 0.15 of

@@ -91,10 +91,9 @@ persist.reuse_keys = 1
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
-# (2026-11-22) were screened on medium only.
+# Medium's key RD search (2026-11-21) and key trellis (2026-11-22) were screened on
+# medium only.
 planner.key_rd_split = 0
-rate.key_level_finer = 0
 quant.trellis_key = 0
 # The inter-chroma skip's zero-residual veto (Default since 2026-11-22) is
 # not screened on this rung yet: off, as before.

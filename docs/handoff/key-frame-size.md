@@ -1067,7 +1067,13 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   x0.875). Runs `20261202-100005-av1-slower-eb5a7447`, `20261202-103209-av1-fast-eb5a7447`.
   All three screened rungs pass, so it would be on throughout (AV1's `key_level_finer` 3 removed
   from its DEFAULT_PARAMS and slower.toml; `preset_identity`: medium, fast, slow and slower
-  change, 85/90 identical). **Not landed: it fails `static_recovery`**
+  change, 85/90 identical). **Landed 12-02 (later):** the `static_recovery` failure below is
+  main's own, not this change's. Main has failed `av1_static_content_recovers_from_a_starved_key`
+  since 4c1deb0e1's verify (12-01 23:07) with exactly the same numbers (Default 39.55 against
+  40.00, Fast 39.69 against 40.48), and `key_level_finer` 0 leaves them unchanged. The cause is
+  analysis on the reconstruction (fc65ea377 at medium, 30efad98d at fast; see "The AV1
+  static_recovery failure on main" below). The earlier reading, kept for the record:
+  **it fails `static_recovery`**
   (`av1_static_content_recovers_from_a_starved_key`, AV1 fast): after the starved requested key
   at frame 16 (28.5 dB), the static half recovers to 39.69 dB at frame 17 and stays there to
   frame 39, 0.79 dB below the undisturbed stream's 40.48 (bound 0.5). The Default passes at 0.45
@@ -1135,6 +1141,19 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
     the refined cells' offset (or their bit-weighted mean) rather than over every cell, or let a
     pooled-away refinement count as not attempted so the cell is refined again.
   - Not determined: why cell rows 0-1 were not candidates on frame 17.
+- **The AV1 static_recovery failure on main (12-02).** Confirmed on main 828ebe9fc. The hourly
+  verify logs pass up to 90d9c70c3 (12-01 22:28) and fail from 4c1deb0e1 (23:07); of the 13
+  commits between, fc65ea377 turned `analysis.recon_reference` on at AV1 medium (30efad98d at fast
+  12-02 03:46). With `analysis.recon_reference` 0 on main the test passes (starved stream frame
+  17: 45.27 against 40.00 Default, 44.46 against 40.48 Fast). The mechanism, printed in the reuse
+  term: against the reconstruction, pre-analysis' `is_static` compares a block with the starved
+  key's reconstruction, so the key's own coding error counts as change. On frame 17 the top two
+  cell rows and four cells at the moving edge are not static, their still runs reset to 0
+  (`StillMap::update`), the reuse term forgets their history (`ReuseTerm::track`, run 0) and they
+  are not refinement candidates: 36 of 56 cells are planned, against all 56 with analysis on the
+  source. The 36 then lose depth to the superblock mean (-12.5 planned, -8.6 applied at Fast).
+  The still runs the reuse term reads (persistence of the source) need the source's own change,
+  not the change against the reconstruction.
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.

@@ -57,7 +57,6 @@ planner.key_rd_split = 1
 planner.key_rd_margin = 1.2
 planner.key_rd_deeper = 1
 planner.key_rd_shallower = 1
-rate.key_level_finer = 3
 # Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g) and taken from the Default:
 # cold-start temporal scaling with in-frame rate steering (slower -1.71 / -1.69); the stillness
 # key cap at 0.7, first and still at 1 (slow -0.09 / -0.09, slower +0.14 / +0.15, under the
