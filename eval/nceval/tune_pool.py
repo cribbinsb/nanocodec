@@ -1823,7 +1823,7 @@ def write_presets(args: argparse.Namespace) -> None:
     results = attrs.get("finalists", {})
     numbers = ([int(n) for n in args.trials.split(",")] if args.trials
                else sorted(int(n) for n, r in results.items() if r["passed"]))
-    out = Path(args.out) if args.out else REPO_ROOT / "crates/nc-encoder/presets" / "candidates"
+    out = Path(args.out) if args.out else REPO_ROOT / "eval" / "preset_candidates"
     out.mkdir(parents=True, exist_ok=True)
     report_dir = TUNING_DIR / study.study_name
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -1982,7 +1982,7 @@ def add_commands(sub) -> None:
     w = sub.add_parser("write-presets", help="candidate preset files and the study report")
     w.add_argument("--study", required=True)
     w.add_argument("--trials", help="comma-separated trial numbers (default: passed finalists)")
-    w.add_argument("--out", help="directory (default: presets/candidates)")
+    w.add_argument("--out", help="directory (default: eval/preset_candidates)")
     w.set_defaults(func=write_presets)
     v = sub.add_parser("sensitivity", help="one-at-a-time sweep: live parameters, safe ranges")
     v.add_argument("--codec", required=True, choices=[c.value for c in Codec])

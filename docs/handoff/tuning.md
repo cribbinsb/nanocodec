@@ -45,7 +45,7 @@ python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies o
   (2 Jetson + x86) / 3. Only BETTER
   passes. The report gives each finalist's trial J vs L3 J (the overfit gap);
   a study whose L3 gains are under half its trial gains is DISTRUSTED.
-- **Output:** `write-presets` writes `presets/candidates/<preset>-<study>-tN.toml`
+- **Output:** `write-presets` writes `eval/preset_candidates/<preset>-<study>-tN.toml`
   for passed finalists and `$NC_DATA_ROOT/tuning/<study>/{report.md,front.png}`.
   Nothing lands automatically.
 - **Mechanics:** Optuna TPE (multivariate, constant liar), 2 trials at once

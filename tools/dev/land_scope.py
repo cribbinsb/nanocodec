@@ -21,7 +21,7 @@ exactly what landing would change. Each changed path falls in one class
     included   any file a crate embeds with include_str!/   as crate, for the
                include_bytes!; the shipped presets        embedding crates; plus
                                                             eval tests for presets/
-    presets    preset files not embedded (candidates/)        TOML parse + eval tests
+    presets    preset files not embedded                      TOML parse + eval tests
     eval       eval/**                                      eval tests
     web        web/**                                       browser module smoke tests
     fuzz       fuzz/**                                      rustfmt --check of the files
@@ -289,7 +289,7 @@ def needs_conformance(changed, affected, full):
 def preset_codecs(path):
     """The codecs a shipped preset file codes: ["all"] for a shared bundle
     (PRESETS_DIR/<rung>.toml), its codec for PRESETS_DIR/<codec>/<stem>.toml,
-    None for any other path (candidates/ among them)."""
+    None for any other path."""
     if not path.startswith(PRESETS_DIR + "/"):
         return None
     parts = path[len(PRESETS_DIR) + 1:].split("/")
