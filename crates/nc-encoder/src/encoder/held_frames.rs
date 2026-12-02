@@ -187,7 +187,7 @@ impl<B: CodecBackend> Encoder<B> {
             &self.backend,
             plan,
             self.layer.coded_height,
-            self.unseen_frames(),
+            (self.unseen_frames(), None),
         );
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
@@ -200,9 +200,9 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 self.code_node(Block::square(x, y, sb_log2), None, pictures, inter);
             }
-            filter.row_coded(&mut self.backend, (source, recon), y);
+            filter.row_coded((&mut self.backend, &self.dsp), (source, recon), y);
         }
-        filter.finish(&mut self.backend, source, recon);
+        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), source, recon);
         self.backend.end_frame()
     }
 

@@ -422,6 +422,9 @@ pub struct Encoder<B: CodecBackend> {
     motion_shifts: Option<AnalysisParams>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
+    /// The luma mean squared error of the last coding, where its row filter
+    /// measured it as lines settled (`row_filter.rs`); taken at frame end.
+    coded_luma_mse: Option<f64>,
     /// `debug.replay_identity`: every frame is coded twice, the second
     /// coding replaying the first (`decision_replay.rs`'s test).
     replay_identity: bool,

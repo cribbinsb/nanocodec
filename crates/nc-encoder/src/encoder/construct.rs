@@ -220,6 +220,7 @@ impl<B: CodecBackend> Encoder<B> {
         let encoder = Self {
             info,
             recode_identity,
+            coded_luma_mse: None,
             replay_identity,
             recode_replay,
             replay_max_octaves,

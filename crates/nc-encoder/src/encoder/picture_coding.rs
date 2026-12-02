@@ -17,7 +17,7 @@ use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
-use crate::row_filter::FilterPass;
+use crate::row_filter::{FilterPass, LumaError};
 use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
@@ -297,11 +297,15 @@ impl<B: CodecBackend> Encoder<B> {
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
+        // The frame's luma error, measured as its lines settle (`row_filter.rs`).
+        let error = self
+            .observes_frame_distortion()
+            .then(|| LumaError::new((self.layer.coded_width, self.layer.coded_height)));
         let mut filter = FilterPass::new(
             &self.backend,
             plan,
             self.layer.coded_height,
-            self.unseen_frames(),
+            (self.unseen_frames(), error),
         );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision
@@ -483,7 +487,7 @@ impl<B: CodecBackend> Encoder<B> {
                     break 'rows;
                 }
                 if row_end {
-                    filter.row_coded(&mut self.backend, (coded_source, recon), y);
+                    filter.row_coded((&mut self.backend, &self.dsp), (coded_source, recon), y);
                 }
             }
         }
@@ -498,7 +502,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        filter.finish(&mut self.backend, coded_source, recon);
+        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), coded_source, recon);
         Ok(self.backend.end_frame())
     }
 

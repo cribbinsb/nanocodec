@@ -160,9 +160,14 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.last_quantizer = quantizer;
         }
         self.recon.coded(key, position.layer, quantizer);
+        // Measured during coding where the row filter settled its lines
+        // (`row_filter.rs`), else here.
+        let measured = self.coded_luma_mse.take();
         let mse = self.observes_frame_distortion().then(|| {
-            let (width, height) = (self.layer.coded_width, self.layer.coded_height);
-            luma_mse(&self.dsp, coded_source, recon, width, height)
+            measured.unwrap_or_else(|| {
+                let (width, height) = (self.layer.coded_width, self.layer.coded_height);
+                luma_mse(&self.dsp, coded_source, recon, width, height)
+            })
         });
         let realised_offset = self.realised_block_offset();
         let repeating = self.repeating;
