@@ -1078,9 +1078,21 @@ class Session:
         try:
             self._watch(log, timeout_minutes, stall_minutes, max_errors)
         except BaseException:
+            self.save_failed_log(log)
             self.ssh(f"kill -TERM -- -$(cat {log}.pid) 2>/dev/null; sleep 2; "
                      f"kill -KILL -- -$(cat {log}.pid) 2>/dev/null; true", check=False)
             raise
+
+    def save_failed_log(self, log: str) -> None:
+        """The whole remote `log` into WORK_DIR/failed-logs before the box is terminated, so
+        a failed job leaves its evidence (2026-12-02: two boxes died with no log kept)."""
+        probe = self.ssh(f"cat {log}", check=False, quiet=True)
+        if probe.returncode != 0:
+            return
+        out = WORK_DIR / "failed-logs" / f"{self.instance_id}-{log.replace('/', '_')}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(probe.stdout)
+        say(f"kept the failed job's log at {out}")
 
     def start_detached(self, command: str, log: str) -> None:
         """Start `command` on the instance under nohup; its exit status lands in `log`.status."""
