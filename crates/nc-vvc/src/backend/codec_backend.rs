@@ -22,8 +22,7 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, StaticSkipTest,
-    copy_zero_vector_prediction,
+    PartitionShape, PredictionMode, ReferenceChoice, ShapeSet,
 };
 
 impl CodecBackend for VvcBackend {
@@ -506,45 +505,17 @@ impl CodecBackend for VvcBackend {
         self.last_leaf_skipped()
     }
 
-    /// The zero vector, not the first merge vector the default would
-    /// offer: VVC's static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        Some(Mv::ZERO)
-    }
+    /// A static skip is a CU at the zero vector with no residual, a skip CU
+    /// where a merge candidate is zero (H.266 §7.3.11.5), whatever the
+    /// candidates are; so are a repeat frame's CUs.
+    const ZERO_STATIC_SKIP: bool = true;
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    fn arm_static_skip(&mut self, block: &Block) {
+        self.repeat_block = Some((block.x, block.y));
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some(self.quantizers().inter_dead_zones())
-    }
-
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.dead_zones().map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A CU the engine's shared static test accepts (`test.zero_residual`,
-    /// `decision.static_skip`), a repeat frame's CUs
-    /// (`StaticSkipTest::repeat`) and the CUs the engine's noise skip passes
-    /// (`test.within_noise`, `decision.noise_skip`): coded at the zero
-    /// vector with no residual, a skip CU where a merge candidate is zero
-    /// (H.266 §7.3.11.5).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        if !(test.repeat || test.within_noise || test.zero_residual == Some(true)) {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.repeat_block = Some((block.x, block.y));
-        Some(Mv::ZERO)
     }
 
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {

@@ -38,8 +38,7 @@ use nc_encoder::spatial::layer_slot_offset;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode, QuantParams,
-    ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    copy_zero_vector_prediction,
+    ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
 };
 use std::rc::Rc;
 
@@ -651,15 +650,17 @@ impl CodecBackend for Vp9Backend {
         Some(self.nearest_vector(block))
     }
 
-    /// The zero vector (`ZEROMV`), not the skip vector the default would
-    /// offer: VP9's static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<EngineMv> {
-        Some(EngineMv::ZERO)
+    /// A static skip is `ZEROMV` with no residual, a skip block (VP9
+    /// §6.4.6), whatever the candidates are; so are a repeat frame's blocks.
+    const ZERO_STATIC_SKIP: bool = true;
+
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
     }
 
-    /// A static skip codes `ZEROMV` whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    fn arm_static_skip(&mut self, block: &Block) {
+        self.repeat_block = Some((block.x, block.y));
     }
 
     /// The inter dead zones of the luma and chroma 8x8 transforms
@@ -674,38 +675,6 @@ impl CodecBackend for Vp9Backend {
             limit as f32 / transform::ORTHONORMAL_GAIN
         };
         (!self.lossless).then(|| [zone(PlaneIndex::Y), zone(PlaneIndex::U)])
-    }
-
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A block the engine's shared static test accepts
-    /// (`test.zero_residual`, `decision.static_skip`), a repeat frame's
-    /// blocks (`StaticSkipTest::repeat`) and the blocks the engine's noise
-    /// skip passes (`test.within_noise`, `decision.noise_skip`): coded at
-    /// the zero vector with no residual, a skip block (VP9 §6.4.6).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<EngineMv> {
-        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
-        if !accepted || self.random.is_some() {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.repeat_block = Some((block.x, block.y));
-        Some(EngineMv::ZERO)
     }
 
     fn set_filter_effort(&mut self, effort: FilterEffort) {

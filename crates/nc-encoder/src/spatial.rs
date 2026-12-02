@@ -95,10 +95,12 @@ use rate_split::{
 use slots::{first_slot, shift_mask, shift_references};
 use std::collections::VecDeque;
 
+mod layer_frame;
 mod operating_points;
 mod rate_split;
 mod slots;
 mod unit_drop;
+pub use layer_frame::SpatialLayerFrame;
 pub use operating_points::{
     OperatingPointSpec, ScalabilityMode, base_layer_size, build_operating_points,
     build_three_layer_operating_points, decimated_enhancement_temporal_id, three_layer_sizes,

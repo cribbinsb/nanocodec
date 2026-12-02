@@ -31,8 +31,7 @@ use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
-    RefreshWindow, StaticSkipTest, copy_zero_vector_prediction, long_term_slot, luma_level,
-    reference_slots,
+    RefreshWindow, long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -698,14 +697,18 @@ impl CodecBackend for HevcBackend {
         self.first_merge_vector(block)
     }
 
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip.
-        Some(Mv::ZERO)
+    /// A static skip is a merge CU at the zero vector with no residual
+    /// (HEVC §7.3.8.5), whatever the merge candidates are; also the engine's
+    /// noise skip.
+    const ZERO_STATIC_SKIP: bool = true;
+
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    fn arm_static_skip(&mut self, block: &Block) {
+        self.still_skipped = Some((block.x, block.y));
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {
@@ -715,39 +718,6 @@ impl CodecBackend for HevcBackend {
                 .each_ref()
                 .map(|plane| plane.inter_zero_limit),
         )
-    }
-
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A CU the engine's shared static test accepts (`test.zero_residual`,
-    /// `decision.static_skip`) is coded as the zero vector with no
-    /// residual; so is one the engine's noise skip passes
-    /// (`test.within_noise`).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        if self.random.is_some() {
-            return None;
-        }
-        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
-        if accepted {
-            copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-            self.still_skipped = Some((block.x, block.y));
-        }
-        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {

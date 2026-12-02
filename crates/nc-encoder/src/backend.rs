@@ -39,6 +39,7 @@ use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
+pub use crate::spatial::SpatialLayerFrame;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::FrameReferences;
 
@@ -199,33 +200,6 @@ impl BlockDecision {
             },
         }
     }
-}
-
-/// Per-picture spatial-layer context passed to [`CodecBackend::prepare_spatial_layer`]
-/// immediately before [`CodecBackend::begin_frame`] when `spatial.layers > 1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpatialLayerFrame {
-    /// Spatial layer (`0` = scaled base, `1` = full-size enhancement; `AV1 §5.3.3`).
-    pub spatial_id: u8,
-    /// Temporal layer (`0..=2`; `AV1 §5.3.3`).
-    pub temporal_id: u8,
-    /// True when this temporal unit starts a random-access GOP (`SequenceHeader`
-    /// emitted before `S0`'s frame OBU).
-    pub key_unit: bool,
-    /// True when a `FrameType::Key` picture is an `INTRA_ONLY_FRAME`
-    /// (`frame_type = 2`, refreshing only `references.refresh`, `AV1 §5.9.2`).
-    pub intra_only: bool,
-    /// An enhancement-layer inter picture predicted only from the same
-    /// instant's upscaled base (a key or repair unit's `S1`): its residual is
-    /// the detail the base lacks, all high frequencies.
-    pub from_base_only: bool,
-    /// Visible width of this spatial layer's picture.
-    pub width: usize,
-    /// Visible height of this spatial layer's picture.
-    pub height: usize,
-    /// Configured stream peak/target bitrate (`bps`) for Annex A.3 `MaxBitrate`
-    /// and `MinCompRatio` level selection (`None` on fixed-QP streams).
-    pub max_bitrate_bps: Option<u64>,
 }
 
 /// A codec as seen by the engine.
@@ -1159,11 +1133,38 @@ pub trait CodecBackend {
         None
     }
 
-    /// The vector a static skip ([`CodecBackend::try_static_skip`]) of
-    /// `block` would code, or `None` when the backend takes no static
-    /// skips. The default is [`CodecBackend::skip_vector`] (H.264 `P_Skip`).
+    /// Whether the codec's static skip codes the zero vector whatever the
+    /// block's neighbours are. The engine then owns the static skip
+    /// (`encoder/static_skip.rs`: acceptance, reconstruction, bounds) and
+    /// the codec only arms its syntax ([`CodecBackend::arm_static_skip`]).
+    /// `false` (the default) where the skip vector is predicted (H.264
+    /// `P_Skip`): such a codec decides in [`CodecBackend::try_static_skip`].
+    const ZERO_STATIC_SKIP: bool = false;
+
+    /// Whether a [`CodecBackend::ZERO_STATIC_SKIP`] codec takes static
+    /// skips in its current state: not where its prediction is not the
+    /// engine's zero-vector copy or its decisions are not the engine's.
+    fn takes_static_skips(&self) -> bool {
+        true
+    }
+
+    /// Code the next [`CodecBackend::encode_block`] of `block` as the
+    /// codec's zero-vector skip with no residual: the syntax of a static
+    /// skip the engine accepted and reconstructed
+    /// ([`CodecBackend::ZERO_STATIC_SKIP`] codecs only).
+    fn arm_static_skip(&mut self, block: &Block) {
+        let _ = block;
+    }
+
+    /// The vector a static skip of `block` would code, `None` when the
+    /// backend takes none: zero for a [`CodecBackend::ZERO_STATIC_SKIP`]
+    /// codec, else [`CodecBackend::skip_vector`] (H.264 `P_Skip`).
     fn static_skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.skip_vector(block)
+        if Self::ZERO_STATIC_SKIP {
+            Some(Mv::ZERO)
+        } else {
+            self.skip_vector(block)
+        }
     }
 
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
@@ -1177,28 +1178,21 @@ pub trait CodecBackend {
         false
     }
 
-    /// Offered for inter blocks that pre-analysis marks static (unchanged
-    /// since the previous source frame, against a noise-aware bound), before
-    /// any mode decision. `test.zero_residual` is the shared static test's
-    /// verdict at the zero vector where the engine ran it
-    /// ([`StaticSkipTest::zero_residual`]): on `Some(true)` a backend whose
-    /// skip vector is zero accepts; on `Some(false)` it declines; on `None`
-    /// its own test of its skip vector's prediction, if it has one, decides
-    /// (H.264 `P_Skip` at a predicted vector). `test.within_noise` says the
-    /// zero-vector residual is within the camera's noise
-    /// (`decision.noise_skip`): a backend whose skip vector is zero then
-    /// accepts whatever any test says. Return the block's
-    /// [`CodecBackend::static_skip_vector`] to code `block` in the codec's
-    /// skip mode at it, which the engine then passes to
-    /// [`CodecBackend::encode_block`] as the inter vector without measuring
-    /// candidates (returned here so the engine need not ask for it again).
-    /// The test accepts only residuals the frame quantizer would leave
-    /// uncoded, so the shortcut saves decision work without forcing skips on
-    /// blocks that need a residual (the forced static skip removed in
-    /// `ac3cd9d` hurt clean content). An accepting backend writes the
-    /// block's reconstruction into `recon` here; a declining one may also
-    /// have written it (the normal path then overwrites it). The default
-    /// declines, leaving the normal decision.
+    /// The static skip of a codec whose skip vector is predicted (not
+    /// [`CodecBackend::ZERO_STATIC_SKIP`]), offered for inter blocks
+    /// pre-analysis marks static, before any mode decision.
+    /// `test.zero_residual` is the shared static test's verdict at the zero
+    /// vector where the engine ran it: `Some(true)` accepts, `Some(false)`
+    /// declines, and on `None` the backend's own test of its skip vector's
+    /// prediction decides ([`StaticSkipTest`] has the other fields). Return
+    /// the block's [`CodecBackend::static_skip_vector`] to code it in the
+    /// codec's skip mode, which the engine passes to
+    /// [`CodecBackend::encode_block`] without measuring candidates. The
+    /// test accepts only residuals the frame quantizer would leave uncoded
+    /// (the forced static skip removed in `ac3cd9d` hurt clean content). An
+    /// accepting backend writes the block's reconstruction into `recon`; a
+    /// declining one may also have (the normal path overwrites it). The
+    /// default declines.
     fn try_static_skip(
         &mut self,
         block: &Block,
@@ -1226,10 +1220,14 @@ pub trait CodecBackend {
     /// 8x8 chroma block within which the frame quantizer leaves the
     /// zero-vector residual uncoded (H.264's static skip bounds, the
     /// definition every codec shares), before the preset's scale
-    /// (`decision.static_skip`). `None` (the default) where the codec takes
-    /// no part in the test.
+    /// (`decision.static_skip`). By default those of
+    /// [`CodecBackend::dead_zones`] while the codec
+    /// [`CodecBackend::takes_static_skips`].
     fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        None
+        self.takes_static_skips()
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(crate::static_test::sad_limits)
     }
 
     /// Whether the backend codes skip runs ([`CodecBackend::code_skip_run`])
@@ -1242,11 +1240,12 @@ pub trait CodecBackend {
     /// that `after_run` zero-vector skips are still to be written right
     /// before it in its row ([`CodecBackend::code_skip_run`]; 0 outside
     /// runs). Where it would, the engine's shared static test decides the
-    /// block (`encoder/static_skip.rs`); the default, `false`, leaves every
-    /// block to the backend.
+    /// block (`encoder/static_skip.rs`); the default is
+    /// [`CodecBackend::ZERO_STATIC_SKIP`], which for a codec with a
+    /// predicted skip vector leaves every block to the backend.
     fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
         let _ = (block, after_run);
-        false
+        Self::ZERO_STATIC_SKIP
     }
 
     /// [`CodecBackend::try_static_skip`]'s verdict on `block` without its

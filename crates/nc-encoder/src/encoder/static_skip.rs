@@ -6,10 +6,11 @@
 //! the static skip test of the zero-vector residual, against the bounds
 //! the codec derives from its frame quantizer
 //! (`CodecBackend::static_sad_limits`) at the preset's scale
-//! (`decision.static_skip`, 0 = off). The codec supplies those bounds and
-//! its skip syntax, nothing else. Where its skip vector is not zero (H.264
-//! `P_Skip` beside motion) the block is left to the codec's own test of
-//! that vector's prediction.
+//! (`decision.static_skip`, 0 = off). The codec supplies its dead zones
+//! and its skip syntax (`CodecBackend::arm_static_skip`), nothing else: the
+//! acceptance and the reconstruction are here (`offer_static_skip`). Where
+//! its skip vector is predicted, not zero (H.264 `P_Skip`), the block is
+//! left to the codec's own test of that vector's prediction.
 
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode};
@@ -17,7 +18,7 @@ use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::static_test;
-use crate::still_skip::StaticSkipTest;
+use crate::still_skip::{StaticSkipTest, copy_zero_vector_prediction};
 use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -34,13 +35,37 @@ impl<B: CodecBackend> Encoder<B> {
         static_block: bool,
     ) -> Option<Mv> {
         let test = self.static_skip_test(node, frame, (source, reference), (static_block, 0))?;
-        let accepted = self
-            .backend
-            .try_static_skip(node, source, reference, recon, test);
+        let accepted = self.offer_static_skip(node, (source, reference), recon, test);
         if accepted.is_some() {
             self.note_noise_skip(node, test);
         }
         accepted
+    }
+
+    /// Decide the static skip of `node` under `test`, returning the vector
+    /// it is accepted at with its reconstruction written. A codec whose
+    /// static skip codes the zero vector (`CodecBackend::ZERO_STATIC_SKIP`)
+    /// only arms its skip syntax: the acceptance and the copy of the
+    /// co-located reference are the engine's. Any other codec (H.264, whose
+    /// `P_Skip` vector is predicted) tests that vector's prediction itself.
+    pub(super) fn offer_static_skip(
+        &mut self,
+        node: &Block,
+        (source, reference): (&Source<'_>, &Picture),
+        recon: &mut Picture,
+        test: StaticSkipTest,
+    ) -> Option<Mv> {
+        if !B::ZERO_STATIC_SKIP {
+            return self
+                .backend
+                .try_static_skip(node, source, reference, recon, test);
+        }
+        let accepted = test.accepts_zero_skip() && self.backend.takes_static_skips();
+        if accepted {
+            copy_zero_vector_prediction(&self.dsp, node, reference, recon);
+            self.backend.arm_static_skip(node);
+        }
+        accepted.then_some(Mv::ZERO)
     }
 
     /// The static-skip test `node` is offered with, or `None` where it is

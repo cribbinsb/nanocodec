@@ -56,8 +56,7 @@ use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, SearchEvidence,
-    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
-    copy_zero_vector_prediction,
+    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, TrellisSettings,
 };
 use std::rc::Rc;
 
@@ -689,9 +688,18 @@ impl CodecBackend for Av1Backend {
         Some(cost + self.lambda() * mode_bits)
     }
 
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip.
-        Some(Mv::ZERO)
+    /// A static skip is a block at the zero vector with no residual,
+    /// whatever the candidates are; also the engine's noise skip.
+    const ZERO_STATIC_SKIP: bool = true;
+
+    /// None against a held reference, which predicts scaled, not from the
+    /// picture the engine tests and copies.
+    fn takes_static_skips(&self) -> bool {
+        self.held_reference().is_none()
+    }
+
+    fn arm_static_skip(&mut self, block: &Block) {
+        self.still_skipped = Some((block.x, block.y));
     }
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
@@ -781,48 +789,9 @@ impl CodecBackend for Av1Backend {
         self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
-    }
-
     /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
-    }
-
-    /// The dead zones' bounds. None against a held reference, which
-    /// predicts scaled, not from the picture the engine tests.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.held_reference()
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A block the engine's shared static test accepts
-    /// (`test.zero_residual`, `decision.static_skip`) is coded as the zero
-    /// vector with no residual; so is one the engine's noise skip passes
-    /// (`test.within_noise`).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        // A held reference predicts scaled, not the engine's proxy.
-        if self.held_reference().is_some() {
-            return None;
-        }
-        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
-        if accepted {
-            copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-            self.still_skipped = Some((block.x, block.y));
-        }
-        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {

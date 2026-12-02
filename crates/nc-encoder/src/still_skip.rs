@@ -42,10 +42,19 @@ pub struct StaticSkipTest {
     pub repeat: bool,
 }
 
+impl StaticSkipTest {
+    /// Whether a codec whose static skip codes the zero vector takes the
+    /// block: the shared test passed it, the camera's noise explains its
+    /// residual, or its frame is a repeat.
+    pub(crate) fn accepts_zero_skip(&self) -> bool {
+        self.within_noise || self.repeat || self.zero_residual == Some(true)
+    }
+}
+
 /// Write the zero-vector prediction of `block` (the co-located `reference`
 /// samples, every plane) into `recon`: the reconstruction of a block coded
 /// with no residual.
-pub fn copy_zero_vector_prediction(
+pub(crate) fn copy_zero_vector_prediction(
     dsp: &Dsp,
     block: &Block,
     reference: &Picture,

@@ -383,6 +383,12 @@ impl CodecBackend for H264Backend {
         self.skip_mv_of(block)
     }
 
+    /// `P_Skip` takes the predicted vector, not zero (H.264 §8.4.1.1), so
+    /// the static skip is not the engine's zero-vector copy
+    /// (`CodecBackend::ZERO_STATIC_SKIP` stays false): the backend tests
+    /// that vector's prediction itself and the engine's shared test decides
+    /// only the blocks whose predicted vector is zero (`zero_skip_vector`).
+    //
     // Inline hint: once the engine's leaf walk grew (rectangular leaves),
     // LLVM stopped inlining this into the static-skip test of
     // `decide_inter_leaf`. Without the hint H.264 Fast costs 0.1% more

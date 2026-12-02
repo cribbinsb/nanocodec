@@ -27,8 +27,7 @@ use crate::{block_coder, cdef, packet};
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, StaticSkipTest,
-    copy_zero_vector_prediction,
+    FrameReferences, FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice,
 };
 use std::rc::Rc;
 
@@ -405,15 +404,18 @@ impl CodecBackend for Av2Backend {
         )
     }
 
-    /// The zero vector, not the skip vector the default would offer: AV2's
-    /// static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        Some(Mv::ZERO)
+    /// A static skip is a skipped block at the zero vector with no
+    /// residual, whatever the candidates are; so are a repeat frame's blocks.
+    const ZERO_STATIC_SKIP: bool = true;
+
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    fn arm_static_skip(&mut self, _block: &Block) {
+        // The block coder skips whichever inter block it codes next.
+        self.coder().skip_next_inter();
     }
 
     /// The inter AC dead zones of the luma and chroma 8x8 transforms
@@ -429,37 +431,6 @@ impl CodecBackend for Av2Backend {
             ]
             .map(|(plane, rounding)| crate::pre_tx_skip::zero_limits(qindex.of(plane), rounding).ac)
         })
-    }
-
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A repeat frame's blocks (`StaticSkipTest::repeat`) and the blocks
-    /// the engine's noise skip passes (`test.within_noise`,
-    /// `decision.noise_skip`): coded at the zero vector with no residual, a
-    /// skipped block. AV2 has no still-skip test of its own.
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
-        if !accepted || self.random.is_some() {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.coder().skip_next_inter();
-        Some(Mv::ZERO)
     }
 
     fn set_filter_effort(&mut self, effort: FilterEffort) {

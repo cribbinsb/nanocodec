@@ -239,7 +239,7 @@ pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
-pub use still_skip::{StaticSkipTest, copy_zero_vector_prediction};
+pub use still_skip::StaticSkipTest;
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use threshold_control::SearchEvidence;
 pub use timeline::MICROS_PER_SECOND;
