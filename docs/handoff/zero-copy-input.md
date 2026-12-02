@@ -185,7 +185,14 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
 - So with the default hold the copy is still made on every frame, now inside the
   pre-analysis pass rather than before it: callgrind, crowd_mot17_09 720p, 30 frames,
   800 kbps, 425afc54c -> 4a8ed26ef, streams identical: H.264 veryfast whole encode
-  -0.04 % Ir (T0 +0.05 %, T2 -0.25 %), AV1 medium -0.07 % (T0 -0.09 %). Removing the
+  -0.04 % Ir (T0 +0.05 %, T2 -0.25 %), AV1 medium -0.07 % (T0 -0.09 %). Jetson
+  (`concurrency_counters.py`, 4 encodes at once on cores 0-3, 60 frames, 3 rounds,
+  streams identical; 720p crowd/pan/lowlight at rung 800, 1080p
+  crowd_pp22_189/static_above_meeting at rung 500), cycles / L3 refills: 720p H.264
+  veryfast -1.8 % / -13.2 %, medium -0.3 % / -8.6 %, AV1 medium -0.4 % / -4.6 %;
+  1080p H.264 veryfast -3.9 % / -14.6 %, medium -1.6 % / -11.0 %, AV1 medium
+  -0.9 % / -6.1 %; instructions within +-0.1 %. The copy made while each strip is in
+  cache costs less memory traffic than the separate `write_raw` did. Removing the
   copy under hold needs another exact repeat test (e.g. a per-row hash of the last
   input taken while reading), not started.
 - Review fixes (2026-12-02): the HME block of a superblock overhanging the bottom or
