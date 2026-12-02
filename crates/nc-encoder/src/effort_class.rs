@@ -60,7 +60,6 @@ const FRAME_ONLY_PARAMS: &[&str] = &[
     "decision.nonbase_disposable_only",
     "decision.noise_skip",
     "decision.noise_skip_chroma_ratio",
-    "decision.intra_frame_skip_me_dist",
     "decision.subpel_walk_max_noise_sigma",
 ];
 

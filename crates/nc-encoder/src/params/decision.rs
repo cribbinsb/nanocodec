@@ -223,9 +223,6 @@ param_group! {
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
-        // SVT M9+ `skip_intra` (enc_mode_config.c: norm_me_dist <= 5000,
-        // the mean over 64x64 blocks of the summed best 8x8 SADs, about 1.2
-        // SAD per sample). A Fast lever; default off.
         /// The staged intra decision's first cut (`intra_stage.rs`): off by
         /// default, each codec's own candidate count applies.
         intra_stage_keep: 0.0, [0.0, 16.0],
@@ -236,8 +233,6 @@ param_group! {
             "`decision.intra_stage_keep` for the intra blocks of inter frames (0: the codec's own count)",
         inter_intra_stage_band: 0.0, [0.0, 4000.0],
             "`decision.intra_stage_band` for the intra blocks of inter frames (0: no band)",
-        intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
-            "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         // A Fast lever (default off): static content should cost almost
         // nothing to decide. Since 2026-11-09 it reads the stillness
         // detector (`still.*`: static for several frames, away from

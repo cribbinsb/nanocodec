@@ -428,16 +428,6 @@ impl<B: CodecBackend> Encoder<B> {
         if noise_sigma.is_some_and(|sigma| sigma > decision_params.subpel_walk_max_noise_sigma) {
             decision_params.subpel_walk = 0.0;
         }
-        // A frame motion search predicts well needs no intra (SVT skip_intra).
-        let skip_limit = decision_params.intra_frame_skip_me_dist;
-        if skip_limit > 0.0
-            && analysis
-                .and_then(|a| a.motion.as_ref())
-                .is_some_and(|m| m.mean_me_dist() <= skip_limit)
-        {
-            decision_params.intra_gate_variance = f32::INFINITY;
-            decision_params.intra_gate_lambdas = f32::INFINITY;
-        }
         (decision_params, planner_params)
     }
 }
