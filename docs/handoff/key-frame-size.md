@@ -1025,6 +1025,77 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
 - AV2 quantizer matrices (`av2.qm_*`, flat in every preset) have never been screened. The TCQ+QM
   fix (127a65a0d, 8f260f4c7) makes them screenable.
 
+### Key policy against the references (2026-12-02)
+
+Brief (external diagnosis, to test): our keys are no less efficient than SVT-AV1 / x265 / libvpx
+at equal quantizer; the gap is rate-control policy. Levers: a first-key cap of 7-9 with
+`rate.first_key_refine_cap_ref` 12; a tighter AV1 periodic cap; less `key_quality_match` /
+`key_still_boost` on periodic keys. Already in this record: cap 7 + C 12 failed every medium
+screen (11-30); cap 9 + C 12 was the untested next step; `key_quality_match` off on periodic keys
+changes nothing (11-27 ledger: streams almost identical); periodic cap 0.4 cost H.264 +0.55, VVC
++0.48..+0.74, AV1 +0.84..+2.22 on earlier screens.
+
+**Window results withdrawn (owner order, 2026-12-02: no ad-hoc measurement scripts; quality and
+CPU only from `nceval.quick`, the `nceval` point engine and `metrics.py` every-frame scoring).**
+The first rounds here used the cheap-keys window script (`run3.py`, a copy of
+`~/nanocodec-data/scratch/cheapkeys/run3.py`). It scored MS-SSIM on every 8th frame from frame 0,
+so frame 0 weighed 1/19 of the 150-frame MS-SSIM mean instead of 1/150 (the benchmark scores every
+frame). Its results (cap 8 / 9 / 10 with C 12 and C 16, periodic caps 0.5-0.7, `key_level_finer`
+and `key_still_boost` splits) are invalid and are not quoted; the script was deleted. The same
+subsampling is in the scratch copies `cheapkeys`, `keyav2vvc`, `av2cfl`, `av2-parity`,
+`vvc-intra-tools` and `toolsearch` (`run3.py`, every 8th frame) and `chroma-gm/fj.py`
+(`MS_SSIM_SUBSAMPLE` 5). None is repository code. Window figures in "Cheaper keys" and "AV2 and
+VVC keys" above came from that script and carry the same bias (toward better first keys).
+
+**Local screens** (`nceval.quick --local --key-size`, draw 2026-12-02, PC timing, k 0.141 at AV1
+medium; one local screen at a time on the PC; built from the commit, so valid):
+- AV1 medium, `key_level_finer` 3 -> 0 with `key_still_boost` 6 -> 0 (main 86412a672):
+  **IMPROVES THE FRONT** under the key-size allowance, 62 clips, mean +0.10, upper bound +0.21;
+  dJ +0.07 %, dCPU +0.22 % (instruction check agrees). Run
+  `20261202-081451-av1-medium-8e3381a7`. `key_level_finer` 0 is H.264's value on every rung and
+  the engine default. Periodic keys x0.836 (mean of 144 keys in the screen's own long-window
+  streams, `frame_bytes` of base against candidate), first key unchanged.
+- AV1 medium, `key_level_finer` 0 alone (main 8e57aacf9): **IMPROVES THE FRONT**, 62 clips, mean
+  +0.06, upper bound +0.14; dJ +0.01 %, dCPU +0.27 % (instruction check: time -1.55 %,
+  instructions +0.00 %). Run `20261202-095002-av1-medium-eb5a7447`. Periodic keys x0.892 (median
+  x0.918), first key unchanged. `key_still_boost` 0 on top takes them to x0.836 for +0.04 more;
+  it stays at 6 here because every other codec keeps 4-6 (uniformity), and a still-boost change
+  belongs to all codecs together.
+- End rungs of `key_level_finer` 0 alone (main 8e57aacf9, 62 clips each, both IMPROVES THE FRONT
+  under the allowance): slower mean +0.01, upper bound +0.05 (dJ +0.01 %, dCPU +0.02 %; periodic
+  keys x0.911); fast mean +0.09, upper bound +0.19 (dJ +0.05 %, dCPU +0.29 %; periodic keys
+  x0.875). Runs `20261202-100005-av1-slower-eb5a7447`, `20261202-103209-av1-fast-eb5a7447`.
+  All three screened rungs pass, so it would be on throughout (AV1's `key_level_finer` 3 removed
+  from its DEFAULT_PARAMS and slower.toml; `preset_identity`: medium, fast, slow and slower
+  change, 85/90 identical). **Not landed: it fails `static_recovery`**
+  (`av1_static_content_recovers_from_a_starved_key`, AV1 fast): after the starved requested key
+  at frame 16 (28.5 dB), the static half recovers to 39.69 dB at frame 17 and stays there to
+  frame 39, 0.79 dB below the undisturbed stream's 40.48 (bound 0.5). The Default passes at 0.45
+  (40.00 against 39.55). With `key_level_finer` 3 the requested key's quality target is 3 QP
+  finer, and the reuse term's refinement after it reaches the undisturbed level; at 0 it stops at
+  the inter level and holds there. That is a lasting loss on still content after a
+  loss-recovery key, which the screens do not measure. The fix, if wanted, is in the reuse term
+  (refine degraded still cells toward the quality they held before the key, not the key's
+  target), then re-screen; branch `key-policy` holds the preset change uncommitted.
+- AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
+  +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
+  x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
+- H.264 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
+  +0.18, upper bound +0.42; dJ +0.09 %, dCPU +0.37 %. Run `20261202-110553-h264-medium-32289e92`.
+- **Reading.** The external diagnosis holds as a description (the gap is allocation, not
+  per-bit efficiency: that was already established 11-29..12-01), but no first-key cap under 12
+  passes the +0.3 allowance on the screen in AV1 or H.264, even with the deeper refinement: the
+  cost sits on still and fixed-camera clips that inherit the first key. Periodic-key policy has
+  one near-free lever (`key_level_finer` 0 in AV1, about -11 % periodic key bytes), blocked by the
+  starved-key recovery test until the reuse term refines toward the pre-key quality.
+- AV1 medium, first-key cap 9 + C 12: **DOES NOT IMPROVE**, 62 clips, mean +0.17, upper bound
+  +0.45 (allowance +0.3); dJ +0.14 % (median 0.00), dCPU +0.15 %. Run
+  `20261202-091245-av1-medium-31793954`. Still and fixed-camera clips carry it
+  (fit_static_chirla006c3 +4.0 %, two roundabout drone clips +3.9 / +2.7, a slow-motion indoor
+  phone clip +3.0, pool_chad_3_086 +1.9, vidyo1 +1.5) against moving clips down to -3.7: as with
+  cap 7 (11-30), the cost is where the first key is inherited.
+  First key x0.767 (share 0.39 -> 0.29) in the screen's streams.
+
 ### Dead ends
 
 **Removed 2026-11-30:**
