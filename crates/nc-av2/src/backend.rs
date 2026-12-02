@@ -1154,6 +1154,14 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
     // and stays (coordinator decision); a screen of it alone is queued.
     ("rate.key_level_finer", 2.0),
+    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
+    // window searches its own vector at half resolution (nc_analysis
+    // `motion/quadrant.rs`; docs/handoff/hierarchical-p.md "Quadrant
+    // search"). Local screens (draw 2026-12-02, 62 clips, recon reference on
+    // both sides): medium dJ -0.51 % dCPU +1.17 % score -0.37 [-0.53,
+    // -0.22], slower dJ -0.41 % +0.06 % -0.41 [-0.57, -0.26]; both IMPROVE.
+    // Fast and faster pin it off until screened.
+    ("analysis.quadrant_min_sad_per_pixel", 4.0),
 ];
 
 // AV1's motion-decision quality point is the engine default (see
