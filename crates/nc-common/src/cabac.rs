@@ -185,6 +185,19 @@ impl<'a> CabacReader<'a> {
         self.next * 8 - self.lookahead as usize
     }
 
+    /// Where the stop bit lies, derived from the spec's flush. After
+    /// `EncodeTerminate` of 1, `EncodeFlush` (H.264 §9.3.4.5, H.265 and
+    /// H.266 §9.3.5.6) sets `codIRange = 2`, renormalises (7 bits), then
+    /// writes `PutBit(codILow >> 9 & 1)` and `WriteBits(codILow >> 7 & 3 | 1,
+    /// 2)`: the bits of the 10-bit `codILow` with its last bit forced to 1,
+    /// which is the `rbsp_stop_one_bit` (or alignment one bit). The encoder
+    /// has then written one bit per renormalisation shift, less the first
+    /// (`firstBitFlag`), plus those 10; the decoder read the 9 bits of
+    /// `codIOffset` at initialisation (§9.3.1.2, §9.3.2.5) plus one per
+    /// shift, and `DecodeTerminate` of 1 does not renormalise
+    /// (§9.3.3.2.2.3, §9.3.4.3.5). Both counts are 9 plus the shifts, so the
+    /// last bit the decoder read is the stop bit.
+    ///
     /// Check where a substream ends after its terminating bin decoded 1
     /// (`end_of_slice_flag`, `end_of_slice_segment_flag`,
     /// `end_of_subset_one_bit`, `end_of_tile_one_bit`). The last bit
@@ -212,6 +225,36 @@ impl<'a> CabacReader<'a> {
             return Err(DecodeError::Malformed("CABAC stop bit"));
         }
         Ok(consumed.div_ceil(8))
+    }
+
+    /// [`Self::slice_end`] for H.264 streams as x264 writes them: its flush
+    /// ends the slice's last byte with a further 1 bit (measured on the
+    /// reference suite's x264 streams: the bit the derivation in
+    /// [`Self::substream_end`] names is 1, followed by `0001` or `01` to the
+    /// end of its byte). JM reads no bit after the terminating bin and
+    /// accepts it, as does every other decoder; so the last bit read must
+    /// be 1 and at most one more 1 may follow it in its byte, then only
+    /// `cabac_zero_word`s.
+    ///
+    /// # Errors
+    /// `Truncated` when the bits read run past the data, `Malformed` when
+    /// the end bits do not follow them.
+    pub fn slice_end_in_byte(&self) -> Result<(), DecodeError> {
+        let consumed = self.read_within_data()?;
+        let stop = consumed - 1;
+        let tail_bits = 8 - stop % 8;
+        let tail = u32::from(self.data[stop / 8]) & ((1 << tail_bits) - 1);
+        let after = tail & !(1 << (tail_bits - 1));
+        if tail >> (tail_bits - 1) != 1 || after.count_ones() > 1 {
+            return Err(DecodeError::Malformed("CABAC stop bit"));
+        }
+        if self.data[consumed.div_ceil(8)..]
+            .iter()
+            .any(|&byte| byte != 0)
+        {
+            return Err(DecodeError::Malformed("data after the CABAC slice end"));
+        }
+        Ok(())
     }
 
     /// The bits read so far, if none lies past the data. This alone keeps a
@@ -581,9 +624,17 @@ mod tests {
             padded.push(1);
             let reader = decode_terminated(&padded, bins).unwrap();
             assert!(reader.slice_end().is_err(), "data after the end");
+            // x264's end: a further 1 at the end of the stop bit's byte.
+            let mut x264 = data.clone();
+            *x264.last_mut().unwrap() |= 1;
+            let reader = decode_terminated(&x264, bins).unwrap();
+            assert_eq!(reader.slice_end_in_byte(), Ok(()), "{bins} bins x264");
+            let reader = decode_terminated(&data, bins).unwrap();
+            assert_eq!(reader.slice_end_in_byte(), Ok(()), "{bins} bins");
             for end in 1..data.len() {
                 if let Some(reader) = decode_terminated(&data[..end], bins) {
                     assert!(reader.slice_end().is_err(), "{bins} bins cut to {end}");
+                    assert!(reader.slice_end_in_byte().is_err());
                 }
             }
         }
