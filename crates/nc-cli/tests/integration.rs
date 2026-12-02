@@ -19,6 +19,7 @@ mod label_dump_cli;
 mod moving_camera_cli;
 mod option_effect_cli;
 mod rate_control_cli;
+mod raw_input;
 mod recode_identity;
 mod restoration_cli;
 mod sse_log_cli;

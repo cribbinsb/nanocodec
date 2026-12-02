@@ -1,8 +1,9 @@
 //! Frames not coded normally: held frames (`hold.rs`), frames rate control
 //! drops, and repeat frames coded as a copy of their reference.
 
+use super::picture_coding::superblock_source;
 use super::recon_analysis::{hold_compares_sads, slot_pictures};
-use super::{EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
+use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
 use crate::hold::LastCoded;
@@ -172,10 +173,10 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn code_repeat_picture(
         &mut self,
         plan: &FramePlan,
-        pictures: FramePictures<'_>,
+        pictures: CodingPictures<'_, '_>,
         inter: Option<&FrameInputs<'_>>,
     ) -> Vec<u8> {
-        let FramePictures {
+        let CodingPictures {
             source,
             reference,
             secondary,
@@ -191,16 +192,19 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.coded_height,
             (self.unseen_frames(), None),
         );
+        let reach = self.backend.source_reach();
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
+                let node = Block::square(x, y, sb_log2);
+                let superblock = superblock_source(&mut *source, &node, reach);
                 let pictures = FramePictures {
-                    source,
+                    source: &superblock,
                     reference,
                     secondary,
                     recon: &mut *recon,
                 };
-                self.code_node(Block::square(x, y, sb_log2), None, pictures, inter);
+                self.code_node(node, None, pictures, inter);
             }
             filter.row_coded((&mut self.backend, &self.dsp), (source, recon), y);
         }

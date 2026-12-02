@@ -710,12 +710,15 @@ pub(crate) fn superblock_record(
 fn cell_grid(inputs: &FeatureInputs<'_>, sb: &Block) -> Box<CellGrid> {
     let mut grid = Box::new([[[0u16; CELL_FEATURES]; MOTION_GRID]; MOTION_GRID]);
     let side = sb.width();
-    // One sample of margin for the central differences, read from the
-    // owned picture's border (a migration bridge: a superblock at the
-    // left or top edge reads outside the picture, which a source read in
-    // place does not hold; docs/handoff/zero-copy-input.md).
-    let luma = crate::source_picture(inputs.source).plane(PlaneIndex::Y);
-    let Some(view) = luma.region(sb.x as isize - 1, sb.y as isize - 1, side + 2, side + 2) else {
+    // One sample of margin for the central differences: a superblock at
+    // the picture's edge (or past the source fetched for it) has none, and
+    // keeps an empty grid (label dumps only, never streams).
+    let luma = inputs.source.plane(PlaneIndex::Y);
+    let Some(view) =
+        sb.x.checked_sub(1)
+            .zip(sb.y.checked_sub(1))
+            .and_then(|(x, y)| luma.region(x, y, side + 2, side + 2))
+    else {
         return grid;
     };
     let cells = (side / CELL).max(1);

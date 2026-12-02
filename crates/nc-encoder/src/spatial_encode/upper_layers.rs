@@ -7,14 +7,14 @@ use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
 use crate::encoder::block_plan::on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::staging::{analyzed_frame, coded_source, copy_visible};
-use crate::encoder::{Encoder, FrameInputs, FramePictures};
+use crate::encoder::{CodingPictures, Encoder, FrameInputs};
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, layer_temporal_slots};
 use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
 use nc_analysis::{Analyzer, NoTimer};
-use nc_common::{Picture, Source};
+use nc_common::{Picture, PlaneView, PlaneViewMut, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Make enhancement layer `layer_plan.spatial_id` (`1` or `2`) the active
@@ -254,14 +254,16 @@ impl<B: CodecBackend> Encoder<B> {
         );
         self.frame_quantizer = plan.quantizer;
 
-        let mut padding = self.layer.padding.take();
-        let source_for_coding = coded_source(
-            analyzed,
-            own_input.as_ref(),
-            padding.as_mut(),
-            (self.layer.coded_width, self.layer.coded_height),
-        );
-        let coded_source = &Source::from(&*source_for_coding);
+        let padding = self.layer.padding.take();
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        let source_for_coding = coded_source(analyzed, own_input.as_ref(), coded_size);
+        let mut buffers = std::mem::take(&mut self.source_buffers);
+        let dsp = self.dsp;
+        let deinterleave =
+            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                dsp.deinterleave_uv(uv, u, v);
+            };
+        let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
         let secondary_ratio = layer_plan.references.secondary.map(|link| {
             link.distance as f32 / layer_plan.references.reference.distance.max(1) as f32
         });
@@ -296,7 +298,7 @@ impl<B: CodecBackend> Encoder<B> {
         let (data, final_plan) = self.code_spatial_layer_with_recode(
             plan,
             layer_ctx,
-            (coded_source, reference, secondary, recon),
+            (&mut coded_source, reference, secondary, recon),
             inter.as_ref(),
             &planner_params,
         );
@@ -308,10 +310,11 @@ impl<B: CodecBackend> Encoder<B> {
             reuse_frame,
             final_plan.quantizer,
             analysis,
-            (coded_source, recon),
+            (&mut coded_source, recon),
             &data,
         );
         drop(source_for_coding);
+        self.source_buffers = buffers;
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         pool.finish(layer_plan.references.refresh, self.backend.row_filter());
@@ -363,7 +366,7 @@ impl<B: CodecBackend> Encoder<B> {
         mut plan: FramePlan,
         layer_ctx: SpatialLayerFrame,
         (coded_source, reference, secondary, recon): (
-            &Source<'_>,
+            &mut SourceFetch<'_>,
             &Picture,
             Option<&Picture>,
             &mut Picture,
@@ -371,8 +374,8 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &crate::PlannerParams,
     ) -> (Vec<u8>, FramePlan) {
-        let pictures = FramePictures {
-            source: coded_source,
+        let pictures = CodingPictures {
+            source: &mut *coded_source,
             reference,
             secondary,
             recon: &mut *recon,
@@ -394,8 +397,8 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_quantizer = plan.quantizer;
             self.block_offsets.clear();
             self.backend.prepare_spatial_layer(layer_ctx);
-            let pictures = FramePictures {
-                source: coded_source,
+            let pictures = CodingPictures {
+                source: &mut *coded_source,
                 reference,
                 secondary,
                 recon: &mut *recon,

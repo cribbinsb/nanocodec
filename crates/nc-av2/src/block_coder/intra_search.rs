@@ -424,11 +424,7 @@ impl BlockCoder {
             position,
             size,
         );
-        let original = source
-            .plane(PlaneIndex::Y)
-            .view()
-            .sub_view(x, y, size, size)
-            .expect("intra block inside the picture");
+        let original = source.plane(PlaneIndex::Y).block(x, y, size, size);
         let block = BlockSize::new(size, size).expect("intra blocks are 4..64 square");
         let list = LumaList::new(context);
         let bit_cost = self.lambda().sqrt();
@@ -772,11 +768,7 @@ impl BlockCoder {
             } else {
                 PSY_SMALL_TILE
             };
-            let source = source
-                .plane(PlaneIndex::Y)
-                .view()
-                .sub_view(x, y, side, side)
-                .expect("blocks lie inside the picture");
+            let source = source.plane(PlaneIndex::Y).block(x, y, side, side);
             let recon = PlaneView::new(&self.tx_reconstruction[..area], side, side, side)
                 .expect("square raster");
             psy.view_penalty(&self.quantizer.dsp, tile, &source, &recon)
@@ -837,11 +829,7 @@ impl BlockCoder {
             predicted,
         );
         let predicted = PlaneView::new(predicted, side, side, side).expect("square prediction");
-        let source = source
-            .plane(index)
-            .view()
-            .sub_view(origin.0, origin.1, side, side)
-            .expect("block inside the picture");
+        let source = source.plane(index).block(origin.0, origin.1, side, side);
         let block = BlockSize::new(side, side).expect("intra blocks are 4..64 square");
         measure(&self.quantizer.dsp, block, &source, &predicted)
     }

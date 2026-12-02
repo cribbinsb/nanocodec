@@ -27,8 +27,9 @@ encoder buffer and no hidden copy anywhere.
 | 2b1 | `CodecBackend` and the engine take `&Source<'_>`; codecs bridge to the owned picture | landed `66764f751` |
 | 2c | each codec reads `Source`s and drops its bridge (one agent per codec, parallel) | landed: HEVC `840b48032`, H.264 `d0e3afe5a`, VP9 `d780ace97`, VVC `b59f97c07`, AV2 `557c874df`, AV1 `09f002058` |
 | 2b2.1 | `SourceFetch` | landed `7dfbcbd96` |
-| 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | this step |
-| 2b2.3 | engine and analyzer fetch per superblock from the caller's frame; bridge deleted | open |
+| 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | landed `933e775e6` |
+| 2b2.3 | engine codes each superblock from a fetch of the caller's frame (`encode_raw`); padded-source copy and bridge deleted | this step |
+| 2b2.4 | analyzer reads the caller's frame (source path: one copy of the previous input made while reading; reconstruction path: sampled rows only) | open |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
 
@@ -133,6 +134,37 @@ methods read inside their superblock plus 1 line above and 1 column left (and VV
 planner neighbourhood); a row filter fetches its row and the one above; a frame-wide
 pass (AV1 CDEF/LR/grain, AV2 CDEF/CCSO, VVC ALF luma, `plane_error_ratio` sums)
 fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
+
+## Step 2b2.3 (engine)
+
+- `Encoder::encode_raw` codes from the caller's `RawFrame` in place (`CodedSource::Raw`,
+  unless a source scaler resamples it): the coding pass fetches each superblock with
+  the reach its readers need (`CodecBackend::source_reach`: 2 luma lines above/left,
+  `ESTIMATE_MAX_SIDE` right for the engine's directional intra estimate; VVC also 64
+  below and right for its key-planner neighbourhood). Inside the input that is the
+  caller's planes; an edge superblock (coded size past the input) and NV12 chroma
+  are copied into the encoder's small `SourceBuffers`.
+- A padded coded size no longer copies the whole source (`Padding::source` is gone):
+  the analysis buffer's extended borders are coded in place where they cover the
+  coded size, else the visible picture is fetched with edge superblocks padded.
+- Frame-level luma measurements read through `SourceFetch::fetch_luma` (luma is planar
+  in every layout, so it converts no chroma): `luma_mse` band by band, the row
+  filter's error, the reuse term's cell rows, the resolution evidence and HQ error
+  (visible area), the first key's luma (`plan_rate`).
+- Engine block reads go through `SourcePlane::block`/`region` (psy-RD, shape
+  gradient, intra estimate window); `source_picture` and `Source::picture` are gone.
+- Proof: `crates/nc-cli/tests/raw_input.rs` codes every rung of every codec from an
+  NV12 frame with padded strides at 100x58 (every codec pads both edges) and gets the
+  stream of the same picture handed over whole; a read outside a fetched area panics.
+- **Still copied (2b2.4):** `encode_raw` still writes the frame into the analyzer's
+  buffer (`write_raw`) for its pre-analysis and motion search, which read
+  `Picture`s with borders (`nc-analysis` `analyzer.rs`, `preanalysis.rs`,
+  `motion.rs`, `pyramid.rs`). On the source-analysis path that buffer is the one
+  copy of the previous input the design keeps, but it is made before the analysis
+  rather than while reading; on the reconstruction-analysis path (AV1 fast/medium)
+  only the sampled rows should be kept. Removing it means the analyzer reading the
+  current frame by fetch (pyramid build, pre-analysis SADs, full-resolution motion
+  refinement): a refactor of those modules, not started.
 
 ## Known engine reads to settle in 2b2
 

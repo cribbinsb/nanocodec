@@ -184,7 +184,42 @@ impl<'a> SourceFetch<'a> {
             planes,
             format: ChromaFormat::Yuv420,
             visible: (frame.width(), frame.height()),
-            picture: None,
+        }
+    }
+
+    /// Luma columns `x` and rows `y` alone (frame coordinates, clipped to
+    /// the coded size): a view of the caller's luma (planar in every layout)
+    /// where the area lies inside the input, else the area copied, edges
+    /// replicated. For luma-only measurements, which then convert no chroma.
+    ///
+    /// # Panics
+    ///
+    /// If the clipped area is empty.
+    pub fn fetch_luma(&mut self, x: Range<usize>, y: Range<usize>) -> PlaneView<'_> {
+        let (x, y) = (
+            x.start..x.end.min(self.coded.0),
+            y.start..y.end.min(self.coded.1),
+        );
+        assert!(
+            !x.is_empty() && !y.is_empty(),
+            "empty luma area {x:?} x {y:?}"
+        );
+        match &mut self.input {
+            Input::Whole(source) => {
+                source
+                    .plane(PlaneIndex::Y)
+                    .block(x.start, y.start, x.len(), y.len())
+            }
+            Input::Frame { frame, buffers, .. } => {
+                let luma = frame.luma();
+                if let Some(view) = luma.sub_view(x.start, y.start, x.len(), y.len()) {
+                    return view;
+                }
+                let buffer = &mut buffers.planes[PlaneIndex::Y as usize];
+                copy_extended(area_buffer(buffer, x.len() * y.len()), &luma, &x, &y);
+                PlaneView::new(buffer, x.len(), x.len(), y.len())
+                    .expect("the buffer holds the area")
+            }
         }
     }
 
@@ -449,6 +484,26 @@ mod tests {
             let source = fetch.fetch(x.0..x.1, y.0..y.1);
             assert_area_matches(&source, &want, x, y);
             assert!(source.plane(PlaneIndex::Y).whole().is_none());
+        }
+    }
+
+    #[test]
+    fn luma_alone_is_read_in_place_or_extended() {
+        let p = picture(100, 72);
+        let want = bordered(&p);
+        let packed = nv12(&p);
+        let frame = RawFrame::packed_nv12(&packed, 100, 72).unwrap();
+        let mut buffers = SourceBuffers::new();
+        let mut fetch = SourceFetch::new(frame, (112, 80), &mut buffers, &deinterleave);
+        let inside = fetch.fetch_luma(0..100, 8..72);
+        assert_eq!(inside.data().as_ptr(), packed[800..].as_ptr());
+        for (x, y) in [((0, 112), (64, 80)), ((90, 112), (0, 80))] {
+            let got = fetch.fetch_luma(x.0..x.1, y.0..y.1);
+            let want = want
+                .plane(PlaneIndex::Y)
+                .region(x.0 as isize, y.0 as isize, x.1 - x.0, y.1 - y.0)
+                .unwrap();
+            assert!(got.rows().eq(want.rows()), "luma {x:?} x {y:?}");
         }
     }
 

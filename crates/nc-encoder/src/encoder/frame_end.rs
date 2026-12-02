@@ -28,7 +28,7 @@ use crate::timeline::FrameTime;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::SbSearch;
-use nc_common::{Picture, Source};
+use nc_common::{Picture, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Frame-end measurements of the coded frame: the unit committed, what
@@ -40,7 +40,7 @@ impl<B: CodecBackend> Encoder<B> {
         (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
         (plan, data): (&FramePlan, &[u8]),
         analysis: Option<&FrameAnalysis>,
-        (stream_input, coded_source, recon): (Option<&Picture>, &Source<'_>, &Picture),
+        (stream_input, coded_source, recon): (Option<&Picture>, &mut SourceFetch<'_>, &Picture),
     ) {
         let index = start.index;
         let FrameDecision {
@@ -63,7 +63,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.depths.hold();
         } else {
             self.observe_coded_decisions((key, tools.role), motion);
-            self.observe_hq_quality(index, key, &references, (coded_source, recon));
+            self.observe_hq_quality(index, key, &references, (&mut *coded_source, recon));
         }
         self.depths.commit();
         self.finish_coded_frame_feedback(
@@ -73,7 +73,7 @@ impl<B: CodecBackend> Encoder<B> {
             reuse_frame,
             plan.quantizer,
             analysis,
-            (coded_source, recon),
+            (&mut *coded_source, recon),
             data,
         );
         if frame_type == FrameType::Inter && !self.repeating {
@@ -150,7 +150,7 @@ impl<B: CodecBackend> Encoder<B> {
         reuse_frame: bool,
         quantizer: u32,
         analysis: Option<&nc_analysis::FrameAnalysis>,
-        (coded_source, recon): (&Source<'_>, &Picture),
+        (coded_source, recon): (&mut SourceFetch<'_>, &Picture),
         data: &[u8],
     ) {
         // Frames coded coarser by design (upper layers, cadence) do not
@@ -230,7 +230,7 @@ impl<B: CodecBackend> Encoder<B> {
         index: u64,
         key: bool,
         references: &FrameReferences,
-        (source, recon): (&Source<'_>, &Picture),
+        (source, recon): (&mut SourceFetch<'_>, &Picture),
     ) {
         if !self
             .layer

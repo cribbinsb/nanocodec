@@ -240,6 +240,7 @@ impl<B: CodecBackend> Encoder<B> {
             resolution,
             resolution_probe,
             switched_recon: None,
+            source_buffers: nc_common::SourceBuffers::new(),
             reconstruction_read: true,
             frame_reconstruction_unread: false,
             intra_map: None,

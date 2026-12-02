@@ -126,9 +126,6 @@ pub struct Source<'a> {
     planes: [SourcePlane<'a>; 3],
     format: ChromaFormat,
     visible: (usize, usize),
-    /// The picture this source reads, when it was made from one
-    /// ([`Source::picture`]).
-    picture: Option<&'a Picture>,
 }
 
 impl<'a> Source<'a> {
@@ -141,18 +138,7 @@ impl<'a> Source<'a> {
                 .map(|index| SourcePlane::whole_view(picture.plane(index).view())),
             format: picture.chroma_format(),
             visible: (picture.width(), picture.height()),
-            picture: Some(picture),
         }
-    }
-
-    /// The picture this source was made from ([`Source::from_picture`]),
-    /// `None` for a caller's frame read in place. A migration bridge: code
-    /// not yet reading `Source`s takes its picture while the engine still
-    /// codes from an owned picture; it goes once the engine reads the
-    /// caller's frame (docs/handoff/zero-copy-input.md).
-    #[must_use]
-    pub fn picture(&self) -> Option<&'a Picture> {
-        self.picture
     }
 
     /// Plane `index`.

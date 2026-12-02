@@ -248,11 +248,7 @@ impl BlockCoder {
         let block = BlockSize::new(size, size).expect("square block sizes are kernel sizes");
         // The psychovisual term needs the source's energy once per block.
         let source_energy = (search.psy_strength > 0.0).then(|| {
-            let view = source
-                .plane(PlaneIndex::Y)
-                .view()
-                .sub_view(x, y, size, size)
-                .expect("blocks lie inside the picture");
+            let view = source.plane(PlaneIndex::Y).block(x, y, size, size);
             nc_encoder::ac_energy(dsp, block, &view)
         });
         let distortion = |sse: u64, prediction: &[u8]| {

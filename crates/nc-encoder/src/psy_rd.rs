@@ -129,7 +129,7 @@ impl PsyRd {
         cache: &mut SourceEnergies,
     ) -> f32 {
         let (source, recon) = (
-            source.plane(PlaneIndex::Y).view(),
+            source.plane(PlaneIndex::Y),
             recon.plane(PlaneIndex::Y).view(),
         );
         let width = block
@@ -141,7 +141,7 @@ impl PsyRd {
             .min(source.height().saturating_sub(block.y))
             .min(recon.height().saturating_sub(block.y));
         let (Some(source), Some(recon)) = (
-            source.sub_view(block.x, block.y, width, height),
+            source.region(block.x, block.y, width, height),
             recon.sub_view(block.x, block.y, width, height),
         ) else {
             return 0.0;

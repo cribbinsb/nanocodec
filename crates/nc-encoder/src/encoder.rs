@@ -25,7 +25,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, MotionAnalysis};
-use nc_common::{Picture, Source};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
@@ -106,7 +106,7 @@ use frame_end::coded_frame;
 use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
 pub(crate) use search_seeds::{MAX_TILING_SQUARES, search_vector, search_vectors};
-use staging::{Padding, analyzed_frame, coded_source};
+use staging::{CodedSource, Padding, analyzed_frame, coded_source};
 
 pub use construct::validate_params;
 use spatial_encode::SpatialSession;
@@ -259,6 +259,9 @@ pub struct Encoder<B: CodecBackend> {
     /// (`set_coded_resolution`) resampled the pictures it lived in; cleared
     /// by the next frame.
     switched_recon: Option<Picture>,
+    /// The small buffers the coded source's edge areas are copied into
+    /// (`nc_common::SourceFetch`), reused frame to frame.
+    source_buffers: nc_common::SourceBuffers,
     /// Whether the caller reads [`Encoder::reconstruction`]
     /// ([`Encoder::set_reconstruction_read`]).
     reconstruction_read: bool,
@@ -513,9 +516,14 @@ struct FrameLight {
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Encode `input`, or the frame written into [`Encoder::source_mut`],
-    /// captured at `timestamp_us` if known.
-    fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
+    /// Encode `input`, or the frame written into [`Encoder::source_mut`]
+    /// (`raw` is the caller's frame it was written from, if any: coding then
+    /// reads it in place), captured at `timestamp_us` if known.
+    fn encode_frame(
+        &mut self,
+        (input, raw): (Option<&Picture>, Option<RawFrame<'_>>),
+        timestamp_us: Option<i64>,
+    ) -> EncodedFrame {
         if self.spatial.is_some() {
             return self.encode_spatial_tu(input, timestamp_us);
         }
@@ -550,17 +558,23 @@ impl<B: CodecBackend> Encoder<B> {
             start.index,
             &decision,
             analysis,
-            &Source::from(source),
+            source.plane(PlaneIndex::Y).view(),
             blocks.key_reuse_offset,
         );
-        let mut padding = self.layer.padding.take();
-        let source_for_coding = coded_source(
-            analyzed,
-            input,
-            padding.as_mut(),
-            (self.layer.coded_width, self.layer.coded_height),
-        );
-        let coded_source = &Source::from(&*source_for_coding);
+        let padding = self.layer.padding.take();
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        // The caller's frame is coded in place, unless resampled.
+        let source_for_coding = match raw.filter(|_| self.scaler.is_none()) {
+            Some(frame) => CodedSource::Raw(frame),
+            None => coded_source(analyzed, input, coded_size),
+        };
+        let mut buffers = std::mem::take(&mut self.source_buffers);
+        let dsp = self.dsp;
+        let deinterleave =
+            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                dsp.deinterleave_uv(uv, u, v);
+            };
+        let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
         let inter = frame_inputs(analysis, &decision);
         let tools = self.configure_frame_tools(start.index, &decision, analysis);
         // Coding, with the row filter behind it (`row_filter.rs`).
@@ -576,8 +590,8 @@ impl<B: CodecBackend> Encoder<B> {
             .map(|link| link.slot);
         let (reference, secondary, recon) =
             pool.frames(decision.references.reference.slot, secondary_slot);
-        let pictures = FramePictures {
-            source: coded_source,
+        let pictures = CodingPictures {
+            source: &mut coded_source,
             reference,
             secondary,
             recon: &mut *recon,
@@ -588,9 +602,10 @@ impl<B: CodecBackend> Encoder<B> {
             (&start, &decision, &tools, blocks.reuse_frame),
             (&plan, &data),
             analysis,
-            (stream_input, coded_source, &*recon),
+            (stream_input, &mut coded_source, &*recon),
         );
         drop(source_for_coding);
+        self.source_buffers = buffers;
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         self.update_references(pool, padding, &decision);
@@ -617,6 +632,28 @@ impl FramePictures<'_> {
     fn reborrow(&mut self) -> FramePictures<'_> {
         FramePictures {
             source: self.source,
+            reference: self.reference,
+            secondary: self.secondary,
+            recon: &mut *self.recon,
+        }
+    }
+}
+
+/// The pictures one coding of a frame reads and writes: the source
+/// fetched superblock by superblock ([`Encoder::superblock_source`]) into
+/// each superblock's [`FramePictures`].
+struct CodingPictures<'a, 'f> {
+    /// The coded source (edge-extended to the coded size where needed).
+    source: &'a mut SourceFetch<'f>,
+    reference: &'a Picture,
+    secondary: Option<&'a Picture>,
+    recon: &'a mut Picture,
+}
+
+impl<'f> CodingPictures<'_, 'f> {
+    fn reborrow(&mut self) -> CodingPictures<'_, 'f> {
+        CodingPictures {
+            source: &mut *self.source,
             reference: self.reference,
             secondary: self.secondary,
             recon: &mut *self.recon,

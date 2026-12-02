@@ -7,8 +7,8 @@ use super::decision_replay::Coding;
 use super::frame_end::record_depth_evidence;
 use super::frame_schedule::camera_displacement;
 use super::rd_split;
-use super::{Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
-use crate::backend::{CodecBackend, FramePlan, FrameType};
+use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
+use crate::backend::{CodecBackend, FramePlan, FrameType, SourceReach};
 use crate::fine_floor;
 use crate::fine_floor::FineFloorGate;
 use crate::in_frame_rate::{FrameStart, InFrameRate, Verdict, watch_grid, watches_rows};
@@ -22,7 +22,7 @@ use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
-use nc_common::Source;
+use nc_common::{Source, SourceFetch};
 use std::cell::{Cell, OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -33,7 +33,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn code_frame(
         &mut self,
         mut plan: FramePlan,
-        mut pictures: FramePictures<'_>,
+        mut pictures: CodingPictures<'_, '_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> (FramePlan, Vec<u8>) {
@@ -106,22 +106,10 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn code_whole_picture(
         &mut self,
         plan: &FramePlan,
-        pictures: FramePictures<'_>,
+        pictures: CodingPictures<'_, '_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> Vec<u8> {
-        let FramePictures {
-            source,
-            reference,
-            secondary,
-            recon,
-        } = pictures;
-        let pictures = FramePictures {
-            source,
-            reference,
-            secondary,
-            recon: &mut *recon,
-        };
         let Ok(data) = self.code_picture(
             plan,
             pictures,
@@ -249,13 +237,13 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn code_picture(
         &mut self,
         plan: &FramePlan,
-        pictures: FramePictures<'_>,
+        pictures: CodingPictures<'_, '_>,
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
         (stop, coding): (StopRule, Coding),
     ) -> Result<Vec<u8>, StoppedCoding> {
-        let FramePictures {
-            source: coded_source,
+        let CodingPictures {
+            source: frame_source,
             reference,
             secondary,
             recon,
@@ -315,10 +303,13 @@ impl<B: CodecBackend> Encoder<B> {
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
         let mut coded_light = false;
+        let reach = self.backend.source_reach();
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 let sb = Block::square(x, y, sb_log2);
+                let superblock = superblock_source(&mut *frame_source, &sb, reach);
+                let coded_source = &superblock;
                 let light_params = light
                     .as_ref()
                     .filter(|_| light_superblocks.next() == Some(true))
@@ -491,7 +482,7 @@ impl<B: CodecBackend> Encoder<B> {
                     break 'rows;
                 }
                 if row_end {
-                    filter.row_coded((&mut self.backend, &self.dsp), (coded_source, recon), y);
+                    filter.row_coded((&mut self.backend, &self.dsp), (frame_source, recon), y);
                 }
             }
         }
@@ -506,7 +497,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), coded_source, recon);
+        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), frame_source, recon);
         Ok(self.backend.end_frame())
     }
 
@@ -581,4 +572,19 @@ pub(super) fn frame_inputs<'a>(
 /// Bits of a coded unit.
 pub(super) fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
+}
+
+/// The source superblock `sb` codes from, with the luma lines and columns
+/// around it that its readers reach ([`CodecBackend::source_reach`]),
+/// fetched: in place inside the input, an edge superblock padded into a
+/// small buffer.
+pub(super) fn superblock_source<'a>(
+    source: &'a mut SourceFetch<'_>,
+    sb: &Block,
+    reach: SourceReach,
+) -> Source<'a> {
+    source.fetch(
+        sb.x.saturating_sub(reach.before)..sb.x + sb.width() + reach.right,
+        sb.y.saturating_sub(reach.before)..sb.y + sb.height() + reach.below,
+    )
 }

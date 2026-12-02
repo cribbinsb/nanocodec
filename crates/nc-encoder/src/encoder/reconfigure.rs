@@ -12,7 +12,7 @@ use crate::resolution::{CodedScale, half_size};
 use crate::source_scale::SourceScaler;
 use crate::structure::longest_reference_distance;
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
-use nc_common::{Picture, Source};
+use nc_common::{Picture, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Untimed frames from the next one on are one frame of `rate` apart
@@ -208,7 +208,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn gather_resolution_evidence(
         &mut self,
         stream_input: Option<&Picture>,
-        coded_source: &Source<'_>,
+        coded_source: &mut SourceFetch<'_>,
         recon: &Picture,
     ) {
         let (Some(policy), Some(probe)) =

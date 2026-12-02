@@ -13,7 +13,10 @@ use crate::rate_control::RateController;
 use crate::source_scale::scale_source_picture;
 use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::{Analyzer, FrameAnalysis};
-use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame, Source};
+use nc_common::{
+    DeinterleaveFn, ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame, Source,
+    SourceBuffers, SourceFetch,
+};
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
 
@@ -104,7 +107,7 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
-        self.encode_frame(Some(source), timestamp_us)
+        self.encode_frame((Some(source), None), timestamp_us)
     }
 
     /// The picture the next source frame can be written into (its visible
@@ -159,7 +162,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame.check(self.config.width, self.config.height)?;
         let dsp = self.dsp;
         write_raw(&dsp, frame, self.source_mut());
-        Ok(self.encode_frame(None, timestamp_us))
+        Ok(self.encode_frame((None, Some(*frame)), timestamp_us))
     }
 
     /// Before the first frame: hand over the second source frame, which the
@@ -212,13 +215,13 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Encode the frame written into [`Encoder::source_mut`].
     pub fn encode_written(&mut self) -> EncodedFrame {
-        self.encode_frame(None, None)
+        self.encode_frame((None, None), None)
     }
 
     /// [`Encoder::encode_written`] for a frame captured at `timestamp_us`
     /// (see [`Encoder::encode_at`]).
     pub fn encode_written_at(&mut self, timestamp_us: i64) -> EncodedFrame {
-        self.encode_frame(None, Some(timestamp_us))
+        self.encode_frame((None, None), Some(timestamp_us))
     }
 
     /// Resample `input`, or the frame written into the scaler's stream-size
@@ -235,23 +238,15 @@ impl<B: CodecBackend> Encoder<B> {
     }
 }
 
-/// Buffers needed when the codec codes a padded picture.
+/// The cropped reconstruction of a codec that codes a padded picture (its
+/// source is padded per superblock by the fetch, `SourceFetch`).
 #[derive(Debug)]
 pub(crate) struct Padding {
-    source: Option<Picture>,
     visible_recon: OnceCell<Picture>,
     spare_recon: RefCell<Option<Picture>>,
 }
 
 impl Padding {
-    fn copy_source(&mut self, source: &Picture, (width, height): (usize, usize)) -> &Picture {
-        let padded = self.source.get_or_insert_with(|| {
-            Picture::new(width, height, 0).expect("the coded dimensions were validated")
-        });
-        copy_padded(source, padded);
-        padded
-    }
-
     /// Bitstream-only callers never need the cropped copy. A caller asking
     /// for reconstruction gets the same picture until the next coded frame.
     pub(super) fn reconstruction(&self, dsp: &Dsp, coded: &Picture) -> &Picture {
@@ -272,21 +267,40 @@ impl Padding {
     }
 }
 
-/// The analysis has already replicated its source edges. Expose those
-/// samples for coding when they cover the padded area, then restore the
-/// original dimensions before that frame can serve as an analysis reference.
+/// The frame's source for coding. The analysis has already replicated its
+/// source's edges into its borders: where they cover the coded size, those
+/// samples are coded in place (the picture's dimensions are restored before
+/// it serves as an analysis reference). Otherwise the visible picture is
+/// fetched superblock by superblock, an edge superblock padded into a small
+/// buffer ([`SourceFetch`]); nothing copies the whole picture.
 pub(super) enum CodedSource<'a> {
-    Picture(&'a Picture),
+    Visible(&'a Picture),
     Extended(ExtendedPicture<'a, u8>),
+    /// The caller's frame, read in place (`Encoder::encode_raw`).
+    Raw(RawFrame<'a>),
 }
 
-impl core::ops::Deref for CodedSource<'_> {
-    type Target = Picture;
-
-    fn deref(&self) -> &Self::Target {
+impl CodedSource<'_> {
+    /// The fetch of this source at the `coded` luma size, copying edge
+    /// areas into `buffers`.
+    pub(super) fn fetch<'s>(
+        &'s self,
+        coded: (usize, usize),
+        buffers: &'s mut SourceBuffers,
+        deinterleave: DeinterleaveFn<'s>,
+    ) -> SourceFetch<'s> {
         match self {
-            Self::Picture(picture) => picture,
-            Self::Extended(picture) => picture,
+            Self::Extended(picture) => SourceFetch::whole(Source::from(&**picture)),
+            Self::Visible(picture) if (picture.width(), picture.height()) == coded => {
+                SourceFetch::whole(Source::from(*picture))
+            }
+            Self::Raw(frame) => SourceFetch::new(*frame, coded, buffers, deinterleave),
+            Self::Visible(picture) => SourceFetch::new(
+                RawFrame::from_picture(picture),
+                coded,
+                buffers,
+                deinterleave,
+            ),
         }
     }
 }
@@ -294,23 +308,21 @@ impl core::ops::Deref for CodedSource<'_> {
 pub(super) fn coded_source<'a>(
     analyzed: Option<&'a mut Picture>,
     input: Option<&'a Picture>,
-    padding: Option<&'a mut Padding>,
     (width, height): (usize, usize),
 ) -> CodedSource<'a> {
-    match (analyzed, padding) {
-        (Some(source), Some(_)) if source.can_extend_to(width, height) => {
+    match analyzed {
+        Some(source)
+            if (source.width(), source.height()) != (width, height)
+                && source.can_extend_to(width, height) =>
+        {
             CodedSource::Extended(source.extended(width, height))
         }
-        (analyzed, padding) => {
-            let source = analyzed
+        analyzed => CodedSource::Visible(
+            analyzed
                 .map(|picture| &*picture)
                 .or(input)
-                .expect("the encoder owns a source buffer");
-            CodedSource::Picture(match padding {
-                Some(padding) => padding.copy_source(source, (width, height)),
-                None => source,
-            })
-        }
+                .expect("the encoder owns a source buffer"),
+        ),
     }
 }
 
@@ -336,28 +348,9 @@ pub(super) fn padding_buffers(
         return Ok(None);
     }
     Ok(Some(Padding {
-        source: None,
         visible_recon: OnceCell::new(),
         spare_recon: RefCell::new(Some(Picture::new(config.width, config.height, 0)?)),
     }))
-}
-
-/// Copy `src` into the larger `dst`, filling the extra columns and rows by
-/// repeating the last visible sample (what the padded area should look like
-/// to keep its residual small; it is cropped away after decoding).
-pub(super) fn copy_padded(src: &Picture, dst: &mut Picture) {
-    for index in PlaneIndex::ALL {
-        let from = src.plane(index).view();
-        let mut to = dst.plane_mut(index).view_mut();
-        let (w, h) = (from.width(), from.height());
-        for y in 0..to.height() {
-            let row = from.row(y.min(h - 1));
-            let out = to.row_mut(y);
-            out[..w].copy_from_slice(row);
-            let last = row[w - 1];
-            out[w..].fill(last);
-        }
-    }
 }
 
 /// Copy the top-left (visible) part of `src` into the smaller `dst`.
@@ -369,12 +362,13 @@ pub(super) fn copy_visible(dsp: &Dsp, src: &Picture, dst: &mut Picture) {
     }
 }
 
-/// The top-left `width` x `height` luma of `source` (its visible area).
+/// The top-left `width` x `height` luma of `source` (its visible area:
+/// the caller's luma, read in place).
 pub(super) fn visible_source_luma<'a>(
-    source: &Source<'a>,
+    source: &'a mut SourceFetch<'_>,
     (width, height): (usize, usize),
 ) -> PlaneView<'a> {
-    source.plane(PlaneIndex::Y).block(0, 0, width, height)
+    source.fetch_luma(0..width, 0..height)
 }
 
 /// The top-left `width` x `height` luma of `picture` (its visible area).

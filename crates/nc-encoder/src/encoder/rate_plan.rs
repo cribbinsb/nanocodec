@@ -18,18 +18,19 @@ use crate::structure::FrameReferences;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{PlaneIndex, Source};
+use nc_common::PlaneView;
 
 impl<B: CodecBackend> Encoder<B> {
     /// The decided frame's quantizer and rate plan (a repeat frame's own
     /// plan), with the first key's picture shown to rate control and the
-    /// in-frame rate control's weights set.
+    /// in-frame rate control's weights set. `luma` is the input's visible
+    /// luma, as the caller holds it (planar in every input layout).
     pub(super) fn plan_rate(
         &mut self,
         index: u64,
         decision: &FrameDecision,
         analysis: Option<&FrameAnalysis>,
-        source: &Source<'_>,
+        luma: PlaneView<'_>,
         key_reuse_offset: f64,
     ) -> FramePlan {
         let FrameDecision {
@@ -48,8 +49,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             let q = crate::params::QuantParams::from_overrides(&self.config.params);
             let key_trellis_off = q.trellis < 0.5 || q.trellis_key < 0.5;
-            controller
-                .observe_first_key_picture(source.plane(PlaneIndex::Y).view(), key_trellis_off);
+            controller.observe_first_key_picture(luma, key_trellis_off);
         }
         let plan = if self.repeating {
             self.repeat_plan(index, references)

@@ -58,7 +58,7 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::{Picture, PlaneIndex, PlaneView, Source};
+use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
@@ -693,15 +693,12 @@ impl ReuseTerm {
     pub fn observe(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&Source<'_>, &Picture),
+        (source, recon): (&mut SourceFetch<'_>, &Picture),
         (width, height): (usize, usize),
         coded: CodedFrame<'_>,
     ) {
         self.mark_coded();
-        let (source, recon) = (
-            source.plane(PlaneIndex::Y).view(),
-            recon.plane(PlaneIndex::Y).view(),
-        );
+        let recon = recon.plane(PlaneIndex::Y).view();
         let (cols, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
         let cells = cols * rows;
         let fresh = self.cols != cols || self.restore.len() != cells;
@@ -712,9 +709,9 @@ impl ReuseTerm {
             .map(|still| (still.static_runs.cells(), still.runs.cells()))
             .filter(|(runs, _)| runs.len() == cells);
         if let Some((pre, runs)) = pre.zip(runs).filter(|_| !fresh && !coded.key) {
-            self.observe_inter(dsp, (&source, &recon), (pre, runs), coded);
+            self.observe_inter(dsp, (source, &recon), (pre, runs), coded);
         } else {
-            self.observe_all(dsp, (&source, &recon), rows, pre, coded, fresh);
+            self.observe_all(dsp, (source, &recon), rows, pre, coded, fresh);
             self.measured_all = Some(self.frame);
         }
         self.frame = self.frame.wrapping_add(1);
@@ -726,7 +723,7 @@ impl ReuseTerm {
     fn observe_all(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
+        (source, recon): (&mut SourceFetch<'_>, &PlaneView<'_>),
         rows: usize,
         pre: Option<&PreAnalysis>,
         coded: CodedFrame<'_>,
@@ -760,7 +757,7 @@ impl ReuseTerm {
         for row in 0..rows {
             let (y, width) = (row * CELL, cols * CELL);
             dsp.sse_8x8_row(
-                &cell_row(source, (0, y), width),
+                &source.fetch_luma(0..width, y..y + CELL),
                 &cell_row(recon, (0, y), width),
                 &mut scratch,
             );
@@ -794,7 +791,7 @@ impl ReuseTerm {
     fn observe_inter(
         &mut self,
         dsp: &Dsp,
-        pictures: (&PlaneView<'_>, &PlaneView<'_>),
+        (source, recon): (&mut SourceFetch<'_>, &PlaneView<'_>),
         (pre, (static_runs, still_runs)): (&PreAnalysis, (&[u8], &[u8])),
         coded: CodedFrame<'_>,
     ) {
@@ -827,7 +824,13 @@ impl ReuseTerm {
                     .map(|(i, _)| cells.start + i),
             );
         }
-        self.track_cells(dsp, pictures, &pending, (pre, static_runs), coded);
+        self.track_cells(
+            dsp,
+            (&mut *source, recon),
+            &pending,
+            (pre, static_runs),
+            coded,
+        );
         if self.per_block && self.any_offset {
             // Refined cells are measured in the frame that refines them.
             pending.clear();
@@ -836,7 +839,13 @@ impl ReuseTerm {
                 .iter()
                 .filter(|&&cell| !self.turn(cell / cols));
             pending.extend(refined);
-            self.track_cells(dsp, pictures, &pending, (pre, static_runs), coded);
+            self.track_cells(
+                dsp,
+                (&mut *source, recon),
+                &pending,
+                (pre, static_runs),
+                coded,
+            );
         }
         self.pending = pending;
     }
@@ -846,7 +855,7 @@ impl ReuseTerm {
     fn track_cells(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
+        (source, recon): (&mut SourceFetch<'_>, &PlaneView<'_>),
         cells: &[usize],
         (pre, static_runs): (&PreAnalysis, &[u8]),
         coded: CodedFrame<'_>,
@@ -858,7 +867,7 @@ impl ReuseTerm {
             let span = (first * CELL, row * CELL);
             scratch.resize(run.len(), 0);
             dsp.sse_8x8_row(
-                &cell_row(source, span, run.len() * CELL),
+                &source.fetch_luma(span.0..span.0 + run.len() * CELL, span.1..span.1 + CELL),
                 &cell_row(recon, span, run.len() * CELL),
                 &mut scratch,
             );
@@ -958,7 +967,7 @@ impl ReuseTerm {
 }
 
 /// The `width` samples by one cell of rows from (`x`, `y`) of a coded
-/// plane.
+/// plane (the source's are fetched alike, `SourceFetch::fetch_luma`).
 fn cell_row<'a>(view: &PlaneView<'a>, (x, y): (usize, usize), width: usize) -> PlaneView<'a> {
     view.sub_view(x, y, width, CELL)
         .expect("the coded picture covers whole cells")
@@ -1205,7 +1214,10 @@ mod tests {
         };
         t.observe(
             &Dsp::new(),
-            (&Source::from(&source), &recon),
+            (
+                &mut SourceFetch::whole(nc_common::Source::from(&source)),
+                &recon,
+            ),
             (width, CELL),
             coded,
         );

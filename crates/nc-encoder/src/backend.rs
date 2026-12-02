@@ -630,6 +630,15 @@ pub trait CodecBackend {
     /// macroblock. The engine walks the frame in units of this size.
     fn superblock_log2(&self) -> u8;
 
+    /// The luma lines and columns of the source around a superblock that
+    /// coding it reads (the engine fetches the superblock with them).
+    /// Default: the two lines above and columns left that intra estimates
+    /// read (a 4:2:0 chroma line is two luma lines), and the engine's
+    /// directional estimate's reach right ([`SourceReach::DEFAULT`]).
+    fn source_reach(&self) -> SourceReach {
+        SourceReach::DEFAULT
+    }
+
     /// log2 of the smallest block the partition walk may produce.
     fn min_block_log2(&self) -> u8;
 
@@ -1463,19 +1472,27 @@ pub(crate) fn legal_shapes<B: CodecBackend>(backend: &B, node: &Block) -> crate:
         .fold(crate::ShapeSet::EMPTY, crate::ShapeSet::with)
 }
 
-/// The owned picture behind `source`, for a codec that does not read
-/// [`Source`]s yet: a migration bridge at the [`CodecBackend`] boundary
-/// while the engine codes from owned pictures (the zero-copy input,
-/// docs/handoff/zero-copy-input.md); it goes once every codec reads blocks
-/// from the source.
-///
-/// # Panics
-///
-/// If `source` reads a caller's frame in place (no codec is given one
-/// until every codec reads sources).
-#[must_use]
-pub fn source_picture<'a>(source: &Source<'a>) -> &'a Picture {
-    source
-        .picture()
-        .expect("the engine codes from an owned picture until every codec reads sources")
+/// The luma lines and columns of the source past a superblock that coding
+/// it reads ([`CodecBackend::source_reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceReach {
+    /// Above and left.
+    pub before: usize,
+    /// Right.
+    pub right: usize,
+    /// Below.
+    pub below: usize,
+}
+
+impl SourceReach {
+    /// Two lines above and columns left (intra estimates read the row
+    /// above and column left; a 4:2:0 chroma line is two luma lines), and
+    /// right the above row's continuation the engine's directional
+    /// estimate reads (`intra_estimate`: up to one largest sub-block past
+    /// the block).
+    pub const DEFAULT: Self = Self {
+        before: 2,
+        right: nc_dsp::ESTIMATE_MAX_SIDE,
+        below: 0,
+    };
 }

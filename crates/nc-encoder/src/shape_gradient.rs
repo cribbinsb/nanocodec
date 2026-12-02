@@ -37,15 +37,15 @@ impl DirectionalActivity {
     /// 64x64 node sums at most 64 · 63 differences of at most 255, inside
     /// `u32`.
     pub(crate) fn of(source: &Source<'_>, node: &Block) -> Self {
-        let view = source.plane(PlaneIndex::Y).view();
-        let (x, w, h) = (node.x, node.width(), node.height());
+        let (w, h) = (node.width(), node.height());
+        let view = source.plane(PlaneIndex::Y).block(node.x, node.y, w, h);
         let mut activity = Self {
             rows: 0,
             columns: 0,
         };
         let mut above: Option<&[u8]> = None;
-        for y in node.y..node.y + h {
-            let row = &view.row(y)[x..x + w];
+        for y in 0..h {
+            let row = view.row(y);
             activity.columns += row
                 .windows(2)
                 .map(|pair| u32::from(pair[0].abs_diff(pair[1])))

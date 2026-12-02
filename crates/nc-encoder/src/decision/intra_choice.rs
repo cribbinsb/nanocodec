@@ -209,9 +209,7 @@ fn directional_intra_cost<B: CodecBackend>(
     }
     let estimate = intra_estimate::estimate(
         dsp,
-        // The estimate reads the samples above and left of the block (a
-        // migration bridge to the owned picture; docs/handoff/zero-copy-input.md).
-        crate::source_picture(source).plane(PlaneIndex::Y),
+        source.plane(PlaneIndex::Y),
         (block.x, block.y),
         block.width(),
         log2,

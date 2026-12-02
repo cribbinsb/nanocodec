@@ -168,7 +168,7 @@ pub(crate) fn price_mode(
 
 /// The largest intra block side: a 64x64 CU of 64-point transforms
 /// (`transform_tree`) predicts as one block.
-const MAX_SIDE: usize = 64;
+pub(crate) const MAX_SIDE: usize = 64;
 /// The longest reference edge is twice the largest block.
 const MAX_EDGE: usize = 2 * MAX_SIDE;
 /// The side from which the dispatched square predictor gives way to the

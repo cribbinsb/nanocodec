@@ -650,11 +650,7 @@ impl BlockCoder {
         }
         let block = LumaBlock {
             side: size,
-            source: source
-                .plane(PlaneIndex::Y)
-                .view()
-                .sub_view(x, y, size, size)
-                .expect("blocks lie inside the picture"),
+            source: source.plane(PlaneIndex::Y).block(x, y, size, size),
             prediction: PlaneView::new(&self.prediction[LUMA], size, size, size)
                 .expect("square prediction"),
             sse: luma_sse,

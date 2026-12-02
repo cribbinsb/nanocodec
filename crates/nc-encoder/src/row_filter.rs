@@ -25,7 +25,7 @@
 //! pre-filter lines. A filter that must run closer behind keeps its own
 //! line buffers and still declares its lag here.
 
-use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
+use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::backend::{CodecBackend, FramePlan};
@@ -87,24 +87,22 @@ impl LumaError {
     }
 
     /// Add the lines up to `end` not measured yet.
-    fn measure_to(&mut self, dsp: &Dsp, (source, recon): (&Source<'_>, &Picture), end: usize) {
+    fn measure_to(
+        &mut self,
+        dsp: &Dsp,
+        (source, recon): (&mut SourceFetch<'_>, &Picture),
+        end: usize,
+    ) {
         let end = end.min(self.height);
         if end <= self.measured || self.width == 0 {
             return;
         }
         let (top, lines) = (self.measured, end - self.measured);
-        let (source, recon) = (
-            source
-                .plane(PlaneIndex::Y)
-                .region(0, top, self.width, lines),
-            recon
-                .plane(PlaneIndex::Y)
-                .region(0, top as isize, self.width, lines),
-        );
-        let (source, recon) = (
-            source.expect("inside the coded source"),
-            recon.expect("inside the reconstruction"),
-        );
+        let source = source.fetch_luma(0..self.width, top..end);
+        let recon = recon
+            .plane(PlaneIndex::Y)
+            .region(0, top as isize, self.width, lines)
+            .expect("inside the reconstruction");
         self.sse += dsp.sse(&source, &recon);
         self.measured = end;
     }
@@ -189,7 +187,7 @@ impl FilterPass {
     pub(crate) fn row_coded<B: CodecBackend>(
         &mut self,
         (backend, dsp): (&mut B, &Dsp),
-        (source, recon): (&Source<'_>, &mut Picture),
+        (source, recon): (&mut SourceFetch<'_>, &mut Picture),
         y: usize,
     ) {
         if let Some(pass) = self.rows.as_mut() {
@@ -209,7 +207,7 @@ impl FilterPass {
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &mut Picture,
     ) -> Option<f64> {
         let Self {
@@ -219,7 +217,7 @@ impl FilterPass {
         } = self;
         match rows {
             None if signalled_only => {}
-            None => backend.filter_frame(&mut SourceFetch::whole(*source), recon),
+            None => backend.filter_frame(source, recon),
             Some(mut pass) => {
                 while pass.next < pass.rows {
                     pass.filter_next(backend, source, recon);
@@ -247,10 +245,10 @@ impl RowPass {
     fn filter_next<B: CodecBackend>(
         &mut self,
         backend: &mut B,
-        source: &Source<'_>,
+        source: &mut SourceFetch<'_>,
         recon: &mut Picture,
     ) {
-        backend.filter_superblock_row(&mut SourceFetch::whole(*source), recon, self.next);
+        backend.filter_superblock_row(source, recon, self.next);
         self.next += 1;
         let settled = self.settled(recon);
         if let Some(extended) = self.extended.as_mut()

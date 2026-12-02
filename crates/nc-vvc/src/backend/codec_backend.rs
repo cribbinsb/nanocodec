@@ -270,6 +270,19 @@ impl CodecBackend for VvcBackend {
         self.geometry.ctu_log2
     }
 
+    /// The key-frame planner's neighbourhood of a transform unit reaches
+    /// twice its side right and below (`intra::ChainArea::of_source`): one
+    /// largest unit past the CTU.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach {
+            right: nc_encoder::SourceReach::DEFAULT
+                .right
+                .max(crate::intra::MAX_SIDE),
+            below: crate::intra::MAX_SIDE,
+            ..nc_encoder::SourceReach::DEFAULT
+        }
+    }
+
     /// A 64x64 CU with `vvc.tx64` is one 64-point unit coding its 32x32
     /// lowest frequencies (H.266 §7.4.11.x zero-out); without it, four
     /// 32x32 units code every frequency.
