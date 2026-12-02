@@ -154,12 +154,9 @@ rate.fixed_qp_moving_key = 0
 # Fixed QP lens (box) W / J -19.8 / -25.4 -> -20.2 / -25.6. Long single-key run (900 f, CBR 600, PSNR-Y per third against
 # the old Fast): crowd_mot20_02 0.00 / +0.01 / 0.00 dB, chirla static
 # -0.04 / +0.21 / +0.34 dB.
-# The engine's still-level damping arrived with the AV2 Default (2026-11-19,
-# docs/handoff/rate-control.md): not screened for this preset.
-rate.still_level_damping = 0
-# AV2 Default's key still boost moved 4 -> 6 (2026-11-19, docs/handoff/rate-control.md):
-# not screened for this preset.
-rate.key_still_boost = 4
+# The engine's still-level damping (0.5) and the AV2 Default's key still boost (6) are inherited
+# since 2026-12-02 (pinned 0 and 4 "not screened" before): local screen (nceval.quick --local
+# --unify, draw 2026-12-02, 62 clips, k 0.187) dJ -0.27 %, dCPU -0.23 %, score -0.32 [-0.66, -0.02].
 # Still blocks (`still.*` detector) take the zero vector with no candidate,
 # sub-sample or intra trial (`decision.static_zero_vector`; fast-paths
 # agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR
