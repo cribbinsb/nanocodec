@@ -814,6 +814,60 @@ structures none, so every adaptive preset is byte-identical). The noisy-still
 gate stays (its removal did not pass a screen); the refinement move is not
 landed.
 
+### Full-score follow-up, layered bundle and cheap leaves (2026-12-02)
+
+All local screens: `nceval.quick --local`, draw 2026-12-02, full score
+(PSNR-YUV, VMAF v1, MS-SSIM thirds; k 0.349 veryfast, 0.218 medium); scripts and
+per-clip data in `~/nanocodec-data/scratch/l1t2-defect/` (`timed.py`, `score.py`,
+`metrics.py`, `screen-*.log`).
+
+- **PSNR says layer, the full score does not.** Timed (8 clips x 300 frames, CPU
+  and PSNR from the same encodes, 5 interleaved runs, identical streams within
+  0.5-2 %), forced L1T2 against our cadence flat: veryfast dJ(PSNR) -4.0 %, dCPU
+  -9.7 %, score -7.4; medium -3.4 %, -6.2 %, -4.8 (the owner's ~12 % class of
+  gain, on PSNR). On the full score, fixed L1T2 everywhere is neutral: veryfast
+  -0.01 [-1.97, +2.33] (dJ +1.8 %, dCPU -5.2 %), medium -0.21 [-1.80, +1.91].
+- **Why:** on still and talking-head content the leaves lose 2-5 VMAF per frame
+  while the base frames gain 0 to +1 (vidyo4, wildtrack, lowlight_pp22_093):
+  per clip VMAF BD is 2-8x the PSNR BD (vidyo4 +6.5 % PSNR / +11.1 % VMAF,
+  wildtrack +1.7 / +13.0). It is not the leaves' deblocking (deblocked in the
+  scored streams; medium never turns it off and loses alike) and not their cheap
+  settings (veryfast, each removed in turn, stage 1: all off +0.19, sub-pel full
+  +0.57, window 2 +0.37, zero-luma 1.25 +0.39). A smaller leaf offset is worse
+  (fast loop: T0 ratio 0.5 dJ +0.6 %, 0.6 +5.2 % against 0.35).
+- **The static gate (0.68) is right on the full score.** Opened, with
+  `layers.base_cadence_adaptive` and `layers.adaptive_align` (branch
+  `l1t2-bundle`, not landed): veryfast stage-1 +0.41, medium +0.95 (vidyo1 +2.6 /
+  +3.0 %, waterfall +4.6 / +8.0 %, smoke_sauna +1.9 / +3.8 % dJ).
+- **Alignment matters for adaptive layering** (`layers.adaptive_align`, branch
+  only): an adaptive layered stretch starting at an odd frame put leaves on the
+  cadence's boosted frames (vidyo4 medium: frames 32, 40, 48, -1.8 to -2.3 dB).
+  Fast loop: unaligned bundle failed, aligned -4.59; the draw did not confirm.
+- **Repeated-frame sources:** fixed L1T2 codes every real frame twice on a
+  source that repeats every other frame (fit_pan_bdd_ce82, +52 % dJ); the
+  adaptive repeat gate keeps such sources flat.
+- **Landed 1b9571c84, exact:** a frame nothing references whose reconstruction
+  nobody reads runs no in-loop filter in a backend that signals it
+  (`CodecBackend::signals_unseen_filters`, H.264; `row_filter.rs`), and the
+  possible-intra map with the per-macroblock reconstruction skip (default off;
+  `encoder/unseen.rs`, `intra_map.rs`). The benchmark's timed encodes ask for no
+  reconstruction (no --recon / --display-recon / --layer-md5 / --sse-log), so
+  they take this path. Identity 387/387.
+- **Cheaper leaves that change streams, veryfast stage 1:** intra map 0.1
+  +0.36 (dJ +0.59 %, dCPU -0.76 %; waterfall +11 %); recon analysis +0.07 (dJ
+  +1.44 %, dCPU -4.15 %); recon analysis + disposable exit 0.05 +0.01 (dJ
+  +1.25 %, dCPU -3.77 %). Each buys about as much quality as it saves in CPU.
+- **Leaf deblocking back on at H.264 veryfast, faster, fast (landed):** the
+  disposable frames signal deblocking again; the encoder runs none of it on the
+  unread path (identical instruction counts), decoders filter. veryfast -0.21
+  [-0.37, -0.07] and fast -0.19 [-0.30, -0.08] IMPROVE (dJ -0.20 / -0.19 %);
+  faster dJ -0.18 % with +1.1 % time at +0.00 % instructions (noise), taken for
+  a uniform ladder.
+- **Where layering stands:** the layered rate control is fixed for fixed
+  structures; on the benchmark's full score the adaptive presets' gates are
+  right as they are, and the remaining lever is the leaves' cost, which the
+  exact unread path now takes where it is free.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
