@@ -50,7 +50,7 @@
 //! on every tier); 4x4 tiles take the SATD and SAD kernels per tile. The
 //! transform-domain pricings reuse the coefficients they already have.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 
 use crate::param_group;
@@ -124,7 +124,7 @@ impl PsyRd {
     pub fn penalty(
         &self,
         dsp: &Dsp,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         block: &Block,
         cache: &mut SourceEnergies,
     ) -> f32 {

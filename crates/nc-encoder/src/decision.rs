@@ -32,7 +32,7 @@ use measurer::FORBIDDEN_STATS;
 use nc_analysis::Grid;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_dsp::{Dsp, Filter, Variance};
 use ranking::{
     ExactPrune, GateOutcomes, RankBand, SeedGate, holds, rank, rank_cached_exact, rank_with_stats,
@@ -365,7 +365,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
+    (source, reference, recon): (&Source<'_>, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
@@ -412,7 +412,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
+    (source, reference, recon): (&Source<'_>, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
@@ -849,7 +849,7 @@ fn final_stage_on<B: CodecBackend>(backend: &B, params: &DecisionParams) -> bool
 /// the pictures, the codec's skip vector, the exact filter (if the codec
 /// ranks with one) and the winner's prediction error.
 struct Finish<'p> {
-    pictures: (&'p Picture, &'p Picture, Option<&'p Picture>),
+    pictures: (&'p Source<'p>, &'p Picture, Option<&'p Picture>),
     skip_vector: Option<Mv>,
     filter: Option<Filter>,
     winner_sse: f32,
@@ -971,7 +971,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     seed: Mv,
     (primary_cost, refine_margin, include_dc): (f32, f32, bool),

@@ -3,7 +3,7 @@
 //! and intra refresh.
 
 use super::construct::{check_dimensions, max_quantizer};
-use super::staging::{padding_buffers, visible_luma};
+use super::staging::{padding_buffers, visible_luma, visible_source_luma};
 use super::{Encoder, RECON_BORDER};
 use crate::backend::CodecBackend;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
@@ -12,7 +12,7 @@ use crate::resolution::{CodedScale, half_size};
 use crate::source_scale::SourceScaler;
 use crate::structure::longest_reference_distance;
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Untimed frames from the next one on are one frame of `rate` apart
@@ -207,7 +207,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn gather_resolution_evidence(
         &mut self,
         stream_input: Option<&Picture>,
-        coded_source: &Picture,
+        coded_source: &Source<'_>,
         recon: &Picture,
     ) {
         let (Some(policy), Some(probe)) =
@@ -222,7 +222,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sample = match self.scaler.as_ref() {
             None => probe.full_size(
                 &self.dsp,
-                &visible_luma(coded_source, coded),
+                &visible_source_luma(coded_source, coded),
                 &visible_luma(recon, coded),
             ),
             Some(scaler) => {
@@ -231,7 +231,7 @@ impl<B: CodecBackend> Encoder<B> {
                 probe.half_size(
                     &self.dsp,
                     &visible_luma(source, stream),
-                    &visible_luma(coded_source, coded),
+                    &visible_source_luma(coded_source, coded),
                     &visible_luma(recon, coded),
                 )
             }

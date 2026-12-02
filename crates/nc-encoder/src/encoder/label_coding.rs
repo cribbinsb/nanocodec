@@ -12,7 +12,7 @@ use crate::labels::{FeatureInputs, FrameContext, LabelTool};
 use crate::params::{ParamOverrides, PlannerParams};
 use crate::partition::Block;
 use crate::partition_plan::Partition;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Start the labels of a coding at `plan`.
@@ -114,7 +114,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn open_superblock_label(
         &mut self,
         sb: &Block,
-        (source, reference, secondary): (&Picture, &Picture, Option<&Picture>),
+        (source, reference, secondary): (&Source<'_>, &Picture, Option<&Picture>),
         inter: Option<&FrameInputs<'_>>,
     ) -> Option<bool> {
         if self.labels.is_none() || self.spatial.is_some() {
@@ -318,7 +318,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn close_superblock_label(
         &mut self,
         (started, priced): (u64, bool),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) {
         let cost = if priced {

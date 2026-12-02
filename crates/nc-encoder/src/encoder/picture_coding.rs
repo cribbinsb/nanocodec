@@ -22,7 +22,7 @@ use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
-use nc_common::Picture;
+use nc_common::Source;
 use std::cell::{Cell, OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -523,7 +523,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn plan_key_superblock(
         &mut self,
         sb: Block,
-        source: &Picture,
+        source: &Source<'_>,
         params: &PlannerParams,
         mode: KeyPlanMode,
     ) -> Partition {

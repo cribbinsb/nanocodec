@@ -338,7 +338,8 @@ impl CodecBackend for VvcBackend {
         true
     }
 
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         let quant = self.quantizers().plane(PlaneIndex::Y, true);
         Some(crate::intra::leaf_cost(
             &self.dsp,
@@ -353,11 +354,12 @@ impl CodecBackend for VvcBackend {
 
     fn inter_leaf_cost(
         &self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         mv: Mv,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
             &self.dsp,
@@ -401,7 +403,13 @@ impl CodecBackend for VvcBackend {
         self.save_cu_trial(block, recon)
     }
 
-    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    fn cu_trial_cost(
+        &mut self,
+        block: &Block,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+    ) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.coded_cu_cost(block, source, recon)
     }
 
@@ -415,10 +423,11 @@ impl CodecBackend for VvcBackend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
+        let source = nc_encoder::source_picture(source);
         // The screen predicts and measures whole square CUs; a multi-type
         // tree leaf (`vvc.mtt`) has none, as `begin_cu_trial` has no trial.
         (self.prices_final_candidates() && block.is_square())
@@ -427,11 +436,12 @@ impl CodecBackend for VvcBackend {
 
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -454,15 +464,17 @@ impl CodecBackend for VvcBackend {
         self.open_node_pricing(node);
     }
 
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.node_trial_price(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
+        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -504,7 +516,7 @@ impl CodecBackend for VvcBackend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        _source: &Picture,
+        _source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -759,10 +771,11 @@ impl CodecBackend for VvcBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         self.begin_block_qp(decision.qp_offset);
         self.set_active_ref(decision.reference.single_index());
         let (mode, (intra_mode, mut chroma_mode, isp)) =
@@ -869,7 +882,13 @@ impl CodecBackend for VvcBackend {
         Some(self.in_loop_row_filter())
     }
 
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
+        let source = nc_encoder::source_picture(source);
         self.filter_ctu_row(source, recon, row);
     }
 

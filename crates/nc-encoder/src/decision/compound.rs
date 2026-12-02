@@ -20,7 +20,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, PlaneViewMut};
+use nc_common::{Picture, PlaneViewMut, Source};
 use nc_dsp::{Dsp, Filter, Variance};
 
 /// One quarter-sample step, the second vector's refinement step.
@@ -118,7 +118,7 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     primary_reference: &Picture,
     secondary_reference: &Picture,
     (primary_mv, secondary_mv, include_dc): (Mv, Mv, bool),
@@ -191,7 +191,7 @@ pub(crate) fn choose_primary_pair<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     (first_mv, include_dc): (Mv, bool),
     scratch: &mut DecisionScratch,
@@ -341,7 +341,7 @@ pub(crate) fn choose_pair_merge<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     (primary_reference, secondary_reference): (&Picture, Option<&Picture>),
     single_mv: Mv,
     scratch: &mut DecisionScratch,

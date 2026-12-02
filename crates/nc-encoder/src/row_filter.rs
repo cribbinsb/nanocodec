@@ -25,7 +25,7 @@
 //! pre-filter lines. A filter that must run closer behind keeps its own
 //! line buffers and still declares its lag here.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::Dsp;
 
 use crate::backend::{CodecBackend, FramePlan};
@@ -88,17 +88,19 @@ impl LumaError {
     }
 
     /// Add the lines up to `end` not measured yet.
-    fn measure_to(&mut self, dsp: &Dsp, (source, recon): (&Picture, &Picture), end: usize) {
+    fn measure_to(&mut self, dsp: &Dsp, (source, recon): (&Source<'_>, &Picture), end: usize) {
         let end = end.min(self.height);
         if end <= self.measured || self.width == 0 {
             return;
         }
-        let (top, lines) = (self.measured as isize, end - self.measured);
+        let (top, lines) = (self.measured, end - self.measured);
         let (source, recon) = (
             source
                 .plane(PlaneIndex::Y)
                 .region(0, top, self.width, lines),
-            recon.plane(PlaneIndex::Y).region(0, top, self.width, lines),
+            recon
+                .plane(PlaneIndex::Y)
+                .region(0, top as isize, self.width, lines),
         );
         let (source, recon) = (
             source.expect("inside the coded source"),
@@ -182,7 +184,7 @@ impl FilterPass {
     pub(crate) fn row_coded<B: CodecBackend>(
         &mut self,
         (backend, dsp): (&mut B, &Dsp),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
         y: usize,
     ) {
         if let Some(pass) = self.rows.as_mut() {
@@ -205,7 +207,7 @@ impl FilterPass {
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Option<f64> {
         let Self {
@@ -243,7 +245,7 @@ impl RowPass {
     fn filter_next<B: CodecBackend>(
         &mut self,
         backend: &mut B,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) {
         backend.filter_superblock_row(source, recon, self.next);

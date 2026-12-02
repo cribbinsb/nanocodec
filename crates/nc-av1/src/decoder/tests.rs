@@ -619,7 +619,7 @@ fn changing_chroma_offsets_roundtrip_and_match_frame_headers() {
         encoder.encode_block(
             &block,
             &BlockDecision::new(PredictionMode::IntraDc),
-            &input,
+            &nc_common::Source::from(&input),
             previous.as_ref(),
             &mut expected,
         );
@@ -736,7 +736,7 @@ fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
         encoder.encode_block(
             &block,
             &BlockDecision::new(PredictionMode::IntraDc),
-            &input,
+            &nc_common::Source::from(&input),
             None,
             &mut expected,
         );
@@ -989,7 +989,7 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
         encoder.encode_block(
             &sb,
             &decision(whole),
-            &input,
+            &nc_common::Source::from(&input),
             previous.as_ref(),
             &mut expected,
         );
@@ -1005,14 +1005,14 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
             encoder.encode_block(
                 &leaf,
                 &decision(offset),
-                &input,
+                &nc_common::Source::from(&input),
                 previous.as_ref(),
                 &mut expected,
             );
         }
         // Deblocking reaches transform edges inside the blocks.
         for row in 0..expected.height().div_ceil(64) {
-            encoder.filter_superblock_row(&input, &mut expected, row);
+            encoder.filter_superblock_row(&nc_common::Source::from(&input), &mut expected, row);
         }
         let packet = encoder.end_frame();
         encoder.commit_frame();

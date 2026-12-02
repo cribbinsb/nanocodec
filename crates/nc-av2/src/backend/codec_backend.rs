@@ -418,7 +418,7 @@ impl CodecBackend for Av2Backend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        _source: &Picture,
+        _source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -437,10 +437,11 @@ impl CodecBackend for Av2Backend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
+        let source = nc_encoder::source_picture(source);
         if !self.prices_final_candidates() {
             return None;
         }
@@ -455,11 +456,12 @@ impl CodecBackend for Av2Backend {
     /// term while on), plus λ times the mode bits.
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         if !self.prices_final_candidates() {
             return None;
         }
@@ -536,7 +538,8 @@ impl CodecBackend for Av2Backend {
         true
     }
 
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         let cost = self
             .coder()
             .intra_leaf_cost(source, (block.x, block.y), block.size())
@@ -728,15 +731,17 @@ impl CodecBackend for Av2Backend {
             .begin_node_pricing(((node.x, node.y), node.size()));
     }
 
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.coder().node_trial_cost(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
+        let source = nc_encoder::source_picture(source);
         Some(self.coder().node_trial_parts(source, recon))
     }
 
@@ -769,10 +774,11 @@ impl CodecBackend for Av2Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         let coder = self.coder();
         coder.set_block_offset(decision.qp_offset);
         coder.select_reference(decision.reference.single_index());
@@ -792,7 +798,8 @@ impl CodecBackend for Av2Backend {
 
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+    fn filter_frame(&mut self, source: &nc_common::Source<'_>, recon: &mut Picture) {
+        let source = nc_encoder::source_picture(source);
         let delta = self.params.deblock_delta.round() as i8;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF

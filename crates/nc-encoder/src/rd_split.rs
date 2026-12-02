@@ -145,7 +145,7 @@ use gates::{
     SHIFT_RESIDUAL_LEVELS, SHIFT_SIZE_ORIGIN,
 };
 use label_dump::candidate_tree;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
 
 // `rd_split` is loaded by `#[path]` from encoder.rs, so its children are found by path too.
@@ -796,7 +796,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        (frame, source): (Option<&FrameInputs<'_>>, &Picture),
+        (frame, source): (Option<&FrameInputs<'_>>, &Source<'_>),
         rd: RdSplit,
     ) -> Candidates {
         let log2 = node.log2_size();
@@ -946,7 +946,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         planned: Planned<'_>,
         cost: f32,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> StopEvidence {
         let margins = self.plan_margins.as_ref();
@@ -1151,7 +1151,7 @@ impl<B: CodecBackend> Encoder<B> {
         parts: &[Block],
         next: usize,
         frame: Option<&FrameInputs<'_>>,
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
         (fraction, spent, bound): (f32, f32, f32),
     ) -> bool {
         spent >= bound
@@ -1170,7 +1170,7 @@ impl<B: CodecBackend> Encoder<B> {
         parts: &[Block],
         done: usize,
         frame: Option<&FrameInputs<'_>>,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         (fraction, spent, bound): (f32, f32, f32),
     ) -> bool {
         // The estimate predicts from the reference: inter frames only.
@@ -1186,12 +1186,13 @@ impl<B: CodecBackend> Encoder<B> {
             // for cost, including when the coder ultimately picks another
             // vector or intra.
             let side = 8.min(part.width().min(part.height()));
-            let x = (part.x + (part.width() - side) / 2) as isize;
-            let y = (part.y + (part.height() - side) / 2) as isize;
+            let x = part.x + (part.width() - side) / 2;
+            let y = part.y + (part.height() - side) / 2;
             let (dx, dy) = search_vector::<B>(frame.motion, part).full_pel();
             let Some(src) = source.region(x, y, side, side) else {
                 return false;
             };
+            let (x, y) = (x as isize, y as isize);
             let Some(pred) = reference.region(x + dx as isize, y + dy as isize, side, side) else {
                 return false;
             };

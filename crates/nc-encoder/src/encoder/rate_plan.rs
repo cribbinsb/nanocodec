@@ -18,7 +18,7 @@ use crate::structure::FrameReferences;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// The decided frame's quantizer and rate plan (a repeat frame's own
@@ -29,7 +29,7 @@ impl<B: CodecBackend> Encoder<B> {
         index: u64,
         decision: &FrameDecision,
         analysis: Option<&FrameAnalysis>,
-        source: &Picture,
+        source: &Source<'_>,
         key_reuse_offset: f64,
     ) -> FramePlan {
         let FrameDecision {

@@ -8,7 +8,7 @@ use crate::decision::{is_still, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::still_skip::StaticSkipTest;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
@@ -18,7 +18,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
         static_block: bool,
     ) -> bool {
@@ -59,7 +59,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         skip: Mv,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
     ) {
         self.backend.encode_block(

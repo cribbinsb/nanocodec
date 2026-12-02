@@ -13,7 +13,7 @@ use crate::rate_control::RateController;
 use crate::source_scale::scale_source_picture;
 use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::{Analyzer, FrameAnalysis};
-use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame};
+use nc_common::{ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame, Source};
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
 
@@ -367,6 +367,14 @@ pub(super) fn copy_visible(dsp: &Dsp, src: &Picture, dst: &mut Picture) {
         let mut to = dst.plane_mut(index).view_mut();
         dsp.copy_plane(&from, &mut to);
     }
+}
+
+/// The top-left `width` x `height` luma of `source` (its visible area).
+pub(super) fn visible_source_luma<'a>(
+    source: &Source<'a>,
+    (width, height): (usize, usize),
+) -> PlaneView<'a> {
+    source.plane(PlaneIndex::Y).block(0, 0, width, height)
 }
 
 /// The top-left `width` x `height` luma of `picture` (its visible area).

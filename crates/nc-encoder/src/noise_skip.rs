@@ -45,7 +45,7 @@ use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
 use crate::partition::Block;
@@ -223,7 +223,7 @@ impl NoiseMap {
         &self,
         dsp: &Dsp,
         block: &Block,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         scale: f32,
         chroma_ratio: f32,
         step: f32,
@@ -251,7 +251,7 @@ impl NoiseMap {
             let run = self.cells.row_run(col0, row0 + r, cols);
             let y = block.y + r * CELL;
             let (src, rf) = (
-                row_view(source, PlaneIndex::Y, block.x, y, width),
+                source.plane(PlaneIndex::Y).block(block.x, y, width, CELL),
                 row_view(reference, PlaneIndex::Y, block.x, y, width),
             );
             dsp.variance_8x8_row(&src, &rf, sse);
@@ -270,7 +270,7 @@ impl NoiseMap {
             (0..rows / 2).all(|r| {
                 let y = block.y / 2 + r * CELL;
                 let (src, rf) = (
-                    row_view(source, plane, block.x / 2, y, width / 2),
+                    source.plane(plane).block(block.x / 2, y, width / 2, CELL),
                     row_view(reference, plane, block.x / 2, y, width / 2),
                 );
                 dsp.variance_8x8_row(&src, &rf, sse);

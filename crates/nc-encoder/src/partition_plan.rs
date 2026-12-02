@@ -130,7 +130,7 @@ use std::cell::{Cell, LazyCell, OnceCell, RefCell};
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
@@ -350,7 +350,7 @@ type PlanCosts = [Option<(f32, f32)>; MARGIN_NODES];
 pub(crate) struct Planner<'a, B: CodecBackend> {
     pub dsp: &'a Dsp,
     pub backend: &'a B,
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     pub reference: &'a Picture,
     pub motion: Option<&'a MotionAnalysis>,
     /// Static map (`None` on the first inter frame).
@@ -1425,7 +1425,13 @@ mod tests {
         fn shape_bits(&self, _: &Block, _: PartitionShape) -> f32 {
             1.0
         }
-        fn inter_leaf_cost(&self, _: &Picture, _: &Picture, block: &Block, _: Mv) -> Option<f32> {
+        fn inter_leaf_cost(
+            &self,
+            _: &nc_common::Source<'_>,
+            _: &Picture,
+            block: &Block,
+            _: Mv,
+        ) -> Option<f32> {
             self.rect_coded_cost
                 .map(|cost| if block.is_square() { 0.0 } else { cost })
         }
@@ -1436,7 +1442,7 @@ mod tests {
             &mut self,
             _: &Block,
             _: &BlockDecision,
-            _: &Picture,
+            _: &nc_common::Source<'_>,
             _: Option<&Picture>,
             _: &mut Picture,
         ) {
@@ -1489,7 +1495,7 @@ mod tests {
                 shapes,
                 rect_coded_cost,
             },
-            source: &source,
+            source: &Source::from(&source),
             reference: &reference,
             motion: None,
             pre: None,

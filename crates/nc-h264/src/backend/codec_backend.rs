@@ -393,11 +393,12 @@ impl CodecBackend for H264Backend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> bool {
+        let source = nc_encoder::source_picture(source);
         let pos = (block.x, block.y);
         if test.within_noise || test.repeat {
             // The engine's noise skip tested the zero vector (a repeat frame
@@ -523,20 +524,22 @@ impl CodecBackend for H264Backend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
+        let source = nc_encoder::source_picture(source);
         Some(self.screen_intra(source, recon, block))
     }
 
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -681,10 +684,11 @@ impl CodecBackend for H264Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         debug_assert_eq!(block.log2_size(), MB_LOG2);
         let sub_vectors = self.sub_vectors.take();
         let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
@@ -718,7 +722,12 @@ impl CodecBackend for H264Backend {
         true
     }
 
-    fn filter_superblock_row(&mut self, _: &Picture, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        _: &nc_common::Source<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         let mbs = (&self.mbs[..], self.params.mb_cols);
         deblock_mb_row(&self.dsp, recon, mbs, row, &self.deblock);
     }

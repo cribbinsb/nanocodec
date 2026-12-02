@@ -13,7 +13,7 @@ use crate::row_filter::FilterPass;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether the next input, written into the analyzer's buffer, is held
@@ -211,7 +211,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn code_repeat_leaf(
         &mut self,
         node: &Block,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
     ) -> bool {
         let repeat = StaticSkipTest {

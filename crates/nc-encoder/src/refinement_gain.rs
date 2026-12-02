@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::Dsp;
 
 /// Inter frames in the regression window: eight 4-frame cadence cycles.
@@ -91,7 +91,7 @@ impl RefinementGain {
 /// Luma mean squared error over the whole 8×8 cells of the coded area.
 pub(crate) fn luma_mse(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     width: usize,
     height: usize,

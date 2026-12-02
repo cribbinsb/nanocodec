@@ -14,7 +14,7 @@ use crate::mv::Mv;
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// `primary`, the choice of `node` against the primary reference, the
@@ -25,7 +25,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn with_secondary(
         &mut self,
         node: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         primary_reference: &Picture,
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
@@ -121,7 +121,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn choose_reference(
         &mut self,
         node: &Block,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         secondary: Option<(&Picture, f32)>,
         (search_mv, primary): (Mv, Choice),
         analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
@@ -152,7 +152,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn with_primary_pair(
         &mut self,
         node: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         (reference, secondary): (&Picture, Option<&Picture>),
         best: (Choice, ReferenceChoice),
         analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),
@@ -231,7 +231,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn pair_pays_when_coded(
         &mut self,
         node: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         (reference, secondary): (&Picture, Option<&Picture>),
         (single_mv, pair_mv, second, blurred): (Mv, Mv, ReferenceChoice, f32),
     ) -> bool {
@@ -273,7 +273,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn secondary_choice(
         &mut self,
         node: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         secondary: &Picture,
         (seed, primary_cost, include_dc): (Mv, f32, bool),
         analysis: (Option<&PreAnalysis>, bool, Option<AnalysisSads>),

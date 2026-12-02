@@ -10,7 +10,7 @@ use crate::partition::Block;
 use crate::psy::ac_energy;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance, WindowVariance};
 use std::cell::Cell;
 
@@ -127,16 +127,13 @@ impl<'a> Measurer<'a> {
     /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]).
     pub(crate) fn new<B: CodecBackend>(
         dsp: &'a Dsp,
-        source: &'a Picture,
+        source: &'a Source<'a>,
         reference: &'a Picture,
         block: &Block,
     ) -> Self {
         let (w, h) = leaf_extent::<B>(block);
         let plane = reference.plane(PlaneIndex::Y);
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, w, h)
-            .expect("blocks lie inside the coded picture");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, w, h);
         let padded = plane.padded_view();
         let size = BlockSize::new(w, h).expect("engine blocks are kernel sizes");
         Self {
@@ -651,12 +648,13 @@ fn clamped_window(plane: &Plane, x0: isize, y0: isize, width: usize, height: usi
 /// `n · variance` of the source luma of `block`: the residual variance of a
 /// flat (DC) prediction, used as intra's distortion when ranking (the
 /// block's AC energy, [`crate::psy::ac_energy`]).
-pub(crate) fn source_variance<B: CodecBackend>(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
+pub(crate) fn source_variance<B: CodecBackend>(
+    dsp: &Dsp,
+    source: &Source<'_>,
+    block: &Block,
+) -> u64 {
     let (w, h) = leaf_extent::<B>(block);
     let size = BlockSize::new(w, h).expect("partition blocks are kernel sizes");
-    let src = source
-        .plane(PlaneIndex::Y)
-        .region(block.x as isize, block.y as isize, w, h)
-        .expect("block inside the picture");
+    let src = source.plane(PlaneIndex::Y).block(block.x, block.y, w, h);
     ac_energy(dsp, size, &src)
 }

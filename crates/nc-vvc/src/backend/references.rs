@@ -211,7 +211,8 @@ impl VvcBackend {
             .next()
             .expect("a CU has a transform unit");
         let intra_cost = intra_cost * (block.area() / unit.area()) as f32;
-        let inter_cost = self.inter_leaf_cost(source, reference, block, mv)?;
+        let inter_cost =
+            self.inter_leaf_cost(&nc_common::Source::from(source), reference, block, mv)?;
         (inter_cost < intra_cost).then_some(mv)
     }
 }

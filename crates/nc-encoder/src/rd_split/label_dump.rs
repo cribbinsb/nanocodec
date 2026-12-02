@@ -12,7 +12,7 @@ use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::shape::MAX_SHAPE_PARTS;
 use crate::stop_inputs::{StopEvidence, StopInputs};
-use nc_common::Picture;
+use nc_common::Source;
 
 /// The search's state outside the node trial (`Encoder::dump_side_state`).
 pub(super) struct DumpSide {
@@ -51,7 +51,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        inputs: (Option<&FrameInputs<'_>>, &Picture),
+        inputs: (Option<&FrameInputs<'_>>, &Source<'_>),
         rd: RdSplit,
         preset: &Candidates,
     ) -> Candidates {

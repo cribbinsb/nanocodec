@@ -171,14 +171,16 @@ impl<'a> SourceInput<'a> {
     #[must_use]
     pub fn whole(&self) -> Option<Source<'_>> {
         match self.frame {
-            RawFrame::I420 { .. } => Some(self.window(0..self.layouts[0].padded_height, None)),
+            RawFrame::I420 { .. } => Some(self.window(None)),
             RawFrame::Nv12 { .. } => None,
         }
     }
 
-    /// The window of luma rows `rows` (and the chroma rows they cover), in
-    /// frame coordinates. Planar chroma is read in place; NV12 chroma is
-    /// deinterleaved into the window buffer now.
+    /// The source for a stage working on luma rows `rows` (frame
+    /// coordinates). Every plane read in place (luma, planar chroma)
+    /// answers for all its rows; NV12 chroma is deinterleaved into the
+    /// window buffer now and answers only for the chroma rows `rows`
+    /// cover.
     ///
     /// # Panics
     ///
@@ -197,12 +199,13 @@ impl<'a> SourceInput<'a> {
         let chroma = match self.frame {
             RawFrame::I420 { .. } => None,
             RawFrame::Nv12 { uv, .. } => {
-                let chroma_rows = rows.start / 2..rows.end.div_ceil(2);
+                let chroma_rows =
+                    rows.start / 2..rows.end.div_ceil(2).min(self.layouts[1].padded_height);
                 self.convert_chroma(&uv, chroma_rows.clone());
                 Some(chroma_rows)
             }
         };
-        self.window(rows, chroma.as_ref())
+        self.window(chroma.as_ref())
     }
 
     /// Plane `index` as the caller holds it, when it is read in place.
@@ -215,21 +218,13 @@ impl<'a> SourceInput<'a> {
         }
     }
 
-    /// The source over luma `rows`; chroma from the window buffer when
-    /// `converted` names the chroma rows it holds.
-    fn window(&self, rows: Range<usize>, converted: Option<&Range<usize>>) -> Source<'_> {
+    /// The source: planes read in place whole, chroma from the window
+    /// buffer when `converted` names the chroma rows it holds.
+    fn window(&self, converted: Option<&Range<usize>>) -> Source<'_> {
         let planes = PlaneIndex::ALL.map(|index| {
             let layout = self.layouts[index as usize];
-            let plane_rows = if index.is_subsampled() {
-                (
-                    rows.start / 2,
-                    rows.end.div_ceil(2).min(layout.padded_height),
-                )
-            } else {
-                (rows.start, rows.end)
-            };
             match (self.in_place(index), converted) {
-                (Some(view), _) => self.in_place_plane(index, view, plane_rows),
+                (Some(view), _) => self.in_place_plane(index, view, (0, layout.padded_height)),
                 (None, Some(chroma_rows)) => {
                     let buffer = &self.buffers.chroma[index as usize - 1];
                     let width = layout.padded_width;
@@ -238,7 +233,7 @@ impl<'a> SourceInput<'a> {
                     SourcePlane {
                         inner: view,
                         inner_row: chroma_rows.start,
-                        rows: plane_rows,
+                        rows: (chroma_rows.start, chroma_rows.end),
                         width: layout.coded_width,
                         height: layout.coded_height,
                         right: None,
@@ -254,6 +249,7 @@ impl<'a> SourceInput<'a> {
             planes,
             format: ChromaFormat::Yuv420,
             visible: (self.frame.width(), self.frame.height()),
+            picture: None,
         }
     }
 
@@ -507,27 +503,29 @@ mod tests {
         assert!(input.whole().is_none(), "NV12 chroma is read by window");
         for first in (0..80).step_by(16) {
             let window = input.rows(first..first + 16);
-            assert_eq!(window.rows(), first..first + 16);
+            assert_eq!(window.plane(PlaneIndex::U).rows(), first / 2..first / 2 + 8);
             assert_blocks_match(&window, &want, 16);
         }
     }
 
     #[test]
-    fn windows_answer_only_for_their_rows() {
+    fn only_nv12_chroma_is_limited_to_the_window() {
         let p = picture(64, 64);
         let mut buffers = SourceBuffers::new();
-        let mut input = SourceInput::new(
-            RawFrame::from_picture(&p),
-            (64, 64),
-            16,
-            &mut buffers,
-            &deinterleave,
-        );
+        let packed = nv12(&p);
+        let frame = RawFrame::packed_nv12(&packed, 64, 64).unwrap();
+        let mut input = SourceInput::new(frame, (64, 64), 16, &mut buffers, &deinterleave);
         let window = input.rows(16..32);
-        let luma = window.plane(PlaneIndex::Y);
-        assert!(luma.region(0, 16, 16, 16).is_some());
-        assert!(luma.region(0, 0, 16, 16).is_none());
-        assert!(luma.region(0, 24, 16, 16).is_none());
-        assert!(luma.whole().is_none(), "a window is not the whole plane");
+        let (luma, cb) = (window.plane(PlaneIndex::Y), window.plane(PlaneIndex::U));
+        assert_eq!(luma.rows(), 0..64, "luma is read in place, every row");
+        assert!(luma.whole().is_some());
+        assert_eq!(cb.rows(), 8..16);
+        assert!(cb.region(0, 8, 8, 8).is_some());
+        assert!(cb.region(0, 0, 8, 8).is_none());
+        assert!(cb.region(0, 12, 8, 8).is_none());
+        assert!(
+            cb.whole().is_none(),
+            "a chroma window is not the whole plane"
+        );
     }
 }

@@ -22,7 +22,7 @@ pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
 use crate::depth_context::DepthContext;
@@ -606,7 +606,7 @@ pub(crate) fn shape_slot(shape: PartitionShape) -> u8 {
 
 /// The inputs a superblock's features read.
 pub(crate) struct FeatureInputs<'a> {
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     /// The primary reference and the superblock's search vector (inter).
     pub reference: Option<(&'a Picture, Mv)>,
     /// The second reference and the search vector scaled to its distance.
@@ -628,7 +628,7 @@ pub(crate) fn superblock_record(
     let mut residual = Box::new([0i16; PATCH_CELLS]);
     let side = sb.width();
     let luma = inputs.source.plane(PlaneIndex::Y);
-    if let Some(view) = luma.region(sb.x as isize, sb.y as isize, side, side) {
+    if let Some(view) = luma.region(sb.x, sb.y, side, side) {
         let rows: Vec<&[u8]> = (0..side).map(|y| &view.row(y)[..side]).collect();
         source_statistics(&rows, &mut features);
         downscale(
@@ -710,8 +710,11 @@ pub(crate) fn superblock_record(
 fn cell_grid(inputs: &FeatureInputs<'_>, sb: &Block) -> Box<CellGrid> {
     let mut grid = Box::new([[[0u16; CELL_FEATURES]; MOTION_GRID]; MOTION_GRID]);
     let side = sb.width();
-    let luma = inputs.source.plane(PlaneIndex::Y);
-    // One sample of margin for the central differences.
+    // One sample of margin for the central differences, read from the
+    // owned picture's border (a migration bridge: a superblock at the
+    // left or top edge reads outside the picture, which a source read in
+    // place does not hold; docs/handoff/zero-copy-input.md).
+    let luma = crate::source_picture(inputs.source).plane(PlaneIndex::Y);
     let Some(view) = luma.region(sb.x as isize - 1, sb.y as isize - 1, side + 2, side + 2) else {
         return grid;
     };

@@ -14,7 +14,7 @@ use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
 use nc_analysis::{Analyzer, NoTimer};
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Make enhancement layer `layer_plan.spatial_id` (`1` or `2`) the active
@@ -261,7 +261,7 @@ impl<B: CodecBackend> Encoder<B> {
             padding.as_mut(),
             (self.layer.coded_width, self.layer.coded_height),
         );
-        let coded_source = &*source_for_coding;
+        let coded_source = &Source::from(&*source_for_coding);
         let secondary_ratio = layer_plan.references.secondary.map(|link| {
             link.distance as f32 / layer_plan.references.reference.distance.max(1) as f32
         });
@@ -363,7 +363,7 @@ impl<B: CodecBackend> Encoder<B> {
         mut plan: FramePlan,
         layer_ctx: SpatialLayerFrame,
         (coded_source, reference, secondary, recon): (
-            &Picture,
+            &Source<'_>,
             &Picture,
             Option<&Picture>,
             &mut Picture,

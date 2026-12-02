@@ -401,11 +401,12 @@ impl CodecBackend for HevcBackend {
 
     fn pair_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         references: [&Picture; 2],
         block: &Block,
         pair: (Mv, ReferenceChoice),
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.price_pair(source, references, block, pair)
     }
 
@@ -421,11 +422,12 @@ impl CodecBackend for HevcBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         primary_reference: &Picture,
         secondary_reference: &Picture,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         let (second_mv, l1_ref) = match decision.reference {
             ReferenceChoice::PrimaryPair { second_mv } => (second_mv, 0),
             ReferenceChoice::Compound { secondary_mv } => (secondary_mv, 1),
@@ -589,7 +591,8 @@ impl CodecBackend for HevcBackend {
         self.tools.intra_leaf_cost
     }
 
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.tools
             .intra_leaf_cost
             .then(|| self.key_leaf_cost(source, block))
@@ -599,7 +602,13 @@ impl CodecBackend for HevcBackend {
         self.save_cu_trial(block, recon)
     }
 
-    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    fn cu_trial_cost(
+        &mut self,
+        block: &Block,
+        source: &nc_common::Source<'_>,
+        recon: &Picture,
+    ) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.coded_cu_cost(block, source, recon)
     }
 
@@ -619,15 +628,17 @@ impl CodecBackend for HevcBackend {
         self.open_node_pricing(node);
     }
 
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.node_trial_price(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
+        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -657,20 +668,22 @@ impl CodecBackend for HevcBackend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
+        let source = nc_encoder::source_picture(source);
         Some(self.screen_intra_cu(source, recon, block))
     }
 
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -708,11 +721,12 @@ impl CodecBackend for HevcBackend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> bool {
+        let source = nc_encoder::source_picture(source);
         if self.random.is_some() {
             return false;
         }
@@ -916,9 +930,10 @@ impl CodecBackend for HevcBackend {
         &mut self,
         block: &Block,
         _decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
+        let source = nc_encoder::source_picture(source);
         self.key_intra_alternatives(block, source, recon)
     }
 
@@ -930,10 +945,11 @@ impl CodecBackend for HevcBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         self.begin_block_qp(decision.qp_offset);
         self.active_ref = decision.reference.single_index();
         match decision.mode {
@@ -969,7 +985,13 @@ impl CodecBackend for HevcBackend {
         Some(self.loop_filter_rows())
     }
 
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
+        let source = nc_encoder::source_picture(source);
         self.filter_ctb_row(source, recon, row);
     }
 

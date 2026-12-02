@@ -34,7 +34,7 @@
 //! key frames only. Measured in
 //! docs/analysis/key-frame-rdo-2026-11-21.md.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 use super::Encoder;
 use crate::backend::{BlockDecision, CodecBackend, IntraAxis, IntraChoice};
@@ -85,7 +85,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         decision: BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> BlockDecision {
         let limits = limits(&self.frame_decision_params);

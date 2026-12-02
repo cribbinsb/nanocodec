@@ -1,0 +1,107 @@
+# Zero-copy input
+
+Owner design (2026-12-02): the caller passes its own frame (plane pointers and
+strides, any stride, no padding assumed); the encoder reads it in place for the
+duration of the encode call and keeps nothing of it afterwards. No read into an
+encoder buffer and no hidden copy anywhere.
+
+- NV12 (and any non-planar layout) is converted **one superblock row at a time**
+  into a small buffer, each time a stage needs those rows (pre-analysis converts
+  its rows, coding converts them again); never a whole frame.
+- A coded size larger than the input (720 -> 768 rows, 1080 -> 1088) edge
+  replicates only the partial last superblock row or column, into a small strip.
+- Analysis against the reconstruction (`analysis.recon_reference`) keeps only the
+  sampled rows of the previous input. Analysis against the source (every other
+  preset) keeps **one** copy of the previous input, made while the current input
+  is read.
+- The CLI memory-maps a regular input file and passes pointers into the mapping
+  (`nc-cli/src/input/mapped.rs`, the one documented `unsafe` call outside nc-dsp
+  and nc-capi); a pipe is read once into the encoder's buffer.
+
+## Steps
+
+| Step | What | State |
+| --- | --- | --- |
+| 1 | CLI: mmap regular files, `RawFrame` per frame to `encode_raw`; NV12 from a pipe by superblock row | landed `09228fe07` |
+| 2a | `nc_common::Source` / `SourceInput`: frame read in place, edge strips, NV12 chroma by window | landed `fca8a7e3e` |
+| 2b1 | `CodecBackend` and the engine take `&Source<'_>`; codecs bridge to the owned picture | this step |
+| 2c | each codec reads `Source`s and drops its bridge (one agent per codec, parallel) | open |
+| 2b2 | engine and analyzer read the caller's frame in place; NV12 windows; bridge deleted | after 2c (all six codecs) |
+
+Every step leaves streams identical (`tools/dev/preset_identity.py`).
+
+## The types (nc-common `source.rs`)
+
+- `Source<'a>`: the three planes at the **coded** size, in frame coordinates.
+  `Source::from(&picture)` is free (no strips, the whole picture in place).
+- `SourcePlane<'a>`:
+  - `block(x, y, w, h)` / `region(...)` (`usize` coordinates): a `PlaneView` of
+    the block, read in place or, where it overhangs the picture's right or bottom
+    edge, from an edge strip. Strips are aligned to 64 luma (32 chroma): a block
+    aligned to its own size and at most 64 never straddles a strip boundary.
+    `region` returns `None` for a block past the strips, straddling a strip, or
+    outside an NV12 chroma window.
+  - `row_segments(y, h, width)`: whole rows as at most two blocks (left of the
+    right strip, then the strip), for row passes.
+  - `view()` / `whole()`: the whole coded plane as one view, only when it is read
+    in place and covers the coded size (always true during the bridge; false for
+    a caller frame whose coded size is larger than the input, and for NV12
+    chroma). Code that reads a plane whole must move to `block`/`row_segments`.
+  - `rows()`: the rows the plane answers for: every row, except NV12 chroma,
+    which answers only for its window.
+- `SourceInput`: one `RawFrame` for one encode call. `whole()` (planar input),
+  `rows(range)` (a window: luma and planar chroma whole, NV12 chroma converted
+  for `range` now).
+
+## Per-codec recipe (step 2c)
+
+Work in your own worktree from main; one codec per agent; land on identity.
+
+1. **Remove the bridge.** In `crates/nc-<codec>/src/backend/codec_backend.rs`,
+   each `CodecBackend` method that takes `source: &nc_common::Source<'_>` starts
+   with `let source = nc_encoder::source_picture(source);`. Delete it and pass the
+   `&Source<'_>` down. Also remove the `nc_common::Source::from(..)` wrappers the
+   bridge added where the codec calls its own trait methods or tests do
+   (`grep -rn "source_picture\|Source::from" crates/nc-<codec>`), and VP9's two
+   `#[expect(clippy::too_many_lines)]` that name the bridge.
+2. **Retype the codec's internal functions** that take the coded source:
+   `source: &Picture` (or `src`, or a `(source, recon)` tuple) becomes
+   `&Source<'_>`. Pictures that are not the source (references,
+   reconstructions) stay `&Picture`. Helpers shared by source and reference
+   reads get a source variant rather than a generic.
+3. **Read by block.** Replace `source.plane(p).view().sub_view(x, y, w, h)` and
+   `source.plane(p).region(x as isize, ...)` with `source.plane(p).block(x, y, w,
+   h)`; whole-row passes use `row_segments`. Keep `view()` only where the whole
+   coded plane is genuinely needed, and list each such site in your report.
+4. **Stay inside the coded area plus the partial last superblock.** A read at a
+   negative coordinate, or past the 64-aligned strip, has no samples in place.
+   **Report** each such read (file, line, why) instead of working around it.
+5. **Chroma is row-local.** In 2b2, NV12 chroma is available one superblock row
+   at a time: per-block methods (`encode_block`, `*_cost`, `try_static_skip`,
+   ...) get the window of the superblock row being coded; `filter_superblock_row`
+   gets its row's window. A chroma read of another superblock row from those
+   methods, or a frame-wide chroma pass (`filter_frame`, CDEF/SAO/ALF searches
+   over the whole frame), must be reported: list it so the engine can hand that
+   pass windows.
+6. **Shared helpers stay on `&Picture`** until every codec that calls them is
+   converted: `nc_encoder::block_sse`, the SAO statistics (`nc_encoder::sao`),
+   `plane_error_ratio`, `zero_vector_residual_is_zero`. Call them with
+   `nc_encoder::source_picture(source)` for now and list the call sites; the last
+   codec agent (or 2b2) moves them.
+7. **Check:** `cargo clippy --all-targets -- -D warnings` and the codec's tests on
+   the build box (`nc-remote run`), then
+   `tools/dev/preset_identity.py OLD NEW --codecs <codec>` (OLD from
+   `tools/dev/binary_for.sh <main>`): every stream identical. Land with
+   `tools/dev/land.sh`. Speed: the change is exact (same samples read through a
+   view), so identity is the check; a hot path that now builds a `Source` per call
+   (`Source::from`) is a regression to remove, not to measure.
+
+## Known engine reads to settle in 2b2
+
+- `labels.rs` `cell_grid`: one sample of margin around a superblock (outside the
+  picture at the left and top edges); label dump only, never streams.
+- `decision/intra_choice.rs` -> `intra_estimate::estimate` takes `&Plane` (reads
+  above and left of the block, inside the picture).
+- `psy_rd.rs` `penalty`, `row_filter.rs`, `frame_end.rs` / `reconfigure.rs`
+  (`visible_source_luma`): luma views of the visible area; fine in place, but
+  they read whole luma planes and need `block` reads for a padded coded size.

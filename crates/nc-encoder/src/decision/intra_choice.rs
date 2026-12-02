@@ -10,7 +10,7 @@ use crate::mv::Mv;
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::psy::psy_penalty;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 use nc_dsp::{Dsp, Variance};
 
 /// The psychovisual term of the inter ranking for one block
@@ -91,7 +91,7 @@ pub(super) fn dc_error<B: CodecBackend>(
 #[inline]
 pub(super) fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    (measurer, source): (&Measurer<'_>, &Picture),
+    (measurer, source): (&Measurer<'_>, &Source<'_>),
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
@@ -192,7 +192,7 @@ pub(super) fn final_intra_gate(params: &DecisionParams) -> IntraGate {
 #[inline(never)]
 fn directional_intra_cost<B: CodecBackend>(
     backend: &B,
-    (dsp, source): (&Dsp, &Picture),
+    (dsp, source): (&Dsp, &Source<'_>),
     block: &Block,
     (lambda, mode_bits): (f32, f32),
     params: &DecisionParams,
@@ -209,7 +209,9 @@ fn directional_intra_cost<B: CodecBackend>(
     }
     let estimate = intra_estimate::estimate(
         dsp,
-        source.plane(PlaneIndex::Y),
+        // The estimate reads the samples above and left of the block (a
+        // migration bridge to the owned picture; docs/handoff/zero-copy-input.md).
+        crate::source_picture(source).plane(PlaneIndex::Y),
         (block.x, block.y),
         block.width(),
         log2,

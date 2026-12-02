@@ -25,7 +25,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, MotionAnalysis};
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
@@ -550,7 +550,7 @@ impl<B: CodecBackend> Encoder<B> {
             start.index,
             &decision,
             analysis,
-            source,
+            &Source::from(source),
             blocks.key_reuse_offset,
         );
         let mut padding = self.layer.padding.take();
@@ -560,7 +560,7 @@ impl<B: CodecBackend> Encoder<B> {
             padding.as_mut(),
             (self.layer.coded_width, self.layer.coded_height),
         );
-        let coded_source = &*source_for_coding;
+        let coded_source = &Source::from(&*source_for_coding);
         let inter = frame_inputs(analysis, &decision);
         let tools = self.configure_frame_tools(start.index, &decision, analysis);
         // Coding, with the row filter behind it (`row_filter.rs`).
@@ -601,7 +601,7 @@ impl<B: CodecBackend> Encoder<B> {
 /// The pictures one frame's partition walk reads and writes.
 struct FramePictures<'a> {
     /// The coded source (padded to the coded size if needed).
-    source: &'a Picture,
+    source: &'a Source<'a>,
     /// The reconstruction of this frame's reference slot (unused on key
     /// frames).
     reference: &'a Picture,

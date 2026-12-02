@@ -422,7 +422,13 @@ mod tests {
         backend.write_partition(&node, depth > 0);
         if depth == 0 {
             let decision = BlockDecision::new(PredictionMode::IntraDc);
-            backend.encode_block(&node, &decision, source, None, recon);
+            backend.encode_block(
+                &node,
+                &decision,
+                &nc_common::Source::from(source),
+                None,
+                recon,
+            );
             return;
         }
         let half = node.size() / 2;

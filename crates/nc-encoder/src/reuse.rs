@@ -58,7 +58,7 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::Dsp;
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
@@ -693,7 +693,7 @@ impl ReuseTerm {
     pub fn observe(
         &mut self,
         dsp: &Dsp,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         (width, height): (usize, usize),
         coded: CodedFrame<'_>,
     ) {
@@ -1203,7 +1203,12 @@ mod tests {
             pre: Some(&analysis),
             still: Some(&map),
         };
-        t.observe(&Dsp::new(), (&source, &recon), (width, CELL), coded);
+        t.observe(
+            &Dsp::new(),
+            (&Source::from(&source), &recon),
+            (width, CELL),
+            coded,
+        );
         t.error.clone()
     }
 

@@ -1707,11 +1707,17 @@ mod parameter_tests {
         }
         let mut split_and_whole = |x: usize, y: usize| {
             let sb = Block::square(x, y, 6);
-            let whole = backend.intra_leaf_cost(&source, &sb).unwrap();
+            let whole = backend
+                .intra_leaf_cost(&nc_common::Source::from(&source), &sb)
+                .unwrap();
             let split: f32 = sb
                 .quadrants()
                 .iter()
-                .map(|child| backend.intra_leaf_cost(&source, child).unwrap())
+                .map(|child| {
+                    backend
+                        .intra_leaf_cost(&nc_common::Source::from(&source), child)
+                        .unwrap()
+                })
                 .sum();
             (split, whole)
         };

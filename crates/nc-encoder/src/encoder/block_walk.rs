@@ -20,7 +20,7 @@ use crate::refresh::{RefreshRegion, RefreshWindow};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::split_override::Opening;
 use nc_analysis::MotionAnalysis;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// How `node` is partitioned. A node across an edge of the intra-refresh
@@ -363,7 +363,7 @@ impl<B: CodecBackend> Encoder<B> {
         decision: BlockDecision,
         (pricing, unconstrained): (PricingHint, bool),
         (source, selected_ref, reference, secondary): (
-            &Picture,
+            &Source<'_>,
             Option<&Picture>,
             &Picture,
             Option<&Picture>,
@@ -413,7 +413,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(crate) fn node_trial_cost_of(
         &mut self,
         node: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f32 {
         let cost = self.backend.node_trial_cost(source, recon);

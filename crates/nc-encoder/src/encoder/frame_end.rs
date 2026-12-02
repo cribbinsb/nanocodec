@@ -6,7 +6,7 @@ use super::Encoder;
 use super::picture_coding::bit_count;
 use super::recon_analysis::reconstruction_refreshed;
 use super::staging::Padding;
-use super::staging::visible_luma;
+use super::staging::{visible_luma, visible_source_luma};
 use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
 use crate::backend::CodecBackend;
 use crate::backend::{FramePlan, FrameType};
@@ -28,7 +28,7 @@ use crate::timeline::FrameTime;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::SbSearch;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Frame-end measurements of the coded frame: the unit committed, what
@@ -40,7 +40,7 @@ impl<B: CodecBackend> Encoder<B> {
         (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
         (plan, data): (&FramePlan, &[u8]),
         analysis: Option<&FrameAnalysis>,
-        (stream_input, coded_source, recon): (Option<&Picture>, &Picture, &Picture),
+        (stream_input, coded_source, recon): (Option<&Picture>, &Source<'_>, &Picture),
     ) {
         let index = start.index;
         let FrameDecision {
@@ -150,7 +150,7 @@ impl<B: CodecBackend> Encoder<B> {
         reuse_frame: bool,
         quantizer: u32,
         analysis: Option<&nc_analysis::FrameAnalysis>,
-        (coded_source, recon): (&Picture, &Picture),
+        (coded_source, recon): (&Source<'_>, &Picture),
         data: &[u8],
     ) {
         // Frames coded coarser by design (upper layers, cadence) do not
@@ -230,7 +230,7 @@ impl<B: CodecBackend> Encoder<B> {
         index: u64,
         key: bool,
         references: &FrameReferences,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
     ) {
         if !self
             .layer
@@ -242,9 +242,10 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         }
         let size = (self.layer.width, self.layer.height);
-        let sse = self
-            .dsp
-            .sse(&visible_luma(source, size), &visible_luma(recon, size));
+        let sse = self.dsp.sse(
+            &visible_source_luma(source, size),
+            &visible_luma(recon, size),
+        );
         let error = sse as f64 / (size.0 * size.1) as f64;
         if let Some(second) = self.layer.second.as_mut() {
             second.hq_coded(references, error);

@@ -16,11 +16,12 @@
 //! largest block a read can cover (`align`): a block aligned to its own size
 //! and no larger never straddles a strip's first row or column.
 //!
-//! A source may be a *window* of rows ([`SourceInput::rows`]): it answers
-//! only for those rows, still in frame coordinates. NV12 chroma is
-//! deinterleaved one window at a time into a small buffer, never a whole
-//! frame, so a stage that reads chroma walks the frame a window (a
-//! superblock row) at a time.
+//! NV12 chroma exists only interleaved: it is deinterleaved one window of
+//! rows at a time into a small buffer ([`SourceInput::rows`]), never a
+//! whole frame, and such a chroma plane answers only for its window's rows
+//! (still in frame coordinates). A stage that reads chroma walks the frame
+//! a window (a superblock row) at a time; luma and planar chroma are read
+//! in place and answer for every row.
 //!
 //! A [`Picture`] converts for free ([`Source::from_picture`]): its planes
 //! are read whole, without strips, so code that takes a `Source` also
@@ -185,6 +186,9 @@ pub struct Source<'a> {
     planes: [SourcePlane<'a>; 3],
     format: ChromaFormat,
     visible: (usize, usize),
+    /// The picture this source reads, when it was made from one
+    /// ([`Source::picture`]).
+    picture: Option<&'a Picture>,
 }
 
 impl<'a> Source<'a> {
@@ -197,7 +201,18 @@ impl<'a> Source<'a> {
                 .map(|index| SourcePlane::whole_view(picture.plane(index).view())),
             format: picture.chroma_format(),
             visible: (picture.width(), picture.height()),
+            picture: Some(picture),
         }
+    }
+
+    /// The picture this source was made from ([`Source::from_picture`]),
+    /// `None` for a caller's frame read in place. A migration bridge: a
+    /// codec not yet reading `Source`s takes its picture at the
+    /// `CodecBackend` boundary while the engine still codes from an owned
+    /// picture; it goes once every codec reads blocks from the source.
+    #[must_use]
+    pub fn picture(&self) -> Option<&'a Picture> {
+        self.picture
     }
 
     /// Plane `index`.
@@ -216,12 +231,6 @@ impl<'a> Source<'a> {
     #[must_use]
     pub fn height(&self) -> usize {
         self.planes[0].height
-    }
-
-    /// The luma rows this source answers for (every row unless a window).
-    #[must_use]
-    pub fn rows(&self) -> Range<usize> {
-        self.planes[0].rows()
     }
 
     /// The picture's visible luma size (the caller's frame).
@@ -253,7 +262,7 @@ mod tests {
         let p = Picture::new(40, 24, 8).unwrap();
         let source = Source::from(&p);
         assert_eq!((source.width(), source.height()), (40, 24));
-        assert_eq!((source.visible_size(), source.rows()), ((40, 24), 0..24));
+        assert_eq!(source.visible_size(), (40, 24));
         for i in PlaneIndex::ALL {
             let (got, want) = (source.plane(i).view(), p.plane(i).view());
             assert_eq!(got.data().as_ptr(), want.data().as_ptr());

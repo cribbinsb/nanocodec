@@ -677,7 +677,8 @@ impl CodecBackend for Av1Backend {
         true
     }
 
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         let (above, left) = self.key_mode_context(block);
         let (cfl, _) = uv_mode_alphabet(block);
         let mode_bits = self.cdfs.kf_y_mode[above][left].bits(DC_PRED)
@@ -703,15 +704,17 @@ impl CodecBackend for Av1Backend {
         self.open_node_pricing(node);
     }
 
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
+        let source = nc_encoder::source_picture(source);
         self.node_trial_price(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
+        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -747,21 +750,23 @@ impl CodecBackend for Av1Backend {
 
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
+        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.screen_intra(source, recon, block))
     }
 
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
+        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -789,11 +794,12 @@ impl CodecBackend for Av1Backend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> bool {
+        let source = nc_encoder::source_picture(source);
         // A held reference predicts scaled, not the engine's proxy.
         if self.held_reference().is_some() {
             return false;
@@ -1128,9 +1134,10 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
+        let source = nc_encoder::source_picture(source);
         self.scratch.key_luma_ranking = None;
         if self.kind != FrameKind::Key || self.random.is_some() {
             return IntraChoice::default();
@@ -1162,10 +1169,11 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         self.active_ref = decision.reference;
         self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
@@ -1217,11 +1225,12 @@ impl CodecBackend for Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &nc_common::Source<'_>,
         primary_ref: &Picture,
         secondary_ref: &Picture,
         recon: &mut Picture,
     ) {
+        let source = nc_encoder::source_picture(source);
         self.active_ref = decision.reference;
         self.leaf_choices.begin_block();
         let block_q_idx = self.block_qindex(decision.qp_offset);
@@ -1252,7 +1261,13 @@ impl CodecBackend for Av1Backend {
         })
     }
 
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    fn filter_superblock_row(
+        &mut self,
+        source: &nc_common::Source<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
+        let source = nc_encoder::source_picture(source);
         let band = row << SUPERBLOCK_LOG2..((row + 1) << SUPERBLOCK_LOG2).min(recon.height());
         let last = band.end == recon.height();
         loopfilter::apply(
