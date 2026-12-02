@@ -49,8 +49,19 @@ const CHROMA_BORDER: usize = 8;
 
 /// Against the reconstruction, every this many frames each block row's
 /// source change is measured again ([`preanalysis::SourceChange`]): a
-/// quarter of the previous input's luma is read per frame.
+/// quarter of the previous input's luma is read per frame. A picture of
+/// fewer block rows measures each row every that many frames
+/// ([`source_change_period`]).
 const SOURCE_CHANGE_PERIOD: usize = 4;
+
+/// The source-change period of a picture of `rows` block rows:
+/// [`SOURCE_CHANGE_PERIOD`], at most one frame per row, so every frame
+/// measures a row. A phase past the last row would measure none, and an
+/// empty sample would publish a static picture as all moving (review
+/// 2026-12-02: 128x16 AV1 Medium read static shares 1, 0, 0, 1, ...).
+fn source_change_period(rows: usize) -> usize {
+    SOURCE_CHANGE_PERIOD.min(rows).max(1)
+}
 
 /// Source frames kept when matching against the reconstruction: the input
 /// being analysed and the one before (its source change,
@@ -444,7 +455,8 @@ pub struct Analyzer {
     /// they serve (`None` until a frame kept them).
     kept_rows: Option<(Plane, Option<usize>)>,
     /// Frames whose source change was measured since the grid was made:
-    /// every row has been measured once after [`SOURCE_CHANGE_PERIOD`].
+    /// every row has been measured once after its period
+    /// ([`source_change_period`]).
     source_frames: usize,
     /// Against the reconstruction: the reference's expected coding error,
     /// SAD per pixel ([`Analyzer::set_reference_error`]).
@@ -959,12 +971,13 @@ impl Analyzer {
             next.picture.width().div_ceil(preanalysis::BLOCK),
             next.picture.height().div_ceil(preanalysis::BLOCK),
         );
-        let phase = (self.serial % SOURCE_CHANGE_PERIOD as u64) as usize;
+        let period = source_change_period(rows);
+        let phase = (self.serial % period as u64) as usize;
         if against_recon && self.source_change.len() != cols * rows {
             // A new grid: nothing kept fits it.
             self.source_change = vec![0; cols * rows];
             self.source_frames = 0;
-            self.kept_rows = preanalysis::kept_rows(cols, rows, SOURCE_CHANGE_PERIOD)
+            self.kept_rows = preanalysis::kept_rows(cols, rows, period)
                 .ok()
                 .map(|plane| (plane, None));
         }
@@ -975,11 +988,11 @@ impl Analyzer {
         timed(timer, Stage::PreAnalysis, || {
             let change = kept_rows.map(|(plane, serves)| {
                 let measure = *serves == Some(phase);
-                *serves = Some((phase + 1) % SOURCE_CHANGE_PERIOD);
+                *serves = Some((phase + 1) % period);
                 preanalysis::SourceChange {
                     kept: plane,
                     sads: source_change.as_mut_slice(),
-                    period: SOURCE_CHANGE_PERIOD,
+                    period,
                     phase,
                     measure,
                 }
@@ -997,16 +1010,12 @@ impl Analyzer {
             .with_sample(frame_sample);
             if measured {
                 *source_frames += 1;
-                let sampled = preanalysis::SampledRows::from_grid(
-                    source_change,
-                    cols,
-                    SOURCE_CHANGE_PERIOD,
-                    phase,
-                );
+                let sampled =
+                    preanalysis::SampledRows::from_grid(source_change, cols, period, phase);
                 pre.static_fraction = sampled.static_fraction(source_noise);
                 pre.sampled = Some(sampled);
             }
-            if *source_frames >= SOURCE_CHANGE_PERIOD {
+            if *source_frames >= period {
                 pre.source_sads = Some(source_change.clone());
             }
             pre
