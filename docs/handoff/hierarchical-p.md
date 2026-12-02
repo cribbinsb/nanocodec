@@ -1208,11 +1208,22 @@ while the PC was loaded) and taken up with `nceval.quick --local --resume`.
 (−0.18 %) and instructions (+2.72 %) disagreed by 2.9 points (over the 2-point
 limit). Re-run locally on a quiet PC rather than a paid screen.
 
-**Open:** HEVC (re-run), VP9 and AV2 medium and their slow ends with
-`--both-param analysis.recon_reference=1`, then H.264 veryfast and the fast-end
-switch point per codec. When every codec passes, the value moves to the engine
-default (one switch, fast rungs pinned) instead of per-codec settings. VVC was
-neutral in the fast loop (−0.01) and stays off.
+**VP9 and AV2** (`--both-param analysis.recon_reference=1`, 62 clips): VP9 medium
+dJ −0.48 %, CPU +1.52 %, score −0.23 [−0.42, −0.04]; slower −0.46 %, +0.48 %,
+−0.42 [−0.57, −0.28]. AV2 medium −0.51 %, +1.17 %, −0.37 [−0.53, −0.22]; slower
+−0.41 %, +0.06 %, −0.41 [−0.57, −0.26]. All IMPROVE; landed on medium, slow and
+slower (VP9 7408bb243, fast, faster, veryfast and SVC presets pinned 0; AV2
+f934db7bb, fast and faster pinned 0).
+
+**H.264 veryfast** (62 clips): dJ −1.27 %, CPU +2.94 %, score −0.24 [−0.79, +0.36]:
+DOES NOT IMPROVE; one clip, vc1k android indoor slow-motion dark light, lost 13.0 %
+(the gate may fire on noise in dark content: not yet looked at). Veryfast stays off.
+
+**Open:** HEVC medium again on a quiet PC, then veryslow; H.264 fast (the
+fast-end switch point); then one engine default of 4 with the fast rungs pinned,
+replacing the per-codec settings. VVC was neutral in the fast loop (−0.01) and
+stays off. A local screen whose stage 2 runs past its caller's `timeout` is taken
+up with `nceval.quick --local --resume RUN` (AV2 slower, 2026-12-02).
 
 ## Next steps
 
