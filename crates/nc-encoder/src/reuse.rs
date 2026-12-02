@@ -1049,6 +1049,7 @@ mod tests {
         PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),
             static_fraction: 0.,
             mean_luma: 0.,

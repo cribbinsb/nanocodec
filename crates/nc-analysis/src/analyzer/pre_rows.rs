@@ -15,6 +15,7 @@ use crate::effort::MotionEffort;
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::Pyramid;
+use crate::reference_error::ReferenceError;
 use crate::source_change::{ChangeTurn, SourceChangeRows};
 
 /// A next frame's pre-analysis, against the reference in `reference_slot`:
@@ -123,6 +124,7 @@ impl Analyzer {
     ) {
         let dsp = &self.dsp;
         let search = self.search;
+        let error = self.recon.as_ref().and_then(|recon| recon.error_of(slot));
         let (next, prev, prev_levels) = match self.recon.as_ref() {
             Some(recon) => (
                 &mut self.frames[self.next],
@@ -151,13 +153,24 @@ impl Analyzer {
                     dsp,
                     (size, pyramid),
                     reference,
-                    (&mut run.pass, fetch, prev, change.as_mut(), copy_into),
+                    (
+                        &mut run.pass,
+                        fetch,
+                        (prev, error),
+                        change.as_mut(),
+                        copy_into,
+                    ),
                     search,
                 );
             } else {
                 let half = run.half.then(|| (pyramid.half_to_fill(), downsample));
-                run.pass
-                    .run_to(dsp, (fetch, prev, change.as_mut(), copy_into), end, half);
+                run.pass.run_to(
+                    dsp,
+                    (fetch, prev, change.as_mut(), copy_into),
+                    end,
+                    half,
+                    error,
+                );
             }
         };
         if let Some(fetch) = cur {
@@ -224,6 +237,10 @@ fn source_change(
     Some(rows?.change(turn?))
 }
 
+/// A frame's reference for pre-analysis: its picture, and against a
+/// reconstruction its measured coding error where there is one.
+type Reference<'a> = (Option<&'a Picture>, Option<&'a ReferenceError>);
+
 /// The motion search of a frame run superblock row by superblock row right
 /// behind its pre-analysis ([`Analyzer::next_frame_pre`]).
 pub(super) struct RowMotion<'a> {
@@ -244,10 +261,10 @@ impl RowMotion<'_> {
         dsp: &Dsp,
         (size, pyramid): ((usize, usize), &mut Pyramid),
         reference: (&Picture, &Pyramid),
-        (pass, cur, prev, mut change, mut copy_into): (
+        (pass, cur, (prev, error), mut change, mut copy_into): (
             &mut preanalysis::PrePass,
             &mut SourceFetch<'_>,
-            Option<&Picture>,
+            Reference<'_>,
             Option<&mut preanalysis::SourceChange<'_>>,
             Option<&mut Picture>,
         ),
@@ -266,6 +283,7 @@ impl RowMotion<'_> {
                 (cur, prev, change.as_deref_mut(), copy_into.as_deref_mut()),
                 sb_rows * SB / preanalysis::BLOCK,
                 Some((pyramid.half_to_fill(), downsample)),
+                error,
             );
             pyramid.build_band(dsp, (sb_rows * SB).min(height), config.hme_level1);
             let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);

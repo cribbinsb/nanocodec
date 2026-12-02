@@ -306,11 +306,12 @@ impl<B: CodecBackend> Encoder<B> {
         let error = self
             .observes_frame_distortion()
             .then(|| LumaError::new((self.layer.coded_width, self.layer.coded_height)));
+        let reference_error = self.reference_error_pass(plan);
         let mut filter = FilterPass::new(
             &self.backend,
             plan,
             self.layer.coded_height,
-            (self.frame_reconstruction_unread, error),
+            (self.frame_reconstruction_unread, error, reference_error),
         );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision
@@ -538,7 +539,9 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), frame_source, recon);
+        let measured = filter.finish((&mut self.backend, &self.dsp), frame_source, recon);
+        self.coded_luma_mse = measured.luma_mse;
+        self.reference_errors.coded(measured.reference_error);
         Ok(self.backend.end_frame())
     }
 

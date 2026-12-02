@@ -823,6 +823,7 @@ mod tests {
             &PreAnalysis {
                 source_sads: None,
                 sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -856,6 +857,7 @@ mod tests {
             &PreAnalysis {
                 source_sads: None,
                 sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -889,6 +891,7 @@ mod tests {
             &PreAnalysis {
                 source_sads: None,
                 sampled: None,
+                corrected_sads: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
                 mean_luma: 0.,
@@ -914,6 +917,7 @@ mod tests {
         let pre = PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks: Grid::from_cells(
                 2,
                 1,
@@ -1034,6 +1038,7 @@ mod tests {
         let pre = PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
             mean_luma: 128.,

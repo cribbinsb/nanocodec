@@ -259,6 +259,7 @@ mod tests {
         PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks,
             static_fraction: 0.0,
             mean_luma: 0.0,

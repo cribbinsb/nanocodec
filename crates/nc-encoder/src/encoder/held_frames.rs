@@ -206,11 +206,12 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
+        let reference_error = self.reference_error_pass(plan);
         let mut filter = FilterPass::new(
             &self.backend,
             plan,
             self.layer.coded_height,
-            (self.unseen_frames(), None),
+            (self.unseen_frames(), None, reference_error),
         );
         let reach = self.superblock_reach();
         // As `code_picture`: the whole input once where every fetch is it.
@@ -236,7 +237,9 @@ impl<B: CodecBackend> Encoder<B> {
             }
             filter.row_coded((&mut self.backend, &self.dsp), (source, recon), y);
         }
-        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), source, recon);
+        let measured = filter.finish((&mut self.backend, &self.dsp), source, recon);
+        self.coded_luma_mse = measured.luma_mse;
+        self.reference_errors.coded(measured.reference_error);
         self.backend.end_frame()
     }
 

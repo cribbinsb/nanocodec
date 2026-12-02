@@ -415,6 +415,7 @@ mod tests {
         let pre = PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             mean_luma: 128.,

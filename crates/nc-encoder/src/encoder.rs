@@ -455,6 +455,9 @@ pub struct Encoder<B: CodecBackend> {
     spatial: Option<Box<SpatialSession>>,
     /// The analysis settings against the reconstruction.
     recon: recon_analysis::ReconSettings,
+    /// The coded frame's measured error, for an analyzer matching against
+    /// reconstructions.
+    reference_errors: recon_analysis::ReferenceErrors,
 }
 
 /// A frame past staging that will be coded: neither held nor dropped

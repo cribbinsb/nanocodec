@@ -13,9 +13,15 @@
 //!   frame was coded at (the last key or high-quality step until a slot's
 //!   frame is known); the per-block readers fitted on source matches take
 //!   it out (`MotionAnalysis::scene_blocks`).
+//! - **Measured reference error** ([`ReferenceErrors`]): each reference's
+//!   coding error per 8x8 block, measured as it is coded
+//!   (`reference_error.rs`) and handed to the analyzer with the slots it
+//!   refreshes, which gives every block's zero-vector change with its
+//!   reference's error taken out (`PreAnalysis::corrected_sad`).
 
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::reference_error::ReferenceError;
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures,
     ReferenceSource, SlotMask,
@@ -27,6 +33,7 @@ use crate::decision::{AnalysisSads, PRE_ANALYSIS_BLOCK_LOG2, is_square_leaf, lea
 use crate::params::{AnalysisParams, DecisionParams};
 use crate::partition::Block;
 use crate::quality_cap::residual_sigma;
+use crate::reference_error::ErrorPass;
 use crate::references::ReferencePool;
 use crate::structure::MAX_TEMPORAL_LAYERS;
 
@@ -200,13 +207,52 @@ pub(crate) fn hold_compares_sads(analyzer: &Analyzer, link: FrameLink) -> bool {
     analyzer.references_last(link) && analyzer.reference_source() == ReferenceSource::Source
 }
 
-/// Tell `analyzer` the pool refreshed the slots in `refresh` with the frame
-/// just coded (its reconstruction pyramids follow them).
-pub(crate) fn reconstruction_refreshed(
-    analyzer: Option<&mut Analyzer>,
-    refresh: nc_analysis::SlotMask,
-) {
-    if let Some(analyzer) = analyzer {
-        analyzer.reconstruction_refreshed(refresh);
+/// The measured coding error of the frame being coded, on its way to the
+/// analyzer, and a grid to measure the next into (no allocation per frame).
+#[derive(Debug, Default)]
+pub(crate) struct ReferenceErrors {
+    /// The last coding's grid, until the reference update takes it.
+    measured: Option<ReferenceError>,
+    /// A grid no reconstruction needs any more.
+    spare: Option<ReferenceError>,
+}
+
+impl ReferenceErrors {
+    /// The measurement of a frame about to be coded into the slots of
+    /// `refresh` at `coded` luma samples, when `analyzer` matches against
+    /// reconstructions of `size`; `None` for a frame no slot takes (nothing
+    /// is analysed against it) and against the source.
+    pub(crate) fn begin(
+        &mut self,
+        analyzer: Option<&Analyzer>,
+        refresh: SlotMask,
+        (size, coded): ((usize, usize), (usize, usize)),
+    ) -> Option<ErrorPass> {
+        self.measured = None;
+        let analyzer = analyzer
+            .filter(|a| a.reference_source() == ReferenceSource::Reconstruction)
+            .filter(|_| !refresh.is_empty())?;
+        let grid = self
+            .spare
+            .take()
+            .filter(|grid| grid.fits(size.0, size.1))
+            .unwrap_or_else(|| ReferenceError::new(size.0, size.1));
+        Some(ErrorPass::new(grid, coded, analyzer.stat_rows()))
+    }
+
+    /// The coding finished with `measured` (`None`: nothing was asked for).
+    pub(crate) fn coded(&mut self, measured: Option<ReferenceError>) {
+        self.measured = measured;
+    }
+
+    /// Tell `analyzer` the pool refreshed the slots in `refresh` with the
+    /// frame just coded: its reconstruction's pyramid and measured error
+    /// follow them.
+    pub(crate) fn refreshed(&mut self, analyzer: Option<&mut Analyzer>, refresh: SlotMask) {
+        let measured = self.measured.take();
+        if let Some(analyzer) = analyzer {
+            let spare = analyzer.reconstruction_refreshed_with(refresh, measured);
+            self.spare = spare.or(self.spare.take());
+        }
     }
 }

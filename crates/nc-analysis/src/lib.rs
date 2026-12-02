@@ -40,6 +40,7 @@ pub mod net_inputs;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod reference_error;
 pub mod row_sample;
 mod source_change;
 pub mod still;

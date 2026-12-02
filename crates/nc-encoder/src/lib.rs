@@ -110,6 +110,7 @@ mod rate_control;
 mod rate_trim;
 mod rate_window;
 mod rd_refine;
+mod reference_error;
 mod references;
 mod refinement_gain;
 mod refresh;

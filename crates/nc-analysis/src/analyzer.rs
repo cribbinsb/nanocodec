@@ -34,6 +34,7 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::{Downsample, Pyramid};
+use crate::reference_error::ReferenceError;
 use crate::row_sample::RowSample;
 use crate::source_change::SourceChangeRows;
 use crate::still::{StillConfig, StillMap, StillTracker};
@@ -186,6 +187,9 @@ struct ReconLevels {
     /// The analysed frame (its serial) whose reconstruction each pyramid
     /// stands for.
     frames: Vec<u64>,
+    /// That reconstruction's measured coding error, where the encoder
+    /// gave one ([`Analyzer::reconstruction_refreshed_with`]).
+    errors: Vec<Option<ReferenceError>>,
 }
 
 impl ReconLevels {
@@ -199,6 +203,7 @@ impl ReconLevels {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             frames: vec![0; pyramids.len()],
+            errors: vec![None; pyramids.len()],
             pyramids,
             slots: [None; MAX_REFERENCE_SLOTS],
         })
@@ -229,6 +234,11 @@ impl ReconLevels {
     /// The frame whose reconstruction `slot` holds, if any.
     fn frame_of(&self, slot: usize) -> Option<u64> {
         self.slots[slot].map(|i| self.frames[i])
+    }
+
+    /// The measured coding error of `slot`'s reconstruction, if any.
+    fn error_of(&self, slot: usize) -> Option<&ReferenceError> {
+        self.slots[slot].and_then(|i| self.errors[i].as_ref())
     }
 
     /// Build the levels of `slot`'s reconstruction `picture` (its visible
@@ -505,6 +515,12 @@ impl Analyzer {
         }
     }
 
+    /// Which rows pre-analysis' statistics read ([`Analyzer::set_sampling`]).
+    #[must_use]
+    pub fn stat_rows(&self) -> preanalysis::StatRows {
+        self.stat_rows
+    }
+
     /// What each frame is matched against.
     #[must_use]
     pub fn reference_source(&self) -> ReferenceSource {
@@ -520,20 +536,60 @@ impl Analyzer {
     /// scene cut's included). Nothing to do against the source, whose slots
     /// follow each frame's [`FrameLink`].
     pub fn reconstruction_refreshed(&mut self, refresh: SlotMask) {
+        self.reconstruction_refreshed_with(refresh, None);
+    }
+
+    /// [`Analyzer::reconstruction_refreshed`] with the reconstruction's
+    /// measured coding error (`reference_error.rs`), which follows it into
+    /// the slots. Returns a grid no slot's reconstruction needs any more
+    /// (the one replaced, or `error` itself where nothing was refreshed or
+    /// it does not fit the picture), for the encoder to measure the next
+    /// into.
+    pub fn reconstruction_refreshed_with(
+        &mut self,
+        refresh: SlotMask,
+        error: Option<ReferenceError>,
+    ) -> Option<ReferenceError> {
         let serial = self.serial;
+        let picture = &self.frames[self.current].picture;
+        let size = (picture.width(), picture.height());
         let Some(recon) = self.recon.as_mut() else {
-            return;
+            return error;
         };
         // The coded frame's own levels, built from its input in its
         // pre-analysis pass, become the slot's coarse levels: no pass reads
         // the reconstruction to build them. Levels the frame did not build
         // are built from the reconstruction if a search needs them.
-        if let Some(index) = recon.refresh(refresh, serial) {
-            std::mem::swap(
-                &mut recon.pyramids[index],
-                &mut self.frames[self.current].pyramid,
-            );
-        }
+        let Some(index) = recon.refresh(refresh, serial) else {
+            return error;
+        };
+        std::mem::swap(
+            &mut recon.pyramids[index],
+            &mut self.frames[self.current].pyramid,
+        );
+        let (fitting, spare) = match error {
+            Some(error) if error.fits(size.0, size.1) => (Some(error), None),
+            other => (None, other),
+        };
+        recon.errors[index] = fitting;
+        // The reconstructions no slot holds any more give up their grids.
+        let slots = recon.slots;
+        let freed = recon
+            .errors
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| !slots.contains(&Some(*i)))
+            .filter_map(|(_, error)| error.take())
+            .last();
+        freed.or(spare)
+    }
+
+    /// The measured coding error of the reconstruction in `slot`
+    /// (`reference_error.rs`): `None` against the source, before the slot is
+    /// refreshed, and where the encoder measured none.
+    #[must_use]
+    pub fn reference_error(&self, slot: usize) -> Option<&ReferenceError> {
+        self.recon.as_ref().and_then(|recon| recon.error_of(slot))
     }
 
     /// Set how much the motion search does (default: SVT M12's search).

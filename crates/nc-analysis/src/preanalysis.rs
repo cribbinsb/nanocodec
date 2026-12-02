@@ -46,6 +46,7 @@ use crate::pyramid::Downsample;
 
 use crate::grid::Grid;
 use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
+use crate::reference_error::ReferenceError;
 use crate::row_sample::RowSample;
 
 /// Edge of an analysis block, in luma samples.
@@ -128,6 +129,11 @@ pub struct PreAnalysis {
     /// scene-cut cost, temporal noise) read them. `None` against a source
     /// frame or when no row was measured.
     pub sampled: Option<SampledRows>,
+    /// Each block's zero-vector SAD less its reference's measured coding
+    /// error ([`PreAnalysis::corrected_sad`]), raster order on the `blocks`
+    /// grid; `None` where the reference has no measured error (a source
+    /// frame, no reference).
+    pub corrected_sads: Option<Vec<u16>>,
 }
 
 /// A block of [`PreAnalysis::source_sads`] whose row has not been measured
@@ -225,6 +231,34 @@ impl PreAnalysis {
         match &self.source_sads {
             Some(sads) => sads.get(cell).copied().filter(|&sad| sad != UNMEASURED),
             None => self.blocks.cells()[cell].sad_prev(),
+        }
+    }
+
+    /// Block `cell`'s zero-vector SAD against the reference as it was
+    /// measured (raster index on the `blocks` grid): against a
+    /// reconstruction it holds the reference's coding error, and is the
+    /// block's real zero-vector luma residual (even rows doubled under
+    /// [`StatRows::Even`]). `None` without a reference or outside the grid.
+    #[must_use]
+    pub fn reference_sad(&self, cell: usize) -> Option<u16> {
+        self.blocks.cells().get(cell)?.sad_prev()
+    }
+
+    /// Block `cell`'s zero-vector change as the scene has it: against a
+    /// reconstruction whose coding error was measured
+    /// (`reference_error.rs`), `SAD(input, reconstruction) - E` floored at
+    /// 0, quarter by quarter: a lower bound of the block's change against
+    /// the reference's own source, 0 where it did not change. Against a
+    /// source frame (or an unmeasured reconstruction) the SAD itself.
+    /// `None` without a reference or outside the grid.
+    #[must_use]
+    pub fn corrected_sad(&self, cell: usize) -> Option<u16> {
+        match &self.corrected_sads {
+            Some(corrected) => {
+                self.reference_sad(cell)?;
+                corrected.get(cell).copied()
+            }
+            None => self.reference_sad(cell),
         }
     }
 
@@ -572,6 +606,7 @@ pub fn analyze(
         (&mut fetch, prev, source_change.as_mut(), None),
         rows,
         half,
+        None,
     );
     pass.finish(&mut fetch, source_change.as_mut())
 }
@@ -668,7 +703,10 @@ impl PrePass {
     /// downscaling each luma block row into `half_level` while it is in cache
     /// (as [`analyze`]). When `copy_into` is `Some`, each strip's visible
     /// samples are copied into it while they are hot in cache (for the
-    /// retained reference on the source-analysis path).
+    /// retained reference on the source-analysis path). `error`: the
+    /// measured coding error of `prev`, a reconstruction
+    /// (`reference_error.rs`), the same at every step of a pass; the rows
+    /// measured then fill [`PreAnalysis::corrected_sad`].
     pub fn run_to(
         &mut self,
         dsp: &Dsp,
@@ -680,8 +718,13 @@ impl PrePass {
         ),
         end: usize,
         mut half_level: Option<(&mut Plane, Downsample)>,
+        error: Option<&ReferenceError>,
     ) {
         let cols = self.analysis.blocks.cols();
+        let error = error.filter(|e| prev.is_some() && e.cols() == cols && e.rows() == self.rows());
+        if error.is_some() && self.analysis.corrected_sads.is_none() {
+            self.analysis.corrected_sads = Some(vec![0; cols * self.rows()]);
+        }
         let strips = self.rows().div_ceil(CHROMA_PAIR);
         let last = end.div_ceil(CHROMA_PAIR).min(strips);
         if let Some(dst) = copy_into.as_deref_mut()
@@ -720,7 +763,7 @@ impl PrePass {
                     &source
                         .plane(PlaneIndex::Y)
                         .block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK),
-                    prev,
+                    (prev, error),
                     strip,
                     source_change.as_deref_mut(),
                     half_level.as_mut(),
@@ -731,7 +774,7 @@ impl PrePass {
                 self.run_strip_rows(
                     dsp,
                     &luma_strip,
-                    prev,
+                    (prev, error),
                     strip,
                     source_change.as_deref_mut(),
                     half_level.as_mut(),
@@ -759,7 +802,7 @@ impl PrePass {
         &mut self,
         dsp: &Dsp,
         luma_strip: &PlaneView<'_>,
-        prev: Option<&Picture>,
+        (prev, error): (Option<&Picture>, Option<&ReferenceError>),
         strip: usize,
         mut source_change: Option<&mut SourceChange<'_>>,
         mut half_level: Option<&mut (&mut Plane, Downsample)>,
@@ -801,6 +844,13 @@ impl PrePass {
                     dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
                 }
                 StatRows::Even => spread_luma_halves(&self.luma_halves, half, &mut self.quads),
+            }
+            if let (Some(error), Some(corrected)) = (error, self.analysis.corrected_sads.as_mut()) {
+                correct_row(
+                    &self.quads,
+                    error.row(row),
+                    &mut corrected[row * cols..(row + 1) * cols],
+                );
             }
             let totals = dsp.analysis_stats_row(
                 &self.moments,
@@ -881,7 +931,23 @@ impl PrePass {
         if let Some(change) = source_change {
             change.finish(cur, rows, cols, self.height);
         }
-        whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
+        PreAnalysis {
+            corrected_sads: self.analysis.corrected_sads,
+            ..whole_frame(self.analysis.blocks, self.static_count, self.luma_sum)
+        }
+    }
+}
+
+/// A block row's zero-vector SADs (`quads`, against a reconstruction) less
+/// its reference's coding error over the same quarters, each floored at 0
+/// ([`PreAnalysis::corrected_sad`]). A block's sum fits u16 as its SAD does.
+fn correct_row(quads: &[[u16; 4]], error: &[[u16; 4]], corrected: &mut [u16]) {
+    for ((out, sad), error) in corrected.iter_mut().zip(quads).zip(error) {
+        *out = sad
+            .iter()
+            .zip(error)
+            .map(|(&sad, &error)| sad.saturating_sub(error))
+            .sum();
     }
 }
 
@@ -898,6 +964,7 @@ fn whole_frame(blocks: Grid<BlockStats>, static_count: usize, luma_sum: u64) -> 
         sample: RowSample::ALL,
         source_sads: None,
         sampled: None,
+        corrected_sads: None,
     }
 }
 
@@ -984,7 +1051,7 @@ fn even_rows_source<'a>(
 /// (`[left, right]` of the first block row, then of the second): each half
 /// doubled as two quadrants, the other two empty, so their sum is the block
 /// SAD estimate and their maximum the quarter estimate (module docs).
-fn spread_luma_halves(halves: &[[u16; 4]], half: usize, quads: &mut [[u16; 4]]) {
+pub(crate) fn spread_luma_halves(halves: &[[u16; 4]], half: usize, quads: &mut [[u16; 4]]) {
     for (out, h) in quads.iter_mut().zip(halves) {
         let (left, right) = (h[CHROMA_PAIR * half], h[CHROMA_PAIR * half + 1]);
         *out = [EVEN_ROW_SAD_SCALE * left, EVEN_ROW_SAD_SCALE * right, 0, 0];
@@ -1252,6 +1319,7 @@ mod tests {
         let flat = |cols, rows| PreAnalysis {
             source_sads: None,
             sampled: None,
+            corrected_sads: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
             mean_luma: 0.,

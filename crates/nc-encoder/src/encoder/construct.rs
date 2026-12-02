@@ -233,6 +233,7 @@ impl<B: CodecBackend> Encoder<B> {
             recon: super::recon_analysis::ReconSettings::new(&AnalysisParams::from_overrides(
                 &config.params,
             )),
+            reference_errors: super::recon_analysis::ReferenceErrors::default(),
             config,
             backend,
             layer,
