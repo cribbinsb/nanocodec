@@ -1078,7 +1078,6 @@ impl CodecBackend for Av1Backend {
         self.restoration.chosen = None;
         let deferred = self.cdef_frame.per_superblock || self.restoration.frame;
         self.writer.restart(deferred, self.adapts_cdfs());
-        self.grids.mode_info.clear();
         self.grids
             .cdef_map
             .start_frame(self.grids.mode_info.mi_cols, self.grids.mode_info.mi_rows);
@@ -1090,6 +1089,14 @@ impl CodecBackend for Av1Backend {
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.delta_q.start_superblock();
+        // No information crosses frames: the superblock's mode info starts
+        // reset (`ModeInfoGrid::clear_rect`). Blocks read only cells of
+        // superblocks begun before them.
+        let (mi_col, mi_row) = (x >> MI_LOG2, y >> MI_LOG2);
+        let side = 1 << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
+        self.grids
+            .mode_info
+            .clear_rect(mi_row..mi_row + side, mi_col..mi_col + side);
         // Restoration units precede the partition (AV1 §5.11.57) but are
         // chosen after CDEF: keep their place.
         if self.restoration.frame {
