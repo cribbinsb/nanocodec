@@ -244,6 +244,7 @@ impl<B: CodecBackend> Encoder<B> {
             source_buffers: nc_common::SourceBuffers::new(),
             reconstruction_read: true,
             frame_reconstruction_unread: false,
+            frame_disposable: false,
             intra_map: None,
             structure,
             caller_temporal_layers,

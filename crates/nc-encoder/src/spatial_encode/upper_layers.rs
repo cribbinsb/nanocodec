@@ -280,6 +280,10 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_params(index, &layer_plan.references, (role, rc_key), analysis);
         self.gate_enhancement_intra(layer_plan, &mut decision_params);
         self.frame_decision_params = decision_params;
+        // Spatial layers measure every layer frame's distortion, disposable
+        // or not: their streams were not screened with the disposable
+        // frames left out (`Encoder::observes_frame_distortion`).
+        self.frame_disposable = false;
         let layer_ctx = self.prepare_spatial_backend(
             layer_plan,
             key_unit,

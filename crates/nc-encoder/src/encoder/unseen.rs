@@ -54,16 +54,15 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Whether anything in the engine reads the reconstruction of a
     /// `frame_type` frame no later frame references, once it is coded: the
-    /// frame distortion rate control or inheritance observe (not on a frame
-    /// with a possible-intra map, [`Self::observes_frame_distortion`]), the
     /// adaptive resolution's evidence, the label dump, or partition trials.
-    /// (Its reuse term, second-reference quality and analysis on the
-    /// reconstruction read reference pictures only.)
+    /// (Rate control and inheritance observe no such frame's distortion,
+    /// [`Self::observes_frame_distortion`]; its reuse term, second-reference
+    /// quality and analysis on the reconstruction read reference pictures
+    /// only.)
     pub(super) fn reads_frame_reconstruction(&self, frame_type: FrameType) -> bool {
         B::NODE_TRIALS
             || self.repeating
             || self.labels.is_some()
-            || self.observes_frame_distortion()
             || (frame_type == FrameType::Inter
                 && self
                     .resolution
@@ -86,13 +85,14 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Whether the luma distortion of the frame being coded feeds
     /// inheritance or rate control (its key-quality and refinement models).
-    /// A frame with a possible-intra map (`decision.intra_map_lambdas`, the
-    /// frames nothing references) feeds neither: its reconstruction may be
-    /// left out, and the models then learn from the frames later frames
-    /// predict from. Measuring it costs a whole-frame luma SSE (1 % of
-    /// H.264 faster's instructions, jaad 720p, every frame).
+    /// A disposable frame (no slot keeps it) feeds neither, whether or not
+    /// the caller reads the reconstruction: the models learn from the frames
+    /// later frames predict from, so a disposable frame's filters and
+    /// reconstruction may be left out unread without moving the stream.
+    /// Measuring it costs a whole-frame luma SSE (1 % of H.264 faster's
+    /// instructions, jaad 720p, every frame).
     pub(super) fn observes_frame_distortion(&self) -> bool {
-        self.intra_map.is_none()
+        !self.frame_disposable
             && (self.layer.inheritance.is_some()
                 || self
                     .layer

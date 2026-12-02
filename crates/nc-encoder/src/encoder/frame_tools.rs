@@ -89,6 +89,7 @@ impl<B: CodecBackend> Encoder<B> {
                 IntraMap::from_motion(motion?, cells)
             })
             .flatten();
+        self.frame_disposable = references.refresh.is_empty();
         self.frame_reconstruction_unread = self.unseen_frames()
             && references.refresh.is_empty()
             && !self.reads_frame_reconstruction(frame_type);

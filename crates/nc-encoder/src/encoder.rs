@@ -269,6 +269,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The frame is unseen and the engine reads none of its
     /// reconstruction (`Encoder::reads_frame_reconstruction`).
     frame_reconstruction_unread: bool,
+    /// The frame is disposable: no slot keeps it, so its luma error feeds
+    /// no distortion reader (`Encoder::observes_frame_distortion`).
+    frame_disposable: bool,
     /// The frame's possible-intra map (`decision.intra_map_lambdas`), on
     /// frames no later frame references.
     intra_map: Option<crate::intra_map::IntraMap>,

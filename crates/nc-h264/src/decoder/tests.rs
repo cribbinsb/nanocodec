@@ -1129,16 +1129,15 @@ fn bursting(width: usize, height: usize, frame: usize) -> Picture {
     p
 }
 #[test]
-fn unseen_frames_whose_distortion_is_measured_are_filtered() {
-    // Rate control observes each frame's luma distortion (its key-quality
+fn unseen_frames_under_rate_control_skip_their_filters() {
+    // Rate control observes frames' luma distortion (its key-quality
     // model): measured on the unfiltered picture of an unread frame it
     // differed from the read one's and moved later quantizers (H.264 medium,
     // crowd 720p, 450 kbps, two layers: QP 44 against 43 at frame 88, Astra
-    // review 2026-12-02). Such a frame is read, so it is filtered.
-    assert_eq!(
-        unread_path_frames_left_unfiltered(&[], Some(UNREAD_PATH_BITRATE)),
-        0
-    );
+    // review 2026-12-02). Disposable frames now feed no distortion reader in
+    // either mode, so the streams are equal and their filters still skip.
+    let unfiltered = unread_path_frames_left_unfiltered(&[], Some(UNREAD_PATH_BITRATE));
+    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
 }
 /// The rate (bits/s) the unread-path tests code under rate control at.
 const UNREAD_PATH_BITRATE: u64 = 200_000;
