@@ -1067,6 +1067,75 @@ The run records and per-frame results are in `~/nanocodec-data/work/astra-leaf-m
 Prototypes: early CABAC trial `15d9f3a8e`, narrow side rows `c744a07f2`, and
 mixed-motion expansion `6e19a9a22`.
 
+### Leaf motion and L1T2 against flat with no QP cadence (leaf-me, 2026-12-02)
+
+Build `251538da7`, H.264 medium, CBR, forced structures (`layers.adaptive=0`).
+"Flat" here means `layers.count=1 rate.cadence_period=1 rate.cadence_startup_period=1`:
+one quantizer level for every P frame. Medium ships `layers.count=3`, so a flat
+base must set `layers.count=1` explicitly. Without it the base is forced L1T3.
+
+**Leaf motion (wildtrack_cam1 and vidyo4, 300 kbps, frames 30–62).** Used
+`--label-dump` leaf vectors and modes, the analysis field (`sb/block_mv`) and each
+arm's `--display-recon`. On the most-changed tenth of 16×16 blocks, a ±8 whole-sample
+search against the decoded reference served as the oracle. The leaf's *search* is not
+the defect:
+
+- The analysis field lands within one sample of the oracle equally often in both
+  structures: 0.74 for the leaf and 0.73 for flat on Wildtrack, and 0.64 against
+  0.62 on Vidyo4. The field slope against the oracle in x is also the same: 0.35
+  against 0.39, and 0.49 against 0.51. No vector is mis-scaled for distance.
+- Both encoders miss **vertical** motion. Regressing the chosen y on the oracle y
+  on Wildtrack gives 0.11 for the leaf and 0.16 for flat. The oracle vectors on the
+  people near the camera are (1..3, 7..8). The analysis centres each 64×64
+  superblock on one HME vector (±16 vertical at quarter resolution, set by the
+  background) and refines it by only ±1 row. This is a shared engine limit, not
+  a leaf one.
+- Flat hides the same misses with residual bits. At equal prediction quality the
+  leaf's error is larger because its quantizer is coarser. Over frames 30–63 the
+  average quantizer was 47.7 for leaves, 40.9 for base frames and 41.4 for flat on
+  Wildtrack, and 44.0, 37.9 and 38.4 on Vidyo4. That is the 0.5 CBR step ratio,
+  6 QP. Base frames take 1,874 bytes each against 225 for a leaf on Wildtrack
+  (flat: about 960). T0 predicts from two frames back, so it costs about twice as
+  much as a flat P at nearly the same quantizer.
+- Restoring the four `nonbase.*` settings to their base values reduced the leaf's
+  extra active-block MSE by 15% on Wildtrack (67.8 to 57.3) and 30% on Vidyo4 (13.5
+  to 9.4). Halving the leaf decision λ (`nonbase.decision.lambda_scale=0.5`) did
+  not change which vectors it chose.
+- A smaller gap loses on the full score. With 12 fast-loop clips and forced L1T2
+  as base, `layers.cbr_base_step_ratio_two` 0.63 scored +1.40 on medium and +1.44
+  on veryfast. A ratio of 0.71 scored +3.23 and +2.86. dJ was worse in every case,
+  so the leaves' VMAF loss is the price of a gap that pays overall.
+
+**Rate control on static clips.** Fast loop, 12 clips, L1T2 against flat with no
+cadence:
+
+| L1T2 arm | dJ | instructions | static clips dJ (chirla, aboda, chad, school) |
+|---|---:|---:|---|
+| no cadence anywhere | −1.83 % | −18.3 % | −7.7, −5.9, −0.4, −13.8 |
+| shipped fixed L1T2 (base cadence on T0) | **−5.31 %** | **−21.2 %** | −11.3, −11.7, −10.7, −23.5 |
+| same, both sides `rate.key_cap_buffer_first=0.3 rate.key_still_boost=0` | −6.86 % | −22.4 % | −15.0, −14.0, −10.3, −27.0 |
+| no cadence, smaller first key | −2.84 % | −19.2 % | −6.2, −6.4, −1.6, −17.9 |
+
+Under CBR the static clips now gain the most: 11–24% with the shipped fixed L1T2,
+plus 28–38% fewer instructions. The 0.6–4% figure in "Layered rate control fixes"
+predates `layers.base_cadence` and used two-point PSNR BD. The fast-motion clips
+lose: vc1k fastmotion +6.4%, bodycam +4.1% and lowlight +2.1%. Adaptive keeps
+those flat.
+
+**The first key's head start.** The owner's hypothesis is supported in part. On
+both sides, a smaller first key (cap 0.3 of the buffer, no still boost) widens
+L1T2's lead by 1.0 to 1.6 points: up to 3.7 on chirla and 5 on drone c001.
+Long windows widen the no-cadence L1T2 lead from −1.83% at 150 frames to
+−3.26% at 600 frames with one key every 150, and −4.85% at 900 frames with one
+every 300. Instructions fell by 19% in both long windows. Examples:
+meva_hospital −10.9%, otw_homes_00168 −18.4% and chad_1 −5.1% at 1/300. In both
+windows the first key took a median 0.38 of the 1 s buffer. As frames get further
+from the first key, its large size helps flat less, and layering gains.
+
+Records: `~/nanocodec-data/work/leaf-me/` (the results JSON files and the
+per-block dumps `*-lay.json`). Per-block analysis scripts: `py/mvdiag.py` and
+`py/summ.py`.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
