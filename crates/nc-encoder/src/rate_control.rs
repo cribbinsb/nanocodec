@@ -795,6 +795,11 @@ pub(crate) struct RateController {
     seed: u32,
     /// Complexity hint of each model slot's last update (scene detection).
     model_hint: [f64; MODEL_CLASSES],
+    /// Each model slot's hint, smoothed as its model is (`None` before its
+    /// first update): a role's frames may read a different hint than the
+    /// frame being planned, and its model predicts from its own
+    /// ([`RateController::role_hint_ratio`]).
+    role_hint: [Option<f64>; MODEL_CLASSES],
     /// `rate.scene_hint_ratio`.
     scene_hint_ratio: f64,
     /// Key-frame bits model, then one inter model per cadence role (or per
@@ -1055,6 +1060,7 @@ impl RateController {
             model: [None; MODEL_CLASSES],
             relearn: [false; MODEL_CLASSES],
             model_hint: [1.; MODEL_CLASSES],
+            role_hint: [None; MODEL_CLASSES],
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: rate_cadence(params, &calibration),
             first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
@@ -1203,6 +1209,7 @@ impl RateController {
         self.strict_occupancy = self.strict_occupancy.min(s.capacity);
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
             self.model = [None; MODEL_CLASSES];
+            self.role_hint = [None; MODEL_CLASSES];
         }
         // Keep the first key's scale while applying a changed boost.
         let boost_change = config.keyframe_boost / self.settings.config.keyframe_boost;

@@ -328,13 +328,23 @@ fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
     assert!((rate / 500_000. - 1.).abs() < 0.12, "{rate}");
     assert!(r.stats().buffer_fullness.is_finite());
 }
+/// Frames between hint swings in [`levels_under_alternating_hints`]: not a
+/// divisor or multiple of the cadence period (4), so every cadence role
+/// sees both hints. A swing in step with the roles is not noise: each
+/// role's model learns its own frames' hint and plans from it.
+const HINT_SWING_PERIOD: u64 = 3;
 /// Inter levels of 120 frames whose hint alternates by `swing` around
-/// HINT, each frame coding exactly as busy as its hint says.
+/// HINT (every [`HINT_SWING_PERIOD`] frames), each frame coding exactly as
+/// busy as its hint says.
 fn levels_under_alternating_hints(weight: f32, swing: f64) -> Vec<u32> {
     let mut r = controller_with(500_000, &[("rate.level_hint_weight", weight)]);
     (0..120)
         .map(|i| {
-            let multiplier = if i % 2 == 0 { swing } else { 1. / swing };
+            let multiplier = if (i / HINT_SWING_PERIOD).is_multiple_of(2) {
+                swing
+            } else {
+                1. / swing
+            };
             let hint = Complexity {
                 temporal: HINT.temporal * multiplier,
                 ..HINT

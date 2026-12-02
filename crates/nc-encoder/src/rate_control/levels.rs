@@ -46,18 +46,20 @@ impl RateController {
 
     /// Inter level step that spends `budget` per frame on average over one
     /// cadence cycle (or mini-GOP of a layered structure):
-    /// `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
-    /// A role not yet observed borrows the mean of the observed roles.
-    /// `distance`: frames since the last key (which cadence cycle applies).
+    /// `Σ_roles m_r·h·k_r / (s·ratio_r)^e = n·budget`, solved for `s`,
+    /// where `k_r` is role `r`'s hint against the planned frame's role's
+    /// ([`Self::role_hint_ratio`]). A role not yet observed borrows the mean
+    /// of the observed roles. `distance`: frames since the last key (which
+    /// cadence cycle applies); `slot`: the planned frame's model slot.
     pub(super) fn inter_level_step(
         &self,
         hint: f64,
         budget: f64,
         strength: f64,
-        layer: LayerPosition,
+        (layer, slot): (LayerPosition, usize),
         distance: u64,
     ) -> Option<f64> {
-        let roles = self.cycle_roles(strength, layer, distance)?;
+        let roles = self.cycle_roles(strength, layer, distance, slot)?;
         let exponent = self.settings.config.rate_exponent;
         let frames = roles.len() as f64;
         let weighted: f64 = roles
@@ -68,7 +70,24 @@ impl RateController {
         Some((weighted * hint / (frames * budget)).powf(1. / exponent))
     }
 
-    /// The per-role bits models and step ratios of the cadence cycle (or
+    /// How much role `class`'s frames read in hint against the frames of
+    /// `slot` (smoothed, as the models are): each role's model is learnt
+    /// against its own frames' hints, so planning with `slot`'s hint scales
+    /// it by this. 1 until both have been seen. Without it a role whose
+    /// frames read a different hint was mispredicted by that ratio (AV1
+    /// medium with analysis on the reconstruction and the coding error taken
+    /// out of the hint: refresh frames read 1.8x the quiet frames' hint,
+    /// were planned 15-30 % short of their bits, and the debt left the
+    /// stream 8 % under its target).
+    fn role_hint_ratio(&self, class: usize, slot: usize) -> f64 {
+        match (self.role_hint[class], self.role_hint[slot]) {
+            (Some(role), Some(planned)) if class != slot => role / planned,
+            _ => 1.,
+        }
+    }
+
+    /// The per-role bits models (each scaled by [`Self::role_hint_ratio`])
+    /// and step ratios of the cadence cycle (or
     /// layered mini-GOP) holding the frame `distance` frames after the key;
     /// a role not yet observed borrows the mean of the observed roles.
     fn cycle_roles(
@@ -76,6 +95,7 @@ impl RateController {
         strength: f64,
         layer: LayerPosition,
         distance: u64,
+        slot: usize,
     ) -> Option<Vec<(f64, f64)>> {
         if layer.is_flat() && self.cadence.is_flat() {
             return self.model[INTER_MODEL].map(|m| vec![(m, 1.)]);
@@ -90,7 +110,9 @@ impl RateController {
         }
         let fallback = observed.iter().sum::<f64>() / observed.len() as f64;
         let role = |role: CadenceRole, offset: f64| {
-            let model = self.model[INTER_MODEL + role.index()].unwrap_or(fallback);
+            let class = INTER_MODEL + role.index();
+            let model =
+                self.model[class].map_or(fallback, |m| m * self.role_hint_ratio(class, slot));
             (model, step_ratio(offset))
         };
         Some(if layer.is_flat() {

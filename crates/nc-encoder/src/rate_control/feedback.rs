@@ -151,6 +151,9 @@ impl RateController {
         }
         self.model[class] =
             Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
+        self.role_hint[class] = Some(self.role_hint[class].map_or(self.last_hint, |old| {
+            old * (1. - weight) + self.last_hint * weight
+        }));
         self.model_hint[class] = self.last_hint;
     }
 
