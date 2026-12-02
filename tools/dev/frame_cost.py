@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -236,14 +237,40 @@ def find_clip(spec: str, clip_root: Path | None = None) -> ClipInfo:
     return clip
 
 
-def target_kbps(clip, rung: int | None, kbps: int | None) -> int:
-    """The clip's rate at a 720p30 ladder rung, or an explicit rate; never above the cap."""
-    rate = kbps or rate_ladder.scaled_kbps(rung or DEFAULT_RUNG, clip.width, clip.height,
+def planned_kbps(clip, rung: int | None, kbps: int | None) -> int:
+    """The clip's rate at a 720p30 ladder rung, or an explicit rate (not yet checked)."""
+    return kbps or rate_ladder.scaled_kbps(rung or DEFAULT_RUNG, clip.width, clip.height,
                                            clip.fps)
-    if not rate_ladder.allowed(rate, clip.source_kbps):
-        raise SystemExit(f"{clip.name}: {rate} kbps is above half its source rate "
-                         f"({clip.source_kbps:.0f} kbps)")
-    return rate
+
+
+def cap_problem(clip, rate: int) -> str | None:
+    """Why `rate` may not be coded from `clip` (over the 50 % source cap), or None."""
+    if rate_ladder.allowed(rate, clip.source_kbps):
+        return None
+    return (f"{clip.name}: {rate} kbps is above half its source rate "
+            f"({clip.source_kbps:.0f} kbps)")
+
+
+def input_problems(arms: list["Arm"], clips: list) -> list[str]:
+    """Every missing input an encode needs, found before any encode starts: the benchmark's
+    command record, each arm's binary and each clip's raw file (a repo copy without the
+    record otherwise fails every encode)."""
+    problems = []
+    if not fairness.RECORD.is_file():
+        problems.append(f"no benchmark command record {fairness.RECORD} (nceval.fairness)")
+    for arm in arms:
+        if not (arm.binary.is_file() and os.access(arm.binary, os.X_OK)):
+            problems.append(f"arm {arm.name}: {arm.binary} is not an executable file")
+    for clip in clips:
+        if not Path(clip.yuv).is_file():
+            problems.append(f"{clip.name}: no raw file {clip.yuv}")
+    return problems
+
+
+def refuse(problems: list[str]) -> None:
+    """Stop before launch, naming every problem at once."""
+    if problems:
+        raise SystemExit("refused before launch:\n  - " + "\n  - ".join(problems))
 
 
 def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
@@ -261,8 +288,9 @@ def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
     return argv + (["--rate-log", str(rate_log)] if rate_log else [])
 
 
-def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool) -> dict:
-    """Run one arm under callgrind, cutting a dump after every frame; summarise it."""
+def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int) -> dict:
+    """Run one arm under callgrind, cutting a dump after every frame; summarise it. An arm
+    that logged other than `frames` frames is an error, never a partial result."""
     work = out / arm.name
     work.mkdir(parents=True, exist_ok=True)
     tool = ["valgrind", "--tool=callgrind", f"--dump-after={BOUNDARY}", "--dump-instr=no",
@@ -274,6 +302,8 @@ def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool) -> dict:
     if done.returncode:
         raise SystemExit(f"{arm.name}: callgrind run failed:\n{done.stderr[-1500:]}")
     rows = read_rate_log(work / "rate.csv")
+    if len(rows) != frames:
+        raise SystemExit(f"{arm.name}: the encoder logged {len(rows)} frames, not {frames}")
     dumps = sorted(work.glob("cg.out.*"), key=lambda p: int(p.suffix[1:]))
     if len(dumps) < len(rows):
         raise SystemExit(f"{arm.name}: {len(dumps)} per-frame dumps for {len(rows)} frames: "
@@ -361,10 +391,7 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
              f"at {data['kbps']} kbps, the benchmark's CBR command (nceval.fairness)"
              + (f" + {' '.join(data['params'])}" if data["params"] else "")]
     if len(arms) > 1:
-        same = len({a["stream_sha256"] for a in arms}) == 1
-        lines.append("streams: IDENTICAL (the difference is pure CPU)" if same else
-                     "streams: DIFFER (different frames coded: read costs with the bytes "
-                     "and quality change)")
+        lines.append(identity_line(arms, data["frames"]))
     means = {a["arm"]: class_means(a, skip) for a in arms}
     base = arms[0]["arm"]
     lines.append(f"\nper frame, mean Ir (frame 0 = key + start-up; inter frames before {skip} "
@@ -393,7 +420,7 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
     tables = {a["arm"]: attribution(a, cls, by) for a in arms}
     unknown = sum(v for n, v in tables[base].items() if n.startswith("???"))
     if by != "fn" and unknown > UNKNOWN_SOURCE_SHARE * max(sum(tables[base].values()), 1):
-        lines.append(f"\nnote: most cost has no source line: the binary has no debug info; "
+        lines.append("\nnote: most cost has no source line: the binary has no debug info; "
                      "build `--profile profiling` for --by file or line")
     names = {n for t in tables.values() for n in t if not pattern or pattern.search(n)}
     lines.append(f"\n{cls} frames: self Ir per frame by {by}"
@@ -409,6 +436,18 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
             lines.append(f"  {diff[n]:+14,.0f} {tables[base].get(n, 0):14,.0f} "
                          f"{tables[other].get(n, 0):14,.0f}  {n[:130]}")
     return "\n".join(lines)
+
+
+def identity_line(arms: list[dict], frames: int) -> str:
+    """The stream verdict: IDENTICAL only when every arm has a stream and all its frames."""
+    missing = [a["arm"] for a in arms
+               if not a.get("stream_sha256") or len(a.get("frames", [])) != frames]
+    if missing:
+        return f"streams: NO VERDICT (no complete result for {missing})"
+    if len({a["stream_sha256"] for a in arms}) == 1:
+        return "streams: IDENTICAL (the difference is pure CPU)"
+    return ("streams: DIFFER (different frames coded: read costs with the bytes and quality "
+            "change)")
 
 
 def class_order(cls: str) -> tuple[int, str]:
@@ -470,7 +509,8 @@ def run(a) -> None:
         return  # the box printed the report; `report DIR` prints it again here
     if a.frames > clip.frames:
         raise SystemExit(f"{clip.name} has {clip.frames} frames, not {a.frames}")
-    kbps = target_kbps(clip, a.rung, a.kbps)
+    kbps = planned_kbps(clip, a.rung, a.kbps)
+    refuse([p for p in [cap_problem(clip, kbps), *input_problems(a.arm, [clip])] if p])
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     jobs = []
@@ -480,7 +520,9 @@ def run(a) -> None:
                                out / arm.name / "stream.bin", out / arm.name / "rate.csv")
         jobs.append((arm, argv_arm))
     with ThreadPoolExecutor(len(jobs)) as pool:
-        results = list(pool.map(lambda j: run_arm(j[0], j[1], out, a.cache_sim), jobs))
+        # map re-raises an arm's error here (after the other arm ends): never a partial run.
+        results = list(pool.map(lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames),
+                                jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}

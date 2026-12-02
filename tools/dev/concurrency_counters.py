@@ -21,7 +21,13 @@ Method:
     tools/dev/frame_cost.py), the clip's ladder rate (nceval.rate_ladder), plus `--param` and
     each arm's parameters.
   - **Stream identity:** every encode's stream is hashed; the report says whether the arms'
-    streams are IDENTICAL per clip (the difference is pure CPU) or DIFFER.
+    streams are IDENTICAL per clip (the difference is pure CPU) or DIFFER; with a clip
+    missing on any arm it gives no verdict.
+  - **No partial runs:** every input (the benchmark's command record, the binaries, the
+    clips' raw files and their rates against the 50 % source cap) and the plan's coverage of
+    every clip on every arm are checked before the first encode; any encode's error stops
+    the run. Each round's slots start together and the report states the peak number of
+    encodes that actually ran at once per round; a round below `--concurrency` stops it.
   - **Linux (PC, Jetson, AWS):** user-space counts of the whole encode from the kernel's
     perf_event_open (tools/dev/jperf.py `measure`: no perf binary or root needed, paranoid
     <= 2), each encode pinned to its `--cores` slot. Events per machine:
@@ -83,6 +89,8 @@ ZEN3_DEFAULT = ("cycles", "instructions", "l2_dc_miss", "l2pf_l3hit", "l2pf_l3mi
 GENERIC_EVENTS = {"cycles": jperf.CYCLES, "instructions": jperf.INSTRUCTIONS}
 #: macOS: what proc_pid_rusage gives (box.darwin_reap).
 DARWIN_EVENTS = ("cycles", "instructions")
+#: How long a round's slots wait for each other to start together.
+BARRIER_TIMEOUT_S = 60
 #: The PC's timing cores and their SMT siblings (docs/PROCEDURES.md "Measure speed").
 PC_TIMING_CPUS = {14, 15, 30, 31}
 LABEL_LINUX = ("hardware counters, user space, whole encode (perf_event_open), each encode "
@@ -155,6 +163,74 @@ def plan_rounds(arms: list[str], clips: list[str], rounds: int, concurrency: int
     return out
 
 
+def uncovered_clips(clips: list[str], rounds: int, concurrency: int) -> list[str]:
+    """Clips the round plan never codes (too few rounds x slots for the clips given)."""
+    coded = {clips[(i + r) % len(clips)] for r in range(rounds) for i in range(concurrency)}
+    return [c for c in clips if c not in coded]
+
+
+def preflight(arms: list, clips: dict, a) -> dict[str, int]:
+    """{clip: kbps}, after checking everything an encode needs; stops naming every problem
+    (a clip over the source cap or a missing file would otherwise fail inside a worker)."""
+    problems = frame_cost.input_problems(arms, list(clips.values()))
+    rates = {}
+    for clip in clips.values():
+        if a.frames > clip.frames:
+            problems.append(f"{clip.name} has {clip.frames} frames, not {a.frames}")
+        rates[clip.name] = frame_cost.planned_kbps(clip, a.rung, a.kbps)
+        cap = frame_cost.cap_problem(clip, rates[clip.name])
+        if cap:
+            problems.append(cap)
+    missed = uncovered_clips(list(clips), a.rounds, a.concurrency)
+    if missed:
+        problems.append(f"{a.rounds} rounds of {a.concurrency} slots never code {missed}: "
+                        "give more --rounds or --concurrency, or fewer --clips")
+    frame_cost.refuse(problems)
+    return rates
+
+
+def peak_overlap(intervals: list[tuple[float, float]]) -> int:
+    """The most (start, end) intervals open at one instant (an end before a start at a tie)."""
+    edges = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals])
+    peak = running = 0
+    for _, step in edges:
+        running += step
+        peak = max(peak, running)
+    return peak
+
+
+def run_round(jobs: list[tuple[int, str, list[str], Path]], measure) -> tuple[list[dict], int]:
+    """Run one round's encodes at once: [(slot, clip, argv, stream)] -> (records in slot
+    order, peak encodes running at once). `measure(slot, argv)` gives one encode's counts.
+    Any slot's error stops the run, never a round with a slot missing."""
+    start = threading.Barrier(len(jobs))
+    got: dict[int, dict] = {}
+    errors: list[str] = []
+
+    def one(slot: int, clip: str, argv: list[str], stream: Path) -> None:
+        try:
+            start.wait(timeout=BARRIER_TIMEOUT_S)
+            began = time.perf_counter()
+            counts = measure(slot, argv)
+            ended = time.perf_counter()
+            got[slot] = {"slot": slot, "clip": clip, **counts, "span": (began, ended),
+                         "stream_sha256": hashlib.sha256(stream.read_bytes()).hexdigest()}
+        except BaseException as error:  # reported below, after every slot ends
+            start.abort()
+            errors.append(f"slot {slot} ({clip}): {type(error).__name__}: {error}")
+
+    threads = [threading.Thread(target=one, args=job) for job in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors or len(got) != len(jobs):
+        raise SystemExit("encode failed, run stopped:\n  " + "\n  ".join(
+            errors or [f"{len(jobs) - len(got)} slots gave no result"]))
+    spans = [got[s].pop("span") for s in sorted(got)]
+    return [got[s] for s in sorted(got)], peak_overlap(spans)
+
+
 def summarise(records: list[dict], base: str, events: list[str], frames: int) -> dict:
     """{arm: {event: {"per_frame": mean over clips of the clip's median / frames,
     "change_pct": mean over clips of median ratio to the base, - 1}}}."""
@@ -180,12 +256,33 @@ def summarise(records: list[dict], base: str, events: list[str], frames: int) ->
     return out
 
 
-def identity(records: list[dict]) -> dict[str, bool]:
-    """{clip: whether every arm coded it to the same stream}."""
-    hashes: dict[str, set[str]] = {}
-    for r in records:
-        hashes.setdefault(r["clip"], set()).add(r["stream_sha256"])
-    return {clip: len(h) == 1 for clip, h in hashes.items()}
+def identity(records: list[dict], arms: list[str], clips: list[str]) -> dict[str, bool | None]:
+    """{clip: whether every arm coded it to the same stream}; None when some arm has no
+    stream of the clip (no verdict)."""
+    out: dict[str, bool | None] = {}
+    for clip in clips:
+        mine = [r for r in records if r["clip"] == clip]
+        if {r["arm"] for r in mine} != set(arms):
+            out[clip] = None
+        else:
+            out[clip] = len({r["stream_sha256"] for r in mine}) == 1
+    return out
+
+
+def identity_line(same: dict[str, bool | None]) -> str:
+    """IDENTICAL only when every clip has a result on every arm and all agree."""
+    missing = sorted(c for c, s in same.items() if s is None)
+    if missing or not same:
+        return f"streams: NO VERDICT (no result on every arm for {missing or 'any clip'})"
+    differ = sorted(c for c, s in same.items() if not s)
+    if differ:
+        return f"streams: DIFFER on {differ}"
+    return "streams: IDENTICAL on every clip (the difference is pure CPU)"
+
+
+def short_rounds(rounds: list[dict], concurrency: int) -> list[dict]:
+    """The rounds whose encodes ran fewer than `concurrency` at once."""
+    return [r for r in rounds if r["peak_concurrent"] < concurrency]
 
 
 def format_report(result: dict) -> str:
@@ -196,11 +293,13 @@ def format_report(result: dict) -> str:
              + f", {result['rounds']} rounds, arms interleaved",
              f"encode: {result['codec']}@{result['preset']} {result['frames']} frames, the "
              "benchmark's CBR command (nceval.fairness)"]
-    same = result["identical"]
+    peaks = [r["peak_concurrent"] for r in result["round_log"]]
+    lines.append(f"achieved: peak concurrent encodes per round {peaks} (requested "
+                 f"{result['concurrency']})"
+                 + ("" if not short_rounds(result["round_log"], result["concurrency"])
+                    else ": BELOW the request"))
     if len(result["arms"]) > 1:
-        lines.append("streams: IDENTICAL on every clip (the difference is pure CPU)"
-                     if all(same.values()) else
-                     f"streams: DIFFER on {sorted(c for c, s in same.items() if not s)}")
+        lines.append(identity_line(result["identical"]))
     lines.append("per frame: mean over clips of each clip's median; change: mean over clips "
                  f"of the median ratio to {result['base']}")
     for arm, row in result["summary"].items():
@@ -246,9 +345,6 @@ def main(argv: list[str] | None = None) -> None:
         p.error("arm names must differ")
     clips = {c.name: c for c in (frame_cost.find_clip(s, a.clip_root)
                                  for s in a.clips.split(","))}
-    for clip in clips.values():
-        if a.frames > clip.frames:
-            p.error(f"{clip.name} has {clip.frames} frames, not {a.frames}")
     cores: list[int] = []
     if DARWIN:
         events = list(DARWIN_EVENTS)
@@ -262,38 +358,33 @@ def main(argv: list[str] | None = None) -> None:
             p.error(f"--cores lists {len(cores)} cores for {a.concurrency} slots")
         if machine_events() is ZEN3_EVENTS and PC_TIMING_CPUS & set(cores):
             p.error(f"cores {sorted(PC_TIMING_CPUS & set(cores))} are the PC's timing cores")
+    rates = preflight(a.arm, clips, a)
+
+    def measure(slot: int, argv: list[str]) -> dict:
+        return measure_darwin(argv) if DARWIN else measure_linux(argv, cores[slot], table)
+
     records: list[dict] = []
+    round_log: list[dict] = []
     with tempdirs.temp_dir("concurrency") as scratch:
         for r, arm_name, slots in plan_rounds(list(arms), list(clips), a.rounds,
                                               a.concurrency):
             arm = arms[arm_name]
-            got: dict[int, dict] = {}
-            errors: list[BaseException] = []
-
-            def one(slot: int, clip_name: str) -> None:
-                clip = clips[clip_name]
-                out = Path(scratch) / f"{arm_name}.{slot}.bin"
-                kbps = frame_cost.target_kbps(clip, a.rung, a.kbps)
-                argv = frame_cost.encode_argv(arm, a.codec, a.preset, clip, a.frames, kbps,
-                                              a.param, out)
-                try:
-                    counts = (measure_darwin(argv) if DARWIN
-                              else measure_linux(argv, cores[slot], table))
-                    counts["stream_sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
-                    got[slot] = {"round": r, "arm": arm_name, "slot": slot, "clip": clip_name,
-                                 **counts}
-                except BaseException as error:  # raised below, after every slot ends
-                    errors.append(error)
-
-            threads = [threading.Thread(target=one, args=s) for s in slots]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-            if errors:
-                raise SystemExit(f"round {r} {arm_name}: {errors[0]}")
-            records += [got[s] for s in sorted(got)]
-            print(f"round {r} {arm_name}: {len(got)} encodes", flush=True)
+            jobs = []
+            for slot, clip_name in slots:
+                stream = Path(scratch) / f"{arm_name}.{slot}.bin"
+                jobs.append((slot, clip_name, frame_cost.encode_argv(
+                    arm, a.codec, a.preset, clips[clip_name], a.frames, rates[clip_name],
+                    a.param, stream), stream))
+            got, peak = run_round(jobs, measure)
+            records += [{"round": r, "arm": arm_name, **g} for g in got]
+            round_log.append({"round": r, "arm": arm_name, "encodes": len(got),
+                              "peak_concurrent": peak})
+            print(f"round {r} {arm_name}: {len(got)} encodes, {peak} at once at peak",
+                  flush=True)
+            if peak < a.concurrency:
+                raise SystemExit(f"round {r} {arm_name}: only {peak} of {a.concurrency} "
+                                 "encodes ran at once: the run does not measure the load "
+                                 "asked for (encodes too short, or the machine too busy)")
     base = a.arm[0].name
     result = {"tool": "tools/dev/concurrency_counters.py",
               "label": LABEL_DARWIN if DARWIN else LABEL_LINUX,
@@ -301,11 +392,14 @@ def main(argv: list[str] | None = None) -> None:
               "preset": a.preset, "frames": a.frames, "params": a.param,
               "concurrency": a.concurrency, "cores": cores, "rounds": a.rounds,
               "events": events, "base": base, "arms": list(arms),
-              "identical": identity(records),
+              "round_log": round_log,
+              "identical": identity(records, list(arms), list(clips)),
               "summary": summarise(records, base, events, a.frames), "records": records}
     print(format_report(result))
     if a.json:
         a.json.write_text(json.dumps(result, indent=1) + "\n")
+    if None in result["identical"].values():
+        raise SystemExit("no stream verdict: a clip has no result on some arm")
 
 
 if __name__ == "__main__":

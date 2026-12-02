@@ -88,8 +88,26 @@ def test_encode_argv_is_the_benchmark_command_plus_params():
 
 
 def test_rate_above_the_source_cap_is_refused():
-    with pytest.raises(SystemExit, match="half its source"):
-        frame_cost.target_kbps(clip(), None, 2000)
+    assert "half its source" in frame_cost.cap_problem(clip(), 2000)
+    assert frame_cost.cap_problem(clip(), 1500) is None
+
+
+def test_missing_inputs_are_named_before_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(frame_cost.fairness, "RECORD", tmp_path / "benchmark-fairness.toml")
+    arm = frame_cost.Arm("base", tmp_path / "nanocodec", [])
+    problems = frame_cost.input_problems([arm], [clip()])
+    assert len(problems) == 3                           # the record, the binary, the clip
+    assert "benchmark command record" in problems[0]
+    with pytest.raises(SystemExit, match="refused before launch"):
+        frame_cost.refuse(problems)
+    frame_cost.refuse([])                               # nothing wrong: no stop
+
+
+def test_identity_needs_every_arm_complete():
+    base, cand = result("base", 90, "s"), result("cand", 90, "s")
+    assert "IDENTICAL" in frame_cost.identity_line([base, cand], 4)
+    assert "NO VERDICT" in frame_cost.identity_line([base, cand], 5)     # frames missing
+    assert "NO VERDICT" in frame_cost.identity_line([base, {**cand, "stream_sha256": ""}], 4)
 
 
 def test_arm_parse():
