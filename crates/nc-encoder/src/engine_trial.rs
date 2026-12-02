@@ -1,6 +1,5 @@
 //! The engine's own state that a trial coding must undo with the codec's:
-//! the RD partition search's node trials (`rd_split.rs`) and in-frame rate
-//! control's superblock wind-back (`Encoder::code_picture`).
+//! the RD partition search's node trials (`rd_split.rs`).
 //!
 //! Why one place: every `Encoder` field that coding a leaf changes is a
 //! record of that coding, and a discarded coding must leave none of it
@@ -30,8 +29,7 @@ pub(super) struct EngineMark {
     block_offsets: usize,
     in_frame_offsets: usize,
     /// The label dump's leaf and superblock records (`labels.rs`), while it
-    /// is on. Node trials open no superblock; a wind-back drops the one it
-    /// opened.
+    /// is on. Node trials open no superblock.
     label_leaves: usize,
     label_superblocks: usize,
     reuse: Option<usize>,

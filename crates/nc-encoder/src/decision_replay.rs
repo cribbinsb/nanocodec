@@ -223,18 +223,11 @@ impl<C: Copy> DecisionReplay<C> {
         std::mem::take(&mut self.previous)
     }
 
-    /// Superblock `index` starts (again, after an in-frame wind-back:
-    /// its earlier steps are dropped).
+    /// Superblock `index` starts.
     pub fn begin_superblock(&mut self, index: usize) {
-        if !self.recording {
-            return;
+        if self.recording {
+            self.open = Some((index, self.current.steps.len() as u32));
         }
-        let start = match self.open {
-            Some((open, start)) if open == index => start,
-            _ => self.current.steps.len() as u32,
-        };
-        self.current.steps.truncate(start as usize);
-        self.open = Some((index, start));
     }
 
     /// The open superblock is coded.
@@ -569,19 +562,6 @@ mod tests {
         replay.end_superblock();
         replay.begin_coding((true, false), 4);
         assert_eq!(replay.take_previous().superblock(0), None);
-    }
-
-    #[test]
-    fn a_wound_back_superblock_keeps_only_its_last_coding() {
-        let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding((true, false), 4);
-        replay.begin_superblock(0);
-        replay.push(leaf(0));
-        replay.begin_superblock(0);
-        replay.push(leaf(8));
-        replay.end_superblock();
-        replay.begin_coding((true, true), 4);
-        assert_eq!(replay.take_previous().superblock(0), Some(&[leaf(8)][..]));
     }
 
     #[test]
