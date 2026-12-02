@@ -17,6 +17,10 @@
 //!   order, shared with its reference buffers, of either sample type.
 //! - [`RawFrame`]: borrowed camera frames (I420, YV12, NV12) with any
 //!   stride, the encoder's input for frames it does not own.
+//! - [`Source`] / [`SourceInput`]: the picture being coded, read in place
+//!   from the caller's frame (or a [`Picture`]), with small edge strips
+//!   where reads overhang it and NV12 chroma converted a window of rows at
+//!   a time.
 //! - [`yuv`]: raw I420 file reading and writing (16-bit little-endian
 //!   output for deep pictures).
 //! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
@@ -59,6 +63,7 @@ mod recycle;
 mod rng;
 mod sample;
 mod shown;
+mod source;
 #[cfg(feature = "analysis")]
 pub mod stream_stats;
 mod view;
@@ -77,4 +82,5 @@ pub use recycle::PictureRecycler;
 pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
+pub use source::{DeinterleaveFn, Source, SourceBuffers, SourceInput, SourcePlane};
 pub use view::{PlaneView, PlaneViewMut, copy_row};
