@@ -7,8 +7,6 @@
 //!   libvpx's variance AQ; the idea, not their code). The term is
 //!   `strength * (log2(variance) - mean log2 variance of the frame)`, finer
 //!   where flatter than average.
-//! - **Persistence** (`persist.strength`, `persistence.rs`): blocks whose
-//!   content later frames predict well get finer, unpredictable ones coarser.
 //! - **Reuse** (`persist.reuse`, `reuse.rs`): still blocks whose measured
 //!   reconstruction fell below their long-run quality are refined, at the
 //!   step their reuse warrants. Its offsets follow from λ and are not
@@ -20,7 +18,7 @@
 //!   bounded by the ladder).
 //!
 //! The analysis already has every 8x8 block's sum of squared deviations
-//! and motion error, so no pixel pass is added. Cell offsets are pooled per
+//! so no pixel pass is added. Cell offsets are pooled per
 //! aligned square of the codec's quantizer granularity
 //! (`CodecBackend::BLOCK_QP_LOG2`), so every leaf inside one shares its
 //! offset and rate control budgets the offsets the codec can code, then
@@ -35,7 +33,6 @@ use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
 use crate::layer_propagation::{LayerFrame, LayerPropagation};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
-use crate::persistence::PersistenceTracker;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
 
 /// Side of a pre-analysis cell (8x8 luma).
@@ -93,7 +90,6 @@ pub(crate) struct BlockAq {
     /// codes only a few distinct offsets per frame
     /// (`CodecBackend::BLOCK_QP_OFFSETS`), else `None`.
     offset_step: Option<f64>,
-    persistence: Option<PersistenceTracker>,
     /// The layer propagation term (`layers.propagation`), if on.
     propagation: Option<LayerPropagation>,
     /// Grid (QP units) the propagation term is rounded to, 0 for none.
@@ -127,17 +123,15 @@ impl BlockAq {
     pub fn new(overrides: &ParamOverrides, unit_log2: u8, max_offsets: usize) -> Option<Self> {
         let params = RateParams::from_overrides(overrides);
         let persist = PersistParams::from_overrides(overrides);
-        let persistence = PersistenceTracker::new(&persist);
         let reuse = persist.reuse >= 0.5;
         let layers = LayerParams::from_overrides(overrides);
         let propagation = LayerPropagation::new(&layers);
-        let any = params.aq_strength > 0. || persistence.is_some() || propagation.is_some();
+        let any = params.aq_strength > 0. || propagation.is_some();
         (any || reuse).then(|| Self {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
             unit_log2,
             offset_step: heuristic_offset_step(params.aq_max_offset, max_offsets),
-            persistence,
             propagation,
             propagation_grid: f64::from(layers.propagation_grid),
             cols: 0,
@@ -165,15 +159,9 @@ impl BlockAq {
         }
     }
 
-    /// Measure the frame from its analysis: `motion` is `None` on frames
-    /// without a motion search (key frames, the first frame); `reuse` is
-    /// the reuse term's offset of every cell (`reuse.rs`), if it is on.
-    pub fn plan(
-        &mut self,
-        pre: &PreAnalysis,
-        motion: Option<&MotionAnalysis>,
-        reuse: Option<&[f64]>,
-    ) {
+    /// Measure the frame from its pre-analysis; `reuse` is the reuse
+    /// term's offset of every cell (`reuse.rs`), if it is on.
+    pub fn plan(&mut self, pre: &PreAnalysis, reuse: Option<&[f64]>) {
         self.cols = pre.blocks.cols();
         let reuse = reuse.filter(|r| r.iter().any(|&offset| offset != 0.));
         let cells = pre.blocks.cells().len();
@@ -182,7 +170,7 @@ impl BlockAq {
             .as_ref()
             .and_then(LayerPropagation::offsets)
             .filter(|l| l.len() == cells && l.iter().any(|&offset| offset != 0.));
-        let heuristic = self.strength > 0. || self.persistence.is_some() || layer.is_some();
+        let heuristic = self.strength > 0. || layer.is_some();
         if !heuristic && reuse.is_none() {
             // Nothing to plan (most frames with only the reuse term on):
             // the frame codes as without block AQ.
@@ -217,10 +205,6 @@ impl BlockAq {
             }
         } else {
             self.offset.resize(pre.blocks.cells().len(), 0.);
-        }
-        if let Some(persistence) = self.persistence.as_mut() {
-            persistence.observe(motion, pre);
-            persistence.add_offsets(self.cols, &mut self.offset);
         }
         self.reuse_offset.clear();
         match reuse.filter(|r| r.len() == self.offset.len()) {
@@ -273,15 +257,12 @@ impl BlockAq {
     /// step: with only a few distinct offsets per frame its values are
     /// rounded to `offset_step`, and when its largest possible magnitude
     /// (`strength` x [`LOG2_VARIANCE_SPAN`]; pooling only averages them) is
-    /// under half a step, every cell rounds to 0, as if it were off. Only
-    /// when no persistence offset is added before the rounding. (VP9 Fast's
+    /// under half a step, every cell rounds to 0, as if it were off. (VP9 Fast's
     /// `rate.aq_strength` is 0.0003: its per-cell `log2` cost ~1 % of the
     /// rung's instructions for offsets that were always 0.)
     fn variance_rounds_away(&self) -> bool {
-        self.persistence.is_none()
-            && self
-                .offset_step
-                .is_some_and(|step| self.strength * LOG2_VARIANCE_SPAN < step / 2.)
+        self.offset_step
+            .is_some_and(|step| self.strength * LOG2_VARIANCE_SPAN < step / 2.)
     }
 
     /// Plan a frame whose only offsets are the reuse term's `reuse`: a few
@@ -664,7 +645,7 @@ impl BlockAq {
     /// Whether the reuse term is the only term (its offsets are planned
     /// sparsely, and the frame's total weight is set from outside).
     pub fn reuse_only(&self) -> bool {
-        self.strength == 0. && self.persistence.is_none()
+        self.strength == 0.
     }
 
     /// Expected bits weight of the whole frame (every cell's).
@@ -830,7 +811,6 @@ mod tests {
                 sample: nc_analysis::RowSample::ALL,
             },
             None,
-            None,
         );
         let block = |x| Block::square(x, 0, 3);
         assert!((aq.offset_qp(&block(0)) + 3.).abs() < 1e-9);
@@ -863,7 +843,6 @@ mod tests {
                 static_fraction: 0.,
                 sample: nc_analysis::RowSample::ALL,
             },
-            None,
             None,
         );
         let step = 8. / 3.;
@@ -898,7 +877,6 @@ mod tests {
                 sample: nc_analysis::RowSample::ALL,
             },
             None,
-            None,
         );
         let leaf = |x, y| aq.offset_qp(&Block::square(x, y, 3));
         let square = aq.offset_qp(&Block::square(0, 0, 4));
@@ -931,11 +909,11 @@ mod tests {
             sample: nc_analysis::RowSample::ALL,
         };
         // Frame 1: reuse sets a non-zero offset on cell 0.
-        aq.plan(&pre, None, Some(&[-8.0, 0.0]));
+        aq.plan(&pre, Some(&[-8.0, 0.0]));
         assert!(aq.active());
         assert!((aq.offset_qp(&Block::square(0, 0, 3)) + 8.0).abs() < 1e-6);
         // Frame 2: no reuse offsets -> AQ becomes inactive, leaving stale array behind.
-        aq.plan(&pre, None, None);
+        aq.plan(&pre, None);
         assert!(!aq.active());
         // R2 adds zero-centered deltas on frame 2; stale -8.0 must not reappear.
         let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
@@ -992,7 +970,7 @@ mod tests {
         let (_, f1) = half_moving_frames();
         let motion = f1.motion.as_ref().unwrap();
         // Nothing planned (no heuristic term, no reuse offset): no weights held.
-        aq.plan(&f1.pre, Some(motion), None);
+        aq.plan(&f1.pre, None);
         assert!(!aq.active());
         aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
         assert!(aq.active());
@@ -1001,7 +979,7 @@ mod tests {
         }
         // First-key refinement: its total weight is the frame's, not an earlier one's.
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        aq.plan(&f1.pre, Some(motion), None);
+        aq.plan(&f1.pre, None);
         let plan = FirstKeyRefine {
             refine_qp: 6.0,
             from: 0.5,
@@ -1044,7 +1022,7 @@ mod tests {
             static_fraction: 1.,
             sample: nc_analysis::RowSample::ALL,
         };
-        aq.plan(&pre, None, Some(&[-4.0, 4.0, -4.0, 4.0]));
+        aq.plan(&pre, Some(&[-4.0, 4.0, -4.0, 4.0]));
         assert!(!aq.active());
         assert_eq!(aq.offset_cells().count(), 0);
     }

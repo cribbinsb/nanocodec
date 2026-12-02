@@ -173,14 +173,11 @@ impl StillParams {
 }
 
 param_group! {
-    /// The persistence term of block AQ (`persistence.rs`, `aq.rs`): finer
-    /// quantizers where past frames predict a block well, so it is coded
-    /// well once and then copied, coarser where nothing predicts it. Only
-    /// backends with block-level QP use it; rate control budgets the
-    /// offsets with the variance term's.
+    /// The reuse term of block AQ (`reuse.rs`, `aq.rs`): still blocks are
+    /// refined at the step their measured reuse warrants. Only backends
+    /// with block-level QP use it; rate control budgets the offsets with
+    /// the variance term's.
     pub struct PersistParams ("persist") {
-        strength: 0.0, [0.0, 3.0],
-            "QP units per octave of a block's average motion-search error away from the frame's mean (0 = off): higher moves more bits from unpredictable to predictable blocks",
         reuse: 1.0, [0.0, 1.0],
             "1 quantizes still blocks at the step their measured reuse warrants (lambda / (1 + reuse)) whenever their reconstruction is worse than that step delivers (`reuse.rs`): 0 is off",
         // Found by `static_recovery` with a stronger cadence
@@ -198,8 +195,6 @@ param_group! {
             "the reuse term on keys: 1 codes each still block at the step that keeps its quality (planned against the inter level), 0 codes keys at their own quantizer, 2 does the first unless rate control's allowance bounds the key (its bits are fixed, so the offsets would coarsen the rest)",
         reuse_level_price: 0.0, [0.0, 1.0],
             "1 prices a still block's refinement against the inter level on every frame: on a frame the QP cadence codes coarser (a leaf) the block gets that much more offset, so a recovery does not depend on the role of the frame it falls on; 0 prices it against the frame's own quantizer",
-        memory: 0.75, [0.0, 0.95],
-            "weight of the history in each block's moving-average motion error, per frame: higher reacts slower and flickers less",
     }
 }
 

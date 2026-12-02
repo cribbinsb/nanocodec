@@ -96,7 +96,6 @@ pub mod params;
 mod partition;
 mod partition_plan;
 mod period_ledger;
-mod persistence;
 mod planned_dead_zone;
 mod pre_tx_skip;
 mod presets;

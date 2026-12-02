@@ -102,7 +102,7 @@ impl<B: CodecBackend> Encoder<B> {
                     pre: &analysis.pre,
                     motion,
                 });
-                aq.plan(&analysis.pre, motion, offsets);
+                aq.plan(&analysis.pre, offsets);
                 if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.
                 {
                     aq.apply_periodic_key_aq(

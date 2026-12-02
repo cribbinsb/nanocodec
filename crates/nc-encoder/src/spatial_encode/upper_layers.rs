@@ -238,7 +238,7 @@ impl<B: CodecBackend> Encoder<B> {
         let still = analysis.filter(|_| motion.is_some()).map(|a| &a.still);
 
         let (reuse_frame, key_reuse_offset) =
-            self.plan_spatial_reuse_and_aq(layer_plan, (rc_key, from_lower_key), analysis, motion);
+            self.plan_spatial_reuse_and_aq(layer_plan, (rc_key, from_lower_key), analysis);
 
         self.block_offsets.clear();
         let plan = self.spatial_frame_plan(
@@ -417,7 +417,6 @@ impl<B: CodecBackend> Encoder<B> {
         layer_plan: &SpatialLayerPlan,
         (rc_key, from_lower_key): (bool, bool),
         analysis: Option<&nc_analysis::FrameAnalysis>,
-        motion: Option<&nc_analysis::MotionAnalysis>,
     ) -> (bool, f64) {
         let index = layer_plan.layer_frame_index;
         let reuse_frame = on_reuse_chain(rc_key, &layer_plan.references);
@@ -464,7 +463,7 @@ impl<B: CodecBackend> Encoder<B> {
             .map(ReuseTerm::offsets);
         let mut key_reuse_offset = 0.0;
         if let Some(aq) = self.layer.aq.as_mut() {
-            aq.plan(&analysis.pre, motion, offsets);
+            aq.plan(&analysis.pre, offsets);
         } else if rc_key {
             key_reuse_offset = self
                 .layer
