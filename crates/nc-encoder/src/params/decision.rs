@@ -36,15 +36,6 @@ param_group! {
         /// `decision::zero_pruned`.
         analysis_zero_prune: 0.0, [0.0, 16.0],
             "if > 0, the zero vector is not ranked where the analysis measured it above this multiple of the search vector's SAD against the same reconstruction: lower prunes more (faster)",
-        /// Approximate skip runs on disposable frames (`encoder/skip_run.rs`):
-        /// on a frame no slot keeps, a macroblock-sized superblock joins a
-        /// skip run without the static-skip test where every 8x8 luma
-        /// zero-vector SAD against the reference and each chroma block's SAD is within this
-        /// multiple of the backend's per-8x8 zero-residual bounds
-        /// (`CodecBackend::skip_run_bounds`). Nothing predicts from such a
-        /// frame, so an approximate skip does not propagate. 0 is off.
-        skip_run_disposable_scale: 0.0, [0.0, 4.0],
-            "on frames no slot keeps: if > 0, a macroblock whose every 8x8 zero-vector luma SAD and chroma SAD is within this multiple of the zero-residual bounds is coded as a skip with no test: higher skips more (faster, coarser)",
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
         /// The shared gate on finer intra sizes (`intra_gate.rs`): H.264
@@ -282,10 +273,13 @@ param_group! {
             "the noise skip's still-camera test (`noise_skip::camera_is_still`): 0 the camera model's peak displacement at the picture's corners, 1 its translation alone (the fitted zoom of a still camera is vector noise that the corners magnify)",
         noise_skip_chroma_ratio: 1.0, [0.25, 4.0],
             "the noise skip's chroma bound: the luma noise sigma times this (pre-analysis measures no chroma noise): higher lets chroma noise pass",
-        // The static skip's offers (`encoder/static_skip.rs`); the shared
-        // static test still decides each offered block.
-        static_skip_bypassed: 0.0, [0.0, 1.0],
-            "1 also offers the static skip to leaves all of whose superblocks the analysis motion search bypassed as static (zero-vector SAD gate), as if pre-analysis marked them static; the static test decides: faster on static content",
+        // The shared static test (`static_test.rs`, `encoder/static_skip.rs`):
+        // one switch and one bound scale for every codec. The codec supplies
+        // its bounds (`CodecBackend::static_sad_limits`) and skip syntax.
+        static_skip: 0.0, [0.0, 8.0],
+            "the shared static test of a block pre-analysis marks static: 0 = off, else the multiple of the codec's zero-residual SAD bounds within which the block is coded as a zero-vector skip before any search: higher skips more (faster, coarser)",
+        static_skip_chroma_scale: 1.0, [0.25, 4.0],
+            "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

@@ -111,3 +111,96 @@ def test_the_fit_reports_every_form_and_the_best_score(tmp_path):
     assert {line["form"] for line in lines[1:]} == {f.name for f in INTRA.forms}
     assert report["groups"]["all"]["best"]["score"] == min(line["score"] for line in lines)
     assert json.loads(out.read_text())["decision"] == "intra"
+
+
+# --- the static decision (tools/dev/fit_gate_static.py) ------------------------------------
+
+import fit_gate_static  # noqa: E402
+from pytest import approx  # noqa: E402
+
+
+def static_raw():
+    """Four 16x16 inter leaves at lambda 10: a static skip, a zero-vector skip CU, a coded
+    leaf the copy would have cost 50 more J, and a moving leaf."""
+    sads = np.array([[40, 20, 6, 20, 10, 3], [80, 30, 8, 30, 12, 4],
+                     [120, 40, 10, 40, 16, 5], [4000, 1500, 400, 900, 400, 120]], np.uint32)
+    return {
+        "sides": np.full((4, 2), 4, np.uint8), "mode": np.array([4, 1, 1, 1], np.uint8),
+        "skip": np.array([0, 1, 0, 0], np.uint8),
+        "mv": np.array([[0, 0], [0, 0], [0, 0], [8, 0]], np.int16),
+        "frame": np.array([1, 1, 1, 1], np.uint32), "qp_offset": np.zeros(4, np.int16),
+        "static_block": np.array([1, 1, 1, 0], np.uint8), "sads": sads,
+        "limits": np.tile(np.array([10, 5, 16], np.uint32), (4, 1)),
+        "low": np.zeros((4, 6), np.uint32), "dead_zones": np.full((4, 2), 2.5, np.float32),
+        "step": np.full(4, 8.0, np.float32), "lambda": np.full(4, 10.0, np.float32),
+        "copy_error": np.array([100, 200, 300, 9000], np.float32),
+        "coded_error": np.array([np.nan, 200, 200, 500], np.float32),
+        "coded_bits": np.array([np.nan, 1, 6, 80], np.float32),
+        "analysis_sad": np.array([40, 80, 120, 4000], np.uint32),
+    }
+
+
+def static_rows():
+    rows = fit_gate_static.derive(static_raw())
+    rows["weight"] = np.ones(4)
+    return rows
+
+
+def test_a_static_leafs_loss_is_the_copys_j_over_the_coded_j_and_zero_for_zero_skips():
+    rows = static_rows()
+    # coded: 200 + 10 * 6 = 260; the copy: 300 + 10.
+    assert rows["loss"].tolist() == [0.0, 0.0, 50.0, 9000 + 10 - (500 + 800)]
+    assert rows["zero_skip"].tolist() == [True, True, False, False]
+    # A static skip's J is its copy's error and one lambda.
+    assert rows["coded_j"].tolist() == [110.0, 210.0, 260.0, 1300.0]
+
+
+def test_a_false_accepts_loss_is_a_share_of_every_leafs_j_not_of_the_decided_leaves():
+    rows = static_rows()
+    got = fit_gate_static.replay(rows, 1.0, 1.0, "static")
+    assert got["offered_pct"] == 75.0
+    assert got["accept_pct"] == approx(100.0) and got["false_accept_pct"] == approx(100 / 3)
+    assert got["j_lost_pct"] == approx(50 / (110 + 210 + 260 + 1300) * 100)
+    # At 0.8 the third leaf (worst 4x4 SAD 10 over a bound of 8) is no longer accepted.
+    tighter = fit_gate_static.replay(rows, 0.8, 1.0, "static")
+    assert tighter["j_lost_pct"] == 0.0 and tighter["accept_pct"] == approx(200 / 3)
+    # At 0.5 the static skip and the skip CU (SADs 6 and 8 over a bound of 5) are rejected
+    # though the full path skips them.
+    assert fit_gate_static.replay(rows, 0.5, 1.0, "static")["false_reject_pct"] == approx(200 / 3)
+
+
+def test_the_gates_settle_what_the_cell_sad_implies_and_the_middle_runs_the_test():
+    rows = static_rows()
+    rows["luma_cell"] = np.array([8, 30, 41, 1500], np.uint32)
+    got = fit_gate_static.replay(rows, 1.0, 1.0, "static")
+    # Bound 10: a cell within it passes luma; over four bounds is rejected unread.
+    assert (got["gate_accept_pct"], got["middle_pct"], got["gate_reject_pct"]) \
+        == approx((100 / 3, 100 / 3, 100 / 3))
+
+
+def test_offering_every_leaf_tests_the_moving_ones_too():
+    rows = static_rows()
+    assert fit_gate_static.replay(rows, 8.0, 4.0, "all")["offered_pct"] == 100.0
+    assert fit_gate_static.replay(rows, 1.0, 1.0, "all")["accept_pct"] == 75.0
+
+
+def test_the_fitted_bound_skips_most_within_the_loss_allowed_and_the_summary_checks(tmp_path):
+    rows = static_rows()
+    rows.update(codec=np.full(4, "av1"), preset=np.full(4, "veryfast"),
+                clip=np.full(4, "c"), layer=np.zeros(4, np.uint8))
+    a = SimpleNamespace(by=None, level_ir=None, offer="static", max_loss_pct=0.05,
+                        all_lines=False, summary=tmp_path / "kept.json", check=None)
+    report = fit_gate_static.fit(rows, a)
+    best = report["groups"]["av1 veryfast"]["fitted"]
+    assert best["j_lost_pct"] == 0.0 and best["accept_pct"] == approx(100 / 3)
+    a.summary, a.check = None, tmp_path / "kept.json"
+    fit_gate_static.fit(rows, a)  # reproduces its own summary
+    kept = json.loads(a.check.read_text())
+    kept["groups"]["av1 veryfast"]["accept_pct"] += 1
+    a.check.write_text(json.dumps(kept))
+    try:
+        fit_gate_static.fit(rows, a)
+    except SystemExit as error:
+        assert "accept_pct" in str(error)
+    else:
+        raise AssertionError("a changed replay passed the check")

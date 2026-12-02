@@ -195,7 +195,7 @@ engine's state, so only the kept leaves remain).
 | copied | u1 | its coding left the luma an exact zero-vector copy of the primary reference, no luma residual (`CodecBackend::copied_reference`: H.264 and AV1 report it, others 0) (v8) |
 | has_static_trial | u1 | with `--label-static-trials`: the leaf is on an inter frame and the shared static test covers it (whole 16x16 units inside the pictures); the `static_*` columns below are 0 or NaN without it |
 | static_sads | u4 [6] | zero-vector SADs against the reference the leaf predicts from: luma of the block, of its worst 8x8 cell, of its worst 4x4 block; chroma (both planes) of the block, of its worst 8x8 cell, of its worst 4x4 block (`nc_encoder::static_test::ZeroSads`) |
-| static_limits | u4 [3] | the codec's bounds for the test: luma 4x4 SAD, chroma 4x4 SAD, chroma 8x8 SAD (`CodecBackend::static_sad_limits`; 0 where the codec's test is off) |
+| static_limits | u4 [3] | the codec's bounds for the test: luma 4x4 SAD, chroma 4x4 SAD, chroma 8x8 SAD (`CodecBackend::static_sad_limits`, before the preset's scale `decision.static_skip`; 0 where the codec reports none) |
 | static_low | u4 [6] | each 8x8 cell's residual downscaled 2:1 to 4x4 and Walsh-Hadamard transformed, the largest magnitude over the block's cells, as plain sums of the 16 downscaled samples: luma DC, the two lowest frequencies, any AC; then chroma the same |
 | static_dead_zones | f4 [2] | the frame quantizer's luma and chroma dead zones: the largest orthonormal coefficient that quantises to zero, sample units (`CodecBackend::dead_zones`; NaN where the codec reports none) |
 | static_step, static_lambda | f4 | the frame quantizer's step in sample units; the backend's λ |

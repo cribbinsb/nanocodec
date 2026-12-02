@@ -398,7 +398,7 @@ impl CodecBackend for H264Backend {
         test: StaticSkipTest,
     ) -> Option<Mv> {
         let forced = test.within_noise || test.repeat;
-        if !forced && self.tuning.static_skip < 0.5 {
+        if !forced && test.limits.is_none() {
             return None;
         }
         let pos = (block.x, block.y);
@@ -420,12 +420,10 @@ impl CodecBackend for H264Backend {
         Some(self.quantizers.inter_dead_zones())
     }
 
-    /// The static skip's own bounds: the definition the shared test takes.
-    /// None with the neighbour SAD screen on (`h264.skip_pred_sad`), which
-    /// reads and records each tested macroblock's SAD in the backend's test.
+    /// The inter zero-residual SAD bounds: the definition the shared test
+    /// takes.
     fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        (self.tuning.static_skip >= 0.5 && self.tuning.skip_pred_sad <= 0.0)
-            .then(|| self.quantizers.static_skip_limits())
+        Some(self.quantizers.inter_zero_limits())
     }
 
     /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
@@ -435,21 +433,15 @@ impl CodecBackend for H264Backend {
         self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
     }
 
-    /// Four 4x4 blocks' luma bounds per 8x8 block; a chroma block (8x8,
-    /// four 4x4 blocks) within both its AC bounds and its DC bound (the DC
-    /// is at most the SAD).
-    fn skip_run_bounds(&self) -> Option<[u32; 2]> {
-        const BLOCKS_4X4_PER_8X8: u32 = 4;
-        let [luma, ac, dc] = self.quantizers.static_skip_limits();
-        (self.tuning.static_skip >= 0.5)
-            .then_some([BLOCKS_4X4_PER_8X8 * luma, (BLOCKS_4X4_PER_8X8 * ac).min(dc)])
-    }
-
     /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
     /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
-    /// vector); the first of a run asks its coded neighbours.
+    /// vector); the first of a run asks its coded neighbours. Never with
+    /// the neighbour SAD screen on (`h264.skip_pred_sad`): it reads and
+    /// records each tested macroblock's SAD in the backend's own test, so
+    /// the shared test must not decide the block.
     fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
-        after_run > 0 || self.static_skip_mv(block) == Mv::ZERO
+        self.tuning.skip_pred_sad <= 0.0
+            && (after_run > 0 || self.static_skip_mv(block) == Mv::ZERO)
     }
 
     fn joins_skip_run(
@@ -459,7 +451,7 @@ impl CodecBackend for H264Backend {
         test: StaticSkipTest,
         after_run: usize,
     ) -> bool {
-        if !(test.within_noise || test.repeat) && self.tuning.static_skip < 0.5 {
+        if !(test.within_noise || test.repeat) && test.limits.is_none() {
             return false;
         }
         if !self.zero_skip_vector(block, after_run) {

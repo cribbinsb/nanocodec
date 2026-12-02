@@ -440,7 +440,7 @@ pub struct StaticTrialLabel {
     /// Level 3: the downscaled cells' lowest frequencies.
     pub low: LowFrequencies,
     /// The codec's finer bounds `[luma 4x4, chroma 4x4, chroma DC]`
-    /// (`CodecBackend::static_sad_limits`; 0 where it reports none).
+    /// (`CodecBackend::static_sad_limits`, before the preset's scale; 0 where it reports none).
     pub limits: [u32; 3],
     /// The frame quantizer's `[luma, chroma]` dead zones
     /// (`CodecBackend::dead_zones`; NaN where the codec reports none).

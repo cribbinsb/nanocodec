@@ -512,6 +512,6 @@ below-left). Exact: identity and the combined `frame_cost` figures are in
 
 **Owner of this code since 2026-12-02: the static-test work** (`docs/handoff/fast-analysis.md`,
 "The shared static test"). The run's admission test is now the engine's shared static test.
-Still to fold in: the approximate admission (`decision.skip_run_disposable_scale`, off) and
-the t1-bundle Hadamard gate are to be replaced by fitted bounds of the shared test, and the
-T0 cost of runs is still unexplained.
+The approximate admission (`decision.skip_run_disposable_scale`) was removed on 2026-12-02
+(off everywhere; fitted bounds of the shared test, `decision.static_skip`, take its place);
+the t1-bundle Hadamard gate is not landed. The T0 cost of runs is still unexplained.

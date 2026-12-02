@@ -183,16 +183,6 @@ nc_encoder::param_group! {
         eliminate_chroma_ac: 3.915_538, [0.0, 10.0],
             "drop inter chroma AC costing less: higher drops more",
         /// Static macroblocks (pre-analysis, noise-aware) are offered
-        /// `P_Skip` before the engine's mode decision; accepted only when
-        /// the skip prediction passes the zero-residual SAD test below, so
-        /// a declined block takes the normal decision. Saves the candidate
-        /// measurements on still backgrounds.
-        static_skip: 1.0, [0.0, 1.0],
-            "1 offers static macroblocks P_Skip before mode decision (accepted only if the skip prediction's residual quantises to zero); 0 never: faster with 1",
-        static_skip_luma_scale: 1.0, [0.25, 4.0],
-            "static P_Skip luma 4x4 SAD bound, as a multiple of the inter zero bound: higher skips more",
-        static_skip_chroma_scale: 1.0, [0.25, 4.0],
-            "static P_Skip chroma 4x4 and DC SAD bounds, as a multiple of the inter zero bounds: higher skips more",
         /// The neighbour screen of the zero-residual luma test (`skip_pred.rs`)
         /// on the static skip and the 16x16 inter test: a macroblock's luma
         /// passes or fails as a whole beside its neighbours' SADs.
@@ -766,10 +756,6 @@ impl H264Backend {
                 chroma_offset,
                 tuning.scaling_list >= 0.5,
             )
-            .with_static_skip_scales(
-                tuning.static_skip_luma_scale,
-                tuning.static_skip_chroma_scale,
-            )
         };
         if self.lambda_scale > 1.0 {
             // Planned past QP 51 (`FramePlan::lambda_scale`): residual is
@@ -846,9 +832,6 @@ macro_rules! macroblock_settings {
 }
 
 macroblock_settings!(
-    static_skip,
-    static_skip_luma_scale,
-    static_skip_chroma_scale,
     partition_search,
     split_gate_satd,
     split_gate_lambda,
@@ -928,6 +911,9 @@ impl H264Params {
 /// H.264's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // The shared static test at H.264's own bounds (its static skip since the
+    // first presets; the other codecs' bounds are not yet fitted and screened).
+    ("decision.static_skip", 1.0),
     // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
     // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
     // the owner's key-frame allowance (a change that only makes keys smaller may score up to
@@ -1304,11 +1290,6 @@ impl H264Params {
             && same(self.inter_rounding_divisor, other.inter_rounding_divisor)
             && same(self.inter_zero_luma_scale, other.inter_zero_luma_scale)
             && same(self.inter_zero_chroma_scale, other.inter_zero_chroma_scale)
-            && same(self.static_skip_luma_scale, other.static_skip_luma_scale)
-            && same(
-                self.static_skip_chroma_scale,
-                other.static_skip_chroma_scale,
-            )
     }
 
     /// The sparse-residual elimination thresholds, as whole cost units.
@@ -1346,10 +1327,10 @@ mod weight_tests {
         }
         let regular = H264Params::from_overrides(&ParamOverrides::default());
         let mut light = ParamOverrides::default();
-        light.set("h264.static_skip_luma_scale", 3.0);
+        light.set("h264.split_gate_lambda", 3.0);
         light.set("h264.keyframe_qp_offset", 9.0);
         let mixed = regular.with_macroblock_settings(&H264Params::from_overrides(&light));
-        assert_eq!(mixed.static_skip_luma_scale, 3.0);
+        assert_eq!(mixed.split_gate_lambda, 3.0);
         // A per-frame setting keeps the frame's value.
         assert_eq!(mixed.keyframe_qp_offset, regular.keyframe_qp_offset);
     }

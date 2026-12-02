@@ -1225,8 +1225,9 @@ pub trait CodecBackend {
     /// chroma DC]`: the SADs of a 4x4 luma block, a 4x4 chroma block and an
     /// 8x8 chroma block within which the frame quantizer leaves the
     /// zero-vector residual uncoded (H.264's static skip bounds, the
-    /// definition every codec shares). `None` (the default) where the codec
-    /// takes no part in the test.
+    /// definition every codec shares), before the preset's scale
+    /// (`decision.static_skip`). `None` (the default) where the codec takes
+    /// no part in the test.
     fn static_sad_limits(&self) -> Option<[u32; 3]> {
         None
     }
@@ -1235,14 +1236,6 @@ pub trait CodecBackend {
     /// under its current settings; the default does not.
     fn codes_skip_runs(&self) -> bool {
         false
-    }
-
-    /// The SAD bounds `[luma, chroma]` of one 8x8 block (luma, and each
-    /// chroma plane's co-located block) within which the static skip's
-    /// residual test would most likely pass, for approximate skip runs on
-    /// disposable frames; `None` (the default) offers none.
-    fn skip_run_bounds(&self) -> Option<[u32; 2]> {
-        None
     }
 
     /// Whether a static skip of `block` would code the zero vector, given

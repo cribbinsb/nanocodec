@@ -23,6 +23,13 @@ pub struct StaticSkipTest {
     /// does not cover the block), and the backend's own test, if it has
     /// one, decides.
     pub zero_residual: Option<bool>,
+    /// The shared static test's bounds on this frame
+    /// (`[luma 4x4, chroma 4x4, chroma DC]`, the codec's
+    /// [`crate::CodecBackend::static_sad_limits`] at the preset's scale,
+    /// `decision.static_skip`); `None` while the test is off. For a backend
+    /// whose skip vector is not zero, which tests that vector's prediction
+    /// against the same bounds itself.
+    pub limits: Option<[u32; 3]>,
     /// The block's zero-vector residual is within what the camera's noise
     /// explains (`decision.noise_skip`): the backend should accept it as a
     /// zero-vector skip with no residual whatever its own test says.

@@ -6,8 +6,8 @@ h264.split_gate_satd
 h264.intra4x4_gate_satd
 h264.subpel_skip_variance
 h264.eliminate_luma_mb int
-h264.static_skip_luma_scale
-h264.static_skip_chroma_scale
+decision.static_skip
+decision.static_skip_chroma_scale
 h264.keyframe_qp_offset int
 decision.intra_gate_variance
 decision.subpel_move_bias

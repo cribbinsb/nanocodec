@@ -105,6 +105,19 @@ pub fn sad_limits([luma, chroma]: [f32; 2]) -> [u32; 3] {
     ]
 }
 
+/// A codec's bounds at the preset's scales `[luma, chroma]`
+/// (`decision.static_skip`, times `decision.static_skip_chroma_scale` for
+/// chroma).
+#[must_use]
+pub fn scaled([luma, block, dc]: [u32; 3], [luma_scale, chroma_scale]: [f32; 2]) -> [u32; 3] {
+    let scale = |bound: u32, by: f32| (bound as f32 * by) as u32;
+    [
+        scale(luma, luma_scale),
+        scale(block, chroma_scale),
+        scale(dc, chroma_scale),
+    ]
+}
+
 /// Every 8x8 luma quadrant of a unit within its bound
 /// (`nc_dsp::MacroblockSad::luma_quadrants`).
 const ALL_QUADRANTS: u8 = 0b1111;

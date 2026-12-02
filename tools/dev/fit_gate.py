@@ -30,6 +30,17 @@ the decision), the miss rate (share of the trial's wins skipped) and the score
 The CPU the full set of trials costs (`--trial-cpu-pct`, % of the encode's instructions) is a
 measured input: take it from `tools/dev/frame_cost.py` (gate fully open against shut).
 
+The `static` decision (the shared static test) is not a trial gate: its records are replayed
+as a hierarchy of bounds by tools/dev/fit_gate_static.py (accepts, false accepts and their J as
+a share of the whole frames', false rejects, the share each level settles), with a kept summary
+as its regression record:
+
+    python3 tools/dev/fit_gate.py record --decision static --binary BIN --codec av1 \
+        --preset veryfast --rung 300,800 --param decision.static_skip=0 \
+        --param analysis.recon_reference=1 --sample 0.2 --out DIR
+    python3 tools/dev/fit_gate.py fit --decision static DIR [--offer all] [--by layer] \
+        [--level-ir GATE,TEST,FULL] [--summary OUT | --check KEPT]
+
 Decisions are entries of DECISIONS: a label-dump table, the column saying a row holds the
 decision, its outcome column (the loss) and the full decision's cost column, its features, and
 its candidate forms. A new early exit adds its label-dump fields and one entry here.
@@ -54,6 +65,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 from nceval import fairness, rate_ladder, tempdirs  # noqa: E402
+import fit_gate_static  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
 DEV_CLIPS = Path.home() / "nanocodec-data" / "bench" / "devscreen" / "clips"
@@ -116,6 +128,8 @@ class Decision:
     full_cost: Callable[[dict], np.ndarray]
     recorded_gate: str
     forms: tuple[Form, ...]
+    #: Turns the loaded columns into the decision's rows (default: as loaded).
+    derive: Callable[[dict], dict] | None = None
 
 
 DECISIONS = {
@@ -131,6 +145,12 @@ DECISIONS = {
         full_cost=lambda r: r["inter_cost"] - r["loss"],
         recorded_gate="gate_open",
         forms=INTRA_FORMS),
+    # The shared static test: replayed by tools/dev/fit_gate_static.py, not as a trial gate.
+    "static": Decision(
+        flag="--label-static-trials", table="leaf", present="has_static_trial",
+        columns=fit_gate_static.COLUMNS, loss="loss",
+        full_cost=lambda r: r["coded_j"], recorded_gate="", forms=(),
+        derive=fit_gate_static.derive),
 }
 
 
@@ -156,14 +176,17 @@ def load_rows(dump: Path, decision: Decision) -> dict[str, np.ndarray]:
     present = np.load(table / f"{decision.present}.npy").astype(bool)
     rows = {name: np.load(table / f"{col}.npy")[present] for name, col in
             decision.columns.items()}
+    frames, offsets = rows["frame"], rows["qp_offset"]
+    if decision.derive:
+        rows = decision.derive(rows)
     if rows["log2"].ndim == 2:
         rows["log2"] = rows["log2"][:, 0]
     index = np.load(dump / "frame" / "index.npy")
     position = {int(f): i for i, f in enumerate(index)}
-    at = np.array([position[int(f)] for f in rows["frame"]], dtype=np.int64)
+    at = np.array([position[int(f)] for f in frames], dtype=np.int64)
     rows["layer"] = np.load(dump / "frame" / "temporal_layer.npy")[at]
     rows["qp"] = np.load(dump / "frame" / "quantizer.npy")[at].astype(np.int32) \
-        + rows["qp_offset"].astype(np.int32)
+        + offsets.astype(np.int32)
     return rows
 
 
@@ -219,7 +242,7 @@ def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung
         raise SystemExit(f"{name}: encode failed: {done.stderr[-400:]}")
     rows = sampled(load_rows(dump, decision), decision, a.sample, zlib.crc32(name.encode()))
     np.savez_compressed(target, **rows, clip=clip["name"], preset=preset, layers=layers,
-                        rung=rung, kbps=kbps)
+                        rung=rung, kbps=kbps, codec=a.codec)
     shutil.rmtree(work)
     return f"{name}: {rows['weight'].sum():.0f} trials, {int((rows['loss'] > 0).sum())} wins"
 
@@ -249,8 +272,9 @@ def load_records(directory: Path) -> dict[str, np.ndarray]:
         with np.load(path) as z:
             rows = {k: z[k] for k in z.files if z[k].ndim == 1}
             n = rows["weight"].size
-            for key in ("clip", "preset", "layers"):
-                rows[key] = np.full(n, str(z[key]))
+            for key in ("clip", "preset", "layers", "codec", "rung"):
+                if key in z.files:
+                    rows[key] = np.full(n, str(z[key]))
             parts.append(rows)
     if not parts:
         raise SystemExit(f"no records in {directory}")
@@ -287,6 +311,10 @@ def fit(a) -> dict:
     for key, value in (item.split("=", 1) for item in a.select):
         keep = rows[key].astype(str) == value
         rows = {k: v[keep] for k, v in rows.items()}
+    if a.decision == "static":
+        return fit_gate_static.fit(rows, a)
+    if a.trial_cpu_pct is None:
+        raise SystemExit("--trial-cpu-pct is required for a trial gate")
     report = {"decision": a.decision, "k": a.k, "trial_cpu_pct": a.trial_cpu_pct, "groups": {}}
     for group, mask in groups(rows, a.by).items():
         sub = {key: v[mask] for key, v in rows.items()}
@@ -347,12 +375,23 @@ def main(argv: list[str] | None = None) -> None:
     f = sub.add_parser("fit", help="weigh the candidate forms on the records")
     f.add_argument("directory", type=Path)
     f.add_argument("--decision", choices=DECISIONS, required=True)
-    f.add_argument("--trial-cpu-pct", type=float, required=True,
+    f.add_argument("--trial-cpu-pct", type=float,
                    help="CPU %% of the encode all the trials cost (measured)")
     f.add_argument("--k", type=float, help="front slope (default: --codec/--preset's)")
     f.add_argument("--codec")
     f.add_argument("--preset")
-    f.add_argument("--by", choices=("size", "qp", "layer", "preset", "layers"))
+    f.add_argument("--by", help="size, qp, layer, preset or layers; static: comma-separated "
+                   "columns (clip, layer, layers, rung) beside codec and preset")
+    f.add_argument("--offer", choices=("static", "all"), default="static",
+                   help="static: the leaves offered the test (pre-analysis static, default) "
+                   "or every covered leaf (the test before the motion search)")
+    f.add_argument("--max-loss-pct", type=float, default=0.05,
+                   help="static: the fitted bound loses at most this share of the frames' J "
+                   "in every clip and layer")
+    f.add_argument("--level-ir", help="static: GATE,TEST,FULL instructions per 16x16 unit")
+    f.add_argument("--all-lines", action="store_true", help="static: every chroma scale")
+    f.add_argument("--summary", type=Path, help="static: write the fitted bounds' record")
+    f.add_argument("--check", type=Path, help="static: fail unless the replay reproduces it")
     f.add_argument("--select", action="append", default=[],
                    help="KEY=VALUE: only these rows (preset, layers, clip, layer)")
     f.add_argument("--show", type=int, default=3, help="lines shown per form, best first")
@@ -364,7 +403,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"--layers: no mode {', '.join(bad)} (of {', '.join(LAYER_MODES)})")
         record(a)
     else:
-        if a.k is None:
+        if a.k is None and a.decision != "static":
             if not (a.codec and a.preset):
                 raise SystemExit("give --k, or --codec and --preset for the rung's front slope")
             a.k = front_k(a.codec, a.preset)

@@ -288,6 +288,24 @@ prediction (syntax reason: the vector is predicted, §8.4.1.1).
    -1.0 % on the reconstruction. The gates' accept path (two chroma cell SADs for the 4x4
    test) is about a wash per block; a chroma zero-vector SAD per cell from analysis would
    make it free.
+   **Uniform since 2026-12-02 (exact; identity 387/387, also with
+   `analysis.recon_reference=1` on both sides and the reconstruction read):** every codec
+   takes part. VP9 (`PlaneQuantization::zero_limit` of the 8x8 transform over its gain of
+   8), AV2 (`pre_tx_skip::zero_limits`, AC) and VVC (`Quantizers::inter_dead_zones`, the
+   8x8 quantiser's largest zero coefficient over 16) report `dead_zones`, bounds through
+   `static_test::sad_limits`, and accept `test.zero_residual == Some(true)`. ONE engine
+   parameter switches and scales the test: `decision.static_skip` (0 = off, else the
+   multiple of the codec's bounds), with `decision.static_skip_chroma_scale` beside it
+   only because H.264 veryfast ships chroma at 1.56 (to go when the fit below replaces
+   it). `h264.static_skip` with its two scales and `av1.still_skip` / `hevc.still_skip`
+   with `still_skip_limit_scale` are gone. The engine default is 0; H.264's
+   `DEFAULT_PARAMS` set 1 (its shipped state); the other five stay off until fitted and
+   screened. The scaled bounds reach a backend as `StaticSkipTest::limits` (H.264 tests a
+   non-zero `P_Skip` vector against them itself). H.264 with `h264.skip_pred_sad` on
+   answers `zero_skip_vector` false, so the shared test never decides there (its own test
+   records the SADs the screen reads). Removed as dead: `decision.static_skip_bypassed`
+   and the approximate skip runs (`decision.skip_run_disposable_scale`,
+   `CodecBackend::skip_run_bounds`).
 3. **Not done: the test before the motion search at the fast presets** (a speed/quality
    trade, to be screened), and AV1/HEVC switched on.
 4. **Not done: fitted bounds, the Hadamard middle.** The evidence for the fit is recorded

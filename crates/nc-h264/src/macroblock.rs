@@ -470,10 +470,6 @@ pub struct MbQuantizers {
     chroma: [H264Quantizer; 2],
     elimination: Elimination,
     inter_zero_limits: [u32; 3],
-    /// `inter_zero_limits` scaled for the static skip
-    /// ([`MbQuantizers::with_static_skip_scales`]): scaled once per QP, not
-    /// per macroblock tested.
-    static_skip_limits: [u32; 3],
     /// Smallest level kept, intra and inter: 1 normally, more past QP 51
     /// ([`MbQuantizers::with_planned_step`]).
     planned_min_level: [i32; 2],
@@ -483,20 +479,6 @@ impl MbQuantizers {
     /// The luma 4x4 inter zero-residual SAD bound (see [`inter_residual_skip`]).
     pub fn inter_zero_luma_limit(&self) -> u32 {
         self.inter_zero_limits[0]
-    }
-
-    /// These quantisers with the static skip's bounds: the inter
-    /// zero-residual SAD bounds (`[luma 4x4, chroma 4x4, chroma DC]`, see
-    /// [`inter_residual_skip`]) with the luma and chroma bounds scaled by
-    /// `luma` and `chroma`.
-    #[must_use]
-    pub fn with_static_skip_scales(self, luma: f32, chroma: f32) -> Self {
-        let [l, ac, dc] = self.inter_zero_limits;
-        let scale = |v: u32, by: f32| (v as f32 * by) as u32;
-        Self {
-            static_skip_limits: [scale(l, luma), scale(ac, chroma), scale(dc, chroma)],
-            ..self
-        }
     }
 
     /// The inter dead zones `[luma, chroma]` in orthonormal coefficient
@@ -510,10 +492,11 @@ impl MbQuantizers {
         ]
     }
 
-    /// The static skip's SAD bounds ([`Self::with_static_skip_scales`];
-    /// the unscaled inter bounds until then).
-    pub fn static_skip_limits(&self) -> [u32; 3] {
-        self.static_skip_limits
+    /// The inter zero-residual SAD bounds `[luma 4x4, chroma 4x4, chroma
+    /// DC]` (see [`inter_residual_skip`]): what the shared static test
+    /// takes from H.264 (`CodecBackend::static_sad_limits`).
+    pub fn inter_zero_limits(&self) -> [u32; 3] {
+        self.inter_zero_limits
     }
 
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
@@ -551,7 +534,6 @@ impl MbQuantizers {
             ],
             elimination,
             inter_zero_limits,
-            static_skip_limits: inter_zero_limits,
             planned_min_level: [NO_DEAD_ZONE; 2],
         }
     }

@@ -629,10 +629,7 @@ impl H264Backend {
                 return Some(SkipPrediction::Reference(luma, chroma));
             }
         }
-        if self.tuning.static_skip < 0.5 {
-            return None;
-        }
-        let limits = self.quantizers.static_skip_limits();
+        let limits = test.limits?;
         if let Some((luma, chroma)) = views {
             let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
             let zero = self.screen_luma(pos, zero, limits[0]);

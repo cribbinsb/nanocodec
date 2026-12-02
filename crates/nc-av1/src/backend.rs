@@ -335,7 +335,7 @@ pub struct Av1Backend {
     writer: SymbolWriter,
     dsp: Dsp,
     scratch: Scratch,
-    /// The block `try_static_skip` accepted (`av1.still_skip`): the next
+    /// The block `try_static_skip` accepted: the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
     /// The leaf choices a replayed re-code hands back, and those coded.
@@ -623,13 +623,6 @@ nc_encoder::param_group! {
             "pre-transform RD signal: 0 prices coding with a fixed guess (SVT), 1 tests whether the residual would quantise to zero",
         pre_tx_texture_scale: 8.0, [1.0, 16.0],
             "zero-residual test (pre_tx_skip_model 1): AC energy allowance in squared zero limits; higher skips more texture",
-        // Static-content Fast lever (static-detect, 2026-11-09; default off,
-        // screen in docs/handoff/static-detect.md): see
-        // `nc_encoder::still_skip`.
-        still_skip: 0.0, [0.0, 1.0],
-            "1 codes blocks of at least 16x16 that the stillness detector marks still with the zero vector and no residual, without mode decision or transforms, when every plane's zero-vector residual would quantise to zero",
-        still_skip_limit_scale: 1.0, [1.0, 8.0],
-            "still_skip's zero-residual test: multiple of the quantiser's zero limits (DC and AC; 1 is nearly a proof that nothing would be coded): higher skips more",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0],
             "conservative low-qindex protection: 1 treats every input as luma-dominant; 0 uses SVT nondominant penalties",
         shave_min_zero_run: 8.0, [0.0, 32.0],

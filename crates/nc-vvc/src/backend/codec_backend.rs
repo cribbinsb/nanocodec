@@ -512,11 +512,25 @@ impl CodecBackend for VvcBackend {
         Some(Mv::ZERO)
     }
 
-    /// A repeat frame's CUs (`StaticSkipTest::repeat`) and the CUs the
-    /// engine's noise skip passes (`test.within_noise`,
-    /// `decision.noise_skip`): coded at the zero vector with no residual, a
-    /// skip CU where a merge candidate is zero (H.266 §7.3.11.5). VVC has no
-    /// still-skip test of its own.
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        Some(self.quantizers().inter_dead_zones())
+    }
+
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        self.dead_zones().map(nc_encoder::static_test::sad_limits)
+    }
+
+    /// A CU the engine's shared static test accepts (`test.zero_residual`,
+    /// `decision.static_skip`), a repeat frame's CUs
+    /// (`StaticSkipTest::repeat`) and the CUs the engine's noise skip passes
+    /// (`test.within_noise`, `decision.noise_skip`): coded at the zero
+    /// vector with no residual, a skip CU where a merge candidate is zero
+    /// (H.266 §7.3.11.5).
     fn try_static_skip(
         &mut self,
         block: &Block,
@@ -525,7 +539,7 @@ impl CodecBackend for VvcBackend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> Option<Mv> {
-        if !(test.repeat || test.within_noise) {
+        if !(test.repeat || test.within_noise || test.zero_residual == Some(true)) {
             return None;
         }
         copy_zero_vector_prediction(&self.dsp, block, reference, recon);

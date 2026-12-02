@@ -26,7 +26,7 @@ pub(super) struct PlaneQuantization {
     pub(super) qp: i32,
     pub(super) transforms: [[TransformQuantization; 4]; 2],
     /// Largest orthonormal inter coefficient that quantises to zero
-    /// (`hevc.still_skip`'s zero test).
+    /// (`CodecBackend::dead_zones`, the shared static test).
     pub(super) inter_zero_limit: f32,
 }
 

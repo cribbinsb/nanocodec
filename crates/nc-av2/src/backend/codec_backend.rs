@@ -411,6 +411,36 @@ impl CodecBackend for Av2Backend {
         Some(Mv::ZERO)
     }
 
+    /// A static skip codes the zero vector whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    /// The inter AC dead zones of the luma and chroma 8x8 transforms
+    /// (`pre_tx_skip::zero_limits`); none when lossless.
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        let qindex = crate::transform::PlaneQindex::new(self.qindex, self.quant_deltas);
+        let rounding = self.rounding();
+        let tx = crate::tx_size::TxSize::Tx8.index();
+        (self.qindex != 0).then(|| {
+            [
+                (nc_common::PlaneIndex::Y, rounding.luma[tx]),
+                (nc_common::PlaneIndex::U, rounding.chroma[tx]),
+            ]
+            .map(|(plane, rounding)| crate::pre_tx_skip::zero_limits(qindex.of(plane), rounding).ac)
+        })
+    }
+
+    /// The dead zones' bounds; none under the syntax stress test, which
+    /// draws its own decisions.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        self.random
+            .is_none()
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(nc_encoder::static_test::sad_limits)
+    }
+
     /// A repeat frame's blocks (`StaticSkipTest::repeat`) and the blocks
     /// the engine's noise skip passes (`test.within_noise`,
     /// `decision.noise_skip`): coded at the zero vector with no residual, a
@@ -423,7 +453,8 @@ impl CodecBackend for Av2Backend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> Option<Mv> {
-        if !(test.repeat || test.within_noise) || self.random.is_some() {
+        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
+        if !accepted || self.random.is_some() {
             return None;
         }
         copy_zero_vector_prediction(&self.dsp, block, reference, recon);

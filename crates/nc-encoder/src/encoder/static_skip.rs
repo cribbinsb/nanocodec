@@ -1,13 +1,12 @@
 //! The static skip of a superblock node: a node pre-analysis marks static
-//! (or the noise skip finds within the camera's noise, or, with
-//! `decision.static_skip_bypassed`, one whose superblocks the analysis motion
-//! search bypassed as static) is offered to the backend's skip before the
-//! partition walk descends into it.
+//! (or the noise skip finds within the camera's noise) is offered to the
+//! backend's skip before the partition walk descends into it.
 //!
 //! One test decides an offered block for every codec (`static_test.rs`):
-//! H.264's static skip test of the zero-vector residual, against the bounds
+//! the static skip test of the zero-vector residual, against the bounds
 //! the codec derives from its frame quantizer
-//! (`CodecBackend::static_sad_limits`). The codec supplies those bounds and
+//! (`CodecBackend::static_sad_limits`) at the preset's scale
+//! (`decision.static_skip`, 0 = off). The codec supplies those bounds and
 //! its skip syntax, nothing else. Where its skip vector is not zero (H.264
 //! `P_Skip` beside motion) the block is left to the codec's own test of
 //! that vector's prediction.
@@ -19,7 +18,6 @@ use crate::mv::Mv;
 use crate::partition::Block;
 use crate::static_test;
 use crate::still_skip::StaticSkipTest;
-use nc_analysis::motion::{SB, SbSearch};
 use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -66,26 +64,46 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        let offered = static_block
-            || (params.static_skip_bypassed >= 0.5 && in_bypassed_superblocks(frame, node));
-        if !within_noise && !offered {
+        if !within_noise && !static_block {
             return None;
         }
-        let zero_residual = (offered && !within_noise)
-            .then(|| self.zero_residual_verdict(node, frame, (source, reference), after_run))
-            .flatten();
+        let limits = self.static_limits();
+        let zero_residual = limits
+            .filter(|_| static_block && !within_noise)
+            .and_then(|limits| {
+                self.zero_residual_verdict(node, frame, (source, reference), (limits, after_run))
+            });
         Some(StaticSkipTest {
             zero_residual,
+            limits,
             within_noise,
             repeat: false,
         })
     }
 
+    /// The shared static test's bounds on this frame: the codec's
+    /// (`CodecBackend::static_sad_limits`) at the preset's scales, or
+    /// `None` where the test is off (`decision.static_skip` 0) or the codec
+    /// reports no bounds.
+    pub(super) fn static_limits(&self) -> Option<[u32; 3]> {
+        let params = &self.frame_decision_params;
+        if params.static_skip <= 0. {
+            return None;
+        }
+        let scales = [
+            params.static_skip,
+            params.static_skip * params.static_skip_chroma_scale,
+        ];
+        self.backend
+            .static_sad_limits()
+            .map(|limits| static_test::scaled(limits, scales))
+    }
+
     /// The shared static test of `node` at the zero vector
-    /// (`static_test::within_limits`), or `None` where it does not apply:
-    /// a codec without bounds, a block the test does not cover, a block
-    /// whose skip would not code the zero vector (asked last: H.264
-    /// predicts the vector from the neighbours).
+    /// (`static_test::within_limits`) against `limits`, or `None` where it
+    /// does not apply: a block the test does not cover, a block whose skip
+    /// would not code the zero vector (asked last: H.264 predicts the
+    /// vector from the neighbours).
     ///
     /// Where the analysis measured the reference the block predicts from,
     /// on every row, its 8x8 SADs settle most blocks before a sample is
@@ -98,9 +116,8 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
-        after_run: usize,
+        (limits, after_run): ([u32; 3], usize),
     ) -> Option<bool> {
-        let limits = self.backend.static_sad_limits()?;
         if !static_test::covers(node) || !self.backend.zero_skip_vector(node, after_run) {
             return None;
         }
@@ -181,25 +198,4 @@ impl<B: CodecBackend> Encoder<B> {
             );
         }
     }
-}
-
-/// Whether the analysis motion search bypassed every superblock `node`
-/// covers as static (`SbSearch::Static`: its zero-vector SAD under the
-/// static gate, or all its 8x8 blocks static), which
-/// `decision.static_skip_bypassed` takes as an offer of the static skip.
-fn in_bypassed_superblocks(frame: &FrameInputs<'_>, node: &Block) -> bool {
-    let Some(motion) = frame.motion else {
-        return false;
-    };
-    let (cols, rows) = (
-        node.x / SB..(node.x + node.width()).div_ceil(SB),
-        node.y / SB..(node.y + node.height()).div_ceil(SB),
-    );
-    rows.flat_map(|r| cols.clone().map(move |c| (c, r)))
-        .all(|(c, r)| {
-            motion
-                .sb
-                .try_get(c as isize, r as isize)
-                .is_some_and(|stats| stats.search == SbSearch::Static)
-        })
 }

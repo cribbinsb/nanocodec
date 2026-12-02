@@ -274,11 +274,7 @@ impl<B: CodecBackend> Encoder<B> {
         let mut skip_runs = self.skip_runs(
             inter,
             (sb_log2, columns, units / columns),
-            (
-                secondary.is_some(),
-                replays || halfway.is_some(),
-                plan.references.refresh.is_empty(),
-            ),
+            (secondary.is_some(), replays || halfway.is_some()),
         );
         let mut run = SkipRun::default();
         // Taken for the frame (and put back for a recode).
@@ -336,7 +332,7 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 if let (Some(runs), Some(frame)) = (skip_runs.as_mut(), inter) {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
-                    if self.joins_skip_run(&sb, frame, (coded_source, reference), (runs, &run)) {
+                    if self.joins_skip_run(&sb, frame, (coded_source, reference), &run) {
                         self.extend_skip_run(&mut run, sb, unit_index);
                         if x + (1 << sb_log2) < self.layer.coded_width {
                             continue;

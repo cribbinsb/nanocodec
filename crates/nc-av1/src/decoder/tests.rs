@@ -1180,7 +1180,7 @@ fn coded_size_switches_without_keys_decode_exactly() {
             64,
             &[("layers.adaptive", 0.0), ("debug.recode_identity", 1.0)],
         ),
-        (136, 72, &[("av1.still_skip", 1.0)]),
+        (136, 72, &[("decision.static_skip", 1.0)]),
     ];
     for (case, &(width, height, params)) in cases.iter().enumerate() {
         let mut cfg = config(width, height, 120, 4);

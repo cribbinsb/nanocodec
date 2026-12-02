@@ -657,10 +657,40 @@ impl CodecBackend for Vp9Backend {
         Some(EngineMv::ZERO)
     }
 
-    /// A repeat frame's blocks (`StaticSkipTest::repeat`) and the blocks
-    /// the engine's noise skip passes (`test.within_noise`,
-    /// `decision.noise_skip`): coded at the zero vector with no residual, a
-    /// skip block (VP9 §6.4.6). VP9 has no still-skip test of its own.
+    /// A static skip codes `ZEROMV` whatever the candidates are.
+    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+        true
+    }
+
+    /// The inter dead zones of the luma and chroma 8x8 transforms
+    /// (`PlaneQuantization::zero_limit`), in residual sample units.
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        let (quantization, _) = self.quantization_controls(false);
+        let zone = |plane: PlaneIndex| {
+            let steps = self.header.steps_at(self.coding_q_idx, plane);
+            let controls = quantization[usize::from(plane != PlaneIndex::Y)];
+            let limit =
+                transform::PlaneQuantization::new(TxSize::Tx8, steps, controls).zero_limit();
+            limit as f32 / transform::ORTHONORMAL_GAIN
+        };
+        (!self.lossless).then(|| [zone(PlaneIndex::Y), zone(PlaneIndex::U)])
+    }
+
+    /// The dead zones' bounds; none under the syntax stress test, which
+    /// draws its own decisions.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        self.random
+            .is_none()
+            .then(|| self.dead_zones())
+            .flatten()
+            .map(nc_encoder::static_test::sad_limits)
+    }
+
+    /// A block the engine's shared static test accepts
+    /// (`test.zero_residual`, `decision.static_skip`), a repeat frame's
+    /// blocks (`StaticSkipTest::repeat`) and the blocks the engine's noise
+    /// skip passes (`test.within_noise`, `decision.noise_skip`): coded at
+    /// the zero vector with no residual, a skip block (VP9 §6.4.6).
     fn try_static_skip(
         &mut self,
         block: &Block,
@@ -669,7 +699,8 @@ impl CodecBackend for Vp9Backend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> Option<EngineMv> {
-        if !(test.repeat || test.within_noise) || self.random.is_some() {
+        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
+        if !accepted || self.random.is_some() {
             return None;
         }
         copy_zero_vector_prediction(&self.dsp, block, reference, recon);

@@ -690,8 +690,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip, which needs no
-        // `av1.still_skip`.
+        // Also the vector of the engine's noise skip.
         Some(Mv::ZERO)
     }
 
@@ -792,19 +791,18 @@ impl CodecBackend for Av1Backend {
         Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
     }
 
-    /// With `av1.still_skip`: the dead zones' bounds, times
-    /// `av1.still_skip_limit_scale`. None against a held reference, which
+    /// The dead zones' bounds. None against a held reference, which
     /// predicts scaled, not from the picture the engine tests.
     fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        let scale = self.params.still_skip_limit_scale;
-        (self.params.still_skip >= 0.5 && self.held_reference().is_none())
+        self.held_reference()
+            .is_none()
             .then(|| self.dead_zones())
             .flatten()
-            .map(|zones| nc_encoder::static_test::sad_limits(zones.map(|zone| zone * scale)))
+            .map(nc_encoder::static_test::sad_limits)
     }
 
     /// A block the engine's shared static test accepts
-    /// (`test.zero_residual`, with `av1.still_skip`) is coded as the zero
+    /// (`test.zero_residual`, `decision.static_skip`) is coded as the zero
     /// vector with no residual; so is one the engine's noise skip passes
     /// (`test.within_noise`).
     fn try_static_skip(

@@ -11,7 +11,7 @@ use super::{
     Alternate, BlockSettings, CTU_SAMPLES, CachedLuma, CodingTools, DEFAULT_PARAMS, FastForward,
     HevcBackend, InterIntraSearch, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, MAX_BLOCK_LOG2, QP_MAX,
     QP_MIN, RATE_MODEL, SUPERBLOCK_PARAMS, coded_picture_size, cost, cu_trial, final_cost,
-    inter_slice_of, node_trial, sao_components_of, still_skip_limit_scale, stream_info,
+    inter_slice_of, node_trial, sao_components_of, stream_info,
 };
 use crate::backend::HevcParams;
 use crate::collocated::MotionStore;
@@ -260,7 +260,6 @@ impl CodecBackend for HevcBackend {
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
-            still_skip_limit_scale: still_skip_limit_scale(&params),
             still_skipped: None,
             encoder_info: None,
             scratch: RefCell::default(),
@@ -496,7 +495,6 @@ impl CodecBackend for HevcBackend {
         self.sao_components = sao_components_of(&params);
         self.early_merge_lambdas = params.early_merge_lambdas;
         self.inter_intra = InterIntraSearch::new(&params);
-        self.still_skip_limit_scale = still_skip_limit_scale(&params);
         // Switching the filter off needs the PPS override flag, which
         // `stream_info` sets when any frame's settings do.
         self.deblock_inter = params.deblock_inter >= 0.5;
@@ -701,8 +699,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip, which needs no
-        // `hevc.still_skip`.
+        // Also the vector of the engine's noise skip.
         Some(Mv::ZERO)
     }
 
@@ -720,18 +717,18 @@ impl CodecBackend for HevcBackend {
         )
     }
 
-    /// With `hevc.still_skip`: the dead zones' bounds, times
-    /// `hevc.still_skip_limit_scale`.
+    /// The dead zones' bounds; none under the syntax stress test, which
+    /// draws its own decisions.
     fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        let scale = self.still_skip_limit_scale;
-        (scale > 0.0 && self.random.is_none())
+        self.random
+            .is_none()
             .then(|| self.dead_zones())
             .flatten()
-            .map(|zones| nc_encoder::static_test::sad_limits(zones.map(|zone| zone * scale)))
+            .map(nc_encoder::static_test::sad_limits)
     }
 
     /// A CU the engine's shared static test accepts (`test.zero_residual`,
-    /// with `hevc.still_skip`) is coded as the zero vector with no
+    /// `decision.static_skip`) is coded as the zero vector with no
     /// residual; so is one the engine's noise skip passes
     /// (`test.within_noise`).
     fn try_static_skip(

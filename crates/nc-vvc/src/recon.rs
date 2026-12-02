@@ -135,6 +135,25 @@ impl Quantizers {
         lambda * 2f32.powf((chroma as f32 - luma as f32) / 3.)
     }
 
+    /// The inter dead zones `[luma, chroma]`: the largest orthonormal-DCT
+    /// coefficient, in residual sample units, that quantises to level 0.
+    /// The core transform of a `2^log2` block scales orthonormal
+    /// coefficients by `2^(15 − BitDepth − log2)` (H.266 §8.7.4.1, as HEVC),
+    /// the same limit for every size up to integer rounding; taken at 8x8.
+    pub(crate) fn inter_dead_zones(&self) -> [f32; 2] {
+        const LOG2: u8 = 3;
+        const GAIN_8X8: f32 = 16.0;
+        [0, 1].map(|chroma| {
+            let quantizer = VvcQuantizer::rect_with_rounding(
+                self.qp[chroma] as u8,
+                LOG2,
+                LOG2,
+                self.inter_rounding[chroma],
+            );
+            quantizer.largest_zero_coefficient() as f32 / GAIN_8X8
+        })
+    }
+
     pub(crate) fn plane(&self, plane: PlaneIndex, intra: bool) -> Quant {
         let chroma = usize::from(plane != PlaneIndex::Y);
         Quant {

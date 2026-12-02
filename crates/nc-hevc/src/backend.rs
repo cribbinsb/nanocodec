@@ -179,7 +179,6 @@ fn nonbase_params(config: &EncoderConfig) -> HevcParams {
     HevcParams::from_overrides(&ordinary.overlaid_with(&nonbase))
 }
 
-/// `hevc.still_skip_limit_scale` while `hevc.still_skip` is on, else 0.
 /// How inter pictures are coded: generalised B slices when the engine tries
 /// low-delay bi-prediction (`decision.bi_pair`), else P slices.
 fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
@@ -187,14 +186,6 @@ fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
         SliceKind::Bi
     } else {
         SliceKind::Predicted
-    }
-}
-
-fn still_skip_limit_scale(params: &HevcParams) -> f32 {
-    if params.still_skip >= 0.5 {
-        params.still_skip_limit_scale
-    } else {
-        0.0
     }
 }
 
@@ -400,8 +391,6 @@ pub struct HevcBackend {
     /// (`hevc.key_intra_coarse`).
     key_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
-    /// `hevc.still_skip` and its limit scale (0 = off).
-    still_skip_limit_scale: f32,
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
     /// with no residual.
     still_skipped: Option<(usize, usize)>,
@@ -828,13 +817,6 @@ nc_encoder::param_group! {
             "with hevc.inter_intra_dc_only, the largest P-frame intra CU (log2 side) coded DC-only; larger ones keep the coarse search: higher is faster",
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
-        // Static-content Fast lever (static-detect, 2026-11-09; default off,
-        // screen in docs/handoff/static-detect.md): see
-        // `nc_encoder::still_skip`.
-        still_skip: 0.0, [0.0, 1.0],
-            "1 codes CUs of at least 16x16 that the stillness detector marks still with the zero vector and no residual, without mode decision or transforms, when every plane's zero-vector residual would quantise to zero",
-        still_skip_limit_scale: 1.0, [1.0, 8.0],
-            "still_skip's zero-residual test: multiple of the quantiser's zero limit (1 is nearly a proof that nothing would be coded): higher skips more",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
         // PSNR/V1 BD -0.017%/+0.338%, held-out +0.039%/+0.129%.
         pre_transform_zero_scale: 2.0, [1.0, 4.0],

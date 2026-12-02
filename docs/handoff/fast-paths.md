@@ -12,9 +12,9 @@ reports, 90 frames).
 
 | codec | static skip (`try_static_skip`) | noise skip (`decision.noise_skip`) | `decision.static_zero_vector` | frame hold |
 |---|---|---|---|---|
-| H.264 | yes, `h264.static_skip` 1 in every preset (4x4 zero test, any pre-analysis-static MB) | accepted; off in every preset (on only with `--still-camera`) | Faster, Veryfast | yes (engine, `hold.enable` 1) |
-| HEVC | implemented (`hevc.still_skip`), off in every preset | accepted; off (`--still-camera` only) | off | yes |
-| AV1 | implemented (`av1.still_skip`), off in every preset | accepted; off (`--still-camera` only) | off | yes |
+| H.264 | yes, `decision.static_skip` 1 in every preset (4x4 zero test, any pre-analysis-static MB) | accepted; off in every preset (on only with `--still-camera`) | Faster, Veryfast | yes (engine, `hold.enable` 1) |
+| HEVC | the shared test (`decision.static_skip`), off in every preset | accepted; off (`--still-camera` only) | off | yes |
+| AV1 | the shared test (`decision.static_skip`), off in every preset | accepted; off (`--still-camera` only) | off | yes |
 | VP9 | declines (default hook) | declined: `--still-camera` skips nothing | off (Veryfast: on, below) | yes |
 | VVC | declines | declined | off | yes |
 | AV2 | declines | declined | off | yes |

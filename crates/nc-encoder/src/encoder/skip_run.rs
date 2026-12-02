@@ -13,16 +13,6 @@
 //! work around the test goes: the leaf walk, the per-block coding call and
 //! the per-block copy.
 //!
-//! On a disposable frame (no slot keeps it), `decision.skip_run_disposable_scale`
-//! admits a superblock without the test, from zero-vector SADs against the reference's reconstruction (the
-//! analysis' own where it measured that picture, else measured here): every
-//! 8x8 luma SAD and each
-//! chroma block's SAD within that multiple of the backend's per-8x8 bounds
-//! (`CodecBackend::skip_run_bounds`). Approximate, so not exact: nothing
-//! predicts from such a frame, so a skip that should have coded a residual
-//! costs that frame's quality only. A superblock it does not admit is
-//! offered the exact test.
-//!
 //! On a frame nobody reads (`frame_reconstruction_unread`) a run's copy is
 //! deferred, and then only the samples a later superblock's intra prediction
 //! may read are copied, just before that superblock is coded (H.264 §8.3:
@@ -34,10 +24,9 @@
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
-use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
+use crate::decision::{is_static, leaf_extent};
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, Source};
-use nc_dsp::BlockSize;
 
 /// The superblocks of a row still to be written as skips: `count` of them,
 /// from `start` rightwards.
@@ -60,9 +49,6 @@ impl SkipRun {
 /// reconstruction is still to be copied.
 #[derive(Debug)]
 pub(super) struct SkipRuns {
-    /// The approximate admission's `[luma, chroma]` 8x8 SAD bounds, on
-    /// disposable frames where it is on.
-    approximate: Option<[u32; 2]>,
     /// Superblock columns of the frame.
     columns: usize,
     /// Per superblock, raster order: the edges of a run member whose copy
@@ -111,7 +97,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         inter: Option<&FrameInputs<'_>>,
         (sb_log2, columns, rows): (u8, usize, usize),
-        (secondary, replays, disposable): (bool, bool, bool),
+        (secondary, replays): (bool, bool),
     ) -> Option<SkipRuns> {
         let walked = self.window.is_some()
             || secondary
@@ -127,42 +113,26 @@ impl<B: CodecBackend> Encoder<B> {
         if walked || !leaf || !self.backend.codes_skip_runs() {
             return None;
         }
-        let scale = self.frame_decision_params.skip_run_disposable_scale;
-        let approximate = (disposable && scale > 0.)
-            .then(|| self.backend.skip_run_bounds())
-            .flatten()
-            .map(|bounds| bounds.map(|bound| (bound as f32 * scale) as u32));
         let deferred = if self.frame_reconstruction_unread {
             vec![0; columns * rows]
         } else {
             Vec::new()
         };
-        Some(SkipRuns {
-            approximate,
-            columns,
-            deferred,
-        })
+        Some(SkipRuns { columns, deferred })
     }
 
     /// Whether superblock `sb` joins `run`: coded at the frame quantizer
     /// (a finer block may well code a residual, as in the leaf walk), with a
-    /// zero skip vector, and admitted by the analysis on a disposable frame
-    /// or else offered the static skip and accepted by the backend.
+    /// zero skip vector, offered the static skip and accepted by the backend.
     pub(super) fn joins_skip_run(
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
-        (runs, run): (&SkipRuns, &SkipRun),
+        run: &SkipRun,
     ) -> bool {
         if self.leaf_qp_offset(sb) < 0 {
             return false;
-        }
-        if let Some(bounds) = runs.approximate
-            && self.backend.zero_skip_vector(sb, run.count)
-            && self.analysis_admits(sb, frame, (source, reference), bounds)
-        {
-            return true;
         }
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
         let offer = (static_block, run.count);
@@ -176,83 +146,6 @@ impl<B: CodecBackend> Encoder<B> {
             self.note_noise_skip(sb, test);
         }
         joins
-    }
-
-    /// Whether the analysis admits `sb` to an approximate run: every 8x8
-    /// pre-analysis zero-vector SAD against the reference's reconstruction
-    /// within `bounds[0]`, and the co-located chroma blocks' SADs (measured
-    /// here: pre-analysis is luma only) within `bounds[1]`.
-    fn analysis_admits(
-        &self,
-        sb: &Block,
-        frame: &FrameInputs<'_>,
-        (source, reference): (&Source<'_>, &Picture),
-        [luma_bound, chroma_bound]: [u32; 2],
-    ) -> bool {
-        let luma_within = if frame.on_reference {
-            frame.pre.is_some_and(|pre| {
-                let cells = 1usize << (sb.log2_size() - PRE_ANALYSIS_BLOCK_LOG2);
-                let (col0, row0) = (
-                    sb.x >> PRE_ANALYSIS_BLOCK_LOG2,
-                    sb.y >> PRE_ANALYSIS_BLOCK_LOG2,
-                );
-                (row0..row0 + cells).all(|row| {
-                    (col0..col0 + cells).all(|col| {
-                        pre.blocks
-                            .try_get(col as isize, row as isize)
-                            .and_then(nc_dsp::AnalysisBlock::sad_prev)
-                            .is_some_and(|sad| u32::from(sad) <= luma_bound)
-                    })
-                })
-            })
-        } else {
-            self.luma_quadrant_sads(sb, (source, reference))
-                .is_some_and(|sads| sads.iter().all(|&sad| sad <= luma_bound))
-        };
-        luma_within
-            && [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
-                self.chroma_sad(sb, plane, (source, reference))
-                    .is_some_and(|sad| sad <= chroma_bound)
-            })
-    }
-
-    /// The zero-vector SADs of `sb`'s four 8x8 luma quadrants against the
-    /// reference (the analysis measured another picture), if `sb` is a
-    /// 16x16 block inside it.
-    fn luma_quadrant_sads(
-        &self,
-        sb: &Block,
-        (source, reference): (&Source<'_>, &Picture),
-    ) -> Option<[u32; 4]> {
-        const SIDE: usize = 16;
-        if sb.width() != SIDE {
-            return None;
-        }
-        let from =
-            reference
-                .plane(PlaneIndex::Y)
-                .region(sb.x as isize, sb.y as isize, SIDE, SIDE)?;
-        let block = source.plane(PlaneIndex::Y).block(sb.x, sb.y, SIDE, SIDE);
-        let quads = self.dsp.sad_quads_16x16(&block, &from);
-        Some(quads.map(|q| q.iter().map(|&sad| u32::from(sad)).sum()))
-    }
-
-    /// The zero-vector SAD of `sb`'s co-located block in chroma `plane`, if
-    /// it is one 8x8 block (4:2:0 macroblocks) inside both pictures.
-    fn chroma_sad(
-        &self,
-        sb: &Block,
-        plane: PlaneIndex,
-        (source, reference): (&Source<'_>, &Picture),
-    ) -> Option<u32> {
-        let luma_width = reference.plane(PlaneIndex::Y).width();
-        let chroma = reference.plane(plane);
-        let shift = (luma_width / chroma.width()).trailing_zeros();
-        let (x, y, side) = (sb.x >> shift, sb.y >> shift, sb.width() >> shift);
-        let size = BlockSize::new(side, side)?;
-        let from = chroma.region(x as isize, y as isize, side, side)?;
-        let block = source.plane(plane).block(x, y, side, side);
-        Some(self.dsp.sad(size, &block, &from))
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for
