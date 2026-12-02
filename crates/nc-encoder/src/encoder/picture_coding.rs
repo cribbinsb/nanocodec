@@ -187,14 +187,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`decision_replay.rs`), whose decisions it keeps.
     pub(super) fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
         self.backend.begin_frame(plan);
-        // A replayed coding keeps the map of the coding it replays: its
-        // recorded leaves (intra ones among them) are coded as they were, so
-        // a map re-opened at the coarser λ could close a replayed intra
-        // leaf's cell and leave the neighbours it reads unreconstructed.
-        if let Some(map) = self.intra_map.as_mut().filter(|_| !replays) {
-            let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
-            map.open(self.frame_decision_params.intra_map_lambdas, lambda);
-        }
         if let Some(term) = self.layer.reuse.as_mut() {
             term.begin_coding();
         }

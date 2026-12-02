@@ -850,7 +850,10 @@ per-clip data in `~/nanocodec-data/scratch/l1t2-defect/` (`timed.py`, `score.py`
   nobody reads runs no in-loop filter in a backend that signals it
   (`CodecBackend::signals_unseen_filters`, H.264; `row_filter.rs`), and the
   possible-intra map with the per-macroblock reconstruction skip (default off;
-  `encoder/unseen.rs`, `intra_map.rs`). The benchmark's timed encodes ask for no
+  removed 2026-12-02: an analysis-only verdict cannot tell where intra wins, even
+  against the reconstruction (fit_gate.py, 128 encodes), and on-demand
+  reconstruction of coded macroblocks was judged not worth its storage, 3-4 % of
+  a disposable frame). The benchmark's timed encodes ask for no
   reconstruction (no --recon / --display-recon / --layer-md5 / --sse-log), so
   they take this path. Identity 387/387.
 - **Cheaper leaves that change streams, veryfast stage 1:** intra map 0.1

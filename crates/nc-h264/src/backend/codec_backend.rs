@@ -174,7 +174,6 @@ impl CodecBackend for H264Backend {
             ),
             next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
-            reconstruction_unread: false,
             active_references: 1,
             selected_ref: 0,
             idr_pic_id: 0,
@@ -404,14 +403,12 @@ impl CodecBackend for H264Backend {
         let pos = (block.x, block.y);
         let skip = self.static_skip_mv(block);
         let prediction = self.static_skip_holds(pos, skip, (source, reference), test)?;
-        if !self.reconstruction_unread {
-            match prediction {
-                SkipPrediction::Reference(luma, chroma) => {
-                    write_prediction_views(recon, pos, &luma, &chroma);
-                }
-                SkipPrediction::Interpolated => {
-                    write_prediction(recon, &self.static_pred, pos.0, pos.1);
-                }
+        match prediction {
+            SkipPrediction::Reference(luma, chroma) => {
+                write_prediction_views(recon, pos, &luma, &chroma);
+            }
+            SkipPrediction::Interpolated => {
+                write_prediction(recon, &self.static_pred, pos.0, pos.1);
             }
         }
         self.static_skip = Some(Self::mb_index(block));
@@ -613,7 +610,6 @@ impl CodecBackend for H264Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
-        self.reconstruction_unread = false;
         self.predicted.set(None);
         self.exact_luma.set(None);
         // Per-macroblock hand-offs never outlive their frame (nor the
@@ -745,10 +741,6 @@ impl CodecBackend for H264Backend {
             lag: 1,
             reach_above: deblock::REACH_ABOVE,
         })
-    }
-
-    fn set_block_reconstruction_unread(&mut self, unread: bool) {
-        self.reconstruction_unread = unread;
     }
 
     /// The slice header signals the deblocking (§7.3.3) whether or not the

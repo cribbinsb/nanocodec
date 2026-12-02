@@ -47,16 +47,6 @@ param_group! {
             "on frames no slot keeps: if > 0, a macroblock whose every 8x8 zero-vector luma SAD and chroma SAD is within this multiple of the zero-residual bounds is coded as a skip with no test: higher skips more (faster, coarser)",
         intra_gate_lambdas: 0.0, [0.0, 4.0],
             "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
-        /// On frames no later frame references, intra is tried only on the
-        /// 16x16 cells an up-front map from pre-analysis opens
-        /// (`intra_map.rs`); a cell no open cell reads then needs no
-        /// reconstruction where nobody reads the encoder's output
-        /// (`CodecBackend::set_block_reconstruction_unread`). 0 opens
-        /// every cell, 1 (the top) none; H.264 jaad 720p CBR 600 fast, share
-        /// of disposable-frame macroblocks coded intra: 0 5.3 %, 0.01 4.1 %,
-        /// 0.05 2.5 %, 0.2 0.3 %.
-        intra_map_lambdas: 0.0, [0.0, 1.0],
-            "on frames no later frame references, a 16x16 cell may try intra only where its pre-analysis motion residual (squared mean per sample) reaches this many lambda; the reconstruction of a macroblock no intra-possible neighbour reads is then left out (0: every cell, today's search; 1: no intra): higher is faster",
         /// The shared gate on finer intra sizes (`intra_gate.rs`): H.264
         /// `I_NxN` against the best `Intra_16x16` SATD and the SATD-domain λ
         /// (`Intra_4x4` at `INTRA_4X4_LAMBDA_RATIO` times it), HEVC

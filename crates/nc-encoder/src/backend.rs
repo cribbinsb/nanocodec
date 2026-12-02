@@ -1382,19 +1382,6 @@ pub trait CodecBackend {
         unreachable!("a backend with a row filter filters its rows");
     }
 
-    /// Whether nothing will read the reconstruction of the leaf about to be
-    /// decided and coded, if it is coded inter: no later frame references
-    /// the frame, nobody displays it, the engine reads none of it, and no
-    /// block whose intra prediction could read it may try intra
-    /// (`decision.intra_map`, `intra_map.rs`). A backend may then leave out
-    /// that leaf's final inter reconstruction (its own trials may still
-    /// write and read it); an intra leaf is always reconstructed. Called on
-    /// inter frames with an intra map, before the leaf's static-skip test
-    /// and [`CodecBackend::encode_block`]; the default ignores it.
-    fn set_block_reconstruction_unread(&mut self, unread: bool) {
-        let _ = unread;
-    }
-
     /// Whether the in-loop filters of an unseen frame (no slot keeps it and
     /// the caller does not read its reconstruction,
     /// `Encoder::set_reconstruction_read`) may be left to decoders: the

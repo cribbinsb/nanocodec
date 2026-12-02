@@ -229,12 +229,8 @@ impl<B: CodecBackend> Encoder<B> {
                 if self.decision_params.ssim_rd_strength > 0.0 {
                     self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
-                let shut = self.apply_intra_map(&node);
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
-                if let Some(gates) = shut {
-                    gates.restore(&mut self.frame_decision_params);
-                }
                 if self.spatial.is_some() {
                     let choice = decided.map(|(mode, chosen, _, _)| (mode, chosen));
                     self.observe_spatial_leaf_choice(leaf_area::<B>(&node), choice);

@@ -245,7 +245,6 @@ impl<B: CodecBackend> Encoder<B> {
             reconstruction_read: true,
             frame_reconstruction_unread: false,
             frame_disposable: false,
-            intra_map: None,
             structure,
             caller_temporal_layers,
             dsp: Dsp::new(),

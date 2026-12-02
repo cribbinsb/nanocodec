@@ -454,9 +454,7 @@ impl H264Backend {
         self.exact_luma.set(None);
         let skip = Some(mv) == predicted.skip;
         if zero.all() && (skip || self.rd_refine_level() == 0) {
-            if !self.reconstruction_unread {
-                write_prediction_views(recon, pos, &luma, &chroma);
-            }
+            write_prediction_views(recon, pos, &luma, &chroma);
             let coded = if skip {
                 CodedMb::Skip(mv)
             } else {

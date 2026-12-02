@@ -248,10 +248,9 @@ impl H264Backend {
         // Nothing coded: the prediction is the reconstruction. (I_NxN luma
         // was reconstructed block by block and `pred` holds the Intra_16x16
         // prediction, so this only applies to inter.)
-        if reconstructed || (self.reconstruction_unread && residual.kind.is_inter()) {
-            // Pruning left the reconstruction of what is coded, or nothing
-            // reads it: no dequantisation, inverse transform, prediction
-            // add or store (`set_block_reconstruction_unread`).
+        if reconstructed {
+            // Pruning left the reconstruction of what is coded: no
+            // dequantisation, inverse transform, prediction add or store.
         } else if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {

@@ -38,10 +38,35 @@ Untracked files (profiles, logs, local scripts) were scratch and went with the w
 
 | Branch | What it is | Ledger outcome |
 |---|---|---|
-| `parked/cpuab-b96ca88f3` | possible-intra map relative form (`decision.intra_map_source_ratio`), MB energy pre-pass, intra label dump: an orphaned `aws_cpu_ab.py` build tree | in flight (`decision.intra_*`, intra-gate-ratio) |
+| `parked/cpuab-b96ca88f3` | possible-intra map relative form (`decision.intra_map_source_ratio`), MB energy pre-pass, intra label dump: an orphaned `aws_cpu_ab.py` build tree | superseded: the pre-pass and label dump landed (1978c2204, 73a296e7e); the map is `parked/intra-map` |
 | `parked/zc-time-37dc58bdc` | zero-copy step 2b2 part 3 timing tree's head | superseded by the landed 2b2 steps |
 | `parked/wip-zc-time-37dc58bdc` | its uncommitted 193-line follow-up (raw frame, fetch, held frames, VVC backend) | superseded by the landed 2b2 steps |
 | `parked/hist1130` | release 0.10.0 bump commit variant (c948388c1; the tag `v0.10.0` is 948f7594b) | n/a (release) |
 | `parked/wip-gaudit-b2`, `parked/wip-gaudit-b3` | one-line HEVC audit arms (`rate.aq_strength 0.25`, `quant.trellis_key_lambda_scale 0.5`) | audit arms of 2026-11-28; no separate row |
 | `parked/wip-midkey-diag` | 20 uncommitted lines of key-reuse diagnostics on `diag/midkey-diag` | as `diag/midkey-diag` |
 | `parked/wip-moving-still` | 53 uncommitted lines: moving-still diagnostics in the noise skip and H.264 decoder stats | no row (diagnostic) |
+
+## `parked/intra-map`: the analysis intra table and possible-intra map (2026-12-02)
+
+The possible-intra map (`decision.intra_map_lambdas`, `intra_map.rs`) was removed from main
+(off in every preset). `parked/intra-map` (3d7484dba) holds its last form: one per-frame table of
+16x16 cells, open where the analysis residual (SAD^2 / 256) exceeds `decision.intra_analysis_ratio`
+x the source energy, used both as the intra gate and, with `decision.intra_map_unread`, as the map
+(exact: streams identical with the unread skip on or off), plus the label column
+`trial_analysis_ratio` and fit_gate.py's analysis and two-level forms. Data kept in
+`~/nanocodec-data/results/intra-gate-fit-2026-12-02` (retention.toml).
+
+- **Fit, analysis on the reconstruction** (128 encodes, H.264 veryfast and medium, forced and
+  shipped layers): the table alone must stay open on 94-99 % of trials to lose < 0.01 % of their J
+  (alpha 0.003-0.01); higher alpha loses fast (medium forced base, 0.06: 69 % run, 0.108 % lost).
+  The post-search relative test (residual > 0.25 x source energy) runs 48-77 % at 0.02-0.21 % lost.
+  The best two-level forms never shut a cell.
+- **Fast loops:** source analysis, alpha 0.125: veryfast dJ +2.35 % (forced) / +3.99 % (shipped),
+  videocall clips +13-15 %. Reconstruction analysis, alpha 0.01: veryfast forced dJ -1.39 %,
+  instructions +1.82 % (the gain is the trial opening, the table shutting ~5 % of cells).
+- **Map ceiling** (after the fact, 16 clips, two rates): 93.5-98.3 % of disposable-frame
+  macroblocks have no intra right/below neighbour (veryfast forced 98.3 %, with the disposable gate
+  at 16 93.5 %, medium forced 96.5 %); the reconstruction proper is 3-4 % of a disposable frame.
+- **A retry should test:** the table fitted per block size and QP band (the fit pooled them),
+  on the corrected SAD from the reference-error grid (`PreAnalysis::corrected_sads`, landed
+  a16f6825a), which this fit did not have.
