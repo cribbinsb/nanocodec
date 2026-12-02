@@ -97,7 +97,7 @@ impl RateController {
         } else {
             let distance = index - self.last_key_index;
             let planned = self.level_hint.plan(h);
-            self.inter_level_step(planned, budget, strength, (layer, slot), distance)
+            self.inter_level_step(planned, budget, strength, layer, distance)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
         // Block-level offsets change the frame's effective step: the frame
