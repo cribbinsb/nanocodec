@@ -937,6 +937,81 @@ full score. Per-clip, per-metric BDs come from the runs' `scores.jsonl`
   adaptive L1T2 at veryfast and medium were not re-tested, because no fix
   passed.
 
+### Where forced L1T2 loses on Wildtrack and Vidyo4 (2026-12-02)
+
+Compared one and two layers on the same 150 source frames, 720p30, 300 and
+500 kbps, first key only. H.264 medium used fixed layers and base cadence.
+SVT-AV1 RTC M12 used low-delay P with zero or one hierarchical level.
+OpenH264 used camera realtime, medium complexity, CABAC and disabled frame
+skipping. x264 used medium, zerolatency, one thread, two references and either
+zero B frames or one fixed disposable B between P frames. Dropping non-reference
+VCL NAL units from each x264 two-layer stream gave 76 pictures matching the
+retained pictures of the full decode byte for byte (150 pictures, terminal P).
+The B picture can predict from the next P and introduces one frame of reordering.
+The installed CLI exposes this structure via B-frame options. The controls used
+only executable output. [x264 developers' description](https://mailman.videolan.org/pipermail/x264-devel/2009-June/005957.html)
+
+**Same-rate VMAF.** Each number is two-layer minus flat within the same encoder,
+on the same even or odd display frames. Each sequence spans 150 frames. Frames
+30–147 give 59 complete base/leaf pairs after startup and before the terminal P.
+Interpolate each arm's quality against log **achieved** bitrate to 350 kbps,
+inside every measured interval. This matters especially for x264 on Vidyo4
+(245 and 408–411 kbps at the two targets). These are differences in VMAF points
+on two diagnostic sequences. They do not establish a Pareto or BD-rate result.
+
+| Encoder | Wildtrack base | Wildtrack leaf | Vidyo4 base | Vidyo4 leaf |
+|---|---:|---:|---:|---:|
+| nanocodec H.264 medium | +1.54 | −2.65 | +0.84 | −1.08 |
+| SVT-AV1 RTC M12 | +3.68 | −1.96 | +0.36 | −1.26 |
+| OpenH264 | −3.39 | −3.83 | −1.13 | −1.44 |
+| x264 with disposable B | +0.88 | +0.78 | −0.43 | −0.46 |
+
+**Where the errors land.** Rank the 3,600 16×16 blocks in each frame by mean
+absolute luma change between consecutive **source** frames. In our H.264 stream
+the most changed tenth accounts for 95% / 89% of the increase in leaf luma SSE
+on Wildtrack at 300 / 500 kbps, and 96% / 80% on Vidyo4. These percentages
+attribute luma error. VMAF itself is measured on whole frames.
+
+On Wildtrack that active tenth gets almost the same increase in leaf mean squared
+error with either low-delay encoder: ours +64 / +57, SVT +67 / +56. The other
+90% moves by +0.35 / +0.78 with ours and **−7.1 / −9.3** with SVT. SVT gains
+more from its reference pictures and carries that gain into quieter parts of the
+leaves. Its flat starting point also matters: at 300 kbps, averaged over frames
+100–147, the quieter part of the flat odd pictures has MSE 64.4 for SVT and 59.5
+for ours. Vidyo4 shows a much smaller quiet-area dividend for SVT. Its leaf VMAF
+loss there is comparable to ours.
+
+**What actually got skipped.** FFmpeg's H.264 decoder printed each displayed
+macroblock's type. Within the most changed tenth, blocks that newly become
+P_Skip account for 49% / 29% of the *whole leaf's* excess SSE on Wildtrack and
+36% / 24% on Vidyo4. Blocks coded in both streams account for another
+44% / 58% and 45% / 48%, respectively. Other categories and quiet blocks explain
+the balance. Removing both post-quantization luma elimination thresholds on the
+leaf recovered at most 1.4 MSE per active pixel and moved leaf VMAF by at most
+0.055 points across the four cases. Residual elimination alone cannot explain
+the deficit.
+
+**Motion-prediction headroom.** On every sixth measured leaf, for active blocks
+newly coded as P_Skip, copy the best 16×16 integer translation within ±8 pixels
+of the same position in the preceding *decoded base*. Pick by source luma SSE.
+At 300 kbps this could remove 80 of 122 excess MSE on 845 sampled Wildtrack
+blocks, and 27 of 35 on 733 Vidyo4 blocks. At 500 kbps the corresponding numbers
+are 19 of 62 and 5 of 13. This is an oracle: it keeps the original reconstruction
+where the copy loses and charges nothing for signaling an alternative vector.
+The next discriminating measurement is whether a legal P16×16 with its actual
+predictor-relative CABAC cost beats P_Skip on those same blocks, and whether
+the existing search already offered that vector. This separates a missed motion
+candidate from an accurate decision to save bits.
+
+The 12-clip perf-instruction ranking also tried ratio 0.40 (dJ +0.03%,
+instructions −1.05%, score −0.20 [−0.73, +0.33]) and base decision λ scale 0.65
+(dJ −0.36%, instructions +2.35%, score +0.15 [−0.13, +0.42]).
+Neither warrants changing the preset. Frame measurements, macroblock attribution
+and reproduction scripts: `~/nanocodec-data/work/astra-temporal-diagnosis/`.
+The follow-up used main at `8e57aacf9` and its cached encoder build `287a911a9`.
+The earlier branch and that encoder gave identical per-frame measurements for
+both 300 kbps controls.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
