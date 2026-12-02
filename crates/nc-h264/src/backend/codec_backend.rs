@@ -23,7 +23,7 @@ use crate::mc::McKernels;
 use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::skip_pred::NeighbourSads;
-use crate::syntax::CodedMb;
+use crate::syntax::{CodedMb, write_skip_run};
 use crate::{H264Params, deblock};
 use core::cell::Cell;
 use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
@@ -448,8 +448,19 @@ impl CodecBackend for H264Backend {
 
     fn code_skip_run(&mut self, start: &Block, count: usize) {
         let (col, row) = Self::mb_index(start);
-        for i in 0..count {
-            self.write_coded(&CodedMb::Skip(Mv::ZERO), (col + i, row));
+        match self.cabac.as_mut().filter(|_| self.cavlc.is_none()) {
+            Some(cabac) => {
+                let (mbs, cols) = (&mut self.mbs[..], self.params.mb_cols);
+                let qp = &mut self.qp_tracker;
+                cabac.write(|writer| write_skip_run(writer, (mbs, cols), qp, (col, row), count));
+                self.predicted.set(None);
+            }
+            // CAVLC codes skips as a run count already (§7.3.4 mb_skip_run).
+            None => {
+                for i in 0..count {
+                    self.write_coded(&CodedMb::Skip(Mv::ZERO), (col + i, row));
+                }
+            }
         }
     }
 

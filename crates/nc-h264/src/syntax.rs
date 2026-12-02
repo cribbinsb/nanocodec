@@ -118,6 +118,36 @@ pub fn write_macroblock(
     info
 }
 
+/// Write `count` zero-vector `P_Skip` macroblocks from `(col, row)`
+/// rightwards (a skip run, `CodecBackend::code_skip_run`) and record their
+/// [`MbInfo`] in `mbs`: per macroblock, what [`write_macroblock`] and the
+/// slice's `end_of_slice_flag` write for `CodedMb::Skip(Mv::ZERO)` in a P
+/// slice, without its per-macroblock dispatch.
+pub(crate) fn write_skip_run(
+    cabac: &mut impl BinSink,
+    (mbs, cols): (&mut [Option<MbInfo>], usize),
+    qp: &mut QpTracker,
+    (col, row): (usize, usize),
+    count: usize,
+) {
+    let last = mbs.len();
+    for col in col..col + count {
+        let index = row * cols + col;
+        let nb = Neighbours::of(mbs, cols, col, row);
+        // mb_skip_flag: ctxIdxInc counts available, non-skipped neighbours.
+        let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| !m.is_skip()));
+        let ctx = MB_SKIP_P_CTX + cond(nb.left) + cond(nb.above);
+        cabac.begin_part(MbPart::Header);
+        cabac.encode_decision(ctx, true);
+        let mut info = skip_info(Mv::ZERO);
+        info.qp = qp.uncoded();
+        // end_of_slice_flag (§7.3.4): the single slice ends after the last
+        // macroblock of the picture.
+        cabac.encode_terminate(index + 1 == last);
+        mbs[index] = Some(info);
+    }
+}
+
 /// Whether a written macroblock coded `mb_qp_delta` (§7.3.5: `I_16x16`, or
 /// any other non-skipped macroblock with coded residual).
 pub(crate) fn carries_qp_delta(info: &MbInfo) -> bool {
