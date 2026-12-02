@@ -1089,6 +1089,29 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   An aim-at-target variant of the refinement (the finer of price and the step back to the
   target, `persist.reuse_restore_aim`) changes nothing here (its aim is 0 QP: the target is the
   at-level error) and was not kept (`~/nanocodec-data/scratch/key-policy/reuse-restore-aim.patch`).
+- **Where the planned refinement goes (12-02, AV1 Fast, `key_level_finer` 0, the test's starved
+  stream; superblock qindex printed in `delta_q.rs`, per-cell error in the test):**
+  - The superblock delta-q is applied as planned. The engine pools the reuse offsets over each
+    64x64 superblock by their mean; the static superblock (56 static + 8 moving columns) gets
+    -69 qindex, and frame 17 codes it at qindex 68 (`delta_q_res` 2 rounds by at most 2). The
+    moving superblock stays at 136. No clamp binds. It is not a superblock artefact of the test:
+    the pooled offset reaches every static cell.
+  - The frame quantizer does rise: frame 17's base qindex is 136 against 127-129 on the
+    undisturbed stream's neighbours (the key's loan being repaid), so the refinement lands 8-9
+    qindex coarser in absolute terms than planned against a normal frame.
+  - Every static cell is refined, uniformly: mean squared error 2.5-11.6 per cell (about 7) at
+    frame 18, against 3-17 (about 5.8) on the undisturbed stream and 10-34 without the term. No
+    cells are left behind.
+  - So the shortfall is AV1's inter residual at qindex 68 over a 28 dB reference landing at
+    about 7, where the first key at qindex 75 (intra) held about 5.8, and where the reuse term's
+    model (uniform quantiser, step^2/12) expects about 1.3. Once within the measurement spread of
+    the pre-key error the cell counts as back and is not refined again.
+  - H.264, HEVC, VP9 and AV2 pass this test with `key_level_finer` 0 (the full run before the fix
+    attempt: 12 of 13 tests pass, only AV1's fails); H.264's and VP9's starved streams recover
+    above the undisturbed level (H.264 47.15 against 36.34 dB, VP9 44-51 against 42-44).
+  - Levers, not tried: calibrate the reuse term's expected distortion per codec (AV1's inter
+    rounding leaves about 5x the uniform model's error), or price the refinement against the
+    inter level instead of the risen frame quantizer for AV1 (`persist.reuse_level_price`).
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
