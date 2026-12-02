@@ -52,8 +52,10 @@ pub struct RowFilter {
 pub(crate) struct FilterPass {
     rows: Option<RowPass>,
     /// The picture is unseen and its backend signals the filters without
-    /// running them (`CodecBackend::signals_unseen_filters`): nothing runs.
-    signalled_only: bool,
+    /// running them (`CodecBackend::signals_unseen_filters`): nothing runs,
+    /// and its lines are final as coded, a superblock row (of this log2
+    /// side) at a time.
+    signalled_only: Option<u8>,
     /// The luma error being measured, if asked for.
     error: Option<LumaError>,
 }
@@ -145,8 +147,8 @@ impl FilterPass {
         if unseen && plan.references.refresh.is_empty() && backend.signals_unseen_filters() {
             return Self {
                 rows: None,
-                signalled_only: true,
-                error: None,
+                signalled_only: Some(backend.superblock_log2()),
+                error,
             };
         }
         let sb_log2 = backend.superblock_log2();
@@ -170,7 +172,7 @@ impl FilterPass {
         });
         Self {
             rows,
-            signalled_only: false,
+            signalled_only: None,
             error,
         }
     }
@@ -191,12 +193,15 @@ impl FilterPass {
             if let Some(error) = self.error.as_mut() {
                 error.measure_to(dsp, (source, recon), pass.settled(recon));
             }
+        } else if let (Some(log2), Some(error)) = (self.signalled_only, self.error.as_mut()) {
+            error.measure_to(dsp, (source, recon), ((y >> log2) + 1) << log2);
         }
     }
 
     /// The last block is coded: filter what is left (or the whole picture,
     /// for a backend without a row filter) and finish its borders. Returns
-    /// the luma mean squared error, if measured (only with a row filter).
+    /// the luma mean squared error, if measured (with a row filter, or on a
+    /// picture whose filters only are signalled).
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
@@ -208,10 +213,8 @@ impl FilterPass {
             signalled_only,
             mut error,
         } = self;
-        if signalled_only {
-            return None;
-        }
         match rows {
+            None if signalled_only.is_some() => {}
             None => backend.filter_frame(source, recon),
             Some(mut pass) => {
                 while pass.next < pass.rows {
