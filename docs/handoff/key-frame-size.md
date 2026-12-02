@@ -1167,6 +1167,13 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   positive offsets and refined cells' negative ones share 16x16 squares, and the carried mean
   weighs them differently). Parked as
   `~/nanocodec-data/scratch/key-policy/reuse-pool-carried.patch`.
+  - A refinement-first variant (a square with any refined cell pools its refined cells only,
+    else its held cells) fails both layered tests: H.264 frame 20 46.46 against 51.63, AV1 frame
+    32 49.26 against 53.89. The undisturbed layered streams themselves move up 5-6 dB (H.264
+    45.41 -> 51.63): undiluted offsets change how hard every layered stream refines still
+    content, not only recovery. That is a stream-wide behaviour change in every codec with
+    quantizer squares larger than a cell; it needs its own design and screens, not a
+    recovery-test fix.
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
