@@ -217,16 +217,6 @@ param_group! {
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
-        /// The staged intra decision's first cut (`intra_stage.rs`): off by
-        /// default, each codec's own candidate count applies.
-        intra_stage_keep: 0.0, [0.0, 16.0],
-            "key-frame intra leaves: rank every luma candidate by prediction SATD + √λ · mode bits and pass at most this many (rounded; 0: the codec's own count) to the transform-costed estimate: lower is faster, fewer modes priced",
-        intra_stage_band: 0.0, [0.0, 4000.0],
-            "with the staged intra cut, pass only candidates whose SATD estimate is within this many per mille above the best (0: no band; 200: within 20 %) to the transform-costed estimate: lower is faster",
-        inter_intra_stage_keep: 0.0, [0.0, 16.0],
-            "`decision.intra_stage_keep` for the intra blocks of inter frames (0: the codec's own count)",
-        inter_intra_stage_band: 0.0, [0.0, 4000.0],
-            "`decision.intra_stage_band` for the intra blocks of inter frames (0: no band)",
         // A Fast lever (default off): static content should cost almost
         // nothing to decide. Since 2026-11-09 it reads the stillness
         // detector (`still.*`: static for several frames, away from

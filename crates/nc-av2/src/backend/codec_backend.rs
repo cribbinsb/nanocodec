@@ -197,7 +197,6 @@ impl CodecBackend for Av2Backend {
             coded_width,
             coded_height,
             params,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
@@ -589,7 +588,6 @@ impl CodecBackend for Av2Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 

@@ -150,13 +150,6 @@ impl Vp9Backend {
             },
             keep,
         );
-        // The staged cut's survivors only get a chroma mode.
-        let cut = self.intra_stage.cut(self.header.key);
-        let lumas = if cut.is_active() {
-            cut.survivors(lumas)
-        } else {
-            lumas
-        };
         let chroma_probe = chroma_searched.then(|| {
             Self::intra_probe(block, (PlaneIndex::U, uv_tx), whole_block, (source, recon))
         });
@@ -226,12 +219,7 @@ impl Vp9Backend {
         if let Some(random) = &mut self.random {
             return random.intra_modes(&CODED_INTRA_MODES);
         }
-        // The staged cut ranks every luma mode and codes its survivors.
-        let keep = if self.intra_stage.cut(self.header.key).is_active() {
-            INTRA_MODES
-        } else {
-            self.params.intra_rd_candidates.round().max(1.0) as usize
-        };
+        let keep = self.params.intra_rd_candidates.round().max(1.0) as usize;
         if keep > 1 && !self.lossless {
             self.rd_intra_modes(block, tx, source, recon, keep)
         } else {

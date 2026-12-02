@@ -74,7 +74,6 @@ mod intra_candidates;
 mod intra_estimate;
 mod intra_gate;
 mod intra_screen;
-mod intra_stage;
 mod key_clock;
 mod key_interval;
 mod key_oracle;
@@ -197,7 +196,6 @@ pub use intra_candidates::{
 };
 pub use intra_gate::IntraGate;
 pub use intra_screen::IntraScreen;
-pub use intra_stage::{IntraCut, IntraStage};
 pub use key_oracle::{AnalysisCell, CellAnalysis};
 pub use key_qp::{
     KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset, offset_key_quantizer, scaled_quantizer,

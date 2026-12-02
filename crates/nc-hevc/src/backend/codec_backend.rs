@@ -277,7 +277,6 @@ impl CodecBackend for HevcBackend {
             node_trials: NodeTrials::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
         })
     }
@@ -476,7 +475,6 @@ impl CodecBackend for HevcBackend {
     }
 
     fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(overrides);
         self.gates = nc_encoder::GateParams::from_overrides(overrides);
         let params = HevcParams::from_overrides(overrides);
         // The frame's quantisation is derived from these in `begin_frame`.

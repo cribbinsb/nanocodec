@@ -606,44 +606,23 @@ impl VvcParams {
         }
     }
 
-    /// The direction search of key-frame intra leaves; the shared staged
-    /// cut of `overrides` (`decision.intra_stage_*`), where on, in place of
-    /// `vvc.rd_candidates`.
-    fn key_intra_search(
-        &self,
-        overrides: &nc_encoder::ParamOverrides,
-    ) -> crate::intra::DirectionSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(true);
-        let (rd_candidates, rd_margin) = if stage.is_active() {
-            (stage.keep(), stage.band_permille())
-        } else {
-            (self.rd_candidates.round() as usize, 0.0)
-        };
+    /// The direction search of key-frame intra leaves.
+    fn key_intra_search(&self) -> crate::intra::DirectionSearch {
         crate::intra::DirectionSearch::Ranked {
             angular_candidates: self.angular_candidates.round() as usize,
             coarse_step: self.angular_step.round() as u8,
-            rd_candidates,
-            rd_margin_permille: rd_margin.round() as u32,
+            rd_candidates: self.rd_candidates.round() as usize,
         }
     }
 
     /// The direction search of P-picture intra CUs: the ranked search, and
-    /// outside intra-dense pictures the coarse one, if enabled; the shared
-    /// staged cut of `overrides` (`decision.inter_intra_stage_*`), where on, in
-    /// place of a full RD of every shortlisted direction.
-    fn inter_intra_search(&self, overrides: &nc_encoder::ParamOverrides) -> InterIntraSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(false);
-        let (rd_candidates, rd_margin) = if stage.is_active() {
-            (stage.keep(), stage.band_permille())
-        } else {
-            (0, 0.0)
-        };
+    /// outside intra-dense pictures the coarse one, if enabled.
+    fn inter_intra_search(&self) -> InterIntraSearch {
         InterIntraSearch::new(
             crate::intra::DirectionSearch::Ranked {
                 angular_candidates: self.inter_angular_candidates.round() as usize,
                 coarse_step: self.inter_angular_step.round() as u8,
-                rd_candidates,
-                rd_margin_permille: rd_margin.round() as u32,
+                rd_candidates: 0,
             },
             if self.inter_intra_dc_only >= 0.5 {
                 Some(crate::intra::DirectionSearch::DcOnly)

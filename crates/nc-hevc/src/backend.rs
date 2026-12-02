@@ -432,9 +432,6 @@ pub struct HevcBackend {
     /// `hevc.intra_rd_candidates`: luma modes of the full intra search
     /// priced by transform cost (1: the SATD-best is taken).
     intra_rd_candidates: usize,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`):
-    /// where on, it replaces `intra_rd_candidates`.
-    intra_stage: nc_encoder::IntraStage,
     /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
     gates: nc_encoder::GateParams,
 }

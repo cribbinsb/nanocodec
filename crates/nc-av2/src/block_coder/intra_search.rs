@@ -518,16 +518,7 @@ impl BlockCoder {
             return vec![(luma, chroma)];
         }
         let ranked = self.rank_luma((x, y), size, context, pictures);
-        let stage = self.options.intra.stage;
-        let count = if stage.is_active() {
-            let by_cost = ranked
-                .iter()
-                .map(|&(cost, mode)| (mode, cost as f32))
-                .collect();
-            stage.survivors(by_cost).len()
-        } else {
-            self.options.intra.rd_candidates.max(1)
-        };
+        let count = self.options.intra.rd_candidates.max(1);
         let lumas = ranked.iter().take(count).map(|&(_, mode)| mode);
         if intra_edges::only_synthetic_edges((x, y)) {
             // Only DC predicts mid-grey there. On flat chroma the other

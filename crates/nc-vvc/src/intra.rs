@@ -694,14 +694,11 @@ pub(crate) enum DirectionSearch {
     /// The four core modes and the cheapest `angular_candidates` others by
     /// the SATD proxy ([`shortlist_directions`]), whose first pass visits
     /// every `coarse_step`-th angular direction (a power of two); with a
-    /// non-zero `rd_candidates`, only that many of them, cheapest first;
-    /// with a non-zero `rd_margin_permille`, only those whose proxy is
-    /// within that many ‰ of the cheapest.
+    /// non-zero `rd_candidates`, only that many of them, cheapest first.
     Ranked {
         angular_candidates: usize,
         coarse_step: u8,
         rd_candidates: usize,
-        rd_margin_permille: u32,
     },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames; with a non-zero
@@ -759,14 +756,11 @@ const MODES: u8 = 67;
 /// `angular_candidates` cheapest others by `proxy` (SATD plus signalling),
 /// and of those only the `rd_candidates` cheapest by `proxy` when it is
 /// non-zero (core modes included: a smooth block's angular proxies, or an
-/// edge's core ones, rarely win the full RD), and of those only the ones
-/// within `rd_margin_permille` ‰ of the cheapest proxy when that is
-/// non-zero (VTM's fast intra search likewise drops directions whose SATD
-/// cost is far above the best before its RD stage).
+/// edge's core ones, rarely win the full RD).
 fn shortlist_directions(
     angular_candidates: usize,
     coarse_step: u8,
-    (rd_candidates, rd_margin_permille): (usize, u32),
+    rd_candidates: usize,
     mut proxy: impl FnMut(u8) -> f32,
 ) -> Vec<u8> {
     let mut costs = [None; MODES as usize];
@@ -777,17 +771,14 @@ fn shortlist_directions(
     } else {
         coarse_to_fine(angular_candidates, coarse_step, &mut cost)
     };
-    let by_count = rd_candidates != 0 && kept.len() > rd_candidates;
-    if !by_count && rd_margin_permille == 0 {
+    if rd_candidates == 0 || kept.len() <= rd_candidates {
         return kept;
     }
-    let ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
-    let count = if by_count { rd_candidates } else { 0 };
-    nc_encoder::IntraCut::new(count, rd_margin_permille as f32)
-        .survivors(ranked)
-        .into_iter()
-        .map(|(m, _)| m)
-        .collect()
+    // Stable: ties keep the shortlist's order.
+    let mut ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked.truncate(rd_candidates);
+    ranked.into_iter().map(|(m, _)| m).collect()
 }
 
 /// The core modes and the `angular_candidates` cheapest angular directions,
@@ -1029,15 +1020,11 @@ fn rd_directions(
             angular_candidates,
             coarse_step,
             rd_candidates,
-            rd_margin_permille,
         } => {
             let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
-            return shortlist_directions(
-                angular_candidates,
-                coarse_step,
-                (rd_candidates, rd_margin_permille),
-                |m| proxy.cost(m, contexts, candidates),
-            );
+            return shortlist_directions(angular_candidates, coarse_step, rd_candidates, |m| {
+                proxy.cost(m, contexts, candidates)
+            });
         }
         DirectionSearch::Inherited(inherited) => {
             let mut modes = vec![PLANAR, DC];
@@ -1190,25 +1177,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_proxy_margin_keeps_directions_near_the_cheapest() {
-        // Planar costs 100, DC 105, every other direction 100 more per step
-        // from DC: a 10% margin keeps planar and DC only.
-        let proxy = |m: u8| {
-            if m == PLANAR {
-                100.
-            } else {
-                105. + 100. * f32::from(m.abs_diff(DC))
-            }
-        };
-        let mut all = shortlist_directions(2, 4, (0, 0), proxy);
-        let mut near = shortlist_directions(2, 4, (0, 100), proxy);
-        all.sort_unstable();
-        near.sort_unstable();
-        assert!(all.len() > 2);
-        assert_eq!(near, [PLANAR, DC]);
-    }
-
-    #[test]
     fn diagonal_content_selects_angular_and_preserves_core_rd_candidates() {
         let mut picture = Picture::new(64, 64, 0).unwrap();
         for plane in PlaneIndex::ALL {
@@ -1241,7 +1209,6 @@ mod tests {
                         angular_candidates: budget,
                         coarse_step: 2,
                         rd_candidates: 0,
-                        rd_margin_permille: 0,
                     },
                     None,
                 ),

@@ -160,7 +160,6 @@ impl CodecBackend for Vp9Backend {
             spatial: None,
             active_ref: ReferenceChoice::Primary,
             params: Vp9Params::from_overrides(&config.params),
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
             block_qp_enabled: false,
             block_qp: None,
@@ -461,7 +460,6 @@ impl CodecBackend for Vp9Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = Vp9Params::from_overrides(params);
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 

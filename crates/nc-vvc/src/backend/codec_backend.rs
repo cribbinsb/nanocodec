@@ -190,11 +190,11 @@ impl CodecBackend for VvcBackend {
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
             repeat_block: None,
-            key_intra_search: params.key_intra_search(&config.params),
+            key_intra_search: params.key_intra_search(),
             shape_modes: params.shape_inherited_modes.round() as usize,
             leaf_modes: [None; LEAF_SIZES],
             split_modes: params.split_inherited_modes.round() as usize,
-            inter_intra_search: params.inter_intra_search(&config.params),
+            inter_intra_search: params.inter_intra_search(),
             trellis,
             // Used only where dependent quantisation and the trellis are off
             // (`reconstruct_unit`).

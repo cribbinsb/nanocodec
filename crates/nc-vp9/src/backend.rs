@@ -464,8 +464,6 @@ pub struct Vp9Backend {
     /// `GOLDEN_FRAME`) during mode evaluation and block coding.
     active_ref: ReferenceChoice,
     params: Vp9Params,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`).
-    intra_stage: nc_encoder::IntraStage,
     /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
     gates: nc_encoder::GateParams,
     /// Whether block quantizers are enabled (`enable_block_qp`).

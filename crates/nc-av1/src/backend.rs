@@ -49,8 +49,8 @@ use stress::RandomSyntax;
 
 use nc_encoder::{
     Block, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FrameReferences, GateParams,
-    IntraStage, LevelRateModel, MAX_REFERENCE_SLOTS, Mv, ReferenceChoice, RefreshWindow,
-    TrellisSettings, WorkGate, ZeroLimits,
+    LevelRateModel, MAX_REFERENCE_SLOTS, Mv, ReferenceChoice, RefreshWindow, TrellisSettings,
+    WorkGate, ZeroLimits,
 };
 
 mod block_coding;
@@ -391,8 +391,6 @@ pub struct Av1Backend {
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`).
-    intra_stage: IntraStage,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,

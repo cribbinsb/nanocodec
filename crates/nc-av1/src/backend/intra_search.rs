@@ -243,11 +243,8 @@ impl Av1Backend {
         let mut edges = crate::intra::CachedIntraEdges::default();
         let candidates = self.key_luma_candidates(block, source, recon, set, &mut edges);
         match candidates.as_slice() {
-            // A single candidate needs no pricing (the staged cut may leave
-            // one, as SVT-AV1 M8 codes its one SATD winner).
-            [only] if set == IntraModeSet::DcOnly || self.intra_stage.cut(true).is_active() => {
-                *only
-            }
+            // A single candidate needs no pricing.
+            [only] if set == IntraModeSet::DcOnly => *only,
             _ => {
                 self.rd_best_luma(
                     block,
@@ -263,10 +260,7 @@ impl Av1Backend {
     }
 
     /// The key-frame luma candidates the transform-costed search prices:
-    /// `set`'s modes and the shortlist ([`Self::key_intra_shortlist`]), cut
-    /// by the staged decision's first stage where it is on
-    /// ([`IntraStage`]: all of them ranked by prediction SATD + √λ · mode
-    /// bits, the survivors kept in that order).
+    /// `set`'s modes and the shortlist ([`Self::key_intra_shortlist`]).
     fn key_luma_candidates(
         &mut self,
         block: &Block,
@@ -276,28 +270,10 @@ impl Av1Backend {
         edges: &mut crate::intra::CachedIntraEdges,
     ) -> Vec<LumaIntra> {
         let shortlist = self.key_intra_shortlist(block, source, recon, set.modes(), edges);
-        let candidates: Vec<LumaIntra> = set
-            .modes()
+        set.modes()
             .iter()
             .map(|&mode| LumaIntra::plain(mode))
             .chain(shortlist)
-            .collect();
-        let cut = self.intra_stage.cut(true);
-        if !cut.is_active() || candidates.len() <= 1 {
-            return candidates;
-        }
-        let ranked = candidates
-            .into_iter()
-            .map(|luma| {
-                (
-                    luma,
-                    self.key_intra_satd_cost_cached(block, source, recon, luma, edges),
-                )
-            })
-            .collect();
-        cut.survivors(ranked)
-            .into_iter()
-            .map(|(luma, _)| luma)
             .collect()
     }
 

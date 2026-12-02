@@ -190,7 +190,7 @@ Effort (CPU) on keys:
 | `planner.key_rd_split` on/off, `key_rd_deeper` / `shallower` / `shapes`, `key_rd_leaf_first` | `rd_split.rs` `of_key` | no | discrete, a per-rung choice; screened at both shares (below) |
 | `planner.key_rd_margin`, `key_rd_merge_margin` | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
 | `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |
-| `decision.intra_stage_keep` / `_band`, `planner.intra_plan` | `intra_stage.rs`, planner | no | not built: ranking cuts below the leaf search; queued |
+| `planner.intra_plan` | planner | no | not built: ranking cuts below the leaf search; queued |
 | `quant.trellis_key`, `quant.rd_trim_key` | `trellis.rs` 60, `rate_trim.rs` 76 | no | binary, per rung, screened at both shares |
 | Codec key tools: H.264 `intra8x8` (1: keys), `intra8x8_rd_candidates`, `trellis_i8x8`; HEVC `key_intra_coarse`; VVC `trellis_key_lambda_scale`, `dep_quant_key_scale`; AV1 `keyframe_*` (tx-type search, intra RD candidates, directional, angle deltas, filter intra, CfL, flat gate, model candidates), `key_rect_partitions`; AV2 `key_rounding_q7`, `key_plan_chroma` | each backend's param group | no | through the shared effort overlay (below); no per-codec term |
 

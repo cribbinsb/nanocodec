@@ -52,9 +52,9 @@ use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, GateParams, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PredictionMode, QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig,
-    SpatialLayerFrame, TrellisSettings,
+    FrameReferences, GateParams, MAX_REFERENCE_SLOTS, Mv, PartitionShape, PredictionMode,
+    QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame,
+    TrellisSettings,
 };
 use std::rc::Rc;
 
@@ -345,7 +345,6 @@ impl CodecBackend for Av1Backend {
             filter_effort: FilterEffort::FULL,
             first_key_refine: false,
             gates: GateParams::from_overrides(&config.params),
-            intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
@@ -883,7 +882,6 @@ impl CodecBackend for Av1Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.gates = GateParams::from_overrides(params);
-        self.intra_stage = IntraStage::from_overrides(params);
         let params = Av1Params::from_overrides(params);
         // Everything `begin_frame` does not re-derive from `self.params`.
         self.shave_min_zero_run = params.shave_min_zero_run.round() as usize;

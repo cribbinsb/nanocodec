@@ -257,8 +257,6 @@ pub struct Av2Backend {
     coded_width: usize,
     coded_height: usize,
     params: ToolParams,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`).
-    intra_stage: nc_encoder::IntraStage,
     /// The shared work gates (`gate.*`), here the filter search's.
     gates: nc_encoder::GateParams,
     /// `quant.trellis`: trellis quantisation of the coded transforms.
@@ -873,7 +871,6 @@ impl Av2Backend {
                 LumaCandidates::Shared(IntraModeSet::from_param(modes))
             },
             rd_candidates: rd_candidates.round() as usize,
-            stage: self.intra_stage.cut(self.key),
             delta_search: nc_encoder::AngleDeltaSearch::from_param(delta_search),
             chroma_candidates: chroma_candidates.round() as usize,
             layouts_per_candidate: p.intra_layouts_per_candidate >= 0.5,
