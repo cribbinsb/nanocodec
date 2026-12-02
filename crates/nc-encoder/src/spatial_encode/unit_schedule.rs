@@ -110,12 +110,14 @@ impl<B: CodecBackend> Encoder<B> {
         }
         analyzer.pre_analyze_next(link);
         let referenced = analyzer.references_last(link);
+        let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => hold.repeats(
                 next,
                 LastCoded {
                     pre: &last.pre,
                     referenced,
+                    same_source: &|| analyzer.next_repeats_last(),
                 },
                 steps,
             ),

@@ -37,7 +37,13 @@
 //! - Otherwise (a layered frame predicted from further back, or analysis
 //!   matched against the reconstruction, whose SADs also hold the coding
 //!   error) only an exact repeat is held: every block's sum and spread
-//!   equal the last coded frame's.
+//!   equal the last coded frame's, a test that costs nothing and rejects
+//!   almost every changed frame, and then every sample of every plane
+//!   equals that frame's source (`Analyzer::next_repeats_last`), since the
+//!   statistics alone keep any permutation within a block (an alternating
+//!   pattern swapped every frame was held as a still picture: AV1 Medium,
+//!   review 2026-12-02). Only a frame whose statistics match pays for the
+//!   comparison, which stops at the first differing row.
 //!
 //! A frame is held whole or not at all.
 //!
@@ -178,12 +184,15 @@ enum HeldAs {
     Repeat,
 }
 
-/// What a frame is compared with: the last coded frame's pre-analysis, and
-/// whether the frame's own pre-analysis was measured against that frame.
-#[derive(Debug, Clone, Copy)]
+/// What a frame is compared with: the last coded frame's pre-analysis,
+/// whether the frame's own pre-analysis was measured against that frame,
+/// and the exact comparison of the frame's source with that frame's
+/// (`Analyzer::next_repeats_last`), run only once the statistics match.
+#[derive(Clone, Copy)]
 pub(crate) struct LastCoded<'a> {
     pub pre: &'a PreAnalysis,
     pub referenced: bool,
+    pub same_source: &'a dyn Fn() -> bool,
 }
 
 impl FrameHold {
@@ -291,6 +300,7 @@ impl FrameHold {
                     .iter()
                     .zip(before)
                     .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
+                && (last.same_source)()
         }
     }
 }
@@ -370,6 +380,7 @@ mod tests {
             let last = LastCoded {
                 pre: &last,
                 referenced: true,
+                same_source: &|| true,
             };
             policy().repeats(next, last, (step, step))
         };
@@ -384,15 +395,19 @@ mod tests {
     #[test]
     fn against_another_reference_only_exact_repeats_hold() {
         let last = pre(&[(0, 100), (0, 200)]);
-        let other = |next: &PreAnalysis| {
+        let other = |next: &PreAnalysis, same_source: bool| {
             let last = LastCoded {
                 pre: &last,
                 referenced: false,
+                same_source: &|| same_source,
             };
             policy().repeats(next, last, (16., 16.))
         };
-        assert!(other(&pre(&[(500, 100), (500, 200)])));
-        assert!(!other(&pre(&[(0, 100), (0, 201)])));
+        assert!(other(&pre(&[(500, 100), (500, 200)]), true));
+        assert!(!other(&pre(&[(0, 100), (0, 201)]), true));
+        // Equal statistics with different samples (a permutation within
+        // each block) are not a repeat.
+        assert!(!other(&pre(&[(500, 100), (500, 200)]), false));
     }
 
     #[test]
@@ -466,6 +481,7 @@ mod tests {
         let last = LastCoded {
             pre: &same,
             referenced: true,
+            same_source: &|| true,
         };
         assert!(policy().repeats(&same, last, (10., 20.)));
         assert!(!policy().repeats(&same, last, (10., 20.5)));

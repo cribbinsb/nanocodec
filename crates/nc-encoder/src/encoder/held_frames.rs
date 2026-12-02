@@ -53,11 +53,13 @@ impl<B: CodecBackend> Encoder<B> {
         // The frame's analysis reuses this pre-analysis if it is coded.
         analyzer.pre_analyze_next_against(link, &slot_pictures(self.layer.references.as_ref()));
         let referenced = hold_compares_sads(analyzer, link);
+        let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => {
                 let last = LastCoded {
                     pre: &last.pre,
                     referenced,
+                    same_source: &|| analyzer.next_repeats_last(),
                 };
                 hold.repeats(next, last, steps)
             }

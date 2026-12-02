@@ -468,6 +468,9 @@ pub struct Analyzer {
     frame_sample: RowSample,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
+    /// Keep the most recently analysed input while the next is written, so
+    /// the two can be compared ([`Analyzer::set_last_input_kept`]).
+    keep_last_input: bool,
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
@@ -543,6 +546,7 @@ impl Analyzer {
             stat_rows: preanalysis::StatRows::All,
             frame_sample: RowSample::ALL,
             detect_repeats: false,
+            keep_last_input: false,
             external_hme_seeded: false,
             pending: None,
         })
@@ -628,7 +632,7 @@ impl Analyzer {
         match source {
             ReferenceSource::Source => {
                 self.recon = None;
-                self.frames.resize_with(slots + 1, || {
+                self.frames.resize_with(self.source_ring_len(), || {
                     SourceFrame::new(width, height).expect("the size was valid for the first frame")
                 });
             }
@@ -735,6 +739,63 @@ impl Analyzer {
     /// off by default: only the temporal-layer gate reads it).
     pub fn set_repeat_detection(&mut self, detect: bool) {
         self.detect_repeats = detect;
+    }
+
+    /// Keep the most recently analysed input whole while the next one is
+    /// written and pre-analysed, so [`Analyzer::next_repeats_last`] can
+    /// compare them (frame hold does). Against the reconstruction it always
+    /// is (the source ring holds both); against the source a frame no slot
+    /// keeps (a top-layer frame) would otherwise take the next input, so
+    /// the ring keeps one frame more.
+    ///
+    /// # Panics
+    ///
+    /// If a frame has been analysed already.
+    pub fn set_last_input_kept(&mut self, keep: bool) {
+        assert!(
+            self.last.is_none(),
+            "the input ring is sized before the first frame"
+        );
+        self.keep_last_input = keep;
+        if self.recon.is_none() {
+            let (width, height) = (
+                self.frames[0].picture.width(),
+                self.frames[0].picture.height(),
+            );
+            let downsample = self.frames[0].pyramid.downsample();
+            self.frames.resize_with(self.source_ring_len(), || {
+                let mut frame = SourceFrame::new(width, height)
+                    .expect("the size was valid for the first frame");
+                frame.pyramid.set_downsample(downsample);
+                frame
+            });
+        }
+    }
+
+    /// Source frames kept when matching against the source: one per slot,
+    /// the one being written, and the last analysed one if it is kept.
+    fn source_ring_len(&self) -> usize {
+        self.slots_kept + 1 + usize::from(self.keep_last_input)
+    }
+
+    /// Whether the written next input equals the most recently analysed one
+    /// sample for sample, on every plane: the exact test behind frame hold's
+    /// block statistics, which a permutation within a block keeps. False
+    /// when that input is no longer kept (written over by this one, without
+    /// [`Analyzer::set_last_input_kept`]) or the sizes differ.
+    #[must_use]
+    pub fn next_repeats_last(&self) -> bool {
+        if self.last.is_none() || self.next == self.current {
+            return false;
+        }
+        let (next, last) = (
+            &self.frames[self.next].picture,
+            &self.frames[self.current].picture,
+        );
+        PlaneIndex::ALL.into_iter().all(|plane| {
+            let (a, b) = (next.plane(plane).view(), last.plane(plane).view());
+            (a.width(), a.height()) == (b.width(), b.height()) && a.rows().eq(b.rows())
+        })
     }
 
     /// Whether normal inter frames receive external HME centres
@@ -991,15 +1052,24 @@ impl Analyzer {
         }
         // A reference needs its levels: later frames search against them.
         self.frames[self.current].build_pyramid(&self.dsp);
-        let slot_count = self.frames.len() - 1;
-        for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
+        for (slot, held) in self.slots.iter_mut().enumerate().take(self.slots_kept) {
             if refresh.contains(slot) {
                 *held = Some(self.current);
             }
         }
-        self.next = (0..self.frames.len())
-            .find(|i| !self.slots.contains(&Some(*i)))
-            .expect("one frame more than slots, so one is always free");
+        self.next = self.free_frame();
+    }
+
+    /// Against the source, the frame the next input is written into: one no
+    /// slot holds, other than the most recently analysed one while a free
+    /// frame is left ([`Analyzer::set_last_input_kept`] keeps one).
+    fn free_frame(&self) -> usize {
+        let free = |i: &usize| !self.slots.contains(&Some(*i));
+        (0..self.frames.len())
+            .filter(free)
+            .find(|&i| i != self.current)
+            .or_else(|| (0..self.frames.len()).find(free))
+            .expect("one frame more than slots, so one is always free")
     }
 
     /// The most recently analysed frame (its border extended).
@@ -1133,9 +1203,7 @@ impl Analyzer {
                 *held = Some(index);
             }
         }
-        self.next = (0..self.frames.len())
-            .find(|i| !self.slots.contains(&Some(*i)))
-            .expect("one frame more than slots, so one is always free");
+        self.next = self.free_frame();
     }
 
     /// The analysis behind every `analyze_written_*` entry point.
