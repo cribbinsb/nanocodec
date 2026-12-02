@@ -70,6 +70,7 @@ mod inheritance;
 mod input;
 mod interp_search;
 mod intra_candidates;
+mod intra_choice;
 mod intra_estimate;
 mod intra_gate;
 mod intra_stage;
@@ -87,6 +88,7 @@ mod ltr;
 mod luma_level;
 mod moving_camera;
 mod mv;
+mod node_trial;
 mod noise_skip;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;
@@ -107,6 +109,7 @@ mod rate_control;
 mod rate_trim;
 mod rate_window;
 mod rd_refine;
+mod reference_error;
 mod references;
 mod refinement_gain;
 mod refresh;
@@ -123,11 +126,13 @@ mod session_switches;
 mod shape;
 mod shape_gradient;
 mod skip_budget;
+mod source_reach;
 mod source_scale;
 pub mod spatial;
 mod split_override;
 mod split_selector;
 mod startup_lookahead;
+pub mod static_test;
 mod still_camera;
 mod still_plan;
 mod still_rate;
@@ -165,8 +170,8 @@ pub use cdef_search::{
     select_strength_sets,
 };
 pub use chroma_offset::{
-    ChromaRamp, PSNR_YUV_CHROMA_GAIN, adaptive_error_weight, coarse_chroma_extra, error_gap_offset,
-    noise_attenuated_chroma_offset, plane_error_ratio,
+    ChromaRamp, PSNR_YUV_CHROMA_GAIN, PlaneErrorSums, adaptive_error_weight, coarse_chroma_extra,
+    error_gap_offset, noise_attenuated_chroma_offset, plane_error_ratio,
 };
 pub use coded_groups::CodedGroups;
 pub use config::{
@@ -207,6 +212,7 @@ pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
+pub use nc_analysis::reference_error::ReferenceError;
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
@@ -231,11 +237,9 @@ pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
+pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
-pub use still_skip::{
-    MIN_STILL_SKIP_SIZE, PlaneZeroLimits, StaticSkipTest, copy_zero_vector_prediction,
-    zero_vector_residual_is_zero,
-};
+pub use still_skip::{StaticSkipTest, copy_zero_vector_prediction};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use threshold_control::SearchEvidence;
 pub use timeline::MICROS_PER_SECOND;
@@ -246,8 +250,8 @@ pub use trellis::{
 };
 pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
-    TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_known,
-    residual_quantises_to_zero_scaled,
+    TextureScales, ZeroLimits, residual_provably_zero, residual_quantises_to_zero,
+    residual_quantises_to_zero_known, residual_quantises_to_zero_scaled,
 };
 
 pub use rate_control::{

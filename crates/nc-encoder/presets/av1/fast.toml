@@ -169,10 +169,7 @@ rate.still_level_damping = 0.5
 quant.rd_trim = 1
 quant.rd_trim_block = 1
 # Medium's key RD search (2026-11-21) and key trellis (2026-11-22) were screened on
-# medium only. Medium's finer periodic keys (rate.key_level_finer 3) are not pinned
-# since keys are capped at 1.0 buffers here (e84ef02c7): under the 0.8 cap periodic
-# keys sat at the cap and the finer level could not reach them (fast-end, 2026-11-22;
-# docs/handoff/rate-control.md "The fast end under the bound").
+# medium only.
 planner.key_rd_split = 0
 quant.trellis_key = 0
 
@@ -204,3 +201,6 @@ planner.fine_floor_camera = 0
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
 av1.interp_switchable = 0
+# The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
+# until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0

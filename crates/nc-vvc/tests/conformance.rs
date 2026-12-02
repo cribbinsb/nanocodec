@@ -205,13 +205,16 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                     backend.encode_block(
                         &block,
                         &BlockDecision::new(mode),
-                        &source,
+                        &nc_common::Source::from(&source),
                         Some(&reference),
                         &mut recon,
                     );
                 }
             }
-            backend.filter_frame(&source, &mut recon);
+            backend.filter_frame(
+                &mut nc_common::SourceFetch::whole(nc_common::Source::from(&source)),
+                &mut recon,
+            );
             let packet = backend.end_frame();
             backend.commit_frame();
             let own = decoder.decode(&packet).unwrap();

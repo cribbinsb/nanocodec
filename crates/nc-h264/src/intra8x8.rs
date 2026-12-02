@@ -15,7 +15,7 @@
 
 use core::cmp::Ordering;
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{Dsp, H264Intra8x8Edges, H264Intra8x8Refs, H264Quantizer};
 
 use crate::cabac::BitCounter;
@@ -299,7 +299,7 @@ fn predict(dsp: &Dsp, refs: &H264Intra8x8Refs, m: u8) -> [u8; AREA] {
 #[allow(clippy::too_many_arguments)]
 pub fn code_intra_8x8(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &mut Picture,
     (x, y): (usize, usize),
     top_right_mb: bool,
@@ -345,7 +345,7 @@ pub fn code_intra_8x8(
 /// `choose_mode(source block, references, predicted mode)`, which returns a
 /// mode the references allow, its cost and the coded block.
 pub(crate) fn code_intra_8x8_with(
-    source: &Picture,
+    source: &Source<'_>,
     recon: &mut Picture,
     (x, y): (usize, usize),
     top_right_mb: bool,
@@ -360,10 +360,7 @@ pub(crate) fn code_intra_8x8_with(
     };
     for b8 in 0..4 {
         let (px, py) = (x + SIDE * (b8 % 2), y + SIDE * (b8 / 2));
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(px as isize, py as isize, SIDE, SIDE)
-            .expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(px, py, SIDE, SIDE);
         let refs = gather(&recon.plane(PlaneIndex::Y).view(), (x, y), b8, top_right_mb).filtered();
         let own = modes_per_4x4(result.modes);
         let predicted = predicted_mode(2 * (b8 % 2), 2 * (b8 / 2), &own);

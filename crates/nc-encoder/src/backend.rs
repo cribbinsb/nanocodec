@@ -29,10 +29,14 @@
 //! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
 //! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source, SourceFetch};
+
+use crate::source_reach::SourceReach;
 
 use crate::config::{ConfigError, EncoderConfig};
+pub use crate::intra_choice::{IntraAxis, IntraChoice};
 use crate::mv::Mv;
+pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use crate::still_skip::StaticSkipTest;
@@ -81,55 +85,6 @@ pub struct FramePlan {
     pub block_qp: bool,
 }
 
-/// What the coding since the innermost node trial began coded
-/// (`CodecBackend::node_trial_summary`): the transform blocks that carry
-/// coefficients, over every plane. A cheap per-candidate effort and content
-/// summary for a learned gate (`labels.rs`), read from the coded state, so an
-/// undone candidate leaves nothing in the next one's.
-///
-/// `u16` holds every count of one node: the largest (a 128x128 superblock)
-/// has 128 · 128 · 3/2 = 24 576 coefficients in 4:2:0, and at most that many
-/// transform blocks; the counts saturate rather than wrap where a backend
-/// carries them past a node.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NodeTrialSummary {
-    /// Non-zero coefficient levels.
-    pub nonzero_levels: u16,
-    /// Transform blocks with at least one non-zero level (each plane's
-    /// block counts once).
-    pub coded_blocks: u16,
-    /// log2 of the longer side of the largest coded luma transform block;
-    /// 0 where no luma block is coded.
-    pub max_luma_tx_log2: u8,
-}
-
-impl NodeTrialSummary {
-    /// Note one coded transform block of `nonzero` levels (`luma_log2`: its
-    /// longer side's log2 when it is a luma block).
-    pub fn add_block(&mut self, luma_log2: Option<u8>, nonzero: usize) {
-        if nonzero == 0 {
-            return;
-        }
-        self.nonzero_levels = self
-            .nonzero_levels
-            .saturating_add(u16::try_from(nonzero).unwrap_or(u16::MAX));
-        self.coded_blocks = self.coded_blocks.saturating_add(1);
-        if let Some(log2) = luma_log2 {
-            self.max_luma_tx_log2 = self.max_luma_tx_log2.max(log2);
-        }
-    }
-
-    /// This summary followed by `later`'s coding.
-    #[must_use]
-    pub fn merged(self, later: Self) -> Self {
-        Self {
-            nonzero_levels: self.nonzero_levels.saturating_add(later.nonzero_levels),
-            coded_blocks: self.coded_blocks.saturating_add(later.coded_blocks),
-            max_luma_tx_log2: self.max_luma_tx_log2.max(later.max_luma_tx_log2),
-        }
-    }
-}
-
 /// How a block is predicted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PredictionMode {
@@ -137,26 +92,6 @@ pub enum PredictionMode {
     IntraDc,
     /// Motion-compensated from the previous frame with this vector.
     Inter(Mv),
-}
-
-/// A node trial's coded cost in its parts (`CodecBackend::node_trial_parts`):
-/// `distortion + lambda · bits` is the cost.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NodeTrialParts {
-    /// The codec's weighted squared error over the node, all planes.
-    pub distortion: f32,
-    /// The entropy-coded (or estimated) bits of the node's syntax.
-    pub bits: f32,
-    /// The λ the bits are priced at.
-    pub lambda: f32,
-}
-
-impl NodeTrialParts {
-    /// The cost these parts make, in the codec's own order of operations.
-    #[must_use]
-    pub fn cost(self) -> f32 {
-        self.distortion + self.lambda * self.bits
-    }
 }
 
 /// Which of the frame's references an inter block predicts from.
@@ -246,61 +181,6 @@ pub struct BlockDecision {
     /// ([`CodecBackend::intra_alternatives`]); the default is its own
     /// first choice on every axis.
     pub intra: IntraChoice,
-}
-
-/// One intra leaf's coding among the alternatives its backend offers
-/// (`leaf_rd.rs`), per axis: 0 is the backend's own choice, `k` its `k`-th
-/// alternative. As the result of [`CodecBackend::intra_alternatives`]:
-/// how many alternatives each axis has for the leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct IntraChoice {
-    /// The luma prediction mode: the backend's ranked candidates after its
-    /// own choice.
-    pub luma: u8,
-    /// The transform layout of the leaf (size, split or type).
-    pub transform: u8,
-    /// The chroma prediction mode.
-    pub chroma: u8,
-}
-
-/// An axis of [`IntraChoice`], in the order the leaf search settles them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntraAxis {
-    /// [`IntraChoice::luma`].
-    Luma,
-    /// [`IntraChoice::transform`].
-    Transform,
-    /// [`IntraChoice::chroma`].
-    Chroma,
-}
-
-impl IntraAxis {
-    /// Every axis, luma first: the transform and chroma choices depend on
-    /// the luma mode far more than it depends on them.
-    pub const ALL: [Self; 3] = [Self::Luma, Self::Transform, Self::Chroma];
-}
-
-impl IntraChoice {
-    /// The value on `axis`.
-    #[must_use]
-    pub const fn get(self, axis: IntraAxis) -> u8 {
-        match axis {
-            IntraAxis::Luma => self.luma,
-            IntraAxis::Transform => self.transform,
-            IntraAxis::Chroma => self.chroma,
-        }
-    }
-
-    /// This choice with `axis` set to `value`.
-    #[must_use]
-    pub const fn with(mut self, axis: IntraAxis, value: u8) -> Self {
-        match axis {
-            IntraAxis::Luma => self.luma = value,
-            IntraAxis::Transform => self.transform = value,
-            IntraAxis::Chroma => self.chroma = value,
-        }
-        self
-    }
 }
 
 impl BlockDecision {
@@ -571,7 +451,7 @@ pub trait CodecBackend {
     /// when the backend cannot price it.
     fn pair_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         references: [&Picture; 2],
         block: &Block,
         (first_mv, pair): (Mv, ReferenceChoice),
@@ -697,6 +577,15 @@ pub trait CodecBackend {
     /// log2 of the top-level coding unit: AV1 superblock, HEVC CTU, H.264
     /// macroblock. The engine walks the frame in units of this size.
     fn superblock_log2(&self) -> u8;
+
+    /// The luma lines and columns of the source around a superblock that
+    /// coding it reads (the engine fetches the superblock with them, adding
+    /// its own directional intra estimate's reach where that runs).
+    /// Default: the two lines above and columns left that intra estimates
+    /// read ([`SourceReach::DEFAULT`]).
+    fn source_reach(&self) -> SourceReach {
+        SourceReach::DEFAULT
+    }
 
     /// log2 of the smallest block the partition walk may produce.
     fn min_block_log2(&self) -> u8;
@@ -1035,7 +924,7 @@ pub trait CodecBackend {
     /// a backend can reuse its coefficient scratch; it must not change coded
     /// state. `None` exactly when [`CodecBackend::supports_intra_leaf_cost`]
     /// is false (the default).
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+    fn intra_leaf_cost(&mut self, source: &Source<'_>, block: &Block) -> Option<f32> {
         let _ = (source, block);
         None
     }
@@ -1048,7 +937,7 @@ pub trait CodecBackend {
     /// (the default) without such an estimate.
     fn inter_leaf_cost(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         mv: Mv,
@@ -1085,7 +974,7 @@ pub trait CodecBackend {
     /// intra to the ranking's own test.
     fn final_intra_screen(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
@@ -1101,7 +990,7 @@ pub trait CodecBackend {
     /// coded state. `None` (the default) without such a pricing.
     fn final_coded_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -1124,7 +1013,7 @@ pub trait CodecBackend {
     /// coded it: squared error of every plane (chroma weighted as the
     /// codec's rate-distortion decisions weigh it) plus
     /// [`CodecBackend::lambda`] times its estimated bits.
-    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    fn cu_trial_cost(&mut self, block: &Block, source: &Source<'_>, recon: &Picture) -> f32 {
         let _ = (block, source, recon);
         f32::INFINITY
     }
@@ -1157,7 +1046,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> IntraChoice {
         let _ = (block, decision, source, recon);
@@ -1204,7 +1093,7 @@ pub trait CodecBackend {
     /// weighted as in [`CodecBackend::cu_trial_cost`]) plus
     /// [`CodecBackend::lambda`] times the estimated bits of its partition
     /// flags and CUs.
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
         let _ = (source, recon);
         f32::INFINITY
     }
@@ -1234,7 +1123,7 @@ pub trait CodecBackend {
     /// [`CodecBackend::node_trial_cost`] combines them (`None` where the
     /// backend does not split it): what a learned gate reads after the first
     /// candidate (`labels.rs`).
-    fn node_trial_parts(&mut self, source: &Picture, recon: &Picture) -> Option<NodeTrialParts> {
+    fn node_trial_parts(&mut self, source: &Source<'_>, recon: &Picture) -> Option<NodeTrialParts> {
         let _ = (source, recon);
         None
     }
@@ -1290,31 +1179,116 @@ pub trait CodecBackend {
 
     /// Offered for inter blocks that pre-analysis marks static (unchanged
     /// since the previous source frame, against a noise-aware bound), before
-    /// any mode decision; `test.still` says whether the stillness detector
-    /// (`nc_analysis::still`: static for several frames, away from motion)
-    /// also marks the whole block, and `test.within_noise` that its
+    /// any mode decision. `test.zero_residual` is the shared static test's
+    /// verdict at the zero vector where the engine ran it
+    /// ([`StaticSkipTest::zero_residual`]): on `Some(true)` a backend whose
+    /// skip vector is zero accepts; on `Some(false)` it declines; on `None`
+    /// its own test of its skip vector's prediction, if it has one, decides
+    /// (H.264 `P_Skip` at a predicted vector). `test.within_noise` says the
     /// zero-vector residual is within the camera's noise
-    /// (`decision.noise_skip`), in which case a backend whose skip vector
-    /// is zero should accept it whatever its own test says. Return true to code `block` in the
-    /// codec's skip mode with its [`CodecBackend::static_skip_vector`], which
-    /// the engine then passes to [`CodecBackend::encode_block`] as the inter
-    /// vector without measuring candidates. A backend should accept only when its own
-    /// residual test of the skip prediction passes, so the shortcut saves
-    /// decision work without forcing skips on blocks that need a residual
-    /// (the forced static skip removed in `ac3cd9d` hurt clean content).
-    /// An accepting backend writes the block's reconstruction into `recon`
-    /// here; a declining one may also have written it (the normal path then
-    /// overwrites it). The default declines, leaving the normal decision.
+    /// (`decision.noise_skip`): a backend whose skip vector is zero then
+    /// accepts whatever any test says. Return the block's
+    /// [`CodecBackend::static_skip_vector`] to code `block` in the codec's
+    /// skip mode at it, which the engine then passes to
+    /// [`CodecBackend::encode_block`] as the inter vector without measuring
+    /// candidates (returned here so the engine need not ask for it again).
+    /// The test accepts only residuals the frame quantizer would leave
+    /// uncoded, so the shortcut saves decision work without forcing skips on
+    /// blocks that need a residual (the forced static skip removed in
+    /// `ac3cd9d` hurt clean content). An accepting backend writes the
+    /// block's reconstruction into `recon` here; a declining one may also
+    /// have written it (the normal path then overwrites it). The default
+    /// declines, leaving the normal decision.
     fn try_static_skip(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
-    ) -> bool {
+    ) -> Option<Mv> {
         let _ = (block, source, reference, recon, test);
+        None
+    }
+
+    /// The frame quantizer's inter dead zones `[luma, chroma]`: the largest
+    /// magnitude of an orthonormal transform coefficient, in residual
+    /// sample units, that still quantises to zero at the quantizer the
+    /// frame's blocks are coded at. The one number per plane the shared
+    /// static test (`static_test.rs`) reads from a codec; `None` (the
+    /// default) where the codec takes no part in it.
+    fn dead_zones(&self) -> Option<[f32; 2]> {
+        None
+    }
+
+    /// The shared static test's finer bounds `[luma 4x4, chroma 4x4,
+    /// chroma DC]`: the SADs of a 4x4 luma block, a 4x4 chroma block and an
+    /// 8x8 chroma block within which the frame quantizer leaves the
+    /// zero-vector residual uncoded (H.264's static skip bounds, the
+    /// definition every codec shares). `None` (the default) where the codec
+    /// takes no part in the test.
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
+        None
+    }
+
+    /// Whether the backend codes skip runs ([`CodecBackend::code_skip_run`])
+    /// under its current settings; the default does not.
+    fn codes_skip_runs(&self) -> bool {
         false
+    }
+
+    /// The SAD bounds `[luma, chroma]` of one 8x8 block (luma, and each
+    /// chroma plane's co-located block) within which the static skip's
+    /// residual test would most likely pass, for approximate skip runs on
+    /// disposable frames; `None` (the default) offers none.
+    fn skip_run_bounds(&self) -> Option<[u32; 2]> {
+        None
+    }
+
+    /// Whether a static skip of `block` would code the zero vector, given
+    /// that `after_run` zero-vector skips are still to be written right
+    /// before it in its row ([`CodecBackend::code_skip_run`]; 0 outside
+    /// runs). Where it would, the engine's shared static test decides the
+    /// block (`encoder/static_skip.rs`); the default, `false`, leaves every
+    /// block to the backend.
+    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
+        let _ = (block, after_run);
+        false
+    }
+
+    /// [`CodecBackend::try_static_skip`]'s verdict on `block` without its
+    /// side effects (no reconstruction written, nothing armed for
+    /// [`CodecBackend::encode_block`]), true only for a skip at the zero
+    /// vector, given that `after_run` such skips are still to be written
+    /// right before it in its row ([`CodecBackend::code_skip_run`]; the
+    /// codec's skip vector may depend on them).
+    fn joins_skip_run(
+        &mut self,
+        block: &Block,
+        (source, reference): (&Source<'_>, &Picture),
+        test: StaticSkipTest,
+        after_run: usize,
+    ) -> bool {
+        let _ = (block, source, reference, test, after_run);
+        false
+    }
+
+    /// Write `count` blocks of `start`'s size, `start` and the ones right of
+    /// it in its row, as skips at the zero vector, with the state later
+    /// blocks read from them; their reconstruction is left to
+    /// [`CodecBackend::copy_skip_run`]. Only called after
+    /// [`CodecBackend::joins_skip_run`] accepted each of them.
+    fn code_skip_run(&mut self, start: &Block, count: usize) {
+        let _ = (start, count);
+        unreachable!("skip runs are only formed where codes_skip_runs");
+    }
+
+    /// The reconstruction of `count` zero-vector skips from `start`
+    /// rightwards: `reference`'s co-located samples copied into `recon`,
+    /// one copy per sample row of the run.
+    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
+        let _ = (start, count, reference, recon);
+        unreachable!("skip runs are only formed where codes_skip_runs");
     }
 
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an
@@ -1388,7 +1362,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     );
@@ -1405,7 +1379,7 @@ pub trait CodecBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         primary_reference: &Picture,
         secondary_reference: &Picture,
         recon: &mut Picture,
@@ -1423,18 +1397,37 @@ pub trait CodecBackend {
 
     /// In-loop filtering, in place, of superblock row `row` by a backend with
     /// a [`CodecBackend::row_filter`], once per row in order (`row_filter.rs`).
-    fn filter_superblock_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    /// `source` fetches the coded source a band (or superblock) at a time,
+    /// for the filter searches that measure against it.
+    fn filter_superblock_row(
+        &mut self,
+        source: &mut SourceFetch<'_>,
+        recon: &mut Picture,
+        row: usize,
+    ) {
         let _ = (source, recon, row);
         unreachable!("a backend with a row filter filters its rows");
+    }
+
+    /// Whether the in-loop filters of an unseen frame (no slot keeps it and
+    /// the caller does not read its reconstruction,
+    /// `Encoder::set_reconstruction_read`) may be left to decoders: the
+    /// backend signals them without running them. Decoders still apply what
+    /// is signalled; only the encoder's own copy stays unfiltered, and
+    /// nothing reads it. `false` (the default) filters as usual, which suits
+    /// a backend whose filter choice measures the filtered picture (AV1 CDEF).
+    fn signals_unseen_filters(&self) -> bool {
+        false
     }
 
     /// In-loop filtering, in place, of the finished picture by a backend
     /// without a [`CodecBackend::row_filter`], after the last block and
     /// before `end_frame`; `recon` holds every block's unfiltered
     /// reconstruction (intra prediction must see unfiltered samples).
-    /// `source` is the coded source, for filters whose strength the
-    /// encoder chooses by measuring distortion. The default does nothing.
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+    /// `source` fetches the coded source a band (or superblock) at a time,
+    /// for filters whose strength the encoder chooses by measuring
+    /// distortion. The default does nothing.
+    fn filter_frame(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         let _ = (source, recon);
     }
 

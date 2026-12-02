@@ -13,7 +13,7 @@ use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo};
 use crate::mvref::find_compound_mv_stack;
 use crate::obu::FrameKind;
 use crate::tx_partition::TxSplit;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, BlockDecision, PredictionMode, ReferenceChoice};
 
@@ -26,7 +26,7 @@ impl Av1Backend {
         block: &Block,
         block_q_idx: u32,
         coded: &CodedPrediction<'_>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) {
         let prediction = coded.prediction();
@@ -134,7 +134,7 @@ impl Av1Backend {
         coded: &CodedPrediction<'_>,
         intra_mode: LumaIntra,
         is_inter: bool,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Option<ChromaFromLuma> {
         match *coded {
@@ -226,7 +226,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&'a Picture>,
         recon: &mut Picture,
     ) -> (Option<(Av1Mv, &'a Picture)>, LumaIntra) {

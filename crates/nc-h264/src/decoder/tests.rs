@@ -1045,6 +1045,122 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
     }
 }
 #[test]
+fn unseen_frames_signal_deblocking_without_running_it() {
+    // A caller that never reads the reconstruction gets the same stream;
+    // the disposable T1 frames' deblocking is only signalled, so their
+    // encoder copy is the unfiltered picture while a decoder filters it.
+    let unfiltered = unread_path_frames_left_unfiltered(&[], None);
+    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
+}
+#[test]
+fn unseen_frames_under_rate_control_skip_their_filters() {
+    // Rate control observes frames' luma distortion (its key-quality
+    // model): measured on the unfiltered picture of an unread frame it
+    // differed from the read one's and moved later quantizers (H.264 medium,
+    // crowd 720p, 450 kbps, two layers: QP 44 against 43 at frame 88, Astra
+    // review 2026-12-02). Disposable frames now feed no distortion reader in
+    // either mode, so the streams are equal and their filters still skip.
+    let unfiltered = unread_path_frames_left_unfiltered(&[], Some(UNREAD_PATH_BITRATE));
+    assert!(unfiltered > 0, "no disposable frame skipped its deblocking");
+}
+/// The rate (bits/s) the unread-path tests code under rate control at.
+const UNREAD_PATH_BITRATE: u64 = 200_000;
+/// Codes a two-layer stream with `settings` (under rate control at
+/// `bitrate`, if given), reading the reconstruction and not: the streams
+/// are equal, and every read reconstruction and every referenced unread one
+/// equals the decode. Returns how many unread disposable frames do not (their
+/// filters or reconstruction were left out).
+fn unread_path_frames_left_unfiltered(settings: &[(&str, f32)], bitrate: Option<u64>) -> usize {
+    unread_path_coding(settings, bitrate, (64, 48, 8), panning)
+}
+/// [`unread_path_frames_left_unfiltered`] of `frames` frames of `source`
+/// at `width` x `height`, under a `bitrate` rate control's tightest buffer.
+fn unread_path_coding(
+    settings: &[(&str, f32)],
+    bitrate: Option<u64>,
+    (width, height, frames): (usize, usize, usize),
+    source: fn(usize, usize, usize) -> Picture,
+) -> usize {
+    let layered = |read: bool| {
+        let mut params = ParamOverrides::default();
+        params.set("layers.count", 2.0);
+        params.set("layers.adaptive", 0.0);
+        for &(name, value) in settings {
+            params.set(name, value);
+        }
+        let cfg = EncoderConfig {
+            intra_period: 300,
+            ..config(width, height, 30, params)
+        };
+        let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        if let Some(bps) = bitrate {
+            enc.set_rate_control(nc_encoder::RateControlConfig::new(bps))
+                .unwrap();
+        }
+        enc.set_reconstruction_read(read);
+        let mut dec = Decoder::new();
+        (0..frames)
+            .map(|index| {
+                let frame = enc.encode(&source(width, height, index));
+                let decoded = dec.decode(&frame.data).unwrap();
+                let recon = enc.reconstruction();
+                let matches = PlaneIndex::ALL.into_iter().all(|plane| {
+                    let (a, b) = (recon.plane(plane).view(), decoded.plane(plane).view());
+                    (0..a.height()).all(|y| a.row(y) == b.row(y))
+                });
+                (frame, matches)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = layered(true);
+    let unread = layered(false);
+    let mut unfiltered = 0;
+    for ((a, a_matches), (b, b_matches)) in read.into_iter().zip(unread) {
+        assert_eq!(a.data, b.data);
+        assert!(a_matches);
+        let referenced = b.metadata.temporal_layer == 0;
+        assert!(b_matches || !referenced);
+        unfiltered += usize::from(!b_matches);
+    }
+    unfiltered
+}
+#[test]
+fn a_stream_resize_keeps_the_unread_reconstruction() {
+    // `set_resolution` rebuilds the encoder: a caller that does not read
+    // the reconstruction keeps skipping the disposable frames' deblocking
+    // after the switch, as before it (it was reset to read, review
+    // 2026-12-02).
+    const FRAMES: usize = 6;
+    let mut params = ParamOverrides::default();
+    params.set("layers.count", 2.0);
+    params.set("layers.adaptive", 0.0);
+    let cfg = EncoderConfig {
+        intra_period: 300,
+        ..config(64, 48, 30, params)
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    enc.set_reconstruction_read(false);
+    // Disposable frames whose encoder copy is not the decoded picture.
+    let unfiltered = |enc: &mut Encoder<crate::H264Backend>, (width, height): (usize, usize)| {
+        let mut dec = Decoder::new();
+        (0..FRAMES)
+            .filter(|&index| {
+                let frame = enc.encode(&panning(width, height, index));
+                let decoded = dec.decode(&frame.data).unwrap();
+                let recon = enc.reconstruction();
+                frame.metadata.temporal_layer > 0
+                    && PlaneIndex::ALL.into_iter().any(|plane| {
+                        let (a, b) = (recon.plane(plane).view(), decoded.plane(plane).view());
+                        (0..a.height()).any(|y| a.row(y) != b.row(y))
+                    })
+            })
+            .count()
+    };
+    assert!(unfiltered(&mut enc, (64, 48)) > 0, "before the resize");
+    enc.set_resolution(96, 64).unwrap();
+    assert!(unfiltered(&mut enc, (96, 64)) > 0, "after the resize");
+}
+#[test]
 fn stream_fixed_parameters_are_not_per_frame() {
     for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.cavlc"] {
         let mut params = ParamOverrides::default();

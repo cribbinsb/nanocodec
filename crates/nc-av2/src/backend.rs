@@ -2,9 +2,7 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CflSearch, CoderOptions, EstimateModels, FilterSearch,
-    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy,
-    TrialDistortion,
+    self, BlockCoder, CdefMode, CflSearch, CoderOptions, IntraSearch, LumaCandidates, PlaneRounding,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
@@ -13,24 +11,21 @@ use crate::chroma_weight::ChromaWeight;
 use crate::coeff::LevelCoding;
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
-use crate::frame_header::{InterHeader, KeyframeHeader, REFERENCE_SLOTS, REFRESH_ALL};
+use crate::frame_header::{REFERENCE_SLOTS, REFRESH_ALL};
 use crate::interp_filter::FrameFilter;
 use crate::mv_refs::{self, InterMode, ListConfig};
 use crate::physical_slots::PhysicalSlots;
-use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader, TcqFrames};
 use crate::transform::{self, PlaneQindex, QuantDeltas};
-use crate::tx_size::{MAX_CODED_LOG2, TxSize};
+use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
 use crate::{motion, packet};
-use nc_common::Picture;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FlatGate,
-    FramePlan, FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode, QuantParams,
-    ReferenceChoice, StaticSkipTest, copy_zero_vector_prediction,
+    EncoderConfig, FilterEffort, FlatGate, FramePlan, FrameReferences, IntraModeSet, Mv,
 };
 use std::rc::Rc;
+mod codec_backend;
 
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
@@ -65,7 +60,6 @@ nc_encoder::param_group! {
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 7.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices); key-frame guard (key/P <= 10x), with av2.key_plan_chroma=0 and av2.intra_layouts_per_candidate=0: crowd_mot17_09 720p q180 key 2310M -> 1917M, P 202.8M -> 198.0M (key/P 11.4x -> 9.7x); J_real proxy-4 vs the old defaults -2.1% (quality full -0.0%, low -0.1%, dCPU -3.4%, no guard)",
         intra_layouts_per_candidate: 0.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
-        intra_zero_exit: 0.0, [0.0, 1.0], "stop the intra RD trials at the first coding without residual (1) or try every candidate and layout (0)",
         key_plan_chroma: 0.0, [0.0, 1.0], "key-frame partition planning costs chroma too (1) or luma only (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
         intra_modes: 3.0, [0.0, 4.0], "key-frame intra luma candidates: the engine's shared set (0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal, 4 its core set: DC, smooth, vertical, horizontal) plus the neighbours' modes, or (3) every nominal direction and the best one's angle deltas",
         p_intra_modes: 0.0, [0.0, 4.0], "as av2.intra_modes, for intra blocks of P frames; default 0 (DC only, as AV1 P frames): over the one-candidate, 7-chroma P search, P frames 167.6M -> 160.1M (-4.4%, crowd_mot17_09 720p q180), J_real proxy-4 vs 3: -2.7% (quality full -0.1%, low -0.2%, dCPU -4.2%, no guard)",
@@ -926,1178 +920,249 @@ impl Av2Backend {
             delta_search: nc_encoder::AngleDeltaSearch::from_param(delta_search),
             chroma_candidates: chroma_candidates.round() as usize,
             layouts_per_candidate: p.intra_layouts_per_candidate >= 0.5,
-            zero_residual_exit: p.intra_zero_exit >= 0.5,
         }
     }
 }
 
-impl CodecBackend for Av2Backend {
-    type LeafChoices = crate::block_coder::Av2LeafChoices;
-
-    fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
-        self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
-    }
-
-    fn replay_leaf_choices(&mut self, choices: Self::LeafChoices) {
-        self.coder().replay_leaf_choices(choices);
-    }
-
-    // A long-held second reference widens the order hints to 10 bits
-    // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
-    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
-    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
-        self.cdef_outcome
-            .frame()
-            .map(|outcome| (nc_encoder::FilterTool::Cdef, outcome))
-            .into_iter()
-            .collect()
-    }
-
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
-    /// Every `av2.*` setting is read when a frame begins (the block coder,
-    /// filters and quantizer offsets are built from `self.params` there),
-    /// so each may take a non-base frame value (`nonbase.av2.<name>`).
-    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
-    /// `begin_frame` builds a fresh block coder from the plan (CDFs come
-    /// only from the primary reference's saved context, which a recode
-    /// reloads unchanged); `commit_frame` advances the order hint.
-    const RECODE: bool = true;
-    // No intra refresh: inter frames load the entropy state their
-    // primary reference saved, which a lost frame changes, until a key
-    // (measured: avmdec decodes nothing after a dropped frame).
-    const INTRA_REFRESH: bool = false;
-
-    /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
-    /// qindex per 64x64 superblock, set by its first block.
-    const SUPPORTS_BLOCK_QP: bool = true;
-    const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
-
-    /// Speed arms taken from AV2 Fast, with chroma's P-frame rounding at
-    /// AV1's 48/128 (`av2.inter_chroma_rounding_delta_q7` 16; luma keeps
-    /// 32) paying for their quality: exact-rank pruning at margin 1.1 and
-    /// no cheap-vector refinement (x86 instructions -1.3% and -3.8% alone;
-    /// proxy-4 `J_real` +0.1% and +0.4%; the refinement is back since the
-    /// 2026-12-01 AV1 parity bundle, below). The bundle against the Default:
-    /// x86 instructions -4.1% (crowd / bodycam / static -4.9 / -5.7 /
-    /// -1.7%), `J_real` TRAIN -1.8% and VAL -1.8% BETTER; see
-    /// docs/handoff/av2.md "Chroma rounding and speed arms". Coarse frames
-    /// then code chroma finer still (`av2.chroma_delta_q_coarse` -12,
-    /// ramped in from qindex 120 to 180): `J_real` TRAIN and VAL -1.2%.
-    /// Luma then takes some of it back: P-frame luma rounding 36/128
-    /// (chroma stays at 48: delta 12) and λ 0.125 per squared step (was
-    /// 0.135): TRAIN -0.7%, VAL -0.2% (MS-SSIM -1.0% / -0.6%), x86
-    /// instructions about +0.1% (docs/handoff/av2.md "Luma give-back").
-    ///
-    /// Trellis quantisation of P frames' coded blocks (`quant.*`,
-    /// `docs/handoff/trellis.md`): λ×1, one survivor, chroma at 0.25, key
-    /// frames at the plain quantiser; it replaces trimming on the coded
-    /// block (trials still trim). `J_real` staged TRAIN (18 clips) BETTER:
-    /// quality −3.3% full / −3.0% low, every clip better (PSNR-YUV −2.7%,
-    /// NEG −4.7%, MS-SSIM −2.4%, VMAF v1 −5.9%), no guard, for +14.9% host
-    /// P-frame instructions (CBR 600) and +10.8% Jetson time: J −1.9 at
-    /// k 0.1. λ×0.6 (AV1's) spent the bits trimming saved and lost PSNR on
-    /// pans (proxy-4 J −0.1, worst-1% Y guard).
-    ///
-    /// First-key boost `rate.first_key_boost_scale` 3 (engine 2.5): at the
-    /// engine value AV2's first key landed ~15% smaller than AV1's (static
-    /// and lowlight clips, same loan) and 0.4–0.6 dB lower, and static
-    /// scenes inherit it. `J_real` TRAIN 150 f vs 2.5: −1.4% BETTER (full
-    /// −1.2% / low −1.6%; static −3.8%, lowlight −1.6%, bodycam +0.5%;
-    /// worst-1% Y static −6.5%), no guard, periodic pulse −0.02 dB; buffer
-    /// overrun frames 49 vs 13, no non-compliant point. 3.5 was −2.7% but
-    /// bodycam +1.1% and 138 overrun frames. Long GOP (600 f, one key):
-    /// within ±0.05 dB, no drift.
-    // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
-    // frame (HEVC's and VVC's profile). Fixed QP, matched QP (nceval.fixedqp,
-    // two pool draws of 16 clips): J -0.7% [-1.6, +0.1] and -2.4% [-3.7,
-    // -1.2]. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
-    // It also codes a period-8 QP cadence at base boost 4 (leaf 1, the engine's), no
-    // start-up cadence: medium, 600 f fixed QP, nceval.fixedqp draw
-    // fixedqp-2026-11-22: AV1 adopt draw J -1.34 % [-1.67, -0.99] n 48, VP9
-    // -1.53 % [-1.74, -0.76] n 22, AV2 -1.31 % [-1.62, -0.65] n 24 (quick);
-    // AV1 at 150 f -0.21 %. Slow / slower (quick, 600 f, base 57f355565):
-    // AV1 -0.65 / -1.84 %, VP9 -0.79 / -1.46 %, AV2 -1.10 / -1.74 %, every
-    // interval below zero. The fast rungs and the SVC files, not screened, pin
-    // the old cadence. docs/handoff/vvc.md "Fixed-QP cascade sweep" (VVC, HEVC
-    // and H.264 did not hold).
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
-        ("rate.cadence_static_scaling", 0.0),
-        ("rate.cadence_period", 8.0),
-        ("rate.cadence_base_boost", 4.0),
-        ("rate.cadence_startup_period", 0.0),
-    ];
-
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
-        // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
-        // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,
-        // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's
-        // setup is the engine's uniform one (docs/handoff/key-frame-size.md).
-        ("rate.key_cap_buffer", 0.4),
-        ("rate.key_cap_buffer_still", 1.0),
-        // Where the winner walk runs (Slow), it also walks a winner at the
-        // skip vector (the first reference vector,
-        // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
-        // and HEVC cu_skip_flag tie residual-free coding to the inherited
-        // vector; in AV2, as in AV1, any vector may skip its residual and a
-        // moved reference vector costs only its vector bits. Kept unwalked,
-        // fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J +0.5 %
-        // [+0.2, +0.9], n 24.
-        ("decision.winner_walk_keeps_skip", 0.0),
-        // AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the
-        // engine's cheap-vector refinement (`decision.refine_cheap_vector`,
-        // engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11)
-        // with AV1's seed gate, the cadence's odd-position penalty, AV1's
-        // cadence depth on inherited scenes, the 8x8 inter floor with its
-        // motion-gain gate, and in-frame rate steering, all at AV1's values.
-        // Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
-        // the bundle J -1.76 [-1.89], callgrind instructions x1.035 (3 clips).
-        // Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES,
-        // mean -1.03 [upper -0.58]; dJ -1.42 %, dCPU +3.40 / +2.38 %.
-        ("decision.seed_refine_ratio", 1.1),
-        ("rate.cadence_leaf_penalty", 2.0),
-        ("structure.depth_max", 1.35),
-        ("structure.depth_deep_max_noise", 0.75),
-        ("planner.inter_min_log2", 3.0),
-        ("planner.fine_floor_bias", -0.05),
-        ("planner.fine_floor_motion_gain", 1.0),
-        ("planner.fine_floor_camera", -1.0),
-        ("rate.in_frame", 1.0),
-        ("rate.in_frame_proactive", 1.0),
-        // AV1 values that measured worse here, so AV2 keeps its own (same
-        // windows, J median [mean] against head): `decision.intra_test_dc` 0
-        // (AV1's) faster +0.12 [+0.69], medium -0.17 [+0.15]: the engine's 1;
-        // `quant.trellis_lambda_scale` 0.8 medium +0.45, slower +0.42: 1;
-        // `av2.pre_tx_skip` 1 (AV1 medium's) +0.83 [+1.28]: 0; the
-        // directional P-frame intra estimate with the core modes +0.19
-        // [+0.74]: off below slower; key RD candidates 3 -0.01 [+0.01]: 2
-        // below slow.
-        ("av2.inter_rounding_q7", 36.0),
-        // Tuned jointly (eval/nceval/tune_pool.py, study
-        // av2-default-eq2-2026-11-11, equal x86 CPU): chroma rounding delta
-        // 12 -> 22 and planner lambda 2 -> 2.58. Study clips J -1.45%, L3 of
-        // the study's draw -0.62% [-0.96, -0.30] (overfit gap +0.83);
-        // re-checked at head 91ad0e87 on the study's rotation: disjoint L3
-        // (79 clips, single-point) J -0.71% [-1.05, -0.40], L2 (ladder)
-        // -1.00% [-1.41, -0.61], no guard. CPU x86 +0.6%, Jetson cycles
-        // +1.1%. AV2 Fast pins the previous planner lambda.
-        ("av2.inter_chroma_rounding_delta_q7", 22.0),
-        ("planner.lambda_scale", 2.581_25),
-        // The zero-trial split selector at half its fitted shift (engine
-        // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
-        // against 9a0ff2c7c (draw 2026-11-21), L3 / final-check (600 f) J:
-        // Default (k 0.1) -1.53% [-2.09, -0.99] / -1.40% [-1.62, -1.16]; Fast
-        // (k 0.6) -1.14% [-1.44, -0.77] / -2.54% [-2.99, -2.16]; Faster (k
-        // 0.6) -1.36% [-1.66, -1.02] / -2.98% [-3.52, -2.52]. Fast's and
-        // Faster's final checks tripped the worst-clip periodic-key pulse
-        // guard (+0.60 / +0.74 dB > +0.50), adopted on judgement: the clip
-        // (meva_bus_detail, static) codes the same 10 s keys to 0.01 dB in
-        // both arms at every rung while its P frames gain +0.3..+1.0 dB, and
-        // its J is -3.5% / -7.7%. Cycles zen5 / graviton3 / graviton4:
-        // Default +1.7 / +1.5 / +1.5%, Fast +1.3 / +1.5 / +1.5%, Faster +1.6 /
-        // +1.0 / +1.0%. Slower pins it off (neutral under the RD search).
-        ("planner.split_selector", 1.0),
-        ("planner.split_selector_scale", 0.5),
-        ("av2.lambda_per_step_squared", 0.125),
-        ("av2.chroma_delta_q_coarse", -12.0),
-        // Trellis quantisation on key frames, measured alone (without the
-        // key-frame RD search) at both key shares, 600 f from frame 0, final
-        // level n 39, front k 0.1328 (2026-11-22): keys every 5 s J -0.38 %
-        // [-0.72, -0.07], every 10 s -0.45 % [-0.75, -0.17], no guard; Zen 5
-        // cycles with periodic keys +0.98 % (a key in 150 f), +0.45 % (in 300).
-        ("quant.trellis_key", 1.0),
-        ("rate.first_key_boost_scale", 3.0),
-        // Key frames' rate-distortion trade (2026-12-01, docs/handoff/
-        // key-frame-size.md "AV2 and VVC keys: where the gap is"): AV2's
-        // keys needed 3.6 % more bits than AV1's at equal J. A lower key λ
-        // (0.08 against the stream's 0.125: AV2's transform and level
-        // coding keep more of a key's levels worth their bits than AV1's
-        // 0.135 suggests), a coarser key trellis (0.8 of the trellis λ)
-        // and a narrower key DC deadzone (+8/128), with the key rounding 56
-        // and key DC delta -8 in the parameter defaults: -2.7 % key bits at
-        // equal J for 1.06x key CPU (30 keys alone). The key codes 1.18x
-        // the bytes at equal quantizer, so the first-key prior (RATE_MODEL)
-        // rises by that factor to keep the first key's size. Screens
-        // (draw 2026-12-01, both chips, key-size bar): medium 60 clips
-        // IMPROVES mean -0.20 [+0.02] (dJ -0.17 %, dCPU -0.24 / -0.34 %);
-        // faster -0.38, slower +0.09 (stage 1, 16 clips).
-        ("key.av2.lambda_per_step_squared", 0.08),
-        ("quant.trellis_key_lambda_scale", 0.8),
-        ("key.av2.dc_rounding_delta_q7", 8.0),
-        // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
-        // 0.7 cadence scale, for the first 100 frames after a key) and the
-        // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-        // qp-cascade). J_real (k 0.1, dCPU 0) TRAIN (18 clips): boost 4
-        // BETTER -1.5%, boost 5 BETTER -2.5% (lowlight -5.4%, static -4.0%,
-        // crowd -3.6%, bodycam +0.3%), worst-1% Y -1.2%, pulse -0.22 dB;
-        // VAL (val-proxy-5, full gate) BETTER -5.3% (static -18.2%, crowd
-        // -6.3%), pulse -0.11 dB. Long GOP (900 f, one key, CBR 300): chirla
-        // Y 37.20 -> 37.27, pan_bdd 31.25 -> 31.26. AV2 Fast (k 0.6,
-        // proxy-6) BETTER -2.2%, pulse -0.16 dB.
-        ("rate.cadence_startup_period", 8.0),
-        ("rate.cadence_startup_base_boost", 5.0),
-        ("rate.cadence_motion_gate", 1.0),
-        // The target as a ceiling over every key period (`rate.period_ceiling`,
-        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
-        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
-        // J -0.62% [-1.38, +0.05] BETTER, no guard; static -2.8%, crowd +0.3%,
-        // pan and lowlight unchanged; achieved/target max 0.999 -> 1.000; re-codes
-        // on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames.
-        // Inert within one key period. The other AV2 presets pin it off.
-        ("rate.period_ceiling", 1.0),
-        // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
-        // times how still the scene is): its later frames inherit it. Pool levels,
-        // draw 2026-11-14: L1 -1.46% [-2.07, -0.31]; L2 -1.69% [-2.36, -1.03];
-        // 600-frame L3 (keys every 10 s) -1.69% [-2.36, -1.05], no guard; static
-        // -6.2%, crowd -0.5%, pan and lowlight unchanged; achieved/target max
-        // 1.000 -> 0.999; re-codes on the 22 static and crowd points 17.2 -> 20.4
-        // per 1000 frames. 6 QP: L3 -2.02% but the periodic-key pulse guard
-        // tripped (+0.46 dB). Re-screened after the key fix of 612fda158
-        // (final-check 2026-11-19, 600 f, keys every 10 s, n 36): 6 against 4
-        // J -0.14 % [-0.36, +0.09], no guard (static -1.4 %): 6, the other
-        // Defaults' value. AV2 Faster pins it off; Fast and Slow pin 4.
-        ("rate.key_still_boost", 6.0),
-        // The QP cadence at least as strong as the frames between measurably
-        // inherit the high-quality frame (`structure.inherited_depth`,
-        // `nc-encoder` `inheritance.rs`), beside the static share: it adds
-        // the cadence on moving content that inherits (pans, crowds) and
-        // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
-        // L1 -0.98% [-1.25, -0.53]; L2 -1.38% [-2.46, -0.54]; L3 (single
-        // point, 126 clips) J -0.91% [-1.76, -0.21], no guard (pan -2.2%,
-        // crowd -0.4%, lowlight -0.4%, static +0.1%, bodycam +0.7%, texture
-        // -3.7% on 4 clips, drone -0.4% on 3); 600-frame final (27 clips,
-        // keys every 10 s) J -0.51% [-0.76, -0.27], no guard. Jetson cycles
-        // -0.8% (instructions +0.3%). static_recovery passes. The other AV2
-        // presets pin it off.
-        ("structure.inherited_depth", 1.0),
-        // The unified structure's reference plan (`structure.unified`,
-        // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
-        // (key, cadence base) also predict from the high-quality frame before
-        // them where the cadence strength is 0.75 or more, as in AV1, VP9,
-        // HEVC and VVC. Build 9521a088, pool levels of draw 2026-11-15: L1
-        // -1.46% [-1.78, -0.63]; L2 -1.51% [-2.37, -0.63]; L3 (78 clips) J
-        // -1.16% [-1.54, -0.79], no guard (static -2.3%, crowd -1.6%, lowlight
-        // -1.0%, pan -0.5%, bodycam -0.4%). Jetson cycles +1.3% (lowlight
-        // +3.5, crowd +0.9, bodycam -0.1), instructions +1.1%. Those streams
-        // were scored on the encoder's reconstruction; the screen's build
-        // kept no slot for the plan's first high-quality frame after a key
-        // (`physical`, below), which that frame then named: fixed with this
-        // adoption, and the final-check measures the fixed streams. AV2
-        // Fast pins it off.
-        ("structure.unified", 1.0),
-        // Depth removal at half the engine's threshold scale (SVT
-        // `qp_scale_factor`): the scale grows with the headroom below the
-        // top quantizer, and AV2's coarser qindex scale (step doubling every
-        // 24) leaves more headroom than AV1 at the same step, so at 2 the
-        // planner dropped 16x16 children that pay on moving and noisy
-        // content. J_real (k 0.1) vs 2: TRAIN (18 clips) BETTER -0.7% (full
-        // -0.9 / low -0.5; crowd -2.0, lowlight -1.9, worst-1% Y -1.3%),
-        // no guard; VAL (11 clips, full gate) -1.2% (VMAF v1 -2.5%), no
-        // guard. x86 instructions -0.9..+0.6%; long GOP without drift
-        // (docs/handoff/av2.md "Depth removal scale"). Switching removal
-        // off below a quantizer gate instead (0.5..1) lost the static class
-        // guard on `static_otw_homes390` at low rates.
-        ("planner.depth_removal_qp_scale", 1.0),
-        // Parity hiding (`av2.parity_hiding`) and no depth removal: the
-        // planner keeps the 16x16 and 8x8 children it would drop, and DC
-        // parities ride on the level sums. Fixed QP (draws fixedqp-2026-11-15
-        // and -second) J -1.7% / -2.2%; CPU +2.0% x86, +3.3% Jetson cycles.
-        // Adoption screen (k 0.1, dCPU +2.9%, pool draw 2026-11-15): L1 J
-        // -1.22% [-1.72, -0.46] n 24, L2 -2.06% [-2.87, -1.31] n 48, L3
-        // (600 f, ladder) -3.12% [-4.02, -2.29] n 27 BETTER, no guard.
-        // AV2 Fast pins the old values. No depth removal is now the engine
-        // default.
-        ("av2.parity_hiding", 1.0),
-        // The reference MV bank and a four-entry DRL (Slow has the bank and
-        // six): more predicted vectors for NEARMV and skip, chosen by the
-        // engine's ranking. Fixed QP (draw fixedqp-2026-11-21, 24 clips) J
-        // -1.7% [-2.4, -1.2] (bank alone -0.9%, DRL 3 alone -0.8%) at +4.8%
-        // P instructions; whole encode (chart timing commands, callgrind)
-        // +4.6%. Adoption screen and final-check: docs/handoff/av2.md
-        // "MV bank and DRL 3 at the Default". AV2 Fast and Faster pin 0 / 1.
-        ("av2.ref_mv_bank", 1.0),
-        ("av2.max_drl_bits", 3.0),
-        // The CDEF search samples every row of key frames, every 4th of
-        // base frames and every 8th of the rest (8 everywhere before): the
-        // density pays where the frame's strengths propagate furthest.
-        // Fixed QP (draw fixedqp-2026-11-21, 24 clips) J -0.5 % [-0.6, -0.3]
-        // (keys alone -0.2 %; period 4 everywhere -0.6 % at +6.7 % P
-        // instructions); whole encode Zen 5 +1.93 %, Graviton3 +2.19 %,
-        // Graviton4 +2.17 %. nceval.train (k 0.1): L3 (n 108) -0.12 %
-        // [-0.23, -0.02] BETTER, final-check (n 34) -0.17 % [-0.46, -0.04]
-        // BETTER (docs/analysis/unused-tools-2026-11-21.md, "by frame
-        // role"). AV2 Fast and Faster probe CDEF (av2.cdef 1) and do not
-        // search; AV2 Slow pins 8.
-        ("key.av2.cdef_search_row_period", 1.0),
-        ("av2.cdef_search_row_period", 4.0),
-        ("nonbase.av2.cdef_search_row_period", 8.0),
-        // Layer propagation on the flat stream's QP-cadence cycles
-        // (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the
-        // last cycle's chain reused little go up to the leaf quantizer; rate
-        // control only. Codec reason for a per-codec value: the shared
-        // mechanism, adopted where the pool screens pass. nceval.train (k 0.1,
-        // base f953cd97d): L3 (n 108) -0.37 % [-0.82, +0.02] BETTER, final-check (n 34) -0.82 % [-1.19, -0.35]
-        // BETTER; whole encode cycles
-        // Graviton3 +1.45 %, Zen 5 +2.38 %
-        // (docs/handoff/temporal-lambda.md). Fast,
-        // Faster (layered: the layered form lost there), Slow and Slower pin it
-        // off.
-        ("layers.propagation", 1.0),
-        ("layers.propagation_flat", 1.0),
-        ("layers.propagation_grid", 3.0),
-        ("layers.propagation_prekey", 1.0),
-        // Periodic keys planned 2 QP units finer than the inter level, adopted
-        // with the key-frame RD partition search (3ebca4466). The search itself
-        // is off at medium (reverted 2026-11-22): on the published front's chart
-        // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-        // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-        // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-        // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-        // and stays (coordinator decision); a screen of it alone is queued.
-        ("rate.key_level_finer", 2.0),
-    ];
-
-    // AV1's motion-decision quality point is the engine default (see
-    // `nc_av1`'s `DEFAULT_PARAMS` for each value's AV1 measurement); AV2
-    // keeps the engine's DC-aware intra test. Before AV2 took these values
-    // it under-used sub-sample vectors on camera pans: `pan_jaad_0101` q174, 45% of
-    // NEAR/NEW area had integer vectors in both components (AV1 at equal
-    // rate: 37%); with them 33%. CBR ladder 150..1200 kbps, 4 pan clips,
-    // 150 f: luma +0.10..+0.30 dB at equal rate on every point.
-
-    // A flat field-by-field initialisation of the backend's state.
-    #[allow(clippy::too_many_lines)]
-    fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
-        if config.codec != Codec::Av2 {
-            return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
-        }
-        if !config.signal.colour.is_valid_for_420() {
-            return Err(ConfigError::Unsupported(
-                "the identity matrix needs 4:4:4; AV2 codes 4:2:0",
-            ));
-        }
-        let (coded_width, coded_height) = packet::coded_size(config.width, config.height);
-        let superblock = 1 << SUPERBLOCK_LOG2;
-        if config.width == 0
-            || config.height == 0
-            || coded_width > MAX_DIMENSION
-            || coded_height > MAX_DIMENSION
-            || coded_width.div_ceil(superblock) * coded_height.div_ceil(superblock)
-                > MAX_SUPERBLOCKS
-        {
-            return Err(ConfigError::Dimensions {
-                width: config.width,
-                height: config.height,
-                multiple: 1 << MIN_BLOCK_LOG2,
-            });
-        }
-        if config.quantizer > MAX_QINDEX {
-            return Err(ConfigError::Quantizer {
-                value: config.quantizer,
-                min: 0,
-                max: MAX_QINDEX,
-            });
-        }
-        // Non-base, key and light-superblock settings (`nonbase.<name>`,
-        // `key.<name>`, `light.<name>`) are the engine's to check.
-        let (_, framed) = config.params.split_prefix(nc_encoder::LIGHT_PREFIX);
-        let (_, ordinary) = framed.split_prefix(nc_encoder::NONBASE_PREFIX);
-        let (_, ordinary) = ordinary.split_prefix(nc_encoder::KEY_PREFIX);
-        ordinary
-            .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
-            .map_err(ConfigError::Param)?;
-        let params = ToolParams::from_overrides(&config.params);
-        let sequence = packet::sequence_header(
-            (config.width, config.height),
-            layering(config),
-            reference_lists(&params),
-            packet::SequenceTools {
-                parity_hiding: params.parity_hiding >= 0.5,
-                tcq: params.tcq >= 0.5,
-                ccso: params.ccso >= 0.5,
-                chroma_from_luma: params.cfl >= 0.5,
-            },
-            if nc_encoder::holds_second_reference(&config.params) {
-                packet::LONG_ORDER_HINT_BITS
-            } else {
-                packet::ORDER_HINT_BITS
-            },
-        );
-        Ok(Self {
-            encoder_info: None,
-            signalling: KeySignalling::new(config),
-            coded_width,
-            coded_height,
-            params,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
-            gates: nc_encoder::GateParams::from_overrides(&config.params),
-            trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
-                &config.params,
-            )),
-            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            order_hint: 0,
-            display_order: 0,
-            slot_display_orders: [0; REFERENCE_SLOTS as usize],
-            // The second reference's slots, for `refs.second` and for the
-            // unified plan alike; beside temporal layers the engine codes
-            // neither.
-            physical: (nc_encoder::second_reference_enabled(&config.params)
-                && config.temporal_layers == 1)
-                .then_some(PhysicalSlots::AFTER_KEY),
-            qindex: 0,
-            quant_deltas: QuantDeltas::NONE,
-            noise_sigma: 0.0,
-            chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
-            key: true,
-            rate_control: false,
-            key_qindex_offset: config.key_qp_offset,
-            coder: None,
-            deblock: DeblockParams::OFF,
-            filter_effort: FilterEffort::FULL,
-            cdef: CdefParams::OFF,
-            ccso: CcsoParams::OFF,
-            ccso_source: CcsoSource::new(),
-            tx_set: TxSetMode::IntraDct,
-            frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
-            psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
-            cdef_scratch: crate::cdef::CdefScratch::default(),
-            cdef_outcome: nc_encoder::OutcomeTracker::default(),
-            deblock_map: crate::deblock::EdgeMap::default(),
-            chroma_error_ratio: None,
-            frame_chroma_error_ratio: None,
-            dsp: nc_dsp::Dsp::new(),
-            random: None,
-            psy_rd: None,
-            slot_contexts: Default::default(),
-            inherits_context: false,
-            frame_context: None,
-            sequence,
-            references: FrameReferences::FLAT,
-            block_qp: false,
-        })
-    }
-
-    fn superblock_log2(&self) -> u8 {
-        SUPERBLOCK_LOG2
-    }
-
-    // A 64-point transform codes only its 32x32 lowest frequencies
-    // (`TxSize::coded_log2`, AVM `get_txb_wide`).
-    fn full_spectrum_log2(&self) -> u8 {
-        MAX_CODED_LOG2 as u8
-    }
-
-    fn min_block_log2(&self) -> u8 {
-        MIN_BLOCK_LOG2
-    }
-
-    fn max_leaf_log2(&self) -> u8 {
-        self.params.max_leaf_log2.round() as u8
-    }
-
-    fn supports_temporal_layers(&self) -> bool {
-        true
-    }
-
-    fn supports_long_term_reference(&self) -> bool {
-        true
-    }
-
-    /// The last high-quality frame (`refs.second`) as reference rank 1: a
-    /// second `ref_frame_idx` entry (`num_total_refs` 2) and a per-block
-    /// single-reference symbol (AVM `read_single_ref`). No compound
-    /// prediction between the two, and no skip mode beside them.
-    fn supports_second_reference(&self) -> bool {
-        true
-    }
-
-    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
-        if let Some(coder) = self.coder.as_mut() {
-            coder.select_reference(reference.single_index());
-        }
-    }
-
-    fn supports_inter(&self) -> bool {
-        true
-    }
-
-    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
-        packet::coded_size(width, height)
-    }
-
-    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
-        self.random = Some(rng);
-        // Random decisions exercise every filter's syntax.
-        self.sequence.ccso = true;
-    }
-
-    fn enable_block_qp(&mut self) {
-        self.block_qp = true;
-    }
-
-    /// The tile's coded and recorded bits so far, read between superblock
-    /// rows by in-frame rate control (`rate.in_frame`).
-    fn coded_bits(&mut self) -> Option<f64> {
-        self.coder.as_mut().map(BlockCoder::coded_bits)
-    }
-
-    /// The shared kernel that computes the frame's filter exactly; motion
-    /// search in switchable frames ranks with regular, the filter every
-    /// block starts its filter search from.
-    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        let filter = match self.frame_filter {
-            FrameFilter::Fixed(filter) => filter,
-            FrameFilter::Switchable => InterpFilter::Regular,
-        };
-        Some(filter.kernel())
-    }
-
-    // The engine's exact luma candidates are reused by the block encode
-    // (`BlockCoder::cache_luma`) instead of predicted again.
-    const CACHE_EXACT_LUMA: bool = true;
-
-    fn cache_exact_luma(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        filter: nc_dsp::Filter,
-        prediction: &[u8],
-        stats: nc_dsp::Variance,
-    ) {
-        // A fixed frame filter predicts every block with this kernel; a
-        // switchable block's filter search starts from regular, the kernel
-        // the engine ranks with there (`luma_filter`).
-        let frame_filter = match self.frame_filter {
-            FrameFilter::Fixed(filter) => filter,
-            FrameFilter::Switchable => InterpFilter::Regular,
-        };
-        if frame_filter.kernel() != filter {
-            return;
-        }
-        self.coder().cache_luma(
-            (block.x, block.y),
-            block.size(),
-            to_av2(mv),
-            frame_filter,
-            prediction,
-            stats.sse,
-        );
-    }
-
-    const REUSE_PLANNED_LUMA_STATS: bool = true;
-
-    fn reuse_planned_luma_stats(&mut self, block: &Block, mv: Mv, stats: nc_dsp::Variance) {
-        self.coder()
-            .cache_planned_luma((block.x, block.y), block.size(), to_av2(mv), stats.sse);
-    }
-
-    fn lambda(&self) -> f32 {
-        let step = block_coder::pixel_step(self.qindex);
-        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32
-    }
-
-    fn relative_quantizer(&self) -> f32 {
-        f32::from(self.qindex) / MAX_QINDEX as f32
-    }
-
-    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        self.ranking_vectors(block, out);
-    }
-
-    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
-        let ranked = self.ranked_drl_entries();
-        let candidates = self
-            .coder()
-            .candidates(block.x, block.y, block.size())
-            .ok()?;
-        let derived = candidates.derived();
-        out.extend(
-            derived[..ranked.min(derived.len())]
-                .iter()
-                .map(|&v| to_engine(v)),
-        );
-        Some(derived.first().map_or(Mv::ZERO, |&v| to_engine(v)))
-    }
-
-    /// The first derived reference vector (`NEARMV` at index 0), else the
-    /// zero (global) vector: the cheapest to signal. The winner walk keeps
-    /// it, and the final decision stage sets it against the winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        let candidates = self
-            .coder()
-            .candidates(block.x, block.y, block.size())
-            .ok()?;
-        Some(
-            candidates
-                .derived()
-                .first()
-                .map_or(Mv::ZERO, |&v| to_engine(v)),
-        )
-    }
-
-    /// The zero vector, not the skip vector the default would offer: AV2's
-    /// static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        Some(Mv::ZERO)
-    }
-
-    /// A repeat frame's blocks (`StaticSkipTest::repeat`) and the blocks
-    /// the engine's noise skip passes (`test.within_noise`,
-    /// `decision.noise_skip`): coded at the zero vector with no residual, a
-    /// skipped block. AV2 has no still-skip test of its own.
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &Picture,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> bool {
-        if !(test.repeat || test.within_noise) || self.random.is_some() {
-            return false;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.coder().skip_next_inter();
-        true
-    }
-
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
-    }
-
-    fn final_intra_screen(
-        &mut self,
-        source: &Picture,
-        recon: &Picture,
-        block: &Block,
-    ) -> Option<(f32, f32)> {
-        if !self.prices_final_candidates() {
-            return None;
-        }
-        let sse =
-            self.coder()
-                .final_intra_screen((source, recon), (block.x, block.y), block.size());
-        Some((sse as f32, self.mode_bits(block, &PredictionMode::IntraDc)))
-    }
-
-    /// Luma at the block's one transform, as the key-frame planner prices
-    /// leaves (`BlockCoder::final_luma_cost`, with the frame's texture-energy
-    /// term while on), plus λ times the mode bits.
-    fn final_coded_cost(
-        &mut self,
-        source: &Picture,
-        reference: &Picture,
-        block: &Block,
-        candidate: nc_encoder::FinalCandidate,
-    ) -> Option<f32> {
-        if !self.prices_final_candidates() {
-            return None;
-        }
-        let (inter, mode) = match candidate {
-            nc_encoder::FinalCandidate::Inter(mv) => {
-                (Some((reference, to_av2(mv))), PredictionMode::Inter(mv))
-            }
-            nc_encoder::FinalCandidate::Intra => (None, PredictionMode::IntraDc),
-        };
-        let psy = self.psy_rd;
-        let (distortion, bits) =
-            self.coder()
-                .final_luma_cost(source, (block.x, block.y), block.size(), inter, psy)?;
-        Some(distortion + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
-    /// Random decisions and lossless coding bypass the pricing.
-    fn prices_final_candidates(&self) -> bool {
-        self.random.is_none() && self.qindex != 0
-    }
-
-    fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let ranked = self.ranked_drl_entries();
-        if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
-            let derived = candidates.derived();
-            out.extend(
-                derived[ranked.min(derived.len())..]
-                    .iter()
-                    .map(|&v| to_engine(v)),
-            );
-        }
-    }
-
-    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let Some(coder) = self.coder.as_ref() else {
-            return 0.0;
-        };
-        let is_inter = matches!(mode, PredictionMode::Inter(_));
-        let type_bits = if self.key {
-            0.0
-        } else {
-            coder.prediction_type_bits(block.x, block.y, block.size(), is_inter)
-        };
-        let PredictionMode::Inter(mv) = *mode else {
-            return type_bits;
-        };
-        inter_mode_bits(
-            type_bits,
-            coder.candidates(block.x, block.y, block.size()).ok(),
-            mv,
-        )
-    }
-
-    fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
-        let (type_bits, candidates) = self.coder.as_ref().map_or((0.0, None), |coder| {
-            let type_bits = if self.key {
-                0.0
-            } else {
-                coder.prediction_type_bits(block.x, block.y, block.size(), true)
-            };
-            (
-                type_bits,
-                coder.candidates(block.x, block.y, block.size()).ok(),
-            )
-        });
-        move |_, _, mv| inter_mode_bits(type_bits, candidates, mv)
-    }
-
-    fn supports_intra_leaf_cost(&self) -> bool {
-        true
-    }
-
-    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
-        let cost = self
-            .coder()
-            .intra_leaf_cost(source, (block.x, block.y), block.size())
-            .expect("key-frame leaves are codable");
-        Some(cost as f32)
-    }
-
-    /// The cheapest inter leaf at the current probabilities
-    /// ([`BlockCoder::cheapest_leaf_bits`]), as AV1 and VP9 report it.
-    /// Without it a split paid only its partition symbols, so still and
-    /// easy content split for prediction gains worth under a bit. `J_real`
-    /// (k 0.1, dCPU -0.3%: x86 instructions -0.5% at CBR 600) TRAIN BETTER
-    /// -0.5% (full -0.3% / low -0.7%; bodycam -1.3% / -1.6%), no guard,
-    /// periodic-key pulse -0.08 dB; VAL (11 clips, full gate) +0.0%
-    /// (pan -0.7%, static +1.5%), no guard.
-    fn planner_leaf_bits(&self) -> f32 {
-        self.coder
-            .as_ref()
-            .map_or(0.0, BlockCoder::cheapest_leaf_bits)
-    }
-
-    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
-        self.coder.as_ref().map_or(0.0, |coder| {
-            coder.partition_bits(node.x, node.y, node.size(), split)
-        })
-    }
-
-    fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
-    }
-
-    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
-        f64::from(crate::transform::quantizer_step_q3(
-            quantizer.min(MAX_QINDEX) as u8,
-        )) / 8.0
-    }
-
-    fn set_rate_control_enabled(&mut self, enabled: bool) {
-        self.rate_control = enabled;
-    }
-
-    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
-        self.encoder_info = payload;
-    }
-
-    /// The sequence header's level from the next key frame on covers
-    /// `rate`'s peak (`level.rs`).
-    fn set_stream_rate(&mut self, rate: Option<nc_encoder::StreamRate>) {
-        self.signalling.max_bitrate_bps = rate.map(|rate| rate.peak_bps);
-    }
-
-    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
-        self.params = ToolParams::from_overrides(params);
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
-        self.gates = nc_encoder::GateParams::from_overrides(params);
-    }
-
-    fn set_noise_sigma(&mut self, sigma: f32) {
-        self.noise_sigma = sigma;
-    }
-
-    fn begin_frame(&mut self, plan: &FramePlan) {
-        self.cdef_outcome.begin_picture();
-        // A recode starts over: an abandoned attempt's measurement must not
-        // reach the commit (a lossless recode measures none).
-        self.frame_chroma_error_ratio = None;
-        self.key = plan.frame_type == FrameType::Key;
-        self.references = plan.references;
-        self.qindex = self.frame_qindex(plan);
-        self.quant_deltas = self.frame_quant_deltas();
-        self.frame_filter = self.choose_frame_filter();
-        let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
-        // Lossless intra blocks infer DCT (WHT) whatever the set.
-        self.tx_set = if self.qindex == 0 {
-            TxSetMode::IntraDct
-        } else if !self.key && inter_tx == InterTxTypes::Full {
-            TxSetMode::Full
-        } else if self.params.intra_tx_types >= 0.5 {
-            TxSetMode::IntraDctAdst
-        } else {
-            TxSetMode::IntraDct
-        };
-        let policy = |value: f32| match value.round() as u8 {
-            0 => SplitPolicy::Never,
-            1 => SplitPolicy::RateDistortion,
-            _ => SplitPolicy::Always,
-        };
-        let (split, intra_split, intra_type_retry) = if self.key {
-            let split = policy(self.params.tx_split);
-            (split, split, true)
-        } else {
-            (
-                policy(self.params.p_tx_split),
-                policy(self.params.p_intra_tx_split),
-                self.params.p_intra_type_retry >= 0.5,
-            )
-        };
-        let qm_levels = frame_qm_levels(self.qindex, &self.params);
-        let options = CoderOptions {
-            adaptive_cdf: self.params.cdf_adaptation >= 0.5,
-            split,
-            intra_split,
-            intra_type_retry,
-            cfl: cfl_search(&self.params),
-            cfl_trial_gate: f64::from(self.params.cfl_trial_gate),
-            estimates: if self.params.estimate_adaptation >= 0.5 {
-                EstimateModels::Adapting
-            } else if self.params.coeff_rate_model >= 0.5 {
-                EstimateModels::Modelled
-            } else {
-                EstimateModels::Frozen
-            },
-            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
-            rounding: self.rounding(),
-            quant_deltas: self.quant_deltas,
-            qm_levels,
-            delta_q: self.frame_delta_q().is_some(),
-            filter: self.frame_filter,
-            skip_mode: self
-                .skip_mode_enabled()
-                .then(|| self.params.skip_mode_candidates.round() as usize),
-            filter_search: FilterSearch {
-                candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
-                max_gain: f64::from(self.gates.interp_search_max_gain),
-                psy_strength: self.psy_strength,
-            },
-            intra: self.intra_search(),
-            plan_chroma: self.params.key_plan_chroma >= 0.5,
-            inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
-            cdef: self.cdef_mode(),
-            ccso: self.sequence.ccso,
-            tx_set: self.tx_set,
-            levels: self.level_coding(),
-            tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)
-                .then_some(self.params.tcq_prune_bits),
-            inter_tx: InterTxSearch {
-                candidates: inter_tx.candidates(),
-                min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
-            },
-            trim: self.trim_options(),
-            trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
-                t.lambda_scale = t.lambda_scale_for(self.key);
-                t.max_states = t.states_for(self.key);
-                t
-            }),
-            pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
-                energy: self.params.pre_tx_skip_energy,
-                score: self.params.pre_tx_skip_score,
-                texture_scale: self.params.pre_tx_texture_scale,
-                luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
-            }),
-            skip_estimate: (self.params.skip_estimate > 0.0).then_some(self.params.skip_estimate),
-            chroma_weight: self.chroma_weight(),
-            zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
-                .then_some(self.params.zero_test_texture_scale),
-            trial_distortion: match self.params.trial_distortion.round() as u32 {
-                0 => TrialDistortion::Reconstructed,
-                1 => TrialDistortion::EstimatedBelow64,
-                _ => TrialDistortion::Estimated,
-            },
-            reference_lists: self.sequence.reference_lists,
-        };
-        self.start_coder(&options);
-    }
-
-    fn begin_superblock(&mut self, x: usize, y: usize) {
-        self.coder()
-            .begin_superblock(x, y)
-            .expect("the engine walks the superblock grid");
-    }
-
-    fn write_partition(&mut self, node: &Block, split: bool) {
-        self.coder()
-            .write_partition(node.x, node.y, node.size(), split)
-            .expect("engine quadtrees are expressible in AV2 partitions");
-    }
-
-    /// Node trials (`block_coder/node_trial.rs`) for the RD partition
-    /// search (`planner.rd_split`).
-    const NODE_TRIALS: bool = true;
-
-    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
-        self.coder()
-            .begin_node_trial(((node.x, node.y), node.size()), recon);
-    }
-
-    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
-        self.coder()
-            .begin_node_pricing(((node.x, node.y), node.size()));
-    }
-
-    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
-        self.coder().node_trial_cost(source, recon)
-    }
-
-    fn node_trial_parts(
-        &mut self,
-        source: &Picture,
-        recon: &Picture,
-    ) -> Option<nc_encoder::NodeTrialParts> {
-        Some(self.coder().node_trial_parts(source, recon))
-    }
-
-    fn undo_node_trial(&mut self, recon: &mut Picture) {
-        // The coder uses the single reset between a leaf and a split to
-        // exchange the before and after model buffers.
-        const { assert!(!Self::RECTANGULAR_LEAVES) };
-        self.coder().undo_node_trial(recon);
-    }
-
-    fn keep_node_candidate(&mut self, recon: &Picture) {
-        self.coder().keep_node_candidate(recon);
-    }
-
-    fn restore_node_candidate(&mut self, recon: &mut Picture) {
-        self.coder().restore_node_candidate(recon);
-    }
-
-    fn end_node_trial(&mut self) {
-        self.coder().end_node_trial();
-    }
-
-    fn last_cu_skipped(&self) -> bool {
-        self.coder
-            .as_ref()
-            .is_some_and(BlockCoder::last_block_skipped)
-    }
-
-    fn encode_block(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &Picture,
-        reference: Option<&Picture>,
-        recon: &mut Picture,
-    ) {
-        let coder = self.coder();
-        coder.set_block_offset(decision.qp_offset);
-        coder.select_reference(decision.reference.single_index());
-        let position = (block.x, block.y);
-        match (decision.mode, reference) {
-            (PredictionMode::Inter(mv), Some(reference)) => {
-                coder.encode_inter(position, block.size(), to_av2(mv), source, reference, recon)
-            }
-            _ => coder.encode_intra(position, block.size(), source, recon),
-        }
-        .expect("engine decisions are codable");
-        // The engine ranks the next block's primary reference without
-        // naming it (only the second reference is selected before its
-        // trial): candidates and cached predictions must be rank 0's.
-        coder.select_reference(0);
-    }
-
-    /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
-    /// becomes the reference); CDEF strengths are measured against `source`.
-    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        let delta = self.params.deblock_delta.round() as i8;
-        self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
-            DeblockParams::OFF
-        } else if self.params.deblock_chroma < 0.5 {
-            DeblockParams::from_qindex(self.qindex)
-                .with_delta(delta)
-                .luma_only()
-        } else {
-            DeblockParams::from_qindex(self.qindex).with_delta(delta)
-        };
-        if self.deblock.is_on() {
-            let params = self.deblock;
-            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.deblock(recon, params, &mut self.deblock_map);
-        }
-        let ccso = self.sequence.ccso && self.qindex != 0;
-        if ccso {
-            self.ccso_source
-                .fill_from(&recon.plane(nc_common::PlaneIndex::Y).view());
-        }
-        self.cdef = if self.params.cdef >= 0.5 {
-            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            let params = coder.cdef(source, recon, self.key, &mut self.cdef_scratch);
-            let (sets, searched, filtered) = coder.cdef_choices();
-            // A filter block with no unit to filter costs the search
-            // nothing: it is not counted as searched.
-            self.cdef_outcome.observe(
-                sets,
-                |block| searched && filtered[block] > 0.0,
-                |set| set.is_some_and(|set| set != cdef::StrengthSet::OFF),
-                |block| 1.0 - filtered[block],
-            );
-            params
-        } else {
-            CdefParams::OFF
-        };
-        self.ccso = if ccso {
-            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.ccso(source, recon, &self.ccso_source, &self.dsp)
-        } else {
-            CcsoParams::OFF
-        };
-        let measures_ratio = match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
-            }
-        };
-        if measures_ratio && self.qindex != 0 {
-            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
-        }
-    }
-
-    fn end_frame(&mut self) -> Vec<u8> {
-        let FinishedTile {
-            bytes: tile,
-            models,
-            random,
-        } = self.coder.take().expect("frame in progress").finish();
-        self.random = random;
-        // Only inter pictures pass their CDFs on. AVM would also inherit a
-        // key picture's, but dav2d (237229e) derives no primary reference
-        // from a list holding only key pictures and decodes such a frame
-        // from the defaults; inheriting from inter pictures alone keeps the
-        // decoders in agreement.
-        let passes_context = self.cross_frame_cdf() && !self.key;
-        self.frame_context = models.filter(|_| passes_context).map(|mut models| {
-            models.restart_adaptation();
-            Rc::from(models)
-        });
-        let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
-        let qm_levels = frame_qm_levels(self.qindex, &self.params);
-        let packet = if self.key {
-            self.sequence.level = crate::level::seq_level_idx(crate::level::LevelBasis {
-                size: (
-                    self.sequence.max_width as usize,
-                    self.sequence.max_height as usize,
-                ),
-                frame_rate: self.signalling.frame_rate,
-                fixed_qindex: (!self.rate_control).then_some(u32::from(self.qindex)),
-                max_bitrate_bps: self.signalling.max_bitrate_bps,
-                random_decisions: self.random.is_some(),
-            });
-            packet::key_with_qm(
-                &self.sequence,
-                KeyframeHeader {
-                    order_hint: 0,
-                    quantizer: self.qindex,
-                    quant_deltas: self.quant_deltas,
-                    screen_content: false,
-                    transform_select: self.qindex != 0,
-                    tx_set: self.tx_set,
-                    levels: self.level_coding(),
-                    adaptive_cdf,
-                    deblock: self.deblock,
-                    cdef: self.cdef,
-                    ccso: self.ccso,
-                    delta_q: self.frame_delta_q(),
-                },
-                qm_levels,
-                &tile,
-                (&self.signalling.content, self.encoder_info.as_deref()),
-            )
-        } else {
-            let (reference, refresh_flags) = self.slot_signalling();
-            let header = InterHeader {
-                order_hint: self.order_hint,
-                quantizer: self.qindex,
-                quant_deltas: self.quant_deltas,
-                transform_select: self.qindex != 0,
-                tx_set: self.tx_set,
-                levels: self.level_coding(),
-                refresh_flags,
-                reference,
-                second_reference: self.second_slot(),
-                adaptive_cdf,
-                cross_frame_context: self.inherits_context,
-                derived_primary: false,
-                deblock: self.deblock,
-                cdef: self.cdef,
-                ccso: self.ccso,
-                filter: self.frame_filter,
-                screen_content: false,
-                skip_mode: self.skip_mode_enabled(),
-                delta_q: self.frame_delta_q(),
-            };
-            packet::inter_with_qm(
-                &self.sequence,
-                self.references.position.layer,
-                header,
-                qm_levels,
-                &tile,
-            )
-        };
-        packet.expect("validated AV2 headers")
-    }
-
-    fn commit_frame(&mut self) {
-        self.cdef_outcome.commit();
-        if self.key {
-            // Written once per setting, as AV1's (decoders log metadata
-            // types they do not know).
-            self.encoder_info = None;
-        }
-        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
-            self.chroma_error_ratio = Some(ratio);
-        }
-        let refresh = if self.key {
-            REFRESH_ALL
-        } else {
-            self.slot_signalling().1
-        };
-        if let Some(physical) = self.physical.as_mut() {
-            if self.key {
-                *physical = PhysicalSlots::AFTER_KEY;
-            } else if refresh != 0 {
-                physical.commit(self.references.refresh.0, refresh.trailing_zeros() as u8);
-            }
-        }
-        let context = self.frame_context.take();
-        self.display_order = self.current_display_order();
-        for (slot, slot_context) in self.slot_contexts.iter_mut().enumerate() {
-            if refresh & (1 << slot) != 0 {
-                slot_context.clone_from(&context);
-                self.slot_display_orders[slot] = self.display_order;
-            }
-        }
-        // A key frame has order hint 0, so the next inter frame's is 1.
-        self.order_hint = if self.key {
-            1
-        } else {
-            (self.order_hint + 1) & ((1 << self.sequence.order_hint_bits) - 1)
-        };
-    }
-}
+/// AV2's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
+/// its measured reason. Kept in this file, where the preset tools read them.
+const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
+    // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
+    // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,
+    // dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's
+    // setup is the engine's uniform one (docs/handoff/key-frame-size.md).
+    ("rate.key_cap_buffer", 0.4),
+    ("rate.key_cap_buffer_still", 1.0),
+    // Where the winner walk runs (Slow), it also walks a winner at the
+    // skip vector (the first reference vector,
+    // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
+    // and HEVC cu_skip_flag tie residual-free coding to the inherited
+    // vector; in AV2, as in AV1, any vector may skip its residual and a
+    // moved reference vector costs only its vector bits. Kept unwalked,
+    // fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J +0.5 %
+    // [+0.2, +0.9], n 24.
+    ("decision.winner_walk_keeps_skip", 0.0),
+    // AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the
+    // engine's cheap-vector refinement (`decision.refine_cheap_vector`,
+    // engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11)
+    // with AV1's seed gate, the cadence's odd-position penalty, AV1's
+    // cadence depth on inherited scenes, the 8x8 inter floor with its
+    // motion-gain gate, and in-frame rate steering, all at AV1's values.
+    // Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
+    // the bundle J -1.76 [-1.89], callgrind instructions x1.035 (3 clips).
+    // Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES,
+    // mean -1.03 [upper -0.58]; dJ -1.42 %, dCPU +3.40 / +2.38 %.
+    ("decision.seed_refine_ratio", 1.1),
+    ("rate.cadence_leaf_penalty", 2.0),
+    ("structure.depth_max", 1.35),
+    ("structure.depth_deep_max_noise", 0.75),
+    ("planner.inter_min_log2", 3.0),
+    ("planner.fine_floor_bias", -0.05),
+    ("planner.fine_floor_motion_gain", 1.0),
+    ("planner.fine_floor_camera", -1.0),
+    ("rate.in_frame", 1.0),
+    ("rate.in_frame_proactive", 1.0),
+    // AV1 values that measured worse here, so AV2 keeps its own (same
+    // windows, J median [mean] against head): `decision.intra_test_dc` 0
+    // (AV1's) faster +0.12 [+0.69], medium -0.17 [+0.15]: the engine's 1;
+    // `quant.trellis_lambda_scale` 0.8 medium +0.45, slower +0.42: 1;
+    // `av2.pre_tx_skip` 1 (AV1 medium's) +0.83 [+1.28]: 0; the
+    // directional P-frame intra estimate with the core modes +0.19
+    // [+0.74]: off below slower; key RD candidates 3 -0.01 [+0.01]: 2
+    // below slow.
+    ("av2.inter_rounding_q7", 36.0),
+    // Tuned jointly (eval/nceval/tune_pool.py, study
+    // av2-default-eq2-2026-11-11, equal x86 CPU): chroma rounding delta
+    // 12 -> 22 and planner lambda 2 -> 2.58. Study clips J -1.45%, L3 of
+    // the study's draw -0.62% [-0.96, -0.30] (overfit gap +0.83);
+    // re-checked at head 91ad0e87 on the study's rotation: disjoint L3
+    // (79 clips, single-point) J -0.71% [-1.05, -0.40], L2 (ladder)
+    // -1.00% [-1.41, -0.61], no guard. CPU x86 +0.6%, Jetson cycles
+    // +1.1%. AV2 Fast pins the previous planner lambda.
+    ("av2.inter_chroma_rounding_delta_q7", 22.0),
+    ("planner.lambda_scale", 2.581_25),
+    // The zero-trial split selector at half its fitted shift (engine
+    // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
+    // against 9a0ff2c7c (draw 2026-11-21), L3 / final-check (600 f) J:
+    // Default (k 0.1) -1.53% [-2.09, -0.99] / -1.40% [-1.62, -1.16]; Fast
+    // (k 0.6) -1.14% [-1.44, -0.77] / -2.54% [-2.99, -2.16]; Faster (k
+    // 0.6) -1.36% [-1.66, -1.02] / -2.98% [-3.52, -2.52]. Fast's and
+    // Faster's final checks tripped the worst-clip periodic-key pulse
+    // guard (+0.60 / +0.74 dB > +0.50), adopted on judgement: the clip
+    // (meva_bus_detail, static) codes the same 10 s keys to 0.01 dB in
+    // both arms at every rung while its P frames gain +0.3..+1.0 dB, and
+    // its J is -3.5% / -7.7%. Cycles zen5 / graviton3 / graviton4:
+    // Default +1.7 / +1.5 / +1.5%, Fast +1.3 / +1.5 / +1.5%, Faster +1.6 /
+    // +1.0 / +1.0%. Slower pins it off (neutral under the RD search).
+    ("planner.split_selector", 1.0),
+    ("planner.split_selector_scale", 0.5),
+    ("av2.lambda_per_step_squared", 0.125),
+    ("av2.chroma_delta_q_coarse", -12.0),
+    // Trellis quantisation on key frames, measured alone (without the
+    // key-frame RD search) at both key shares, 600 f from frame 0, final
+    // level n 39, front k 0.1328 (2026-11-22): keys every 5 s J -0.38 %
+    // [-0.72, -0.07], every 10 s -0.45 % [-0.75, -0.17], no guard; Zen 5
+    // cycles with periodic keys +0.98 % (a key in 150 f), +0.45 % (in 300).
+    ("quant.trellis_key", 1.0),
+    ("rate.first_key_boost_scale", 3.0),
+    // Key frames' rate-distortion trade (2026-12-01, docs/handoff/
+    // key-frame-size.md "AV2 and VVC keys: where the gap is"): AV2's
+    // keys needed 3.6 % more bits than AV1's at equal J. A lower key λ
+    // (0.08 against the stream's 0.125: AV2's transform and level
+    // coding keep more of a key's levels worth their bits than AV1's
+    // 0.135 suggests), a coarser key trellis (0.8 of the trellis λ)
+    // and a narrower key DC deadzone (+8/128), with the key rounding 56
+    // and key DC delta -8 in the parameter defaults: -2.7 % key bits at
+    // equal J for 1.06x key CPU (30 keys alone). The key codes 1.18x
+    // the bytes at equal quantizer, so the first-key prior (RATE_MODEL)
+    // rises by that factor to keep the first key's size. Screens
+    // (draw 2026-12-01, both chips, key-size bar): medium 60 clips
+    // IMPROVES mean -0.20 [+0.02] (dJ -0.17 %, dCPU -0.24 / -0.34 %);
+    // faster -0.38, slower +0.09 (stage 1, 16 clips).
+    ("key.av2.lambda_per_step_squared", 0.08),
+    ("quant.trellis_key_lambda_scale", 0.8),
+    ("key.av2.dc_rounding_delta_q7", 8.0),
+    // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
+    // 0.7 cadence scale, for the first 100 frames after a key) and the
+    // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+    // qp-cascade). J_real (k 0.1, dCPU 0) TRAIN (18 clips): boost 4
+    // BETTER -1.5%, boost 5 BETTER -2.5% (lowlight -5.4%, static -4.0%,
+    // crowd -3.6%, bodycam +0.3%), worst-1% Y -1.2%, pulse -0.22 dB;
+    // VAL (val-proxy-5, full gate) BETTER -5.3% (static -18.2%, crowd
+    // -6.3%), pulse -0.11 dB. Long GOP (900 f, one key, CBR 300): chirla
+    // Y 37.20 -> 37.27, pan_bdd 31.25 -> 31.26. AV2 Fast (k 0.6,
+    // proxy-6) BETTER -2.2%, pulse -0.16 dB.
+    ("rate.cadence_startup_period", 8.0),
+    ("rate.cadence_startup_base_boost", 5.0),
+    ("rate.cadence_motion_gate", 1.0),
+    // The target as a ceiling over every key period (`rate.period_ceiling`,
+    // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+    // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+    // J -0.62% [-1.38, +0.05] BETTER, no guard; static -2.8%, crowd +0.3%,
+    // pan and lowlight unchanged; achieved/target max 0.999 -> 1.000; re-codes
+    // on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames.
+    // Inert within one key period. The other AV2 presets pin it off.
+    ("rate.period_ceiling", 1.0),
+    // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
+    // times how still the scene is): its later frames inherit it. Pool levels,
+    // draw 2026-11-14: L1 -1.46% [-2.07, -0.31]; L2 -1.69% [-2.36, -1.03];
+    // 600-frame L3 (keys every 10 s) -1.69% [-2.36, -1.05], no guard; static
+    // -6.2%, crowd -0.5%, pan and lowlight unchanged; achieved/target max
+    // 1.000 -> 0.999; re-codes on the 22 static and crowd points 17.2 -> 20.4
+    // per 1000 frames. 6 QP: L3 -2.02% but the periodic-key pulse guard
+    // tripped (+0.46 dB). Re-screened after the key fix of 612fda158
+    // (final-check 2026-11-19, 600 f, keys every 10 s, n 36): 6 against 4
+    // J -0.14 % [-0.36, +0.09], no guard (static -1.4 %): 6, the other
+    // Defaults' value. AV2 Faster pins it off; Fast and Slow pin 4.
+    ("rate.key_still_boost", 6.0),
+    // The QP cadence at least as strong as the frames between measurably
+    // inherit the high-quality frame (`structure.inherited_depth`,
+    // `nc-encoder` `inheritance.rs`), beside the static share: it adds
+    // the cadence on moving content that inherits (pans, crowds) and
+    // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
+    // L1 -0.98% [-1.25, -0.53]; L2 -1.38% [-2.46, -0.54]; L3 (single
+    // point, 126 clips) J -0.91% [-1.76, -0.21], no guard (pan -2.2%,
+    // crowd -0.4%, lowlight -0.4%, static +0.1%, bodycam +0.7%, texture
+    // -3.7% on 4 clips, drone -0.4% on 3); 600-frame final (27 clips,
+    // keys every 10 s) J -0.51% [-0.76, -0.27], no guard. Jetson cycles
+    // -0.8% (instructions +0.3%). static_recovery passes. The other AV2
+    // presets pin it off.
+    ("structure.inherited_depth", 1.0),
+    // The unified structure's reference plan (`structure.unified`,
+    // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
+    // (key, cadence base) also predict from the high-quality frame before
+    // them where the cadence strength is 0.75 or more, as in AV1, VP9,
+    // HEVC and VVC. Build 9521a088, pool levels of draw 2026-11-15: L1
+    // -1.46% [-1.78, -0.63]; L2 -1.51% [-2.37, -0.63]; L3 (78 clips) J
+    // -1.16% [-1.54, -0.79], no guard (static -2.3%, crowd -1.6%, lowlight
+    // -1.0%, pan -0.5%, bodycam -0.4%). Jetson cycles +1.3% (lowlight
+    // +3.5, crowd +0.9, bodycam -0.1), instructions +1.1%. Those streams
+    // were scored on the encoder's reconstruction; the screen's build
+    // kept no slot for the plan's first high-quality frame after a key
+    // (`physical`, below), which that frame then named: fixed with this
+    // adoption, and the final-check measures the fixed streams. AV2
+    // Fast pins it off.
+    ("structure.unified", 1.0),
+    // Depth removal at half the engine's threshold scale (SVT
+    // `qp_scale_factor`): the scale grows with the headroom below the
+    // top quantizer, and AV2's coarser qindex scale (step doubling every
+    // 24) leaves more headroom than AV1 at the same step, so at 2 the
+    // planner dropped 16x16 children that pay on moving and noisy
+    // content. J_real (k 0.1) vs 2: TRAIN (18 clips) BETTER -0.7% (full
+    // -0.9 / low -0.5; crowd -2.0, lowlight -1.9, worst-1% Y -1.3%),
+    // no guard; VAL (11 clips, full gate) -1.2% (VMAF v1 -2.5%), no
+    // guard. x86 instructions -0.9..+0.6%; long GOP without drift
+    // (docs/handoff/av2.md "Depth removal scale"). Switching removal
+    // off below a quantizer gate instead (0.5..1) lost the static class
+    // guard on `static_otw_homes390` at low rates.
+    ("planner.depth_removal_qp_scale", 1.0),
+    // Parity hiding (`av2.parity_hiding`) and no depth removal: the
+    // planner keeps the 16x16 and 8x8 children it would drop, and DC
+    // parities ride on the level sums. Fixed QP (draws fixedqp-2026-11-15
+    // and -second) J -1.7% / -2.2%; CPU +2.0% x86, +3.3% Jetson cycles.
+    // Adoption screen (k 0.1, dCPU +2.9%, pool draw 2026-11-15): L1 J
+    // -1.22% [-1.72, -0.46] n 24, L2 -2.06% [-2.87, -1.31] n 48, L3
+    // (600 f, ladder) -3.12% [-4.02, -2.29] n 27 BETTER, no guard.
+    // AV2 Fast pins the old values. No depth removal is now the engine
+    // default.
+    ("av2.parity_hiding", 1.0),
+    // The reference MV bank and a four-entry DRL (Slow has the bank and
+    // six): more predicted vectors for NEARMV and skip, chosen by the
+    // engine's ranking. Fixed QP (draw fixedqp-2026-11-21, 24 clips) J
+    // -1.7% [-2.4, -1.2] (bank alone -0.9%, DRL 3 alone -0.8%) at +4.8%
+    // P instructions; whole encode (chart timing commands, callgrind)
+    // +4.6%. Adoption screen and final-check: docs/handoff/av2.md
+    // "MV bank and DRL 3 at the Default". AV2 Fast and Faster pin 0 / 1.
+    ("av2.ref_mv_bank", 1.0),
+    ("av2.max_drl_bits", 3.0),
+    // The CDEF search samples every row of key frames, every 4th of
+    // base frames and every 8th of the rest (8 everywhere before): the
+    // density pays where the frame's strengths propagate furthest.
+    // Fixed QP (draw fixedqp-2026-11-21, 24 clips) J -0.5 % [-0.6, -0.3]
+    // (keys alone -0.2 %; period 4 everywhere -0.6 % at +6.7 % P
+    // instructions); whole encode Zen 5 +1.93 %, Graviton3 +2.19 %,
+    // Graviton4 +2.17 %. nceval.train (k 0.1): L3 (n 108) -0.12 %
+    // [-0.23, -0.02] BETTER, final-check (n 34) -0.17 % [-0.46, -0.04]
+    // BETTER (docs/analysis/unused-tools-2026-11-21.md, "by frame
+    // role"). AV2 Fast and Faster probe CDEF (av2.cdef 1) and do not
+    // search; AV2 Slow pins 8.
+    ("key.av2.cdef_search_row_period", 1.0),
+    ("av2.cdef_search_row_period", 4.0),
+    ("nonbase.av2.cdef_search_row_period", 8.0),
+    // Layer propagation on the flat stream's QP-cadence cycles
+    // (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the
+    // last cycle's chain reused little go up to the leaf quantizer; rate
+    // control only. Codec reason for a per-codec value: the shared
+    // mechanism, adopted where the pool screens pass. nceval.train (k 0.1,
+    // base f953cd97d): L3 (n 108) -0.37 % [-0.82, +0.02] BETTER, final-check (n 34) -0.82 % [-1.19, -0.35]
+    // BETTER; whole encode cycles
+    // Graviton3 +1.45 %, Zen 5 +2.38 %
+    // (docs/handoff/temporal-lambda.md). Fast,
+    // Faster (layered: the layered form lost there), Slow and Slower pin it
+    // off.
+    ("layers.propagation", 1.0),
+    ("layers.propagation_flat", 1.0),
+    ("layers.propagation_grid", 3.0),
+    ("layers.propagation_prekey", 1.0),
+    // Periodic keys planned 2 QP units finer than the inter level, adopted
+    // with the key-frame RD partition search (3ebca4466). The search itself
+    // is off at medium (reverted 2026-11-22): on the published front's chart
+    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
+    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
+    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
+    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
+    // and stays (coordinator decision); a screen of it alone is queued.
+    ("rate.key_level_finer", 2.0),
+];
+
+// AV1's motion-decision quality point is the engine default (see
+// `nc_av1`'s `DEFAULT_PARAMS` for each value's AV1 measurement); AV2
+// keeps the engine's DC-aware intra test. Before AV2 took these values
+// it under-used sub-sample vectors on camera pans: `pan_jaad_0101` q174, 45% of
+// NEAR/NEW area had integer vectors in both components (AV1 at equal
+// rate: 37%); with them 33%. CBR ladder 150..1200 kbps, 4 pan clips,
+// 150 f: luma +0.10..+0.30 dB at equal rate on every point.
 
 /// The chroma AC `delta_q` (within `range`) that puts chroma's step at frame
 /// qindex `qindex` nearest the engine chroma policy's step
@@ -2115,785 +1180,4 @@ fn policy_chroma_delta(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nc_common::PlaneIndex;
-    use nc_encoder::{Encoder, FrameRate, ParamOverrides, RateControlConfig};
-
-    fn config() -> EncoderConfig {
-        EncoderConfig {
-            codec: Codec::Av2,
-            width: 16,
-            height: 16,
-            frame_rate: FrameRate { num: 30, den: 1 },
-            quantizer: 0,
-            intra_period: 30,
-            temporal_layers: 1,
-            block_log2: 3,
-            key_qp_offset: None,
-            signal: nc_encoder::StreamSignal::default(),
-            // The tests code repeated pictures.
-            params: ParamOverrides::default().coding_every_frame(),
-        }
-    }
-    fn bytes(picture: &Picture) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        nc_common::yuv::write_frame(&mut bytes, picture).unwrap();
-        bytes
-    }
-    #[test]
-    fn shared_engine_keyframes_and_written_input() {
-        let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
-        let mut decoder = crate::Decoder::default();
-        for frame in 0..4 {
-            let picture = encoder.source_mut();
-            for plane in PlaneIndex::ALL {
-                let mut view = picture.plane_mut(plane).view_mut();
-                for y in 0..view.height() {
-                    view.row_mut(y).fill(60 + frame * 4);
-                }
-            }
-            let source = bytes(encoder.source_mut());
-            if frame == 2 {
-                encoder.request_keyframe();
-            }
-            let encoded = encoder.encode_written();
-            assert_eq!(
-                encoded.metadata.frame_type == FrameType::Key,
-                frame == 0 || frame == 2
-            );
-            let decoded = decoder.decode(&encoded.data).unwrap();
-            assert_eq!(bytes(&decoded), bytes(encoder.reconstruction()));
-            assert_eq!(bytes(&decoded), source);
-        }
-    }
-    /// Every quantizer (lossless to coarsest) and both entropy modes: a
-    /// packet the decoder rejects leaves its references untouched, so the
-    /// stream decodes on to the encoder's reconstruction across a forced key.
-    #[test]
-    fn rejected_packets_keep_the_reference_at_every_quantizer() {
-        for quantizer in [0, 1, 100, 200, 255] {
-            for cdf_adaptation in [0.0, 1.0] {
-                let mut config = config();
-                config.quantizer = quantizer;
-                config.params.set("av2.cdf_adaptation", cdf_adaptation);
-                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-                let mut decoder = crate::Decoder::default();
-                let mut source = Picture::new(16, 16, 0).unwrap();
-                for index in 0..7 {
-                    for plane in PlaneIndex::ALL {
-                        let mut view = source.plane_mut(plane).view_mut();
-                        for y in 0..view.height() {
-                            for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
-                                *pixel = ((y * 11 + x * 37 + (index / 2) * 23) % 256) as u8;
-                            }
-                        }
-                    }
-                    if index == 4 {
-                        encoder.request_keyframe();
-                    }
-                    let packet = encoder.encode(&source);
-                    assert!(decoder.decode_ref(&[0]).is_err());
-                    assert!(decoder.decode(&[]).is_err());
-                    let decoded = bytes(decoder.decode_ref(&packet.data).unwrap());
-                    assert_eq!(decoded, bytes(encoder.reconstruction()), "q {quantizer}");
-                    if quantizer == 0 {
-                        assert_eq!(decoded, bytes(&source));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
-        for trellis in [0.0, 1.0] {
-            for (qm_min, qm_max) in [(5.0, 15.0), (8.0, 15.0), (10.0, 10.0)] {
-                let mut cfg = config();
-                cfg.width = 64;
-                cfg.height = 64;
-                cfg.quantizer = 140;
-                cfg.intra_period = 3;
-                cfg.params.set("av2.qm_min", qm_min);
-                cfg.params.set("av2.qm_max", qm_max);
-                cfg.params.set("av2.qm_chroma_min", qm_min);
-                cfg.params.set("av2.qm_chroma_max", qm_max);
-                cfg.params.set("quant.trellis", trellis);
-                let mut encoder = Encoder::<Av2Backend>::new(cfg).unwrap();
-                let mut decoder = crate::Decoder::default();
-                for frame in 0..5 {
-                    let mut source = Picture::new(64, 64, 0).unwrap();
-                    for plane in PlaneIndex::ALL {
-                        let mut v = source.plane_mut(plane).view_mut();
-                        for y in 0..v.height() {
-                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
-                                *s = ((x * 17 + y * 29 + x * y + frame * 7 + plane as usize * 31)
-                                    % 256) as u8;
-                            }
-                        }
-                    }
-                    let packet = encoder.encode(&source);
-                    let decoded = decoder.decode_ref(&packet.data).unwrap_or_else(|e| {
-                        panic!("trellis={trellis} qm=({qm_min},{qm_max}) frame={frame}: {e}")
-                    });
-                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn order_hint_wrap_and_forced_key_keep_reference_chain() {
-        let mut config = config();
-        config.width = 8;
-        config.height = 8;
-        config.intra_period = 300;
-        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-        let mut decoder = crate::Decoder::default();
-        let mut source = Picture::new(8, 8, 0).unwrap();
-        for index in 0..261 {
-            source
-                .plane_mut(PlaneIndex::Y)
-                .view_mut()
-                .row_mut(0)
-                .fill(index as u8);
-            if index == 258 {
-                encoder.request_keyframe();
-            }
-            let packet = encoder.encode(&source);
-            assert_eq!(
-                packet.metadata.frame_type == FrameType::Key,
-                index == 0 || index == 258
-            );
-            assert_eq!(
-                bytes(decoder.decode_ref(&packet.data).unwrap()),
-                bytes(&source)
-            );
-        }
-    }
-
-    #[test]
-    fn shared_rate_feedback_reconfigures_and_fixed_quantizer_returns() {
-        let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
-        let source = Picture::new(16, 16, 0).unwrap();
-        let mut rc = RateControlConfig::new(80_000);
-        rc.min_quantizer = Some(40);
-        rc.max_quantizer = Some(180);
-        encoder.set_rate_control(rc).unwrap();
-        let first = encoder.encode(&source);
-        assert!((40..=180).contains(&first.metadata.quantizer));
-        assert!(encoder.rate_control_stats().is_some());
-        rc.target_bps = 40_000;
-        encoder.set_rate_control(rc).unwrap();
-        let second = encoder.encode(&source);
-        assert!((40..=180).contains(&second.metadata.quantizer));
-        encoder.disable_rate_control();
-        assert_eq!(encoder.encode(&source).metadata.quantizer, 0);
-        assert!(encoder.rate_control_stats().is_none());
-    }
-    #[test]
-    fn entropy_and_transform_parameters_work_through_shared_engine() {
-        for (adaptation, split) in [(0.0, 0.0), (1.0, 1.0), (1.0, 2.0)] {
-            let mut config = config();
-            config.quantizer = 0;
-            config.params.set("av2.cdf_adaptation", adaptation);
-            config.params.set("av2.tx_split", split);
-            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-            let mut decoder = crate::Decoder::default();
-            let mut source = Picture::new(16, 16, 0).unwrap();
-            for frame in 0..3 {
-                for y in 0..16 {
-                    for (x, pixel) in source
-                        .plane_mut(PlaneIndex::Y)
-                        .view_mut()
-                        .row_mut(y)
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        *pixel = ((x + frame) * 17 + y * 11) as u8;
-                    }
-                }
-                let packet = encoder.encode(&source);
-                assert_eq!(
-                    bytes(decoder.decode_ref(&packet.data).unwrap()),
-                    bytes(&source)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
-        let mut baseline = Encoder::<Av2Backend>::new(config()).unwrap();
-        let mut default_packets = Vec::new();
-        for enabled in [false, true] {
-            let mut config = config();
-            config.width = 64;
-            config.height = 64;
-            config.params.set("scene.detect", f32::from(enabled));
-            config.params.set("rate.cadence_fixed_qp", 0.0);
-            assert!(Av2Backend::new(&config).is_ok());
-            if !enabled {
-                let mut plain = config.clone();
-                plain.params = ParamOverrides::default().coding_every_frame();
-                plain.params.set("rate.cadence_fixed_qp", 0.0);
-                baseline = Encoder::<Av2Backend>::new(plain).unwrap();
-            }
-            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-            let mut decoder = crate::Decoder::default();
-            for frame in 0..12 {
-                for plane in PlaneIndex::ALL {
-                    let mut view = encoder.source_mut().plane_mut(plane).view_mut();
-                    for y in 0..view.height() {
-                        view.row_mut(y).fill(if frame < 8 { 40 } else { 210 });
-                    }
-                }
-                let source = encoder.source_mut().clone();
-                if frame == 11 {
-                    encoder.request_keyframe();
-                    baseline.request_keyframe();
-                }
-                let encoded = encoder.encode_written();
-                assert_eq!(
-                    encoded.metadata.frame_type == FrameType::Key,
-                    frame == 0 || frame == 11 || (enabled && frame == 8)
-                );
-                assert_eq!(
-                    bytes(decoder.decode_ref(&encoded.data).unwrap()),
-                    bytes(&source)
-                );
-                if !enabled {
-                    assert_eq!(encoded.data, baseline.encode(&source).data);
-                    default_packets.push(encoded.data);
-                } else if frame < 8 {
-                    assert_eq!(encoded.data, default_packets[frame]);
-                }
-            }
-        }
-        let mut invalid = config();
-        invalid.params.set("scene.detect", 2.0);
-        assert!(Av2Backend::new(&invalid).is_err());
-    }
-
-    #[test]
-    fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
-        let mut config = config();
-        config.width = 64;
-        config.height = 64;
-        config.params.set("scene.detect", 1.0);
-        config.params.set("scene.min_key_interval", 300.0);
-        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-        let mut decoder = crate::Decoder::default();
-        let mut rc = RateControlConfig::new(1_000);
-        rc.frame_drop = true;
-        rc.buffer_ms = 1000;
-        rc.min_quantizer = Some(1);
-        rc.max_quantizer = Some(2);
-        encoder.set_rate_control(rc).unwrap();
-        let mut dropped = 0;
-        let mut previous = Vec::new();
-        for frame in 0..10 {
-            for plane in PlaneIndex::ALL {
-                let mut view = encoder.source_mut().plane_mut(plane).view_mut();
-                for y in 0..view.height() {
-                    for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
-                        *pixel = (x * 17 + y * 31 + (x * y + 1) * (frame + 1) * 53) as u8;
-                    }
-                }
-            }
-            if frame == 6 {
-                encoder.request_keyframe();
-            }
-            let encoded = encoder.encode_written();
-            if frame == 6 {
-                assert!(!encoded.metadata.dropped);
-                assert_eq!(encoded.metadata.frame_type, FrameType::Key);
-            }
-            if encoded.metadata.dropped {
-                dropped += 1;
-                assert_eq!(encoded.data, [] as [u8; 0]);
-                assert_eq!(bytes(encoder.reconstruction()), previous);
-            } else {
-                let decoded = decoder.decode_ref(&encoded.data).unwrap();
-                assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-                previous = bytes(decoded);
-            }
-        }
-        assert!(
-            dropped > 0,
-            "fixture must drop frames before forced refresh"
-        );
-    }
-
-    #[test]
-    fn deblocked_reconstruction_is_the_decoded_picture_and_the_reference() {
-        let mut recons = Vec::new();
-        for deblock in [0.0, 1.0] {
-            let mut config = config();
-            config.width = 64;
-            config.height = 48;
-            config.quantizer = 210;
-            config.params.set("av2.deblock", deblock);
-            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-            let mut decoder = crate::Decoder::default();
-            let mut source = Picture::new(64, 48, 0).unwrap();
-            for frame in 0..4 {
-                for plane in PlaneIndex::ALL {
-                    let mut view = source.plane_mut(plane).view_mut();
-                    for y in 0..view.height() {
-                        for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
-                            *pixel = ((x + 2 * frame) * 9 + y * 5 + (x * y) % 23) as u8;
-                        }
-                    }
-                }
-                let packet = encoder.encode(&source);
-                let decoded = decoder.decode_ref(&packet.data).unwrap();
-                assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-            }
-            recons.push(bytes(encoder.reconstruction()));
-        }
-        assert_ne!(recons[0], recons[1], "the filter must change the picture");
-    }
-
-    /// Quantizer matrices weight TCQ's half steps as the decoder does: each
-    /// frame (key and inter, every TCQ mode, with the trials' estimated
-    /// distortion too) decodes to the encoder's reconstruction, and the
-    /// matrices change the stream.
-    #[test]
-    fn tcq_with_quantizer_matrices_reconstructs_exactly() {
-        let packets = |qm: f32, tcq: f32, trial_distortion: f32| {
-            let mut config = config();
-            (config.width, config.height, config.quantizer) = (96, 64, 140);
-            for name in [
-                "av2.qm_min",
-                "av2.qm_max",
-                "av2.qm_chroma_min",
-                "av2.qm_chroma_max",
-            ] {
-                config.params.set(name, qm);
-            }
-            config.params.set("av2.tcq", tcq);
-            config.params.set("av2.trial_distortion", trial_distortion);
-            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-            let mut decoder = crate::Decoder::default();
-            (0..4)
-                .map(|frame| {
-                    let packet = encoder.encode(&moving(96, 64, frame));
-                    let decoded = decoder.decode_ref(&packet.data).unwrap();
-                    assert_eq!(
-                        bytes(decoded),
-                        bytes(encoder.reconstruction()),
-                        "qm {qm}, tcq {tcq}, trial distortion {trial_distortion}, frame {frame}"
-                    );
-                    packet.data
-                })
-                .collect::<Vec<_>>()
-        };
-        for tcq in [1.0, 2.0] {
-            for trial_distortion in [0.0, 2.0] {
-                assert_ne!(
-                    packets(4.0, tcq, trial_distortion),
-                    packets(15.0, tcq, trial_distortion)
-                );
-            }
-        }
-    }
-
-    /// Lossless frames code flat matrix levels whatever the settings.
-    #[test]
-    fn lossless_frames_code_flat_quantizer_matrices() {
-        let mut params = ToolParams::default();
-        (params.qm_min, params.qm_max) = (2.0, 8.0);
-        (params.qm_chroma_min, params.qm_chroma_max) = (3.0, 3.0);
-        let flat = crate::transform::FLAT_QM_LEVEL;
-        assert_eq!(frame_qm_levels(0, &params), [flat, flat]);
-        assert_eq!(frame_qm_levels(1, &params), [2, 3]);
-    }
-
-    /// Block AQ codes superblock quantizer deltas (`delta_q`) that our
-    /// decoder follows exactly (dequantization and per-block deblocking),
-    /// and changes the stream; without AQ the header codes none.
-    #[test]
-    fn block_qp_streams_reconstruct_exactly_and_differ() {
-        let packets = |aq_strength: f32| {
-            let mut config = config();
-            (config.width, config.height, config.quantizer) = (192, 128, 150);
-            config.params.set("rate.aq_strength", aq_strength);
-            config.params.set("rate.aq_max_offset", 12.0);
-            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-            let mut decoder = crate::Decoder::default();
-            (0..4)
-                .map(|frame| {
-                    // A flat left half beside the moving pattern.
-                    let mut source = moving(192, 128, frame);
-                    for plane in PlaneIndex::ALL {
-                        let mut view = source.plane_mut(plane).view_mut();
-                        let half = view.width() / 2;
-                        for y in 0..view.height() {
-                            view.row_mut(y)[..half].fill(90 + frame as u8);
-                        }
-                    }
-                    let packet = encoder.encode(&source);
-                    let decoded = decoder.decode_ref(&packet.data).unwrap();
-                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-                    packet.data
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_ne!(packets(0.0), packets(3.0));
-    }
-
-    /// The RD partition search (`planner.rd_split`) codes, undoes and
-    /// re-codes nodes and puts kept codings back: CDFs, the symbol log,
-    /// contexts, the MV bank, deblocking records, CDEF slots and deferred
-    /// symbols must come back exactly, so every stream decodes to the
-    /// encoder's reconstruction (partial superblocks, superblock deltas,
-    /// Slow's tools, a second reference, frames that start recording at the
-    /// first trial), and the search changes the stream.
-    #[test]
-    fn rd_split_streams_roundtrip_and_differ() {
-        let variants: [&[(&str, f32)]; 6] = [
-            &[("rate.aq_strength", 3.0)],
-            &[
-                ("av2.tcq", 2.0),
-                ("av2.skip_mode", 1.0),
-                ("av2.skip_mode_candidates", 6.0),
-                ("av2.ref_mv_bank", 1.0),
-                ("av2.max_drl_bits", 5.0),
-                ("av2.ccso", 1.0),
-            ],
-            &[("refs.second", 1.0), ("refs.second_full", 1.0)],
-            &[("av2.cdef", 1.0)],
-            &[("av2.cdef", 0.0), ("av2.interp_switchable", 1.0)],
-            &[("av2.parity_hiding", 1.0), ("av2.p_intra_modes", 3.0)],
-        ];
-        for (width, height) in [(72, 40), (192, 136)] {
-            for extra in variants {
-                let packets = |rd_split: f32| {
-                    let mut config = config();
-                    (config.width, config.height, config.quantizer) = (width, height, 150);
-                    config.intra_period = 8;
-                    config.params.set("planner.rd_split", rd_split);
-                    config.params.set("planner.inter_min_log2", 3.0);
-                    // The 8x8 inter floor (Default since the AV1 parity
-                    // bundle, 5d3ca10bb) settles these bands' leaves before
-                    // the RD search sees them; this test is of the search.
-                    config.params.set("planner.fine_floor_bias", 0.0);
-                    config.params.set("planner.fine_floor_motion_gain", 0.0);
-                    config.params.set("planner.fine_floor_camera", 0.0);
-                    for &(name, value) in extra {
-                        config.params.set(name, value);
-                    }
-                    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-                    let mut decoder = crate::Decoder::default();
-                    (0..5)
-                        .map(|frame| {
-                            let source = banded(width, height, frame);
-                            let packet = encoder.encode(&source);
-                            let decoded = decoder.decode_ref(&packet.data).unwrap();
-                            assert_eq!(
-                                bytes(decoded),
-                                bytes(encoder.reconstruction()),
-                                "{width}x{height} {extra:?} frame {frame}"
-                            );
-                            packet.data
-                        })
-                        .collect::<Vec<_>>()
-                };
-                assert_ne!(
-                    packets(0.0),
-                    packets(1.0),
-                    "{width}x{height} {extra:?}: the search changed nothing"
-                );
-            }
-        }
-    }
-
-    /// Bands of 16 rows moving apart, so splits pay at band edges.
-    fn banded(width: usize, height: usize, frame: usize) -> Picture {
-        let mut picture = Picture::new(width, height, 0).unwrap();
-        for plane in PlaneIndex::ALL {
-            let mut view = picture.plane_mut(plane).view_mut();
-            for y in 0..view.height() {
-                let shift = if y % 32 < 16 { frame * 3 } else { 0 };
-                for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
-                    let u = x + shift;
-                    *sample = ((u * 23 + y * 17 + plane as usize * 47) ^ (u * y / 7)) as u8;
-                }
-            }
-        }
-        picture
-    }
-
-    /// A pattern scrolling by whole samples, so inter frames use vectors.
-    fn moving(width: usize, height: usize, frame: usize) -> Picture {
-        let mut picture = Picture::new(width, height, 0).unwrap();
-        for plane in PlaneIndex::ALL {
-            let mut view = picture.plane_mut(plane).view_mut();
-            let (plane_width, plane_height) = (view.width(), view.height());
-            for row in 0..plane_height {
-                for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
-                    let x = (col + 3 * frame) % plane_width;
-                    let y = (row + frame) % plane_height;
-                    *sample = ((x * 13 + y * 7 + (x * y) % 5) % 256) as u8;
-                }
-            }
-        }
-        picture
-    }
-
-    /// Packets and reconstructions of 16 moving 64x48 frames at qindex
-    /// 160 (key every 7, a requested key at frame 9) with `params`, under
-    /// rate control at `bitrate` (bits/s, 200 ms buffer) if given.
-    fn coded_sequence(
-        params: &[(&str, f32)],
-        bitrate: Option<u64>,
-    ) -> (
-        Vec<Vec<u8>>,
-        Vec<Vec<u8>>,
-        Option<nc_encoder::RateControlStats>,
-    ) {
-        let mut config = config();
-        (
-            config.width,
-            config.height,
-            config.quantizer,
-            config.intra_period,
-        ) = (64, 48, 160, 7);
-        for &(name, value) in params {
-            config.params.set(name, value);
-        }
-        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-        if let Some(bps) = bitrate {
-            let mut rate = RateControlConfig::new(bps);
-            rate.buffer_ms = 200;
-            encoder.set_rate_control(rate).unwrap();
-        }
-        let (mut packets, mut recons) = (Vec::new(), Vec::new());
-        for frame in 0..16 {
-            if frame == 9 {
-                encoder.request_keyframe();
-            }
-            packets.push(encoder.encode(&moving(64, 48, frame)).data);
-            recons.push(bytes(encoder.reconstruction()));
-        }
-        (packets, recons, encoder.rate_control_stats())
-    }
-
-    /// The recode contract (`CodecBackend::RECODE`): coding every frame
-    /// twice (`debug.recode_identity`) leaves the stream and the
-    /// reconstruction unchanged, with keys, a requested key and rate control.
-    #[test]
-    fn recoding_every_frame_changes_nothing() {
-        for bitrate in [None, Some(150_000)] {
-            let once = coded_sequence(&[("debug.recode_identity", 0.)], bitrate);
-            let twice = coded_sequence(&[("debug.recode_identity", 1.)], bitrate);
-            assert_eq!(once.0, twice.0, "rate {bitrate:?}");
-            assert_eq!(once.1, twice.1, "rate {bitrate:?}");
-        }
-    }
-
-    /// `rate.recode_overflow`: frames that would overflow a small buffer
-    /// are coded again, coarser, and still decode to the reconstruction.
-    #[test]
-    fn overflowing_frames_are_recoded_and_decode_exactly() {
-        let (packets, recons, stats) =
-            coded_sequence(&[("rate.recode_overflow", 1.)], Some(20_000));
-        assert!(stats.unwrap().recoded_frames > 0);
-        let mut decoder = crate::Decoder::default();
-        for (packet, recon) in packets.iter().zip(&recons) {
-            assert_eq!(&bytes(decoder.decode_ref(packet).unwrap()), recon);
-        }
-    }
-
-    /// Switchable frames (searched filters, and random per-block filters in
-    /// random-decision frames, which also pick random fixed filters) decode
-    /// to the reconstruction, and the search changes the stream.
-    #[test]
-    fn switchable_filters_decode_to_the_reconstruction() {
-        let fixed = coded_sequence(&[], None).0;
-        for params in [
-            &[("av2.interp_switchable", 1.0)][..],
-            &[
-                ("av2.interp_switchable", 2.0),
-                ("gate.interp_search_max_gain", 0.25),
-            ],
-            &[("debug.random_decisions", 5.0)],
-            &[("av2.interp_filter", 2.0)],
-            &[("av2.interp_filter", 3.0)],
-        ] {
-            let (packets, recons, _) = coded_sequence(params, None);
-            assert_ne!(packets, fixed, "{params:?}");
-            let mut decoder = crate::Decoder::default();
-            for (packet, recon) in packets.iter().zip(&recons) {
-                assert_eq!(
-                    &bytes(decoder.decode_ref(packet).unwrap()),
-                    recon,
-                    "{params:?}"
-                );
-            }
-        }
-    }
-
-    /// Skip mode (chosen, and random with random skip-mode DRL indices,
-    /// with a deeper list and the bank) decodes to the reconstruction and
-    /// changes the stream.
-    #[test]
-    fn skip_mode_decodes_to_the_reconstruction() {
-        let plain = coded_sequence(&[], None).0;
-        for params in [
-            &[("av2.skip_mode", 1.0)][..],
-            &[
-                ("av2.skip_mode", 1.0),
-                ("av2.max_drl_bits", 5.0),
-                ("av2.ref_mv_bank", 1.0),
-                ("av2.skip_mode_candidates", 6.0),
-            ],
-            &[("av2.skip_mode", 1.0), ("debug.random_decisions", 3.0)],
-        ] {
-            let (packets, recons, _) = coded_sequence(params, None);
-            assert_ne!(packets, plain, "{params:?}");
-            let mut decoder = crate::Decoder::default();
-            for (packet, recon) in packets.iter().zip(&recons) {
-                assert_eq!(
-                    &bytes(decoder.decode_ref(packet).unwrap()),
-                    recon,
-                    "{params:?}"
-                );
-            }
-        }
-    }
-
-    /// The second reference (`refs.second`): frames after the key name it
-    /// as rank 1, blocks choose per block, and our decoder follows (both
-    /// rankings, with the bank and long lists, under rate control, and with
-    /// skip mode requested, which frames with two references leave off).
-    #[test]
-    fn second_reference_decodes_to_the_reconstruction() {
-        // Against a stream without the Default's reference plan.
-        let plain = coded_sequence(&[("structure.unified", 0.0)], None).0;
-        for (params, bitrate) in [
-            (&[("refs.second", 1.0)][..], None),
-            (&[("refs.second", 1.0), ("refs.second_full", 1.0)], None),
-            (
-                &[
-                    ("refs.second", 1.0),
-                    ("av2.max_drl_bits", 5.0),
-                    ("av2.ref_mv_bank", 1.0),
-                ],
-                None,
-            ),
-            (&[("refs.second", 1.0), ("av2.skip_mode", 1.0)], None),
-            (&[("refs.second", 1.0)], Some(150_000)),
-        ] {
-            let (packets, recons, _) = coded_sequence(params, bitrate);
-            assert_ne!(packets, plain, "{params:?}");
-            let mut decoder = crate::Decoder::default();
-            for (packet, recon) in packets.iter().zip(&recons) {
-                assert_eq!(
-                    &bytes(decoder.decode_ref(packet).unwrap()),
-                    recon,
-                    "{params:?}"
-                );
-            }
-        }
-    }
-
-    /// Sizes that are not whole 8x8 blocks are coded padded and cropped back
-    /// by the conformance window; lossless pictures survive exactly.
-    #[test]
-    fn any_even_size_decodes_at_the_visible_size() {
-        for (width, height) in [(66, 34), (18, 10), (2, 2)] {
-            for quantizer in [0, 160] {
-                let mut config = config();
-                config.width = width;
-                config.height = height;
-                config.quantizer = quantizer;
-                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-                let mut decoder = crate::Decoder::default();
-                let mut source = Picture::new(width, height, 0).unwrap();
-                for frame in 0..3 {
-                    for plane in PlaneIndex::ALL {
-                        let mut view = source.plane_mut(plane).view_mut();
-                        for y in 0..view.height() {
-                            for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
-                                *pixel = ((x + 3 * frame) * 13 + y * 7) as u8;
-                            }
-                        }
-                    }
-                    let packet = encoder.encode(&source);
-                    let decoded = decoder.decode_ref(&packet.data).unwrap();
-                    assert_eq!((decoded.width(), decoded.height()), (width, height));
-                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-                    if quantizer == 0 {
-                        assert_eq!(bytes(decoded), bytes(&source));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Explicit (`av2.cfl=1`) and implicit (`av2.cfl=2`) chroma-from-luma
-    /// streams decode bit-exactly on the subset (fast) path, across superblock
-    /// boundaries, non-64-aligned cropped dimensions, and lossless coding.
-    #[test]
-    fn cfl_streams_decode_on_the_subset_path() {
-        for cfl_mode in [1.0, 2.0] {
-            for (width, height, quantizer) in [(128, 96, 140), (66, 34, 150), (72, 40, 0)] {
-                let mut config = config();
-                config.width = width;
-                config.height = height;
-                config.quantizer = quantizer;
-                config.params.set("av2.cfl", cfl_mode);
-                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-                let mut decoder = crate::Decoder::default();
-                let mut source = Picture::new(width, height, 0).unwrap();
-                for frame in 0..3 {
-                    // Correlate chroma with luma so CfL is picked frequently.
-                    {
-                        let mut y_view = source.plane_mut(PlaneIndex::Y).view_mut();
-                        for y in 0..height {
-                            for (x, p) in y_view.row_mut(y).iter_mut().enumerate() {
-                                *p = ((x * 5 + y * 3 + frame * 17) as u8).wrapping_add(40);
-                            }
-                        }
-                    }
-                    let ch = height / 2;
-                    for (plane_idx, sign) in [(PlaneIndex::U, 1_i32), (PlaneIndex::V, -1_i32)] {
-                        let mut c_view = source.plane_mut(plane_idx).view_mut();
-                        for cy in 0..ch {
-                            for (cx, p) in c_view.row_mut(cy).iter_mut().enumerate() {
-                                let l = ((cx * 10 + cy * 6 + frame * 17) as u8).wrapping_add(40);
-                                let v = 128 + sign * ((i32::from(l) - 128) / 2);
-                                *p = v.clamp(16, 240) as u8;
-                            }
-                        }
-                    }
-                    let packet = encoder.encode(&source);
-                    let decoded = decoder.decode_ref(&packet.data).unwrap();
-                    assert_eq!((decoded.width(), decoded.height()), (width, height));
-                    let decoded_bytes = bytes(decoded);
-                    assert!(
-                        decoder.used_subset(),
-                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame} fell back to general path"
-                    );
-                    assert_eq!(
-                        decoded_bytes,
-                        bytes(encoder.reconstruction()),
-                        "av2.cfl={cfl_mode} {width}x{height} q={quantizer} frame={frame}"
-                    );
-                    if quantizer == 0 {
-                        assert_eq!(decoded_bytes, bytes(&source));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn rejects_unknown_params() {
-        let mut config = config();
-        config.params.set("av2.unknown_tool", 1.0);
-        assert!(Encoder::<Av2Backend>::new(config).is_err());
-    }
-}
+mod tests;

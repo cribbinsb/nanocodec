@@ -7,7 +7,7 @@
 //! Costs are `SSE + λ · bits` in the units of the engine's mode decision
 //! (`HevcBackend::lambda`).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 
 use super::HevcBackend;
 use nc_encoder::CodedGroups;
@@ -104,7 +104,7 @@ impl HevcBackend {
     /// the reconstruction and the source.
     pub(super) fn reconstruction_sse(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         plane: PlaneIndex,
         (x, y, n): (usize, usize, usize),

@@ -21,7 +21,7 @@
 //! row of a prediction is a slice of one edge array and the residual is
 //! measured without building the prediction.
 
-use nc_common::{Plane, PlaneView};
+use nc_common::{PlaneView, SourcePlane};
 use nc_dsp::{Dsp, ESTIMATE_EDGE_LEN, ESTIMATE_MAX_SIDE};
 
 /// Largest sub-block side the estimate predicts.
@@ -205,7 +205,7 @@ fn sub_block<const N: usize>(
 /// one side (the DC estimate stands there).
 pub(crate) fn estimate(
     dsp: &Dsp,
-    plane: &Plane,
+    plane: &SourcePlane<'_>,
     (x, y): (usize, usize),
     side: usize,
     sub_log2: u8,
@@ -213,8 +213,33 @@ pub(crate) fn estimate(
     if x == 0 || y == 0 {
         return None;
     }
-    let n = (1usize << sub_log2).min(side).min(MAX_SIDE);
-    let view = plane.view();
+    // The block, the row above and the column left of it, and the above
+    // row's continuation its sub-blocks' edges read (up to a sub-block
+    // past the block, clamped to the plane as the edges clamp).
+    let n = sub_side(side, sub_log2);
+    let right = (x + side + n).min(plane.width());
+    let window = plane.block(x - 1, y - 1, right - (x - 1), side + 1);
+    estimate_view(dsp, &window, (1, 1), side, sub_log2)
+}
+
+/// The side of the sub-blocks a `side` block is estimated in.
+fn sub_side(side: usize, sub_log2: u8) -> usize {
+    (1usize << sub_log2).min(side).min(MAX_SIDE)
+}
+
+/// [`estimate`] of the block at `(x, y)` of `view`, which holds the
+/// samples its edges read (clamped to the view's width).
+fn estimate_view(
+    dsp: &Dsp,
+    view: &PlaneView<'_>,
+    (x, y): (usize, usize),
+    side: usize,
+    sub_log2: u8,
+) -> Option<IntraEstimate> {
+    if x == 0 || y == 0 {
+        return None;
+    }
+    let n = sub_side(side, sub_log2);
     let mut total = IntraEstimate {
         distortion: 0,
         energy_gap: 0,
@@ -222,11 +247,11 @@ pub(crate) fn estimate(
     for sy in (y..y + side).step_by(n) {
         for sx in (x..x + side).step_by(n) {
             let (sse, gap) = match n {
-                4 => sub_block::<4>(dsp, &view, (sx, sy)),
-                8 => sub_block::<8>(dsp, &view, (sx, sy)),
-                16 => sub_block::<16>(dsp, &view, (sx, sy)),
-                32 => sub_block::<32>(dsp, &view, (sx, sy)),
-                _ => sub_block::<MAX_SIDE>(dsp, &view, (sx, sy)),
+                4 => sub_block::<4>(dsp, view, (sx, sy)),
+                8 => sub_block::<8>(dsp, view, (sx, sy)),
+                16 => sub_block::<16>(dsp, view, (sx, sy)),
+                32 => sub_block::<32>(dsp, view, (sx, sy)),
+                _ => sub_block::<MAX_SIDE>(dsp, view, (sx, sy)),
             };
             total.distortion += sse;
             total.energy_gap += gap;
@@ -238,6 +263,7 @@ pub(crate) fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::Plane;
 
     fn plane_with(f: impl Fn(usize, usize) -> u8) -> Plane {
         let mut p = Plane::new(32, 32, 0).unwrap();
@@ -251,7 +277,7 @@ mod tests {
     }
 
     fn distortion(plane: &Plane) -> u64 {
-        estimate(&Dsp::new(), plane, (8, 8), 16, 3)
+        estimate_view(&Dsp::new(), &plane.view(), (8, 8), 16, 3)
             .unwrap()
             .distortion
     }
@@ -267,7 +293,7 @@ mod tests {
             plane_with(|r, c| stripes(r + c)),
             plane_with(|r, c| stripes(r + 32 - c)),
         ] {
-            let e = estimate(&Dsp::new(), &plane, (8, 8), 16, 3).unwrap();
+            let e = estimate_view(&Dsp::new(), &plane.view(), (8, 8), 16, 3).unwrap();
             assert_eq!((e.distortion, e.energy_gap), (0, 0));
         }
     }
@@ -282,11 +308,17 @@ mod tests {
     #[test]
     fn edge_blocks_have_no_estimate() {
         let plane = plane_with(|_, _| 9);
-        assert_eq!(estimate(&Dsp::new(), &plane, (0, 8), 16, 3), None);
-        assert_eq!(estimate(&Dsp::new(), &plane, (8, 0), 16, 3), None);
+        assert_eq!(
+            estimate_view(&Dsp::new(), &plane.view(), (0, 8), 16, 3),
+            None
+        );
+        assert_eq!(
+            estimate_view(&Dsp::new(), &plane.view(), (8, 0), 16, 3),
+            None
+        );
         // The backend's unit may be the leaf itself.
         assert_eq!(
-            estimate(&Dsp::new(), &plane, (8, 8), 16, 6)
+            estimate_view(&Dsp::new(), &plane.view(), (8, 8), 16, 6)
                 .unwrap()
                 .distortion,
             0

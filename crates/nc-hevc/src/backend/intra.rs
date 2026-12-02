@@ -23,14 +23,15 @@
 //! With every tool off this codes exactly what the single-mode, unsplit
 //! intra CU always did.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_dsp::intra_prediction::IntraMode;
 use nc_encoder::IntraModeSet;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation, plane_rect};
+use super::residual::plane_rect;
+use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation};
 use crate::contexts::SliceKind;
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};
@@ -129,7 +130,7 @@ impl HevcBackend {
     pub(super) fn choose_intra_mode(
         &self,
         (x, y, log2): (usize, usize, u8),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         mpm: [u8; 3],
         seed: Option<u8>,
@@ -139,8 +140,7 @@ impl HevcBackend {
         let n = 1usize << log2;
         let refs = self.intra_refs(recon, PlaneIndex::Y, x, y, n);
         let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src.sub_view(x, y, n, n).expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(x, y, n, n);
         // Horizontal modes are predicted transposed; compare them against
         // the transposed source (SATD is transpose invariant). It is built
         // on the first horizontal mode only: the smooth P-frame set (planar,
@@ -319,7 +319,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         fallback: Option<Mv>,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&'r Picture>,
         recon: &Picture,
     ) -> Result<(Mv, &'r Picture), Option<u8>> {
@@ -340,10 +340,7 @@ impl HevcBackend {
         );
         self.predict_inter_cu(block, mv, reference);
         let n = block.size().min(1 << self.info.max_transform_log2);
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src
-            .sub_view(block.x, block.y, n, n)
-            .expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         // The CU's prediction rows are `block.size()` apart; its first
         // transform block is the top-left n x n of them.
         let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], block.size(), n, n)
@@ -368,7 +365,7 @@ impl HevcBackend {
     pub(super) fn encode_intra_cu(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         (searched, chroma): (Option<u8>, u8),
     ) {
@@ -435,7 +432,7 @@ impl HevcBackend {
         plane: PlaneIndex,
         (x, y, n): (usize, usize, usize),
         mode: u8,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         quantisation: Quantisation,
     ) -> PlaneResidual {
@@ -486,7 +483,12 @@ impl HevcBackend {
     /// Re-code the luma leaves of `choice`, decided in a trial with the plain
     /// quantiser, as final blocks (the trellis), in coding order: each
     /// leaf predicts from the reconstruction of the ones before it.
-    fn finalise_intra_luma(&self, choice: &mut LumaChoice, source: &Picture, recon: &mut Picture) {
+    fn finalise_intra_luma(
+        &self,
+        choice: &mut LumaChoice,
+        source: &Source<'_>,
+        recon: &mut Picture,
+    ) {
         let (luma, modes) = (choice.luma, choice.modes);
         for leaf in choice.leaves.iter_mut() {
             let mode = match luma {
@@ -514,17 +516,14 @@ impl HevcBackend {
     fn smooth_intra_mode(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         mpm: [u8; 3],
     ) -> u8 {
         let n = block.size().min(1 << self.info.max_transform_log2);
         let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
         let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src
-            .sub_view(block.x, block.y, n, n)
-            .expect("block inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let sqrt_lambda = self.frame_quantization.sqrt_lambda;
         let mut predictions = [[0u8; MAX_COEFFS]; 2];
         let mut costs = [0f32; 2];
@@ -552,7 +551,7 @@ impl HevcBackend {
     fn choose_intra_luma(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         searched: Option<u8>,
     ) -> LumaChoice {
@@ -659,7 +658,7 @@ impl HevcBackend {
         &mut self,
         block: &Block,
         seed: u8,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> LumaChoice {
         let unit = 1usize << LOG2_MIN_TB;
@@ -724,7 +723,7 @@ impl HevcBackend {
         &self,
         tree: &LumaTree,
         node: Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         leaves: &mut LumaLeaves,
     ) -> f32 {
@@ -755,11 +754,7 @@ impl HevcBackend {
             && flag_present
             && self
                 .residual_spread(
-                    &source
-                        .plane(PlaneIndex::Y)
-                        .view()
-                        .sub_view(node.x, node.y, n, n)
-                        .expect("block inside the picture"),
+                    &source.plane(PlaneIndex::Y).block(node.x, node.y, n, n),
                     &PlaneView::new(&pred, n, n, n).expect("prediction covers the block"),
                     n,
                 )

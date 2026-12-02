@@ -721,6 +721,29 @@ fn samples(
     }
 }
 
+/// `source` (the original row from a call's first sampled column) as the
+/// 64 bytes the SIMD [`SamplesFn`] kernels load at once. A full call reads
+/// only columns `4i ≤ 60`, but the encoder staggers its sampled columns by
+/// up to three per row, so three sampled rows in four end short of 64
+/// bytes; they are padded with zeros no kernel reads. Without this those
+/// rows took the scalar code: 15 % of VVC Medium's T0 instructions.
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )),
+    allow(dead_code)
+)]
+fn source_window(source: &[u8]) -> [u8; 4 * VVC_ALF_SAMPLES] {
+    if let Some(full) = source.first_chunk() {
+        return *full;
+    }
+    let mut window = [0; 4 * VVC_ALF_SAMPLES];
+    window[..source.len()].copy_from_slice(source);
+    window
+}
+
 /// For each transpose index, the byte of a natural-order sample (tap sums
 /// in tap order, then the error; 32 bytes) that each byte of the sample in
 /// coefficient order takes, or 255 for the zero lanes: what the SIMD

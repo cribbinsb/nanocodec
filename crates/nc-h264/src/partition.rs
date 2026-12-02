@@ -15,7 +15,7 @@
 //! strengths cut P instructions 0.93% on two legal TRAIN cost points;
 //! GOP300 -0.92%, bit-identical output (zero BD-rate change).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::Mv;
 
@@ -109,7 +109,7 @@ fn vector_bits(mv: Mv, pred: Mv) -> f32 {
 struct QuadrantCosts<'a> {
     dsp: &'a Dsp,
     mc: &'a McKernels,
-    source: &'a Picture,
+    source: &'a Source<'a>,
     reference: &'a Picture,
     origin: (usize, usize),
     cache: SatdCache,
@@ -160,11 +160,7 @@ impl QuadrantCosts<'_> {
         let mut pred = [0u8; 64];
         self.mc
             .luma_8x8(self.reference.plane(PlaneIndex::Y), (qx, qy), mv, &mut pred);
-        let src = self
-            .source
-            .plane(PlaneIndex::Y)
-            .region(qx as isize, qy as isize, 8, 8)
-            .expect("quadrant inside the picture");
+        let src = self.source.plane(PlaneIndex::Y).block(qx, qy, 8, 8);
         let pred = PlaneView::new(&pred, 8, 8, 8).expect("prediction covers the quadrant");
         let cost = self.dsp.satd(block8, &src, &pred);
         self.cache.push((q, mv, cost));
@@ -186,7 +182,7 @@ impl QuadrantCosts<'_> {
 pub fn choose_partition(
     dsp: &Dsp,
     mc: &McKernels,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     origin: (usize, usize),
     (mv16, luma16): (Mv, &[u8; 256]),
@@ -307,15 +303,14 @@ pub type Motion = (MbPartition, [Mv; 4]);
 /// `luma16` (vector `mv16`): a cache seeded with them, and their total.
 fn seed_with_16x16(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     origin: (usize, usize),
     mv16: Mv,
     luma16: &[u8; 256],
 ) -> (SatdCache, u32) {
     let src = source
         .plane(PlaneIndex::Y)
-        .region(origin.0 as isize, origin.1 as isize, 16, 16)
-        .expect("macroblock inside the picture");
+        .block(origin.0, origin.1, 16, 16);
     let pred16 = PlaneView::new(luma16, 16, 16, 16).expect("prediction covers the macroblock");
     let mut cache = SatdCache::new();
     let mut total16 = 0;

@@ -266,11 +266,20 @@ impl ModeInfoGrid {
         skipped as f32 / self.cells.len().max(1) as f32
     }
 
-    /// Reset every cell (start of a frame: no information crosses frames).
-    /// The secondary vectors stay: [`Self::mv2_at`] is read only for a cell
-    /// coded compound since this reset.
-    pub fn clear(&mut self) {
-        self.cells.fill(ModeInfo::default());
+    /// Reset the cells of rows `rows` and columns `cols` (clipped to the
+    /// grid): no information crosses frames. The encoder resets a
+    /// superblock's cells as it begins it, while they are about to be
+    /// written: a whole-grid reset at the start of the frame wrote 10 bytes
+    /// per 4x4 cell (about 0.6 MB per 720p frame) that had left the cache
+    /// again by the time coding wrote them. The secondary vectors stay:
+    /// [`Self::mv2_at`] is read only for a cell coded compound since its
+    /// reset.
+    pub fn clear_rect(&mut self, rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) {
+        let cols = cols.start.min(self.mi_cols)..cols.end.min(self.mi_cols);
+        for row in rows.start.min(self.mi_rows)..rows.end.min(self.mi_rows) {
+            let start = row * self.mi_cols;
+            self.cells[start + cols.start..start + cols.end].fill(ModeInfo::default());
+        }
     }
 
     /// The cell at (`row`, `col`).

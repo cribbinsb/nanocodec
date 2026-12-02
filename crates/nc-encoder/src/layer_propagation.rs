@@ -222,7 +222,7 @@ impl LayerPropagation {
             frame.index,
             reference,
             intra,
-            Some(motion),
+            Some((motion, frame.pre)),
         ));
         if frame.layer != 0 {
             return;
@@ -336,11 +336,16 @@ impl PeriodFrame {
         index: u64,
         reference: Option<u64>,
         intra: Vec<f32>,
-        motion: Option<&MotionAnalysis>,
+        motion: Option<(&MotionAnalysis, &PreAnalysis)>,
     ) -> Self {
-        let motion = motion.map_or_else(Vec::new, |m| {
-            m.fine
-                .cells()
+        // The scene's motion (`MotionAnalysis::scene_blocks`): against a
+        // reconstructed reference (`analysis.recon_reference`) the raw field
+        // reads its coding error as motion and residual, still textured
+        // cells drifting a few samples with inflated SADs, which scattered
+        // the propagated reuse and its forecast. Against a source reference
+        // it is the raw field.
+        let motion = motion.map_or_else(Vec::new, |(m, pre)| {
+            m.scene_blocks(pre)
                 .iter()
                 .map(|b| (b.mv.x, b.mv.y, b.sad))
                 .collect()

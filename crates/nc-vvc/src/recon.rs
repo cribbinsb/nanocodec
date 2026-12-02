@@ -2,7 +2,7 @@
 //!
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
 use nc_encoder::CodedGroups;
 
@@ -303,7 +303,7 @@ impl std::fmt::Debug for QuantScratch {
 #[cfg(test)]
 pub(crate) fn quantize<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     plane: PlaneIndex,
     x: usize,
     y: usize,
@@ -330,7 +330,7 @@ pub(crate) fn quantize<'a>(
 /// `quantize` (the tests' square form) for the transform and the levels.
 pub(crate) fn quantize_rect<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     plane: PlaneIndex,
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
@@ -339,10 +339,7 @@ pub(crate) fn quantize_rect<'a>(
     scratch: &'a mut QuantScratch,
 ) -> &'a [i32] {
     let height = pred.len() / width;
-    let source = source
-        .plane(plane)
-        .region(x as isize, y as isize, width, height)
-        .unwrap();
+    let source = source.plane(plane).block(x, y, width, height);
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
     quantize_view(dsp, &source, &prediction, quant, search, scratch)
 }
@@ -371,7 +368,7 @@ pub(crate) fn quantize_view<'a>(
 /// `scratch`: the inputs of transform-domain estimates (`mts::choose`).
 pub(crate) fn transform_levels<'a>(
     dsp: &nc_dsp::Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
     quant: Quant,
@@ -379,10 +376,7 @@ pub(crate) fn transform_levels<'a>(
 ) -> (&'a [i16], &'a [i32]) {
     let height = pred.len() / width;
     let samples = width * height;
-    let source = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, width, height)
-        .unwrap();
+    let source = source.plane(PlaneIndex::Y).block(x, y, width, height);
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
     let residual = &mut scratch.residual[..samples];
     let size = BlockSize::new(width, height).unwrap();
@@ -1409,7 +1403,7 @@ mod tests {
             let prediction = [128u8; 64];
             let levels = super::quantize_rect(
                 &dsp,
-                &source,
+                &nc_common::Source::from(&source),
                 nc_common::PlaneIndex::U,
                 (0, 0, 8),
                 &prediction,

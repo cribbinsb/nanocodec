@@ -14,7 +14,7 @@
 //! out: together with all three planes they made `h264.rd_refine`'s trials
 //! cost +33 % to +53 % instructions (docs/handoff/rd-mode-decision.md).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, FinalCandidate, Mv};
 
@@ -61,16 +61,13 @@ impl H264Backend {
     /// predicted.
     pub(super) fn screen_intra(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> (f32, f32) {
         let (x, y) = (block.x, block.y);
         let edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(x as isize, y as isize, MB_SIZE, MB_SIZE)
-            .expect("macroblock inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(x, y, MB_SIZE, MB_SIZE);
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
         let sums = self.dsp.block_sums(size, &src);
         let sum = u32::try_from(sums.sum).expect("sample sums are non-negative");
@@ -102,7 +99,7 @@ impl H264Backend {
     /// without a screen of this macroblock.
     pub(super) fn price_final(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -192,17 +189,14 @@ impl H264Backend {
     /// (scratch only): luma, plus chroma with `chroma`.
     fn final_distortion(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         pred: &crate::macroblock::Prediction,
         residual: &Residual,
         chroma: bool,
     ) -> f32 {
         let (x, y) = (block.x, block.y);
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(x as isize, y as isize, MB_SIZE, MB_SIZE)
-            .expect("macroblock inside the picture");
+        let src = source.plane(PlaneIndex::Y).block(x, y, MB_SIZE, MB_SIZE);
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
         // Nothing coded: the prediction is the reconstruction.
         // The texture-energy term (`nc_encoder::PsyRd`, while on) of the
@@ -249,8 +243,7 @@ impl H264Backend {
             for (block, plane) in recon.iter().zip([PlaneIndex::U, PlaneIndex::V]) {
                 let src = source
                     .plane(plane)
-                    .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
-                    .expect("chroma block inside the picture");
+                    .block(x / 2, y / 2, MB_CHROMA, MB_CHROMA);
                 let view =
                     PlaneView::new(block, MB_CHROMA, MB_CHROMA, MB_CHROMA).expect("8x8 buffer");
                 distortion += self.dsp.variance(size, &src, &view).sse as f32;

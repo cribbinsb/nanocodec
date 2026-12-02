@@ -122,7 +122,7 @@ impl ForcedFrame {
             let mut scratch = recon::QuantScratch::default();
             let coeff = recon::quantize(
                 &self.dsp,
-                &self.source,
+                &nc_common::Source::from(&self.source),
                 plane,
                 block.x >> shift,
                 block.y >> shift,

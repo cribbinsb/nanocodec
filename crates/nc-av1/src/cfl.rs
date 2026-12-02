@@ -5,7 +5,7 @@
 //! see `THIRD_PARTY.md`). Luma blocks up to 32x32: the squares, and the
 //! 2:1 halves of key frames' `PARTITION_HORZ` / `VERT`.
 
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut, Source};
 use nc_dsp::Dsp;
 use nc_dsp::cfl_sse::{MAX_ALPHA, predict_sample};
 use nc_encoder::Block;
@@ -38,7 +38,7 @@ impl ChromaFromLuma {
     /// (`Dsp::cfl_best_alpha`) in exact `0, +1, -1, ..., +16, -16` order
     /// with strict `<` tie-breaking.
     #[must_use]
-    pub fn search(dsp: &Dsp, block: &Block, source: &Picture, recon: &Picture) -> Self {
+    pub fn search(dsp: &Dsp, block: &Block, source: &Source<'_>, recon: &Picture) -> Self {
         let (w, h) = (block.width() / 2, block.height() / 2);
         assert!(
             [w, h]
@@ -75,10 +75,7 @@ impl ChromaFromLuma {
         }
         for (p, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
             result.dc[p] = chroma_dc(recon, plane, (x, y), (w, h));
-            let src = source
-                .plane(plane)
-                .region(x as isize, y as isize, w, h)
-                .expect("chroma block inside the source");
+            let src = source.plane(plane).block(x, y, w, h);
             let (dc_sse, best_sse, best_alpha) =
                 dsp.cfl_best_alpha(&src, &result.ac[..area], result.dc[p], MAX_ALPHA);
             result.improvement += u64::from(dc_sse - best_sse);
@@ -90,13 +87,17 @@ impl ChromaFromLuma {
     /// Prediction SSE for one slope (plane 0 is U, plane 1 is V).
     #[cfg(test)]
     #[must_use]
-    pub fn sse(&self, dsp: &Dsp, source: &Picture, block: &Block, plane: usize, alpha: i8) -> u64 {
+    pub fn sse(
+        &self,
+        dsp: &Dsp,
+        source: &Source<'_>,
+        block: &Block,
+        plane: usize,
+        alpha: i8,
+    ) -> u64 {
         let index = [PlaneIndex::U, PlaneIndex::V][plane];
         let (w, h) = self.size;
-        let src = source
-            .plane(index)
-            .region((block.x / 2) as isize, (block.y / 2) as isize, w, h)
-            .expect("chroma block inside the source");
+        let src = source.plane(index).block(block.x / 2, block.y / 2, w, h);
         u64::from(dsp.cfl_sse(&src, &self.ac[..w * h], self.dc[plane], alpha))
     }
 
@@ -176,14 +177,31 @@ mod tests {
             }
         }
         let block = Block::square(0, 0, 3);
-        let cfl = ChromaFromLuma::search(&Dsp::new(), &block, &source, &recon);
+        let cfl = ChromaFromLuma::search(
+            &Dsp::new(),
+            &block,
+            &nc_common::Source::from(&source),
+            &recon,
+        );
         assert_eq!(&cfl.ac[..4], &[-192, -64, 64, 192]);
         assert_eq!(cfl.alpha, [8, -8]);
         assert_eq!(cfl.joint_sign(), 6);
         assert_eq!(cfl.alpha_context(0), 4);
         assert_eq!(cfl.alpha_context(1), 2);
-        assert_eq!(cfl.sse(&Dsp::new(), &source, &block, 0, 8), 0);
-        assert_eq!(cfl.sse(&Dsp::new(), &source, &block, 1, -8), 0);
+        assert_eq!(
+            cfl.sse(&Dsp::new(), &nc_common::Source::from(&source), &block, 0, 8),
+            0
+        );
+        assert_eq!(
+            cfl.sse(
+                &Dsp::new(),
+                &nc_common::Source::from(&source),
+                &block,
+                1,
+                -8
+            ),
+            0
+        );
     }
 
     #[test]
@@ -211,19 +229,36 @@ mod tests {
                         }
                     }
                     let block = Block::square(x, y, log2_size);
-                    let bounded = ChromaFromLuma::search(&Dsp::new(), &block, &source, &recon);
+                    let bounded = ChromaFromLuma::search(
+                        &Dsp::new(),
+                        &block,
+                        &nc_common::Source::from(&source),
+                        &recon,
+                    );
                     let mut improvement = 0;
                     for plane in 0..2 {
                         let mut best = (u64::MAX, 0);
                         for alpha in std::iter::once(0).chain((1..=MAX_ALPHA).flat_map(|a| [a, -a]))
                         {
-                            let sse = bounded.sse(&Dsp::new(), &source, &block, plane, alpha);
+                            let sse = bounded.sse(
+                                &Dsp::new(),
+                                &nc_common::Source::from(&source),
+                                &block,
+                                plane,
+                                alpha,
+                            );
                             if sse < best.0 {
                                 best = (sse, alpha);
                             }
                         }
                         assert_eq!(bounded.alpha[plane], best.1);
-                        improvement += bounded.sse(&Dsp::new(), &source, &block, plane, 0) - best.0;
+                        improvement += bounded.sse(
+                            &Dsp::new(),
+                            &nc_common::Source::from(&source),
+                            &block,
+                            plane,
+                            0,
+                        ) - best.0;
                     }
                     assert_eq!(bounded.improvement, improvement);
                 }

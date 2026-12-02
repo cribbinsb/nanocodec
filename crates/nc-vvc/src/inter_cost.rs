@@ -9,7 +9,7 @@
 //! decision stage (`backend/final_cost.rs`) prices its candidates here too,
 //! adding the frame's texture-energy term (`nc_encoder::PsyRd`) to the
 //! distortion of each unit's reconstruction while it is on.
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::{Block, Mv, PsyRd};
 
@@ -39,7 +39,7 @@ pub(crate) struct Scratch {
 /// at this vector and reference.
 pub(crate) fn luma_cost(
     dsp: &Dsp,
-    (source, psy): (&Picture, Option<PsyRd>),
+    (source, psy): (&Source<'_>, Option<PsyRd>),
     reference: &Picture,
     (cu, mv, cached): (&Block, Mv, Option<&[u8]>),
     contexts: &CoeffContexts,
@@ -83,7 +83,7 @@ pub(crate) fn luma_cost(
 /// `MaxTbSizeY` `1 << max_tb_log2`.
 pub(crate) fn residual_cost(
     dsp: &Dsp,
-    (source, psy): (&Picture, Option<PsyRd>),
+    (source, psy): (&Source<'_>, Option<PsyRd>),
     cu: &Block,
     prediction: &[u8],
     contexts: &CoeffContexts,
@@ -103,7 +103,7 @@ pub(crate) fn residual_cost(
 
 fn cost(
     dsp: &Dsp,
-    (source, psy): (&Picture, Option<PsyRd>),
+    (source, psy): (&Source<'_>, Option<PsyRd>),
     cu: &Block,
     prediction: &[u8],
     contexts: &CoeffContexts,
@@ -122,9 +122,7 @@ fn cost(
         let prediction = prediction
             .sub_view(tu.x - cu.x, tu.y - cu.y, tw, th)
             .expect("TU inside prediction");
-        let original = source
-            .region(tu.x as isize, tu.y as isize, tw, th)
-            .expect("planned CUs lie inside the coded picture");
+        let original = source.block(tu.x, tu.y, tw, th);
         let size = BlockSize::new(tw, th).expect("transform units are kernel sizes");
         let levels = recon::quantize_view(dsp, &original, &prediction, quant, None, scratch);
         let recon = if levels.is_empty() {

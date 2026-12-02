@@ -27,10 +27,11 @@ use nc_analysis::mv::Mv;
 use nc_common::Picture;
 
 use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice};
-use crate::encoder::{
-    EncodedFrame, Encoder, FrameMetadata, LayerState, bit_count, check_dimensions,
-    configured_cadence, frame_buffers, source_analyzer,
+use crate::encoder::construct::{
+    check_dimensions, configured_cadence, frame_buffers, source_analyzer,
 };
+use crate::encoder::picture_coding::bit_count;
+use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
 use crate::rate_control::{
     RateControlConfig, RateControlStats, RateController, RecodeRule, quantizer_for_step,
 };
@@ -231,7 +232,7 @@ fn spatial_layer_state<B: CodecBackend>(
     let (references, padding) = frame_buffers(&layer_cfg, coded, pool_slots).map_err(bad_dims)?;
     let analyzer = backend
         .supports_inter()
-        .then(|| source_analyzer(&layer_cfg, pool_slots, reads_repeats))
+        .then(|| source_analyzer(&layer_cfg, pool_slots, reads_repeats, false))
         .flatten();
     let input = analyzer
         .is_none()
@@ -270,7 +271,11 @@ fn spatial_layer_state<B: CodecBackend>(
         key_aq_qp: 0.0,
         last_camera_motion: 0.0,
         ladder: layer_params.fixed_ladder(temporal_layers),
-        rate_control_ladder: layer_params.rate_control_ladder(temporal_layers),
+        // The base-layer cadence only on fixed structures; an adaptive rule
+        // counts as adaptive even where an enhancement interval fixes the
+        // structure (no base-layer cadence there).
+        rate_control_ladder: layer_params
+            .rate_control_ladder(temporal_layers, layer_params.adaptive_rule().is_some()),
         cadence: configured_cadence(&layer_cfg, backend),
         last_key_index: 0,
         noise_map: NoiseMap::new(),

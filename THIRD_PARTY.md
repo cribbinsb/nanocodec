@@ -1657,3 +1657,12 @@ Notices: [LICENSE](docs/licenses/rav1e/LICENSE) and
 The shared x86 SATD in `crates/nc-dsp/src/pixel/` adapts the packed 4×4
 Hadamard, the 8×8 transform transpose and final absolute-max reduction
 from `src/x86/satd.asm`.
+
+## Linked crates — memmap2 (MIT OR Apache-2.0) and libc (MIT OR Apache-2.0)
+
+The command-line encoder (`crates/nc-cli` only; no library crate) links
+[memmap2](https://github.com/RazrFalcon/memmap2-rs) 0.9.12 and its dependency
+[libc](https://github.com/rust-lang/libc) 0.2.191, pinned in `Cargo.lock`, to
+memory-map the raw input file (`crates/nc-cli/src/input/mapped.rs`, the one
+documented `unsafe` call outside nc-dsp and nc-capi; owner, 2026-12-02). Both
+are used unmodified, under the MIT licence.

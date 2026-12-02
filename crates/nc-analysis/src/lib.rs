@@ -34,15 +34,21 @@ pub mod grid;
 pub mod linear_threshold;
 pub mod link;
 pub mod motion;
+mod motion_analysis;
 pub mod mv;
 pub mod net_inputs;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod reference_error;
 pub mod row_sample;
+mod source_change;
 pub mod still;
 
-pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
+pub use analyzer::{
+    Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
+    ReferenceSource, SceneBlocks, Stage, StageTimer,
+};
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use mv::Mv;

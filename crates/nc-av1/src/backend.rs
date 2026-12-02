@@ -531,10 +531,6 @@ nc_encoder::param_group! {
             "key frames: 1 lets the RD partition search (planner.key_rd_shapes) code 16x16 to 64x64 nodes as two horizontal or vertical halves (AV1 PARTITION_HORZ / VERT)",
         keyframe_tx_type_search: 0.0, [0.0, 1.0],
             "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
-        /// All by default; a cheaper estimate for the speed rungs
-        /// (docs/analysis/av1-key-intra-2026-11-28.md section 6).
-        keyframe_tx_type_ranked: 0.0, [0.0, 16.0],
-            "with `av1.keyframe_tx_type_search`, estimate only the first this many of a block's luma types (the mode's own and DCT first; 0: all), the rest following unranked: lower is faster",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
@@ -1136,15 +1132,26 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // [-0.49, -0.11] BETTER, no guards.
     ("av1.cdef_search_row_step", 1.0),
     ("av1.keyframe_cfl", 1.0),
-    // Periodic keys planned 3 QP units finer than the inter level, adopted
-    // with the key-frame RD partition search (3ebca4466). The search itself
-    // is off at medium (reverted 2026-11-22): on the published front's chart
-    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-    // and stays (coordinator decision); a screen of it alone is queued.
-    ("rate.key_level_finer", 3.0),
+    // Analysis on the reconstruction (`nc_encoder::recon_analysis`): pre-analysis
+    // and motion search against the encoder's reconstructed reference, a
+    // quarter of the previous input's luma rows kept, with the engine's
+    // static floor (0.15 of the layer's step) and reference coding error
+    // (0.10 of the referenced frame's step; retuned from 0.15 on the fast
+    // loop, 12 DEV clips, against main 8e57aacf9: medium score -1.42 at
+    // 0.10, -0.24 at 0.15, -0.21 at 0.05). Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
+    // clips, PC timed + callgrind check): dJ -0.20 %, dCPU -3.61 %, score
+    // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. Fast too (2026-12-02:
+    // -0.60 [-1.18, -0.08]); the layered and slow rungs lose and pin it off
+    // (presets/av1/*.toml, with the scores).
+    ("analysis.recon_reference", 1.0),
+    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
+    // window searches its own vector at half resolution (nc_analysis
+    // `motion/quadrant.rs`; docs/handoff/hierarchical-p.md "Quadrant
+    // search"). Local screens (draw 2026-12-02, 62 clips, recon reference):
+    // medium dJ -0.62 % dCPU +1.14 % score -0.46 [-0.66, -0.27], slower dJ
+    // -0.44 % +0.47 % -0.41 [-0.56, -0.27], both IMPROVE. Fast, faster,
+    // veryfast and the SVC presets pin it off until screened.
+    ("analysis.quadrant_min_sad_per_pixel", 4.0),
 ];
 
 /// Buffers reused by every block (no per-block allocation).
@@ -1572,7 +1579,13 @@ mod parameter_tests {
             mv: Av1Mv::ZERO,
             filter: Av1Filter::Regular,
         };
-        let (_, split, leaves) = backend.code_luma(&block, &prediction, true, &source, &mut recon);
+        let (_, split, leaves) = backend.code_luma(
+            &block,
+            &prediction,
+            true,
+            &nc_common::Source::from(&source),
+            &mut recon,
+        );
         assert!(split.split, "the ceiling split applies");
         let levels = leaves
             .iter()
@@ -1696,11 +1709,17 @@ mod parameter_tests {
         }
         let mut split_and_whole = |x: usize, y: usize| {
             let sb = Block::square(x, y, 6);
-            let whole = backend.intra_leaf_cost(&source, &sb).unwrap();
+            let whole = backend
+                .intra_leaf_cost(&nc_common::Source::from(&source), &sb)
+                .unwrap();
             let split: f32 = sb
                 .quadrants()
                 .iter()
-                .map(|child| backend.intra_leaf_cost(&source, child).unwrap())
+                .map(|child| {
+                    backend
+                        .intra_leaf_cost(&nc_common::Source::from(&source), child)
+                        .unwrap()
+                })
                 .sum();
             (split, whole)
         };

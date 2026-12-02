@@ -2,12 +2,18 @@
 //! 8/16/32-point inverses multiply 16-bit coefficient pairs and skip
 //! trailing zero coefficients (`simd128_inverse`); the staged HEVC forward
 //! rows run on 16-bit lanes (`txfm::simd128_forward`); `nonzero_mask` narrows
-//! sixteen zero tests to bytes for one `bitmask`. This module only exists
+//! sixteen zero tests to bytes for one `bitmask`; the H.264 4x4 quantisers
+//! keep coefficients and levels in words (`WordQuantizer`). This module only exists
 //! in builds with SIMD128 enabled, so its kernels need no run-time check.
 
-use super::{HevcForwardMode, HevcForwardStaging};
+use super::{H264Quantizer, HevcForwardMode, HevcForwardStaging};
 use crate::simd::simd128::I32x4;
-use core::arch::wasm32::{i8x16_bitmask, i8x16_narrow_i16x8, i16x8_eq, i16x8_splat, v128_load};
+use core::arch::wasm32::{
+    i8x16_bitmask, i8x16_narrow_i16x8, i16x8_abs, i16x8_eq, i16x8_shr, i16x8_splat, i16x8_sub,
+    i32x4_add, i32x4_extadd_pairwise_i16x8, i32x4_extract_lane, i32x4_splat, u16x8_narrow_i32x4,
+    u32x4_extmul_high_u16x8, u32x4_extmul_low_u16x8, u32x4_shr, v128, v128_load, v128_store,
+    v128_xor,
+};
 
 mod wide {
     use crate::simd::simd128::I32x4;
@@ -27,7 +33,114 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
+    table.h264_quantize_luma_from = quantize_luma_from_words;
+    table.h264_forward_quantize_chroma = forward_quantize_chroma;
     table
+}
+
+/// A 4x4 quantiser of `|c| · mf + offset >> qbits` on words: the products
+/// widen to 32 bits (as NEON's `h264_quantize_u16`) and the levels, below
+/// `2^15`, narrow back.
+#[derive(Clone, Copy)]
+struct WordQuantizer {
+    offset: v128,
+    qbits: u32,
+}
+
+impl WordQuantizer {
+    fn new(q: &H264Quantizer) -> (Self, &'static [u16; 16]) {
+        let (mf16, qbits, offset) = q.words_4x4();
+        (
+            Self {
+                offset: i32x4_splat(offset),
+                qbits,
+            },
+            mf16,
+        )
+    }
+
+    /// The levels of the eight coefficients at `src` with the multipliers
+    /// at `factors`.
+    ///
+    /// # Safety
+    /// Both point at eight readable words.
+    #[inline]
+    #[target_feature(enable = "simd128")]
+    unsafe fn levels(self, src: *const i16, factors: *const u16) -> v128 {
+        // SAFETY: the caller's contract.
+        let (raw, scale) = unsafe { (v128_load(src.cast()), v128_load(factors.cast())) };
+        let magnitude = i16x8_abs(raw);
+        let low = u32x4_shr(
+            i32x4_add(u32x4_extmul_low_u16x8(magnitude, scale), self.offset),
+            self.qbits,
+        );
+        let high = u32x4_shr(
+            i32x4_add(u32x4_extmul_high_u16x8(magnitude, scale), self.offset),
+            self.qbits,
+        );
+        let level = u16x8_narrow_i32x4(low, high);
+        let sign = i16x8_shr(raw, 15);
+        i16x8_sub(v128_xor(level, sign), sign)
+    }
+}
+
+/// [`super::generic::h264_forward_quantize_chroma`] with the AC on words.
+///
+/// # Safety
+///
+/// Kernel contract (`codec_txfm` module docs).
+#[target_feature(enable = "simd128")]
+unsafe fn forward_quantize_chroma(
+    residual: &[i16],
+    stride: usize,
+    q: &H264Quantizer,
+    ac: &mut [[i16; 16]; 4],
+) -> ([i16; 4], u32) {
+    // SAFETY: forwarded contract.
+    unsafe { super::generic::h264_forward_4x4::<I32x4>(residual, stride, 2, ac) };
+    let dc = super::generic::h264_quantize_chroma_dc(q, ac);
+    let (quantizer, mf16) = WordQuantizer::new(q);
+    let zero = i16x8_splat(0);
+    let mut zeros = zero;
+    for block in ac.iter_mut() {
+        for half in 0..2 {
+            let at = 8 * half;
+            // SAFETY: eight words of the block and of the multipliers at `at`.
+            let level = unsafe { quantizer.levels(block[at..].as_ptr(), mf16[at..].as_ptr()) };
+            zeros = i16x8_sub(zeros, i16x8_eq(level, zero));
+            // SAFETY: eight writable words of the block.
+            unsafe { v128_store(block[at..].as_mut_ptr().cast(), level) };
+        }
+    }
+    let pairs = i32x4_extadd_pairwise_i16x8(zeros);
+    let zero_count = i32x4_extract_lane::<0>(pairs)
+        + i32x4_extract_lane::<1>(pairs)
+        + i32x4_extract_lane::<2>(pairs)
+        + i32x4_extract_lane::<3>(pairs);
+    (dc, 64 - zero_count as u32)
+}
+
+/// A macroblock's sixteen 4x4 blocks quantised on words, keeping `input`.
+///
+/// # Safety
+///
+/// Kernel contract (`codec_txfm` module docs).
+#[target_feature(enable = "simd128")]
+unsafe fn quantize_luma_from_words(
+    input: &[[i16; 16]; 16],
+    out: &mut [[i16; 16]; 16],
+    q: &H264Quantizer,
+) {
+    let (quantizer, mf16) = WordQuantizer::new(q);
+    for (block, levels) in input.iter().zip(out) {
+        for half in 0..2 {
+            let at = 8 * half;
+            // SAFETY: eight words of the block and of the multipliers at `at`.
+            let level = unsafe { quantizer.levels(block[at..].as_ptr(), mf16[at..].as_ptr()) };
+            // SAFETY: eight writable words of the output block.
+            unsafe { v128_store(levels[at..].as_mut_ptr().cast(), level) };
+        }
+    }
 }
 
 unsafe fn h264_add_inverse_8x8(

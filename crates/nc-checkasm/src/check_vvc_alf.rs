@@ -214,13 +214,20 @@ fn classify(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckR
     }
 }
 
+/// Source rows end anywhere after the last sampled column: the encoder's
+/// staggered columns leave a row up to `VVC_ALF_SAMPLE_STEP - 1` short.
 fn samples(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for count in 0..=VVC_ALF_SAMPLES {
         for pattern in 0..8 {
             let len = VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH;
             let data: Vec<Vec<u8>> = (0..7).map(|_| row(rng, pattern, len)).collect();
             let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
-            let source = row(rng, 7 - pattern, VVC_ALF_SAMPLE_STEP * count);
+            let short = if count == 0 {
+                0
+            } else {
+                rng.below(VVC_ALF_SAMPLE_STEP)
+            };
+            let source = row(rng, 7 - pattern, VVC_ALF_SAMPLE_STEP * count - short);
             let transposes = std::array::from_fn(|_| rng.below(4) as u8);
             let run = |dsp: &Dsp| {
                 // Stale values must be overwritten for every computed sample.
@@ -231,7 +238,7 @@ fn samples(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
             report.cases += 1;
             if run(candidate) != run(reference) {
                 report.failures.push(format!(
-                    "{} vvc_alf_samples count={count} pattern={pattern}",
+                    "{} vvc_alf_samples count={count} pattern={pattern} short={short}",
                     candidate.isa()
                 ));
             }

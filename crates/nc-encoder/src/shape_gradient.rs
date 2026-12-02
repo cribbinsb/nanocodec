@@ -18,7 +18,7 @@
 //! above 1 only clearly directional content. A continuous threshold, so the
 //! speed rungs differ only in its value.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 
 use crate::partition::Block;
 use crate::shape::PartitionShape;
@@ -36,16 +36,16 @@ impl DirectionalActivity {
     /// The activity of `node` (inside the picture) in `source`'s luma. A
     /// 64x64 node sums at most 64 · 63 differences of at most 255, inside
     /// `u32`.
-    pub(crate) fn of(source: &Picture, node: &Block) -> Self {
-        let view = source.plane(PlaneIndex::Y).view();
-        let (x, w, h) = (node.x, node.width(), node.height());
+    pub(crate) fn of(source: &Source<'_>, node: &Block) -> Self {
+        let (w, h) = (node.width(), node.height());
+        let view = source.plane(PlaneIndex::Y).block(node.x, node.y, w, h);
         let mut activity = Self {
             rows: 0,
             columns: 0,
         };
         let mut above: Option<&[u8]> = None;
-        for y in node.y..node.y + h {
-            let row = &view.row(y)[x..x + w];
+        for y in 0..h {
+            let row = view.row(y);
             activity.columns += row
                 .windows(2)
                 .map(|pair| u32::from(pair[0].abs_diff(pair[1])))
@@ -76,6 +76,7 @@ impl DirectionalActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::Picture;
 
     #[test]
     fn horizontal_stripes_allow_only_horizontal_cuts() {
@@ -84,7 +85,7 @@ mod tests {
         for y in 0..32 {
             view.row_mut(y).fill(if y % 8 < 4 { 30 } else { 200 });
         }
-        let activity = DirectionalActivity::of(&picture, &Block::square(0, 0, 5));
+        let activity = DirectionalActivity::of(&Source::from(&picture), &Block::square(0, 0, 5));
         for shape in PartitionShape::ALL {
             assert_eq!(activity.allows(shape, 1.0), shape.is_horizontal());
             assert!(activity.allows(shape, 0.0));

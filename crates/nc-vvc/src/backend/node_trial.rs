@@ -11,7 +11,7 @@
 //! (`coded_snapshot.rs`), over the node's rectangle and the items recorded
 //! since its trial began.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::Block;
 
 use super::VvcBackend;
@@ -70,14 +70,14 @@ impl VvcBackend {
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
-    pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn node_trial_price(&self, source: &Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_split_price(source, recon).cost()
     }
 
     /// `CodecBackend::node_trial_parts`.
     pub(super) fn node_trial_split_price(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let snapshot = self.innermost_node_trial();

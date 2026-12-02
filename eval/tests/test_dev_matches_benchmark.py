@@ -118,3 +118,46 @@ def test_fixed_qp_ab_codes_the_benchmarks_quantizers():
         assert plan.quantizers("nanocodec", codec.value) == ours_points(codec)
     fixedqp_source = (Path(__file__).resolve().parents[1] / "nceval" / "fixedqp.py").read_text()
     assert "list(ours_points(codec))" in fixedqp_source
+
+
+def test_the_screen_and_the_report_take_the_same_clips_out_of_view():
+    """V14: a clip whose anchor curve breaks the rules leaves the view for every family. The
+    report's zero line and the screen's base arm are both judged by bdj.anchor_refusals."""
+    import inspect
+    import sys
+    from nceval import bdj
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import devscreen
+    import report
+    flat = [(r, {"psnr_yuv": 38.0, "vmaf_v1": v, "ms_ssim": m}) for r, v, m in
+            zip((300, 500, 800, 1200), (70, 73, 76, 78), (0.98546, 0.98526, 0.98526, 0.98539))]
+    assert set(bdj.anchor_refusals(flat)) == {"psnr_yuv", "ms_ssim"}
+    rising = [(r, {"psnr_yuv": 30 + i, "vmaf_v1": 70 + i, "ms_ssim": 0.95 + i / 100})
+              for i, r in enumerate((300, 500, 800, 1200))]
+    assert bdj.anchor_refusals(rising) == {}
+    for module in (report, devscreen):
+        assert "anchor_refusals" in inspect.getsource(module)
+
+
+def test_the_screen_and_the_report_drop_curves_that_do_not_overlap_alike():
+    """V14: a family whose quality range does not touch the zero line's on a metric has no BD
+    there (report.NoOverlap, never extrapolated or clamped) and the clip leaves the common set;
+    the screen, whose base is the zero line, takes it out of view for both arms, with the
+    direction the report's refusal carries."""
+    import sys
+    import pytest
+    from nceval import bdj
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import devscreen
+    import report
+    zero = [{"family": "z", "id": f"z{r}", "kbps_coded": r,
+             "pooled": {"psnr_y": 30 + i, "psnr_u": 35 + i, "psnr_v": 35 + i,
+                        "vmaf_v1": 60 + i, "ms_ssim": 0.95 + i / 100}}
+            for i, r in enumerate((300, 500, 800, 1200))]
+    above = [{**p, "family": "t", "id": "t" + p["id"],
+              "pooled": {**p["pooled"], "ms_ssim": p["pooled"]["ms_ssim"] + 0.045}} for p in zero]
+    with pytest.raises(report.NoOverlap) as refusal:
+        report.clip_bd(above, zero, "ms_ssim")
+    assert refusal.value.direction == bdj.TEST_ABOVE
+    assert isinstance(refusal.value, report.CurveRefusal)  # the family loses the clip
+    assert devscreen.DIRECTION_KIND[bdj.TEST_ABOVE] == devscreen.CANDIDATE_ABOVE

@@ -215,21 +215,19 @@ fn write_block(
 /// The rounded mean of the source samples above and left of the `n`x`n`
 /// block at plane `(x, y)`, 128 with neither (DC prediction from source
 /// neighbours, for planning before reconstruction exists).
-pub(crate) fn source_dc(plane: &nc_common::Plane, x: usize, y: usize, n: usize) -> u8 {
-    let view = plane.view();
+pub(crate) fn source_dc(plane: &nc_common::SourcePlane<'_>, x: usize, y: usize, n: usize) -> u8 {
     let mut sum = 0u32;
     let mut count = 0u32;
     if y > 0 {
-        sum += view.row(y - 1)[x..x + n]
+        sum += plane.block(x, y - 1, n, 1).row(0)[..n]
             .iter()
             .map(|&s| u32::from(s))
             .sum::<u32>();
         count += n as u32;
     }
     if x > 0 {
-        sum += (0..n)
-            .map(|i| u32::from(view.row(y + i)[x - 1]))
-            .sum::<u32>();
+        let left = plane.block(x - 1, y, 1, n);
+        sum += (0..n).map(|i| u32::from(left.row(i)[0])).sum::<u32>();
         count += n as u32;
     }
     (sum + count / 2)

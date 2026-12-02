@@ -8,7 +8,8 @@ use nc_common::stream_stats::{
 };
 use nc_encoder::Mv;
 
-use super::{Cu, Part, SegmentDecoder, TuNode};
+use super::transform_tree::TuNode;
+use super::{Cu, Part, SegmentDecoder};
 use crate::dec::cabac::Engine;
 use crate::dec::picture::PuMotion;
 use crate::dec::sao::{self, SaoSyntax};

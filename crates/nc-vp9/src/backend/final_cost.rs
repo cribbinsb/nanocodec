@@ -27,7 +27,7 @@
 //! made H.264's full trials cost +33 to +53 % instructions): the coder
 //! still runs them on the candidate that wins.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv as EngineMv, PredictionMode};
 
 use super::{MI_LOG2, Vp9Backend};
@@ -82,7 +82,7 @@ impl Vp9Backend {
     /// See `nc_encoder::CodecBackend::final_intra_screen`.
     pub(super) fn screen_intra(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> (f32, f32) {
@@ -124,7 +124,7 @@ impl Vp9Backend {
     /// without a screen of this block.
     pub(super) fn price_final(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -169,7 +169,7 @@ impl Vp9Backend {
     /// `mode_bits` and skip-flag bits (skip set where no level survives).
     fn price_luma(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         (tx, intra): (transform::TxSize, Option<IntraMode>),
         prediction: &[u8],
@@ -194,8 +194,7 @@ impl Vp9Backend {
             let residual = &mut scratch.residual[..area];
             let src = source
                 .plane(PlaneIndex::Y)
-                .region(tx_block.x as isize, tx_block.y as isize, side, side)
-                .expect("transform block inside the source");
+                .block(tx_block.x, tx_block.y, side, side);
             let pred = PlaneView::new(pred, side, side, side).expect("prediction covers it");
             self.dsp.residual(size, &src, &pred, residual, side);
             let coefficients = &mut scratch.coefficients[..area];
@@ -248,7 +247,7 @@ impl Vp9Backend {
     /// transform block at `tx`) against `block` of `source`.
     fn tiled_sse(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         tx: transform::TxSize,
         prediction: &[u8],
@@ -260,8 +259,7 @@ impl Vp9Backend {
             .map(|(tx_block, pred)| {
                 let src = source
                     .plane(PlaneIndex::Y)
-                    .region(tx_block.x as isize, tx_block.y as isize, side, side)
-                    .expect("transform block inside the source");
+                    .block(tx_block.x, tx_block.y, side, side);
                 let pred = PlaneView::new(pred, side, side, side).expect("prediction covers it");
                 u64::from(self.dsp.variance(size, &src, &pred).sse)
             })

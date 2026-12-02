@@ -17,7 +17,7 @@ use crate::{
     recon,
     transform_tree::MAX_TB_LOG2,
 };
-use nc_common::{Picture, PlaneIndex, PlaneViewMut, decode::Result};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut, Source, decode::Result};
 use nc_dsp::Dsp;
 use nc_encoder::Block;
 
@@ -439,7 +439,7 @@ pub(crate) fn previous_in(picture: &Picture, cu: &Block, split: Split, region: &
 #[allow(clippy::too_many_arguments, reason = "one CU's complete search inputs")]
 pub(crate) fn cost(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     cu_refs: &References,
     cu: &Block,
     (split, mode, mpm): (Split, u8, [u8; 6]),
@@ -502,10 +502,7 @@ pub(crate) fn cost(
             let coeff = coeff_snapshot.get_or_insert_with(|| contexts.coeff.clone());
             crate::coeff::emit_rect(&mut bits, coeff, dsp, levels, (w, h), 0);
         }
-        let source_view = source
-            .plane(PlaneIndex::Y)
-            .region(part.x as isize, part.y as isize, w, h)
-            .unwrap();
+        let source_view = source.plane(PlaneIndex::Y).block(part.x, part.y, w, h);
         for (row, line) in pred.chunks_exact(w).enumerate() {
             let source_row = source_view.row(row);
             distortion += line

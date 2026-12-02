@@ -9,22 +9,29 @@
 //! 2x2 DC transform (§8.5.11). Reconstruction uses the normative scaling and
 //! inverse transforms, so it is exactly what a decoder sees.
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use crate::mc::McKernels;
+use crate::tables::chroma_qp;
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source, SourcePlane};
 use nc_dsp::{
     BlockSize, Dsp, H264Quantizer, H264Scaling, HadamardEdge, HadamardTile8x8, copy_square,
     copy_square_samples,
 };
 use nc_encoder::Mv;
 
-use crate::cabac::BitCounter;
-use crate::mc::McKernels;
 use crate::predict::{
     Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, chroma_dc_8x8, luma_16x16,
     luma_dc_16x16,
 };
-use crate::residual::BlockCat;
-use crate::residual::trellis::{BlockScale, RateModel, TrellisBlock, TrellisQuantizer};
-use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
+mod residual_skip;
+mod trellis;
+pub use residual_skip::{
+    ResidualSkip, inter_residual_skip, inter_residual_skip_views, residual_skip_views,
+    residual_skip_within,
+};
+pub use trellis::{
+    ChromaTrellis, LumaTrellis, TrellisSettings, rate_trim_luma, trellis_chroma_ac, trellis_luma,
+};
+pub(crate) use trellis::{scale_4x4, scale_8x8};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
 const MB: usize = 16;
@@ -79,7 +86,7 @@ pub struct IntraModes {
 /// instructions (-0.44 %), streams identical.
 pub fn predict_intra(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     (x, y): (usize, usize),
     pred: &mut Prediction,
@@ -87,10 +94,7 @@ pub fn predict_intra(
 ) -> IntraModes {
     let avail = Availability::at(x, y);
     let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
-    let src_y = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, MB, MB)
-        .expect("macroblock inside the picture");
+    let src_y = source.plane(PlaneIndex::Y).block(x, y, MB, MB);
     let mut tiles = [HadamardTile8x8::default(); 4];
     dsp.hadamard_8x8_tiles(&src_y, &mut tiles);
     let mut plane = None;
@@ -121,12 +125,7 @@ pub fn predict_intra(
             luma_satd,
         };
     }
-    let src_chroma = planes.map(|p| {
-        source
-            .plane(p)
-            .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
-            .expect("macroblock inside the picture")
-    });
+    let src_chroma = planes.map(|p| source.plane(p).block(cx, cy, MB_CHROMA, MB_CHROMA));
     let chroma_tiles = src_chroma.map(|src| {
         let mut tile = [HadamardTile8x8::default()];
         dsp.hadamard_8x8_tiles(&src, &mut tile);
@@ -312,124 +311,6 @@ pub fn predict_inter_chroma(
     }
 }
 
-/// Residual components selected for omission by inter SAD thresholds.
-/// Unit scales retain the original quantizer-derived zero bounds; larger
-/// scales deliberately discard small residuals before transform and partition
-/// search. Decoder reconstruction still uses the signalled zero residual.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResidualSkip {
-    /// Every luma 4x4 block.
-    pub luma: bool,
-    /// Per luma 8x8 quadrant (bit `b8`, raster): its four 4x4 blocks.
-    /// Selected quadrants omit their residual for either transform size;
-    /// see [`inter_residual_skip`].
-    pub luma_quadrants: u8,
-    /// Every 4x4 block and the DC block of each chroma component.
-    pub chroma: [bool; 2],
-    /// The 16x16 luma SAD (the sum of the sixteen 4x4 SADs tested; 0 when
-    /// nothing was measured), for the neighbour screen (`skip_pred.rs`).
-    pub luma_sad: u32,
-}
-
-impl ResidualSkip {
-    /// Nothing proven zero: every block is transformed.
-    pub const NONE: Self = Self {
-        luma: false,
-        luma_quadrants: 0,
-        chroma: [false; 2],
-        luma_sad: 0,
-    };
-
-    /// Nothing at all needs coding.
-    pub fn all(self) -> bool {
-        self.luma && self.chroma[0] && self.chroma[1]
-    }
-}
-
-/// Select residual components to omit using cached quantizer-dependent SAD
-/// bounds. Unit scales preserve the original 4x4 zero test; larger configured
-/// scales make an approximate early-skip decision. Luma 8x8 transforms retain
-/// the existing policy of omitting quadrants that pass the 4x4 test.
-pub fn inter_residual_skip(
-    dsp: &Dsp,
-    source: &Picture,
-    pred: &Prediction,
-    x: usize,
-    y: usize,
-    quantizers: &MbQuantizers,
-) -> ResidualSkip {
-    residual_skip_within(dsp, source, pred, x, y, quantizers.inter_zero_limits)
-}
-
-/// [`inter_residual_skip`] of a prediction given as views of the
-/// reference (a whole-sample vector's [`crate::mc::MacroblockViews`]).
-pub fn inter_residual_skip_views(
-    dsp: &Dsp,
-    source: &Picture,
-    pos: (usize, usize),
-    (luma, chroma): (&PlaneView<'_>, &[PlaneView<'_>; 2]),
-    quantizers: &MbQuantizers,
-) -> ResidualSkip {
-    residual_skip_views(dsp, source, pos, luma, chroma, quantizers.inter_zero_limits)
-}
-
-/// [`inter_residual_skip`] against explicit `[luma 4x4, chroma 4x4,
-/// chroma DC]` SAD bounds.
-pub fn residual_skip_within(
-    dsp: &Dsp,
-    source: &Picture,
-    pred: &Prediction,
-    x: usize,
-    y: usize,
-    limits: [u32; 3],
-) -> ResidualSkip {
-    let luma = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the block");
-    let chroma = [0, 1].map(|c| {
-        PlaneView::new(&pred.chroma[c], MB_CHROMA, MB_CHROMA, MB_CHROMA)
-            .expect("prediction covers the block")
-    });
-    residual_skip_views(dsp, source, (x, y), &luma, &chroma, limits)
-}
-
-/// [`residual_skip_within`] for a prediction given as views (16x16 luma,
-/// 8x8 chroma), e.g. blocks of the reference picture itself.
-pub fn residual_skip_views(
-    dsp: &Dsp,
-    source: &Picture,
-    (x, y): (usize, usize),
-    pred_luma: &PlaneView<'_>,
-    pred_chroma: &[PlaneView<'_>; 2],
-    [luma_limit, ac_limit, dc_limit]: [u32; 3],
-) -> ResidualSkip {
-    let src_luma = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, MB, MB)
-        .expect("block inside the picture");
-    // Each plane's region by hand: through `[U, V].map` the closure stayed out
-    // of line (~58 instructions a plane, callgrind 2026-11-30).
-    let chroma_region = |plane| {
-        source
-            .plane(plane)
-            .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
-            .expect("block inside the picture")
-    };
-    let src_chroma = [chroma_region(PlaneIndex::U), chroma_region(PlaneIndex::V)];
-    let sad = dsp.macroblock_sad(
-        (&src_luma, pred_luma),
-        [
-            (&src_chroma[0], &pred_chroma[0]),
-            (&src_chroma[1], &pred_chroma[1]),
-        ],
-        [luma_limit, ac_limit, dc_limit],
-    );
-    ResidualSkip {
-        luma: sad.luma_quadrants == ALL_QUADRANTS,
-        luma_quadrants: sad.luma_quadrants,
-        chroma: sad.chroma,
-        luma_sad: u32::from(sad.luma_sad),
-    }
-}
-
 /// Every luma 8x8 quadrant of a [`ResidualSkip`].
 pub const ALL_QUADRANTS: u8 = 0b1111;
 
@@ -589,6 +470,10 @@ pub struct MbQuantizers {
     chroma: [H264Quantizer; 2],
     elimination: Elimination,
     inter_zero_limits: [u32; 3],
+    /// `inter_zero_limits` scaled for the static skip
+    /// ([`MbQuantizers::with_static_skip_scales`]): scaled once per QP, not
+    /// per macroblock tested.
+    static_skip_limits: [u32; 3],
     /// Smallest level kept, intra and inter: 1 normally, more past QP 51
     /// ([`MbQuantizers::with_planned_step`]).
     planned_min_level: [i32; 2],
@@ -600,13 +485,35 @@ impl MbQuantizers {
         self.inter_zero_limits[0]
     }
 
-    /// The inter zero-residual SAD bounds (`[luma 4x4, chroma 4x4, chroma
-    /// DC]`, see [`inter_residual_skip`]) with the luma and chroma bounds
-    /// scaled by `luma` and `chroma`.
-    pub fn inter_zero_limits_scaled(&self, luma: f32, chroma: f32) -> [u32; 3] {
+    /// These quantisers with the static skip's bounds: the inter
+    /// zero-residual SAD bounds (`[luma 4x4, chroma 4x4, chroma DC]`, see
+    /// [`inter_residual_skip`]) with the luma and chroma bounds scaled by
+    /// `luma` and `chroma`.
+    #[must_use]
+    pub fn with_static_skip_scales(self, luma: f32, chroma: f32) -> Self {
         let [l, ac, dc] = self.inter_zero_limits;
         let scale = |v: u32, by: f32| (v as f32 * by) as u32;
-        [scale(l, luma), scale(ac, chroma), scale(dc, chroma)]
+        Self {
+            static_skip_limits: [scale(l, luma), scale(ac, chroma), scale(dc, chroma)],
+            ..self
+        }
+    }
+
+    /// The inter dead zones `[luma, chroma]` in orthonormal coefficient
+    /// units (`CodecBackend::dead_zones`): the largest 4x4 block sum that
+    /// quantises to zero, over the block's side.
+    pub fn inter_dead_zones(&self) -> [f32; 2] {
+        const SIDE: f32 = 4.0;
+        [
+            self.luma[1].zero_dc_threshold_4x4() as f32 / SIDE,
+            self.chroma[1].zero_dc_threshold_4x4() as f32 / SIDE,
+        ]
+    }
+
+    /// The static skip's SAD bounds ([`Self::with_static_skip_scales`];
+    /// the unscaled inter bounds until then).
+    pub fn static_skip_limits(&self) -> [u32; 3] {
+        self.static_skip_limits
     }
 
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
@@ -644,6 +551,7 @@ impl MbQuantizers {
             ],
             elimination,
             inter_zero_limits,
+            static_skip_limits: inter_zero_limits,
             planned_min_level: [NO_DEAD_ZONE; 2],
         }
     }
@@ -689,7 +597,7 @@ impl MbQuantizers {
 /// luma position `(x, y)` into `out`.
 pub fn transform_macroblock(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     x: usize,
     y: usize,
@@ -744,7 +652,7 @@ pub fn transform_macroblock(
 )]
 pub fn transform_luma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     luma: &[u8; MB * MB],
     (x, y): (usize, usize),
     (kind, retain_coefficients): (ResidualKind, bool),
@@ -850,318 +758,6 @@ fn luma_8x8_coefficients<'a>(
     scratch
 }
 
-/// What trellis quantisation (`quant.trellis`) of a macroblock's residual
-/// needs besides the levels: the rate model's bin prices, λ (sample SSE per
-/// bit) and the survivors per scan position.
-#[derive(Clone, Copy)]
-pub struct TrellisSettings<'a> {
-    pub bins: &'a BitCounter<'a>,
-    pub lambda: f32,
-    pub max_states: usize,
-    pub csf_tilt: f32,
-}
-
-/// [`TrellisSettings`] for a macroblock's luma, with the `coded_block_flag`
-/// neighbours outside the macroblock.
-pub struct LumaTrellis<'a> {
-    pub settings: TrellisSettings<'a>,
-    /// Whether the 4x4 block left of row `by` (in the left macroblock) is
-    /// coded, as `condTermFlagA` (§9.3.3.1.1.9).
-    pub left_coded: [bool; 4],
-    /// Whether the 4x4 block above column `bx` is coded (`condTermFlagB`).
-    pub above_coded: [bool; 4],
-}
-
-/// [`TrellisSettings`] for a macroblock's chroma AC, with the
-/// `coded_block_flag` neighbours outside the macroblock per component.
-pub struct ChromaTrellis<'a> {
-    pub settings: TrellisSettings<'a>,
-    /// `condTermFlagA` of row `by` of component `c` (`[c][by]`).
-    pub left_coded: [[bool; 2]; 2],
-    /// `condTermFlagB` of column `bx` of component `c` (`[c][bx]`).
-    pub above_coded: [[bool; 2]; 2],
-}
-
-/// `ctxIdxInc` of a `coded_block_flag` (§9.3.3.1.1.9) from `condTermFlagA`
-/// and `condTermFlagB`.
-fn cbf_ctx_inc(left: bool, above: bool) -> usize {
-    usize::from(left) + 2 * usize::from(above)
-}
-
-/// The forward quantiser of `q`'s 4x4 blocks as the trellis needs it.
-pub(crate) fn scale_4x4(q: &H264Quantizer) -> BlockScale<'static> {
-    let step = q.step();
-    let (mf, qbits) = q.forward_scale_4x4();
-    BlockScale {
-        mf,
-        qbits,
-        step_sse: (step * step) as f32,
-    }
-}
-
-/// The forward quantiser of `q`'s 8x8 blocks as the trellis needs it.
-pub(crate) fn scale_8x8(q: &H264Quantizer) -> BlockScale<'static> {
-    let step = q.step();
-    let (mf, qbits) = q.forward_scale_8x8();
-    BlockScale {
-        mf,
-        qbits,
-        step_sse: (step * step) as f32,
-    }
-}
-
-/// Trellis-quantise the coded luma blocks of an inter or `I_16x16`
-/// macroblock in `out` (its 4x4, 8x8 or AC levels, after quantisation and
-/// elimination), using the coefficients or residual `out` still holds,
-/// and update `cbp_luma`. Blocks the plain quantiser left
-/// empty stay empty; `I_16x16` DC levels keep the plain quantiser.
-pub fn trellis_luma(
-    dsp: &Dsp,
-    out: &mut Residual,
-    quantizers: &MbQuantizers,
-    trellis: &LumaTrellis<'_>,
-    search: &mut TrellisQuantizer,
-) {
-    debug_assert!(!out.kind.is_intra_nxn(), "see intra4x4 / intra8x8");
-    let (luma_q, _) = quantizers.for_kind(out.kind);
-    let TrellisSettings {
-        bins,
-        lambda,
-        max_states,
-        ..
-    } = trellis.settings;
-    if out.kind == ResidualKind::Inter8x8 {
-        let scale = scale_8x8(luma_q);
-        let mut scratch = [0; 64];
-        for b8 in 0..4 {
-            if (out.cbp_luma >> b8) & 1 == 0 {
-                continue;
-            }
-            let coeffs =
-                luma_8x8_coefficients(dsp, &out.luma_input, out.retained_8x8, b8, &mut scratch);
-            let mut model = RateModel::new(bins, TrellisBlock::Luma8x8);
-            let levels = &mut out.luma_8x8[b8];
-            if !search.quantize(
-                &mut model,
-                coeffs,
-                &ZIGZAG_8X8,
-                (scale, lambda, max_states, trellis.settings.csf_tilt),
-                levels,
-            ) {
-                out.cbp_luma &= !(1 << b8);
-            }
-        }
-        return;
-    }
-    // I_16x16 codes the AC of every block (positions 1..16) and its DC
-    // apart; inter 4x4 blocks code all sixteen positions.
-    let (cat, scan) = if out.kind == ResidualKind::Intra16x16 {
-        (BlockCat::LumaAc, &ZIGZAG_4X4[1..])
-    } else {
-        (BlockCat::Luma4x4, &ZIGZAG_4X4[..])
-    };
-    let scale = scale_4x4(luma_q);
-    let coded = |out: &Residual, blk: usize| out.luma[blk].iter().any(|&l| l != 0);
-    for b8 in 0..4 {
-        if (out.cbp_luma >> b8) & 1 == 0 {
-            continue;
-        }
-        for blk in blocks_of_8x8(b8) {
-            if !coded(out, blk) {
-                continue;
-            }
-            let (bx, by) = (blk % 4, blk / 4);
-            let a = if bx > 0 {
-                coded(out, blk - 1)
-            } else {
-                trellis.left_coded[by]
-            };
-            let b = if by > 0 {
-                coded(out, blk - 4)
-            } else {
-                trellis.above_coded[bx]
-            };
-            let block = TrellisBlock::Small {
-                cat,
-                cbf_ctx_inc: cbf_ctx_inc(a, b),
-            };
-            let mut model = RateModel::new(bins, block);
-            search.quantize(
-                &mut model,
-                &out.luma_input[blk],
-                scan,
-                (scale, lambda, max_states, trellis.settings.csf_tilt),
-                &mut out.luma[blk],
-            );
-        }
-        if out.kind != ResidualKind::Intra16x16
-            && blocks_of_8x8(b8).iter().all(|&blk| !coded(out, blk))
-        {
-            out.cbp_luma &= !(1 << b8);
-        }
-    }
-    // I_16x16 signals its AC for the whole macroblock or not at all.
-    if out.kind == ResidualKind::Intra16x16 && all_zero(out.luma.as_flattened()) {
-        out.cbp_luma = 0;
-    }
-}
-
-/// The shared rate-aware trimming (`quant.rd_trim`, `nc_encoder::trim_levels`)
-/// of the coded luma blocks of an inter macroblock in `out`, the cheap
-/// substitute for [`trellis_luma`]: the same coefficients and
-/// distortion (`Qstep²` per squared level step), λ `lambda` (sample SSE per
-/// bit), a static rate estimate in place of the CABAC model. Updates
-/// `cbp_luma`.
-pub fn rate_trim_luma(
-    dsp: &Dsp,
-    out: &mut Residual,
-    quantizers: &MbQuantizers,
-    trim: &nc_encoder::RateTrim,
-    lambda: f64,
-) {
-    debug_assert!(out.kind.is_inter(), "inter macroblocks only");
-    let (luma_q, _) = quantizers.for_kind(out.kind);
-    let step = luma_q.step();
-    let step_sse = step * step;
-    if out.kind == ResidualKind::Inter8x8 {
-        let scale = scale_8x8(luma_q);
-        let unit = 1.0 / f64::from(1_u32 << scale.qbits);
-        let mut scratch = [0; 64];
-        for b8 in 0..4 {
-            if (out.cbp_luma >> b8) & 1 == 0 {
-                continue;
-            }
-            let coeffs =
-                luma_8x8_coefficients(dsp, &out.luma_input, out.retained_8x8, b8, &mut scratch);
-            if trim_block(
-                trim,
-                &mut out.luma_8x8[b8],
-                &ZIGZAG_8X8,
-                lambda,
-                |p| (i64::from(coeffs[p].unsigned_abs()) * i64::from(scale.mf[p])) as f64 * unit,
-                step_sse,
-            ) == 0
-            {
-                out.cbp_luma &= !(1 << b8);
-            }
-        }
-        return;
-    }
-    let (mf, qbits) = luma_q.forward_scale_4x4();
-    let unit = 1.0 / f64::from(1_u32 << qbits);
-    for b8 in 0..4 {
-        if (out.cbp_luma >> b8) & 1 == 0 {
-            continue;
-        }
-        let mut any = false;
-        for blk in blocks_of_8x8(b8) {
-            let c = &out.luma_input[blk];
-            any |= trim_block(
-                trim,
-                &mut out.luma[blk],
-                &ZIGZAG_4X4,
-                lambda,
-                |p| (i64::from(c[p].unsigned_abs()) * i64::from(mf[p])) as f64 * unit,
-                step_sse,
-            ) != 0;
-        }
-        if !any {
-            out.cbp_luma &= !(1 << b8);
-        }
-    }
-}
-
-/// [`rate_trim_luma`] on one block of `levels` coded in `scan`, whose
-/// coefficient at raster `p` is `value(p)` quantiser steps (of its own
-/// position under a scaling list), each of squared error `step_sse`.
-/// Returns the new end of block.
-fn trim_block(
-    trim: &nc_encoder::RateTrim,
-    levels: &mut [i16],
-    scan: &[usize],
-    lambda: f64,
-    value: impl Fn(usize) -> f64,
-    step_sse: f64,
-) -> usize {
-    let Some(last) = scan.iter().rposition(|&p| levels[p] != 0) else {
-        return 0;
-    };
-    nc_encoder::trim_levels(trim, levels, scan, last + 1, lambda, |p, magnitude| {
-        nc_encoder::level_removal_sse(value(p), magnitude, step_sse)
-    })
-}
-
-/// Trellis-quantise the coded chroma AC blocks of the macroblock at luma
-/// `(x, y)` in `out`, re-deriving their coefficients from `source` and
-/// `pred`, and update `cbp_chroma`. Blocks the plain quantiser left empty
-/// stay empty; the DC levels keep the plain quantiser.
-pub fn trellis_chroma_ac(
-    dsp: &Dsp,
-    source: &Picture,
-    pred: &Prediction,
-    (x, y): (usize, usize),
-    quantizers: &MbQuantizers,
-    trellis: &ChromaTrellis<'_>,
-    search: &mut TrellisQuantizer,
-    out: &mut Residual,
-) {
-    if out.cbp_chroma != CBP_CHROMA_AC {
-        return;
-    }
-    let (_, chroma_q) = quantizers.for_kind(out.kind);
-    let scale = scale_4x4(chroma_q);
-    let TrellisSettings {
-        bins,
-        lambda,
-        max_states,
-        ..
-    } = trellis.settings;
-    for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        let coded = |out: &Residual, blk: usize| !all_zero(&out.chroma_ac[c][blk]);
-        if (0..4).all(|blk| !coded(out, blk)) {
-            continue;
-        }
-        let (src, pred) = residual_views(
-            source.plane(plane),
-            (x / 2, y / 2),
-            &pred.chroma[c],
-            MB_CHROMA,
-        );
-        let mut coeffs = [[0; 16]; 4];
-        let mut scratch = [0; MB_CHROMA * MB_CHROMA];
-        dsp.h264_forward_chroma_pixels(&src, &pred, &mut scratch, &mut coeffs);
-        for (blk, coeffs) in coeffs.iter().enumerate() {
-            if !coded(out, blk) {
-                continue;
-            }
-            let (bx, by) = (blk % 2, blk / 2);
-            let a = if bx > 0 {
-                coded(out, blk - 1)
-            } else {
-                trellis.left_coded[c][by]
-            };
-            let b = if by > 0 {
-                coded(out, blk - 2)
-            } else {
-                trellis.above_coded[c][bx]
-            };
-            let block = TrellisBlock::Small {
-                cat: BlockCat::ChromaAc,
-                cbf_ctx_inc: cbf_ctx_inc(a, b),
-            };
-            let mut model = RateModel::new(bins, block);
-            search.quantize(
-                &mut model,
-                coeffs,
-                &ZIGZAG_4X4[1..],
-                (scale, lambda, max_states, trellis.settings.csf_tilt),
-                &mut out.chroma_ac[c][blk],
-            );
-        }
-    }
-    out.cbp_chroma = chroma_pattern(out);
-}
-
 /// `CodedBlockPatternChroma` of the chroma levels in `out`.
 fn chroma_pattern(out: &Residual) -> u8 {
     if !all_zero(out.chroma_ac.as_flattened().as_flattened()) {
@@ -1188,7 +784,7 @@ pub enum IntraNxnLevels<'a> {
 /// other intra macroblock's.
 pub fn intra_nxn_residual(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     x: usize,
     y: usize,
@@ -1237,7 +833,7 @@ pub fn intra_nxn_residual(
 /// omit their residual and are not transformed.
 fn transform_chroma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     (x, y): (usize, usize),
     kind: ResidualKind,
@@ -1268,9 +864,11 @@ fn transform_chroma(
         );
         apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
+        // AC the planned dead zone cleared needs no elimination below
+        // (exact: elimination only ever clears AC levels).
         if ac_levels > 0 {
-            apply_planned_dead_zone(ac.as_flattened_mut(), min_level);
-            any_ac = true;
+            any_ac |= min_level <= NO_DEAD_ZONE
+                || nc_encoder::apply_planned_dead_zone(ac.as_flattened_mut(), min_level) > 0;
         }
     }
     // Elimination only ever clears AC levels: nothing to do without any.
@@ -1417,14 +1015,12 @@ fn block_mut(plane: &mut Plane, pos: (usize, usize), n: usize) -> PlaneViewMut<'
 
 /// Source and prediction views of the requested macroblock region.
 fn residual_views<'a>(
-    source: &'a Plane,
+    source: &SourcePlane<'a>,
     pos: (usize, usize),
     pred: &'a [u8],
     size: usize,
 ) -> (PlaneView<'a>, PlaneView<'a>) {
-    let src = source
-        .region(pos.0 as isize, pos.1 as isize, size, size)
-        .expect("block inside the picture");
+    let src = source.block(pos.0, pos.1, size, size);
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
     (src, pred)
 }

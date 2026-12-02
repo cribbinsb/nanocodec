@@ -11,7 +11,7 @@
 //! luma prediction goes to the exact-luma cache, so coding the block does
 //! not filter it again.
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::BlockSize;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, InterpFilterSearch, cheapest_filter_symbol};
@@ -75,17 +75,25 @@ impl Av1Backend {
         block: &Block,
         reference: &Picture,
         mv: Av1Mv,
-        source: &Picture,
+        source: &Source<'_>,
     ) -> Av1Filter {
         let Some(candidates) = self.switchable_filters else {
             return Av1Filter::Regular;
         };
+        // Scaled references predict through §7.11.3.3's positions, where a
+        // whole-sample vector is not a copy.
+        let scaled = self.held_reference().is_some();
         if let Some(random) = self.random.as_mut() {
+            // A zero vector from 8x8 up may be coded as GLOBALMV, which codes
+            // no filter and predicts with regular (`needs_interp_filter`,
+            // §5.11.23): from a scaled reference the filter changes that
+            // prediction, so the block must predict with regular too.
+            if scaled && mv == Av1Mv::ZERO && block.size() >= GLOBAL_NO_FILTER_MIN_SIDE {
+                return Av1Filter::Regular;
+            }
             return random.interp_filter();
         }
-        // Scaled references predict through §7.11.3.3's positions, where a
-        // whole-sample vector is not a copy: keep regular there.
-        if self.held_reference().is_some() {
+        if scaled {
             return Av1Filter::Regular;
         }
         let bits = self.filter_symbol_bits(block, false);
@@ -107,16 +115,13 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         (reference, mv): (&Picture, Av1Mv),
-        source: &Picture,
+        source: &Source<'_>,
         bits: &[f32; FILTER_SYMBOLS],
         candidates: &[Av1Filter],
     ) -> Av1Filter {
         let n = block.size();
         let size = BlockSize::new(n, n).expect("AV1 blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let lambda = f64::from(self.lambda());
         let regular = Prediction::Inter {
             reference,
@@ -222,7 +227,9 @@ impl Av1Backend {
             return;
         }
         if global && block.size() >= GLOBAL_NO_FILTER_MIN_SIDE {
-            // A zero vector predicts alike with every filter.
+            // Regular is what the block predicted with: a zero vector
+            // predicts alike with every filter from an unscaled reference,
+            // and keeps regular from a scaled one (`choose_interp_filter`).
             info.filter = symbol(Av1Filter::Regular);
             return;
         }

@@ -12,10 +12,12 @@
 //! `THIRD_PARTY.md`), reimplemented, not transliterated.
 //!
 //! Reading never fails: past the end of the data the window fills with the
-//! spec's padding, and [`SymbolReader::overran`] reports a tile that read
-//! far beyond it (a truncated or corrupt tile), checked once per tile
-//! instead of per symbol.
+//! spec's padding, and [`SymbolReader::exit`] (`exit_symbol`, §8.2.4)
+//! rejects a tile that read past its data or did not end at its trailing
+//! bit (a truncated or corrupt tile), checked once per tile instead of per
+//! symbol.
 use crate::cdf::{ResetCounters, adaptation_rate, advance_counter};
+use nc_common::decode::DecodeError;
 use nc_dsp::av1_symbol::{av1_adapt_cdf, av1_decode_symbol_step};
 
 /// Bits dropped from a probability before the interval split
@@ -36,13 +38,6 @@ const RANGE_TOP_BIT: u32 = 15;
 /// `init_symbol` reads 15 bits into `SymbolValue` (§8.2.2), so the window
 /// starts that many bits short of full.
 const INIT_BITS: i32 = 15;
-/// Refills past the end of the data (each adds 48 bits of the spec's
-/// padding) before the tile counts as overrun. `SymbolValue` of a
-/// conformant tile reaches at most 15 bits into the padding (§8.2.4), which
-/// can take a second refill when the first found only a few bits of
-/// padding room; a third means `SymbolValue` reached at least 49 bits past
-/// the data, so the tile is truncated or corrupt.
-const MAX_PADDING_REFILLS: u32 = 2;
 /// The fixed 1/2 probability of `read_literal` bits, as an inverse CDF.
 const HALF: u16 = 1 << 14;
 
@@ -117,16 +112,12 @@ pub(crate) struct SymbolReader<'a> {
     /// Stream bits in the window below `SymbolValue`; negative when a
     /// renormalisation shifted in more than were there.
     bits: i32,
-    /// Refills that found the data exhausted.
-    padding_refills: u32,
     /// Whether decoded symbols adapt their CDFs (`disable_cdf_update = 0`).
     adapt: bool,
-    /// The tile's size in bytes (analysis: bits consumed).
-    #[cfg(feature = "analysis")]
-    length: usize,
-    /// Padding bits shifted into the window past the tile's end (analysis:
-    /// they count as read, so bits consumed never goes backwards).
-    #[cfg(feature = "analysis")]
+    /// The whole tile, for the trailing bits `exit_symbol` checks.
+    tile: &'a [u8],
+    /// Padding bits shifted into the window past the tile's end: they
+    /// count as read, so the position never goes backwards.
     padding_bits: usize,
 }
 
@@ -138,11 +129,8 @@ impl<'a> SymbolReader<'a> {
             window: 0,
             range: 1 << RANGE_TOP_BIT,
             bits: -INIT_BITS,
-            padding_refills: 0,
             adapt: true,
-            #[cfg(feature = "analysis")]
-            length: data.len(),
-            #[cfg(feature = "analysis")]
+            tile: data,
             padding_bits: 0,
         };
         reader.refill();
@@ -152,8 +140,12 @@ impl<'a> SymbolReader<'a> {
     /// what a block cost; the window's lookahead counts as unread).
     #[cfg(feature = "analysis")]
     pub(crate) fn bits_consumed(&self) -> usize {
-        ((self.length - self.data.len()) * 8 + self.padding_bits)
-            .saturating_sub(self.bits.max(0) as usize)
+        self.bits_loaded().saturating_sub(self.bits.max(0) as usize)
+    }
+
+    /// Bits shifted into the window, data and padding.
+    fn bits_loaded(&self) -> usize {
+        (self.tile.len() - self.data.len()) * 8 + self.padding_bits
     }
 
     /// This reader with symbols adapting their CDFs (`adapt`) or not (a
@@ -161,10 +153,28 @@ impl<'a> SymbolReader<'a> {
     pub(crate) fn adapting(self, adapt: bool) -> Self {
         Self { adapt, ..self }
     }
-    /// Whether the tile read well past the end of its data (truncated or
-    /// corrupt): symbols read since are padding, not stream.
-    pub(crate) fn overran(&self) -> bool {
-        self.padding_refills > MAX_PADDING_REFILLS
+    /// `exit_symbol()` (§8.2.4) after the tile's last symbol. The bit
+    /// at `trailingBitPosition` is 1 and every later bit of the tile is
+    /// 0; that position is the count of bits renormalisation shifted in
+    /// (`SymbolMaxBits >= -14` puts it inside the tile). A tile cut short
+    /// decodes padding past its end and is rejected here, as is one that
+    /// ended away from its trailing bit.
+    ///
+    /// # Errors
+    /// `Truncated` when the symbols read past the tile's data, `Malformed`
+    /// when the trailing and padding bits do not follow them.
+    pub(crate) fn exit(&self) -> Result<(), DecodeError> {
+        let trailing = self.bits_loaded() - INIT_BITS as usize - self.bits as usize;
+        let byte = trailing / 8;
+        let Some(&last) = self.tile.get(byte) else {
+            return Err(DecodeError::Truncated);
+        };
+        let tail_bits = 8 - trailing % 8;
+        let tail = u32::from(last) & ((1 << tail_bits) - 1);
+        if tail != 1 << (tail_bits - 1) || self.tile[byte + 1..].iter().any(|&b| b != 0) {
+            return Err(DecodeError::Malformed("AV1 tile trailing bits"));
+        }
+        Ok(())
     }
 
     /// Fill the window below its valid bits with whole bytes, inverted;
@@ -193,11 +203,7 @@ impl<'a> SymbolReader<'a> {
                 } else {
                     (1u64 << top) - 1
                 };
-                self.padding_refills += 1;
-                #[cfg(feature = "analysis")]
-                {
-                    self.padding_bits += top.max(0) as usize;
-                }
+                self.padding_bits += top.max(0) as usize;
                 shift = -8;
                 break;
             };
@@ -356,15 +362,13 @@ mod tests {
             assert_eq!(r.literal(10), bits);
         }
         assert_eq!(cdf.icdf, decoded.icdf);
-        assert!(!r.overran());
+        assert_eq!(r.exit(), Ok(()));
     }
 
     #[test]
-    fn reading_far_past_the_data_is_reported() {
+    fn reading_past_the_data_is_reported() {
         let mut r = SymbolReader::new(&[0x55]);
         r.literal(16);
-        assert!(!r.overran());
-        r.literal(200);
-        assert!(r.overran());
+        assert_eq!(r.exit(), Err(DecodeError::Truncated));
     }
 }

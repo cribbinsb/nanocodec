@@ -167,12 +167,21 @@ impl<'a, T: Sample> PlaneView<'a, T> {
     /// The `width` x `height` window at (`x`, `y`) inside this view, or `None`
     /// if it does not fit.
     #[must_use]
+    #[inline]
     pub fn sub_view(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Self> {
         if x + width > self.width || y + height > self.height {
             return None;
         }
         let start = y * self.stride + x;
-        Self::new(self.data.get(start..)?, self.stride, width, height)
+        // A window inside this view: its last row ends at or before this view's
+        // (`(y + height - 1) * stride + x + width <= (self.height - 1) * stride +
+        // self.width`), so `data` covers it and `stride >= width` still holds.
+        Some(Self::from_validated(
+            self.data.get(start..)?,
+            self.stride,
+            width,
+            height,
+        ))
     }
 
     /// Rows `first`, `first + 2`, `first + 4`, ... of this view as a view

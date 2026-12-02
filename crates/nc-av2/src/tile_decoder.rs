@@ -350,6 +350,7 @@ pub(crate) fn decode(
             })?;
         }
     }
+    reader.exit()?;
     if params.deblock.is_on() {
         deblock::filter_picture(
             &mut decoder.recon,

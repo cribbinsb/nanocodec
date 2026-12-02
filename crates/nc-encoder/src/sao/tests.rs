@@ -124,7 +124,7 @@ fn a_dark_offset_picture_takes_band_offset() {
     let deblocked = picture(32, 32, |x, _| 40 + (x / 4) as u8);
     let sao = decide(
         &Dsp::new(),
-        (&source, &deblocked),
+        (&nc_common::Source::from(&source), &deblocked),
         &settings(1.0),
         Candidates::Search,
         None,
@@ -153,7 +153,7 @@ fn reuse_keeps_each_ctb_to_its_types() {
     let types = vec![[None, None]; 4];
     let sao = decide(
         &Dsp::new(),
-        (&source, &deblocked),
+        (&nc_common::Source::from(&source), &deblocked),
         &settings(1.0),
         Candidates::Reuse(&types),
         None,

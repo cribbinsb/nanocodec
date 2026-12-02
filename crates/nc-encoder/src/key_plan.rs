@@ -29,7 +29,7 @@
 //! against the leaf, so the ratio is the gate on which nodes get a shape
 //! trial: lower is fewer trials (a continuous threshold, as the margins).
 
-use nc_common::Picture;
+use nc_common::Source;
 use nc_dsp::Dsp;
 
 use crate::backend::CodecBackend;
@@ -76,7 +76,7 @@ pub(crate) struct KeyPlanner<'a, B: CodecBackend> {
     pub dsp: &'a Dsp,
     /// Mutable only for [`CodecBackend::intra_leaf_cost`]'s scratch.
     pub backend: &'a mut B,
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     /// Coded picture size.
     pub width: usize,
     pub height: usize,

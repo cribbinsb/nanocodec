@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The shard format the encoder writes (label_dump.rs FORMAT_VERSION).
-FORMAT_VERSION = 7
+FORMAT_VERSION = 8
 #: Candidate slots of a node, in the encoder's order (labels.rs CANDIDATE_SLOTS).
 SLOTS = ("leaf", "split", "horizontal", "vertical", "horizontal_triple", "vertical_triple")
 SLOT_LEAF, SLOT_SPLIT = 0, 1
@@ -98,6 +98,7 @@ COLUMNS: dict[str, tuple[Column, ...]] = {
         Column("frame", "<u4"), Column("sb", "<u4"), Column("x", "<u4"), Column("y", "<u4"),
         Column("log2", "|u1", PAIR), Column("mode", "|u1"), Column("skip", "|u1"),
         Column("mv", "<i2", PAIR), Column("qp_offset", "<i2"), Column("positions", "<u2"),
+        Column("static_block", "|u1"), Column("search", "|u1"), Column("copied", "|u1"),
     ),
 }
 
@@ -107,11 +108,15 @@ V6_ADDED = {"frame": set(), "sb": {"tool_positions"},
             "node": {"cand_positions", "nonzero", "tx_blocks", "max_tx"}, "leaf": {"positions"}}
 #: The second reference's residuals (format 7).
 V7_ADDED = {"frame": set(), "sb": {"second_residual"}, "node": set(), "leaf": set()}
+#: Each leaf's static verdict, analysis search path and reference copy (format 8).
+V8_ADDED = {"frame": set(), "sb": set(), "node": set(),
+            "leaf": {"static_block", "search", "copied"}}
 #: Per earlier format, the columns it does not have. Format 4 (v0) shards also have no
 #: labels.json column list.
 ABSENT = {
-    6: V7_ADDED,
-    5: {t: V6_ADDED[t] | V7_ADDED[t] for t in V6_ADDED},
+    7: V8_ADDED,
+    6: {t: V7_ADDED[t] | V8_ADDED[t] for t in V7_ADDED},
+    5: {t: V6_ADDED[t] | V7_ADDED[t] | V8_ADDED[t] for t in V6_ADDED},
     4: {"frame": {"key_distance", "rate"},
         "sb": {"block_sad", "block_mv", "cell_source", "cell_motion"} | V6_ADDED["sb"]
         | V7_ADDED["sb"],
@@ -120,7 +125,7 @@ ABSENT = {
         "leaf": {c.name for c in COLUMNS["leaf"]}},
 }
 #: The formats this reader reads.
-READABLE = (4, 5, 6, FORMAT_VERSION)
+READABLE = (4, 5, 6, 7, FORMAT_VERSION)
 
 
 def required(version: int) -> dict[str, tuple[Column, ...]]:

@@ -148,6 +148,12 @@ impl<T> CavlcSlice for PartitionedCavlc<'_, '_, T> {
     fn more_rbsp_data(&self) -> bool {
         self.a.more_rbsp_data()
     }
+
+    fn rbsp_end(&self) -> Result<()> {
+        self.a.rbsp_end()?;
+        self.b.rbsp_end()?;
+        self.c.rbsp_end()
+    }
 }
 
 impl<T> MbSyntax for PartitionedCavlc<'_, '_, T> {

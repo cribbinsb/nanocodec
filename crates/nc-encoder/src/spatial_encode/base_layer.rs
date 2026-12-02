@@ -3,7 +3,9 @@
 
 use super::{LayerFrameMetadata, next_source_mut, operating_point_mask};
 use crate::backend::CodecBackend;
-use crate::encoder::{Encoder, bit_count, motion_signal};
+use crate::encoder::Encoder;
+use crate::encoder::frame_schedule::motion_signal;
+use crate::encoder::picture_coding::bit_count;
 use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};

@@ -1,0 +1,336 @@
+//! Frame-end measurements: what a coded frame's decisions and quality tell
+//! the adaptive tools, rate control and receiver feedback, and the evidence
+//! of threshold control.
+
+use super::Encoder;
+use super::picture_coding::bit_count;
+use super::staging::Padding;
+use super::staging::{visible_luma, visible_source_luma};
+use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
+use crate::backend::CodecBackend;
+use crate::backend::{FramePlan, FrameType};
+use crate::filter_outcome::OutcomeRole;
+use crate::frame_role::FrameRole;
+use crate::inheritance::Tier;
+use crate::layer::LayerPosition;
+use crate::partition::Block;
+use crate::partition_plan::{Partition, Planner};
+use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
+
+use crate::references::ReferencePool;
+use crate::refinement_gain::luma_mse;
+use crate::reuse::CodedFrame;
+use crate::second_reference::SecondReference;
+use crate::structure::FrameReferences;
+use crate::threshold_control::{FrameEvidence, Tool};
+use crate::timeline::FrameTime;
+use nc_analysis::FrameAnalysis;
+use nc_analysis::MotionAnalysis;
+use nc_analysis::motion::SbSearch;
+use nc_common::{Picture, SourceFetch};
+
+impl<B: CodecBackend> Encoder<B> {
+    /// Frame-end measurements of the coded frame: the unit committed, what
+    /// its decisions and quality tell the adaptive tools (a repeat frame
+    /// keeps the last coded frame's), rate control and receiver feedback, and
+    /// the adaptive resolution's evidence.
+    pub(super) fn measure_coded_frame(
+        &mut self,
+        (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
+        (plan, data): (&FramePlan, &[u8]),
+        analysis: Option<&FrameAnalysis>,
+        (stream_input, coded_source, recon): (Option<&Picture>, &mut SourceFetch<'_>, &Picture),
+    ) {
+        let index = start.index;
+        let FrameDecision {
+            frame_type,
+            key,
+            references,
+            ..
+        } = *decision;
+        let motion = analysis.and_then(|a| a.motion.as_ref());
+        self.backend.commit_frame();
+        if let Some(control) = self.in_frame.as_mut() {
+            control.commit();
+        }
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.finish_frame();
+        }
+        if self.repeating {
+            // A repeat frame decided nothing: the adaptive tools and the
+            // statistics the next frames read keep the last coded frame's.
+            self.depths.hold();
+        } else {
+            self.observe_coded_decisions((key, tools.role), motion);
+            self.observe_hq_quality(index, key, &references, (&mut *coded_source, recon));
+        }
+        self.depths.commit();
+        self.finish_coded_frame_feedback(
+            index,
+            key,
+            references.position,
+            reuse_frame,
+            plan.quantizer,
+            analysis,
+            (&mut *coded_source, recon),
+            data,
+        );
+        if frame_type == FrameType::Inter && !self.repeating {
+            self.gather_resolution_evidence(stream_input, coded_source, recon);
+        }
+    }
+
+    /// The reference update: the coded picture goes into the slots it
+    /// refreshes (borders extended unless the row filter did it), the
+    /// buffers return to the layer, and the coded resolution may adapt.
+    pub(super) fn update_references(
+        &mut self,
+        mut pool: ReferencePool,
+        mut padding: Option<Padding>,
+        decision: &FrameDecision,
+    ) {
+        pool.finish(decision.references.refresh, self.backend.row_filter());
+        self.reference_errors
+            .refreshed(self.layer.analyzer.as_mut(), decision.references.refresh);
+        self.recon.refreshed(decision.references.refresh);
+        if let Some(p) = padding.as_mut() {
+            p.reconstructed();
+        }
+        self.layer.references = Some(pool);
+        self.layer.padding = padding;
+        if decision.frame_type == FrameType::Inter && !self.repeating {
+            self.adapt_coded_resolution();
+        }
+        self.repeating = false;
+    }
+
+    /// What a coded frame's decisions tell the adaptive tools: the filter
+    /// outcomes, the second reference's usage, the skip share the next
+    /// frame's filter effort reads, and the evidence of threshold control.
+    pub(super) fn observe_coded_decisions(
+        &mut self,
+        (key, role): (bool, FrameRole),
+        motion: Option<&MotionAnalysis>,
+    ) {
+        let outcome_role = match (key, role) {
+            (true, _) => OutcomeRole::Key,
+            (false, FrameRole::Base) => OutcomeRole::Base,
+            (false, FrameRole::NonBase) => OutcomeRole::NonBase,
+        };
+        self.filter_outcomes
+            .add(outcome_role, &self.backend.filter_outcomes());
+        if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
+            second.finish_usage();
+        }
+        self.previous_skip_share = crate::filter_effort::reads_skip_share(&self.filter_params)
+            .then(|| self.backend.coded_skip_share())
+            .flatten();
+        let relative_quantizer = self.backend.relative_quantizer();
+        self.last_relative_quantizer = Some(relative_quantizer);
+        self.structure.observe_quantizer(relative_quantizer);
+        if !key
+            && let Some(motion) = motion
+            && self.decision_scratch.evidence.gathers(Tool::Motion)
+        {
+            record_motion_evidence(motion, &mut self.decision_scratch.evidence);
+        }
+        if let (Some(control), false) = (self.threshold_control.as_mut(), key) {
+            control.observe(
+                role,
+                &self.decision_scratch.evidence,
+                self.backend.filter_search_evidence(),
+            );
+        }
+    }
+
+    pub(crate) fn finish_coded_frame_feedback(
+        &mut self,
+        index: u64,
+        key: bool,
+        position: LayerPosition,
+        reuse_frame: bool,
+        quantizer: u32,
+        analysis: Option<&nc_analysis::FrameAnalysis>,
+        (coded_source, recon): (&mut SourceFetch<'_>, &Picture),
+        data: &[u8],
+    ) {
+        // Frames coded coarser by design (upper layers, cadence) do not
+        // set the quality a hold compares with.
+        let high_quality = self.is_high_quality(index, position);
+        if (key || high_quality) && !self.repeating {
+            self.layer.last_quantizer = quantizer;
+        }
+        self.recon.coded(key, position.layer, quantizer);
+        // Measured during coding where the row filter settled its lines
+        // (`row_filter.rs`), else here.
+        let measured = self.coded_luma_mse.take();
+        let mse = self.observes_frame_distortion().then(|| {
+            measured.unwrap_or_else(|| {
+                let (width, height) = (self.layer.coded_width, self.layer.coded_height);
+                luma_mse(&self.dsp, coded_source, recon, width, height)
+            })
+        });
+        let realised_offset = self.realised_block_offset();
+        let repeating = self.repeating;
+        let inheriting = self.layer.inheritance.as_mut().filter(|_| !repeating);
+        if let (Some(inheritance), Some(mse)) = (inheriting, mse) {
+            let tier = if key {
+                Tier::Key
+            } else if high_quality {
+                Tier::HighQuality
+            } else {
+                Tier::Other
+            };
+            let step =
+                self.quantizer_steps[(quantizer as usize).min(self.quantizer_steps.len() - 1)];
+            // The quantizer the blocks were coded at, not the frame's alone: the
+            // block offsets (layer propagation, reuse) move a frame's real
+            // quantizer, and the loss per QP unit read against the frame QP alone
+            // made the inherited depth follow them (AV2 slow, propagation off,
+            // carried no second reference on crowd where medium did, 2026-11-24).
+            let qp_units = QP_UNITS_PER_OCTAVE * step.log2() + realised_offset.unwrap_or(0.);
+            inheritance.observe(tier, qp_units, mse);
+        }
+        if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
+            self.layer.reuse_last_frame = Some(index);
+            let coded = CodedFrame {
+                key,
+                sample_step: self.quantizer_steps
+                    [(quantizer as usize).min(self.quantizer_steps.len() - 1)]
+                    * self.backend.rate_model().sample_step_scale,
+                pre: analysis.map(|a| &a.pre),
+                still: analysis.map(|a| &a.still),
+            };
+            let size = (self.layer.width, self.layer.height);
+            term.observe(&self.dsp, (coded_source, recon), size, coded);
+        }
+        if let (Some(controller), true) = (self.layer.rate_control.as_mut(), self.repeating) {
+            controller.repeat_frame(bit_count(data));
+        } else if let Some(controller) = self.layer.rate_control.as_mut() {
+            if let Some(realised) = realised_offset {
+                controller.set_realised_block_offset(realised);
+            }
+            if let Some(hold) = self.hold.as_mut() {
+                let budget = controller.inter_frame_budget().max(1.);
+                hold.coded(bit_count(data) as f64 / budget, controller.inter_level());
+            }
+            controller.feedback(bit_count(data));
+            let area = (self.layer.width * self.layer.height).max(1);
+            controller.observe_noise_skip(self.layer.noise_skipped_area as f64 / area as f64);
+            if let Some(mse) = mse.filter(|_| controller.wants_distortion()) {
+                controller.observe_distortion(mse);
+            }
+        }
+        self.layer.noise_skipped_area = 0;
+    }
+
+    /// With `refs.second_hold_rearm`: an HQ frame's coded luma error, for
+    /// the held reference to follow a still scene's refinement.
+    pub(super) fn observe_hq_quality(
+        &mut self,
+        index: u64,
+        key: bool,
+        references: &FrameReferences,
+        (source, recon): (&mut SourceFetch<'_>, &Picture),
+    ) {
+        if !self
+            .layer
+            .second
+            .as_ref()
+            .is_some_and(SecondReference::rearms)
+            || !(key || self.is_high_quality(index, references.position))
+        {
+            return;
+        }
+        let size = (self.layer.width, self.layer.height);
+        let sse = self.dsp.sse(
+            &visible_source_luma(source, size),
+            &visible_luma(recon, size),
+        );
+        let error = sse as f64 / (size.0 * size.1) as f64;
+        if let Some(second) = self.layer.second.as_mut() {
+            second.hq_coded(references, error);
+        }
+    }
+}
+
+/// The coded frame's unit and metadata.
+pub(super) fn coded_frame(
+    data: Vec<u8>,
+    plan: &FramePlan,
+    decision: &FrameDecision,
+    time: FrameTime,
+) -> EncodedFrame {
+    EncodedFrame {
+        data,
+        metadata: FrameMetadata {
+            index: plan.index,
+            frame_type: plan.frame_type,
+            temporal_layer: decision.references.position.layer,
+            timestamp_us: time.timestamp_us,
+            dropped: false,
+            held: false,
+            quantizer: plan.quantizer,
+            references: decision.referenced,
+        },
+        layers: Vec::new(),
+    }
+}
+
+/// The motion search's band evidence (`threshold_control.rs`, `adapt.motion`):
+/// each superblock that searched past its one-position exit is a run when the
+/// zero-vector SAD per sample the gates judged was just above that exit, and a
+/// win when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of
+/// the zero vector's SAD, which the exit would have kept. The exit is the one
+/// the superblock was judged against ([`SbStats::one_position_gate`]): with
+/// the zero-gate shifts (H.264, HEVC, VVC) it differs per superblock from the
+/// configured one.
+///
+/// [`SbStats::one_position_gate`]: nc_analysis::motion::SbStats::one_position_gate
+pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut FrameEvidence) {
+    for stats in motion.sb.cells() {
+        if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
+            continue;
+        }
+        let zero = stats.zz_sad as f32;
+        let best = stats.me_dist[ME_DIST_64X64] as f32;
+        evidence.record_above(
+            Tool::Motion,
+            stats.gated_per_pixel,
+            stats.one_position_gate,
+            best < zero * (1.0 - MOTION_WIN_SHARE),
+        );
+    }
+}
+
+/// Depth removal's band evidence (`threshold_control.rs`, `adapt.depth`):
+/// a superblock just above removal's thresholds is a run, and a win when
+/// `partition` still plans it below 32x32.
+pub(super) fn record_depth_evidence<B: CodecBackend>(
+    planner: &Planner<'_, B>,
+    sb: &Block,
+    partition: &Partition,
+    evidence: &mut FrameEvidence,
+) {
+    if !evidence.gathers(Tool::Depth) {
+        return;
+    }
+    if let Some(margin) = planner.depth_removal_margin(sb) {
+        let small = partition.smallest_side_log2(sb.log2_size()) < DEPTH_REMOVAL_LOG2;
+        evidence.record_above(Tool::Depth, margin, DEPTH_MARGIN_THRESHOLD, small);
+    }
+}
+
+/// Depth removal keeps nothing below 32x32 (log2 5).
+pub(super) const DEPTH_REMOVAL_LOG2: u8 = 5;
+
+/// Depth removal's margin at its thresholds ([`Planner::depth_removal_margin`]
+/// is the improvements over them: removal fires below 1).
+pub(super) const DEPTH_MARGIN_THRESHOLD: f32 = 1.0;
+
+/// The share of the zero vector's SAD a searched superblock's best 64x64
+/// prediction must save to count as the search changing its prediction.
+pub(super) const MOTION_WIN_SHARE: f32 = 0.125;
+
+/// Index of the 64x64 sum in [`nc_analysis::motion::SbStats::me_dist`].
+pub(super) const ME_DIST_64X64: usize = 3;

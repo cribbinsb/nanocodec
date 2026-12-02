@@ -18,8 +18,6 @@ pub(super) struct ContextGate {
     /// A planned split tries the leaf where the relative levels sum to at
     /// least this.
     pub(super) merge: i8,
-    /// One superblock in this many is searched ungated (0: none).
-    pub(super) period: u64,
     /// The thresholds' shifts by the node's features (`None`: fixed).
     pub(super) shift: Option<ContextShift>,
 }

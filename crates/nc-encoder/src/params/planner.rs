@@ -47,12 +47,6 @@ param_group! {
             "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
         depth_removal_qp_scale: 2.0, [0.0, 8.0],
             "depth removal threshold multiplier: higher removes small blocks more",
-        /// SVT's absolute depth-removal rule (`set_depth_removal_level_controls`:
-        /// `cost_32 < RDCOST(λ, 8192, 512 · 6)`, about 0.75 SAD per sample plus
-        /// a λ term), with its λ term carried by the quantizer step instead, so
-        /// one value serves every quantizer. 0 (off) by default.
-        depth_removal_sad_per_step: 0.0, [0.0, 4.0],
-            "a superblock whose best 32x32 motion-search SAD per sample is below this many quantizer sample steps is not split below 32x32 (0: off): higher keeps more superblocks in large blocks",
         depth_removal_min_quantizer: 0.0, [0.0, 1.0],
             "relative quantizer (0 finest, 1 coarsest) below which depth removal is skipped: higher keeps small blocks on offer at fine quantizers, at more planning work",
         /// 4 (16x16) is SVT M10+ (`partition_plan.rs`); 3 re-allows 8x8
@@ -189,8 +183,6 @@ param_group! {
             "with the RD partition search on, leaves are tried up to this many levels above the planned leaves (rounded): higher is slower, larger leaves on offer",
         rd_split_shapes: 2.0, [0.0, 2.0],
             "with the RD partition search on, which nodes also try the backend's rectangular shapes (rounded): 0 only the planned shape, 1 nodes the plan codes as a leaf or shape, 2 wherever a leaf is tried: higher is slower",
-        rd_split_shape_gate: 0.0, [0.0, 16.0],
-            "with the RD partition search on, a shape beyond the planned one is tried only where the motion search separates its parts by at least this many whole samples (0: always): higher is faster",
         rd_split_skip_exit: 1.0, [0.0, 1.0],
             "with the RD partition search on, 1 tries nothing smaller at a node whose planned leaf codes as a skip CU: faster, rarely worse",
         rd_split_margin: 0.0, [0.0, 4.0],
@@ -208,8 +200,6 @@ param_group! {
             "with the RD partition search on, a planned leaf tries the split only where its residual variance per sample (at its search vector, from planning) is at least this many λ (0: everywhere): higher is faster",
         rd_split_merge_skipped: 0.0, [0.0, 1.0],
             "with the RD partition search on, 1 has a planned split try the leaf only where every leaf of its coded split is a skip: faster",
-        rd_split_context_period: 0.0, [0.0, 64.0],
-            "with the context gate on, one superblock in this many (rotating by frame; 0: none) is searched without the gate, so a partition the gated context keeps agreeing with is still re-checked: lower is slower",
         /// The context gate's thresholds as linear functions of the node's
         /// features (`rd_split.rs` `ContextShift`, `linear_threshold.rs`):
         /// all 0 is the fixed thresholds above exactly. Tuned on encodes.

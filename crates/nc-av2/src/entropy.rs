@@ -257,17 +257,22 @@ impl<const N: usize> Cdf<N> {
     }
 
     /// The entries below the coded symbol move towards the top and the
-    /// others towards 0: two loops without a per-entry test (SVT-AV1
-    /// `update_cdf`).
+    /// others towards 0 (SVT-AV1 `update_cdf`). One fixed-length pass with
+    /// a per-entry select rather than two loops split at the symbol: the
+    /// alphabet size is a constant, so the pass vectorises without a
+    /// remainder loop.
+    #[inline]
     fn adapt(&mut self, symbol: usize) {
         let interval = usize::from(self.count > 15) + usize::from(self.count > 31);
         let rate = 2 + self.rate_offsets[interval];
-        let (below, rest) = self.inverse[..N - 1].split_at_mut(symbol);
-        for value in below {
-            *value += ((TOP - u32::from(*value)) >> rate) as u16;
-        }
-        for value in rest {
-            *value -= *value >> rate;
+        for (index, value) in self.inverse[..N - 1].iter_mut().enumerate() {
+            let v = u32::from(*value);
+            // Both arms stay within 0..=TOP, a 15-bit inverse CDF value.
+            *value = if index < symbol {
+                v + ((TOP - v) >> rate)
+            } else {
+                v - (v >> rate)
+            } as u16;
         }
         self.count = (self.count + 1).min(32);
     }
@@ -907,6 +912,8 @@ pub struct Reader<'a> {
 struct SymbolReader<'a> {
     /// The tile's data not yet in the window.
     data: &'a [u8],
+    /// The whole tile, for the trailing bits `exit_symbol` checks.
+    tile: &'a [u8],
     /// The value in the top [`VALUE_BITS`], then the next stream bits.
     window: u64,
     /// Stream bits in the window below the value; negative when a shift
@@ -943,6 +950,7 @@ impl<'a> Reader<'a> {
         }
         let mut state = SymbolReader {
             data,
+            tile: data,
             window: 0,
             bits: -INIT_BITS,
             consumed: INIT_BITS as usize,
@@ -1000,6 +1008,29 @@ impl<'a> Reader<'a> {
     /// Rejects invalid intervals and exhausted input.
     pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
         self.state.symbol(cdf)
+    }
+
+    /// `exit_symbol()` after the tile's last symbol (AV1 §8.2.4, which
+    /// AV2 keeps): the bit at `trailingBitPosition`, the count of bits
+    /// renormalisation shifted in, is 1 and every later bit of the tile is
+    /// 0. A tile cut short reads implicit zeros past its end and is
+    /// rejected here, as is one that ended away from its trailing bit.
+    /// # Errors
+    /// `Truncated` when the symbols read past the tile's data, `Malformed`
+    /// when the trailing and padding bits do not follow them.
+    pub fn exit(&self) -> Result<()> {
+        let tile = self.state.tile;
+        let trailing = self.state.consumed - INIT_BITS as usize;
+        let byte = trailing / 8;
+        let Some(&last) = tile.get(byte) else {
+            return Err(DecodeError::Truncated);
+        };
+        let tail_bits = 8 - trailing % 8;
+        let tail = u32::from(last) & ((1 << tail_bits) - 1);
+        if tail != 1 << (tail_bits - 1) || tile[byte + 1..].iter().any(|&b| b != 0) {
+            return Err(DecodeError::Malformed("AV2 tile trailing bits"));
+        }
+        Ok(())
     }
 
     /// Read true bypass bits with no probability scaling or adaptation.

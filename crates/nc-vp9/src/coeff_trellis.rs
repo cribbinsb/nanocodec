@@ -41,64 +41,107 @@ pub(crate) struct TokenState {
     more_coefs: bool,
 }
 
-/// The scan positions of each position's two context neighbours (the
-/// scan's neighbour list through its inverse), so a context needs no
-/// inverse lookups.
-const fn neighbour_scans<const M: usize, const N: usize>(
+/// What the context of one scan position reads: the state-window slots of
+/// its two context neighbours (their scan positions modulo [`WINDOW`]) and
+/// its band. Packed per position so a context costs one table load rather
+/// than a band and two neighbour lookups, each bounds-checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContextTaps {
+    above: u8,
+    left: u8,
+    band: u8,
+}
+
+/// The [`ContextTaps`] of every position of a scan of `N` positions from
+/// its neighbour list (`neighbors`, two raster positions per scan
+/// position), its inverse and its band table.
+const fn context_taps<const M: usize, const N: usize>(
     neighbors: &[u16; M],
     inverse: &[u16; N],
-) -> [u16; M] {
-    let mut out = [0; M];
-    let mut i = 0;
-    while i < M {
-        out[i] = inverse[neighbors[i] as usize];
-        i += 1;
+    bands: &[u8],
+) -> [ContextTaps; N] {
+    const SLOT: u16 = WINDOW as u16 - 1;
+    let mut out = [ContextTaps {
+        above: 0,
+        left: 0,
+        band: 0,
+    }; N];
+    let mut c = 0;
+    while c < N {
+        out[c] = ContextTaps {
+            above: (inverse[neighbors[2 * c] as usize] & SLOT) as u8,
+            left: (inverse[neighbors[2 * c + 1] as usize] & SLOT) as u8,
+            band: bands[c],
+        };
+        c += 1;
     }
     out
 }
 
-const DEFAULT_4X4_NEIGHBOURS: [u16; 34] = neighbour_scans(
+const DEFAULT_4X4_TAPS: [ContextTaps; 16] = context_taps(
     &tables::DEFAULT_SCAN_4X4_NEIGHBORS,
     &DEFAULT_SCAN_4X4_INVERSE,
+    &tables::BANDS_4X4,
 );
-const ROW_4X4_NEIGHBOURS: [u16; 34] =
-    neighbour_scans(&tables::ROW_SCAN_4X4_NEIGHBORS, &ROW_SCAN_4X4_INVERSE);
-const COL_4X4_NEIGHBOURS: [u16; 34] =
-    neighbour_scans(&tables::COL_SCAN_4X4_NEIGHBORS, &COL_SCAN_4X4_INVERSE);
-const DEFAULT_8X8_NEIGHBOURS: [u16; 130] = neighbour_scans(
+const ROW_4X4_TAPS: [ContextTaps; 16] = context_taps(
+    &tables::ROW_SCAN_4X4_NEIGHBORS,
+    &ROW_SCAN_4X4_INVERSE,
+    &tables::BANDS_4X4,
+);
+const COL_4X4_TAPS: [ContextTaps; 16] = context_taps(
+    &tables::COL_SCAN_4X4_NEIGHBORS,
+    &COL_SCAN_4X4_INVERSE,
+    &tables::BANDS_4X4,
+);
+const DEFAULT_8X8_TAPS: [ContextTaps; 64] = context_taps(
     &tables::DEFAULT_SCAN_8X8_NEIGHBORS,
     &DEFAULT_SCAN_8X8_INVERSE,
+    &tables::BANDS_8X8_PLUS,
 );
-const ROW_8X8_NEIGHBOURS: [u16; 130] =
-    neighbour_scans(&tables::ROW_SCAN_8X8_NEIGHBORS, &ROW_SCAN_8X8_INVERSE);
-const COL_8X8_NEIGHBOURS: [u16; 130] =
-    neighbour_scans(&tables::COL_SCAN_8X8_NEIGHBORS, &COL_SCAN_8X8_INVERSE);
-const DEFAULT_16X16_NEIGHBOURS: [u16; 514] = neighbour_scans(
+const ROW_8X8_TAPS: [ContextTaps; 64] = context_taps(
+    &tables::ROW_SCAN_8X8_NEIGHBORS,
+    &ROW_SCAN_8X8_INVERSE,
+    &tables::BANDS_8X8_PLUS,
+);
+const COL_8X8_TAPS: [ContextTaps; 64] = context_taps(
+    &tables::COL_SCAN_8X8_NEIGHBORS,
+    &COL_SCAN_8X8_INVERSE,
+    &tables::BANDS_8X8_PLUS,
+);
+const DEFAULT_16X16_TAPS: [ContextTaps; 256] = context_taps(
     &tables::DEFAULT_SCAN_16X16_NEIGHBORS,
     &DEFAULT_SCAN_16X16_INVERSE,
+    &tables::BANDS_8X8_PLUS,
 );
-const ROW_16X16_NEIGHBOURS: [u16; 514] =
-    neighbour_scans(&tables::ROW_SCAN_16X16_NEIGHBORS, &ROW_SCAN_16X16_INVERSE);
-const COL_16X16_NEIGHBOURS: [u16; 514] =
-    neighbour_scans(&tables::COL_SCAN_16X16_NEIGHBORS, &COL_SCAN_16X16_INVERSE);
-const DEFAULT_32X32_NEIGHBOURS: [u16; 2050] = neighbour_scans(
+const ROW_16X16_TAPS: [ContextTaps; 256] = context_taps(
+    &tables::ROW_SCAN_16X16_NEIGHBORS,
+    &ROW_SCAN_16X16_INVERSE,
+    &tables::BANDS_8X8_PLUS,
+);
+const COL_16X16_TAPS: [ContextTaps; 256] = context_taps(
+    &tables::COL_SCAN_16X16_NEIGHBORS,
+    &COL_SCAN_16X16_INVERSE,
+    &tables::BANDS_8X8_PLUS,
+);
+const DEFAULT_32X32_TAPS: [ContextTaps; 1024] = context_taps(
     &tables::DEFAULT_SCAN_32X32_NEIGHBORS,
     &DEFAULT_SCAN_32X32_INVERSE,
+    &tables::BANDS_8X8_PLUS,
 );
 
-/// [`neighbour_scans`] of the scan `scan_order` picks for `tx` and `ty`.
-fn neighbour_scan(tx: TxSize, ty: TxType) -> &'static [u16] {
+/// [`context_taps`] of the scan `scan_order` picks for `tx` and `ty`.
+fn scan_taps(tx: TxSize, ty: TxType) -> &'static [ContextTaps] {
     match (tx, ty) {
-        (TxSize::Tx4, TxType::AdstDct) => &ROW_4X4_NEIGHBOURS,
-        (TxSize::Tx4, TxType::DctAdst) => &COL_4X4_NEIGHBOURS,
-        (TxSize::Tx4, _) => &DEFAULT_4X4_NEIGHBOURS,
-        (TxSize::Tx8, TxType::AdstDct) => &ROW_8X8_NEIGHBOURS,
-        (TxSize::Tx8, TxType::DctAdst) => &COL_8X8_NEIGHBOURS,
-        (TxSize::Tx8, _) => &DEFAULT_8X8_NEIGHBOURS,
-        (TxSize::Tx16, TxType::AdstDct) => &ROW_16X16_NEIGHBOURS,
-        (TxSize::Tx16, TxType::DctAdst) => &COL_16X16_NEIGHBOURS,
-        (TxSize::Tx16, _) => &DEFAULT_16X16_NEIGHBOURS,
-        (TxSize::Tx32, _) => &DEFAULT_32X32_NEIGHBOURS,
+        (TxSize::Tx4, TxType::AdstDct) => &ROW_4X4_TAPS,
+        (TxSize::Tx4, TxType::DctAdst) => &COL_4X4_TAPS,
+        (TxSize::Tx4, _) => &DEFAULT_4X4_TAPS,
+        (TxSize::Tx8, TxType::AdstDct) => &ROW_8X8_TAPS,
+        (TxSize::Tx8, TxType::DctAdst) => &COL_8X8_TAPS,
+        (TxSize::Tx8, _) => &DEFAULT_8X8_TAPS,
+        (TxSize::Tx16, TxType::AdstDct) => &ROW_16X16_TAPS,
+        (TxSize::Tx16, TxType::DctAdst) => &COL_16X16_TAPS,
+        (TxSize::Tx16, _) => &DEFAULT_16X16_TAPS,
+        (TxSize::Tx32, _) => &DEFAULT_32X32_TAPS,
     }
 }
 
@@ -106,10 +149,9 @@ fn neighbour_scan(tx: TxSize, ty: TxType) -> &'static [u16] {
 pub(crate) struct RateModel<'a> {
     probs: &'a BandProbs,
     tx: TxSize,
-    bands: &'static [u8],
     order: ScanOrder,
-    /// Scan positions of each position's context neighbours.
-    neighbours: &'static [u16],
+    /// The context taps of each scan position.
+    taps: &'static [ContextTaps],
     /// Context of the first token, from the above and left blocks.
     initial: usize,
 }
@@ -119,13 +161,8 @@ impl<'a> RateModel<'a> {
         Self {
             probs,
             tx: model.tx,
-            bands: if model.tx == TxSize::Tx4 {
-                &tables::BANDS_4X4
-            } else {
-                &tables::BANDS_8X8_PLUS
-            },
             order: scan_order(model.tx, model.ty),
-            neighbours: neighbour_scan(model.tx, model.ty),
+            taps: scan_taps(model.tx, model.ty),
             initial,
         }
     }
@@ -135,14 +172,15 @@ impl<'a> RateModel<'a> {
     #[allow(clippy::inline_always)] // measured in c1c1ad202 (VP9 -1.5 % with the caps)
     #[inline(always)]
     fn probs_at(&self, state: &TokenState, c: usize) -> &[u8; 3] {
+        let taps = self.taps[c];
         let ctx = if c == 0 {
             self.initial
         } else {
-            let a = state.energies[usize::from(self.neighbours[2 * c]) & (WINDOW - 1)];
-            let b = state.energies[usize::from(self.neighbours[2 * c + 1]) & (WINDOW - 1)];
+            let a = state.energies[usize::from(taps.above) & (WINDOW - 1)];
+            let b = state.energies[usize::from(taps.left) & (WINDOW - 1)];
             usize::from((1 + a + b) >> 1)
         };
-        &self.probs[usize::from(self.bands[c])][ctx]
+        &self.probs[usize::from(taps.band)][ctx]
     }
 }
 
@@ -268,43 +306,33 @@ impl TrellisQuantizer {
         let shift = tx.dequant_shift();
         // Coefficients are 8x orthonormal (32x32: 4x, `coefficient_sse`).
         let scale_log2 = if tx == TxSize::Tx32 { 2 } else { 3 };
-        let to_sse = 1.0 / f64::from(1_u32 << (2 * scale_log2));
+        // A power of two: scaling the integer square by it is exact, so the
+        // f32 distortion is the square rounded once.
+        let to_sse = 1.0 / (1_u32 << (2 * scale_log2)) as f32;
         let eob = plain_eob.unwrap_or_else(|| model.order.end_of_block(dsp, levels));
         let scan = &model.order.scan[..eob];
-        let dc_step = i64::from(steps.dc);
-        let ac_step = i64::from(steps.ac);
-        let dc_cap = nc_dsp::Vp9QuantStep::max_level(steps.dc, shift).min(super::MAX_LEVEL as u32);
-        let ac_cap = nc_dsp::Vp9QuantStep::max_level(steps.ac, shift).min(super::MAX_LEVEL as u32);
+        let dc = QuantStep::new(steps.dc, shift);
+        let ac = QuantStep::new(steps.ac, shift);
         self.candidates.clear();
-        self.candidates.reserve(eob);
         if let Some((&dc_p, ac_scan)) = scan.split_first() {
             let p = usize::from(dc_p);
-            let magnitude = i64::from(coefficients[p].unsigned_abs());
-            let nearest =
-                nearest_level_capped(magnitude, levels[p].unsigned_abs(), dc_step, shift, dc_cap);
-            self.candidates.push(Candidates::around(nearest, |level| {
-                let error = (magnitude - ((i64::from(level) * dc_step) >> shift)) as f64;
-                (error * error * to_sse) as f32
-            }));
-            for &p in ac_scan {
+            self.candidates
+                .push(dc.candidates(coefficients[p], levels[p].unsigned_abs(), to_sse));
+            // One reservation for the whole scan (the map's length is exact).
+            self.candidates.extend(ac_scan.iter().map(|&p| {
                 let p = usize::from(p);
-                let magnitude = i64::from(coefficients[p].unsigned_abs());
+                let magnitude = coefficients[p].unsigned_abs();
                 let plain = levels[p].unsigned_abs();
-                if plain == 0 && (magnitude << (shift + 1)) < ac_step {
-                    let error = magnitude as f64;
-                    self.candidates.push(Candidates {
+                if plain == 0 && ac.below_half_step(magnitude) {
+                    let error = u32::from(magnitude);
+                    return Candidates {
                         levels: [0, 0, 0],
-                        distortion: [(error * error * to_sse) as f32, 0.0, 0.0],
+                        distortion: [(error * error) as f32 * to_sse, 0.0, 0.0],
                         count: 1,
-                    });
-                    continue;
+                    };
                 }
-                let nearest = nearest_level_capped(magnitude, plain, ac_step, shift, ac_cap);
-                self.candidates.push(Candidates::around(nearest, |level| {
-                    let error = (magnitude - ((i64::from(level) * ac_step) >> shift)) as f64;
-                    (error * error * to_sse) as f32
-                }));
-            }
+                ac.candidates(coefficients[p], plain, to_sse)
+            }));
         }
         self.csf.weigh_candidates(csf_tilt, &mut self.candidates);
         self.chosen.resize(eob, 0);
@@ -324,24 +352,65 @@ impl TrellisQuantizer {
     }
 }
 
-/// The level nearest `magnitude` (a coefficient's, before the 32x32
-/// `shift`) at `step`, from the plain quantiser's `plain` (rounded below
-/// half a step), bounded by pre-computed `cap`.
-#[allow(clippy::inline_always)] // measured in c1c1ad202 (VP9 -1.5 % with probs_at)
-#[inline(always)]
-fn nearest_level_capped(magnitude: i64, plain: u32, step: i64, shift: u32, cap: u32) -> u32 {
-    let past_half = 2 * (magnitude << shift) >= (2 * i64::from(plain) + 1) * step;
-    if past_half && plain < cap {
-        plain + 1
-    } else {
-        plain
-    }
+/// One quantiser step (DC or AC) of a block, as the trellis prices levels
+/// at it.
+#[derive(Debug, Clone, Copy)]
+struct QuantStep {
+    step: i32,
+    /// The 32x32 dequantisation shift.
+    shift: u32,
+    /// The largest level whose dequantised value stays within 16 bits.
+    cap: u32,
 }
 
-#[cfg(test)]
-fn nearest_level(magnitude: i64, plain: u32, step: i64, shift: u32) -> u32 {
-    let cap = nc_dsp::Vp9QuantStep::max_level(step as i32, shift).min(super::MAX_LEVEL as u32);
-    nearest_level_capped(magnitude, plain, step, shift, cap)
+impl QuantStep {
+    fn new(step: i32, shift: u32) -> Self {
+        Self {
+            step,
+            shift,
+            cap: nc_dsp::Vp9QuantStep::max_level(step, shift).min(super::MAX_LEVEL as u32),
+        }
+    }
+
+    /// Whether a coefficient of `magnitude` lies below half a step, so that
+    /// zero is its only candidate.
+    #[inline]
+    fn below_half_step(self, magnitude: u16) -> bool {
+        (i32::from(magnitude) << (self.shift + 1)) < self.step
+    }
+
+    /// The level nearest `magnitude` (a coefficient's, before the 32x32
+    /// `shift`), from the plain quantiser's `plain` (rounded below half a
+    /// step), bounded by `cap`.
+    #[allow(clippy::inline_always)] // measured in c1c1ad202 (VP9 -1.5 % with probs_at)
+    #[inline(always)]
+    fn nearest_level(self, magnitude: u16, plain: u32) -> u32 {
+        // Within i64: a 16-bit magnitude shifted by at most 1, and a level
+        // up to `MAX_LEVEL` times a 16-bit step.
+        let past_half = 2 * (i64::from(magnitude) << self.shift)
+            >= (2 * i64::from(plain) + 1) * i64::from(self.step);
+        if past_half && plain < self.cap {
+            plain + 1
+        } else {
+            plain
+        }
+    }
+
+    /// The candidate levels of `coefficient`, whose plain level is `plain`,
+    /// each with its squared error scaled by `to_sse`.
+    #[inline]
+    fn candidates(self, coefficient: i16, plain: u32, to_sse: f32) -> Candidates {
+        let magnitude = coefficient.unsigned_abs();
+        let nearest = self.nearest_level(magnitude, plain);
+        Candidates::around(nearest, |level| {
+            // Narrowest exact type: every candidate level is at most `cap`,
+            // so it dequantises within 0..=i16::MAX, and the magnitude is at
+            // most 2^15: the error's square is at most 2^30.
+            let dequantised = (level as i32 * self.step) >> self.shift;
+            let error = (i32::from(magnitude) - dequantised).unsigned_abs();
+            (error * error) as f32 * to_sse
+        })
+    }
 }
 
 #[cfg(test)]
@@ -377,12 +446,13 @@ mod tests {
     /// is past its half step, but 256 · 128 = 32768 would overflow.
     #[test]
     fn rounding_up_stops_at_the_dequantized_cap() {
-        let cap = nc_dsp::Vp9QuantStep::max_level(128, 0);
+        let step = QuantStep::new(128, 0);
+        let cap = step.cap;
         assert_eq!(cap, 255);
-        assert_eq!(nearest_level(32767, cap, 128, 0), cap);
-        assert_eq!(nearest_level(32767, cap - 1, 128, 0), cap);
-        assert_eq!(nearest_level(100, 0, 128, 0), 1);
-        assert_eq!(nearest_level(63, 0, 128, 0), 0);
+        assert_eq!(step.nearest_level(32767, cap), cap);
+        assert_eq!(step.nearest_level(32767, cap - 1), cap);
+        assert_eq!(step.nearest_level(100, 0), 1);
+        assert_eq!(step.nearest_level(63, 0), 0);
     }
 
     /// Summed token rates equal the coder's estimate (`coeff::cost`).
@@ -394,15 +464,26 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             seed >> 16
         };
-        for tx in [TxSize::Tx4, TxSize::Tx8, TxSize::Tx16, TxSize::Tx32] {
+        let shapes = [TxSize::Tx4, TxSize::Tx8, TxSize::Tx16, TxSize::Tx32]
+            .into_iter()
+            .flat_map(|tx| {
+                [
+                    TxType::DctDct,
+                    TxType::AdstDct,
+                    TxType::DctAdst,
+                    TxType::AdstAdst,
+                ]
+                .map(|ty| (tx, ty))
+            });
+        for (tx, ty) in shapes {
             let model = Model {
                 tx,
-                ty: TxType::DctDct,
+                ty,
                 plane: PlaneType::Y,
                 inter: true,
             };
             let probs = &context.coef[tx as usize][0][1];
-            let order = scan_order(tx, TxType::DctDct);
+            let order = scan_order(tx, ty);
             for initial in 0..3 {
                 let mut levels = vec![0_i32; tx.area()];
                 for &p in &order.scan[..tx.area().min(40)] {
@@ -429,7 +510,7 @@ mod tests {
                 bits += rates.end_rate(&state, eob).expect("ends after a nonzero");
                 assert!(
                     (bits - expected).abs() < 0.01,
-                    "{tx:?}: {bits} vs {expected}"
+                    "{tx:?} {ty:?}: {bits} vs {expected}"
                 );
             }
         }

@@ -13,7 +13,9 @@ use std::mem;
 
 use std::rc::Rc;
 
-use super::{DefaultScaling, FrameQuantization, HevcBackend, QP_MAX, QP_MIN};
+use super::quantization::DefaultScaling;
+use super::quantization::FrameQuantization;
+use super::{HevcBackend, QP_MAX, QP_MIN};
 use crate::quant_group::QuantGroup;
 
 /// Quantizers a block may take: every HEVC QP.

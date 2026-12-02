@@ -1,0 +1,461 @@
+//! Inter prediction of a block: the engine candidate and coded vector, high-
+//! precision refinement, the interpolation filter choice, cached luma
+//! statistics and the predicted block.
+
+use super::intra::RankedLuma;
+use super::mode_info::ModeCosts;
+use super::residual::copy_block_in;
+use super::residual_skip::TrialPlanes;
+use super::{MIN_INTER_INTRA_DC_AREA, MV_PER_ENGINE_MV, MV_UNITS_PER_SAMPLE, Vp9Backend};
+use crate::inter_pred::BlockPosition;
+use crate::mvref::MvRefs;
+use crate::transform::Rounding;
+use crate::types::{InterMode, MI_SIZE, Mv};
+use crate::{contexts, inter_pred, motion, recon};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
+use nc_encoder::Mv as EngineMv;
+use nc_encoder::{Block, CodecBackend, ReferenceChoice};
+
+impl Vp9Backend {
+    /// With 1/8 precision allowed near the block's reference vector, the
+    /// engine's vector (quarter-sample) or one of its 1/8 neighbours,
+    /// whichever predicts luma best (SSE plus lambda-weighted mode and
+    /// vector bits; regular filter). Off by default
+    /// (`vp9.high_precision_qindex` 0): 30 frames with it below qindex 200
+    /// gave crowd q120 +0.1 dB at -0.75% bytes, but `bodycam_airport` q160
+    /// -0.14 dB at +4.9%, for +1-4% instructions.
+    fn refine_high_precision(
+        &mut self,
+        source: &Source<'_>,
+        (reference, ref_size): (&Picture, (usize, usize)),
+        position: &BlockPosition,
+        refs: &MvRefs,
+        mv: Mv,
+    ) -> Mv {
+        if !self.header.allow_hp || !motion::uses_high_precision(refs.nearest) {
+            return mv;
+        }
+        if let Some(random) = &mut self.random {
+            return random.high_precision_vector(mv);
+        }
+        let lambda = self.lambda();
+        let side = position.size * MI_SIZE;
+        let (x, y) = (position.col * MI_SIZE, position.row * MI_SIZE);
+        let src = source.plane(PlaneIndex::Y).block(x, y, side, side);
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
+        // Speed heuristic: a vector a cheaper mode already signals stays
+        // (an eighth step would turn it into NEWMV), and the search walks the
+        // rows, then the columns of the best row: five predictions, not nine.
+        if [Mv::ZERO, refs.nearest, refs.near].contains(&mv) {
+            return mv;
+        }
+        let cost_of = |backend: &mut Self, candidate: Mv| {
+            let bits = cheapest_inter_mode(&backend.mode_costs, refs, candidate, true).1;
+            if !bits.is_finite() {
+                return f32::INFINITY;
+            }
+            let prediction = &mut backend.scratch.filter_trial[..side * side];
+            inter_pred::predict_with_ref_size(
+                &backend.dsp,
+                reference,
+                ref_size,
+                PlaneIndex::Y,
+                position,
+                candidate,
+                nc_dsp::Vp9Filter::Regular,
+                &mut backend.inter,
+                prediction,
+            );
+            let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+            backend.dsp.variance(size, &src, &pred).sse as f32 + lambda * bits
+        };
+        let mut best = (cost_of(self, mv), mv);
+        for (dr, dc) in [(-1, 0), (1, 0)] {
+            let candidate = Mv {
+                row: mv.row + dr,
+                col: mv.col + dc,
+            };
+            let cost = cost_of(self, candidate);
+            if cost < best.0 {
+                best = (cost, candidate);
+            }
+        }
+        let row_best = best.1;
+        for dc in [-1, 1] {
+            let candidate = Mv {
+                row: row_best.row,
+                col: row_best.col + dc,
+            };
+            let cost = cost_of(self, candidate);
+            if cost < best.0 {
+                best = (cost, candidate);
+            }
+        }
+        best.1
+    }
+
+    /// The block's interpolation filter: the frame's, or with switchable
+    /// filters the one whose luma prediction costs least (SSE plus
+    /// lambda-weighted filter bits). A whole-sample vector predicts the same
+    /// with every filter, so it takes the cheapest symbol. With a search, the
+    /// winner's luma prediction is left in `scratch.filter_best` and its
+    /// statistics are returned.
+    fn choose_filter(
+        &mut self,
+        source: &Source<'_>,
+        (reference, ref_size): (&Picture, (usize, usize)),
+        position: &BlockPosition,
+        mv: Mv,
+    ) -> (nc_dsp::Vp9Filter, Option<nc_dsp::Variance>) {
+        if let Some(filter) = self.header.interp_filter {
+            return (filter, None);
+        }
+        if let Some(random) = &mut self.random {
+            return (random.block_filter(), None);
+        }
+        let ctx = contexts::switchable_interp(&self.grids.grid, position.row, position.col);
+        let bits = self.mode_costs.switchable[ctx];
+        let lambda = self.lambda();
+        let unscaled = ref_size == (position.width, position.height);
+        let whole_sample =
+            unscaled && mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
+        if whole_sample {
+            let cheapest = nc_encoder::cheapest_filter_symbol(&bits);
+            return (contexts::symbol_filter(cheapest), None);
+        }
+        let side = position.size * MI_SIZE;
+        let (x, y) = (position.col * MI_SIZE, position.row * MI_SIZE);
+        let src = source.plane(PlaneIndex::Y).block(x, y, side, side);
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
+        // Speed heuristic (`vp9.filter_search_rt`, libvpx `vp9_pickmode.c`
+        // real-time filter search, which tries only EIGHTTAP and
+        // EIGHTTAP_SMOOTH): the sharp filter is not tried. Measured in
+        // docs/handoff/vp9-faster.md.
+        let skip_sharp = self.params.filter_search_rt >= 0.5;
+        let max_gain = f64::from(self.gates.interp_search_max_gain);
+        let regular_symbol = contexts::filter_symbol(nc_dsp::Vp9Filter::Regular);
+        // The best trial's luma prediction stays in `filter_best`, so the
+        // block's prediction does not filter it again. Regular (symbol 0)
+        // is predicted first and starts the shared search.
+        let mut search: Option<(nc_encoder::InterpFilterSearch<nc_dsp::Vp9Filter>, f32)> = None;
+        let mut best_stats = nc_dsp::Variance::default();
+        for (symbol, &symbol_bits) in bits.iter().enumerate() {
+            let filter = contexts::symbol_filter(symbol);
+            if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
+                continue;
+            }
+            if let Some((search, regular_rate)) = &search {
+                let extra_rate = f64::from(lambda * symbol_bits) - f64::from(*regular_rate);
+                if !search.worth_trying(extra_rate) {
+                    continue;
+                }
+            }
+            let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
+            let cached = unscaled && self.ranked_luma == Some(key);
+            let prediction = if cached {
+                &self.ranked_luma_samples[..side * side]
+            } else {
+                let trial = &mut self.scratch.filter_trial[..side * side];
+                inter_pred::predict_with_ref_size(
+                    &self.dsp,
+                    reference,
+                    ref_size,
+                    PlaneIndex::Y,
+                    position,
+                    mv,
+                    filter,
+                    &mut self.inter,
+                    trial,
+                );
+                trial
+            };
+            // The engine measured its cached prediction already.
+            let stats = if cached {
+                self.ranked_luma_stats
+            } else {
+                let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+                self.dsp.variance(size, &src, &pred)
+            };
+            let sse = stats.sse as f32;
+            let cost = sse + lambda * symbol_bits;
+            let better = if let Some((search, _)) = &mut search {
+                search.offer(filter, f64::from(cost))
+            } else {
+                debug_assert_eq!(symbol, regular_symbol, "regular is the first symbol");
+                search = Some((
+                    nc_encoder::InterpFilterSearch::new(
+                        filter,
+                        f64::from(cost),
+                        f64::from(sse),
+                        max_gain,
+                    ),
+                    lambda * symbol_bits,
+                ));
+                true
+            };
+            if better {
+                best_stats = stats;
+                if cached {
+                    self.scratch.filter_best[..side * side].copy_from_slice(prediction);
+                } else {
+                    std::mem::swap(
+                        &mut self.scratch.filter_trial,
+                        &mut self.scratch.filter_best,
+                    );
+                }
+            }
+        }
+        let (search, _) = search.expect("regular is always tried");
+        (search.best(), Some(best_stats))
+    }
+
+    /// Chroma rounding for a block quantized with `block`
+    /// (`vp9.chroma_rounding`). A smaller chroma deadzone keeps the colour
+    /// detail VMAF's chroma feature measures: VP9 cannot quantize chroma
+    /// much finer than luma (`delta_q` stops at -15), unlike HEVC's chroma
+    /// QP table. `crowd_pp22_051` q219: nearest rounding +0.5% bytes, VMAF
+    /// 52.6 -> 56.0, chroma PSNR +0.5 dB.
+    pub(super) fn chroma_rounding(&self, block: Rounding) -> Rounding {
+        match self.params.chroma_rounding.round() as u8 {
+            0 => block,
+            1 => Rounding::Intra,
+            _ => Rounding::Nearest,
+        }
+    }
+
+    /// Mode 2 of `vp9.inter_intra_dc_only` (`vp9-svc` / `vp9-svc3`): skips
+    /// directional intra search only on interior blocks of `>= 360p` non-reset,
+    /// unrefined inter pictures, preserving directional intra on key/repair
+    /// enhancement pictures (`coding_from_base_only` or `intra_only`, coded as
+    /// `INTER_FRAME` syntax), block-QP refinements, sub-`360p` layers
+    /// (`320x180`), and blocks touching any frame edge.
+    pub(super) fn interior_spatial_inter_block(&self, block: &Block) -> bool {
+        if self.coding_from_base_only()
+            || self.refining_block()
+            || self
+                .spatial
+                .as_ref()
+                .is_some_and(|sp| sp.current_layer.intra_only)
+            || self.grids.width * self.grids.height < MIN_INTER_INTRA_DC_AREA
+        {
+            return false;
+        }
+        let size = block.size();
+        block.x > 0
+            && block.y > 0
+            && block.x + size < self.grids.width
+            && block.y + size < self.grids.height
+    }
+
+    /// The engine's (quarter-sample) candidate for VP9 reference vector
+    /// `mv`: an odd (1/8) component moves towards zero, and a spatial
+    /// layer's reference offset comes off.
+    pub(super) fn engine_candidate(&self, mv: Mv) -> EngineMv {
+        let mut engine = to_engine_mv(mv);
+        if let Some(sp) = &self.spatial {
+            let offset = sp.scaled_mv_offset(self.active_ref);
+            engine.x = engine.x.saturating_sub(offset.x);
+            engine.y = engine.y.saturating_sub(offset.y);
+        }
+        engine
+    }
+
+    /// The VP9 vector the engine's `mv` codes for a block with reference
+    /// vectors `refs`. With 1/8 precision allowed the block's NEARESTMV or
+    /// NEARMV vector can be odd, which the engine sees only as its
+    /// quarter-sample candidate ([`Self::engine_candidate`]); that
+    /// candidate stands for the reference vector itself, so it is priced
+    /// and coded as NEARESTMV / NEARMV. (Converting it as a plain vector
+    /// made it a NEWMV one eighth away: with `vp9.high_precision_qindex`
+    /// 256 the cheap modes of blocks next to 1/8 vectors were lost,
+    /// `bodycam_airport` fixed QP BD-rate PSNR-YUV +7.2%.)
+    /// The zero vector stays ZEROMV.
+    pub(super) fn coded_vector(&self, refs: &MvRefs, mv: EngineMv) -> Mv {
+        let plain = match &self.spatial {
+            None => to_vp9_mv(mv),
+            Some(sp) => sp.to_vp9_mv(self.active_ref, mv),
+        };
+        if plain == Mv::ZERO {
+            return plain;
+        }
+        [refs.nearest, refs.near]
+            .into_iter()
+            .find(|&r| (r.row & 1 != 0 || r.col & 1 != 0) && self.engine_candidate(r) == mv)
+            .unwrap_or(plain)
+    }
+
+    /// The planner's luma statistics of `block` predicted with the
+    /// whole-sample `mv`, when the block's prediction is the plain copy of
+    /// the engine's primary reference that the planner measured: no held or
+    /// resampled reference, and the referenced block inside the picture
+    /// (outside it, the engine's border and VP9's edge extension may differ).
+    fn planned_luma_stats(
+        &self,
+        block: &Block,
+        position: &BlockPosition,
+        mv: Mv,
+        (held, ref_size): (bool, (usize, usize)),
+    ) -> Option<nc_dsp::Variance> {
+        let (key, vector, stats) = self.planned_luma?;
+        let side = block.size();
+        if key != (block.x, block.y, side)
+            || vector != mv
+            || held
+            || self.spatial.is_some()
+            || self.random.is_some()
+            || self.active_ref != ReferenceChoice::Primary
+            || ref_size != (position.width, position.height)
+            || mv.row % MV_UNITS_PER_SAMPLE != 0
+            || mv.col % MV_UNITS_PER_SAMPLE != 0
+        {
+            return None;
+        }
+        let x = block.x as isize + (mv.col / MV_UNITS_PER_SAMPLE) as isize;
+        let y = block.y as isize + (mv.row / MV_UNITS_PER_SAMPLE) as isize;
+        let inside = x >= 0
+            && y >= 0
+            && x + side as isize <= self.grids.width as isize
+            && y + side as isize <= self.grids.height as isize;
+        inside.then_some(stats)
+    }
+
+    pub(super) fn predict_inter_block(
+        &mut self,
+        block: &Block,
+        position: &BlockPosition,
+        (mv, replayed): (EngineMv, Option<(Mv, nc_dsp::Vp9Filter)>),
+        source: &Source<'_>,
+        engine_ref: &Picture,
+        recon: &mut Picture,
+    ) -> (InterMode, Mv, MvRefs, nc_dsp::Vp9Filter) {
+        let refs = self.refs_for(block);
+        let (held_pic, ref_size) = self.active_reference();
+        let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
+        let mv = if let Some((mv, _)) = replayed {
+            mv
+        } else {
+            let base_mv = self.coded_vector(&refs, mv);
+            self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv)
+        };
+        let allow_hp = self.header.allow_hp;
+        let new_codable = new_mv_codable(&refs, mv, allow_hp);
+        let mode = match &mut self.random {
+            Some(random) => random.inter_mode(&refs, mv, new_codable),
+            None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
+        };
+        // A vector no mode can code (NEWMV out of range or of precision, and
+        // no reference vector equal to it) is replaced by NEARESTMV before it
+        // predicts anything, so the stream stays decodable: the engine never
+        // hands over such a vector on the shipped presets (its NEWMV price is
+        // infinite), this keeps an encoder abort impossible if one ever did.
+        let (mode, mv) = if mode == InterMode::New && !new_codable {
+            (InterMode::Nearest, refs.nearest)
+        } else {
+            (mode, mv)
+        };
+        let (filter, searched) = if let Some((_, filter)) = replayed {
+            (filter, None)
+        } else {
+            self.choose_filter(source, (ref_pic, ref_size), position, mv)
+        };
+        let side = block.size();
+        let planned = self.planned_luma_stats(block, position, mv, (held_pic.is_some(), ref_size));
+        let scratch = &mut self.scratch;
+        let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
+        let (luma, luma_stats) = if let Some(stats) = searched {
+            (Some(&scratch.filter_best[..side * side]), Some(stats))
+        } else if ref_size == (position.width, position.height) && self.ranked_luma == Some(key) {
+            (
+                Some(&self.ranked_luma_samples[..side * side]),
+                Some(self.ranked_luma_stats),
+            )
+        } else {
+            (None, planned)
+        };
+        scratch.prediction_luma = luma_stats.map(|stats| ((block.x, block.y, side), stats));
+        recon::predict_inter(
+            &self.dsp,
+            &mut self.inter,
+            &mut scratch.prediction,
+            (ref_pic, ref_size, position),
+            (mv, filter),
+            luma,
+        );
+        copy_block_in(
+            &self.dsp,
+            block,
+            &scratch.prediction,
+            recon,
+            TrialPlanes::All,
+        );
+        (mode, mv, refs, filter)
+    }
+}
+
+/// Whether NEWMV can code `mv` for a block with reference vectors `refs`
+/// (VP9 §6.4.19): without 1/8 precision (`allow_hp` and a small nearest
+/// vector) an odd difference cannot be coded, nor one past `MV_CLASS_10`
+/// (±2048 samples), which a vector and a nearest vector of opposite sign
+/// reach on wide pictures (1080p and up). The vector itself must also lie
+/// strictly inside `MV_LOW` / `MV_UPP` (`motion::MV_LIMIT`): a far nearest
+/// vector plus an in-range difference can leave it, and libvpx then rejects
+/// the frame as corrupt (a 2562-wide frame with the final decision stage on).
+/// Mode choices offer NEWMV only where this holds ([`cheapest_inter_mode`],
+/// the stress chooser), so the writer never meets a vector it cannot code.
+pub(super) fn new_mv_codable(refs: &MvRefs, mv: Mv, allow_hp: bool) -> bool {
+    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+    let in_range = |v: i32| (-motion::MAX_DIFFERENCE..=motion::MAX_DIFFERENCE).contains(&v);
+    let valid = |v: i32| v > -motion::MV_LIMIT && v < motion::MV_LIMIT;
+    (usehp || (dr & 1 == 0 && dc & 1 == 0))
+        && in_range(dr)
+        && in_range(dc)
+        && valid(mv.row)
+        && valid(mv.col)
+}
+
+/// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
+/// vector difference for NEWMV).
+pub(super) fn cheapest_inter_mode(
+    costs: &ModeCosts,
+    refs: &MvRefs,
+    mv: Mv,
+    allow_hp: bool,
+) -> (InterMode, f32) {
+    let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
+    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+    let new_cost = if new_mv_codable(refs, mv, allow_hp) {
+        mode_cost(InterMode::New) + costs.mv.cost(dr, dc, usehp)
+    } else {
+        f32::INFINITY
+    };
+    let mut best = (InterMode::New, new_cost);
+    for (mode, vector) in [
+        (InterMode::Zero, Mv::ZERO),
+        (InterMode::Nearest, refs.nearest),
+        (InterMode::Near, refs.near),
+    ] {
+        let cost = mode_cost(mode);
+        if vector == mv && cost < best.1 {
+            best = (mode, cost);
+        }
+    }
+    best
+}
+
+pub(super) fn to_vp9_mv(mv: EngineMv) -> Mv {
+    Mv {
+        row: i32::from(mv.y) * MV_PER_ENGINE_MV,
+        col: i32::from(mv.x) * MV_PER_ENGINE_MV,
+    }
+}
+
+/// The engine vector of a VP9 vector: exact for even eighths, an odd
+/// (1/8) component moves towards zero.
+fn to_engine_mv(mv: Mv) -> EngineMv {
+    EngineMv {
+        x: (mv.col / MV_PER_ENGINE_MV) as i16,
+        y: (mv.row / MV_PER_ENGINE_MV) as i16,
+    }
+}

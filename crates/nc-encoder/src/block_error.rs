@@ -2,7 +2,7 @@
 //! quadrants: the distortion terms every backend's RD trials and
 //! transform-split gates use (shared `Dsp::variance` kernels).
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Squared error between `source` and `recon` over the `n`-square block of
@@ -10,7 +10,7 @@ use nc_dsp::{BlockSize, Dsp};
 #[must_use]
 pub fn block_sse(
     dsp: &Dsp,
-    pictures: (&Picture, &Picture),
+    pictures: (&Source<'_>, &Picture),
     plane: PlaneIndex,
     (x, y, side): (usize, usize, usize),
 ) -> u64 {
@@ -22,16 +22,15 @@ pub fn block_sse(
 #[must_use]
 pub fn block_sse_rect(
     dsp: &Dsp,
-    (source, recon): (&Picture, &Picture),
+    (source, recon): (&Source<'_>, &Picture),
     plane: PlaneIndex,
     (x, y, w, h): (usize, usize, usize, usize),
 ) -> u64 {
     let size = BlockSize::new(w, h).expect("block sizes are kernel sizes");
-    let (source, recon) = (source.plane(plane).view(), recon.plane(plane).view());
-    let source = source
-        .sub_view(x, y, w, h)
-        .expect("block inside the picture");
+    let source = source.plane(plane).block(x, y, w, h);
     let recon = recon
+        .plane(plane)
+        .view()
         .sub_view(x, y, w, h)
         .expect("block inside the picture");
     u64::from(dsp.variance(size, &source, &recon).sse)

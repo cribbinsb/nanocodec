@@ -11,7 +11,7 @@
 //! candidate is ranked on the samples the codec reconstructs.
 
 use super::intra_choice::{Psy, dc_error};
-use super::measurer::{Measurer, n_variance};
+use super::measurer::{MeasureSetup, Measurer, n_variance};
 use super::ranking::holds;
 use super::{Choice, DecidedMode, DecisionScratch, PricingHint};
 use crate::backend::{CodecBackend, ReferenceChoice};
@@ -20,7 +20,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, PlaneViewMut};
+use nc_common::{Picture, PlaneViewMut, Source};
 use nc_dsp::{Dsp, Filter, Variance};
 
 /// One quarter-sample step, the second vector's refinement step.
@@ -37,6 +37,16 @@ fn compound_filter<B: CodecBackend>(backend: &B) -> Filter {
         .luma_filter()
         .filter(|filter| filter.has_compound())
         .unwrap_or(Filter::Av1)
+}
+
+/// The second reference's measurer setup: `refresh` and the row step only
+/// (no prediction energy: the psy term reads the primary's).
+fn rows_only<'a>(params: &DecisionParams, refresh: Option<&'a RefreshWindow>) -> MeasureSetup<'a> {
+    MeasureSetup {
+        refresh,
+        row_step: params.distortion_row_step,
+        ..MeasureSetup::default()
+    }
 }
 
 /// Grow `buffer` to hold at least `len` values.
@@ -118,7 +128,7 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     primary_reference: &Picture,
     secondary_reference: &Picture,
     (primary_mv, secondary_mv, include_dc): (Mv, Mv, bool),
@@ -136,12 +146,20 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
         ..
     } = scratch;
     let lambda = backend.lambda() * params.lambda_scale;
-    let primary_measurer = Measurer::new::<B>(dsp, source, primary_reference, block)
-        .with_refresh(refresh)
-        .with_prediction_energy_and_rows(params, source_moments);
-    let secondary_measurer = Measurer::new::<B>(dsp, source, secondary_reference, block)
-        .with_refresh(refresh)
-        .with_row_step(params.distortion_row_step);
+    let primary_measurer = Measurer::with_setup::<B>(
+        dsp,
+        source,
+        primary_reference,
+        block,
+        MeasureSetup::of(params, refresh, source_moments),
+    );
+    let secondary_measurer = Measurer::with_setup::<B>(
+        dsp,
+        source,
+        secondary_reference,
+        block,
+        rows_only(params, refresh),
+    );
     let (w, h) = primary_measurer.extent();
     let area = w * h;
     reserve(compound_a, area);
@@ -191,7 +209,7 @@ pub(crate) fn choose_primary_pair<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     reference: &Picture,
     (first_mv, include_dc): (Mv, bool),
     scratch: &mut DecisionScratch,
@@ -210,9 +228,13 @@ pub(crate) fn choose_primary_pair<B: CodecBackend>(
     } = scratch;
     second_vector_seeds(backend, block, first_mv, candidates);
     let lambda = backend.lambda() * params.lambda_scale;
-    let measurer = Measurer::new::<B>(dsp, source, reference, block)
-        .with_refresh(refresh)
-        .with_prediction_energy_and_rows(params, source_moments);
+    let measurer = Measurer::with_setup::<B>(
+        dsp,
+        source,
+        reference,
+        block,
+        MeasureSetup::of(params, refresh, source_moments),
+    );
     let (w, h) = measurer.extent();
     let area = w * h;
     reserve(compound_a, area);
@@ -341,7 +363,7 @@ pub(crate) fn choose_pair_merge<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
+    source: &Source<'_>,
     (primary_reference, secondary_reference): (&Picture, Option<&Picture>),
     single_mv: Mv,
     scratch: &mut DecisionScratch,
@@ -361,13 +383,15 @@ pub(crate) fn choose_pair_merge<B: CodecBackend>(
         return None;
     }
     let lambda = backend.lambda() * params.lambda_scale;
-    let first = Measurer::new::<B>(dsp, source, primary_reference, block)
-        .with_refresh(refresh)
-        .with_prediction_energy_and_rows(params, source_moments);
+    let first = Measurer::with_setup::<B>(
+        dsp,
+        source,
+        primary_reference,
+        block,
+        MeasureSetup::of(params, refresh, source_moments),
+    );
     let secondary = secondary_reference.map(|reference| {
-        Measurer::new::<B>(dsp, source, reference, block)
-            .with_refresh(refresh)
-            .with_row_step(params.distortion_row_step)
+        Measurer::with_setup::<B>(dsp, source, reference, block, rows_only(params, refresh))
     });
     let (w, h) = first.extent();
     let area = w * h;

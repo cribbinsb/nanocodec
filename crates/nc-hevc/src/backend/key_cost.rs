@@ -13,11 +13,12 @@
 //! candidate-list code. This is the HEVC form of the AV1 backend's leaf
 //! cost (SVT-AV1's I-frame "light PD0 with a transform").
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{PlaneIndex, PlaneView, Source, SourcePlane};
 use nc_dsp::{BlockSize, HevcTransform};
 use nc_encoder::{Block, PsyRd, ac_magnitude};
 
-use super::{HevcBackend, Scratch, transform_units};
+use super::residual::transform_units;
+use super::{HevcBackend, Scratch};
 use crate::headers::LOG2_MIN_CB;
 use crate::predict::{self, ModeCode};
 use crate::scan::{ScanKind, coded_sub_blocks};
@@ -39,7 +40,7 @@ impl HevcBackend {
     /// [`nc_encoder::CodecBackend::intra_leaf_cost`] of `block`: luma only.
     /// Chroma follows the luma partition and adds little to its choice;
     /// leaving it out cut planning instructions by about a third.
-    pub(super) fn key_leaf_cost(&self, source: &Picture, block: &Block) -> f32 {
+    pub(super) fn key_leaf_cost(&self, source: &Source<'_>, block: &Block) -> f32 {
         let part_bits = if block.log2_size() == LOG2_MIN_CB as u8 {
             self.bin_bits(self.contexts.part_mode, true)
         } else {
@@ -57,12 +58,10 @@ impl HevcBackend {
 
     /// Distortion and bits of one luma block (`(x, y, n)`, n ≥ 8) coded with
     /// a DC prediction from the source neighbours.
-    fn dc_luma_cost(&self, source: &Picture, (x, y, n): (usize, usize, usize)) -> (u64, f32) {
-        let src_plane = source.plane(PlaneIndex::Y).view();
-        let src = src_plane
-            .sub_view(x, y, n, n)
-            .expect("block inside the picture");
-        let dc = source_dc(&src_plane, x, y, n);
+    fn dc_luma_cost(&self, source: &Source<'_>, (x, y, n): (usize, usize, usize)) -> (u64, f32) {
+        let src_plane = source.plane(PlaneIndex::Y);
+        let src = src_plane.block(x, y, n, n);
+        let dc = source_dc(src_plane, x, y, n);
         let flat = [dc; crate::transform::MAX_COEFFS];
         let pred = PlaneView::new(&flat, n, n, n).expect("flat prediction");
         self.luma_transform_cost(&src, &pred, predict::DC)
@@ -229,16 +228,17 @@ pub(super) struct LumaCost {
 /// from its source neighbours: the mean of the row above and the column to
 /// the left, either side alone where the other is outside the picture, or
 /// mid-grey at the picture's corner.
-fn source_dc(plane: &PlaneView<'_>, x: usize, y: usize, side: usize) -> u8 {
+fn source_dc(plane: &SourcePlane<'_>, x: usize, y: usize, side: usize) -> u8 {
     let above = (y > 0).then(|| {
-        plane.row(y - 1)[x..x + side]
+        plane.block(x, y - 1, side, 1).row(0)[..side]
             .iter()
             .map(|&s| u32::from(s))
             .sum::<u32>()
     });
     let left = (x > 0).then(|| {
+        let column = plane.block(x - 1, y, 1, side);
         (0..side)
-            .map(|row| u32::from(plane.row(y + row)[x - 1]))
+            .map(|row| u32::from(column.row(row)[0]))
             .sum::<u32>()
     });
     let count = side as u32;

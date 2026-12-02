@@ -16,7 +16,7 @@
 //! Only square CUs are tried (rectangular leaves come only from
 //! `vvc.mtt`, off by default).
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::Block;
 
 use super::VvcBackend;
@@ -73,7 +73,7 @@ impl VvcBackend {
     }
 
     /// `CodecBackend::cu_trial_cost`: the price of the CU just coded.
-    pub(super) fn coded_cu_cost(&self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn coded_cu_cost(&self, block: &Block, source: &Source<'_>, recon: &Picture) -> f32 {
         debug_assert!(matches!(
             self.items.last(),
             Some(crate::syntax::Item::Leaf { .. })

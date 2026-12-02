@@ -23,10 +23,20 @@
 //!   against coding it, and a start pseudo-path makes any position the
 //!   block's last.
 //!
-//! The scalar search here is the reference of SIMD versions to come, which
-//! will keep the four paths in lanes.
+//! The scalar kernel here is the reference of the SIMD ones, which keep the
+//! four paths in lanes.
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
+mod lanes;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon;
 mod scalar;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128;
 
 pub use scalar::vvc_dep_quant_scalar;
 
@@ -152,22 +162,58 @@ pub struct VvcDqBlock<'a> {
 /// The search's working memory, kept between blocks.
 #[derive(Debug, Clone)]
 pub struct VvcDqScratch {
-    pub(crate) trellis: Vec<[Decision; 8]>,
+    pub(crate) trellis: Vec<[Step; 8]>,
     pub(crate) buffers: Vec<[u8; VVC_DQ_MAX_POSITIONS + VVC_DQ_MAX_GROUPS]>,
+    pub(crate) lanes: [lanes::Lanes; 3],
 }
 
 impl Default for VvcDqScratch {
     fn default() -> Self {
         Self {
-            trellis: vec![[Decision::SKIP_CHAIN[0]; 8]; VVC_DQ_MAX_POSITIONS]
+            trellis: vec![[Step::SKIP_CHAIN[0]; 8]; VVC_DQ_MAX_POSITIONS]
                 .into_iter()
                 .map(|mut row| {
-                    row[4..].copy_from_slice(&Decision::SKIP_CHAIN);
+                    row[4..].copy_from_slice(&Step::SKIP_CHAIN);
                     row
                 })
                 .collect(),
             buffers: vec![[0; VVC_DQ_MAX_POSITIONS + VVC_DQ_MAX_GROUPS]; 8],
+            lanes: [lanes::Lanes::DEAD; 3],
         }
+    }
+}
+
+/// Compact trellis entry stored per position and state: only the level and
+/// predecessor are read during backtracking (4 bytes, no padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub(crate) struct Step {
+    pub(crate) level: u16,
+    pub(crate) from: i8,
+    _pad: u8,
+}
+
+impl Step {
+    #[allow(
+        clippy::inline_always,
+        reason = "pack trellis entries inline in the inner loop"
+    )]
+    #[inline(always)]
+    pub(crate) const fn new(level: u16, from: i8) -> Self {
+        Self {
+            level,
+            from,
+            _pad: 0,
+        }
+    }
+
+    /// The entries a skipped group's positions read when tracing back: level
+    /// zero, the same path's skip chain.
+    pub(crate) const SKIP_CHAIN: [Self; 4] =
+        [Self::skip(0), Self::skip(1), Self::skip(2), Self::skip(3)];
+
+    const fn skip(path: i8) -> Self {
+        Self::new(0, SKIP + path)
     }
 }
 
@@ -187,16 +233,14 @@ impl Decision {
         level: 0,
         from: NONE,
     };
-    /// The entries a skipped group's positions read when tracing back: level
-    /// zero, the same path's skip chain.
-    pub(crate) const SKIP_CHAIN: [Self; 4] =
-        [Self::skip(0), Self::skip(1), Self::skip(2), Self::skip(3)];
-    const fn skip(path: i8) -> Self {
-        Self {
-            cost: i64::MAX >> 2,
-            level: 0,
-            from: SKIP + path,
-        }
+
+    #[allow(
+        clippy::inline_always,
+        reason = "pack trellis entries inline in the inner loop"
+    )]
+    #[inline(always)]
+    pub(crate) const fn step(self) -> Step {
+        Step::new(self.level, self.from)
     }
 }
 
@@ -250,9 +294,30 @@ fn scalar_kernel(
     vvc_dep_quant_scalar(block, rates, scratch, levels)
 }
 
-/// The search of `isa`: the scalar search on every ISA for now (a version
-/// with the four paths in SIMD lanes is in progress: docs/handoff/vvc.md
-/// "Intra tools").
-pub(crate) fn kernel(_isa: crate::Isa) -> DepQuantFn {
-    scalar_kernel
+/// The search of `isa`: the paths in lanes with its byte shuffle, or the
+/// scalar reference.
+pub(crate) fn kernel(isa: crate::Isa) -> DepQuantFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx2 | crate::Isa::Avx512 => avx2::search,
+        #[cfg(target_arch = "aarch64")]
+        crate::Isa::Neon => neon::search,
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        crate::Isa::Sve2 => neon::search,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        crate::Isa::Simd128 => simd128::search,
+        _ => scalar_kernel,
+    }
+}
+
+/// The lanes search with the portable shuffle: the checkasm reference of
+/// the ISA shuffles' search (it must match the scalar search too).
+#[must_use]
+pub fn vvc_dep_quant_lanes(
+    block: &VvcDqBlock<'_>,
+    rates: &VvcDqRates,
+    scratch: &mut VvcDqScratch,
+    levels: &mut [u16],
+) -> Option<i64> {
+    lanes::search::<lanes::Portable>(block, rates, scratch, levels)
 }

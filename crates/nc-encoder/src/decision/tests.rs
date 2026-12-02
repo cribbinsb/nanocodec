@@ -5,7 +5,7 @@ use crate::decision::finalists::FinalistList;
 use crate::decision::refine::QuarterSwitch;
 use crate::mv::MV_UNITS_PER_SAMPLE;
 use crate::threshold_control::Turn;
-use nc_common::PlaneIndex;
+use nc_common::{PlaneIndex, Source};
 
 #[test]
 fn an_added_winner_keeps_the_finalists_sorted() {
@@ -20,7 +20,7 @@ fn an_added_winner_keeps_the_finalists_sorted() {
     assert_eq!(mvs, [mv(1), mv(4), mv(2)]);
 }
 
-fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
+fn residual_variance(source: &Source<'_>, reference: &Picture, block: &Block, mv: Mv) -> u64 {
     n_variance::<RankingCacheBackend>(
         Measurer::new::<RankingCacheBackend>(&Dsp::new(), source, reference, block).measure(mv),
         block,
@@ -296,10 +296,15 @@ fn exact_shift_has_zero_residual_variance() {
     let source = picture_with(|r, c| (((r + 2) * 7 + (c + 3) * 13) % 251) as u8);
     let block = Block::square(8, 8, 3);
     assert_eq!(
-        residual_variance(&source, &reference, &block, Mv::from_full_pel(3, 2)),
+        residual_variance(
+            &Source::from(&source),
+            &reference,
+            &block,
+            Mv::from_full_pel(3, 2)
+        ),
         0
     );
-    assert!(residual_variance(&source, &reference, &block, Mv::ZERO) > 0);
+    assert!(residual_variance(&Source::from(&source), &reference, &block, Mv::ZERO) > 0);
 }
 
 #[test]
@@ -307,7 +312,12 @@ fn out_of_picture_references_are_clamped() {
     let flat = picture_with(|_, _| 77);
     let block = Block::square(0, 0, 3);
     assert_eq!(
-        residual_variance(&flat, &flat, &block, Mv::from_full_pel(-40, -40)),
+        residual_variance(
+            &Source::from(&flat),
+            &flat,
+            &block,
+            Mv::from_full_pel(-40, -40)
+        ),
         0
     );
 }
@@ -350,7 +360,7 @@ impl CodecBackend for RankingCacheBackend {
         &mut self,
         _: &Block,
         _: &crate::backend::BlockDecision,
-        _: &Picture,
+        _: &nc_common::Source<'_>,
         _: Option<&Picture>,
         _: &mut Picture,
     ) {
@@ -366,6 +376,7 @@ fn cached_prediction_tracks_rate_weighted_winner_not_lowest_distortion() {
     let source = picture_with(|y, x| (((x + 1) * 13 + y * 7 + ((x + 1) ^ y) * 3) % 251) as u8);
     let dsp = Dsp::new();
     let block = Block::square(8, 8, 3);
+    let source = Source::from(&source);
     let measurer = Measurer::new::<RankingCacheBackend>(&dsp, &source, &reference, &block);
     assert_eq!(measurer.measure(Mv { x: 4, y: 0 }).sse, 0);
     let mut backend = RankingCacheBackend { saved: None };
@@ -378,7 +389,7 @@ fn cached_prediction_tracks_rate_weighted_winner_not_lowest_distortion() {
         Mv { x: 4, y: 0 },
         None,
         &mut DecisionScratch::default(),
-        (None, false),
+        (None, false, None),
         &params,
         None,
     );

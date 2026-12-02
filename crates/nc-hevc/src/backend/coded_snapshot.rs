@@ -21,11 +21,14 @@
 //! own syntax at the slice's initial context states (as every rate estimate
 //! of the backend's own trials).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use nc_encoder::trial_pixels::TrialPixels;
 
-use super::{EarlyMergeHint, HevcBackend, PredictorCache, plane_rect};
+use super::HevcBackend;
+use super::inter_coding::EarlyMergeHint;
+use super::references::PredictorCache;
+use super::residual::plane_rect;
 use crate::cabac::BinSink;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Cell;
@@ -173,7 +176,7 @@ impl HevcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f32 {
         self.coded_parts(block, first, source, recon).cost()
@@ -254,7 +257,7 @@ impl HevcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let mut contexts = self.contexts.clone();

@@ -44,7 +44,7 @@
 //! and happens later, against reconstructed references. Live camera input
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
-use nc_common::{Plane, PlaneView};
+use nc_common::{Plane, PlaneView, SourcePlane};
 use nc_dsp::{
     BlockSize, Dsp, GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows,
     prefetch_block,
@@ -58,6 +58,10 @@ use crate::linear_threshold::{LinearThreshold, noise_feature};
 use crate::link::DistanceRatio;
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
+
+mod quadrant;
+mod row_search;
+pub use row_search::{RowSearch, search, search_fetch};
 
 /// Superblock edge, luma samples.
 pub const SB: usize = 64;
@@ -140,6 +144,9 @@ pub struct SearchConfig {
     pub hme_level1_max_variance: f32,
     /// Extra full-pel positions for SBs with mixed motion.
     pub mixed_motion: bool,
+    /// Quadrants whose best SAD per pixel after the window is at least this
+    /// search their own vector (`quadrant.rs`); infinite: off.
+    pub quadrant_min_sad_per_pixel: f32,
     /// The full-pel window of a hierarchical SB centres on the previous
     /// frame's HME vector, rescaled to this frame's distance, instead of a
     /// new HME search (when that vector exists). A disposable-frame lever:
@@ -193,6 +200,7 @@ impl Default for SearchConfig {
             hme_level1: true,
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
+            quadrant_min_sad_per_pixel: f32::INFINITY,
             hme_from_seed: false,
             zero_sads: ZeroSads::Measured,
             gates: ZeroVectorGates::default(),
@@ -204,6 +212,18 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
+    /// Whether a superblock's search reads the frame-level values of this
+    /// frame's pre-analysis (the level-1 variance gate, the zero-gate
+    /// network's static share), which exist only once every row is
+    /// measured: the search then cannot run right behind pre-analysis
+    /// ([`RowSearch`]).
+    #[must_use]
+    pub fn reads_frame_preanalysis(&self) -> bool {
+        (self.hme_level1 && self.hme_level1_max_variance.is_finite())
+            || self.gate_net.record_inputs
+            || self.gate_net.network.is_some()
+    }
+
     /// This config with the windows clamped to the supported range.
     #[must_use]
     pub fn clamped(self) -> Self {
@@ -415,10 +435,12 @@ pub struct MotionFields {
 /// Everything the search reads.
 #[derive(Debug)]
 pub struct MotionInputs<'a> {
-    /// Full-resolution luma of the current frame (borders of at least
-    /// `SB - 1`, which an SB overhanging the picture's edge reads).
-    pub cur: &'a Plane,
-    /// Full-resolution luma of the previous frame (same borders).
+    /// Visible luma `(width, height)` of the frame being searched.
+    pub size: (usize, usize),
+    /// Full-resolution luma of the current frame (at least the SB row being
+    /// searched, extended to `SB`-aligned edges).
+    pub cur: SourcePlane<'a>,
+    /// Full-resolution luma of the previous frame (borders of at least `SB - 1`).
     pub prev: &'a Plane,
     /// Quarter-resolution luma of the current frame.
     pub cur_quarter: &'a Plane,
@@ -450,60 +472,11 @@ pub struct MotionInputs<'a> {
     pub noise_sigma: f32,
 }
 
-/// Search every SB of the frame.
-#[must_use]
-pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
-    let (width, height) = (inputs.cur.width(), inputs.cur.height());
-    let sb_cols = width.div_ceil(SB);
-    let sb_rows = height.div_ceil(SB);
-    let mut fields = Fields::new(width, height);
-    let mut sb_stats = Grid::filled(sb_cols, sb_rows, SbStats::default());
-    let mut hme = Grid::filled(sb_cols, sb_rows, Mv::ZERO);
-    let full = Level::new(inputs.cur, inputs.prev);
-    let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
-    let half = Level::new(inputs.cur_half, inputs.prev_half);
-    let level1 = level1_enabled(inputs);
-    for (sb_col, sb_row) in sb_stats.positions() {
-        let sb = SbSearchContext {
-            dsp,
-            inputs,
-            level1,
-            full: &full,
-            half: &half,
-            quarter: &quarter,
-            sb_col,
-            sb_row,
-            neighbours: fields.neighbour_vectors(sb_col, sb_row),
-            fields: &fields,
-            temporal: inputs.last_32x32.map_or([None; 4], |f| {
-                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
-                    f.blocks
-                        .try_get((2 * sb_col + dc) as isize, (2 * sb_row + dr) as isize)
-                        .map(|b| b.mv)
-                })
-            }),
-        };
-        let (stats, centre, grid_best) = sb.run(effort);
-        if sb_col + 1 < sb_cols {
-            full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
-        }
-        *sb_stats.get_mut(sb_col, sb_row) = stats;
-        *hme.get_mut(sb_col, sb_row) = centre;
-        fields.store(sb_col, sb_row, &grid_best);
-    }
-    let (field_8x8, aggregated) = fields.finish();
-    MotionFields {
-        sb: sb_stats,
-        hme,
-        field_8x8,
-        aggregated,
-    }
-}
-
 /// Whether this frame runs HME level 1: always when configured without a
 /// variance limit; otherwise only on frames whose mean 8x8 luma variance is
 /// below it (SVT M12 runs level 1 on low-variance frames only).
-fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
+#[must_use]
+pub fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
     let config = inputs.config;
     config.hme_level1
         && (config.hme_level1_max_variance.is_infinite()
@@ -513,13 +486,13 @@ fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
 /// A source plane, the reference plane it is matched against, and the
 /// reference's padded view (blocks are addressed by position + vector).
 struct Level<'a> {
-    cur: &'a Plane,
+    cur: SourcePlane<'a>,
     reference: PlaneView<'a>,
     border: (isize, isize),
 }
 
 impl<'a> Level<'a> {
-    fn new(cur: &'a Plane, prev: &'a Plane) -> Self {
+    fn new(cur: SourcePlane<'a>, prev: &'a Plane) -> Self {
         Self {
             cur,
             reference: prev.padded_view(),
@@ -527,10 +500,26 @@ impl<'a> Level<'a> {
         }
     }
 
+    /// A level whose current plane is a bordered `cur`: its size is the
+    /// plane's own (the HME block slides back inside it, `SbSearchContext::hme`),
+    /// and its samples reach into the border.
+    fn from_plane(cur: &'a Plane, prev: &'a Plane) -> Self {
+        let view = cur
+            .region(
+                0,
+                0,
+                cur.width() + cur.border_x(),
+                cur.height() + cur.border_y(),
+            )
+            .expect("bordered plane covers its extended size");
+        Self::new(
+            SourcePlane::from_area(view, (0, 0), cur.width(), cur.height()),
+            prev,
+        )
+    }
+
     fn source(&self, x: isize, y: isize, size: usize) -> PlaneView<'a> {
-        self.cur
-            .region(x, y, size, size)
-            .expect("block inside padded plane")
+        self.cur.block(x as usize, y as usize, size, size)
     }
 
     /// Hint the reference rows of the full-pel window of SB (`sb_col`,
@@ -1319,6 +1308,9 @@ impl SbSearchContext<'_, '_> {
         }
         self.evaluate_positions(src, &tried[..count], &visible, &mut best);
         positions += count as u32;
+        // Quadrants with their own motion (a mover over part of the SB).
+        positions +=
+            self.quadrant_search(src, centre, &visible, &mut best, &tried[..count], effort);
         // Mixed motion (the SB's blocks match much better on their own than
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
@@ -1409,6 +1401,7 @@ fn to_quarter(mv: Mv) -> Mv {
 }
 
 /// The frame's 8x8 field and aggregated fields, filled SB by SB.
+#[derive(Debug)]
 struct Fields {
     b8: Grid<MotionBlock>,
     agg: [Grid<AggregatedBlock>; 3],
@@ -1541,7 +1534,7 @@ mod tests {
             }
         }
         plane.extend_borders();
-        let level = Level::new(&plane, &plane);
+        let level = Level::from_plane(&plane, &plane);
         let mut block = [0u8; SB * SB];
         for (x, y) in [(0, 0), (64, 0), (128, 64), (96, 32)] {
             for mv in [(-130, -3), (40, 70), (-70, 100), (0, 0), (127, -128)] {

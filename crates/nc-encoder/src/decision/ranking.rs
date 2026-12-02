@@ -3,7 +3,6 @@
 
 use super::intra_choice::{Psy, ranking_distortion};
 use super::measurer::{FORBIDDEN_STATS, Measurer};
-use super::refine::seed_gate_threshold;
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::Mv;
 use crate::params::DecisionParams;
@@ -166,7 +165,7 @@ impl GateOutcomes {
         Self {
             subpel: seed_refined.then(|| GateOutcome {
                 value: start.1 / lambda_area,
-                threshold: seed_gate_threshold(area, params),
+                threshold: params.codec_subpel_seed_lambdas,
                 found: (new != search_mv).then_some(new),
             }),
             probe: (params.codec_fullpel_probe >= 0.5).then(|| GateOutcome {

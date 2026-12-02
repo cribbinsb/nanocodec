@@ -343,7 +343,7 @@ class ThreadSampler(threading.Thread):
 
 
 def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path],
-                 scratch: Path) -> dict:
+                 scratch: Path, wrap: list[str] | None = None) -> dict:
     """The job's one encode, with V7 and V8 measured around it (no hardware counters: D19). With
     `group` None the encoder is pinned by CPU affinity instead of a cpuset move: moving a
     process into a cgroup takes the kernel's cgroup migration lock, and 48 slots spawning at
@@ -351,7 +351,8 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
     V7 counts as wall time. The calling thread takes `cpu` only for the fork, so the child holds
     it from its first instruction (`taskset` left a window on the harness's CPU that V8 saw),
     and the sampler stays on the harness's CPU. V8 checks the confinement either way, from the
-    encoder's Cpus_allowed_list."""
+    encoder's Cpus_allowed_list. `wrap`: a command the encoder runs under (the PC's
+    instruction fast loop: `perf stat`, localscreen.py), untimed."""
     stream = paths["OUTPUT"]
     stream.unlink(missing_ok=True)
     stderr_path = scratch / "stderr.txt"
@@ -362,7 +363,7 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
         if harness is not None:
             os.sched_setaffinity(0, {cpu})  # this thread only, for the fork
         try:
-            proc = subprocess.Popen(concrete(job, paths), cwd=scratch,
+            proc = subprocess.Popen([*(wrap or []), *concrete(job, paths)], cwd=scratch,
                                     stdout=subprocess.DEVNULL, stderr=err, preexec_fn=move)
         finally:
             if harness is not None:
@@ -448,9 +449,11 @@ def take_coded_frames(stream: Path) -> list[int] | None:
 
 
 def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
-               checked: bool = True) -> dict:
+               checked: bool = True, wrap: list[str] | None = None) -> dict:
     """One job: input checks, the timed encode, its checks (unless a warm-up), then the
-    strip (V19)."""
+    strip (V19). `wrap`: timed_encode's (unchecked runs only)."""
+    if wrap and checked:
+        raise ValueError("a wrapped encode is never timed")
     clip = box["clips"] / f"{job['input']}.yuv"
     if clip.stat().st_size != job["w"] * job["h"] * 3 // 2 * job["frames"]:
         raise Refusal(f"V9: {clip.name} does not hold exactly {job['frames']} frames "
@@ -465,7 +468,7 @@ def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
     coded_frames_path(stream).unlink(missing_ok=True)
     rec = {"id": job["id"], "family": job["family"], "series": box["series"], "cpu": cpu,
            "binary_sha256": job_binary(job, box),
-           **timed_encode(job, cpu, group, paths, box["scratch"])}
+           **timed_encode(job, cpu, group, paths, box["scratch"], wrap)}
     coded = take_coded_frames(stream)
     if rec["status"] or not stream.exists() or not stream.stat().st_size:
         raise JobFailure(f"V9: {job['id']} exit {rec['status']}: {rec['stderr_head'][-300:]}")

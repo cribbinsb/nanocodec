@@ -34,7 +34,7 @@ fn controller_with(target: u64, overrides: &[(&str, f32)]) -> RateController {
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
-        crate::LayerParams::default().rate_control_ladder(1),
+        crate::LayerParams::default().rate_control_ladder(1, false),
     )
     .unwrap()
 }
@@ -49,7 +49,7 @@ fn controller_for(config: RateControlConfig) -> Result<RateController, RateContr
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&crate::ParamOverrides::default()),
-        crate::LayerParams::default().rate_control_ladder(1),
+        crate::LayerParams::default().rate_control_ladder(1, false),
     )
 }
 #[test]
@@ -639,7 +639,7 @@ fn the_first_key_gets_a_larger_budget_by_default() {
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::default(),
-        crate::LayerParams::default().rate_control_ladder(1),
+        crate::LayerParams::default().rate_control_ladder(1, false),
     )
     .unwrap();
     assert!((r.first_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
@@ -736,7 +736,7 @@ fn saturation_is_reported_instead_of_fake_padding_or_dropping() {
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::default(),
-        crate::LayerParams::default().rate_control_ladder(1),
+        crate::LayerParams::default().rate_control_ladder(1, false),
     )
     .unwrap();
     for i in 0..5 {
@@ -755,7 +755,7 @@ fn saturation_is_reported_instead_of_fake_padding_or_dropping() {
 #[test]
 fn layered_structure_gives_base_frames_finer_quantizers() {
     let mut r = controller(3_000_000);
-    r.ladder = crate::LayerParams::default().rate_control_ladder(3);
+    r.ladder = crate::LayerParams::default().rate_control_ladder(3, false);
     let structure = LayerPosition {
         layer: 0,
         layers: 3,
@@ -787,7 +787,7 @@ fn layered_structure_gives_base_frames_finer_quantizers() {
 #[test]
 fn a_layered_key_is_planned_against_its_mini_gops_mean_not_t0() {
     let mut r = controller(3_000_000);
-    r.ladder = crate::LayerParams::default().rate_control_ladder(3);
+    r.ladder = crate::LayerParams::default().rate_control_ladder(3, false);
     let structure = LayerPosition {
         layer: 0,
         layers: 3,
@@ -1324,7 +1324,7 @@ fn engine_controller(target: u64, overrides: &[(&str, f32)]) -> RateController {
         (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
-        crate::LayerParams::default().rate_control_ladder(1),
+        crate::LayerParams::default().rate_control_ladder(1, false),
     )
     .unwrap()
 }

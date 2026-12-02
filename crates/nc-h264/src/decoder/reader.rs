@@ -180,6 +180,19 @@ impl<'a> Reader<'a> {
         self.pos < self.stop_bit
     }
 
+    /// Check, once `more_rbsp_data()` is false, that the syntax ended at
+    /// the `rbsp_stop_one_bit` (§7.2, §7.3.2.10): a slice that read it, or
+    /// beyond, as data was truncated or corrupt.
+    pub fn rbsp_end(&self) -> Result<()> {
+        if self.pos == self.stop_bit {
+            Ok(())
+        } else {
+            Err(DecodeError::Malformed(
+                "slice data overlaps rbsp_stop_one_bit",
+            ))
+        }
+    }
+
     pub fn is_byte_aligned(&self) -> bool {
         self.pos.is_multiple_of(8)
     }

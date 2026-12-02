@@ -211,6 +211,48 @@ fn check_codec<B: CodecBackend>(codec: Codec, in_band: bool) {
     }
 }
 
+/// Bytes from the end of a packet cut at every position: its arithmetic
+/// coder's end, the stop bit and trailing bits live there.
+const CUT_TAIL: usize = 48;
+/// Cuts elsewhere in a packet.
+const CUT_STRIDE: usize = 13;
+
+/// A frame cut short at any byte is refused or decodes exactly the
+/// encoder's picture (`receive` checks it), never a different picture:
+/// every decoder checks that its entropy decoder ended at the coded end of
+/// the slice or tile (2026-12-02: the VVC decoder accepted a slice cut
+/// short whose zero-filled tail still reached the terminating bin).
+fn check_truncation<B: CodecBackend>(codec: Codec) {
+    let frames = stream::<B>(codec);
+    // The key frame and an inter frame.
+    for cut_frame in [0, 2] {
+        let len = frames[cut_frame].0.data.len();
+        let cuts = (0..len.saturating_sub(CUT_TAIL))
+            .step_by(CUT_STRIDE)
+            .chain(len.saturating_sub(CUT_TAIL)..len);
+        for end in cuts {
+            let mut receiver = Receiver::new(codec, true);
+            for frame in &frames[..cut_frame] {
+                receiver.receive(frame, &frame.0.data);
+            }
+            // `receive` fails the test on a picture that is not the
+            // encoder's; a refusal is fine.
+            let frame = &frames[cut_frame];
+            receiver.receive(frame, &frame.0.data[..end]);
+        }
+    }
+}
+
+#[test]
+fn truncated_frames_never_decode_differently() {
+    check_truncation::<nc_h264::H264Backend>(Codec::H264);
+    check_truncation::<nc_hevc::HevcBackend>(Codec::Hevc);
+    check_truncation::<nc_vvc::VvcBackend>(Codec::Vvc);
+    check_truncation::<nc_av1::Av1Backend>(Codec::Av1);
+    check_truncation::<nc_vp9::Vp9Backend>(Codec::Vp9);
+    check_truncation::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
 #[test]
 fn h264_outcomes() {
     check_codec::<nc_h264::H264Backend>(Codec::H264, true);

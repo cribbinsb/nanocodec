@@ -113,6 +113,12 @@ reader = "the Fixed QP views re-measured against x264 medium --tune psnr (result
 regen = "lens: 36 nceval.ctc local runs on the build box (~1 h); sample views: two aws_measure gap runs (~$1-3 each); timing: fixedqp_timing.py on c8a, c6a, c8g and the Jetson"
 
 [[keep]]
+path = "results/intra-gate-fit-2026-12-02"
+class = "durable"
+reader = "the revisit of the analysis intra table / possible-intra map (branch parked/intra-map, docs/handoff/parked-branches-2026-12-02.md): fit_gate.py records under analysis on the reconstruction (fit-recon/, 128 samples), their fit reports (fit-recon-report/) and the map ceiling (map-ceiling/)"
+regen = "fit-recon: tools/dev/fit_gate.py record on the build box at parked/intra-map, 128 encodes, ~6 min; map ceiling: map-ceiling/map_ceiling.py on the build box, 160 encodes, ~3 min"
+
+[[keep]]
 path = "results/decoder-speed-2026-11-23"
 class = "durable"
 reader = "docs/results/decoder-speed-2026-11-23 and wasm-yardstick-2026-11-23 (site decoder and browser tables): their input streams (streams/, streams2/: tools/dev/aws_decode_speed.py --streams) each session's raw outputs (session-*/, jetson*/: decoders.json, yardstick.json, platform notes, logs) and the measured PGO binaries with their build logs (builds/: f9483e0e = 0.6.0 + bench CLI, fcaa3395 = 0.4.0 + bench CLI)"
@@ -752,6 +758,11 @@ regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
 path = "clips/nn-excerpts"
 reader = "nceval.nndata generate: lossless FFV1 excerpts of raw pool clips, sent to the labelling boxes with --clip"
 regen = "nceval.nndata plan rewrites any missing excerpt from its raw clip (seconds each)"
+
+[[regenerable]]
+path = "clips/t1-*"
+reader = "nothing once its task ends: the t1-* agents' short raw extracts (e.g. t1-fast's 16-frame 720p nanocodec-wt1-720p.yuv of 2026-12-02)"
+regen = "seconds: cut again from the source video"
 
 [[regenerable]]
 path = "worktrees/nn-labels/remote-out"

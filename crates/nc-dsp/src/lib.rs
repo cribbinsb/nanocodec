@@ -94,7 +94,7 @@ mod vvc_dep_quant;
 pub use vvc_dep_quant::{
     VVC_DQ_BIT, VVC_DQ_GROUP, VVC_DQ_LEVEL_CONTEXTS, VVC_DQ_MAX_GROUPS, VVC_DQ_MAX_POSITIONS,
     VVC_DQ_RICE_VALUES, VVC_DQ_SIG_CONTEXTS, VvcDqBlock, VvcDqKind, VvcDqPosition, VvcDqRates,
-    VvcDqScratch, vvc_dep_quant_scalar, vvc_dq_remainder_bits,
+    VvcDqScratch, vvc_dep_quant_lanes, vvc_dep_quant_scalar, vvc_dq_remainder_bits,
 };
 mod vp9_intra;
 #[allow(unsafe_code)]

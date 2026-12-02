@@ -150,7 +150,6 @@ impl ThresholdControl {
         }
         if let Some(scale) = self.adapted(role, Tool::Subpel) {
             decision.codec_subpel_seed_lambdas *= scale;
-            decision.codec_subpel_seed_lambdas_large *= scale;
         }
         if let Some(scale) = self.adapted(role, Tool::Probe) {
             decision.codec_fullpel_probe_min_lambdas *= scale;

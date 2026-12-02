@@ -146,7 +146,7 @@ fn run(path: &str, width: usize, height: usize, frames: usize) -> Result<(), Str
         let maps: Vec<_> = trackers
             .iter_mut()
             .zip(CONFIGS)
-            .map(|(t, c)| t.update(&pre, c))
+            .map(|(t, c)| t.update(&pre, c, 0.))
             .collect();
         if history.len() == HORIZON {
             let oracle: Vec<bool> = (0..whole_rows)

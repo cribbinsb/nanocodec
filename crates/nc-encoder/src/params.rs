@@ -326,6 +326,15 @@ param_group! {
             "rate control: T0 step fraction of the top layer's in two-layer mini-GOPs (L1T2, alone or inside an adaptive 3-layer stream)",
         cbr_middle_step_ratio: 0.70, [0.1, 1.0],
             "rate control: T1 step fraction of the top layer's in 3-layer structures",
+        // The QP cadence on the base layer of fixed structures
+        // (`qp_cadence::LayerLadder::base_cadence`; docs/handoff/hierarchical-p.md
+        // "Layered rate control fixes"). Forced L1T2 vs flat, H.264 CBR, 6 clips x
+        // 2 rates: medium -0.4 -> -3.7 %, veryfast -0.35 -> -3.5 %, every clip
+        // better. Adaptive structures (`layers.adaptive`) keep it off: their gates
+        // keep the still scenes where it pays flat, and the local screens were
+        // neutral (H.264 medium -0.23 [ub -0.02], veryfast +0.35 [+0.06, +0.64]).
+        base_cadence: 1.0, [0.0, 1.0],
+            "rate control, fixed temporal structures (`layers.adaptive` off): share of the flat QP cadence's offsets (`rate.cadence_*`, at the frame's distance from the key) the base layer (T0) takes on top of the ladder (0 = none): higher refines inherited content less often but finer, as flat streams do",
         // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
         // VMAF, HEVC -6.9% / -10.9%, AV1 -5.3% / -2.2%
         // (docs/handoff/hierarchical-p.md); only read with --temporal-layers > 1.

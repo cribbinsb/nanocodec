@@ -312,13 +312,6 @@ param_group! {
             "in-frame rate control: bits-versus-step slope that turns a projected overshoot into QP units: higher steers more gently",
         in_frame_history: 0.5, [0.0, 1.0],
             "in-frame rate control: weight of the last frame's actual bits per superblock against the analysis' complexity per superblock in the prediction",
-        in_frame_windback: 0.0, [0.0, 4.0],
-            "in-frame rate control, with `rate.in_frame`: a superblock that takes the projected frame past this multiple of the aim is undone and coded again at the raised offset (0 = never; backends with node trials)",
-        /// Off: a key is a planned loan the key cap sizes near its room. With
-        /// keys watched, the first screens (AV1 fast, nceval.quick
-        /// 2026-11-23) had a 1/300 periodic-key pulse of +0.5..+0.7 dB.
-        in_frame_keys: 0.0, [0.0, 1.0],
-            "in-frame rate control and early re-codes watch key frames too (1 = on): off leaves keys to the whole-frame re-code",
         in_frame_proactive: 0.0, [0.0, 1.0],
             "in-frame rate control, with `rate.in_frame`: also predicts the frame's size from the last frame of its kind (bits per complexity per superblock) and starts the whole frame evenly coarser where it would pass the aim, superblocks correcting it by at most `rate.in_frame_correct_qp` (1 = on)",
         in_frame_correct_qp: 2.0, [0.0, 12.0],
