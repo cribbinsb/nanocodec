@@ -352,3 +352,66 @@ Remaining, not started (estimated cycles at four encodes at once):
   needs the whole-frame readers (hold, still map, reuse/AQ offsets, RC
   complexity) moved to a sample, and the pipelining results above say it
   will not pay.
+
+## Per-macroblock working set: resolution sweep (mb-cache agent, 2026-12-02)
+
+Owner's design: H.264 veryfast with a per-macroblock working set that fits
+L2 (target 256 KiB, stretch 128): the input MB, a fixed-range reference
+window sliding along the MB row, the reconstruction MB plus the neighbour
+context the next MBs need, and small coder state; deblocking one MB row
+behind. Disposable (top-layer) frames first, then T0.
+
+Method: H.264 veryfast at 883ba67ce, `layers.count=2`, 60 frames, CBR at
+720p's 400 kbps bits per pixel (25, 100, 225, 400, 900 kbps), centre crops
+of `crowd_pp22_189_1080p` (crops, not downscales, so detail per pixel is the
+same at every size; downscales changed instructions per pixel by up to
+19 %). Counters per frame, read between frames through a measurement-only
+frame hook (worktree `mb-cache`, `mbp/`, never landed): Jetson
+`jframe.py` (A78 cycles, L2D/L3D refills; 1 or 4 encodes at once on cores
+0-3), PC the same on timing core 14 (Zen 3 raw: 0x64/0x08 L2 demand misses,
+0x71/0x72 L2 prefetches, 0x44/0x08 DRAM fills), Mac `jframe_mac.py`
+(proc_pid_rusage cycles, `caffeinate -i`, RAM disk). Medians over every
+frame from the second on.
+
+Cycles per pixel, T0 / T1:
+
+| machine | 320x180 | 640x360 | 960x540 | 1280x720 | 1920x1080 |
+|---|---|---|---|---|---|
+| Jetson, 1 encode | 17.4 / 11.0 | 16.3 / 9.5 | 16.7 / 9.6 | 16.9 / 10.0 | 15.8 / 9.7 |
+| Jetson, 4 at once | 19.3 / 12.6 | 19.4 / 12.1 | 20.1 / 12.5 | 19.6 / 12.3 | 18.0 / 11.8 |
+| Jetson, 4 / 1 | 1.10 / 1.14 | 1.19 / 1.26 | 1.21 / 1.30 | 1.16 / 1.23 | 1.14 / 1.22 |
+| PC, 1 encode | 17.7 / 11.2 | 16.1 / 9.5 | 15.6 / 9.2 | 15.9 / 9.9 | 16.7 / 11.0 |
+| Mac M4, 1 encode | 11.5 / 7.4 | 9.9 / 5.7 | 9.7 / 5.4 | 9.2 / 5.3 | 8.6 / 5.1 |
+| Mac M4, 3 at once | 11.6 / 7.3 | 10.2 / 6.0 | 10.4 / 6.1 | 10.5 / 6.3 | 10.3 / 6.5 |
+| Mac, 3 / 1 | 1.01 / 0.98 | 1.03 / 1.04 | 1.08 / 1.12 | 1.15 / 1.20 | 1.20 / 1.28 |
+
+Refills per pixel, T0 / T1:
+
+| | 320x180 | 640x360 | 960x540 | 1280x720 | 1920x1080 |
+|---|---|---|---|---|---|
+| Jetson L2, 1 encode | 0.28 / 0.20 | 0.19 / 0.11 | 0.19 / 0.09 | 0.17 / 0.08 | 0.15 / 0.07 |
+| Jetson L3, 1 encode | 0.08 / 0.08 | 0.18 / 0.17 | 0.24 / 0.22 | 0.26 / 0.22 | 0.27 / 0.24 |
+| PC DRAM fills | 0.013 / 0.012 | 0.019 / 0.019 | 0.021 / 0.021 | 0.027 / 0.025 | 0.058 / 0.057 |
+
+Instructions per pixel fall slightly with size everywhere (T0 about 43 to
+37, T1 28 to 24).
+
+Reading:
+
+- No macroblock-level spill: alone, cycles per pixel are flat (Jetson) or
+  falling (Mac) from 360p up, and Jetson L2 refills per pixel are flat or
+  falling. Each MB's working set already fits a core's L2.
+- The spill is frame-wide. Jetson L3 refills per pixel go from 0.08 at
+  180p (the whole frame state fits the 2 MiB L3) to about 0.25 from 540p:
+  about 17 bytes per pixel of DRAM traffic on a T0 frame, roughly three
+  times one pass's need (source, reference window, recon written on T0).
+  The frame-wide passes (analysis pre-pass, per-block plan, coding,
+  frame-end measurement, reference update) each stream the frame again.
+- It costs under concurrency: 4 encodes on the Jetson +14 to 30 % cycles,
+  3 on the Mac up to +20 / +28 % at 1080p (shared 16 MiB L2), the PC alone
+  +20 % on T1 at 1080p with DRAM fills doubled (its L3 is shared with
+  other agents' work). Disposable T1 frames suffer more than T0 though
+  nothing of theirs is kept.
+- The target is therefore the 4-at-once penalty and the bytes per pixel,
+  not a resolution knee: T1 should cost input + reference-window traffic
+  only, T0 that plus the recon written once.
