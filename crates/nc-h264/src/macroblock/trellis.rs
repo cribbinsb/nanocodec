@@ -9,7 +9,7 @@ use crate::cabac::BitCounter;
 use crate::residual::BlockCat;
 use crate::residual::trellis::{BlockScale, RateModel, TrellisBlock, TrellisQuantizer};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 use nc_dsp::h264_blocks_of_8x8 as blocks_of_8x8;
 use nc_dsp::{Dsp, H264Quantizer};
 
@@ -260,7 +260,7 @@ fn trim_block(
 /// stay empty; the DC levels keep the plain quantiser.
 pub fn trellis_chroma_ac(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     (x, y): (usize, usize),
     quantizers: &MbQuantizers,

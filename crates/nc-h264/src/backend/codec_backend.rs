@@ -398,7 +398,6 @@ impl CodecBackend for H264Backend {
         recon: &mut Picture,
         test: StaticSkipTest,
     ) -> bool {
-        let source = nc_encoder::source_picture(source);
         let pos = (block.x, block.y);
         if test.within_noise || test.repeat {
             // The engine's noise skip tested the zero vector (a repeat frame
@@ -528,7 +527,6 @@ impl CodecBackend for H264Backend {
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        let source = nc_encoder::source_picture(source);
         Some(self.screen_intra(source, recon, block))
     }
 
@@ -539,7 +537,6 @@ impl CodecBackend for H264Backend {
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -688,7 +685,6 @@ impl CodecBackend for H264Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         debug_assert_eq!(block.log2_size(), MB_LOG2);
         let sub_vectors = self.sub_vectors.take();
         let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);

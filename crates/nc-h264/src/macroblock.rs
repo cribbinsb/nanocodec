@@ -11,7 +11,7 @@
 
 use crate::mc::McKernels;
 use crate::tables::chroma_qp;
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source, SourcePlane};
 use nc_dsp::{
     BlockSize, Dsp, H264Quantizer, H264Scaling, HadamardEdge, HadamardTile8x8, copy_square,
     copy_square_samples,
@@ -86,7 +86,7 @@ pub struct IntraModes {
 /// instructions (-0.44 %), streams identical.
 pub fn predict_intra(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     (x, y): (usize, usize),
     pred: &mut Prediction,
@@ -94,10 +94,7 @@ pub fn predict_intra(
 ) -> IntraModes {
     let avail = Availability::at(x, y);
     let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
-    let src_y = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, MB, MB)
-        .expect("macroblock inside the picture");
+    let src_y = source.plane(PlaneIndex::Y).block(x, y, MB, MB);
     let mut tiles = [HadamardTile8x8::default(); 4];
     dsp.hadamard_8x8_tiles(&src_y, &mut tiles);
     let mut plane = None;
@@ -128,12 +125,7 @@ pub fn predict_intra(
             luma_satd,
         };
     }
-    let src_chroma = planes.map(|p| {
-        source
-            .plane(p)
-            .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
-            .expect("macroblock inside the picture")
-    });
+    let src_chroma = planes.map(|p| source.plane(p).block(cx, cy, MB_CHROMA, MB_CHROMA));
     let chroma_tiles = src_chroma.map(|src| {
         let mut tile = [HadamardTile8x8::default()];
         dsp.hadamard_8x8_tiles(&src, &mut tile);
@@ -578,7 +570,7 @@ impl MbQuantizers {
 /// luma position `(x, y)` into `out`.
 pub fn transform_macroblock(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     x: usize,
     y: usize,
@@ -633,7 +625,7 @@ pub fn transform_macroblock(
 )]
 pub fn transform_luma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     luma: &[u8; MB * MB],
     (x, y): (usize, usize),
     (kind, retain_coefficients): (ResidualKind, bool),
@@ -765,7 +757,7 @@ pub enum IntraNxnLevels<'a> {
 /// other intra macroblock's.
 pub fn intra_nxn_residual(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     x: usize,
     y: usize,
@@ -814,7 +806,7 @@ pub fn intra_nxn_residual(
 /// omit their residual and are not transformed.
 fn transform_chroma(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     pred: &Prediction,
     (x, y): (usize, usize),
     kind: ResidualKind,
@@ -994,14 +986,12 @@ fn block_mut(plane: &mut Plane, pos: (usize, usize), n: usize) -> PlaneViewMut<'
 
 /// Source and prediction views of the requested macroblock region.
 fn residual_views<'a>(
-    source: &'a Plane,
+    source: &SourcePlane<'a>,
     pos: (usize, usize),
     pred: &'a [u8],
     size: usize,
 ) -> (PlaneView<'a>, PlaneView<'a>) {
-    let src = source
-        .region(pos.0 as isize, pos.1 as isize, size, size)
-        .expect("block inside the picture");
+    let src = source.block(pos.0, pos.1, size, size);
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
     (src, pred)
 }

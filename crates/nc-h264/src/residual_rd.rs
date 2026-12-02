@@ -21,7 +21,7 @@
 //! Pruning chroma too lost 1.1-1.7 dB of chroma PSNR (`static_cam22` CBR
 //! 262/523 kbps) for nothing in luma, and failed the first `J_real` screen.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 
 use crate::cabac::{BitCounter, MbPart};
@@ -74,10 +74,10 @@ pub fn prunable_quadrants(residual: &Residual, any_level: bool) -> u8 {
 /// The squared error the residual removes from each of `quadrants` of the
 /// macroblock at `(x, y)` (prediction SSE minus reconstruction SSE; `recon`
 /// holds the reconstruction with the residual); 0 for other quadrants.
-pub fn luma_gains<'a>(
+pub fn luma_gains(
     dsp: &Dsp,
-    source: &'a Picture,
-    recon: &'a Picture,
+    source: &Source<'_>,
+    recon: &Picture,
     pred: &Prediction,
     (x, y): (usize, usize),
     quadrants: u8,
@@ -88,25 +88,31 @@ pub fn luma_gains<'a>(
             return 0.0;
         }
         let (qx, qy) = ((b8 % 2) * QUADRANT, (b8 / 2) * QUADRANT);
-        let region = |plane: &'a Picture| -> PlaneView<'a> {
-            plane
-                .plane(PlaneIndex::Y)
-                .region((x + qx) as isize, (y + qy) as isize, QUADRANT, QUADRANT)
-                .expect("block inside the picture")
-        };
-        let src = region(source);
+        let (bx, by) = (x + qx, y + qy);
+        let src = source
+            .plane(PlaneIndex::Y)
+            .block(bx, by, QUADRANT, QUADRANT);
+        let recon = recon
+            .plane(PlaneIndex::Y)
+            .region(bx as isize, by as isize, QUADRANT, QUADRANT)
+            .expect("block inside the picture");
         let pred = PlaneView::new(&pred.luma[qy * MB + qx..], MB, QUADRANT, QUADRANT)
             .expect("prediction covers the quadrant");
         let before = dsp.variance(size_8, &src, &pred).sse;
-        let after = dsp.variance(size_8, &src, &region(recon)).sse;
+        let after = dsp.variance(size_8, &src, &recon).sse;
         before as f32 - after as f32
     })
 }
 
 /// The luma squared error of `recon` against `source` over the macroblock
 /// at `(x, y)`.
-pub fn luma_sse(dsp: &Dsp, source: &Picture, recon: &Picture, (x, y): (usize, usize)) -> f32 {
-    nc_encoder::block_sse(dsp, (source, recon), PlaneIndex::Y, (x, y, MB)) as f32
+pub fn luma_sse(dsp: &Dsp, source: &Source<'_>, recon: &Picture, (x, y): (usize, usize)) -> f32 {
+    nc_encoder::block_sse(
+        dsp,
+        (nc_encoder::source_picture(source), recon),
+        PlaneIndex::Y,
+        (x, y, MB),
+    ) as f32
 }
 
 /// The coded luma quadrants worth their bits at `lambda` (squared error

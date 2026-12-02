@@ -23,7 +23,7 @@ use crate::references::ReferenceTracker;
 use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
-use nc_common::{BitWriter, Picture};
+use nc_common::{BitWriter, Picture, Source};
 use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use residual::H264Trellis;
@@ -627,7 +627,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
+        (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
     ) -> (MbChoice, ResidualSkip, Option<Motion>) {

@@ -18,7 +18,7 @@ use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::luma_sse;
 use crate::skip_pred::LumaScreen;
 use crate::syntax::CodedMb;
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::{Block, IntraGate, Mv};
 
 /// The luma of an `I_NxN` macroblock as its trial coded it.
@@ -117,7 +117,7 @@ impl H264Backend {
     /// overwrites it when the macroblock is coded).
     fn choose_intra(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         (col, row): (usize, usize),
         pred: &mut Prediction,
@@ -244,7 +244,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         fallback: Option<Mv>,
-        (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
+        (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         pred: &mut Prediction,
     ) -> MbPlan {
         let position = Self::mb_index(block);
@@ -324,7 +324,7 @@ impl H264Backend {
     #[inline(never)]
     fn code_intra_4x4_mb(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         (col, row): (usize, usize),
         (rd, trellis): (bool, bool),
@@ -405,7 +405,7 @@ impl H264Backend {
     #[inline(never)]
     fn code_intra_8x8_mb(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         (col, row): (usize, usize),
         (rd, trellis): (bool, bool),
@@ -466,7 +466,7 @@ impl H264Backend {
     fn intra_16x16_rd_cost(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         modes: IntraModes,
         pred: &Prediction,
@@ -500,7 +500,7 @@ impl H264Backend {
     fn intra_nxn_rd_cost(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         modes: IntraModes,
         luma: NxnLuma<'_>,

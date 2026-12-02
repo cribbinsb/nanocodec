@@ -16,7 +16,7 @@ use crate::mc::MacroblockViews;
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::partition::{Motion, SplitSearch, choose_partition, mvd_bits};
 use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc};
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode, RdWalk, rd_refine_vector};
 
@@ -35,7 +35,7 @@ impl H264Backend {
     pub(super) fn inter_satd_cost(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         mv: Mv,
     ) -> f32 {
@@ -53,8 +53,7 @@ impl H264Backend {
         );
         let src = source
             .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, MB_SIZE, MB_SIZE)
-            .expect("macroblock inside the picture");
+            .block(block.x, block.y, MB_SIZE, MB_SIZE);
         let pred = PlaneView::new(&prediction.luma, MB_SIZE, MB_SIZE, MB_SIZE)
             .expect("buffer covers the block");
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
@@ -70,7 +69,7 @@ impl H264Backend {
     /// `sub_vectors` are the motion search's 8x8 vectors of the macroblock.
     pub(super) fn choose_inter(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         (x, y): (usize, usize),
         mv: Mv,
@@ -105,7 +104,7 @@ impl H264Backend {
     /// `zero16`.
     fn choose_predicted_inter(
         &mut self,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         (x, y): (usize, usize),
         (mv, sub_vectors): (Mv, Option<[Mv; 4]>),
         predicted: PredictedVectors,
@@ -182,7 +181,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         (choice, zero, alternative): (MbChoice, ResidualSkip, Option<Motion>),
-        (source, reference): (&Picture, Option<&Picture>),
+        (source, reference): (&Source<'_>, Option<&Picture>),
         pred: &mut Prediction,
         recon: &mut Picture,
     ) -> (MbChoice, ResidualSkip) {
@@ -218,7 +217,7 @@ impl H264Backend {
         block: &Block,
         (motion, zero): (Motion, ResidualSkip),
         alternative: Option<Motion>,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         pred: &mut Prediction,
         recon: &mut Picture,
         level: u8,
@@ -316,11 +315,10 @@ impl H264Backend {
     }
 
     /// The luma SATD of macroblock `block` predicted by `luma`.
-    fn luma_satd(&self, block: &Block, source: &Picture, luma: &[u8; MB_SIZE * MB_SIZE]) -> f32 {
+    fn luma_satd(&self, block: &Block, source: &Source<'_>, luma: &[u8; MB_SIZE * MB_SIZE]) -> f32 {
         let src = source
             .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, MB_SIZE, MB_SIZE)
-            .expect("macroblock inside the picture");
+            .block(block.x, block.y, MB_SIZE, MB_SIZE);
         let luma =
             PlaneView::new(luma, MB_SIZE, MB_SIZE, MB_SIZE).expect("buffer covers the block");
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
@@ -337,7 +335,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         (partition, mvs): Motion,
-        (source, reference): (&Picture, &Picture),
+        (source, reference): (&Source<'_>, &Picture),
         (trial, recon): (&mut Prediction, &mut Picture),
         satd_limit: f32,
     ) -> (f32, Option<f32>) {
@@ -433,7 +431,12 @@ impl H264Backend {
         &mut self,
         block: &Block,
         mv: Mv,
-        (views, source, reference, recon): (MacroblockViews<'_>, &Picture, &Picture, &mut Picture),
+        (views, source, reference, recon): (
+            MacroblockViews<'_>,
+            &Source<'_>,
+            &Picture,
+            &mut Picture,
+        ),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
     ) -> Option<(MbChoice, ResidualSkip, Option<Motion>)> {

@@ -18,7 +18,7 @@ use crate::mc::whole_sample_macroblock;
 use crate::partition::Motion;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
 use crate::syntax::{CodedMb, write_macroblock};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::Dsp;
 use nc_encoder::{Block, BlockDecision, Mv, PredictionMode, QuantParams};
 
@@ -93,7 +93,7 @@ impl H264Backend {
         &mut self,
         choice: &MbChoice,
         zero: ResidualSkip,
-        source: &Picture,
+        source: &Source<'_>,
         pred: &Prediction,
         (x, y): (usize, usize),
     ) {
@@ -171,7 +171,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         decision: BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
         sub_vectors: Option<[Mv; 4]>,
@@ -291,7 +291,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
+        (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
     ) -> Option<(MbChoice, ResidualSkip, Option<Motion>)> {
@@ -332,7 +332,12 @@ impl H264Backend {
     /// into the macroblock coder: inlining the search's setup there cost
     /// ~0.1% of host instructions in spills on every macroblock.
     #[inline]
-    pub(super) fn trellis_residual(&mut self, block: &Block, source: &Picture, pred: &Prediction) {
+    pub(super) fn trellis_residual(
+        &mut self,
+        block: &Block,
+        source: &Source<'_>,
+        pred: &Prediction,
+    ) {
         let slice = self.slice;
         let Some(trellis) = self.trellis.as_ref().filter(|t| t.serves(slice)) else {
             self.rate_trim_residual();
@@ -383,7 +388,7 @@ impl H264Backend {
     fn trellis_coded_residual(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         pred: &Prediction,
         luma: bool,
     ) {
@@ -460,7 +465,7 @@ impl H264Backend {
         block: &Block,
         motion: (MbPartition, [Mv; 4]),
         zero: ResidualSkip,
-        source: &Picture,
+        source: &Source<'_>,
         pred: &Prediction,
         recon: &mut Picture,
     ) {
@@ -486,7 +491,7 @@ impl H264Backend {
         block: &Block,
         (partition, mvs): (MbPartition, [Mv; 4]),
         zero: ResidualSkip,
-        source: &Picture,
+        source: &Source<'_>,
         pred: &Prediction,
         recon: &mut Picture,
     ) {
@@ -582,7 +587,7 @@ impl H264Backend {
         &mut self,
         block: &Block,
         (partition, mvs): (MbPartition, [Mv; 4]),
-        source: &Picture,
+        source: &Source<'_>,
         pred: &Prediction,
         recon: &mut Picture,
     ) -> bool {
@@ -675,12 +680,17 @@ impl H264Backend {
 /// `(x, y)`, luma and both 4:2:0 chroma blocks.
 pub(super) fn macroblock_sse(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     (x, y): (usize, usize),
 ) -> f32 {
     let chroma = |plane| {
-        nc_encoder::block_sse(dsp, (source, recon), plane, (x / 2, y / 2, MB_SIZE / 2)) as f32
+        nc_encoder::block_sse(
+            dsp,
+            (nc_encoder::source_picture(source), recon),
+            plane,
+            (x / 2, y / 2, MB_SIZE / 2),
+        ) as f32
     };
     luma_sse(dsp, source, recon, (x, y)) + chroma(PlaneIndex::U) + chroma(PlaneIndex::V)
 }
