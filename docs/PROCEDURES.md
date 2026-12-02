@@ -1341,6 +1341,21 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     VERDICT): it is a finding about the candidate. Whole-clip, not per-metric: BD-J stays the
     equal-thirds mean everywhere (a per-metric re-weighting would change the benchmark's BD
     rules, an owner decision).
+  - **Curves that do not overlap (2026-12-02, the same V14 rule):** when both arms' curves on
+    a clip window are whole but their quality ranges do not touch on a metric (bdj
+    `DisjointRanges`, e.g. H.264 veryfast, vc1k_android_indoor_slowmotion_darklight: the
+    candidate's lowest MS-SSIM 18.418 dB above the base's highest 18.374), there is no BD. The
+    benchmark's report neither extrapolates nor clamps: the family loses the clip
+    (`report.NoOverlap`, a `CurveRefusal`) and the clip leaves the common set. The screen,
+    whose base is the zero line, does the same: the window leaves the view for both arms,
+    counted in the same `out_of_view` record under the same 10 % limit, with its DIRECTION
+    (`kinds`: `candidate above` / `candidate below`, `mixed` when metrics disagree; `by_kind`
+    counts them) and both arms' mean coded rates in the reason. The summary prints each as
+    `DROPPED <clip>: CANDIDATE BETTER EVERYWHERE` or `CANDIDATE WORSE EVERYWHERE`: read it
+    before acting on the verdict (a dropped "worse everywhere" clip is a finding about the
+    candidate). A short curve on either side is still missing and retried.
+    `nceval.quick --resume RUN` re-judges a finished run with the rule without coding again:
+    encodes, instruction counts and scores already recorded are skipped.
   - **Key-frame-size changes** (`--key-size`, a change that makes key frames smaller): the
     owner's allowance, upper bound and chip means below +0.3.
   - **Unification moves** (`--unify`, owner 2026-11-30): a change whose purpose is one setting

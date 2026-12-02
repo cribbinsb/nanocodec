@@ -50,6 +50,9 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     base, the mean of the clip's windows) and dCPU (the log ratio of CPU-seconds, user +
     system, over the clip's ladder), both from the same timed encodes; k is the rung's front
     slope (`nceval.front_k`). NO VERDICT when any clip lacks its quality or its CPU on a chip.
+    A clip whose base curve breaks the rules, or whose two curves' quality ranges do not touch
+    on a metric, leaves the view for both arms (the report's V14 and common set), recorded
+    with its direction; over MAX_OUT_OF_VIEW_FRACTION of the draw out of view is NO VERDICT.
   - **Decision** (`nceval.adoption`): stage 1 codes adoption.STAGES[0] clips and stops a
     candidate whose chip-averaged mean score is not below 0; stage 2 codes the rest of the
     draw, and the candidate IMPROVES THE FRONT only when the one-sided 95 % upper bound of the
@@ -989,43 +992,78 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
 
 # --- the verdict ---------------------------------------------------------------------------
 
-#: The most of a draw the base's own curves may take out of view (`clip_quality`) before the
-#: screen gives NO VERDICT: beyond it the judged clips no longer stand for the draw's classes.
+#: The most of a draw that may leave the view (`clip_quality`: a base curve refused, or curves
+#: whose quality ranges do not touch) before the screen gives NO VERDICT: beyond it the judged
+#: clips no longer stand for the draw's classes.
 MAX_OUT_OF_VIEW_FRACTION = 0.10
 #: `verdict`'s `missing` key for a failure of the whole draw (not of one chip): never retried.
 DRAW = "draw"
 
+#: Why a window left the view (`clip_quality`), as the result JSON's `out_of_view.kinds` names
+#: it: the base's own curve refused, or curves whose quality ranges do not touch on a metric
+#: with the candidate's wholly above or wholly below the base's.
+BASE_REFUSED, CANDIDATE_ABOVE, CANDIDATE_BELOW = "base refused", "candidate above", "candidate below"
+#: A clip whose windows or metrics left the view for more than one of those reasons.
+MIXED = "mixed"
+#: `describe`'s words for each kind, so a human sees which way a dropped clip went.
+KIND_LABELS = {
+    BASE_REFUSED: "the base's own curve breaks the rules",
+    CANDIDATE_ABOVE: "CANDIDATE BETTER EVERYWHERE (its quality range lies wholly above the "
+                     "base's; see the rates)",
+    CANDIDATE_BELOW: "CANDIDATE WORSE EVERYWHERE (its quality range lies wholly below the "
+                     "base's; see the rates)",
+    MIXED: "MIXED (more than one reason; see each)"}
+DIRECTION_KIND = {bdj.TEST_ABOVE: CANDIDATE_ABOVE, bdj.TEST_BELOW: CANDIDATE_BELOW}
+
+
 def clip_quality(points: dict[str, dict], base: str, cand: str,
                  judged_window: int | None = None
-                 ) -> tuple[dict[str, float | str], dict[str, dict[str, dict[str, str]]]]:
+                 ) -> tuple[dict[str, float | str], dict[str, dict[str, dict]]]:
     """({clip: the candidate's BD-J log rate ratio against the base (the mean over its windows;
     with `judged_window`, that window's alone), or why it has none},
-    {clip: {window: {metric: why}}} for the windows out of view).
+    {clip: {window: {"kind": why it left, "metrics": {metric: why}}}} for the windows out of
+    view).
 
     The base is the anchor, so the benchmark's V14 rule applies (nceval.bdj.anchor_refusals): a
     window whose BASE curve breaks the rules on any metric leaves the view for both arms, and
     a clip all of whose windows left it is not judged (never counted as missing: the base's
-    own curve says nothing about the candidate, and coding it again would not change it)."""
+    own curve says nothing about the candidate, and coding it again would not change it).
+    So does a window where the two whole curves' quality ranges do not touch on a metric
+    (bdj.DisjointRanges): the report's family loses such a clip and it leaves the common set,
+    the only set two arms share; never extrapolated. Its kind says which way
+    (CANDIDATE_ABOVE / CANDIDATE_BELOW), with the arms' rates in the reason."""
     test, _ = report.curves(report.with_windows(points))
     per_window: dict[str, list[float]] = {}
     out: dict[str, float | str] = {}
-    out_of_view: dict[str, dict[str, dict[str, str]]] = {}
+    out_of_view: dict[str, dict[str, dict]] = {}
     for window in sorted(set(test.get(base, {})) | set(test.get(cand, {}))):
         if judged_window and not window.endswith(f"{report.WINDOW_SEP}{judged_window}"):
             continue
         clip = report.base_clip(window)
         b, c = test.get(base, {}).get(window, []), test.get(cand, {}).get(window, [])
+        whole = complete(b, c) and complete(c, b)
         refusals = bdj.anchor_refusals(report.bdj_curve(b), report.ENVELOPE, "base") \
-            if complete(b, c) else {}
+            if whole else {}
         if refusals:
-            out_of_view.setdefault(clip, {})[window] = refusals
+            out_of_view.setdefault(clip, {})[window] = {"kind": BASE_REFUSED,
+                                                        "metrics": refusals}
             continue
         try:
             if len(b) < bdj.MIN_POINTS or len(c) < bdj.MIN_POINTS:
                 raise report.CurveRefusal(f"{window}: {len(b)} base and {len(c)} candidate points")
-            bds = [report.clip_bd(c, b, metric).bd_rate_percent for metric in bdj.METRICS]
+            bds, disjoint = [], {}
+            for metric in bdj.METRICS:
+                try:
+                    bds.append(report.clip_bd(c, b, metric).bd_rate_percent)
+                except report.NoOverlap as why:
+                    if not whole:  # a failed encode or score: missing, retried
+                        raise
+                    disjoint[metric] = why
         except report.CurveRefusal as why:
             out[clip] = str(why)
+            continue
+        if disjoint:
+            out_of_view.setdefault(clip, {})[window] = no_overlap(disjoint, b, c)
             continue
         per_window.setdefault(clip, []).append(math.log1p(float(np.mean(bds)) / 100))
     for clip, logs in per_window.items():
@@ -1033,9 +1071,23 @@ def clip_quality(points: dict[str, dict], base: str, cand: str,
     return out, {c: w for c, w in out_of_view.items() if c not in out}
 
 
+def no_overlap(disjoint: dict[str, "report.NoOverlap"], base: list[dict],
+               cand: list[dict]) -> dict:
+    """A window's out-of-view entry for the metrics whose ranges do not touch: its kind (the
+    candidate above or below the base, MIXED when the metrics disagree) and each metric's
+    reason with the arms' mean coded rates, so "better everywhere" can be checked against the
+    bits it took."""
+    kinds = {DIRECTION_KIND.get(why.direction, MIXED) for why in disjoint.values()}
+    rates = [float(np.mean([rate for rate, _ in report.bdj_curve(arm)])) for arm in (cand, base)]
+    detail = (f"candidate {rates[0]:.0f} kbps against the base's {rates[1]:.0f} "
+              f"({100 * (rates[0] / rates[1] - 1):+.1f} %), mean over the ladder")
+    return {"kind": kinds.pop() if len(kinds) == 1 else MIXED,
+            "metrics": {metric: f"{why}; {detail}" for metric, why in disjoint.items()}}
+
+
 def complete(base: list[dict], cand: list[dict]) -> bool:
-    """Whether the base's curve on a window is whole: every rung the candidate coded, every
-    metric scored. Only a whole curve's refusal takes a window out of view; a short one is a
+    """Whether the `base` arm's curve on a window is whole: every rung the other arm (`cand`)
+    coded, every metric scored. Only whole curves take a window out of view; a short one is a
     failed encode or score, missing (and retried) as before."""
     curve = report.bdj_curve(base)
     return len(base) >= max(bdj.MIN_POINTS, len(cand)) and all(
@@ -1139,23 +1191,31 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
     return out
 
 
-def out_of_view_record(out_of_view: dict[str, dict[str, dict[str, str]]],
+def out_of_view_record(out_of_view: dict[str, dict[str, dict]],
                        planned_clips: list[str]) -> dict:
-    """The result JSON's record of the clips the base's curves took out of view: how many
-    clips and clip-metrics, each with its reason, and the fraction of the draw."""
+    """The result JSON's record of the clips out of view (`clip_quality`): how many clips and
+    clip-metrics, each clip's kind (which way a non-overlap went) and every reason, the clips
+    of each kind, and the fraction of the draw."""
     clips = sorted(c for c in out_of_view if c in planned_clips)
     metrics: dict[str, int] = {}
+    kinds: dict[str, str] = {}
     for clip in clips:
-        for refusals in out_of_view[clip].values():
-            for metric in refusals:
+        windows = out_of_view[clip].values()
+        for entry in windows:
+            for metric in entry["metrics"]:
                 metrics[metric] = metrics.get(metric, 0) + 1
+        found = {entry["kind"] for entry in windows}
+        kinds[clip] = found.pop() if len(found) == 1 else MIXED
+    by_kind = {kind: sum(k == kind for k in kinds.values()) for kind in sorted(set(kinds.values()))}
     fraction = len(clips) / len(planned_clips) if planned_clips else 0.0
+    counts = ", ".join(f"{n} {kind}" for kind, n in by_kind.items()) or "none"
     reason = (f"{len(clips)} of {len(planned_clips)} clips out of view ({100 * fraction:.0f} %, "
-              f"limit {100 * MAX_OUT_OF_VIEW_FRACTION:.0f} %): the base's curves break the "
-              f"rules there")
+              f"limit {100 * MAX_OUT_OF_VIEW_FRACTION:.0f} %): {counts}")
     return {"clips": len(clips), "planned": len(planned_clips), "fraction": fraction,
-            "limit": MAX_OUT_OF_VIEW_FRACTION, "clip_metrics": metrics, "reason": reason,
-            "why": {c: out_of_view[c] for c in clips}}
+            "limit": MAX_OUT_OF_VIEW_FRACTION, "clip_metrics": metrics, "kinds": kinds,
+            "by_kind": by_kind, "reason": reason,
+            "why": {c: {window: entry["metrics"] for window, entry in out_of_view[c].items()}
+                    for c in clips}}
 
 
 def instruction_terms(runs: dict[str, Path], points: dict[str, dict]) -> dict | None:
@@ -1216,10 +1276,13 @@ def describe(result: dict) -> str:
             lines.append(f"  {series} {clip}: missing ({why})")
     view = result.get("out_of_view")
     if view and view["clips"]:
-        lines.append(f"  out of view: {view['reason']}; clip-metrics {view['clip_metrics']}")
+        lines.append(f"  out of view, dropped for both arms: {view['reason']}; clip-metrics "
+                     f"{view['clip_metrics']}")
         for clip, windows in view["why"].items():
+            kind = view.get("kinds", {}).get(clip, BASE_REFUSED)
+            lines.append(f"    DROPPED {clip}: {KIND_LABELS.get(kind, kind)}")
             for name, refusals in windows.items():
-                lines.append(f"    {name}: {'; '.join(refusals.values())}")
+                lines.append(f"      {name}: {'; '.join(refusals.values())}")
     if result.get("key_report"):
         lines.append(longwindow.describe_key_report(result["key_report"]))
     return "\n".join(lines)

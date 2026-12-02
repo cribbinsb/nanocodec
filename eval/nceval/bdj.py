@@ -49,8 +49,18 @@ class CurveRefusal(NoBd):
     """A curve that breaks the rules (too few rising points, a quality fall)."""
 
 
+#: DisjointRanges.direction: where the test curve's quality range lies against the anchor's.
+TEST_ABOVE, TEST_BELOW = "above", "below"
+
+
 class DisjointRanges(NoBd):
-    """The two curves' quality ranges do not touch: nothing to integrate over."""
+    """The two curves' quality ranges do not touch: nothing to integrate over. `direction`
+    (TEST_ABOVE or TEST_BELOW) says on which side of the anchor's range the test's lies; never
+    extrapolated into a BD (section 9 integrates only over the range the curves share)."""
+
+    def __init__(self, message: str, direction: str | None = None):
+        super().__init__(message)
+        self.direction = direction
 
 
 def ms_ssim_db(value: float) -> float:
@@ -135,11 +145,11 @@ def bd(test: Curve, anchor: Curve, metric: str, use_envelope: bool = True) -> Bd
     if tq[0] >= aq[-1]:
         raise DisjointRanges(f"{metric}: ranges do not touch, the test curve lies above the "
                              f"anchor's (its lowest {tq[0]:.3f} against the anchor's highest "
-                             f"{aq[-1]:.3f})")
+                             f"{aq[-1]:.3f})", TEST_ABOVE)
     if tq[-1] <= aq[0]:
         raise DisjointRanges(f"{metric}: ranges do not touch, the test curve lies below the "
                              f"anchor's (its highest {tq[-1]:.3f} against the anchor's lowest "
-                             f"{aq[0]:.3f})")
+                             f"{aq[0]:.3f})", TEST_BELOW)
     return bd_rate(ar, aq, tr, tq, min_points=MIN_POINTS)
 
 

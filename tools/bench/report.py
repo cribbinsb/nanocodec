@@ -776,6 +776,16 @@ class CurveRefusal(ValueError):
     does not touch the zero line's): the family loses the clip, with this reason."""
 
 
+class NoOverlap(CurveRefusal):
+    """The family's quality range on a metric does not touch the zero line's (bdj.DisjointRanges):
+    the family loses the clip like any other refusal (V14: it leaves the common set, never
+    extrapolated or clamped); `direction` (bdj.TEST_ABOVE / TEST_BELOW) says which side."""
+
+    def __init__(self, message: str, direction: str | None = None):
+        super().__init__(message)
+        self.direction = direction
+
+
 #: BP-3.9 (owner, after seeing the first results): the monotone envelope. Before section 9's
 #: rules, a point is dropped when another point of the same encoder and clip has a lower or
 #: equal achieved rate and a higher or equal quality on the metric (more bits for less
@@ -820,6 +830,8 @@ def clip_bd(test: list[dict], zero: list[dict], metric: str) -> bdj.BdResult:
     label = test[0]["family"] if test else "curve"
     try:
         return bdj.bd(bdj_curve(test), bdj_curve(zero), metric, ENVELOPE)
+    except bdj.DisjointRanges as refusal:
+        raise NoOverlap(f"{label}: {refusal}", refusal.direction) from refusal
     except bdj.NoBd as refusal:
         raise CurveRefusal(f"{label}: {refusal}") from refusal
 

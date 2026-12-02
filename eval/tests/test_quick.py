@@ -126,6 +126,57 @@ def test_a_candidate_curve_the_rules_refuse_is_still_missing():
     assert result["out_of_view"]["clips"] == 0
 
 
+def shifted(points: dict, clip: str, gain_db: float) -> dict:
+    """`points` with the candidate's quality on `clip` raised by `gain_db` on every metric."""
+    out = {}
+    for pid, p in points.items():
+        if p["input"] == clip and p["family"] == CAND:
+            q = p["pooled"]["psnr_y"] + gain_db
+            p = {**p, "pooled": point(CAND, clip, p["rung"], q, p["cpu_s"])["pooled"]}
+        out[pid] = p
+    return out
+
+
+@pytest.mark.parametrize("gain_db, kind, label", [
+    (20.0, devscreen.CANDIDATE_ABOVE, "CANDIDATE BETTER EVERYWHERE"),
+    (-20.0, devscreen.CANDIDATE_BELOW, "CANDIDATE WORSE EVERYWHERE")])
+def test_curves_that_do_not_overlap_leave_the_view_with_their_direction(gain_db, kind, label):
+    """vc1k_android_indoor_slowmotion_darklight, H.264 veryfast (2026-12-02): the candidate's
+    MS-SSIM lay wholly above the base's, so BD had no common range and the whole screen gave NO
+    VERDICT. As the report's V14 (the family loses the clip, which leaves the common set), the
+    clip leaves the view for both arms, never extrapolated, recorded with its direction."""
+    clips = [f"c{i:02d}" for i in range(12)]
+    points = shifted(series(clips, gain_db=0.5), "c03", gain_db)
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, clips)
+    assert result["verdict"] == devscreen.FAST_BETTER and not result["missing"]
+    assert all(chip["clips"] == 11 for chip in result["chips"].values())
+    view = result["out_of_view"]
+    assert view["kinds"] == {"c03": kind} and view["by_kind"] == {kind: 1}
+    assert set(next(iter(view["why"]["c03"].values()))) == set(devscreen.bdj.METRICS)
+    assert kind in view["reason"]
+    text = devscreen.describe({**result, "codec": "h264", "preset": "veryfast", "params": [],
+                               "base_params": []})
+    assert f"DROPPED c03: {label}" in text and "kbps against the base's" in text
+    json.dumps(result)
+
+
+def test_non_overlap_counts_against_the_out_of_view_limit():
+    points = shifted(series(CLIPS, gain_db=0.5), "b", 20.0)
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT
+    assert "1 of 3 clips out of view" in result["missing"][devscreen.DRAW]["out of view"]
+
+
+def test_a_short_curve_that_does_not_overlap_is_still_missing():
+    """Only whole curves leave the view: a candidate missing a rung is a failed encode or
+    score, missing and retried, whichever way its remaining points lie."""
+    points = {pid: p for pid, p in shifted(series(CLIPS, gain_db=0.5), "b", 20.0).items()
+              if not (p["input"] == "b" and p["family"] == CAND and p["rung"] == 300)}
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
+    assert result["out_of_view"]["clips"] == 0
+
+
 def test_the_verdict_charges_k_times_the_cpu_of_the_same_encodes():
     better = series(CLIPS, gain_db=0.5, cpu_ratio=1.01)
     result = devscreen.verdict({"c8i": better, "c8g": better}, BASE, CAND, 0.4, CLIPS)
