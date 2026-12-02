@@ -62,7 +62,7 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     `--timed-fast-loop` times it instead (with `--local` on the timing cores, else the chips).
   - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
     scoring and decision with one series, `pc`, in place of the chips: every encode timed on
-    this PC's reserved timing cores, a matched subset's callgrind instruction counts checking
+    this PC's reserved timing cores, a matched subset's perf instruction counts checking
     the times (a gap gives localscreen.PAID_REQUIRED), no boxes and no spend.
 """
 
@@ -1486,7 +1486,7 @@ def add_local_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--timing-cpus", default=",".join(map(str, localscreen.TIMING_CPUS)),
                    help="--local: the timing CPUs, one encode at a time on each")
     p.add_argument("--instruction-workers", type=int, default=None,
-                   help="--local's matched subset: callgrind processes at once (default "
+                   help="--local's matched subset: counted encodes at once (default "
                         f"{localscreen.INSTRUCTION_WORKERS}); the instruction fast loop: "
                         f"encodes at once (default {localscreen.FAST_LOOP_WORKERS}, never on "
                         "a timing core)")

@@ -38,7 +38,9 @@ CPU is measured:
   - **Scratch:** under SCRATCH, one directory per process named by its PID, removed on exit
     (SIGTERM and SIGINT included) and by `sweep` once that process is gone.
   - **Instruction counts (`instructions`, beside the timing, on the general cores, niced):**
-    callgrind on a matched subset, the same jobs as the timed ones: the SUBSET_CLIPS clips of
+    the CPU's retired-instruction counter (`perf stat -e instructions:u`, native speed, run to
+    run within about 0.05 %; owner, 2026-12-02: callgrind's ~40x slowdown put 23 processes on
+    the PC) on a matched subset, the same jobs as the timed ones: the SUBSET_CLIPS clips of
     the run at the short window that sort first by the SHA-256 of their name (a draw nobody
     picks), each at its middle rung, base and candidate. Each count's stream is checked to be
     the timed encode's (determinism).
@@ -51,7 +53,7 @@ CPU is measured:
     timing. Every job is coded once, untimed, under `perf stat -e instructions:u` (the CPU's
     retired-instruction counter, native speed, run to run within about 0.05 %); the clip's
     dCPU is the log ratio of its candidate's and base's instructions summed over its ladder.
-    Count and stream come from the same process, so no callgrind cross-check is needed. It
+    Count and stream come from the same process, so no stream cross-check is needed. It
     runs `--workers` encodes at once on the general cores (never a timing core or its sibling,
     never under the host timing lock), so fast loops run beside each other and beside the
     adoption screens' timing. An encode without a count leaves its clip without CPU (no
@@ -72,7 +74,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -111,7 +112,7 @@ CLIP_POLL_S = 0.2
 CLIP_WAIT_S = 1800
 #: The stager's mark in the clip directory when it cannot stage: the encoder stops at once.
 STAGING_FAILED = "STAGING_FAILED"
-#: The instruction-count subset: clips per run (a stage), callgrind processes at once, their
+#: The instruction-count subset: clips per run (a stage), counted encodes at once, their
 #: niceness (the PC stays usable: general cores only, below interactive work).
 SUBSET_CLIPS = 3
 INSTRUCTION_WORKERS = 4
@@ -126,13 +127,13 @@ FAST_LOOP_UNTIMED = "fast loop: not timed; CPU = instructions (perf, user space)
 PERF_EVENT = "instructions:u"
 NICE = 10
 INSTRUCTIONS = "instructions.jsonl"
-COLLECTED = re.compile(r"Collected\s*:\s*(\d+)")
 #: The largest gap, in percentage points, between the subset's time and instruction changes
 #: that still counts as agreement. Quiet-core CPU time of one encode moves about 0.5-1 % run to
 #: run (docs/PROCEDURES.md "Instructions are exact run to run ... wall time ~1 % noise"), so
 #: the ratio of three paired encodes moves well under a point; a larger gap is the encoder's
 #: memory or branch behaviour changing, which the paid chips must judge (2026-12-01: VVC AMVR
-#: at medium counted +3.1 % in callgrind but timed +6.7 % on both chips).
+#: at medium counted +3.1 % in callgrind but timed +6.7 % on both chips; callgrind and perf
+#: count the same user-space instructions, 11.57 and 11.51 G for one H.264 encode).
 AGREEMENT_PCT = 2.0
 #: A rung's pair whose time ratio is further than this (log) from its unit's median pair is
 #: coded again, both sides, once (validation, 2026-12-01: one base encode of 150 frames took
@@ -573,22 +574,21 @@ def subset_pairs(jobs: list[dict], clips: int) -> list[tuple[dict, dict]]:
 
 
 def count_instructions(job: dict, clip: Path, work: Path) -> dict:
-    """One callgrind run of the job: its instruction count and its stream's SHA-256 (after the
-    same strip as the timed encode's, V19)."""
+    """One native run of the job under `perf_command`: its instruction count and its stream's
+    SHA-256 (after the same strip as the timed encode's, V19)."""
     work.mkdir(parents=True, exist_ok=True)
     stream = work / f"stream{Codec(job['codec']).bitstream_suffix}"
     paths = {"BIN": Path(job["binary_source"]).parent, "INPUT": clip, "OUTPUT": stream,
              "CFG": work}
     argv = box.concrete({**job, "argv": [job["binary_source"], *job["argv"][1:]]}, paths)
-    done = subprocess.run(["nice", "-n", str(NICE), "valgrind", "--tool=callgrind",
-                           f"--callgrind-out-file={work / 'callgrind.out'}", *argv],
+    counted = work / "perf.csv"
+    done = subprocess.run(["nice", "-n", str(NICE), *perf_command(counted), *argv],
                           cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    found = COLLECTED.findall(done.stderr)
-    if done.returncode or not found:
-        raise RuntimeError(f"{job['id']}: callgrind exit {done.returncode}: "
-                           f"{done.stderr[-300:]}")
+    if done.returncode:
+        raise RuntimeError(f"{job['id']}: exit {done.returncode}: {done.stderr[-300:]}")
     strip(stream, Codec(job["codec"]))
-    rec = {"id": job["id"], "instructions": int(found[-1]), "stream_sha256": box.sha256(stream)}
+    rec = {"id": job["id"], "instructions": read_perf(counted),
+           "stream_sha256": box.sha256(stream)}
     shutil.rmtree(work)
     return rec
 
@@ -605,10 +605,11 @@ def away_from_timing(cpus: tuple[int, ...] = TIMING_CPUS) -> set[int]:
 
 def instructions(run: Path, workers: int, clips: int) -> None:
     """The subset's counts, appended to the series' INSTRUCTIONS (a count already there is not
-    taken again). Callgrind runs on the CCD away from the timing cores: validation
-    (2026-12-01) saw quiet-core pair ratios spread 3 % (median) while eight callgrind processes
-    ran beside them on the shared L3 and memory, 0.7 % once they had finished."""
-    os.sched_setaffinity(0, away_from_timing())
+    taken again). The counted encodes run on the CCD away from the timing cores, never on a
+    RESERVED_CPUS one: validation (2026-12-01) saw quiet-core pair ratios spread 3 % (median)
+    while eight callgrind processes ran beside them on the shared L3 and memory, 0.7 % once
+    they had finished."""
+    os.sched_setaffinity(0, (away_from_timing() - RESERVED_CPUS) or away_from_timing())
     out = series_dir(run) / INSTRUCTIONS
     out.parent.mkdir(parents=True, exist_ok=True)
     have = {r["id"] for r in read_records(out) if "instructions" in r}
@@ -861,7 +862,7 @@ def main() -> None:
     e = sub.add_parser("encode", help="the run's timed encodes (inside host-timed.sh)")
     e.add_argument("run", type=Path)
     e.add_argument("--cpus", default=",".join(map(str, TIMING_CPUS)))
-    i = sub.add_parser("instructions", help="the matched subset's callgrind counts")
+    i = sub.add_parser("instructions", help="the matched subset's perf instruction counts")
     i.add_argument("run", type=Path)
     i.add_argument("--workers", type=int, default=INSTRUCTION_WORKERS)
     i.add_argument("--clips", type=int, default=SUBSET_CLIPS)

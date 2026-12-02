@@ -645,3 +645,25 @@ def test_the_instruction_fast_loop_is_the_default_and_never_uses_the_timing_core
     monkeypatch.setattr(localscreen, "away_from_timing", lambda: {14, 15, 30, 31, 3})
     assert localscreen.fast_loop_cpus(20) == [3]
     assert "host-timed" not in " ".join(localscreen.fastloop_command(Path("r"), 8))
+
+
+def test_the_local_screens_instruction_check_counts_with_perf_not_callgrind(tmp_path,
+                                                                             monkeypatch):
+    """Owner, 2026-12-02: callgrind's ~40x slowdown put 23 processes on the PC. The matched
+    subset's counts come from native encodes under the CPU's instruction counter."""
+    import localscreen
+    seen = []
+
+    def run(command, cwd, **_kw):
+        seen.append(command)
+        out = Path(command[command.index("-o") + 1])
+        out.write_text("1234,,instructions:u,1,100.00,,\n")
+        (cwd / "stream.ivf").write_bytes(b"s")
+        return argparse.Namespace(returncode=0, stderr="")
+    monkeypatch.setattr(localscreen.subprocess, "run", run)
+    monkeypatch.setattr(localscreen, "strip", lambda stream, codec: 0)
+    job = {"id": "j", "codec": "av1", "binary_source": "/bin/nanocodec",
+           "argv": ["{BIN}/nanocodec-x", "encode", "--input", "{INPUT}", "--output", "{OUTPUT}"]}
+    rec = localscreen.count_instructions(job, tmp_path / "c.yuv", tmp_path / "w")
+    assert rec["instructions"] == 1234 and rec["stream_sha256"]
+    assert "perf" in seen[0] and not any("valgrind" in a or "callgrind" in a for a in seen[0])

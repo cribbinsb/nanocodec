@@ -36,7 +36,7 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     `--local` on the timing cores, else on the paid chips).
   - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
     chips) runs the same draw, plan, scoring and rule with one series, `pc`: every encode timed
-    on this PC's reserved timing cores, scored on its GPU, and a matched subset's callgrind
+    on this PC's reserved timing cores, scored on its GPU, and a matched subset's perf
     instruction counts checking the times (`tools/bench/localscreen.py`); a gap between the two
     gives "NO VERDICT (paid screen required)". It costs nothing. SIMD kernels, ISA dispatch,
     memory-bound changes and milestone confirmations stay on the paid chips

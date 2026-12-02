@@ -1340,8 +1340,8 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     retired-instruction counter, user space; run to run within about 0.05 %), its stream
     scored on the GPU as before. A clip's dCPU is the log ratio of the candidate's and the
     base's instructions summed over its ladder, and the score is dJ + k dInstr. Count and
-    stream come from the same process, so no callgrind cross-check is needed (callgrind stays
-    in the local adoption screen's time check). `--instruction-workers N` encodes (default 8)
+    stream come from the same process, so no stream cross-check is needed. No screen runs
+    callgrind any more. `--instruction-workers N` encodes (default 8)
     run at once on the CCD away from the timing cores, never on CPUs 14, 15, 30 or 31 and
     never under `host-timed.sh`'s lock (`localscreen.py fastloop`); it needs
     `kernel.perf_event_paranoid` at most 2 (the PC's is 2). An encode without a count leaves
@@ -1368,7 +1368,7 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     Raw clips live on disk in one store, `work/localscreen/clips` (diskguard-checked; never
     /tmp, the agents' shared RAM tmpfs: 2026-12-01, killed screens' clips there hit its quota
     and every agent's shell failed with EDQUOT), staged outside the slice a few ahead and
-    shared by every arm and the callgrind workers through flock leases: the last holder
+    shared by every arm and the instruction counters through flock leases: the last holder
     removes a clip, a killed holder's lock goes with it, and `localscreen.sweep` (each local
     screen's start and the janitor) removes clips and PID-named scratch no live process
     holds. SIGTERM exits through the cleanup. After each clip, a rung whose base/candidate
@@ -1376,8 +1376,11 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     (the PC has no timing references to bracket a disturbed moment). dCPU per clip is the log
     ratio of these encodes' CPU-seconds over its ladder: actual quiet-core time, never
     instructions alone.
-  - **Instruction check:** callgrind (niced, 4 processes on the CCD that does not share the
-    timing cores' L3, beside the timing) on a matched subset: per stage, the 3 short-window
+  - **Instruction check:** the CPU's instruction counter (`perf stat -e instructions:u`,
+    native speed, within about 0.05 % run to run; owner, 2026-12-02: callgrind's ~40x slowdown
+    had 23 processes loading the PC), niced, 4 encodes at once on the CCD that does not share
+    the timing cores' L3 (never CPUs 14, 15, 30, 31), beside the timing, on a matched subset:
+    per stage, the 3 short-window
     clips first by the SHA-256 of their name, each at its middle rung, base and candidate;
     each count's stream must be the timed one. The median time and instruction changes of
     those pairs must agree within 2 points
