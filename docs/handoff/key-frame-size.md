@@ -1112,6 +1112,29 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   - Levers, not tried: calibrate the reuse term's expected distortion per codec (AV1's inter
     rounding leaves about 5x the uniform model's error), or price the refinement against the
     inter level instead of the risen frame quantizer for AV1 (`persist.reuse_level_price`).
+- **What AV1 codes on the refinement frame, and the cause (12-02, block dump in the test).**
+  - Nothing zeroes or skips the residual. The 13 static-superblock blocks (12 at 16x16, one
+    32x32) are all inter at about zero motion, not still-skipped, not split; luma eob 177-256
+    (mean 258 summed over the 32x32 at fast, 247 at medium); `drop_unprofitable_luma_residual`
+    drops nothing. Turning off `quant.rd_trim`, `av1.pre_tx_skip`, the 16x16 partial forward
+    transform, or raising `av1.inter_rounding_q7` to 64 does not lift the recovered quality (fast
+    39.13-39.69, medium 39.55 throughout). No fast-preset shortcut is the defect.
+  - **The planned depth is diluted by pooling.** Each static cell is planned at -12.5 QP, but the
+    engine pools the reuse offsets over AV1's 64x64 superblock by their mean
+    (`aq.rs::plan_reuse_only`), and cells without an offset count as 0: the moving column (8 of 64
+    cells) and the two top cell rows, which were not candidates on frame 17. The superblock gets
+    **-8.6 QP at fast (-7.0 at medium)**; `native_offset` turns that exactly into qindex 136 -> 67
+    (AC step 200 -> 74, ratio 0.370 = 2^(-8.6/6)). The delivered step is therefore about 1.8x
+    coarser than planned, which is the error (about 7 against the model's 1.3, 3.3x in squared
+    terms, the rest the frame quantizer's rise).
+  - H.264 pools over 16x16 (2x2 cells), so the dilution is small there; HEVC and VP9 also pass.
+    The same dilution applies at AV1 medium (-7.0 QP), whose shortfall is 0.45 dB, just inside
+    the test's 0.5.
+  - It is not only a test artefact: on real content any 64x64 superblock mixing refined still
+    cells with moving or unrefined cells gets the diluted mean. Levers: pool AV1's superblock by
+    the refined cells' offset (or their bit-weighted mean) rather than over every cell, or let a
+    pooled-away refinement count as not attempted so the cell is refined again.
+  - Not determined: why cell rows 0-1 were not candidates on frame 17.
 - AV1 medium, first-key cap 10 + C 12 (main 8e57aacf9): **DOES NOT IMPROVE**, 62 clips, mean
   +0.10, upper bound +0.30 (not below the +0.30 allowance); dJ +0.06 %, dCPU +0.23 %. First key
   x0.844 (share 0.39 -> 0.32). Run `20261202-105354-av1-medium-32289e92`.
