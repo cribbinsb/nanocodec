@@ -34,7 +34,9 @@ const TEXTURE_SCALE: f32 = 1.0;
 /// ([`crate::CodecBackend::try_static_skip`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StaticSkipTest {
-    /// The stillness detector (`nc_analysis::still`) marks the whole block.
+    /// The stillness detector (`nc_analysis::still`) marks the whole block,
+    /// or `decision.static_skip_static` asks the still-block test of every
+    /// offered block.
     pub still: bool,
     /// The block's zero-vector residual is within what the camera's noise
     /// explains (`decision.noise_skip`): the backend should accept it as a
