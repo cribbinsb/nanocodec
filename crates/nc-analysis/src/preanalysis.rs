@@ -450,12 +450,22 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
     if shape(cur) != shape(prev) || cur.blocks.cells().is_empty() {
         return false;
     }
-    let same = cur
-        .sampled_blocks()
-        .zip(prev.sampled_blocks())
-        .filter(|(x, y)| x.sum == y.sum && x.sum_sq_dev == y.sum_sq_dev)
-        .count();
-    same as f32 >= REPEAT_BLOCK_SHARE * cur.sampled_count() as f32
+    let count = cur.sampled_count();
+    let threshold = REPEAT_BLOCK_SHARE * count as f32;
+    let (mut same, mut seen) = (0usize, 0usize);
+    for (x, y) in cur.sampled_blocks().zip(prev.sampled_blocks()) {
+        seen += 1;
+        if x.sum == y.sum && x.sum_sq_dev == y.sum_sq_dev {
+            same += 1;
+        } else if ((same + count.saturating_sub(seen)) as f32) < threshold {
+            // Exact early exit: even if every block left matched, too few
+            // would. A moving picture leaves after about 2 % of its blocks
+            // (it ran whole on every frame: +0.7 % of H.264 medium's
+            // instructions, callgrind 2026-12-02).
+            return false;
+        }
+    }
+    same as f32 >= threshold
 }
 
 /// Analyse `cur` against `prev` (the previous source frame, if any).
