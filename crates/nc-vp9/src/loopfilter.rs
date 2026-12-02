@@ -12,6 +12,8 @@
 //! (the frame level without segmentation; reference/mode deltas are off);
 //! a block whose level is 0 filters none of its edges.
 
+use std::ops::Range;
+
 use nc_common::{Picture, Plane, PlaneIndex};
 use nc_dsp::{Vp9FilterLimits as Limits, Vp9FilterWidth as Width};
 
@@ -100,6 +102,11 @@ impl EdgeKey {
         self.0 & Self::INTERNAL != 0
     }
 
+    /// The key without its internal edge.
+    fn without_internal(self) -> Self {
+        Self(self.0 & !Self::INTERNAL)
+    }
+
     fn segment(self) -> usize {
         usize::from(self.0 >> Self::SEGMENT_SHIFT)
     }
@@ -145,6 +152,52 @@ fn unit_edges(
     UnitEdges {
         edge,
         internal: !skip_inter && tx == TxSize::Tx4 && !skip_border,
+    }
+}
+
+/// Plane 8x8 units from unit `u` of a superblock (mode-info unit `u << ss`
+/// of it) to the end of its block of `units` mode-info units: blocks are
+/// aligned to their size, so the offset inside the block is `(u << ss) %
+/// units`.
+fn block_span(u: usize, units: usize, ss: usize) -> usize {
+    let at = u << ss;
+    (at - at % units + units).div_ceil(1 << ss) - u
+}
+
+/// Set `keys[range]` (not empty) to `key` with one 64-bit blend: a slice
+/// `fill` of run-time length is a `memset` call, dearer than all the keys
+/// of a small block.
+fn fill_keys(keys: &mut [EdgeKey; MI_PER_SUPERBLOCK], range: Range<usize>, key: EdgeKey) {
+    const _: () = assert!(MI_PER_SUPERBLOCK == 8);
+    const EVERY_BYTE: u64 = 0x0101_0101_0101_0101;
+    debug_assert!(!range.is_empty() && range.end <= MI_PER_SUPERBLOCK);
+    let lanes = u64::from_le_bytes(keys.map(|key| key.0));
+    let mask = (u64::MAX >> (64 - 8 * range.len())) << (8 * range.start);
+    let lanes = (lanes & !mask) | ((u64::from(key.0) * EVERY_BYTE) & mask);
+    *keys = lanes.to_le_bytes().map(EdgeKey);
+}
+
+/// One block's inputs to its units' edge keys.
+struct Block<'a> {
+    info: &'a ModeInfo,
+    tx: TxSize,
+    /// The block's size in mode-info units.
+    units: usize,
+    segment: u8,
+}
+
+impl Block<'_> {
+    /// The key of the block's unit `c` along one direction (at mode-info
+    /// position `at` along it), `skip_border` as for [`unit_edges`].
+    fn key(&self, c: usize, at: usize, skip_border: bool) -> EdgeKey {
+        let edges = unit_edges(
+            self.info,
+            self.tx,
+            c,
+            at.is_multiple_of(self.units),
+            skip_border,
+        );
+        EdgeKey::new(edges, self.segment)
     }
 }
 
@@ -211,30 +264,56 @@ fn filter_superblock(
     // non-420 path) and keeps the empty key.
     let mut vertical = [[EdgeKey::default(); MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK];
     let mut horizontal = vertical;
+    // Keys are built per block, not per unit: a unit's vertical key depends
+    // on its block and column only, its horizontal key on its block and row
+    // (and the frame's last chroma column), so each block's keys are
+    // derived once per column and row and filled in. Exact; a static
+    // picture of large skipped blocks now derives a few keys per
+    // superblock instead of one pair per 8x8 unit.
     for i in 0..rows {
         let row = sb_row + (i << ss);
-        let skip_row = ss == 1 && row == grid.rows - 1;
-        for j in 0..cols {
+        let mut j = 0;
+        while j < cols {
             let col = sb_col + (j << ss);
             let info = grid.at(row, col);
-            let segment = info.segment_id;
-            if levels[usize::from(segment)] == 0 {
-                continue;
-            }
             let units = 1usize << (info.size_log2 - 3);
-            let tx = if ss == 0 {
-                info.tx_size
-            } else {
-                uv_tx_size(info.size_log2, info.tx_size)
-            };
-            let skip_col = ss == 1 && col == grid.cols - 1;
-            let column_edges = unit_edges(info, tx, j, col % units == 0, skip_col);
-            let mut row_edges = unit_edges(info, tx, i, row % units == 0, skip_row);
-            // The internal 4x4 edges of both directions follow the column
-            // rule of the source (`mask_4x4_int`), then the row border.
-            row_edges.internal = column_edges.internal && !skip_row;
-            vertical[j][i] = EdgeKey::new(column_edges, segment);
-            horizontal[i][j] = EdgeKey::new(row_edges, segment);
+            let width = block_span(j, units, ss).min(cols - j);
+            // The block's first unit row in this plane builds all its keys.
+            let first_row = row % units < 1 << ss;
+            let segment = info.segment_id;
+            if first_row && levels[usize::from(segment)] != 0 {
+                let height = block_span(i, units, ss).min(rows - i);
+                let block = Block {
+                    info,
+                    tx: if ss == 0 {
+                        info.tx_size
+                    } else {
+                        uv_tx_size(info.size_log2, info.tx_size)
+                    },
+                    units,
+                    segment,
+                };
+                for (jj, column) in vertical.iter_mut().enumerate().skip(j).take(width) {
+                    let col = sb_col + (jj << ss);
+                    let skip_col = ss == 1 && col == grid.cols - 1;
+                    let key = block.key(jj, col, skip_col);
+                    fill_keys(column, i..i + height, key);
+                }
+                for (ii, keys) in horizontal.iter_mut().enumerate().skip(i).take(height) {
+                    let row = sb_row + (ii << ss);
+                    let skip_row = ss == 1 && row == grid.rows - 1;
+                    // The internal 4x4 edges of both directions follow the
+                    // column rule of the source (`mask_4x4_int`), then the
+                    // row border.
+                    let key = block.key(ii, row, skip_row);
+                    fill_keys(keys, j..j + width, key);
+                    let last = j + width - 1;
+                    if ss == 1 && sb_col + (last << ss) == grid.cols - 1 {
+                        keys[last] = key.without_internal();
+                    }
+                }
+            }
+            j += width;
         }
     }
     let (x0, y0) = ((sb_col * MI_SIZE) >> ss, (sb_row * MI_SIZE) >> ss);

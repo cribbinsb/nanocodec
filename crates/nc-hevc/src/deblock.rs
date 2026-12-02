@@ -122,8 +122,10 @@ pub fn deblock_ctb_row(
     let rows = ctb_row * side..((ctb_row + 1) * side).min(grid.rows());
     for dir in [Direction::Vertical, Direction::Horizontal] {
         let strengths = EdgeStrengths::new(grid, dir, rows.clone());
-        if strengths.any_edge {
+        if strengths.edge_rows != 0 {
             filter_luma(dsp, recon, dir, &strengths, strength);
+        }
+        if strengths.any_chroma {
             filter_chroma(dsp, recon, dir, &strengths, strength);
         }
     }
@@ -143,10 +145,18 @@ struct EdgeStrengths {
     cols: usize,
     /// The grid rows covered.
     rows: Range<usize>,
-    /// Some piece has a nonzero strength. Mostly skipped pictures often
-    /// have none, so their filtering passes are skipped outright.
-    any_edge: bool,
+    /// Bit `r` set: band row `r` has a piece of nonzero strength. Mostly
+    /// skipped pictures often have none, so their filtering passes skip
+    /// the empty rows, or the whole band, without reading the strengths.
+    edge_rows: u64,
+    /// Some piece has [`CHROMA_BS`], the only strength filtering chroma
+    /// (intra edges only, so rare in inter pictures).
+    any_chroma: bool,
 }
+
+/// Grid rows of a CTB row, at most one bit each of [`EdgeStrengths::edge_rows`].
+const CTB_GRID_ROWS: usize = 1 << (LOG2_CTB as usize - EDGE_SPACING_LOG2);
+const _: () = assert!(CTB_GRID_ROWS <= u64::BITS as usize);
 
 impl EdgeStrengths {
     /// Most edge pieces lie inside one CU and one transform block (bS 0),
@@ -155,57 +165,46 @@ impl EdgeStrengths {
     /// nowhere else). Exact; HEVC Faster x86 instructions -0.2..-0.4%
     /// (callgrind, chart clips).
     fn new(grid: &Grid, dir: Direction, rows: Range<usize>) -> Self {
+        debug_assert!(rows.len() <= CTB_GRID_ROWS);
         let cols = grid.cols();
         let mut edges = Self {
             bs: vec![0u8; cols * rows.len()],
             qp: vec![0i8; cols * rows.len()],
             cols,
             rows: rows.clone(),
-            any_edge: false,
+            edge_rows: 0,
+            any_chroma: false,
         };
-        let mut any = 0;
-        match dir {
-            Direction::Vertical => {
-                for row in rows.clone() {
-                    let cells = grid.row(row);
-                    let row_base = (row - rows.start) * cols;
-                    for col in 1..cols {
-                        let (p, q) = (&cells[col - 1], &cells[col]);
-                        if p.cu != q.cu || p.tu != q.tu {
-                            any |= edges.set(row_base + col, p, q);
-                        }
+        let mut chroma = false;
+        for row in rows.clone() {
+            let r = row - rows.start;
+            let (bs, qp) = (
+                &mut edges.bs[r * cols..(r + 1) * cols],
+                &mut edges.qp[r * cols..(r + 1) * cols],
+            );
+            // Each piece's own cell `q` and the cell `p` across its edge;
+            // the picture's left column and top row have no piece.
+            let cells = grid.row(row);
+            let mut any = 0;
+            match dir {
+                Direction::Vertical => {
+                    for (pair, (bs, qp)) in cells.windows(2).zip(bs.iter_mut().zip(qp).skip(1)) {
+                        any |= set_piece(&pair[0], &pair[1], bs, qp);
                     }
                 }
-            }
-            Direction::Horizontal => {
-                for row in rows.start.max(1)..rows.end {
-                    let (above, below) = (grid.row(row - 1), grid.row(row));
-                    let row_base = (row - rows.start) * cols;
-                    for col in 0..cols {
-                        let (p, q) = (&above[col], &below[col]);
-                        if p.cu != q.cu || p.tu != q.tu {
-                            any |= edges.set(row_base + col, p, q);
-                        }
+                Direction::Horizontal if row > 0 => {
+                    let above = grid.row(row - 1);
+                    for ((p, q), (bs, qp)) in above.iter().zip(cells).zip(bs.iter_mut().zip(qp)) {
+                        any |= set_piece(p, q, bs, qp);
                     }
                 }
+                Direction::Horizontal => {}
             }
+            edges.edge_rows |= u64::from(any != 0) << r;
+            chroma |= any & CHROMA_BS != 0;
         }
-        edges.any_edge = any != 0;
+        edges.any_chroma = chroma;
         edges
-    }
-
-    /// Set the piece at `index` between cells `p` and `q`; returns its bS.
-    #[inline]
-    fn set(&mut self, index: usize, p: &Cell, q: &Cell) -> u8 {
-        if p.cu == q.cu && p.tu == q.tu {
-            return 0;
-        }
-        let bs = strength(p, q);
-        if bs != 0 {
-            self.bs[index] = bs;
-            self.qp[index] = ((i16::from(p.qp) + i16::from(q.qp) + 1) >> 1) as i8;
-        }
-        bs
     }
 
     /// `bS` of the edge piece of the cell containing luma sample `(x, y)`.
@@ -222,6 +221,22 @@ impl EdgeStrengths {
     fn index(&self, x: usize, y: usize) -> usize {
         (y / EDGE_SPACING - self.rows.start) * self.cols + x / EDGE_SPACING
     }
+}
+
+/// Set the piece between cells `p` and `q` (its `bs` and `qp` start at 0);
+/// returns its bS. Pieces inside one CU and one transform block are left
+/// without deriving a strength.
+#[inline]
+fn set_piece(p: &Cell, q: &Cell, bs: &mut u8, qp: &mut i8) -> u8 {
+    if p.cu == q.cu && p.tu == q.tu {
+        return 0;
+    }
+    let strength = strength(p, q);
+    if strength != 0 {
+        *bs = strength;
+        *qp = ((i16::from(p.qp) + i16::from(q.qp) + 1) >> 1) as i8;
+    }
+    strength
 }
 
 /// `bS` between the blocks containing `p0` and `q0` (§8.7.2.4).
@@ -285,6 +300,9 @@ fn filter_luma(
     let vertical = dir == Direction::Vertical;
     let mut runs = Vec::new();
     for row in bs.rows.clone() {
+        if bs.edge_rows >> (row - bs.rows.start) & 1 == 0 {
+            continue;
+        }
         runs.clear();
         let base = (row - bs.rows.start) * bs.cols;
         let range = base..base + bs.cols;
