@@ -14,7 +14,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxType;
 use crate::{coeff, transform};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Residual16};
 use nc_encoder::residual_quantises_to_zero;
 
@@ -233,7 +233,7 @@ impl Quantizer {
     )]
     pub(super) fn code(
         &mut self,
-        source: (&Picture, PlaneIndex, (usize, usize)),
+        source: (&Source<'_>, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
         (prediction, mut prediction_sse): (&PlaneView<'_>, Option<u32>),
         (levels, output): (&mut [i32], Output<'_, '_>),
@@ -250,11 +250,7 @@ impl Quantizer {
         let dequantizer = self.dequantizer(plane);
         let side = tx.width();
         let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
-        let source = picture
-            .plane(plane)
-            .view()
-            .sub_view(x, y, side, side)
-            .expect("transforms lie inside the picture");
+        let source = picture.plane(plane).block(x, y, side, side);
         let known = forward
             .as_ref()
             .map(|slot| *slot.state)

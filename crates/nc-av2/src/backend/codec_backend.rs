@@ -441,7 +441,6 @@ impl CodecBackend for Av2Backend {
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        let source = nc_encoder::source_picture(source);
         if !self.prices_final_candidates() {
             return None;
         }
@@ -461,7 +460,6 @@ impl CodecBackend for Av2Backend {
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         if !self.prices_final_candidates() {
             return None;
         }
@@ -539,7 +537,6 @@ impl CodecBackend for Av2Backend {
     }
 
     fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         let cost = self
             .coder()
             .intra_leaf_cost(source, (block.x, block.y), block.size())
@@ -732,7 +729,6 @@ impl CodecBackend for Av2Backend {
     }
 
     fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
-        let source = nc_encoder::source_picture(source);
         self.coder().node_trial_cost(source, recon)
     }
 
@@ -741,7 +737,6 @@ impl CodecBackend for Av2Backend {
         source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
-        let source = nc_encoder::source_picture(source);
         Some(self.coder().node_trial_parts(source, recon))
     }
 
@@ -778,7 +773,6 @@ impl CodecBackend for Av2Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         let coder = self.coder();
         coder.set_block_offset(decision.qp_offset);
         coder.select_reference(decision.reference.single_index());
@@ -799,7 +793,6 @@ impl CodecBackend for Av2Backend {
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
     fn filter_frame(&mut self, source: &nc_common::Source<'_>, recon: &mut Picture) {
-        let source = nc_encoder::source_picture(source);
         let delta = self.params.deblock_delta.round() as i8;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
@@ -849,7 +842,8 @@ impl CodecBackend for Av2Backend {
             }
         };
         if measures_ratio && self.qindex != 0 {
-            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+            self.frame_chroma_error_ratio =
+                nc_encoder::plane_error_ratio(&self.dsp, nc_encoder::source_picture(source), recon);
         }
     }
 

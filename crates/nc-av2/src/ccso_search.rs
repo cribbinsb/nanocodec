@@ -14,7 +14,7 @@
 //! whose gain does not pay for itself are switched off, and the offsets are
 //! derived again from the units left on.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::ccso::{CcsoParams, CcsoSource, PlaneFilter, UNIT, UnitFlags, neighbour_pair};
 
@@ -64,7 +64,7 @@ type UnitSums = Vec<[ClassSum; CLASSES]>;
 /// in luma units: chroma's weighed by `chroma_weight`), or none when no
 /// candidate pays for its syntax.
 pub(crate) fn choose(
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     deblocked: &CcsoSource,
     flags: &mut UnitFlags,
@@ -165,7 +165,7 @@ fn code_bits(code: u8) -> u32 {
 /// and the reconstruction error are in registers.
 #[inline(never)]
 fn class_sums(
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     deblocked: &CcsoSource,
     plane: PlaneIndex,
@@ -185,7 +185,7 @@ fn class_sums(
     });
     let shift = usize::from(plane != PlaneIndex::Y);
     let unit_width = UNIT >> shift;
-    let source = source.plane(plane).view();
+    let source = source.plane(plane);
     let recon = recon.plane(plane).view();
     let width = source.width().min(recon.width());
     let height = source.height().min(recon.height());
@@ -197,6 +197,7 @@ fn class_sums(
         if x >= right {
             continue;
         }
+        let unit_source = source.block(x, y, right - x, bottom - y);
         let mut unit_sums = [[0_u64; 16]; CANDIDATES.len()];
         let luma_len = (right - x) << shift;
         let lx = luma_x as isize;
@@ -206,7 +207,7 @@ fn class_sums(
             let center = span((0, 0));
             let [above, below] = neighbour_pair(0).map(span);
             let [left, rightward] = neighbour_pair(1).map(span);
-            let original = &source.row(row)[x..right];
+            let original = unit_source.row(row - y);
             let rebuilt = &recon.row(row)[x..right];
             for (sample, (&source, &recon)) in original.iter().zip(rebuilt).enumerate() {
                 let at = sample << shift;

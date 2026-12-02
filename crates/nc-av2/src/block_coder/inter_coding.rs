@@ -18,7 +18,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxType;
 use crate::{coeff, motion, mv_refs, tx_partition};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{PlaneIndex, Source};
 
 impl BlockCoder {
     /// Quantize and reconstruct the luma residual of one inter layout.
@@ -27,7 +27,7 @@ impl BlockCoder {
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
-        (source, luma_sse): (&Picture, u64),
+        (source, luma_sse): (&Source<'_>, u64),
     ) -> Result<u64> {
         self.code_inter_plane(
             coded,
@@ -46,7 +46,7 @@ impl BlockCoder {
         &mut self,
         layout: Layout,
         (x, y): (usize, usize),
-        (source, plane_sse): (&Picture, [u64; 3]),
+        (source, plane_sse): (&Source<'_>, [u64; 3]),
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
@@ -95,7 +95,7 @@ impl BlockCoder {
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
-        source: &Picture,
+        source: &Source<'_>,
     ) -> Result<bool> {
         let tx = layout.tx(LUMA);
         let allowed = self.options.tx_set.luma_types(tx, true);
@@ -329,7 +329,7 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        (source, quantisation, plane_sse): (&Picture, Quantisation, Option<u64>),
+        (source, quantisation, plane_sse): (&Source<'_>, Quantisation, Option<u64>),
     ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
@@ -472,7 +472,7 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        (source, prediction_sse): (&Picture, u64),
+        (source, prediction_sse): (&Source<'_>, u64),
     ) -> u64 {
         let measure = || {
             sse(

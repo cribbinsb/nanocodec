@@ -16,7 +16,7 @@ use crate::tx_partition::Layout;
 use crate::tx_type::TxType;
 use crate::{coeff, intra_edges, intra_modes, tx_partition};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut, Source};
 
 impl BlockCoder {
     /// Code an intra block of side `size` into `recon`, choosing its luma
@@ -27,7 +27,7 @@ impl BlockCoder {
         &mut self,
         (x, y): (usize, usize),
         size: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
@@ -104,7 +104,7 @@ impl BlockCoder {
         layout: Layout,
         (x, y): (usize, usize),
         (luma, chroma): (Mode, Mode),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
     ) -> Result<Coded> {
         let mut coded = self.take_coded(layout);
         for (plane, mode) in [(CHROMA[0], chroma), (CHROMA[1], chroma), (LUMA, luma)] {
@@ -140,7 +140,7 @@ impl BlockCoder {
         layout: Layout,
         (x, y): (usize, usize),
         (luma, luma_type): (Mode, TxType),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
         chroma: &Coded,
     ) -> Result<()> {
         let ranked = (luma_type == TxType::DctDct)
@@ -201,7 +201,7 @@ impl BlockCoder {
         layout: Layout,
         (x, y): (usize, usize),
         mode: Mode,
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         for plane in CHROMA {
@@ -234,7 +234,7 @@ impl BlockCoder {
         plane: usize,
         (mode, luma_type): (Mode, TxType),
         (x, y): (usize, usize),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
         quantisation: Quantisation,
     ) -> Result<u64> {
         debug_assert!(!DIRECT || (!MEASURE && quantisation == Quantisation::Plain));

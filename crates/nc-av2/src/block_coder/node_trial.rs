@@ -43,7 +43,7 @@ use crate::cdf_models::TileCdfs;
 use crate::delta_q::SuperblockQindex;
 use crate::entropy::{SymbolRun, Writer};
 use crate::partition::SavedPartitions;
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::trial_pixels::TrialPixels;
 
 /// A square node: top-left luma sample and side.
@@ -202,7 +202,7 @@ impl BlockCoder {
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
-    pub fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+    pub fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
         let (distortion, bits, lambda) = self.node_trial_terms(source, recon);
         (distortion + lambda * bits) as f32
     }
@@ -211,7 +211,7 @@ impl BlockCoder {
     /// rounded once, so its parts are rounded separately here).
     pub fn node_trial_parts(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let (distortion, bits, lambda) = self.node_trial_terms(source, recon);
@@ -223,13 +223,13 @@ impl BlockCoder {
     }
 
     /// The innermost trial's weighted distortion, bits and λ.
-    fn node_trial_terms(&mut self, source: &Picture, recon: &Picture) -> (f64, f64, f64) {
+    fn node_trial_terms(&mut self, source: &Source<'_>, recon: &Picture) -> (f64, f64, f64) {
         let before = &self.node_trials.innermost().before;
         let (node, mark) = (before.node(), before.mark);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             nc_encoder::block_sse(
                 &self.quantizer.dsp,
-                (source, recon),
+                (nc_encoder::source_picture(source), recon),
                 plane,
                 plane_square(plane, node),
             ) as f64

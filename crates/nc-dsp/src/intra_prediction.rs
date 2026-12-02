@@ -36,7 +36,7 @@ pub(crate) mod smooth_word_neon;
 pub use filter::FilterIntraMode;
 pub use row_fill::fill_left_16x16;
 
-use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
+use nc_common::{BitDepth, Plane, PlaneView, PlaneViewMut, Sample};
 
 /// Base value when no neighbours are available: `1 << (BitDepth - 1)`.
 const DC_NO_NEIGHBOURS: u8 = 128;
@@ -80,6 +80,27 @@ pub fn dc_value(
     let above_sum = || -> u32 { row_sum(&data[left..left + size]) };
     let left_sum = || -> u32 { column_sum(&data[above * stride..], stride, size) };
     rounded_dc(size, (have_above, have_left), (above_sum, left_sum)) as u8
+}
+
+/// [`dc_value`] from the edges as separate views: the row above the block
+/// (`above`, `size`×1) and the column to its left (`left`, 1×`size`), each
+/// `None` where that neighbour does not exist. For a picture read by block
+/// (`nc_common::Source`), where the block and its left column may lie in
+/// different stretches of samples (one in place, one in an edge strip).
+#[must_use]
+pub fn dc_value_of_edges(
+    above: Option<PlaneView<'_>>,
+    left: Option<PlaneView<'_>>,
+    size: usize,
+) -> u8 {
+    let above_sum = || -> u32 { above.map_or(0, |row| row_sum(&row.row(0)[..size])) };
+    let left_sum =
+        || -> u32 { left.map_or(0, |column| column_sum(column.data(), column.stride(), size)) };
+    rounded_dc(
+        size,
+        (above.is_some(), left.is_some()),
+        (above_sum, left_sum),
+    ) as u8
 }
 
 /// Average the available edge samples with the square-block rounding.
@@ -627,6 +648,15 @@ mod tests {
                 assert_eq!(
                     edges.gathered_dc(),
                     dc_value(&plane, x, y, size, y > 0, x > 0),
+                );
+                let view = plane.view();
+                assert_eq!(
+                    edges.gathered_dc(),
+                    dc_value_of_edges(
+                        (y > 0).then(|| view.sub_view(x, y - 1, size, 1).unwrap()),
+                        (x > 0).then(|| view.sub_view(x - 1, y, 1, size).unwrap()),
+                        size,
+                    ),
                 );
             }
         }

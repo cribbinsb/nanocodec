@@ -40,7 +40,9 @@
 //! off, the model's strength and a short shared ladder on sparser rows.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample};
+use nc_common::{
+    BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample, Source, SourcePlane,
+};
 use nc_dsp::{
     BlockSize, CdefBlock, CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit, DepthKernels,
     Dsp, Pixel,
@@ -892,7 +894,7 @@ fn probe_units(units: &[Unit], period: usize) -> Vec<Unit> {
 /// (fifteen sixteenths at Fast's period 16); whole rows of units keep the
 /// sample representative of the picture's content.
 pub(crate) fn choose_and_filter(
-    source: &Picture,
+    source: &Source<'_>,
     picture: &mut Picture,
     (state, indices): (&BlockState, &StrengthIndices),
     (step, intra, check_row_period): (f32, bool, usize),
@@ -1068,7 +1070,7 @@ impl CdefScratch {
 /// Sampling rows of units scales the trial filtering down by `row_period`;
 /// whole rows keep each filter block's sample spread over its content.
 pub(crate) fn search_and_filter(
-    source: &Picture,
+    source: &Source<'_>,
     picture: &mut Picture,
     state: &BlockState,
     indices: &mut StrengthIndices,
@@ -1165,7 +1167,7 @@ pub(crate) fn search_and_filter(
 /// each candidate strength, summed per row of the error table: row
 /// `row(unit)` of `rows`, `candidates.len()` values per row.
 fn unit_errors(
-    (source, picture): (&Picture, &Picture),
+    (source, picture): (&Source<'_>, &Picture),
     units: &[Unit],
     damping: u8,
     candidates: &[Strength],
@@ -1197,7 +1199,7 @@ fn unit_errors(
     } = scratch;
     for &plane in planes {
         let unfiltered = picture.plane(plane).view();
-        let original = source.plane(plane).view();
+        let original = source.plane(plane);
         let (width, height) = (unfiltered.width(), unfiltered.height());
         let storage = unfiltered_planes.plane(picture, plane);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
@@ -1253,14 +1255,14 @@ fn unit_errors(
             if luma_runs.is_empty() {
                 for (unit, &row) in units.iter().zip(&error_rows) {
                     errors[row * candidates.len() + index] +=
-                        unit_sse(dsp, (&original, &measured), unit, side, plane);
+                        unit_sse(dsp, (original, &measured), unit, side, plane);
                 }
             } else {
                 for &(first, run) in &luma_runs {
                     let rows = &error_rows[first..][..run.len()];
                     add_luma_run_errors(
                         dsp,
-                        (&original, &measured),
+                        (original, &measured),
                         (run, rows),
                         (&mut errors, candidates.len(), index),
                     );
@@ -1275,7 +1277,7 @@ fn unit_errors(
 /// each 8x8 score in its own filter block's error row.
 fn add_luma_run_errors(
     dsp: &Dsp,
-    (original, measured): (&PlaneView<'_>, &PlaneView<'_>),
+    (original, measured): (&SourcePlane<'_>, &PlaneView<'_>),
     (run, rows): (&[Unit], &[usize]),
     (errors, stride, index): (&mut [u64], usize, usize),
 ) {
@@ -1293,7 +1295,7 @@ fn add_luma_run_errors(
         let (x, y) = (run[0].x, run[0].y);
         let width = run.len() * UNIT;
         let inside = "CDEF units lie inside the plane";
-        let original = original.sub_view(x, y, width, UNIT).expect(inside);
+        let original = original.block(x, y, width, UNIT);
         let measured = measured.sub_view(x, y, width, UNIT).expect(inside);
         dsp.sse_8x8_row(&original, &measured, &mut scores[..run.len()]);
         for (&score, &row) in scores.iter().zip(rows) {
@@ -1320,7 +1322,7 @@ fn unit_rows(units: &[Unit], plane: PlaneIndex, side: usize) -> Vec<usize> {
 /// `original` and `measured`.
 fn unit_sse(
     dsp: &Dsp,
-    (original, measured): (&PlaneView<'_>, &PlaneView<'_>),
+    (original, measured): (&SourcePlane<'_>, &PlaneView<'_>),
     unit: &Unit,
     side: usize,
     plane: PlaneIndex,
@@ -1329,7 +1331,7 @@ fn unit_sse(
     let (x, y) = (unit.x >> shift, unit.y >> shift);
     let size = BlockSize::new(side, side).expect("CDEF units are 8x8 or 4x4");
     let inside = "units lie inside the plane";
-    let original = original.sub_view(x, y, side, side).expect(inside);
+    let original = original.block(x, y, side, side);
     let measured = measured.sub_view(x, y, side, side).expect(inside);
     u64::from(dsp.variance(size, &original, &measured).sse)
 }

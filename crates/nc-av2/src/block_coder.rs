@@ -31,7 +31,7 @@ use crate::tx_type::{TxSetMode, TxType};
 use crate::{ccso_search, coeff, transform};
 use leaf_choices::LeafChoiceSlots;
 use nc_common::decode::Result;
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
@@ -1052,7 +1052,7 @@ impl BlockCoder {
     /// `recon` with them. Random-decision tiles take random choices instead.
     pub fn cdef(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         intra: bool,
         scratch: &mut cdef::CdefScratch,
@@ -1125,7 +1125,7 @@ impl BlockCoder {
     /// on `deblocked`, the luma before CDEF.
     pub fn ccso(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         deblocked: &CcsoSource,
         dsp: &Dsp,

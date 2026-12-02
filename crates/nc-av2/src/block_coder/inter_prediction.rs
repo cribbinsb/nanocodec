@@ -10,7 +10,7 @@ use crate::interp_filter::FrameFilter;
 use crate::prediction::InterpFilter;
 use crate::{interp_filter, prediction};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 
 impl BlockCoder {
@@ -22,7 +22,7 @@ impl BlockCoder {
     pub(super) fn predict_inter(
         &mut self,
         reference: &Picture,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
@@ -62,7 +62,7 @@ impl BlockCoder {
     fn predict_known(
         &mut self,
         reference: &Picture,
-        source: &Picture,
+        source: &Source<'_>,
         filter: InterpFilter,
         (x, y): (usize, usize),
         size: usize,
@@ -216,7 +216,7 @@ impl BlockCoder {
     fn choose_filter(
         &mut self,
         reference: &Picture,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),

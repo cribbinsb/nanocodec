@@ -18,7 +18,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxType;
 use crate::{coeff, interp_filter, intra_edges, intra_modes, tx_partition};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::{PsyRd, with_neighbours};
 
@@ -40,7 +40,7 @@ impl BlockCoder {
         search: CflSearch,
         context: usize,
         (origin, side): ((usize, usize), usize),
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
     ) -> Option<Cfl> {
         self.cfl_block.fill(recon, origin, side);
         let block = &self.cfl_block;
@@ -89,7 +89,7 @@ impl BlockCoder {
         modes: ModeContext,
         (luma, chroma): (Mode, Mode),
         in_recon: bool,
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
     ) -> Result<(Coded, Mode, bool)> {
         let Some(search) = self.options.cfl else {
             return Ok((coded, chroma, in_recon));
@@ -185,7 +185,7 @@ impl BlockCoder {
         modes: ModeContext,
         candidates: Vec<(Mode, Mode)>,
         mut layouts: [Option<Layout>; 2],
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
     ) -> Result<(Coded, Layout, (Mode, Mode))> {
         let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
         let chroma_layout = layouts[0].expect("at least one layout");
@@ -264,7 +264,7 @@ impl BlockCoder {
     /// Propagates transform and syntax errors.
     pub fn intra_leaf_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
         size: usize,
     ) -> Result<f64> {
@@ -306,13 +306,11 @@ impl BlockCoder {
             let area = side * side;
             for position in layout.positions(plane, (x, y)) {
                 let source_plane = source.plane(index);
-                let dc = nc_dsp::intra_prediction::dc_value(
-                    source_plane,
-                    position.0,
-                    position.1,
+                let (px, py) = position;
+                let dc = nc_dsp::intra_prediction::dc_value_of_edges(
+                    (py > 0).then(|| source_plane.block(px, py - 1, side, 1)),
+                    (px > 0).then(|| source_plane.block(px - 1, py, 1, side)),
                     side,
-                    position.1 > 0,
-                    position.0 > 0,
                 );
                 let kind = self.coding_kind(TxType::DctDct);
                 let predicted = &mut self.tx_prediction[..area];
@@ -379,7 +377,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         context: ModeContext,
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
     ) -> Vec<(f64, Mode)> {
         // Speed heuristic (the engine's flat gate, as on AV1 key frames):
         // a block DC already predicts well gains little from another mode,
@@ -518,7 +516,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         context: ModeContext,
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
     ) -> Vec<(Mode, Mode)> {
         self.ranked_luma.winner = None;
         if let Some(modes) = self.leaf_choices.replayed_intra() {
@@ -631,7 +629,7 @@ impl BlockCoder {
     /// (`None`: not codable). Codes nothing.
     fn tx_prediction_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
         size: usize,
         is_inter: bool,
@@ -693,7 +691,7 @@ impl BlockCoder {
     /// [`Self::final_luma_cost`].
     pub fn final_intra_screen(
         &mut self,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         (x, y): (usize, usize),
         size: usize,
     ) -> u64 {
@@ -732,7 +730,7 @@ impl BlockCoder {
     /// the filter of uncoded modes).
     pub fn final_luma_cost(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         (x, y): (usize, usize),
         size: usize,
         inter: Option<(&Picture, (i32, i32))>,
@@ -790,7 +788,7 @@ impl BlockCoder {
     /// the plane block's size) against the source.
     fn prediction_satd(
         &mut self,
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
         plane: usize,
         (x, y): (usize, usize),
         size: usize,
@@ -811,7 +809,7 @@ impl BlockCoder {
     /// ([`Self::prediction_satd`]).
     fn prediction_measure(
         &mut self,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         plane: usize,
         (x, y): (usize, usize),
         size: usize,
@@ -860,7 +858,7 @@ impl BlockCoder {
         modes: ModeContext,
         pair: (Mode, Mode),
         (cost, coded, layout): (f64, Coded, Layout),
-        pictures: (&Picture, &mut Picture),
+        pictures: (&Source<'_>, &mut Picture),
         chroma: &Coded,
     ) -> Result<Coded> {
         let allowed = self.options.tx_set.luma_types(layout.tx(LUMA), false);

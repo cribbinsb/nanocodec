@@ -19,7 +19,7 @@ use crate::pre_tx_skip::LumaBlock;
 use crate::tx_partition::Layout;
 use crate::tx_type::TxType;
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 
 impl BlockCoder {
     /// Code the next [`Self::encode_inter`] block without a residual (a
@@ -38,7 +38,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
     ) -> Result<()> {
@@ -158,7 +158,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
     ) -> Result<(InterBlock, [u64; 3])> {
         let reference_rank = self.reference;
@@ -210,7 +210,7 @@ impl BlockCoder {
         &mut self,
         single: &InterBlock,
         single_sse: [u64; 3],
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
     ) -> Result<Option<(InterBlock, [u64; 3])>> {
         let Some(ranked) = self.options.skip_mode.filter(|_| !self.lossless()) else {
@@ -287,7 +287,7 @@ impl BlockCoder {
         &mut self,
         block: &InterBlock,
         (single_mv, single_sse): ((i32, i32), [u64; 3]),
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         bound: f64,
     ) -> Result<Option<[u64; 3]>> {
@@ -364,7 +364,7 @@ impl BlockCoder {
     fn predict_skip_mode(
         &mut self,
         block: &InterBlock,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
     ) -> Result<[u64; 3]> {
         let Signal::Skip { pair, .. } = block.signal else {
@@ -442,7 +442,7 @@ impl BlockCoder {
     fn best_inter_coding(
         &mut self,
         block: &InterBlock,
-        source: &Picture,
+        source: &Source<'_>,
         keep_zero: bool,
         (plane_sse, luma_skipped): ([u64; 3], bool),
     ) -> Result<Option<(f64, Coded, Layout)>> {
@@ -561,7 +561,7 @@ impl BlockCoder {
         &mut self,
         chosen: Option<(Coded, Layout)>,
         (x, y): (usize, usize),
-        source: &Picture,
+        source: &Source<'_>,
         keep_zero: bool,
     ) -> Result<Option<(Coded, Layout)>> {
         let Some((mut coded, layout)) = chosen else {
@@ -598,7 +598,7 @@ impl BlockCoder {
         layout: Layout,
         (x, y): (usize, usize),
         (luma, chroma): (Mode, Mode),
-        (source, recon): (&Picture, &mut Picture),
+        (source, recon): (&Source<'_>, &mut Picture),
     ) -> Result<Coded> {
         if self.quantizer.trellis.is_none() {
             return Ok(coded);
@@ -639,7 +639,7 @@ impl BlockCoder {
         &self,
         (x, y): (usize, usize),
         size: usize,
-        source: &Picture,
+        source: &Source<'_>,
         luma_sse: u64,
     ) -> bool {
         let Some(policy) = self.options.pre_tx_skip else {

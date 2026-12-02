@@ -101,6 +101,7 @@ Work in your own worktree from main; one codec per agent; land on identity.
 | Codec | Landed | Source reads 2b2 must serve |
 | --- | --- | --- |
 | HEVC | `840b48032` (54/54 identical) | SAO statistics of row r-1 are gathered in `filter_superblock_row(r)` and read luma and chroma of row r-1, and of row r on the last row. No whole-frame chroma pass. |
+| AV2 | "AV2 reads the coded source as &Source by block" (identical, all presets) | (1) Key-frame planner `intra_leaf_cost` (`block_coder/intra_search.rs`, with `key_plan_chroma` also chroma): its source DC reads the row above each transform block, so a block on a superblock's top row reads the last row of the superblock row above (luma, and chroma when planning chroma). (2) `filter_frame` is a whole-frame pass over all three planes: the CDEF strength search (`cdef.rs` `unit_errors`: 8x8 luma / 4x4 chroma units on sampled unit rows; luma runs scored up to 256 samples wide in one `block`, which would straddle a right edge strip) and the CCSO search (`ccso_search.rs` `class_sums`: one block per CCSO unit, 256 luma / 128 chroma square, larger than the 64/32 strip alignment, so it needs row reads or smaller blocks once strips exist). Bridged to shared helpers: `block_sse` (`node_trial.rs` `node_trial_terms`), `plane_error_ratio` (`filter_frame`). |
 
 So the NV12 chroma window handed to `filter_superblock_row(r)` covers superblock
 rows r-1 and r (`SourceInput::rows((r - 1) * 64..(r + 1) * 64)`, clipped at the

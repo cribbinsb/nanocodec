@@ -5,7 +5,7 @@ use super::{CHROMA, Coded, LUMA};
 use crate::cfl;
 use crate::cfl::CflBlock;
 use crate::intra_modes::Cfl;
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Plane coordinates of a luma position.
@@ -132,18 +132,14 @@ pub(super) fn copy_from_block(
 /// Squared error of a `side`×`side` raster against `plane` of `source` at `(x, y)`.
 pub(super) fn sse(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     plane: PlaneIndex,
     (x, y): (usize, usize),
     side: usize,
     samples: &[u8],
 ) -> u64 {
     let size = BlockSize::new(side, side).expect("square block sizes are kernel sizes");
-    let source = source
-        .plane(plane)
-        .view()
-        .sub_view(x, y, side, side)
-        .expect("blocks lie inside the picture");
+    let source = source.plane(plane).block(x, y, side, side);
     let samples = PlaneView::new(samples, side, side, side).expect("square raster");
     u64::from(dsp.variance(size, &source, &samples).sse)
 }
@@ -151,7 +147,7 @@ pub(super) fn sse(
 /// Squared error of the prediction alone (the skipped block), per plane.
 pub(super) fn prediction_distortion(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     (x, y): (usize, usize),
     size: usize,
     prediction: &[Vec<u8>; 3],
@@ -180,7 +176,7 @@ pub(super) fn prediction_distortion(
 pub(super) fn cfl_prediction_error(
     dsp: &Dsp,
     block: &CflBlock,
-    source: &Picture,
+    source: &Source<'_>,
     (origin, side): ((usize, usize), usize),
     prediction: &mut [[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2],
 ) -> u64 {
