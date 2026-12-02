@@ -20,7 +20,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, Plane, PlaneIndex, Result};
+use nc_common::{Picture, PlaneIndex, Result};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 
@@ -35,6 +35,7 @@ use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::{Downsample, Pyramid};
 use crate::row_sample::RowSample;
+use crate::source_change::SourceChangeRows;
 use crate::still::{StillConfig, StillMap, StillTracker};
 
 mod pre_rows;
@@ -50,22 +51,6 @@ const LUMA_BORDER: usize = SB;
 /// at most 7 samples past it. (Half the luma border, the [`Picture::new`]
 /// default, made the border extension write ~0.5 MB more per 720p frame.)
 const CHROMA_BORDER: usize = 8;
-
-/// Against the reconstruction, every this many frames each block row's
-/// source change is measured again ([`preanalysis::SourceChange`]): a
-/// quarter of the previous input's luma is read per frame. A picture of
-/// fewer block rows measures each row every that many frames
-/// ([`source_change_period`]).
-const SOURCE_CHANGE_PERIOD: usize = 4;
-
-/// The source-change period of a picture of `rows` block rows:
-/// [`SOURCE_CHANGE_PERIOD`], at most one frame per row, so every frame
-/// measures a row. A phase past the last row would measure none, and an
-/// empty sample would publish a static picture as all moving (review
-/// 2026-12-02: 128x16 AV1 Medium read static shares 1, 0, 0, 1, ...).
-fn source_change_period(rows: usize) -> usize {
-    SOURCE_CHANGE_PERIOD.min(rows).max(1)
-}
 
 /// Source frames kept when matching against the reconstruction: the input
 /// being analysed and the one before (its source change,
@@ -290,17 +275,11 @@ pub struct Analyzer {
     slots_kept: usize,
     /// Frames analysed so far: the serial of the most recent one.
     serial: u64,
-    /// Against the reconstruction: each block's last measured source change
-    /// ([`PreAnalysis::source_sads`]).
-    source_change: Vec<u16>,
-    /// Against the reconstruction: the input rows the next frame's source
-    /// change measures ([`preanalysis::SourceChange::kept`]), and the phase
-    /// they serve (`None` until a frame kept them).
-    kept_rows: Option<(Plane, Option<usize>)>,
-    /// Frames whose source change was measured since the grid was made:
-    /// every row has been measured once after its period
-    /// ([`source_change_period`]).
-    source_frames: usize,
+    /// Against the reconstruction: the source's own change between inputs.
+    source_change: Option<SourceChangeRows>,
+    /// Inputs written so far ([`Analyzer::next_frame_mut`]): the number of
+    /// the one being analysed.
+    inputs: u64,
     /// Against the reconstruction: the reference's expected coding error,
     /// SAD per pixel ([`Analyzer::set_reference_error`]).
     reference_error: f32,
@@ -377,9 +356,8 @@ impl Analyzer {
             slots_kept: slots,
             serial: 0,
             static_floor: 0.0,
-            source_change: Vec::new(),
-            kept_rows: None,
-            source_frames: 0,
+            source_change: None,
+            inputs: 0,
             reference_error: 0.0,
             next: 0,
             current: 0,
@@ -450,9 +428,7 @@ impl Analyzer {
         // another shape of the same area (128x256 and 256x128) would read
         // them at the wrong places, and the kept rows have the old width.
         // Measuring restarts, warm-up included.
-        self.source_change = Vec::new();
-        self.kept_rows = None;
-        self.source_frames = 0;
+        self.source_change = None;
         self.still = StillTracker::new(
             width.div_ceil(preanalysis::BLOCK),
             height.div_ceil(preanalysis::BLOCK),
@@ -721,6 +697,7 @@ impl Analyzer {
         // A new frame: any pre-analysis or levels of the one before are
         // stale.
         self.pending = None;
+        self.inputs += 1;
         let frame = &mut self.frames[self.next];
         frame.pyramid.invalidate();
         &mut frame.picture
@@ -763,7 +740,11 @@ impl Analyzer {
         let builds_pyramid = !(self.reuses_hme_seeds(link) || self.external_hme_seeded);
         let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let slot = link.reference.slot;
-        let mut run = self.start_pre(builds_pyramid, source_noise, &mut NoTimer);
+        let mut run = self.start_pre(
+            builds_pyramid,
+            (source_noise, link.reference.distance),
+            &mut NoTimer,
+        );
         let rows = run.pass.rows();
         let stops = self.recon.is_none();
         let mut kept = true;
@@ -825,7 +806,11 @@ impl Analyzer {
                 PreState::Done(pre) => return pre,
                 PreState::Measuring(run) => *run,
             },
-            _ => self.start_pre(!skip_pyramid, source_noise, timer),
+            _ => self.start_pre(
+                !skip_pyramid,
+                (source_noise, link.reference.distance),
+                timer,
+            ),
         };
         let rows = run.pass.rows();
         let motion = motion.filter(|_| run.half);
@@ -1339,7 +1324,11 @@ fn frame_noise(
     adjacent_motion: Option<&MotionAnalysis>,
     (has_reference, against_recon): (bool, bool),
 ) -> f32 {
-    match (&pre.source_sads, adjacent_motion, has_reference) {
+    let complete = pre
+        .source_sads
+        .as_ref()
+        .filter(|_| pre.source_change_complete());
+    match (complete, adjacent_motion, has_reference) {
         // Against the reconstruction every block's source change at the
         // zero vector against the input before is the measurement (on a
         // flat block motion cannot explain a difference).

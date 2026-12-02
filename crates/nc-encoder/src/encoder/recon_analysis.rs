@@ -9,14 +9,16 @@
 //!   temporal layer was last coded at counts as static: coding it again
 //!   would change nothing.
 //! - **Reference error** (`analysis.recon_error_step`): the coding error a
-//!   reference is expected to carry, a fraction of the last key or
-//!   high-quality step; the per-block readers fitted on source matches take
+//!   reference is expected to carry, a fraction of the step the referenced
+//!   frame was coded at (the last key or high-quality step until a slot's
+//!   frame is known); the per-block readers fitted on source matches take
 //!   it out (`MotionAnalysis::scene_blocks`).
 
+use nc_analysis::link::MAX_REFERENCE_SLOTS;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures,
-    ReferenceSource,
+    ReferenceSource, SlotMask,
 };
 
 use super::FrameInputs;
@@ -38,6 +40,10 @@ pub(crate) struct ReconSettings {
     /// Quantizer of the last coded frame of each temporal layer (a key sets
     /// them all): the step a frame of that layer is likely coded at.
     layer_quantizers: [u32; MAX_TEMPORAL_LAYERS as usize],
+    /// Quantizer of the last coded frame ([`Self::coded`]), and of the frame
+    /// each reference slot holds ([`Self::refreshed`]).
+    last_quantizer: Option<u32>,
+    slot_quantizers: [Option<u32>; MAX_REFERENCE_SLOTS],
 }
 
 impl ReconSettings {
@@ -46,11 +52,14 @@ impl ReconSettings {
             static_step: f64::from(params.recon_static_step),
             error_step: f64::from(params.recon_error_step),
             layer_quantizers: [0; MAX_TEMPORAL_LAYERS as usize],
+            last_quantizer: None,
+            slot_quantizers: [None; MAX_REFERENCE_SLOTS],
         }
     }
 
     /// A frame of temporal layer `layer` was coded at `quantizer`.
     pub(crate) fn coded(&mut self, key: bool, layer: u8, quantizer: u32) {
+        self.last_quantizer = Some(quantizer);
         if key {
             self.layer_quantizers.fill(quantizer);
         } else if let Some(held) = self.layer_quantizers.get_mut(usize::from(layer)) {
@@ -58,16 +67,27 @@ impl ReconSettings {
         }
     }
 
-    /// Before analysing a frame of temporal layer `layer`: the static floor
-    /// from that layer's last step (the base layer's finer step marked too
-    /// little static on upper-layer frames), the reference error from
-    /// `high_quality`'s (the last key or high-quality frame's quantizer:
-    /// still content was last coded at it). `step` gives a quantizer's
-    /// sample step.
+    /// The last coded frame went into the slots of `refresh`.
+    pub(crate) fn refreshed(&mut self, refresh: SlotMask) {
+        for (slot, held) in self.slot_quantizers.iter_mut().enumerate() {
+            if refresh.contains(slot) {
+                *held = self.last_quantizer;
+            }
+        }
+    }
+
+    /// Before analysing a frame of temporal layer `layer` against reference
+    /// slot `slot`: the static floor from that layer's last step (the base
+    /// layer's finer step marked too little static on upper-layer frames),
+    /// the reference error from the step the slot's frame was coded at, or
+    /// `high_quality`'s (the last key or high-quality frame's quantizer)
+    /// before it is known. On layered streams a leaf predicting from an
+    /// upper-layer frame read the base layer's finer step, half its
+    /// reference's error. `step` gives a quantizer's sample step.
     pub(crate) fn apply(
         &self,
         analyzer: &mut Analyzer,
-        (layer, high_quality): (u8, u32),
+        (layer, slot, high_quality): (u8, usize, u32),
         step: impl Fn(u32) -> f64,
     ) {
         if self.static_step > 0. {
@@ -79,7 +99,13 @@ impl ReconSettings {
             analyzer.set_static_floor((self.static_step * step(quantizer)) as f32);
         }
         if self.error_step > 0. {
-            analyzer.set_reference_error((self.error_step * step(high_quality)) as f32);
+            let referenced = self
+                .slot_quantizers
+                .get(slot)
+                .copied()
+                .flatten()
+                .unwrap_or(high_quality);
+            analyzer.set_reference_error((self.error_step * step(referenced)) as f32);
         }
     }
 }

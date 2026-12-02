@@ -92,6 +92,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) {
         pool.finish(decision.references.refresh, self.backend.row_filter());
         reconstruction_refreshed(self.layer.analyzer.as_mut(), decision.references.refresh);
+        self.recon.refreshed(decision.references.refresh);
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }

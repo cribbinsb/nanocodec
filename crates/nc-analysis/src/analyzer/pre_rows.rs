@@ -4,17 +4,18 @@
 //! at the first changed block, and the frame's analysis measures the rest
 //! with its search behind it, while the rows they share are in cache.
 
-use nc_common::{Picture, Plane};
+use nc_common::Picture;
 use nc_dsp::Dsp;
 
 use super::{
     Analyzer, ReferencePictures, SeedView, SourceFrame, Stage, StageTimer, motion_inputs,
-    replicate_edges, source_change_period, timed,
+    replicate_edges, timed,
 };
 use crate::effort::MotionEffort;
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::Pyramid;
+use crate::source_change::{ChangeTurn, SourceChangeRows};
 
 /// A next frame's pre-analysis, against the reference in `reference_slot`:
 /// measured, or measured as far as frame hold needed
@@ -31,16 +32,6 @@ pub(super) enum PreState {
     Done(PreAnalysis),
 }
 
-/// A frame's turn of the source-change sample ([`preanalysis::SourceChange`]): every
-/// `period`-th block row from `phase` is measured, against the input before
-/// when `measure` (its kept rows hold it).
-#[derive(Debug, Clone, Copy)]
-struct ChangeTurn {
-    period: usize,
-    phase: usize,
-    measure: bool,
-}
-
 /// A frame's pre-analysis being measured.
 #[derive(Debug)]
 pub(super) struct PreRun {
@@ -49,18 +40,21 @@ pub(super) struct PreRun {
     pub(super) half: bool,
     /// Against the reconstruction: this frame's turn of [`preanalysis::SourceChange`].
     change: Option<ChangeTurn>,
-    /// The last frame's noise estimate.
+    /// The last frame's noise estimate, and how many inputs back the
+    /// reference lies.
     source_noise: f32,
+    distance: u32,
 }
 
 impl Analyzer {
     /// Begin the written next frame's pre-analysis: its border extended,
     /// the static limits from `source_noise`, and against the
-    /// reconstruction this frame's turn of [`preanalysis::SourceChange`].
+    /// reconstruction this input's turn of [`preanalysis::SourceChange`]
+    /// (its reference `distance` inputs back).
     pub(super) fn start_pre(
         &mut self,
         builds_pyramid: bool,
-        source_noise: f32,
+        (source_noise, distance): (f32, u32),
         timer: &mut impl StageTimer,
     ) -> PreRun {
         let mut noise_hint = source_noise;
@@ -82,34 +76,27 @@ impl Analyzer {
         );
         let pass =
             preanalysis::PrePass::new(&next.picture, noise_hint, self.stat_rows, against_recon);
-        let period = source_change_period(rows);
-        let phase = (self.serial % period as u64) as usize;
-        if against_recon && self.source_change.len() != cols * rows {
+        if against_recon
+            && !self
+                .source_change
+                .as_ref()
+                .is_some_and(|c| c.fits(cols, rows))
+        {
             // A new grid: nothing kept fits it.
-            self.source_change = vec![0; cols * rows];
-            self.source_frames = 0;
-            self.kept_rows = preanalysis::kept_rows(cols, rows, period)
-                .ok()
-                .map(|plane| (plane, None));
+            self.source_change = SourceChangeRows::new(cols, rows);
         }
+        let input = self.inputs;
         let change = self
-            .kept_rows
+            .source_change
             .as_mut()
             .filter(|_| against_recon)
-            .map(|(_, serves)| {
-                let measure = *serves == Some(phase);
-                *serves = Some((phase + 1) % period);
-                ChangeTurn {
-                    period,
-                    phase,
-                    measure,
-                }
-            });
+            .and_then(|c| c.begin(input));
         PreRun {
             pass,
             half: builds_pyramid,
             change,
             source_noise,
+            distance,
         }
     }
 
@@ -143,7 +130,7 @@ impl Analyzer {
                 None => (&mut self.frames[self.next], None, None),
             },
         };
-        let mut change = source_change(&mut self.kept_rows, &mut self.source_change, run.change);
+        let mut change = source_change(self.source_change.as_mut(), run.change);
         let SourceFrame { picture, pyramid } = next;
         let downsample = pyramid.downsample();
         let frame = (&*picture, prev, change.as_mut());
@@ -168,54 +155,30 @@ impl Analyzer {
             pass,
             change: turn,
             source_noise,
+            distance,
             ..
         } = run;
         let mut pre = pass
             .finish(
                 &self.frames[self.next].picture,
-                source_change(&mut self.kept_rows, &mut self.source_change, turn).as_mut(),
+                source_change(self.source_change.as_mut(), turn).as_mut(),
             )
             .with_sample(self.frame_sample);
-        if let Some(ChangeTurn {
-            period,
-            phase,
-            measure: true,
-        }) = turn
-        {
-            self.source_frames += 1;
-            let cols = pre.blocks.cols();
-            let sampled =
-                preanalysis::SampledRows::from_grid(&self.source_change, cols, period, phase);
-            pre.static_fraction = sampled.static_fraction(source_noise);
-            pre.sampled = Some(sampled);
-        }
-        if turn.is_some_and(|t| self.source_frames >= t.period) {
-            pre.source_sads = Some(self.source_change.clone());
+        let against_recon = self.recon.is_some();
+        if let Some(rows) = self.source_change.as_mut().filter(|_| against_recon) {
+            rows.finish(&mut pre, turn, (source_noise, distance));
         }
         pre
     }
 }
 
-/// This frame's [`preanalysis::SourceChange`] in its `turn`, when matching against the
-/// reconstruction.
-fn source_change<'a>(
-    kept_rows: &'a mut Option<(Plane, Option<usize>)>,
-    sads: &'a mut [u16],
+/// This input's [`preanalysis::SourceChange`] in its `turn`, when matching
+/// against the reconstruction.
+fn source_change(
+    rows: Option<&mut SourceChangeRows>,
     turn: Option<ChangeTurn>,
-) -> Option<preanalysis::SourceChange<'a>> {
-    let ChangeTurn {
-        period,
-        phase,
-        measure,
-    } = turn?;
-    let (kept, _) = kept_rows.as_mut()?;
-    Some(preanalysis::SourceChange {
-        kept,
-        sads,
-        period,
-        phase,
-        measure,
-    })
+) -> Option<preanalysis::SourceChange<'_>> {
+    Some(rows?.change(turn?))
 }
 
 /// The motion search of a frame run superblock row by superblock row right

@@ -119,8 +119,8 @@ pub struct PreAnalysis {
     /// measured against the encoder's reconstruction instead
     /// ([`SourceChange`]: a rotating share of the rows is measured each
     /// frame, the rest keep their last measurement); `None` when it was
-    /// measured against a source frame, and until every row has been
-    /// measured once. Read by the noise estimates only.
+    /// measured against a source frame. Until every row has been measured
+    /// once, the rows not yet measured hold [`UNMEASURED`].
     pub source_sads: Option<Vec<u16>>,
     /// Against the reconstruction: the block rows whose source change this
     /// frame measured, fresh ([`SampledRows`]); the frame-level scalars
@@ -129,6 +129,10 @@ pub struct PreAnalysis {
     /// frame or when no row was measured.
     pub sampled: Option<SampledRows>,
 }
+
+/// A block of [`PreAnalysis::source_sads`] whose row has not been measured
+/// yet: above any 8x8 SAD (at most `64 * 255`).
+pub const UNMEASURED: u16 = u16::MAX;
 
 /// One frame's freshly measured source-change rows: block rows `phase`,
 /// `phase + period`, ... of the grid, each block's 8x8 luma SAD against the
@@ -187,6 +191,24 @@ impl SampledRows {
             .count();
         still as f32 / self.sads.len().max(1) as f32
     }
+
+    /// [`Self::static_fraction`] for a frame whose reference lies more than
+    /// one input back: the sampled rows measure one input's change only, so
+    /// a block also counts as static only where its change against the
+    /// reference itself (`blocks`, the frame's static flags) is static. On
+    /// layered streams the base layer matches a frame several inputs old,
+    /// where slow motion the one-input change misses has built up.
+    #[must_use]
+    pub fn static_fraction_over(&self, noise_sigma: f32, blocks: &[BlockStats]) -> f32 {
+        let limit = StaticLimits::for_noise(noise_sigma).block;
+        let still = self
+            .cells()
+            .filter(|&(cell, sad)| {
+                u32::from(sad) <= limit && blocks.get(cell).is_some_and(BlockStats::is_static)
+            })
+            .count();
+        still as f32 / self.sads.len().max(1) as f32
+    }
 }
 
 impl PreAnalysis {
@@ -194,13 +216,25 @@ impl PreAnalysis {
     /// source frame: the source's own frame-to-frame change (sensor noise on
     /// still content), which the noise estimates read. Against a
     /// reconstruction the change also holds the coding error, so it cannot
-    /// stand in. `None` without a previous frame.
+    /// stand in: against it the change is `None` until the cell's row has
+    /// been measured (the first frames after the grid is made, when the
+    /// change against the reconstruction is the key frame's coding error).
+    /// `None` without a previous frame.
     #[must_use]
     pub fn source_change(&self, cell: usize) -> Option<u16> {
         match &self.source_sads {
-            Some(sads) => sads.get(cell).copied(),
+            Some(sads) => sads.get(cell).copied().filter(|&sad| sad != UNMEASURED),
             None => self.blocks.cells()[cell].sad_prev(),
         }
+    }
+
+    /// Whether every block's source change has been measured
+    /// ([`PreAnalysis::source_sads`] holds no [`UNMEASURED`]).
+    #[must_use]
+    pub fn source_change_complete(&self) -> bool {
+        self.source_sads
+            .as_ref()
+            .is_some_and(|sads| !sads.contains(&UNMEASURED))
     }
 
     /// `n · variance` of the source luma of the `2^log2_size`-square block

@@ -464,6 +464,56 @@ fn reconstruction_slots_follow_key_and_inter_refreshes() {
     }
 }
 
+/// Against the reconstruction, a still source reads no change from its
+/// first measured frame on, though the reference (a poor key) differs: the
+/// rows not yet measured are unknown rather than the coding error, and a
+/// held input or a second pre-analysis of one input keeps its rows fresh.
+#[test]
+fn source_change_against_the_reconstruction_is_the_sources_own() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let frame = picture(detailed);
+    let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    analyzer.write_next(&frame);
+    analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+    analyzer.reconstruction_refreshed(SlotMask::ALL);
+    refs[0] = Some(&poor_key);
+    let fresh = |pre: &nc_analysis::preanalysis::PreAnalysis| {
+        let sampled = pre.sampled.as_ref().expect("rows measured");
+        assert!(sampled.sads.iter().all(|&sad| sad == 0));
+        sampled.phase
+    };
+    for frame_number in 1..=6 {
+        analyzer.write_next(&frame);
+        // An input held after its pre-analysis, then pre-analysed again.
+        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        let held_phase = fresh(analyzer.next_pre().unwrap());
+        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        assert_eq!(fresh(analyzer.next_pre().unwrap()), held_phase);
+        analyzer.write_next(&frame);
+        let pre = analyzer
+            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .pre
+            .clone();
+        fresh(&pre);
+        let blocks = pre.blocks.cells().len();
+        let known = (0..blocks).filter(|&c| pre.source_change(c).is_some());
+        assert!(known.clone().all(|c| pre.source_change(c) == Some(0)));
+        // Two inputs a frame: every row is measured from the second frame.
+        if frame_number == 1 {
+            assert!(known.count() < blocks);
+            assert!(pre.blocks.cells().iter().any(|b| b.sad_prev() > Some(0)));
+        } else if frame_number >= 2 {
+            assert_eq!(known.count(), blocks);
+        }
+        analyzer.reconstruction_refreshed(SlotMask::NONE);
+    }
+}
+
 /// `frame` as the encoder keeps a reconstruction: coded `pad` samples
 /// larger (the edge replicated), with extended borders.
 fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {

@@ -121,10 +121,10 @@ fn a_resize_to_another_shape_restarts_source_change() {
             assert_eq!(sampled.cols, wide.0 / 8, "frame {index} after the switch");
             assert_eq!(analysis.pre.static_fraction, 1.0, "frame {index}");
         }
-        // The warm-up restarts: no row is measured on the new grid before
-        // the switch's first frames.
+        // The warm-up restarts: the new grid's rows are not all measured
+        // in the switch's first frames.
         if index < 2 {
-            assert!(analysis.pre.source_sads.is_none(), "frame {index}");
+            assert!(!analysis.pre.source_change_complete(), "frame {index}");
         }
     }
 }

@@ -199,7 +199,11 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
         }
-        let at = (planned.position.layer, self.layer.last_quantizer);
+        let at = (
+            planned.position.layer,
+            planned.reference.slot,
+            self.layer.last_quantizer,
+        );
         self.recon.apply(analyzer, at, |q| self.sample_step(q));
     }
 
