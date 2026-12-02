@@ -105,16 +105,23 @@ fn remainder(rates: &VvcDqRates, value: u32, rice: u8) -> i32 {
 /// One candidate level of a position: the level and its distortion change
 /// against zero, in cost units.
 #[derive(Debug, Clone, Copy)]
-struct Candidate {
+pub(super) struct Candidate {
     level: u16,
-    distortion: i64,
+    pub(super) distortion: i64,
 }
 
 /// A position's candidates: per quantiser (Q0, Q1), its even- and
 /// odd-level candidate (`None`: only the odd level 1, near zero).
 pub(super) struct Candidates {
     even: [Option<Candidate>; 2],
-    odd: [Candidate; 2],
+    pub(super) odd: [Candidate; 2],
+}
+
+impl Candidates {
+    /// [`candidates`].
+    pub(super) fn of(magnitude: f32, scale: f32, max_level: u16) -> Self {
+        candidates(magnitude, scale, max_level)
+    }
 }
 
 /// The candidates of a coefficient `magnitude` steps large: the two

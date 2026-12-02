@@ -23,10 +23,20 @@
 //!   against coding it, and a start pseudo-path makes any position the
 //!   block's last.
 //!
-//! The scalar search here is the reference of SIMD versions to come, which
-//! will keep the four paths in lanes.
+//! The scalar kernel here is the reference of the SIMD ones, which keep the
+//! four paths in lanes.
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
+mod lanes;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon;
 mod scalar;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128;
 
 pub use scalar::vvc_dep_quant_scalar;
 
@@ -250,9 +260,30 @@ fn scalar_kernel(
     vvc_dep_quant_scalar(block, rates, scratch, levels)
 }
 
-/// The search of `isa`: the scalar search on every ISA for now (a version
-/// with the four paths in SIMD lanes is in progress: docs/handoff/vvc.md
-/// "Intra tools").
-pub(crate) fn kernel(_isa: crate::Isa) -> DepQuantFn {
-    scalar_kernel
+/// The search of `isa`: the paths in lanes with its byte shuffle, or the
+/// scalar reference.
+pub(crate) fn kernel(isa: crate::Isa) -> DepQuantFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx2 | crate::Isa::Avx512 => avx2::search,
+        #[cfg(target_arch = "aarch64")]
+        crate::Isa::Neon => neon::search,
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        crate::Isa::Sve2 => neon::search,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        crate::Isa::Simd128 => simd128::search,
+        _ => scalar_kernel,
+    }
+}
+
+/// The lanes search with the portable shuffle: the checkasm reference of
+/// the ISA shuffles' search (it must match the scalar search too).
+#[must_use]
+pub fn vvc_dep_quant_lanes(
+    block: &VvcDqBlock<'_>,
+    rates: &VvcDqRates,
+    scratch: &mut VvcDqScratch,
+    levels: &mut [u16],
+) -> Option<i64> {
+    lanes::search::<lanes::Portable>(block, rates, scratch, levels)
 }

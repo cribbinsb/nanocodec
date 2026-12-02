@@ -92,13 +92,19 @@ the search is now rebuilt on `VVenC`'s `DepQuant` design (read in v1.14.0, reimp
 With the front slopes (`eval/configs/front_k.json`), faster DQ estimates at about -1.4
 (J + k dCPU): the adoption candidate. Medium does not pay.
 
-**Speed: SIMD over the four paths** (in progress on `feature/vvc-intra-tools`, not landed):
-the paths' group levels and templates as bytes interleaved by position, a step's transitions as
-byte shuffles (`pshufb`, `tbl`, `i8x16.swizzle`); prices and decisions as the scalar search's,
-so every ISA codes the same levels (an nc-checkasm check passes 1.4M cases on AVX2 and
-AVX-512; streams identical to the scalar ISA). Shuffles alone are 6 % slower than the scalar
-path version (faster 2.06G vs 1.93G instructions); **next:** the pricing in vector lanes
-(gathered table entries, i64x4 costs, the fixed state routing as min/blend).
+**SIMD over the four DQ paths.** The first shuffle-only implementation increased
+VVC Faster's instruction count by 6%. AVX2, NEON and SIMD128 now shuffle the group
+state and specialize pricing of interior coefficients below 0.75 steps when all four
+paths have regular bins. Each destination compares its two possible predecessors
+directly, preserving scalar tie order. Other coefficients use the scalar pricing rules.
+
+On a Ryzen 5950X, three alternating pairs of 30-frame 720p VVC Faster encodes at
+600 kbps against scalar DQ (base `f2b68e12f`, `vvc.dep_quant=1`,
+`vvc.dep_quant_key_scale=1`) gave median process CPU reductions of 6% on
+`crowd_mot17_09`, 17% on `pan_jaad_0117` and 13% on `lowlight_pp22_004`.
+Each stream matched byte for byte. Compared separately with ordinary Faster on the
+same clips, SIMD DQ still cost 20%, 35% and 27% more CPU. These short windows
+measure kernel integration. Preset adoption still needs its quality and CPU screen.
 
 **LFNST** (`lfnst.rs`, `Dsp::vvc_forward_lfnst`: the transpose of the shared inverse, which
 shares its kernel and set derivation): after the luma direction (and MTS) choice, the CU's
