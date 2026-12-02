@@ -28,8 +28,8 @@ encoder buffer and no hidden copy anywhere.
 | 2c | each codec reads `Source`s and drops its bridge (one agent per codec, parallel) | landed: HEVC `840b48032`, H.264 `d0e3afe5a`, VP9 `d780ace97`, VVC `b59f97c07`, AV2 `557c874df`, AV1 `09f002058` |
 | 2b2.1 | `SourceFetch` | landed `7dfbcbd96` |
 | 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | landed `933e775e6` |
-| 2b2.3 | engine codes each superblock from a fetch of the caller's frame (`encode_raw`); padded-source copy and bridge deleted | this step |
-| 2b2.4 | analyzer reads the caller's frame (source path: one copy of the previous input made while reading; reconstruction path: sampled rows only) | open |
+| 2b2.3 | engine codes each superblock from a fetch of the caller's frame (`encode_raw`); padded-source copy and bridge deleted | landed |
+| 2b2.4 | analyzer reads the caller's frame (source path: one copy of the previous input made while reading; reconstruction path: sampled rows only, unless frame hold keeps the last input) | landed `f800f7825`, `eb193ee0e`, `4a8ed26ef` |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
 
@@ -165,15 +165,34 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
 - Proof: `crates/nc-cli/tests/raw_input.rs` codes every rung of every codec from an
   NV12 frame with padded strides at 100x58 (every codec pads both edges) and gets the
   stream of the same picture handed over whole; a read outside a fetched area panics.
-- **Still copied (2b2.4):** `encode_raw` still writes the frame into the analyzer's
-  buffer (`write_raw`) for its pre-analysis and motion search, which read
-  `Picture`s with borders (`nc-analysis` `analyzer.rs`, `preanalysis.rs`,
-  `motion.rs`, `pyramid.rs`). On the source-analysis path that buffer is the one
-  copy of the previous input the design keeps, but it is made before the analysis
-  rather than while reading; on the reconstruction-analysis path (AV1 fast/medium)
-  only the sampled rows should be kept. Removing it means the analyzer reading the
-  current frame by fetch (pyramid build, pre-analysis SADs, full-resolution motion
-  refinement): a refactor of those modules, not started.
+- **Still copied (2b2.4):** see "Step 2b2.4" below.
+
+## Step 2b2.4 (analyzer)
+
+- `encode_raw` no longer writes the frame into the analyzer's buffer (`write_raw`)
+  unless a source scaler or spatial SVC is active; `Analyzer::begin_input` starts the
+  input instead. Pre-analysis (`PrePass::run_to`), the source change and the motion
+  search (`motion::search_fetch`, `RowMotion::search_by_rows`) read the current frame
+  strip by strip / superblock row by row through `SourceFetch`; the pyramid's half
+  level is filled from those strips.
+- The analyzer copies the input into its own buffer while it reads each strip
+  (`Analyzer::retains_input`) when later frames search against it (a reference on the
+  source path) **or when frame hold keeps the last input** (`hold.enable`, on by
+  default unless the timing is constant): `Analyzer::next_repeats_last` compares the
+  next input with it sample for sample. Otherwise (hold off: a disposable frame, or
+  the reconstruction path) only the sampled rows are kept. A scene cut that upgrades
+  a frame the analyzer did not keep copies it then (`decide_structure`).
+- So with the default hold the copy is still made on every frame, now inside the
+  pre-analysis pass rather than before it: callgrind, crowd_mot17_09 720p, 30 frames,
+  800 kbps, 425afc54c -> 4a8ed26ef, streams identical: H.264 veryfast whole encode
+  -0.04 % Ir (T0 +0.05 %, T2 -0.25 %), AV1 medium -0.07 % (T0 -0.09 %). Removing the
+  copy under hold needs another exact repeat test (e.g. a per-row hash of the last
+  input taken while reading), not started.
+- Review fixes (2026-12-02): the HME block of a superblock overhanging the bottom or
+  right edge must slide back inside the picture (`Level::from_plane` gives the
+  quarter/half level its plane's own size, not the bordered one: 178 of 387
+  `preset_identity` streams had changed at 720p); permuted-block inputs read in place
+  were held (both hold buffers stale; `frame_hold.rs` now runs both input paths).
 
 ## Known engine reads to settle in 2b2
 
