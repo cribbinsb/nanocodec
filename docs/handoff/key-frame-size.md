@@ -1158,8 +1158,11 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   when matching against the reconstruction (`StillMap::source`, `StillMap::persistence`), and the
   reuse term reads those. `static_recovery` 13/13 again. Only AV1 fast and medium streams change
   (`preset_identity`). Long-window fast loop at AV1 medium (ranking): 1/150 +0.36 [-0.68, +1.78],
-  1/300 -0.25 [-0.96, +0.74], mean +0.05; periodic keys x0.88 / x0.86. Landed as a correctness fix;
-  the local adoption screens at AV1 medium and fast follow.
+  1/300 -0.25 [-0.96, +0.74], mean +0.05; periodic keys x0.88 / x0.86. Landed as a correctness fix.
+  Local adoption screens (`--key-size`, draw 2026-12-02, 62 clips, eaf5efab7 against its parent):
+  medium IMPROVES THE FRONT, mean -0.09 [upper +0.09], dJ -0.09 %, dCPU +0.03 %; fast IMPROVES THE
+  FRONT, mean -0.09 [+0.10], dJ -0.09 %, dCPU -0.06 %. Periodic keys x0.92 at both, first key
+  unchanged (runs `20261202-130852-av1-medium-62cec954`, `20261202-131809-av1-fast-62cec954`).
 - **Superblock pooling over the refined cells only: built, not landed.** Pooling the reuse offsets
   of a quantizer square over the cells that carry one (`Pool::Carried` in `aq.rs`) fails
   `h264_layered_streams_recover_at_the_next_base_frame` (frame 20: 42.69 against 45.41 dB, bound
