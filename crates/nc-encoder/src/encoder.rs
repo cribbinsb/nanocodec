@@ -439,8 +439,7 @@ pub struct Encoder<B: CodecBackend> {
     /// The decisions of the frame's codings, for a replayed re-code.
     replay: DecisionReplay<B::LeafChoices>,
     /// How a frame's first coding may stop: halfway under
-    /// `debug.stop_identity` (the test of stopped codings), else by in-frame
-    /// rate control.
+    /// `debug.stop_identity` (the test of stopped codings), else never.
     first_stop: StopRule,
     /// `debug.random_decisions`: random legal decisions replace the normal
     /// ones (syntax-coverage stress test). `None` in every real encode.
@@ -684,14 +683,12 @@ impl<'f> CodingPictures<'_, 'f> {
 enum StopRule {
     /// It codes the whole picture.
     Never,
-    /// In-frame rate control may stop it (`rate.recode_early`).
-    InFrame,
     /// It stops after half its superblock rows (`debug.stop_identity`).
     Halfway,
 }
 
-/// A coding in-frame rate control stopped part-way (`rate.recode_early`):
-/// the frame is re-coded as if it had taken `bits`.
+/// A coding stopped part-way (`debug.stop_identity`): the frame is re-coded
+/// as if it had taken `bits`.
 #[derive(Debug, Clone, Copy)]
 struct StoppedCoding {
     bits: f64,

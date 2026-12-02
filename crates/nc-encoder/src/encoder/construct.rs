@@ -203,7 +203,7 @@ impl<B: CodecBackend> Encoder<B> {
         let first_stop = if debug.stop_identity >= 0.5 && B::RECODE && random.is_none() {
             StopRule::Halfway
         } else {
-            StopRule::InFrame
+            StopRule::Never
         };
         let recode_replay = rate_params.recode_replay >= 0.5;
         let replay_max_octaves = f64::from(rate_params.recode_replay_max_octaves);
@@ -212,9 +212,8 @@ impl<B: CodecBackend> Encoder<B> {
         // their own offsets, and spatial layers share one buffer that this
         // per-layer steering does not see.
         let in_frame = InFrameRate::new(&rate_params)
-            .filter(|control| !control.steers() || B::SUPPORTS_BLOCK_QP)
-            .filter(|_| random.is_none() && spatial.is_none());
-        let steers = in_frame.as_ref().is_some_and(InFrameRate::steers);
+            .filter(|_| B::SUPPORTS_BLOCK_QP && random.is_none() && spatial.is_none());
+        let steers = in_frame.is_some();
         enable_backend_options(&mut backend, random.as_ref(), use_aq || steers);
         backend.set_encoder_info(info.payload(config.quantizer));
         let encoder = Self {

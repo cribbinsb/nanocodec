@@ -6,8 +6,8 @@
 //! discarded coding leaks changes real streams. (2026-11-20: the reuse
 //! term kept the discarded coding's blocks; H.264 and AV1, whose backends
 //! report copied blocks, changed from frame 58 / 21 of a 720p crowd clip at
-//! fixed QP.) A coding stopped part-way (`debug.stop_identity`: halfway,
-//! as an early re-code, `rate.recode_early`, stops one) skips the rest of
+//! fixed QP.) A coding stopped part-way (`debug.stop_identity`: halfway)
+//! skips the rest of
 //! the frame, its filters and `end_frame`; the next coding must not see it.
 //! A re-code that replays the previous coding's decisions
 //! (`debug.replay_identity`: at the same plan, as `rate.recode_replay`

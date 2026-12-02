@@ -269,7 +269,7 @@ impl RateController {
     }
 
     /// [`Self::recode_quantizer`] of a coding stopped part-way, as if it had
-    /// taken the `bits` projected for it (`rate.recode_early`). A projection
+    /// taken the `bits` projected for it (`debug.stop_identity`). A projection
     /// is not an observation, so the models do not learn from it. (With
     /// learning, AV1 fast `pool_fit_static_meva_bus506_536p` at 194 kbps: its
     /// first key, stopped on a projection from equal superblock shares, was

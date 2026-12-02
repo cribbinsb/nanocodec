@@ -12,7 +12,7 @@ use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, Stopp
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor;
 use crate::fine_floor::FineFloorGate;
-use crate::in_frame_rate::{FrameStart, Verdict, watch_grid, watches_rows};
+use crate::in_frame_rate::{FrameStart, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::params::PlannerParams;
 use crate::partition::Block;
@@ -84,7 +84,7 @@ impl<B: CodecBackend> Encoder<B> {
                     inter,
                     planner_params,
                     (
-                        StopRule::InFrame,
+                        StopRule::Never,
                         if replays {
                             Coding::ReplayedRecode
                         } else {
@@ -123,9 +123,8 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Start in-frame rate control (`in_frame_rate.rs`) on a coding of the
-    /// frame at `plan`, whose superblocks have side `1 << sb_log2`; a coding
-    /// that may not be stopped (`may_stop` false) is only steered.
-    pub(super) fn begin_in_frame(&mut self, plan: &FramePlan, sb_log2: u8, may_stop: bool) {
+    /// frame at `plan`, whose superblocks have side `1 << sb_log2`.
+    pub(super) fn begin_in_frame(&mut self, plan: &FramePlan, sb_log2: u8) {
         if self.in_frame.is_none() {
             return;
         }
@@ -158,7 +157,6 @@ impl<B: CodecBackend> Encoder<B> {
             units,
             predicted: bounds.predicted,
             room: bounds.room,
-            recodable: bounds.recodable && may_stop && B::RECODE && !self.recode_identity,
             step,
             start,
         };
@@ -168,14 +166,13 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Superblock `unit` (raster order) is coded: in-frame rate control
-    /// reads the bits so far and says what follows.
-    pub(super) fn end_in_frame_superblock(&mut self, unit: usize) -> Verdict {
+    /// reads the bits so far.
+    pub(super) fn end_in_frame_superblock(&mut self, unit: usize) {
         let Some(control) = self.in_frame.as_mut().filter(|c| c.watching()) else {
-            return Verdict::Continue;
+            return;
         };
-        match self.backend.coded_bits() {
-            Some(bits) => control.end_superblock(unit, bits),
-            None => Verdict::Continue,
+        if let Some(bits) = self.backend.coded_bits() {
+            control.end_superblock(unit, bits);
         }
     }
 
@@ -217,9 +214,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// Code one picture from `begin_frame` to `end_frame` (the partition
     /// walk, or a picture-owning backend's own pipeline), writing its
     /// reconstruction into `pictures.recon`; returns the unit, not yet
-    /// committed (`CodecBackend::commit_frame`), or, when `stop` lets
-    /// in-frame rate control stop it and it finds it past its room part-way
-    /// (`rate.recode_early`), the size to re-code it from, without
+    /// committed (`CodecBackend::commit_frame`), or, when `stop` stops it
+    /// part-way (`debug.stop_identity`), the size to re-code it from, without
     /// finishing it (`begin_frame` of the next coding starts afresh).
     #[allow(
         clippy::too_many_lines,
@@ -251,7 +247,7 @@ impl<B: CodecBackend> Encoder<B> {
         let replayed = self.replay.take_previous();
         self.begin_coding(plan, record && replays);
         self.begin_label_coding(plan, sb_log2);
-        self.begin_in_frame(plan, sb_log2, stop == StopRule::InFrame);
+        self.begin_in_frame(plan, sb_log2);
         let columns = self.layer.coded_width.div_ceil(1 << sb_log2);
         let units = columns * self.layer.coded_height.div_ceil(1 << sb_log2);
         let halfway = (stop == StopRule::Halfway).then_some(units / 2);
@@ -337,10 +333,7 @@ impl<B: CodecBackend> Encoder<B> {
                         }
                         self.flush_skip_run(runs, &mut run, (reference, recon));
                         let unit = if row_watch { y >> sb_log2 } else { unit_index };
-                        if let Verdict::Recode(bits) = self.end_in_frame_superblock(unit) {
-                            stopped = Some(StoppedCoding { bits });
-                            break 'rows;
-                        }
+                        self.end_in_frame_superblock(unit);
                         filter.row_coded((&mut self.backend, &self.dsp), (frame_source, recon), y);
                         continue;
                     }
@@ -449,18 +442,12 @@ impl<B: CodecBackend> Encoder<B> {
                     (y >> sb_log2) * columns + (x >> sb_log2)
                 };
                 let row_end = x + (1 << sb_log2) >= self.layer.coded_width;
-                let verdict = if row_watch && !row_end {
-                    Verdict::Continue
-                } else {
-                    self.end_in_frame_superblock(unit)
-                };
+                if !row_watch || row_end {
+                    self.end_in_frame_superblock(unit);
+                }
                 self.replay.end_superblock();
                 if halfway == Some(unit_index) {
                     stopped = Some(StoppedCoding { bits: 0. });
-                    break 'rows;
-                }
-                if let Verdict::Recode(bits) = verdict {
-                    stopped = Some(StoppedCoding { bits });
                     break 'rows;
                 }
                 if row_end {

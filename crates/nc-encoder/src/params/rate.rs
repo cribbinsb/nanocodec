@@ -314,13 +314,6 @@ param_group! {
             "in-frame rate control, with `rate.in_frame`: also predicts the frame's size from the last frame of its kind (bits per complexity per superblock) and starts the whole frame evenly coarser where it would pass the aim, superblocks correcting it by at most `rate.in_frame_correct_qp` (1 = on)",
         in_frame_correct_qp: 2.0, [0.0, 12.0],
             "proactive in-frame rate control: how far superblocks may move the frame's starting offset either way, in QP units",
-        /// Off by default (`in_frame_rate.rs`).
-        recode_early: 0.0, [0.0, 1.0],
-            "rate control: stops coding a frame that has spent its re-code room, or projects past `rate.recode_early_margin` rooms, at the end of a superblock and re-codes it whole at once (1 = on; backends that report their bits mid-frame): the re-code's result for less of the discarded coding's time",
-        recode_early_share: 0.25, [0.05, 1.0],
-            "early re-code: predicted share of the frame coded before a projection may stop it: higher waits for surer projections",
-        recode_early_margin: 1.5, [1.0, 4.0],
-            "early re-code: multiple of the room a projection must pass to stop the coding: higher stops only clear overflows",
         // On in every codec (2026-11-30, `decision_replay.rs`), with a record room of 32 and an
         // octave limit of 0.5: `--unify` stage 1 at medium (draw 2026-11-30, 15 clips, both
         // chips), mean score [upper bound]: H.264 -0.02 [+0.07], HEVC -0.09 [+0.09], VVC -0.02

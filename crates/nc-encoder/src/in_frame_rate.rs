@@ -1,6 +1,6 @@
 //! In-frame rate control: watch a frame's bits superblock by superblock
 //! while it is coded, so a frame that would pass the buffer's re-code
-//! ceiling either lands inside it in one coding or is abandoned early.
+//! ceiling lands inside it in one coding.
 //!
 //! Under the buffer bound (`rate.recode_overflow`, docs/handoff/rate-control.md
 //! "Buffer as a hard bound") a frame past its room is coded again, coarser
@@ -13,14 +13,8 @@
 //! superblock's share from the analysis' complexity, blended with the last
 //! frame's actual shares), and after each superblock the bits the entropy
 //! coder has written (`CodecBackend::coded_bits`) are compared with that
-//! prediction. Four uses, each off by default:
+//! prediction. Two uses, each off by default:
 //!
-//! - **Early re-code** (`rate.recode_early`): when the frame has already
-//!   spent its room, or after `rate.recode_early_share` of it projects past
-//!   `rate.recode_early_margin` times its room, the coding stops there and
-//!   the frame is re-coded whole at the step the projection implies. The
-//!   result is the whole-frame re-code's (evenly coarser); the saving is the
-//!   unfinished rest of the discarded coding.
 //! - **Reactive steering** (`rate.in_frame`): when the projected total
 //!   passes `rate.in_frame_aim` of the room, the superblocks after it are
 //!   coded coarser, by at most `rate.in_frame_step_qp` per superblock and
@@ -116,20 +110,10 @@ struct Steer {
     proactive_correction: Option<f64>,
 }
 
-/// When a coding is abandoned for an early re-code (`rate.recode_early*`).
-#[derive(Debug, Clone, Copy)]
-struct EarlyRecode {
-    /// Predicted share of the frame coded before a projection may decide.
-    share: f64,
-    /// Multiple of the room the projection must pass.
-    margin: f64,
-}
-
 /// The settings of [`InFrameRate`].
 #[derive(Debug, Clone, Copy)]
 struct Settings {
-    steer: Option<Steer>,
-    early: Option<EarlyRecode>,
+    steer: Steer,
     /// Weight of the last frame's actual shares against the analysis'
     /// complexity shares.
     history: f64,
@@ -162,20 +146,10 @@ pub(crate) struct FrameStart {
     pub predicted: f64,
     /// Bits the frame may take before it is re-coded.
     pub room: f64,
-    /// Whether rate control would grant a re-code of this coding.
-    pub recodable: bool,
     /// The frame quantizer's step.
     pub step: f64,
     /// The coder's position before the first superblock.
     pub start: f64,
-}
-
-/// What follows a finished superblock ([`InFrameRate::end_superblock`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Verdict {
-    Continue,
-    /// Stop coding and re-code the frame, as if it had taken this many bits.
-    Recode(f64),
 }
 
 /// One coding's state.
@@ -187,7 +161,6 @@ struct Coding {
     /// Predicted bits of the frame at the starting offset.
     predicted: f64,
     room: f64,
-    recodable: bool,
     step: f64,
     weights: Vec<f64>,
     /// The coder's position when the frame started, and at the end of the
@@ -200,7 +173,8 @@ struct Coding {
     /// in QP units.
     offset: f64,
     initial: f64,
-    /// How this coding is steered (`None`: watched for an early re-code only).
+    /// How this coding is steered (`None`: only watched, its bits the
+    /// history of the next frame of its kind).
     steer: Option<Steer>,
 }
 
@@ -221,24 +195,18 @@ pub(crate) struct InFrameRate {
 }
 
 impl InFrameRate {
-    /// The control `params` configure, or `None` when every use is off.
+    /// The control `params` configure, or `None` when it is off.
     pub(crate) fn new(params: &RateParams) -> Option<Self> {
-        let steer = (params.in_frame >= 0.5).then(|| Steer {
-            aim: f64::from(params.in_frame_aim),
-            max_qp: f64::from(params.in_frame_max_qp),
-            step_qp: f64::from(params.in_frame_step_qp),
-            exponent: f64::from(params.in_frame_exponent),
-            proactive_correction: (params.in_frame_proactive >= 0.5)
-                .then_some(f64::from(params.in_frame_correct_qp)),
-        });
-        let early = (params.recode_early >= 0.5).then(|| EarlyRecode {
-            share: f64::from(params.recode_early_share),
-            margin: f64::from(params.recode_early_margin),
-        });
-        (steer.is_some() || early.is_some()).then(|| Self {
+        (params.in_frame >= 0.5).then(|| Self {
             settings: Settings {
-                steer,
-                early,
+                steer: Steer {
+                    aim: f64::from(params.in_frame_aim),
+                    max_qp: f64::from(params.in_frame_max_qp),
+                    step_qp: f64::from(params.in_frame_step_qp),
+                    exponent: f64::from(params.in_frame_exponent),
+                    proactive_correction: (params.in_frame_proactive >= 0.5)
+                        .then_some(f64::from(params.in_frame_correct_qp)),
+                },
                 history: f64::from(params.in_frame_history),
                 aim: f64::from(params.in_frame_aim),
                 exponent: f64::from(params.in_frame_exponent),
@@ -260,18 +228,6 @@ impl InFrameRate {
     /// ([`superblock_weights`]), read by every coding of it.
     pub(crate) fn set_frame_weights(&mut self, weights: Vec<f64>) {
         self.weights = weights;
-    }
-
-    /// Whether blocks may be coded off the frame quantizer (the backend
-    /// needs its block-QP syntax on).
-    pub(crate) fn steers(&self) -> bool {
-        self.settings.steer.is_some()
-    }
-
-    /// Whether a frame (`key` or inter) may be coded off its quantizer, so
-    /// its blocks must carry block-QP syntax (`FramePlan::block_qp`).
-    pub(crate) fn steers_frame(&self, key: bool) -> bool {
-        self.steers() && !key
     }
 
     /// Whether a frame (`key` or inter) with rate control's `predicted` bits
@@ -300,7 +256,7 @@ impl InFrameRate {
         step: f64,
         units: usize,
     ) -> bool {
-        units >= STEER_MIN_UNITS && self.steers_frame(key) && self.watches(key, bounds, step)
+        units >= STEER_MIN_UNITS && self.watches(key, bounds, step)
     }
 
     /// The frame about to be coded is not watched ([`Self::watches`]).
@@ -348,10 +304,7 @@ impl InFrameRate {
                 total
             })
             .collect();
-        let steer = self
-            .settings
-            .steer
-            .filter(|_| frame.steerable && units >= STEER_MIN_UNITS);
+        let steer = (frame.steerable && units >= STEER_MIN_UNITS).then_some(self.settings.steer);
         let (initial, predicted) = match steer {
             Some(steer) if steer.proactive_correction.is_some() => {
                 let from_past = past_size(past, &self.weights, frame.step, steer.exponent);
@@ -367,7 +320,6 @@ impl InFrameRate {
             cumulative,
             predicted,
             room: frame.room,
-            recodable: frame.recodable,
             step: frame.step,
             weights: self.weights.clone(),
             start: frame.start,
@@ -385,33 +337,21 @@ impl InFrameRate {
     }
 
     /// Superblock `unit` (in coding order) is coded and the coder stands at
-    /// `coded` bits: decide what follows, and with steering move the offset
-    /// towards what keeps the projected frame under the aim.
-    pub(crate) fn end_superblock(&mut self, unit: usize, coded: f64) -> Verdict {
-        let settings = self.settings;
+    /// `coded` bits: with steering, move the offset towards what keeps the
+    /// projected frame under the aim.
+    pub(crate) fn end_superblock(&mut self, unit: usize, coded: f64) {
         let Some(c) = self.coding.as_mut() else {
-            return Verdict::Continue;
+            return;
         };
         c.bits.push((coded - c.last).max(0.));
         c.last = coded;
         let done_share = c.cumulative.get(unit).copied().unwrap_or(1.);
         let spent = coded - c.start;
         if done_share <= 0. || done_share >= 1. {
-            return Verdict::Continue;
-        }
-        // The frame so far against its prediction says how far the rest
-        // will miss too; the superblocks coded so far carry their offsets.
-        let projected = spent / done_share;
-        if let Some(early) = settings.early.filter(|_| c.recodable) {
-            let certain = spent > c.room;
-            let likely = done_share >= early.share && projected > early.margin * c.room;
-            if certain || likely {
-                self.coding = None;
-                return Verdict::Recode(projected.max(spent));
-            }
+            return;
         }
         let Some(steer) = c.steer else {
-            return Verdict::Continue;
+            return;
         };
         let pace = (spent / (done_share * c.predicted)).max(f64::MIN_POSITIVE);
         let projected_rest = (1. - done_share) * c.predicted * pace;
@@ -432,7 +372,6 @@ impl InFrameRate {
             None => (0., steer.max_qp),
         };
         c.offset = (c.offset + wanted.clamp(-steer.step_qp, steer.step_qp)).clamp(low, high);
-        Verdict::Continue
     }
 
     /// The coding is done: hold its bits until the frame is committed (the last coding of a
@@ -579,7 +518,6 @@ mod tests {
             units: weights.len(),
             predicted,
             room,
-            recodable: true,
             step: 10.,
             start: 0.,
         }
@@ -590,10 +528,7 @@ mod tests {
         let mut r = control(&[("rate.in_frame", 1.)]);
         r.begin(&frame(&[1.; 4], 1000., 4000.));
         for unit in 0..4 {
-            assert_eq!(
-                r.end_superblock(unit, 250. * (unit + 1) as f64),
-                Verdict::Continue
-            );
+            r.end_superblock(unit, 250. * (unit + 1) as f64);
             assert_eq!(r.offset_qp(), 0.);
         }
     }
@@ -609,34 +544,6 @@ mod tests {
         r.end_superblock(1, 2500.);
         assert!(r.offset_qp() > first);
         assert!(r.offset_qp() <= f64::from(RateParams::default().in_frame_max_qp));
-    }
-
-    #[test]
-    fn a_frame_that_has_spent_its_room_is_recoded_at_once() {
-        let mut r = control(&[("rate.recode_early", 1.)]);
-        assert!(!r.steers());
-        r.begin(&frame(&[1.; 8], 1000., 4000.));
-        assert_eq!(r.end_superblock(0, 4100.), Verdict::Recode(8. * 4100.));
-    }
-
-    #[test]
-    fn a_projection_decides_only_after_enough_of_the_frame() {
-        let mut r = control(&[("rate.recode_early", 1.)]);
-        r.begin(&frame(&[1.; 8], 1000., 4000.));
-        // 1/8 coded, projecting 2.4 rooms: too early to decide.
-        assert_eq!(r.end_superblock(0, 1200.), Verdict::Continue);
-        // 1/4 coded, projecting 2.4 rooms: past the 1.5 margin.
-        assert_eq!(r.end_superblock(1, 2400.), Verdict::Recode(4. * 2400.));
-    }
-
-    #[test]
-    fn a_coding_that_cannot_be_recoded_is_never_stopped() {
-        let mut r = control(&[("rate.recode_early", 1.)]);
-        r.begin(&FrameStart {
-            recodable: false,
-            ..frame(&[1.; 8], 1000., 4000.)
-        });
-        assert_eq!(r.end_superblock(0, 1e9), Verdict::Continue);
     }
 
     #[test]

@@ -614,7 +614,7 @@ param_group! {
         recode_identity: 0.0, [0.0, 1.0],
             "1 codes every frame of a backend that supports re-coding twice, first at the other end of the quantizer range, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
         stop_identity: 0.0, [0.0, 1.0],
-            "1 stops the first coding of every frame of a backend that supports re-coding halfway (as an early re-code would) and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
+            "1 stops the first coding of every frame of a backend that supports re-coding halfway and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
         replay_identity: 0.0, [0.0, 1.0],
             "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (`rate.recode_replay`'s test: the stream must be byte-identical to 0)",
     }
