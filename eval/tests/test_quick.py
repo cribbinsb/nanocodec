@@ -566,10 +566,8 @@ def test_a_local_encode_timed_out_twice_counts_for_quality_only(tmp_path):
     assert "c" not in devscreen.clip_cpu(points, BASE, CAND)  # no time to pair
 
 
-def fast_loop_run(tmp_path, base_ir: int, cand_ir: int, cand_sha: str = "s") -> tuple[Path, dict]:
-    """An instruction fast loop's run: two clips (one long-window), every middle-rung pair
-    counted."""
-    import localscreen
+def fast_loop_run(tmp_path) -> tuple[Path, list[dict]]:
+    """An instruction fast loop's run: two clips, one of them long-window."""
     jobs = []
     for clip, frames in (("c1", 150), ("c2", 600)):
         for rung in RUNGS:
@@ -582,38 +580,26 @@ def fast_loop_run(tmp_path, base_ir: int, cand_ir: int, cand_sha: str = "s") -> 
     (run / "jobs.json").write_text(json.dumps(jobs))
     devscreen.write_arm(run, "av1", devscreen.Arm("faster", ("a.b=1",), ()), "c" * 40, None,
                         cpu=devscreen.CPU_INSTRUCTIONS)
-    counts, points = [], {}
-    for base, cand in localscreen.fast_loop_pairs(jobs):
-        counts += [{"id": base["id"], "instructions": base_ir, "stream_sha256": "s"},
-                   {"id": cand["id"], "instructions": cand_ir, "stream_sha256": "s"}]
-        points[base["id"]] = {"stream_sha256": "s"}
-        points[cand["id"]] = {"stream_sha256": cand_sha}
-    (run / "series" / "pc" / localscreen.INSTRUCTIONS).write_text(
-        "".join(json.dumps(c) + "\n" for c in counts))
-    return run, points
+    return run, jobs
 
 
-def test_the_fast_loop_ranks_on_instructions_of_every_clip_without_timing(tmp_path):
+def test_the_fast_loop_ranks_on_every_encodes_instructions_without_timing(tmp_path):
     """Owner, 2026-12-02: fast loops queued 30+ min on the two timing cores. By default the
-    fast loop's CPU is each clip's middle-rung pair's callgrind count (no time at all, so the
-    points may be untimed), labelled so nobody reads it as an adoption."""
-    import localscreen
-    run, counted = fast_loop_run(tmp_path, 1000, 1010)
+    fast loop's CPU is each clip's instructions over its ladder, counted on every encode (no
+    time at all, so the points are untimed), labelled so nobody reads it as an adoption."""
+    run, jobs = fast_loop_run(tmp_path)
     assert devscreen.by_instructions(run)
-    pairs = localscreen.fast_loop_pairs(localscreen.jobs_of(run))
-    assert {b["input"] for b, _ in pairs} == {"c1", "c2"}  # every clip, the long one too
-    assert all(b["rung"] == c["rung"] == RUNGS[len(RUNGS) // 2] for b, c in pairs)
-    better = {pid: {**p, "untimed": True, "cpu_s": 99.0} for pid, p in
+    points = {pid: {**p, "untimed": True, "cpu_s": 99.0} for pid, p in
               series(["c1", "c2"], gain_db=0.5).items()}
-    for pid, p in counted.items():
-        better[pid].update(p)
-    terms = devscreen.instruction_terms({"pc": run}, {"pc": better})
+    for job in jobs:  # the candidate 1 % more instructions at every rung
+        points[job["id"]]["instructions"] = 1010 if job["family"] == CAND else 1000
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": points})
     assert terms["pc"]["c1"] == pytest.approx(math.log(1.01))
-    result = devscreen.verdict({"pc": better}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",), terms)
+    result = devscreen.verdict({"pc": points}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",), terms)
     assert result["verdict"] == devscreen.FAST_BETTER_INSTR
     assert result["chips"]["pc"]["dcpu_pct"] == pytest.approx(1.0)
     assert "CPU = instructions" in result["verdict"] and "ranking only" in result["verdict"]
-    assert "CPU = callgrind instructions" in devscreen.describe(
+    assert "CPU = instructions (perf" in devscreen.describe(
         {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": []})
     arm = {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": [],
            "commit": "c" * 40}
@@ -621,10 +607,25 @@ def test_the_fast_loop_ranks_on_instructions_of_every_clip_without_timing(tmp_pa
     assert row["level"] == quick.INSTRUCTION_FAST_LOOP_LEVEL and row["x86_pct"] == \
         pytest.approx(1.0)
     assert "CPU = instructions" in row["x86_how"]
-    # a count whose stream is not the coded one gives that clip no CPU: no verdict
-    run, counted = fast_loop_run(tmp_path / "b", 1000, 1010, cand_sha="other")
-    terms = devscreen.instruction_terms({"pc": run}, {"pc": counted})
-    assert isinstance(terms["pc"]["c1"], str)
+    # one encode without its count leaves that clip without CPU: no verdict
+    del points[jobs[0]["id"]]["instructions"]
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": points})
+    assert isinstance(terms["pc"]["c1"], str) and isinstance(terms["pc"]["c2"], float)
+    assert devscreen.verdict({"pc": points}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",),
+                             terms)["verdict"] == devscreen.NO_VERDICT
+
+
+def test_the_fast_loops_count_comes_from_perf_or_the_encode_is_refused(tmp_path):
+    import localscreen
+    out = tmp_path / "perf.csv"
+    command = localscreen.perf_command(out)
+    assert command[5:7] == ["perf", "stat"] and "instructions:u" in command
+    assert command[-1] == "--" and "LD_LIBRARY_PATH" in command
+    out.write_text("# started\n\n11514488816,,instructions:u,970491366,100.00,,\n")
+    assert localscreen.read_perf(out) == 11514488816
+    out.write_text("<not counted>,,instructions:u,0,0.00,,\n")
+    with pytest.raises(localscreen.box.JobFailure):
+        localscreen.read_perf(out)
 
 
 def test_the_instruction_fast_loop_is_the_default_and_never_uses_the_timing_cores(monkeypatch):

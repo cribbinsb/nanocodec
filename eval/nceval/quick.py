@@ -28,10 +28,10 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh
     confirmation of a bundle, or of a day's net progress, against the winner's curse.
   - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
-    for ranking ideas only, never an adoption. Its CPU is callgrind instructions by default
-    (owner, 2026-12-02: fast loops queued 30+ min on the two timing cores): every job coded
-    untimed and each clip's middle-rung pair counted, `--instruction-workers` (default 8) at
-    once on this PC's general cores, never a timing core and never under the timing lock; it
+    for ranking ideas only, never an adoption. Its CPU is instructions by default (owner,
+    2026-12-02: fast loops queued 30+ min on the two timing cores): every job coded untimed
+    under `perf stat -e instructions:u`, `--instruction-workers` (default 8) at once on this
+    PC's general cores, never a timing core and never under the timing lock; it
     is free and labelled "CPU = instructions". `--timed-fast-loop` times it instead (with
     `--local` on the timing cores, else on the paid chips).
   - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
@@ -71,10 +71,10 @@ DEVSCREEN = REPO / "tools" / "bench" / "devscreen.py"
 LEVEL, FAST_LOOP_LEVEL = "devscreen", "devscreen-fastloop"
 #: A local screen's rows (one series, this PC): adoption and ranking.
 LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL = "devscreen-local", "devscreen-local-fastloop"
-#: The instruction fast loop's rows (CPU = callgrind instructions, ranking only).
+#: The instruction fast loop's rows (CPU = instructions, ranking only).
 INSTRUCTION_FAST_LOOP_LEVEL = "devscreen-local-fastloop-instr"
-INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: callgrind counts of each "
-                       "clip's middle-rung pair on the PC (ranking only, never an adoption)")
+INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: perf instructions:u of every "
+                       "encode over the ladder on the PC (ranking only, never an adoption)")
 #: The screen's verdicts (nceval.adoption's).
 IMPROVES, DOES_NOT, NO_VERDICT = adoption.IMPROVES, adoption.DOES_NOT, adoption.NO_VERDICT
 #: How each chip's CPU change is recorded in the ledger.

@@ -48,12 +48,14 @@ CPU is measured:
   - **The fast loop by instructions (`fastloop`, `instruction_cpu`; owner, 2026-12-02: six
     agents' 12-clip fast loops queued 30+ min behind each other and the adoption screens on the
     two timing cores):** the fast loop ranks ideas and never adopts, so its CPU term needs no
-    timing. Every job is coded once, untimed, for quality, and every clip's middle-rung pair
-    (base and candidate, whatever its window) is counted by callgrind; the clip's dCPU is the
-    log ratio of the pair's instructions. All of it runs `--workers` at once on the general
-    cores (never a timing core or its sibling, never under the host timing lock), so fast loops
-    run beside each other and beside the adoption screens' timing. A count whose stream is not
-    the coded one leaves its clip without CPU (no verdict). Its rows say "CPU = instructions".
+    timing. Every job is coded once, untimed, under `perf stat -e instructions:u` (the CPU's
+    retired-instruction counter, native speed, run to run within about 0.05 %); the clip's
+    dCPU is the log ratio of its candidate's and base's instructions summed over its ladder.
+    Count and stream come from the same process, so no callgrind cross-check is needed. It
+    runs `--workers` encodes at once on the general cores (never a timing core or its sibling,
+    never under the host timing lock), so fast loops run beside each other and beside the
+    adoption screens' timing. An encode without a count leaves its clip without CPU (no
+    verdict). Its rows say "CPU = instructions".
   - **The CPU term (`cpu_check`):** the verdict's dCPU is the timed encodes' (per clip, the log
     ratio of CPU-seconds over its ladder, as on the boxes). The instruction counts check it: on
     the matched subset, the median instruction ratio and the median time ratio of the same
@@ -113,13 +115,15 @@ STAGING_FAILED = "STAGING_FAILED"
 #: niceness (the PC stays usable: general cores only, below interactive work).
 SUBSET_CLIPS = 3
 INSTRUCTION_WORKERS = 4
-#: The instruction fast loop's processes at once (callgrind runs and untimed encodes): the
-#: general cores stay shared with the agents and other screens' counts.
+#: The instruction fast loop's encodes at once: the general cores stay shared with the agents
+#: and other screens' counts.
 FAST_LOOP_WORKERS = 8
 #: Never used by anything but the timed encodes: the timing cores and their SMT siblings.
 RESERVED_CPUS = frozenset(TIMING_CPUS) | frozenset(HARNESS_CPUS)
 #: The instruction fast loop's record of an encode coded for quality only.
-FAST_LOOP_UNTIMED = "fast loop: coded for quality only; CPU = callgrind instructions"
+FAST_LOOP_UNTIMED = "fast loop: not timed; CPU = instructions (perf, user space)"
+#: The hardware counter the instruction fast loop reads: user-space instructions retired.
+PERF_EVENT = "instructions:u"
 NICE = 10
 INSTRUCTIONS = "instructions.jsonl"
 COLLECTED = re.compile(r"Collected\s*:\s*(\d+)")
@@ -568,11 +572,6 @@ def subset_pairs(jobs: list[dict], clips: int) -> list[tuple[dict, dict]]:
     return middle_pairs(jobs, short)
 
 
-def fast_loop_pairs(jobs: list[dict]) -> list[tuple[dict, dict]]:
-    """The instruction fast loop's pairs: every clip's middle-rung pair."""
-    return middle_pairs(jobs, sorted({j["input"] for j in jobs}))
-
-
 def count_instructions(job: dict, clip: Path, work: Path) -> dict:
     """One callgrind run of the job: its instruction count and its stream's SHA-256 (after the
     same strip as the timed encode's, V19)."""
@@ -671,10 +670,10 @@ class ClipUse:
     """Each clip leased on its first task and released after its last (one copy on disk per
     clip in use, shared with other processes through `Leases`)."""
 
-    def __init__(self, run: Path, tasks: list[tuple[str, dict]]) -> None:
+    def __init__(self, run: Path, jobs: list[dict]) -> None:
         self.run, self.leases, self.lock = run, Leases(), threading.Lock()
         self.left: dict[str, int] = {}
-        for _, job in tasks:
+        for job in jobs:
             self.left[job["input"]] = self.left.get(job["input"], 0) + 1
 
     def take(self, clip: str) -> Path:
@@ -692,29 +691,50 @@ class ClipUse:
             self.leases.__exit__()
 
 
-def fast_loop_tasks(run: Path) -> list[tuple[str, dict]]:
-    """[("count" | "code", job)] still to do: the pairs' callgrind counts first, longest first
-    (they bound the wall), then every job's untimed encode."""
-    jobs = jobs_of(run)
-    counted = {r["id"] for r in read_records(series_dir(run) / INSTRUCTIONS)
-               if "instructions" in r}
-    coded = {r["id"] for r in read_records(series_dir(run) / "encodes.jsonl")
-             if "stream_sha256" in r}
-    counts = sorted((j for pair in fast_loop_pairs(jobs) for j in pair
-                     if j["id"] not in counted), key=lambda j: -j["frames"] * j["w"] * j["h"])
-    return [("count", j) for j in counts] + [("code", j) for j in jobs if j["id"] not in coded]
+def perf_command(out: Path) -> list[str]:
+    """The wrapper that counts an encode's user-space instructions retired (the CPU's own
+    counter, at native speed; run to run within about 0.05 %, 2026-12-02) into `out`. The
+    system's perf, without the caller's library path: the screens' scoring imports put the
+    conda env's lib first, and perf then failed on its libexpat (2026-12-02); the encoders are
+    self-contained Rust binaries and need none."""
+    return ["env", "-u", "LD_LIBRARY_PATH", "-u", "LD_PRELOAD", "perf", "stat", "-x", ",",
+            "-e", PERF_EVENT, "-o", str(out), "--"]
+
+
+def read_perf(out: Path) -> int:
+    """The count `perf_command` wrote; a counter that did not count is refused."""
+    for line in out.read_text().splitlines():
+        fields = line.split(",")
+        if len(fields) > 2 and fields[2] == PERF_EVENT:
+            if not fields[0].isdigit():
+                raise box.JobFailure(f"perf: {PERF_EVENT} {fields[0]}")
+            return int(fields[0])
+    raise box.JobFailure(f"perf wrote no {PERF_EVENT} count")
+
+
+def check_perf() -> None:
+    """The counter works here (kernel.perf_event_paranoid at most 2), before any encode."""
+    with tempfile.NamedTemporaryFile(dir=SCRATCH, prefix=f"{os.getpid()}-perf-") as out:
+        done = subprocess.run([*perf_command(Path(out.name)), "true"], capture_output=True,
+                              text=True)
+        if done.returncode:
+            raise SystemExit(f"perf stat cannot count {PERF_EVENT} here: {done.stderr[-300:]}")
+        read_perf(Path(out.name))
 
 
 def fast_loop(run: Path, workers: int) -> None:
-    """The instruction fast loop's run (module doc): its pairs counted and every job coded,
-    untimed, on `fast_loop_cpus`, one task per CPU at a time."""
+    """The instruction fast loop's run (module doc): every job not yet coded, coded untimed
+    under `perf stat` on `fast_loop_cpus`, one encode per CPU at a time."""
     cpus = fast_loop_cpus(workers)
     os.sched_setaffinity(0, set(cpus))
     base = series_dir(run)
     (base / "streams").mkdir(parents=True, exist_ok=True)
-    tasks = fast_loop_tasks(run)
-    print(f"instruction fast loop: {sum(t == 'count' for t, _ in tasks)} callgrind counts and "
-          f"{sum(t == 'code' for t, _ in tasks)} untimed encodes on CPUs {cpus}", flush=True)
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    check_perf()
+    coded = {r["id"] for r in read_records(base / "encodes.jsonl") if "instructions" in r}
+    tasks = [j for j in jobs_of(run) if j["id"] not in coded]
+    print(f"instruction fast loop: {len(tasks)} untimed encodes counted by perf on CPUs {cpus}",
+          flush=True)
     lock = threading.Lock()
     failures: list[BaseException] = []
     with scratch_dir("fastloop") as scratch:
@@ -723,27 +743,22 @@ def fast_loop(run: Path, workers: int) -> None:
                "bin": bin_dir(jobs_of(run), scratch / "bin"), "cfg": scratch, "series": SERIES,
                "tmpfs": False}
 
-        def append(name: str, rec: dict) -> None:
-            with lock, open(base / name, "a") as out:
+        def append(rec: dict) -> None:
+            with lock, open(base / "encodes.jsonl", "a") as out:
                 out.write(json.dumps(rec) + "\n")
 
-        def one(kind: str, job: dict, cpu: int) -> None:
-            clip = clips.take(job["input"])
+        def one(job: dict, cpu: int) -> None:
+            clips.take(job["input"])
             work = scratch / str(cpu)
+            work.mkdir(parents=True, exist_ok=True)
+            counted = work / "perf.csv"
             try:
-                if kind == "count":
-                    rec = count_instructions(job, clip, work / "callgrind")
-                    append(INSTRUCTIONS, rec)
-                    print(f"{job['id']}: {rec['instructions']:,} instructions", flush=True)
-                    return
-                work.mkdir(parents=True, exist_ok=True)
-                try:
-                    rec = box.encode_job(job, cpu, None, {**own, "scratch": work}, base,
-                                         checked=False)
-                    append("encodes.jsonl", {**rec, "untimed": True,
-                                             "untimed_reason": FAST_LOOP_UNTIMED})
-                except box.JobFailure as why:
-                    append("encodes.jsonl", {"id": job["id"], "refused": str(why)})
+                rec = box.encode_job(job, cpu, None, {**own, "scratch": work}, base,
+                                     checked=False, wrap=perf_command(counted))
+                append({**rec, "instructions": read_perf(counted), "untimed": True,
+                        "untimed_reason": FAST_LOOP_UNTIMED})
+            except box.JobFailure as why:
+                append({"id": job["id"], "refused": str(why)})
             finally:
                 clips.done(job["input"])
 
@@ -752,9 +767,9 @@ def fast_loop(run: Path, workers: int) -> None:
                 with lock:
                     if not tasks or failures:
                         return
-                    kind, job = tasks.pop(0)
+                    job = tasks.pop(0)
                 try:
-                    one(kind, job, cpu)
+                    one(job, cpu)
                 except BaseException as why:  # noqa: BLE001 (re-raised below)
                     failures.append(why)
                     return
@@ -773,21 +788,25 @@ def fast_loop(run: Path, workers: int) -> None:
 
 
 def instruction_cpu(run: Path, points: dict[str, dict]) -> dict[str, float | str]:
-    """{clip: log(candidate instructions / base instructions) of its middle-rung pair, or why
-    not}: the instruction fast loop's CPU term. `points`: the series' {job id: point}; a count
-    whose stream is not the coded one gives no figure."""
-    counts = {r["id"]: r for r in read_records(series_dir(run) / INSTRUCTIONS)
-              if "instructions" in r}
+    """{clip: log(candidate instructions / base instructions) summed over its ladder, or why
+    not}: the instruction fast loop's CPU term. `points`: the series' {job id: point}. Every
+    planned encode needs its count, else its clip has no figure (no verdict): the counts are
+    exact enough that nothing is left out for noise, as a timed rung may be."""
+    sums: dict[str, list[int]] = {}
+    lacking: dict[str, list[str]] = {}
+    for job in jobs_of(run):
+        point = points.get(job["id"]) or {}
+        if "instructions" not in point:
+            lacking.setdefault(job["input"], []).append(job["id"])
+            continue
+        side = sums.setdefault(job["input"], [0, 0])
+        side[job["family"].endswith(CAND_SUFFIX)] += point["instructions"]
     out: dict[str, float | str] = {}
-    for base, cand in fast_loop_pairs(jobs_of(run)):
-        clip = base["input"]
-        sides = [(counts.get(j["id"]), points.get(j["id"])) for j in (base, cand)]
-        if any(c is None for c, _ in sides):
-            out[clip] = "no instruction count of its middle-rung pair"
-        elif any(p is None or p.get("stream_sha256") != c["stream_sha256"] for c, p in sides):
-            out[clip] = "its counted stream is not the coded one"
+    for clip in sorted(set(sums) | set(lacking)):
+        if clip in lacking:
+            out[clip] = f"{len(lacking[clip])} encodes without an instruction count"
         else:
-            out[clip] = math.log(sides[1][0]["instructions"] / sides[0][0]["instructions"])
+            out[clip] = math.log(sums[clip][1] / sums[clip][0])
     return out
 
 

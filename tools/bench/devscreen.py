@@ -56,8 +56,8 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
   - **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
     or NC_DEV_SET), one stage, ranked by the score on each chip: FAST LOOP BETTER or WORSE,
     for ranking ideas only, never an adoption (12 clips accept half of all null changes). By
-    default its CPU is callgrind instructions, not time (owner, 2026-12-02): every job coded
-    untimed and each clip's middle-rung pair counted, on this PC's general cores, never the
+    default its CPU is instructions, not time (owner, 2026-12-02): every job coded untimed
+    under the CPU's instruction counter (`perf stat`), on this PC's general cores, never the
     timing cores (localscreen.py `fastloop`), ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR.
     `--timed-fast-loop` times it instead (with `--local` on the timing cores, else the chips).
   - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
@@ -144,10 +144,9 @@ MEASURED_ARMS = 8
 #: A local adoption screen's expected wall per arm (validation, 2026-12-01: see
 #: docs/PROCEDURES.md "Local screen"); the arms of one call share the two timing CPUs in turn.
 LOCAL_MINUTES = 25.0
-#: The instruction fast loop's expected wall (2026-12-02: H.264 medium, a 720p 150-frame encode
-#: takes 1 s and 40 s under callgrind; the five 600-frame pairs bound the wall at about 3 min,
-#: eight processes at once; slower rungs scale with their encode time).
-INSTRUCTION_FAST_LOOP_MINUTES = 10.0
+#: The instruction fast loop's expected wall: its encodes at native speed, eight at once (an
+#: H.264 medium 720p 150-frame encode takes about 1 s), then the GPU scoring.
+INSTRUCTION_FAST_LOOP_MINUTES = 5.0
 #: The run's CPU measure (`write_arm`): the instruction fast loop's.
 CPU_INSTRUCTIONS = "instructions"
 LOCAL_JUSTIFY = ("the sized sequential screen is the adoption rule; local mode costs no money "
@@ -637,7 +636,7 @@ def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | N
 
 
 def by_instructions(run: Path) -> bool:
-    """Whether the run is an instruction fast loop's (its CPU from callgrind counts)."""
+    """Whether the run is an instruction fast loop's (its CPU from instruction counts)."""
     return (run / ARM_FILE).exists() and \
         json.loads((run / ARM_FILE).read_text()).get("cpu") == CPU_INSTRUCTIONS
 
@@ -1027,7 +1026,7 @@ def describe(result: dict) -> str:
             "fast loop: ranking only, never an adoption")
     instructions = result.get("cpu_measure") == CPU_INSTRUCTIONS
     if instructions:
-        rule += ("; CPU = callgrind instructions of each clip's middle-rung pair, not time: "
+        rule += ("; CPU = instructions (perf, user space) of every encode, not time: "
                  "never an adoption verdict")
     lines = [f"{result['codec']}@{result['preset']} {' '.join(result['params'])}"
              + (f" on {' '.join(result['base_params'])}" if result["base_params"] else "")
@@ -1337,9 +1336,9 @@ def screen(a) -> dict:
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
     series = series_for(a.local)
     if a.instruction_fast_loop:
-        launch.gate(f"local fast loop {a.codec} (CPU = callgrind instructions, ranking only): "
-                    f"{len(arms)} arm(s), {encodes} untimed encodes of {len(clips)} clips and "
-                    f"each clip's middle-rung pair counted, on up to "
+        launch.gate(f"local fast loop {a.codec} (CPU = instructions, ranking only): "
+                    f"{len(arms)} arm(s), {encodes} untimed encodes of {len(clips)} clips, "
+                    f"each counted by perf, on up to "
                     f"{a.instruction_workers or localscreen.FAST_LOOP_WORKERS} general cores "
                     f"(never the timing cores), scored on this PC's GPU",
                     INSTRUCTION_FAST_LOOP_MINUTES * len(arms), 0.0, a.justify)
@@ -1461,7 +1460,7 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                         "confirmation (a bundle, a day's net progress); repeatable")
     p.add_argument("--fast-loop", action="store_true",
                    help="the fixed 12-clip DEV set, one stage: a ranking, never an adoption; "
-                        "its CPU is callgrind instructions on this PC's general cores (no timed "
+                        "its CPU is perf instruction counts on this PC's general cores (no timed "
                         "encode, no timing-core lock) unless --timed-fast-loop")
     p.add_argument("--timed-fast-loop", action="store_true",
                    help="--fast-loop with timed encodes: on the PC's timing cores with --local, "
@@ -1487,9 +1486,9 @@ def add_local_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--timing-cpus", default=",".join(map(str, localscreen.TIMING_CPUS)),
                    help="--local: the timing CPUs, one encode at a time on each")
     p.add_argument("--instruction-workers", type=int, default=None,
-                   help="callgrind processes at once: --local's matched subset (default "
-                        f"{localscreen.INSTRUCTION_WORKERS}), or the instruction fast loop's "
-                        f"counts and encodes (default {localscreen.FAST_LOOP_WORKERS}, never on "
+                   help="--local's matched subset: callgrind processes at once (default "
+                        f"{localscreen.INSTRUCTION_WORKERS}); the instruction fast loop: "
+                        f"encodes at once (default {localscreen.FAST_LOOP_WORKERS}, never on "
                         "a timing core)")
 
 

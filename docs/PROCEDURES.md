@@ -1336,18 +1336,21 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   - **CPU = instructions, by default (owner, 2026-12-02: about six agents' fast loops queued
     30+ min behind each other and the adoption screens on the two timing cores).** A ranking
     needs no timing, so a fast loop is free and local and takes no timing core: every job is
-    coded once, untimed, for quality (scored on the GPU as before), and every clip's
-    middle-rung pair (base and candidate, the 600-frame job on a long clip) is counted by
-    callgrind; the clip's dCPU is the pair's instruction log ratio, and the score is dJ +
-    k dInstr. `--instruction-workers N` processes (default 8) run at once on the CCD away from
-    the timing cores, never on CPUs 14, 15, 30 or 31 and never under `host-timed.sh`'s lock
-    (`localscreen.py fastloop`). A count whose stream is not the coded one leaves its clip
-    without CPU (NO VERDICT). The verdict reads `FAST LOOP BETTER / WORSE (ranking only; CPU =
-    instructions)`, the printout says "CPU = callgrind instructions ... not time", and the rows
-    are level `devscreen-local-fastloop-instr` with that in `x86_how`: never an adoption
-    verdict, nor a speed figure to quote. Size: H.264 medium, 12 clips, about 3-5 min (a 720p
-    150-frame encode runs ~40x slower under callgrind; the five 600-frame pairs bound the
-    wall); slower rungs scale with their encode time.
+    coded once, untimed, at native speed under `perf stat -e instructions:u` (the CPU's
+    retired-instruction counter, user space; run to run within about 0.05 %), its stream
+    scored on the GPU as before. A clip's dCPU is the log ratio of the candidate's and the
+    base's instructions summed over its ladder, and the score is dJ + k dInstr. Count and
+    stream come from the same process, so no callgrind cross-check is needed (callgrind stays
+    in the local adoption screen's time check). `--instruction-workers N` encodes (default 8)
+    run at once on the CCD away from the timing cores, never on CPUs 14, 15, 30 or 31 and
+    never under `host-timed.sh`'s lock (`localscreen.py fastloop`); it needs
+    `kernel.perf_event_paranoid` at most 2 (the PC's is 2). An encode without a count leaves
+    its clip without CPU (NO VERDICT). The verdict reads `FAST LOOP BETTER / WORSE (ranking
+    only; CPU = instructions)`, the printout says "CPU = instructions (perf, user space) ...
+    not time", and the rows are level `devscreen-local-fastloop-instr` with that in
+    `x86_how`: never an adoption verdict, nor a speed figure to quote. Size: about the
+    encodes' native CPU time over 8 cores plus scoring (H.264 medium, 12 clips: a few
+    minutes).
   - `--timed-fast-loop` keeps the timed fast loop: with `--local` on the timing cores (rows
     `devscreen-local-fastloop`), without it on the paid chips. Adoption screens are unchanged.
 - **Ledger:** one row per arm (level `devscreen`, draw `adoption:<seed>`, quality and both
