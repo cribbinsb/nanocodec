@@ -3,7 +3,7 @@ use crate::{
     chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter_intra::InterIntraSearch,
     motion::MotionGrid, recon, references::References, syntax,
 };
-use alf_search::{AlfSearch, AlfSkip};
+use alf_search::AlfSearch;
 use intra_search::IspSearch;
 use nc_dsp::Dsp;
 use nc_encoder::{Block, Codec, ConfigError, EncoderConfig, Mv};
@@ -810,7 +810,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // guard tripped (+3.3%). docs/handoff/vvc.md "vvc-depquant-alf".
     ("vvc.alf", 1.0),
     ("vvc.alf_fixed_sets", 0.0),
-    ("vvc.alf_skip_unchanged", 1.0),
     // ALF statistics on every row of key and base pictures (every 4th
     // row of the others, whose filters mostly come from the bank and
     // whose density does not move the stream: 4 there J 0.0). Fixed QP
@@ -907,11 +906,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // trade, not a quality one: docs/handoff/vvc.md "vvc-cpu5". Long
     // GOP (one key, full gate, Y by thirds): pan_bdd -0.01 / -0.01 /
     // -0.01, chirla +0.08 / -0.09 / +0.02, antare +0.01 / +0.01 / -0.02
-    // dB: no drift. Dropped from the bundle: `vvc.alf_skip_unchanged` 2
+    // dB: no drift. Dropped from the bundle: ALF off in luma-predicted CTUs
     // with `vvc.alf_stats_row_step` 8 (quality +1.0%, J_real +0.6% on
     // static_cam22 / crowd_pp22_027). Screened before TMVP (above).
     ("vvc.sao_search_interval", 4.0),
-    ("vvc.sao_skip_unchanged", 1.0),
     // SAO statistics on every second row of key and base pictures
     // (every 4th of the others, as before everywhere). Fixed QP (draw
     // fixedqp-2026-11-21, 24 clips) J -0.3 % [-0.6, -0.0]; whole encode

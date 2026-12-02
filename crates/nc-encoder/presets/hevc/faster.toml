@@ -31,7 +31,6 @@ hevc.chroma_qp_offset = -3
 hevc.intra_leaf_cost = 0
 hevc.intra_nxn = 0
 hevc.intra_tu_depth = 0
-hevc.sao_skip_unchanged = 1
 quant.trellis = 0
 rate.cadence_startup_base_boost = 5
 decision.intra_directional = 0

@@ -163,7 +163,6 @@ fn sao_components_of(params: &HevcParams) -> sao::Components {
         chroma: params.sao_chroma >= 0.5,
         luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
         stats_row_step: params.sao_stats_row_step.round() as usize,
-        skip_unchanged: params.sao_skip_unchanged >= 0.5,
         search: sao::TypeSearch {
             band: params.sao_band >= 0.5,
             interval: params.sao_search_interval.round().max(1.0) as u64,
@@ -683,11 +682,6 @@ nc_encoder::param_group! {
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
-        // A Fast lever (default off, streams unchanged). Fast P instructions
-        // (callgrind, 13 f): lowlight_city_night QP 43 -8.4%, bodycam_bc1
-        // QP 47 -2.5%, crowd09 QP 47 -2.8%; bytes at the same QP within 0.04%.
-        sao_skip_unchanged: 0.0, [0.0, 1.0],
-            "1 switches SAO off without statistics in P-frame CTBs whose CUs are all skipped (they copy already filtered samples): faster",
         // Off: VC-1K 6 (fixed QP, 150 f) J -0.0 [-0.3, +0.3] for +2.6%
         // instructions (band statistics; KristenAndSara 720p QP 38).
         sao_band: 0.0, [0.0, 1.0],
@@ -1042,17 +1036,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
     // Slow sets 1.
     ("hevc.sao_stats_row_step", 2.0),
-    // P-frame CTUs whose CUs are all skipped (they copy filtered
-    // reference samples) keep SAO off without gathering statistics, as
-    // Fast and Faster do: the SAO decision is 6-7 % of the encode
-    // (callgrind, crowd / static 720p) and these CTUs rarely take it.
-    // Fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5
-    // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
-    // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
-    // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
-    // (docs/analysis/unused-tools-2026-11-21.md); Veryslow too (k 0:
-    // docs/handoff/filter-effort.md).
-    ("hevc.sao_skip_unchanged", 1.0),
     // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
     // P frames, CTUs coded as skip over at least 3/4 of their area keep SAO
     // off without statistics (each CTU refreshed every 8 frames). HEVC

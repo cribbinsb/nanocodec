@@ -21,7 +21,6 @@ decision.intra_split_lambdas = 1
 hevc.intra_rd_candidates = 6
 hevc.sao_band = 1
 hevc.sao_search_interval = 4
-hevc.sao_skip_unchanged = 1
 # The 8x8 floor's motion-gain gate (planner.inter_min_log2 3, planner.fine_floor_*) comes from
 # the Default (HEVC DEFAULT_PARAMS, salvage-review-2026-11-29).
 planner.rd_split_deepen_context = 0

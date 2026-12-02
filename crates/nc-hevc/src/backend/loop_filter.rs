@@ -138,20 +138,26 @@ impl HevcBackend {
             || u64::from(self.poc).is_multiple_of(self.sao_components.search.interval)
             || self.sao_classes.is_empty();
         let predicted = self.slice.is_inter();
-        let own = self.sao_components.skip_unchanged && predicted;
-        let usage = self.sao_usage.is_some() && predicted;
         let ctbs = recon.width().div_ceil(1 << LOG2_CTB) * recon.height().div_ceil(1 << LOG2_CTB);
         SaoRows {
             decision: RowDecision::new(settings, recon, models),
             search,
-            skipped: (own || usage).then(|| Vec::with_capacity(ctbs)),
+            skipped: predicted.then(|| Vec::with_capacity(ctbs)),
             skip_shares: Vec::with_capacity(ctbs),
         }
     }
 
-    /// Decide CTB row `row`'s SAO: its CTBs whose CUs are all skipped
-    /// (`hevc.sao_skip_unchanged`) or that the usage gate skips are off
-    /// without statistics.
+    /// Decide CTB row `row`'s SAO: on P pictures its CTBs whose CUs are all
+    /// skipped, or that the usage gate skips, are off without statistics.
+    ///
+    /// The all-skip CTBs copy already filtered reference samples and rarely
+    /// take SAO, whose decision is 6-7 % of the encode (callgrind, crowd /
+    /// static 720p). Measured when it became the Default's (2026-11-21):
+    /// fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5 -2.15 %,
+    /// Graviton3 -1.62 %, Graviton4 -1.80 %; nceval.train (k 0.1) L3 (n 108)
+    /// -0.20 % [-0.39, -0.01] BETTER (docs/analysis/unused-tools-2026-11-21.md).
+    /// On at every rung since; the switch (`hevc.sao_skip_unchanged`) went
+    /// with the full review (2026-12-02).
     fn decide_sao_row(&mut self, source: &mut SourceFetch<'_>, recon: &Picture, row: usize) {
         let predicted = self.slice.is_inter();
         let counts: Vec<(usize, usize)> = self.grid.ctb_row_skip_counts(row).collect();
@@ -168,7 +174,7 @@ impl HevcBackend {
                 .map(|(col, &share)| outcome.usage_skip(&gate, units, row * cols + col, share))
                 .collect()
         });
-        let own = (self.sao_components.skip_unchanged && predicted).then(|| {
+        let own = predicted.then(|| {
             (counts.iter())
                 .map(|&(skipped, cells)| skipped == cells)
                 .collect()

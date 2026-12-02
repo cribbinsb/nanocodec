@@ -15,8 +15,6 @@
 # hevc.inter_intra_dc_only; intra-dense pictures keep the ranked search):
 # Jetson -13% / -17% user time vs Default (crowd_mot17_09 / bodycam_bc1).
 vvc.inter_intra_dc_only = 1
-# SAO off without statistics in all-skip P CTUs (HEVC Fast's).
-vvc.sao_skip_unchanged = 1
 # HEVC Default's staged 16/32 forward; SAD zero bound 3 (third round below).
 vvc.fast_forward = 1
 vvc.pre_transform_zero_scale = 2

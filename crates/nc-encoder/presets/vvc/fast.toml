@@ -12,7 +12,6 @@
 vvc.alf = 1
 quant.trellis = 1
 vvc.inter_intra_dc_only = 1
-vvc.sao_skip_unchanged = 1
 vvc.fast_forward = 1
 vvc.pre_transform_zero_scale = 2
 vvc.rd_candidates = 2

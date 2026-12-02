@@ -23,7 +23,7 @@
 use nc_common::{Picture, SourceFetch};
 use nc_encoder::RowFilter;
 
-use super::{AlfSkip, VvcBackend};
+use super::VvcBackend;
 use crate::contexts::Contexts;
 use crate::sao::{SaoModels, SaoRows};
 
@@ -126,8 +126,7 @@ impl VvcBackend {
     /// counts are final.
     fn decide_sao_row(&mut self, source: &mut SourceFetch<'_>, recon: &Picture, row: usize) {
         let skipped = nc_encoder::merge_skips(
-            (self.sao_search.skip_unchanged && self.inter)
-                .then(|| self.motion.skipped_ctus_in_row(row)),
+            self.inter.then(|| self.motion.skipped_ctus_in_row(row)),
             self.sao_usage_skips(row),
         );
         let candidates = if self.in_loop.searched {
@@ -198,13 +197,10 @@ impl VvcBackend {
         }
         let ctu = self.geometry.ctu_size();
         // All-skip P-frame CTBs copy samples their reference already
-        // filtered (`vvc.alf_skip_unchanged`).
-        let own = match self.alf_search.skip_unchanged {
-            _ if !self.inter => None,
-            AlfSkip::None => None,
-            AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
-            AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
-        };
+        // filtered: ALF stays off there without classification or
+        // statistics (part of the VVC Fast bundle, `DEFAULT_PARAMS`; on at
+        // every rung).
+        let own = self.inter.then(|| self.motion.skipped_ctus());
         let skip_shares = self.motion.skip_shares_ctus();
         let usage = self
             .filter_usage

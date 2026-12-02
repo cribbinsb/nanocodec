@@ -861,7 +861,7 @@ mod round_trips {
     }
 
     /// The recode contract with SAO's skipped-CTB class reuse
-    /// (`hevc.sao_skip_unchanged`, the Fast presets): a throw-away coding's
+    /// (all-skip CTBs keep the last classes): a throw-away coding's
     /// SAO classes never reach later frames. At QP 51 the identity trial
     /// codes at QP 0, where the half that is still up to the search picture
     /// (POC 4) is coded, not skipped; it moves after it, so the next
@@ -890,7 +890,6 @@ mod round_trips {
         };
         let coded = |identity: f32| {
             let mut settings = super::browser_tests::config(WIDTH, HEIGHT, 51, false);
-            settings.params.set("hevc.sao_skip_unchanged", 1.);
             settings.params.set("debug.recode_identity", identity);
             settings.intra_period = 300;
             let mut encoder = Encoder::<HevcBackend>::new(settings).unwrap();
