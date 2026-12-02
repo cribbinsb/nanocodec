@@ -7,7 +7,7 @@ use crate::recon::TxBlock;
 use crate::transform::TxSize;
 use crate::types::{MI_LOG2, uv_tx_size};
 use crate::{contexts, transform, tree};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::{Block, CodecBackend};
 
 impl Vp9Backend {
@@ -19,7 +19,7 @@ impl Vp9Backend {
     pub(super) fn drop_unprofitable_residual(
         &mut self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         known_bits: Option<f32>,
     ) {
@@ -45,7 +45,11 @@ impl Vp9Backend {
     /// test): the inter prediction's luma error is so small for the block's
     /// quantizer that its residual is not worth transforming. Not for a
     /// refined block (it exists to restore small detail).
-    pub(super) fn negligible_luma_prediction_error(&self, block: &Block, source: &Picture) -> bool {
+    pub(super) fn negligible_luma_prediction_error(
+        &self,
+        block: &Block,
+        source: &Source<'_>,
+    ) -> bool {
         let energy = self.params.pre_tx_skip_energy;
         if self.lossless || energy <= 0.0 || self.refining_block() {
             return false;
@@ -54,10 +58,7 @@ impl Vp9Backend {
         let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 block");
         let pred =
             PlaneView::new(&self.scratch.prediction[..n * n], n, n, n).expect("packed prediction");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside the source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let stats = self
             .prediction_luma_stats(block)
             .unwrap_or_else(|| self.dsp.variance(size, &src, &pred));
@@ -94,17 +95,14 @@ impl Vp9Backend {
     /// `inter_tu_split_spread`): the luma prediction error is spread evenly
     /// over the block's quadrants, so smaller transforms, which pay off
     /// where the residual is local, are not tried.
-    pub(super) fn evenly_spread_residual(&self, block: &Block, source: &Picture) -> bool {
+    pub(super) fn evenly_spread_residual(&self, block: &Block, source: &Source<'_>) -> bool {
         let spread = self.params.inter_tx_split_spread;
         if spread <= 1.0 {
             return false;
         }
         let n = block.size();
         let pred = PlaneView::new(&self.scratch.prediction, n, n, n).expect("packed prediction");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside the source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let quadrants = nc_encoder::quadrant_sse(&self.dsp, &src, &pred, n);
         let total: u64 = quadrants.iter().sum();
         let largest = quadrants.into_iter().max().unwrap_or(0);
@@ -170,7 +168,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         (plane, tx): (PlaneIndex, TxSize),
-        pictures: (&Picture, &Picture),
+        pictures: (&Source<'_>, &Picture),
     ) -> Option<QuadSads> {
         let ss = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
@@ -201,7 +199,7 @@ impl Vp9Backend {
         block: &Block,
         (plane, tx, inter): (PlaneIndex, TxSize, bool),
         shortcuts: &ResidualShortcuts,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
     ) -> bool {
         let scale = shortcuts.nonrd_scale;
         if scale <= 0.0 || self.params.nonrd_block_test < 0.5 {
@@ -213,13 +211,11 @@ impl Vp9Backend {
             // One transform block: its own test is the same.
             return false;
         }
-        let (xi, yi) = (x as isize, y as isize);
-        let src = source.plane(plane).region(xi, yi, n, n);
-        let rec = recon.plane(plane).region(xi, yi, n, n);
-        let (src, rec) = (
-            src.expect("block inside the source"),
-            rec.expect("block inside the picture"),
-        );
+        let src = source.plane(plane).block(x, y, n, n);
+        let rec = recon
+            .plane(plane)
+            .region(x as isize, y as isize, n, n)
+            .expect("block inside the picture");
         let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
         // An inter block's `recon` holds its prediction here, whose luma the
         // engine or the filter search may have measured already.
@@ -245,20 +241,19 @@ impl Vp9Backend {
         tx: TxSize,
         steps: transform::Steps,
         scale: f32,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> NonrdSkip {
         if scale <= 0.0 {
             return NonrdSkip::None;
         }
         let side = tx.side();
-        let (x, y) = (tx_block.x as isize, tx_block.y as isize);
-        let src = source.plane(tx_block.plane).region(x, y, side, side);
-        let rec = recon.plane(tx_block.plane).region(x, y, side, side);
-        let (src, rec) = (
-            src.expect("block inside the source"),
-            rec.expect("block inside the picture"),
-        );
+        let (x, y) = (tx_block.x, tx_block.y);
+        let src = source.plane(tx_block.plane).block(x, y, side, side);
+        let rec = recon
+            .plane(tx_block.plane)
+            .region(x as isize, y as isize, side, side)
+            .expect("block inside the picture");
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
         nonrd_skip(self.dsp.variance(size, &src, &rec), tx, steps, scale)
     }
@@ -269,7 +264,7 @@ impl Vp9Backend {
     /// `false` leaves the block to the ordinary path.
     pub(super) fn code_nonrd(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         tx_block: &TxBlock,
         (tx, offset, quantization): (TxSize, usize, &transform::PlaneQuantization),
@@ -408,7 +403,7 @@ pub(super) const QUAD_SADS: usize = (64 / QUAD_SIDE) * (64 / QUAD_SIDE);
 /// against `recon` (the block's prediction), raster order, into `out`.
 fn plane_quad_sads(
     dsp: &nc_dsp::Dsp,
-    (source, recon): (&Picture, &Picture),
+    (source, recon): (&Source<'_>, &Picture),
     plane: PlaneIndex,
     (x, y, n): (usize, usize, usize),
     out: &mut [u16],
@@ -417,13 +412,11 @@ fn plane_quad_sads(
     let blocks = n / QUAD_STRIP;
     let mut strip = [[0u16; 4]; 64 / QUAD_STRIP];
     for row in (0..n).step_by(QUAD_STRIP) {
-        let (xi, yi) = (x as isize, (y + row) as isize);
-        let src = source.plane(plane).region(xi, yi, n, QUAD_STRIP);
-        let rec = recon.plane(plane).region(xi, yi, n, QUAD_STRIP);
-        let (src, rec) = (
-            src.expect("block inside the source"),
-            rec.expect("block inside the picture"),
-        );
+        let src = source.plane(plane).block(x, y + row, n, QUAD_STRIP);
+        let rec = recon
+            .plane(plane)
+            .region(x as isize, (y + row) as isize, n, QUAD_STRIP)
+            .expect("block inside the picture");
         dsp.sad_quads_8x8_row(&src, &rec, &mut strip[..blocks]);
         let top = (row / QUAD_SIDE) * columns;
         for (i, [tl, tr, bl, br]) in strip[..blocks].iter().copied().enumerate() {

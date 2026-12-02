@@ -11,7 +11,7 @@ use crate::inter_pred::BlockPosition;
 use crate::transform::TxSize;
 use crate::types::{IntraMode, MI_LOG2, MI_SIZE, Mv, size_group, uv_tx_size};
 use crate::{contexts, recon};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::{Block, CodecBackend, ReferenceChoice};
 use std::cell::Cell;
 
@@ -52,7 +52,7 @@ impl Vp9Backend {
         &self,
         block: &Block,
         tx: TxSize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> (IntraMode, IntraMode) {
         self.intra_mode_candidates(block, tx, (source, recon), 1)[0].0
@@ -66,7 +66,7 @@ impl Vp9Backend {
         &self,
         block: &Block,
         tx: TxSize,
-        (source, recon): (&Picture, &Picture),
+        (source, recon): (&Source<'_>, &Picture),
         keep: usize,
     ) -> Vec<((IntraMode, IntraMode), f32)> {
         // Speed lever (`vp9.inter_intra_dc_only`): intra blocks of inter
@@ -188,7 +188,7 @@ impl Vp9Backend {
         block: &Block,
         (plane, plane_tx): (PlaneIndex, TxSize),
         whole_block: bool,
-        (source, recon): (&'s Picture, &Picture),
+        (source, recon): (&Source<'s>, &Picture),
     ) -> (nc_dsp::Vp9IntraEdges, PlaneView<'s>, usize) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let estimate_tx = if whole_block {
@@ -210,8 +210,7 @@ impl Vp9Backend {
         );
         let src = source
             .plane(first.plane)
-            .region(first.x as isize, first.y as isize, side, side)
-            .expect("transform block inside the source");
+            .block(first.x, first.y, side, side);
         (neighbours, src, side)
     }
 
@@ -221,7 +220,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         tx: TxSize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> (IntraMode, IntraMode) {
         if let Some(random) = &mut self.random {
@@ -266,7 +265,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         tx: TxSize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
         keep: usize,
     ) -> (IntraMode, IntraMode) {

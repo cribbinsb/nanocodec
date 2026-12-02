@@ -39,7 +39,7 @@
 //! weighs it, [`Vp9Backend::distortion_weight`]) plus λ times the estimated
 //! bits recorded since (`TileRecorder::estimated_bits_since`).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 use nc_encoder::{Block, CodecBackend};
 
@@ -197,14 +197,14 @@ impl Vp9Backend {
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
     /// node as coded since it began.
-    pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+    pub(super) fn node_trial_price(&self, source: &Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_split_price(source, recon).cost()
     }
 
     /// `CodecBackend::node_trial_parts`.
     pub(super) fn node_trial_split_price(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let before = &self.node_trials.innermost().before;
@@ -214,7 +214,12 @@ impl Vp9Backend {
             .map(|plane| {
                 let ss = usize::from(plane != PlaneIndex::Y);
                 let rect = (node.x >> ss, node.y >> ss, node.size() >> ss);
-                let sse = nc_encoder::block_sse(&self.dsp, (source, recon), plane, rect);
+                let sse = nc_encoder::block_sse(
+                    &self.dsp,
+                    (nc_encoder::source_picture(source), recon),
+                    plane,
+                    rect,
+                );
                 self.distortion_weight(plane) * sse as f32
             })
             .sum();

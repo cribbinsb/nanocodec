@@ -11,7 +11,7 @@ use crate::recon::TxBlock;
 use crate::transform::{Rounding, TxSize};
 use crate::types::{IntraMode, MI_LOG2, uv_tx_size};
 use crate::{coeff, recon, transform};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::{Block, CodecBackend, QuantParams};
 
 /// One coded transform block's levels, kept until its tokens are written.
@@ -218,7 +218,7 @@ impl Vp9Backend {
     pub(super) fn reconstruction_sse(
         &self,
         block: &Block,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> u64 {
         PlaneIndex::ALL
@@ -226,7 +226,12 @@ impl Vp9Backend {
             .map(|plane| {
                 let ss = usize::from(plane != PlaneIndex::Y);
                 let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-                nc_encoder::block_sse(&self.dsp, (source, recon), plane, (x, y, n))
+                nc_encoder::block_sse(
+                    &self.dsp,
+                    (nc_encoder::source_picture(source), recon),
+                    plane,
+                    (x, y, n),
+                )
             })
             .sum()
     }
@@ -277,20 +282,23 @@ impl Vp9Backend {
     /// SSE of the block's reconstruction and of its saved prediction
     /// against the source, all planes (shared DSP kernels), each weighted
     /// by [`Self::distortion_weight`].
-    pub(super) fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (f32, f32) {
+    pub(super) fn block_sse(
+        &self,
+        block: &Block,
+        source: &Source<'_>,
+        recon: &Picture,
+    ) -> (f32, f32) {
         let (mut coded_total, mut predicted_total) = (0f32, 0f32);
         let mut offset = 0;
         for plane in PlaneIndex::ALL {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
             let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
-            let (xi, yi) = (x as isize, y as isize);
-            let src = source.plane(plane).region(xi, yi, n, n);
-            let rec = recon.plane(plane).region(xi, yi, n, n);
-            let (src, rec) = (
-                src.expect("block inside the source"),
-                rec.expect("block inside the picture"),
-            );
+            let src = source.plane(plane).block(x, y, n, n);
+            let rec = recon
+                .plane(plane)
+                .region(x as isize, y as isize, n, n)
+                .expect("block inside the picture");
             let packed = &self.scratch.prediction[offset..offset + n * n];
             let predicted = PlaneView::new(packed, n, n, n).expect("packed prediction");
             offset += n * n;
@@ -356,7 +364,7 @@ impl Vp9Backend {
         block: &Block,
         tx: TxSize,
         intra_modes: Option<(IntraMode, IntraMode)>,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> (TxSize, Option<f32>) {
         let dropped =
@@ -384,7 +392,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         max: TxSize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> (TxSize, Option<f32>) {
         let dropped = if self.negligible_luma_prediction_error(block, source) {
@@ -455,7 +463,7 @@ impl Vp9Backend {
         block: &Block,
         max: TxSize,
         modes: (IntraMode, IntraMode),
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) -> TxSize {
         self.code_residuals(
@@ -581,7 +589,7 @@ impl Vp9Backend {
         (tx, planes): (TxSize, TrialPlanes),
         intra: Option<(IntraMode, IntraMode)>,
         dropped: ResidualDrop,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &mut Picture,
     ) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
@@ -658,14 +666,11 @@ impl Vp9Backend {
                     offset += area;
                     continue;
                 }
-                let (bx, by) = (tx_block.x as isize, tx_block.y as isize);
-                let src = source
-                    .plane(plane)
-                    .region(bx, by, side, side)
-                    .expect("block inside the source");
+                let (bx, by) = (tx_block.x, tx_block.y);
+                let src = source.plane(plane).block(bx, by, side, side);
                 let rec = recon
                     .plane(plane)
-                    .region(bx, by, side, side)
+                    .region(bx as isize, by as isize, side, side)
                     .expect("block inside the picture");
                 let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
                 let unproven = provable && quad_sad.is_none();

@@ -12,7 +12,7 @@ use crate::mvref::MvRefs;
 use crate::transform::Rounding;
 use crate::types::{InterMode, MI_SIZE, Mv};
 use crate::{contexts, inter_pred, motion, recon};
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::Mv as EngineMv;
 use nc_encoder::{Block, CodecBackend, ReferenceChoice};
 
@@ -26,7 +26,7 @@ impl Vp9Backend {
     /// -0.14 dB at +4.9%, for +1-4% instructions.
     fn refine_high_precision(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         refs: &MvRefs,
@@ -40,14 +40,8 @@ impl Vp9Backend {
         }
         let lambda = self.lambda();
         let side = position.size * MI_SIZE;
-        let (x, y) = (
-            (position.col * MI_SIZE) as isize,
-            (position.row * MI_SIZE) as isize,
-        );
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(x, y, side, side)
-            .expect("block inside the source");
+        let (x, y) = (position.col * MI_SIZE, position.row * MI_SIZE);
+        let src = source.plane(PlaneIndex::Y).block(x, y, side, side);
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
         // Speed heuristic: a vector a cheaper mode already signals stays
         // (an eighth step would turn it into NEWMV), and the search walks the
@@ -108,7 +102,7 @@ impl Vp9Backend {
     /// statistics are returned.
     fn choose_filter(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         mv: Mv,
@@ -130,14 +124,8 @@ impl Vp9Backend {
             return (contexts::symbol_filter(cheapest), None);
         }
         let side = position.size * MI_SIZE;
-        let (x, y) = (
-            (position.col * MI_SIZE) as isize,
-            (position.row * MI_SIZE) as isize,
-        );
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(x, y, side, side)
-            .expect("block inside the source");
+        let (x, y) = (position.col * MI_SIZE, position.row * MI_SIZE);
+        let src = source.plane(PlaneIndex::Y).block(x, y, side, side);
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
         // Speed heuristic (`vp9.filter_search_rt`, libvpx `vp9_pickmode.c`
         // real-time filter search, which tries only EIGHTTAP and
@@ -336,7 +324,7 @@ impl Vp9Backend {
         block: &Block,
         position: &BlockPosition,
         (mv, replayed): (EngineMv, Option<(Mv, nc_dsp::Vp9Filter)>),
-        source: &Picture,
+        source: &Source<'_>,
         engine_ref: &Picture,
         recon: &mut Picture,
     ) -> (InterMode, Mv, MvRefs, nc_dsp::Vp9Filter) {

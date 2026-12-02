@@ -31,7 +31,7 @@ use crate::types::{
 use crate::{
     coeff, contexts, inter_pred, loopfilter, recon, recorder, segmentation, tables, transform, tree,
 };
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Mv as EngineMv;
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 use nc_encoder::spatial::layer_slot_offset;
@@ -537,12 +537,7 @@ impl CodecBackend for Vp9Backend {
     /// source neighbours (the reconstruction does not exist yet), with the
     /// coefficient bits of the current probabilities (neighbour contexts
     /// taken as empty) and the reconstructed residual's error.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one line over with the zero-copy source bridge, which goes when VP9 reads Sources (docs/handoff/zero-copy-input.md)"
-    )]
-    fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
+    fn intra_leaf_cost(&mut self, source: &Source<'_>, block: &Block) -> Option<f32> {
         let tx = if self.lossless {
             TxSize::Tx4
         } else {
@@ -586,14 +581,14 @@ impl CodecBackend for Vp9Backend {
             };
             let steps = self.header.steps(plane);
             let probs = &self.context.coef[plane_tx as usize][model.plane as usize][0];
+            let source_plane = source.plane(plane);
             for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
-                let side = plane_tx.side();
-                let area = plane_tx.area();
-                let src = source.plane(plane).view();
+                let (side, area) = (plane_tx.side(), plane_tx.area());
+                let src = source_plane.block(tx_block.x, tx_block.y, side, side);
                 let scratch = &mut self.scratch;
                 let residual = &mut scratch.residual[..area];
                 for (dy, line) in residual.chunks_exact_mut(side).enumerate() {
-                    let row = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
+                    let row = &src.row(dy)[..side];
                     for (r, &s) in line.iter_mut().zip(row) {
                         *r = i16::from(s) - i16::from(dc);
                     }
@@ -669,7 +664,7 @@ impl CodecBackend for Vp9Backend {
     fn try_static_skip(
         &mut self,
         block: &Block,
-        _source: &nc_common::Source<'_>,
+        _source: &Source<'_>,
         reference: &Picture,
         recon: &mut Picture,
         test: StaticSkipTest,
@@ -688,23 +683,21 @@ impl CodecBackend for Vp9Backend {
 
     fn final_intra_screen(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.screen_intra(source, recon, block))
     }
 
     fn final_coded_cost(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -938,19 +931,14 @@ impl CodecBackend for Vp9Backend {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one line over with the zero-copy source bridge, which goes when VP9 reads Sources (docs/handoff/zero-copy-input.md)"
-    )]
     fn encode_block(
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &nc_common::Source<'_>,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         self.active_ref = decision.reference;
         let secondary_ref = self.active_ref == ReferenceChoice::Secondary;
         let position = self.position(block);
@@ -1067,17 +1055,15 @@ impl CodecBackend for Vp9Backend {
         self.open_node_pricing(node);
     }
 
-    fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
-        let source = nc_encoder::source_picture(source);
+    fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
         self.node_trial_price(source, recon)
     }
 
     fn node_trial_parts(
         &mut self,
-        source: &nc_common::Source<'_>,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
-        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -1113,20 +1099,14 @@ impl CodecBackend for Vp9Backend {
         })
     }
 
-    fn filter_superblock_row(
-        &mut self,
-        source: &nc_common::Source<'_>,
-        recon: &mut Picture,
-        row: usize,
-    ) {
-        let source = nc_encoder::source_picture(source);
+    fn filter_superblock_row(&mut self, source: &Source<'_>, recon: &mut Picture, row: usize) {
         let grid = &self.grids.grid;
         loopfilter::apply_row(&self.dsp, recon, grid, &self.header, row);
         // The error ratio measures the filtered frame: after its last row.
         let last = (row + 1) * MI_PER_SUPERBLOCK >= grid.rows;
         if last && self.measures_chroma_error_ratio() && !self.lossless {
             self.grids.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+                nc_encoder::plane_error_ratio(&self.dsp, nc_encoder::source_picture(source), recon);
         }
     }
 
