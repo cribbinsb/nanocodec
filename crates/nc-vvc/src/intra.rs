@@ -7,7 +7,7 @@ use crate::{
     recon, transform_tree,
 };
 use nc_common::{
-    Picture, PlaneIndex, PlaneViewMut,
+    Picture, PlaneIndex, PlaneView, PlaneViewMut, Source,
     decode::{DecodeError, Result},
 };
 use nc_dsp::Dsp;
@@ -309,11 +309,55 @@ fn gather_chain<const CHAIN: usize>(
     tu: &Block,
     cu: &Block,
 ) -> ([i32; CHAIN], (usize, usize)) {
+    let view = picture.plane(plane).view();
+    let area = ChainArea {
+        origin: (0, 0),
+        size: (view.width(), view.height()),
+        view,
+    };
+    gather_chain_in(&area, grid, plane, tu, cu)
+}
+
+/// The samples a reference chain reads: `view`, whose top-left sample is
+/// at `origin` in a plane of `size` samples (the chain stops at the
+/// plane's edges).
+struct ChainArea<'a> {
+    view: PlaneView<'a>,
+    origin: (usize, usize),
+    size: (usize, usize),
+}
+
+impl<'a> ChainArea<'a> {
+    /// The luma samples around source block `tu` that its chain reads
+    /// (one column left, one row above, twice its sides right and below,
+    /// within the coded picture).
+    fn of_source(source: &Source<'a>, tu: &Block) -> Self {
+        let plane = source.plane(PlaneIndex::Y);
+        let size = (plane.width(), plane.height());
+        let origin = (tu.x.saturating_sub(1), tu.y.saturating_sub(1));
+        let end = (
+            (tu.x + 2 * tu.width()).min(size.0),
+            (tu.y + 2 * tu.height()).min(size.1),
+        );
+        let view = plane.block(origin.0, origin.1, end.0 - origin.0, end.1 - origin.1);
+        Self { view, origin, size }
+    }
+}
+
+/// [`gather_chain`] from the samples of `area`.
+fn gather_chain_in<const CHAIN: usize>(
+    area: &ChainArea<'_>,
+    grid: Option<&MotionGrid>,
+    plane: PlaneIndex,
+    tu: &Block,
+    cu: &Block,
+) -> ([i32; CHAIN], (usize, usize)) {
     let shift = usize::from(plane != PlaneIndex::Y);
     let (x, y) = (tu.x >> shift, tu.y >> shift);
     let (block_w, block_h) = (tu.width() >> shift, tu.height() >> shift);
-    let view = picture.plane(plane).view();
-    let (width, height) = (view.width(), view.height());
+    let view = &area.view;
+    let (width, height) = area.size;
+    let (origin_x, origin_y) = area.origin;
     let data = view.data();
     let stride = view.stride();
     let unit = crate::motion::GRID_SIZE >> shift;
@@ -337,7 +381,7 @@ fn gather_chain<const CHAIN: usize>(
                         || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
                 });
             if avail {
-                let mut idx = bottom * stride + col;
+                let mut idx = (bottom - origin_y) * stride + col - origin_x;
                 for sample in &mut chain[start..start + unit] {
                     *sample = i32::from(data[idx]);
                     idx = idx.wrapping_sub(stride);
@@ -352,14 +396,14 @@ fn gather_chain<const CHAIN: usize>(
                     || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
             });
             if avail {
-                chain[corner] = i32::from(data[(y - 1) * stride + col]);
+                chain[corner] = i32::from(data[(y - 1 - origin_y) * stride + col - origin_x]);
                 known |= 1u128 << left_runs;
             }
         }
     }
 
     if y > 0 {
-        let top_row = view.row(y - 1);
+        let top_row = view.row(y - 1 - origin_y);
         let luma_y = (y - 1) << shift;
         for r in 0..top_runs {
             let left = x + r * unit;
@@ -373,7 +417,7 @@ fn gather_chain<const CHAIN: usize>(
                 let start = corner + 1 + r * unit;
                 for (sample, &value) in chain[start..start + unit]
                     .iter_mut()
-                    .zip(&top_row[left..left + unit])
+                    .zip(&top_row[left - origin_x..left - origin_x + unit])
                 {
                     *sample = i32::from(value);
                 }
@@ -425,6 +469,23 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         tu: &Block,
         cu: &Block,
     ) -> Self {
+        Self::check_fits(plane, tu);
+        let (chain, size) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
+        Self::of_chain(&chain, size, plane)
+    }
+
+    /// The luma references of transform unit `tu` of `cu` from the source
+    /// (every sample in the picture is available): the key-frame planner
+    /// estimates before any reconstruction exists.
+    pub(crate) fn of_source(source: &Source<'_>, tu: &Block, cu: &Block) -> Self {
+        Self::check_fits(PlaneIndex::Y, tu);
+        let area = ChainArea::of_source(source, tu);
+        let (chain, size) = gather_chain_in::<CHAIN>(&area, None, PlaneIndex::Y, tu, cu);
+        Self::of_chain(&chain, size, PlaneIndex::Y)
+    }
+
+    /// Asserts that edges of `EDGE` samples hold the chain of `tu` in `plane`.
+    fn check_fits(plane: PlaneIndex, tu: &Block) {
         let shift = usize::from(plane != PlaneIndex::Y);
         let longest = tu.width().max(tu.height()) >> shift;
         debug_assert!(CHAIN == chain_len(EDGE) && RUNS == runs_len(EDGE));
@@ -432,10 +493,13 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
             2 * longest <= EDGE,
             "a {longest}-sample side needs longer edges"
         );
-        let (chain, size) = gather_chain::<CHAIN>(picture, grid, plane, tu, cu);
-        let raw = Edges::of(&chain, size);
+    }
+
+    /// The references made from the gathered `chain` of a `size` unit.
+    fn of_chain(chain: &[i32; CHAIN], size: (usize, usize), plane: PlaneIndex) -> Self {
+        let raw = Edges::of(chain, size);
         let luma = plane == PlaneIndex::Y;
-        let smooth = (luma && filters_any(size)).then(|| Edges::smoothed(&chain, size));
+        let smooth = (luma && filters_any(size)).then(|| Edges::smoothed(chain, size));
         Self {
             raw,
             smooth,
@@ -775,7 +839,7 @@ fn coarse_to_fine(
 /// A CU of several transform units sums them.
 pub(crate) fn leaf_cost(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     (block, max_tb_log2): (&Block, u8),
     contexts: &Contexts,
     quant: recon::Quant,
@@ -796,10 +860,10 @@ pub(crate) fn leaf_cost(
                 &mut *scratch,
             );
             if tu.width().max(tu.height()) > SQUARE_KERNEL_MAX_SIDE {
-                let references = LargeReferences::new(source, None, PlaneIndex::Y, &tu, block);
+                let references = LargeReferences::of_source(source, &tu, block);
                 luma_cost(dsp, source, &references, &tu, pricing).0
             } else {
-                let references = References::new(source, None, PlaneIndex::Y, &tu, block);
+                let references = References::of_source(source, &tu, block);
                 luma_cost(dsp, source, &references, &tu, pricing).0
             }
         })
@@ -813,7 +877,7 @@ pub(crate) fn leaf_cost(
 /// the block actually codes a residual).
 fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     references: &EdgeReferences<EDGE, CHAIN, RUNS>,
     block: &Block,
     (selected, quant, bits, coeff_base, coeff_snapshot, scratch): (
@@ -849,10 +913,7 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
     );
     let mut predicted = PlaneViewMut::new(pred, w, w, h).unwrap();
     recon::add(dsp, &mut predicted, levels, quant.scaling());
-    let source = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, w, h)
-        .unwrap();
+    let source = source.plane(PlaneIndex::Y).block(x, y, w, h);
     let coded = levels.iter().any(|&v| v != 0);
     if coded {
         let coeff = coeff_snapshot.get_or_insert_with(|| coeff_base.clone());
@@ -1030,7 +1091,7 @@ fn rd_directions(
 /// residual, and the runner-up direction (intra sub-partitions try both).
 pub(crate) fn choose(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     recon: &Picture,
     grid: Option<&MotionGrid>,
     block: &Block,
@@ -1048,15 +1109,10 @@ pub(crate) fn choose(
         .next()
         .expect("a CU has a transform unit");
     let references = References::new(recon, grid, PlaneIndex::Y, block, cu);
-    let source_luma = source
-        .plane(PlaneIndex::Y)
-        .region(
-            block.x as isize,
-            block.y as isize,
-            block.width(),
-            block.height(),
-        )
-        .unwrap();
+    let source_luma =
+        source
+            .plane(PlaneIndex::Y)
+            .block(block.x, block.y, block.width(), block.height());
     let mut selected = rd_directions(
         dsp,
         (&references, &source_luma),
@@ -1180,7 +1236,7 @@ mod tests {
         let evaluate = |budget| {
             choose(
                 &dsp,
-                &picture,
+                &nc_common::Source::from(&picture),
                 &picture,
                 None,
                 &block,

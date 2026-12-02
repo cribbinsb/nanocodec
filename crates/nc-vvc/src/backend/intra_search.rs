@@ -3,7 +3,7 @@
 
 use super::{LEAF_MIN_LOG2, LEAF_SIZES, VvcBackend};
 use crate::{headers, recon, transform_tree};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, BlockDecision, PredictionMode};
 
 /// How intra sub-partitions are searched (`vvc.isp_*`).
@@ -86,7 +86,7 @@ impl VvcBackend {
     /// one transform unit are searched.
     pub(super) fn choose_cclm(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &Picture,
         block: &Block,
         (luma, chosen): (u8, u8),
@@ -141,7 +141,7 @@ impl VvcBackend {
         &mut self,
         block: &Block,
         decision: &BlockDecision,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
         reconstruction: &Picture,
     ) -> (PredictionMode, (u8, u8, Option<crate::isp::Split>)) {
@@ -179,7 +179,7 @@ impl VvcBackend {
         &mut self,
         block: &Block,
         estimated: bool,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &Picture,
     ) -> Option<crate::intra::LumaChoice> {
         let search = if self.inter && !self.cu_trial.full_intra() {
@@ -276,7 +276,7 @@ impl VvcBackend {
         &mut self,
         block: &Block,
         luma: crate::intra::LumaChoice,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &Picture,
     ) -> (u8, u8, Option<crate::isp::Split>) {
         let (intra_mode, isp) = self.choose_isp(block, luma, source, reconstruction);
@@ -310,7 +310,7 @@ impl VvcBackend {
         &mut self,
         block: &Block,
         luma: crate::intra::LumaChoice,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &Picture,
     ) -> (u8, Option<crate::isp::Split>) {
         let crate::intra::LumaChoice {
@@ -383,7 +383,7 @@ impl VvcBackend {
     /// it signals none).
     pub(super) fn choose_mts(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         block: &Block,
         intra: bool,
         prediction: &[u8],
@@ -417,7 +417,7 @@ impl VvcBackend {
         block: &Block,
         split: crate::isp::Split,
         mode: u8,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &mut Picture,
     ) -> Option<Vec<i32>> {
         let references = crate::intra::References::new(

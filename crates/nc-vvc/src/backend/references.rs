@@ -5,7 +5,7 @@
 use super::{ALF_APS_ID, VvcBackend};
 use crate::motion::{Motion, Mv16};
 use crate::{VvcParams, headers, inter, transform_tree};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, CodecBackend, EncoderConfig, Mv, holds_second_reference};
 
 /// The SPS tools `params` configure, and whether the reference picture
@@ -194,7 +194,7 @@ impl VvcBackend {
         block: &Block,
         fallback: Option<Mv>,
         luma: Option<crate::intra::LumaChoice>,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
     ) -> Option<Mv> {
         let mv = fallback?;
@@ -211,8 +211,7 @@ impl VvcBackend {
             .next()
             .expect("a CU has a transform unit");
         let intra_cost = intra_cost * (block.area() / unit.area()) as f32;
-        let inter_cost =
-            self.inter_leaf_cost(&nc_common::Source::from(source), reference, block, mv)?;
+        let inter_cost = self.inter_leaf_cost(source, reference, block, mv)?;
         (inter_cost < intra_cost).then_some(mv)
     }
 }

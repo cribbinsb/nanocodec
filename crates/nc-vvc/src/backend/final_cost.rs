@@ -24,7 +24,7 @@
 //! 0.2-0.3 points of J): the coder still runs them on the candidate that
 //! wins.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, FinalCandidate, PredictionMode};
 
@@ -59,7 +59,7 @@ impl VvcBackend {
     /// kept for the pricing.
     pub(super) fn screen_intra(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
         block: &Block,
     ) -> (f32, f32) {
@@ -113,7 +113,7 @@ impl VvcBackend {
     /// without a screen of this CU.
     pub(super) fn price_final(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
@@ -168,13 +168,10 @@ impl VvcBackend {
 
     /// Squared luma error of `prediction` (row-major) against `block` of
     /// `source`.
-    fn luma_sse(&self, source: &Picture, block: &Block, prediction: &[u8]) -> u64 {
+    fn luma_sse(&self, source: &Source<'_>, block: &Block, prediction: &[u8]) -> u64 {
         let n = block.size();
         let size = BlockSize::new(n, n).expect("square CUs are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
+        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
         let pred = PlaneView::new(prediction, n, n, n).expect("prediction covers the block");
         u64::from(self.dsp.variance(size, &src, &pred).sse)
     }

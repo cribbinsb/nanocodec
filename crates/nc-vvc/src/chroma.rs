@@ -8,7 +8,7 @@ use crate::{
     motion::MotionGrid,
     recon,
 };
-use nc_common::{Picture, PlaneIndex, PlaneViewMut, decode::Result};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut, Source, decode::Result};
 use nc_dsp::Dsp;
 use nc_encoder::Block;
 
@@ -48,7 +48,7 @@ fn price_mode(bits: &mut BitCost, contexts: &Contexts, luma: u8, selected: u8) {
 /// reconstructed-distortion/bit costing.
 pub(crate) fn choose(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     picture: &Picture,
     grid: Option<&MotionGrid>,
     block: &Block,
@@ -111,7 +111,7 @@ const SEARCH_SAMPLES: usize = 256;
 /// left to code), which coarse chroma mostly does.
 fn shortlist(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     references: &[intra::References; 2],
     (x, y, w, h): (usize, usize, usize, usize),
     (contexts, luma, lambda): (&Contexts, u8, f32),
@@ -131,10 +131,7 @@ fn shortlist(
                     let pred = &mut buffer[..w * h];
                     references.predict(dsp, selected, pred);
                     let predicted = nc_common::PlaneView::new(pred, w, w, h).unwrap();
-                    let original = source
-                        .plane(plane)
-                        .region(x as isize, y as isize, w, h)
-                        .unwrap();
+                    let original = source.plane(plane).block(x, y, w, h);
                     dsp.satd(size, &original, &predicted)
                 })
                 .sum();
@@ -150,7 +147,7 @@ fn shortlist(
 /// direction's, coded-block flags' and coefficients' bits.
 fn rd_cost(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     references: &[intra::References; 2],
     region: (usize, usize, usize, usize),
     selected: u8,
@@ -176,7 +173,7 @@ fn rd_cost(
 /// coded-block flags' and coefficients' bits.
 pub(crate) fn predicted_cost(
     dsp: &Dsp,
-    source: &Picture,
+    source: &Source<'_>,
     predictions: [&mut [u8]; 2],
     (x, y, w, h): (usize, usize, usize, usize),
     (mode_bits, (contexts, quantizers, lambda)): (f32, (&Contexts, &recon::Quantizers, f32)),
@@ -196,10 +193,7 @@ pub(crate) fn predicted_cost(
             recon::quantize_rect(dsp, source, plane, (x, y, w), pred, quant, None, scratch);
         let mut predicted = PlaneViewMut::new(pred, w, w, h).unwrap();
         recon::add(dsp, &mut predicted, quantized, quant.scaling());
-        let original = source
-            .plane(plane)
-            .region(x as isize, y as isize, w, h)
-            .unwrap();
+        let original = source.plane(plane).block(x, y, w, h);
         distortion += u64::from(
             dsp.variance(
                 nc_dsp::BlockSize::new(w, h).unwrap(),
@@ -242,7 +236,7 @@ mod tests {
         let block = Block::square(16, 16, 4);
         let choice = choose(
             &dsp,
-            &source,
+            &nc_common::Source::from(&source),
             &source,
             None,
             &block,
@@ -257,7 +251,7 @@ mod tests {
         // The SATD shortlist keeps the direction full RD picks.
         let shortlisted = choose(
             &dsp,
-            &source,
+            &nc_common::Source::from(&source),
             &source,
             None,
             &block,

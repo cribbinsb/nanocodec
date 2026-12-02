@@ -33,7 +33,7 @@ use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
 use crate::motion::{Amvr, Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
 use crate::{inter, syntax};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use std::borrow::Cow;
 
@@ -84,7 +84,7 @@ impl VvcBackend {
         &self,
         block: &Block,
         mv: Mv16,
-        source: &Picture,
+        source: &Source<'_>,
         reference: &Picture,
     ) -> Motion {
         let vector = Motion::Vector(mv);
@@ -176,7 +176,7 @@ impl VvcBackend {
         block: &Block,
         mv: Mv16,
         p: Predictors,
-        source: &'a Picture,
+        source: &'a Source<'a>,
         reference: &'a Picture,
     ) -> Search<'a> {
         let frame = Frame {

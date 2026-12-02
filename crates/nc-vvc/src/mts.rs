@@ -18,7 +18,7 @@ use crate::{
     contexts::{Context, Contexts},
     recon,
 };
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, decode::Result};
+use nc_common::{PlaneIndex, PlaneView, PlaneViewMut, Source, decode::Result};
 use nc_dsp::{
     BlockSize, Dsp, VvcQuantizer,
     VvcTransformKind::{self, Dct2, Dct8, Dst7},
@@ -180,7 +180,7 @@ impl Search {
 /// One explicit MTS decision's inputs: a luma transform block at `(x, y)`
 /// of its CU's size, its prediction (row-major), quantiser and λ.
 pub(crate) struct Candidate<'a> {
-    pub source: &'a Picture,
+    pub source: &'a Source<'a>,
     pub cu: &'a Block,
     pub intra: bool,
     pub prediction: &'a [u8],
@@ -258,8 +258,7 @@ fn predicted_index(block: &Candidate<'_>) -> u8 {
     let source = block
         .source
         .plane(PlaneIndex::Y)
-        .region(cu.x as isize, cu.y as isize, width, height)
-        .unwrap();
+        .block(cu.x, cu.y, width, height);
     // Squared residual by half: [left, right], [top, bottom].
     let mut columns = [0u32; 2];
     let mut rows = [0u32; 2];
@@ -411,8 +410,7 @@ pub(crate) fn luma_cost(
     let original = block
         .source
         .plane(PlaneIndex::Y)
-        .region(cu.x as isize, cu.y as isize, width, height)
-        .unwrap();
+        .block(cu.x, cu.y, width, height);
     let reconstructed = PlaneView::new(&samples[..width * height], width, width, height).unwrap();
     let size = BlockSize::new(width, height).unwrap();
     let sse = dsp.variance(size, &original, &reconstructed).sse;

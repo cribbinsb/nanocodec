@@ -7,7 +7,7 @@ use super::references::merge_position;
 use crate::coding_tree::{Allowed, TreeSplit};
 use crate::motion::{Motion, Mv16};
 use crate::{VvcParams, recon, syntax, transform_tree};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, Mv, PredictionMode};
 
 /// The encoder's forward rounding offsets, in 1/512 of a step.
@@ -123,7 +123,7 @@ impl VvcBackend {
     #[inline(always)]
     pub(super) fn reconstruct_unit(
         &mut self,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &mut Picture,
         plane: PlaneIndex,
         unit: (usize, usize, usize),
@@ -206,7 +206,7 @@ impl VvcBackend {
     /// the levels before them.
     fn drops_residual(
         &self,
-        source: &Picture,
+        source: &Source<'_>,
         reconstruction: &Picture,
         (plane, (x, y, width), prediction): (PlaneIndex, (usize, usize, usize), &[u8]),
         levels: &[i32],
@@ -238,10 +238,7 @@ impl VvcBackend {
         let Some(size) = nc_dsp::BlockSize::new(width, height) else {
             return false;
         };
-        let original = source
-            .plane(plane)
-            .region(x as isize, y as isize, width, height)
-            .expect("the unit lies inside the picture");
+        let original = source.plane(plane).block(x, y, width, height);
         let coded_view = reconstruction
             .plane(plane)
             .region(x as isize, y as isize, width, height)
@@ -260,7 +257,7 @@ impl VvcBackend {
         &mut self,
         block: &Block,
         mode: PredictionMode,
-        source: &Picture,
+        source: &Source<'_>,
         reference: Option<&Picture>,
     ) -> Option<Motion> {
         match mode {
@@ -290,7 +287,7 @@ impl VvcBackend {
     /// the `mts_idx` and `lfnst_idx` chosen (0 unless searched).
     pub(super) fn code_unit(
         &mut self,
-        (source, reconstruction): (&Picture, &mut Picture),
+        (source, reconstruction): (&Source<'_>, &mut Picture),
         (block, plane, intra, search): (&Block, PlaneIndex, Option<u8>, Option<TransformSearch>),
         (unit, prediction): ((usize, usize, usize), &[u8]),
         inputs: (recon::Quant, [f32; 2]),
@@ -359,7 +356,7 @@ impl VvcBackend {
     #[inline(never)]
     fn reconstruct_luma(
         &mut self,
-        (source, reconstruction): (&Picture, &mut Picture),
+        (source, reconstruction): (&Source<'_>, &mut Picture),
         (block, direction, search): (&Block, Option<u8>, TransformSearch),
         unit: (usize, usize, usize),
         prediction: &[u8],

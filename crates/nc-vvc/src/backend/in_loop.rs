@@ -20,7 +20,7 @@
 //! of row `r` (MRL and CCLM read one line above a CTU row, §8.4.5.2.8 and
 //! §8.4.5.2.13), so one row of lag needs no pre-filter line buffer.
 
-use nc_common::Picture;
+use nc_common::{Picture, Source};
 use nc_encoder::RowFilter;
 
 use super::{AlfSkip, VvcBackend};
@@ -56,7 +56,7 @@ impl VvcBackend {
     }
 
     /// Filter CTU row `row` (see the module doc).
-    pub(super) fn filter_ctu_row(&mut self, source: &Picture, recon: &mut Picture, row: usize) {
+    pub(super) fn filter_ctu_row(&mut self, source: &Source<'_>, recon: &mut Picture, row: usize) {
         let ctu = self.geometry.ctu_size();
         if row == 0 {
             self.begin_sao(recon);
@@ -119,7 +119,7 @@ impl VvcBackend {
 
     /// Decide the SAO of CTU row `row`. Its CTUs are coded, so their skip
     /// counts are final.
-    fn decide_sao_row(&mut self, source: &Picture, recon: &Picture, row: usize) {
+    fn decide_sao_row(&mut self, source: &Source<'_>, recon: &Picture, row: usize) {
         let skipped = nc_encoder::merge_skips(
             (self.sao_search.skip_unchanged && self.inter)
                 .then(|| self.motion.skipped_ctus_in_row(row)),
@@ -131,6 +131,7 @@ impl VvcBackend {
             nc_encoder::sao::Candidates::Reuse(&self.sao_search.classes)
         };
         let decision = self.in_loop.decision.as_mut().expect("begun on row 0");
+        let source = nc_encoder::source_picture(source);
         decision.decide_row(&self.dsp, (source, recon), candidates, skipped.as_deref());
         if let Some(skipped) = skipped {
             self.in_loop.skipped.get_or_insert_default().extend(skipped);
@@ -184,7 +185,7 @@ impl VvcBackend {
     }
 
     /// Decide and apply the luma ALF of the whole deblocked, offset picture.
-    fn filter_alf(&mut self, source: &Picture, recon: &mut Picture) {
+    fn filter_alf(&mut self, source: &Source<'_>, recon: &mut Picture) {
         self.alf = crate::alf::Decision::default();
         if !self.tools.alf {
             return;

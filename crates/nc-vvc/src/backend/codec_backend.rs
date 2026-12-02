@@ -339,7 +339,6 @@ impl CodecBackend for VvcBackend {
     }
 
     fn intra_leaf_cost(&mut self, source: &nc_common::Source<'_>, block: &Block) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         let quant = self.quantizers().plane(PlaneIndex::Y, true);
         Some(crate::intra::leaf_cost(
             &self.dsp,
@@ -359,7 +358,6 @@ impl CodecBackend for VvcBackend {
         block: &Block,
         mv: Mv,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
             &self.dsp,
@@ -409,7 +407,6 @@ impl CodecBackend for VvcBackend {
         source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> f32 {
-        let source = nc_encoder::source_picture(source);
         self.coded_cu_cost(block, source, recon)
     }
 
@@ -427,7 +424,6 @@ impl CodecBackend for VvcBackend {
         recon: &Picture,
         block: &Block,
     ) -> Option<(f32, f32)> {
-        let source = nc_encoder::source_picture(source);
         // The screen predicts and measures whole square CUs; a multi-type
         // tree leaf (`vvc.mtt`) has none, as `begin_cu_trial` has no trial.
         (self.prices_final_candidates() && block.is_square())
@@ -441,7 +437,6 @@ impl CodecBackend for VvcBackend {
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        let source = nc_encoder::source_picture(source);
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
@@ -465,7 +460,6 @@ impl CodecBackend for VvcBackend {
     }
 
     fn node_trial_cost(&mut self, source: &nc_common::Source<'_>, recon: &Picture) -> f32 {
-        let source = nc_encoder::source_picture(source);
         self.node_trial_price(source, recon)
     }
 
@@ -474,7 +468,6 @@ impl CodecBackend for VvcBackend {
         source: &nc_common::Source<'_>,
         recon: &Picture,
     ) -> Option<nc_encoder::NodeTrialParts> {
-        let source = nc_encoder::source_picture(source);
         Some(self.node_trial_split_price(source, recon))
     }
 
@@ -775,7 +768,6 @@ impl CodecBackend for VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
-        let source = nc_encoder::source_picture(source);
         self.begin_block_qp(decision.qp_offset);
         self.set_active_ref(decision.reference.single_index());
         let (mode, (intra_mode, mut chroma_mode, isp)) =
@@ -888,7 +880,6 @@ impl CodecBackend for VvcBackend {
         recon: &mut Picture,
         row: usize,
     ) {
-        let source = nc_encoder::source_picture(source);
         self.filter_ctu_row(source, recon, row);
     }
 

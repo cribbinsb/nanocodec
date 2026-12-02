@@ -20,7 +20,7 @@
 //! `coeff::BitCost`) at the slice's initial context states, as every rate
 //! estimate of the backend's trials.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use nc_encoder::trial_pixels::TrialPixels;
 
@@ -172,7 +172,7 @@ impl VvcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> f32 {
         self.coded_parts(block, first, source, recon).cost()
@@ -274,13 +274,14 @@ impl VvcBackend {
         &self,
         block: &Block,
         first: usize,
-        source: &Picture,
+        source: &Source<'_>,
         recon: &Picture,
     ) -> nc_encoder::NodeTrialParts {
         let mut contexts = self.contexts.clone();
         let bits = self.estimated_item_bits(&self.items[first..], &mut contexts);
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
             let (x, y, w, h) = plane_rect(plane, block);
+            let source = nc_encoder::source_picture(source);
             nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, (x, y, w, h)) as f32
         });
         let lambda = self.lambda;
