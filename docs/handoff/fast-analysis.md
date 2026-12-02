@@ -452,15 +452,39 @@ AV2 and VP9 were not looped: their instruction saving on the most static clip is
 
 - The saving is small because these codecs' full path already codes a static block as one
   large skip CU cheaply; the test's own cost is a third to all of what it saves.
-- **Open: the screened dJ is about ten times the replay's loss.** HEVC at 0.5 replays as
-  0.03 % of the frames' J pooled (0.25 % worst clip) and screens at +0.85 % dJ. Not yet
-  explained. Not checked: what the static skip's syntax costs in HEVC, AV1 and VVC when the
-  zero vector is not a merge / NEAREST candidate (the replay prices every skip at one bit),
-  and how much error a skipped block passes to the frames that predict from it (the replay
-  counts a leaf's loss once). Until this is explained the replay ranks bounds but does not
-  predict a screen, and H.264's own scale (shipped at 1; the replay would pick 0.35) should
-  not be moved on the replay alone: a fast loop of H.264 veryfast at 0.5 against 1 is the
-  cheap check.
+- **The ten-fold gap between the replay and the loops is explained (2026-12-02): the
+  static flag under `analysis.recon_reference=1`.** The loops' loss sits on moving-camera
+  clips (HEVC 0.5: vc1k android fast motion +3.02 %, handheld_mot17_11 +2.93 %, CCTV clips
+  about 0), which the replay's first five clips did not hold. Measured on the worst clip
+  (vc1k_android_indoor_fastmotion, HEVC faster, rung 800, 150 frames, shipped layering):
+  - The flag: with a noise estimate of 0 in both cases (so the same limit, 1 SAD per
+    sample), pre-analysis marks 57.1 % of the 8x8 cells static against the reconstruction
+    and 30.2 % against the source; whole leaves offered to the test are 32.8 % of the area
+    against 6.5 %.
+  - What the test then overrides (`fit --coded-as`, scale 0.5): of the area it accepts
+    with the recon flag, the full path codes 42 % as a zero-vector skip, 36 % as a skip at
+    another vector and 21 % INTRA; the replayed loss is 0.41 % of the frames' J (source
+    flag: 0.013 %, thirty times less; 48 % of a five times smaller offer accepted).
+  - Per frame, test on against off (`fit --frames` on two records): the static skip takes
+    7-12 % of the area, the intra share falls 1-3 points, mean QP 32.79 -> 32.85, leaf bits
+    -0.86 %, squared error +1.9 % over the clip. Frame 1: error +0.3 %, bits -1.3 %;
+    frames 61-90: error +4 %, bits -2 to -4 % at the same skip share. So the loss builds
+    up in later frames (blocks that are not static in the scene keep a stale copy), it is
+    not rate control re-spending (QP moves by 0.06), and it is not the skip's syntax cost
+    (bits fall).
+  - The same loop with `analysis.recon_reference=0` on both sides: HEVC faster 0.5 dJ
+    -0.02 %, dCPU +0.24 %, score +0.06 [-0.04, +0.16] (worst clip +0.54 % against +3.02 %).
+    The quality loss is gone; so is the CPU gain, because the gates need the recon SADs.
+  **The defect:** under analysis on the reconstruction the static flag
+  (`AnalysisBlock::is_static`, limit `StaticLimits::for_noise`) no longer means "the scene
+  did not change here": it passes moving flat blocks whose residual against the
+  reconstruction is small, and the static test is only safe on blocks that are unchanged
+  in the scene (it then skips refreshes the full path makes by intra or a moving skip).
+  **The fix (not built here; the flag belongs to the recon-analysis work):** the offer must
+  be scene stillness (the measure the source analysis flag had: 30 % of cells on this
+  clip), and the test's bounds stay on `reference_sad()`. With that, re-run the four loops
+  above before any switch-on; H.264's shipped test has the same exposure the moment
+  `analysis.recon_reference` becomes the only path, so its presets need the same loop.
 
 ### The early test, before the search, on every block (2026-12-02): built, measured, not landed
 
@@ -490,7 +514,8 @@ the unit-verdict cache below.
 
 ### Next steps (in order of expected value)
 
-1. Explain the replay-against-screen gap above (it decides whether any bound can pass).
+1. Make the static flag mean scene stillness under analysis on the reconstruction (the
+   explained gap above), then repeat the switch-on loops and loop H.264's presets.
 2. One verdict per 16x16 unit kept for the superblock (exact): removes the repeated tests
    of a declined 64x64 node's children in HEVC, AV1, VP9, AV2 and VVC.
 3. Skip runs' T0 cost (H.264 veryfast, pool_vidyo1, T0, `frame_cost.py report --by fn`,

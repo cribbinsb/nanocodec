@@ -394,6 +394,10 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--gate", type=float, default=1.0,
                    help="static: the accept gate, in 4x4 bounds per 8x8 cell (1: exact)")
     f.add_argument("--level-ir", help="static: GATE,TEST,FULL instructions per 16x16 unit")
+    f.add_argument("--coded-as", action="store_true",
+                   help="static: what the full path coded in the accepted area")
+    f.add_argument("--frames", action="store_true",
+                   help="static: also each frame's quantizer, error, bits and skip share")
     f.add_argument("--all-lines", action="store_true", help="static: every chroma scale")
     f.add_argument("--summary", type=Path, help="static: write the fitted bounds' record")
     f.add_argument("--check", type=Path, help="static: fail unless the replay reproduces it")

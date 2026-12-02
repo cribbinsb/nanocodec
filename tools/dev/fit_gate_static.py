@@ -18,6 +18,9 @@ bound is replayed without coding anything:
 - false accept: accepted where the full path coded something else at a lower J. Its loss is
   reported as a share of the WHOLE FRAME's J (every covered leaf's J as coded, in the frames
   of the group), not of the decided leaves';
+- `--coded-as` splits the accepted area by what the full path coded there (a zero-vector
+  skip, a skip or residual-free block at another vector, a coded block at another vector, a
+  coded block at the zero vector, intra) with the loss in each;
 - false reject: offered, not accepted, and coded as a zero-vector skip by the full path;
 - levels: the share of the offered area the analysis SAD gates settle (worst 8x8 cell over
   four 4x4 bounds: rejected; within one: luma passes, `static_test::luma_implied`) and the
@@ -78,12 +81,16 @@ def derive(raw: dict) -> dict:
         else np.exp2(2 * raw["sides"].astype(np.float64)),
         "frame": raw["frame"], "qp_offset": raw["qp_offset"],
         "static_block": raw["static_block"].astype(bool), "zero_skip": zero_skip,
+        # What the full path coded: at another vector, and as a skip CU or with no residual.
+        "moving": ~static & ~zero_vector, "intra": raw["mode"] == 0,
+        "no_residual": static | (raw["skip"] != 0) | (coded_error == copy),
         "luma_cell": sads[:, 1], "luma_block": sads[:, 2],
         "chroma_cell": sads[:, 4], "chroma_block": sads[:, 5],
         "limit_luma": limits[:, 0], "limit_chroma": limits[:, 1], "limit_chroma_dc": limits[:, 2],
         "low_luma": low[:, :3].max(axis=1), "low_chroma": low[:, 3:].max(axis=1),
         "dead_luma": raw["dead_zones"][:, 0], "dead_chroma": raw["dead_zones"][:, 1],
         "lambda": lam, "coded_j": coded_j, "loss": loss,
+        "error": coded_error, "bits": bits, "static_skip": static,
     }
     return rows
 
@@ -140,6 +147,16 @@ def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
         "gate_reject_pct": share(gate_reject), "gate_accept_pct": share(gate_accept),
         "middle_pct": share(middle),
     }
+    # What the full path made of the accepted area (shares of it), and the loss in each kind.
+    accepted_area = max(float(w[skip].sum()), 1.0)
+    for name, kind in (("zero_skip", rows["zero_skip"]),
+                       ("moving_skip", rows["moving"] & rows["no_residual"]),
+                       ("moving_coded", rows["moving"] & ~rows["no_residual"]),
+                       ("zero_coded", ~rows["moving"] & ~rows["zero_skip"] & ~rows["intra"]),
+                       ("intra", rows["intra"])):
+        out[f"as_{name}_pct"] = float(w[skip & kind].sum() / accepted_area * 100)
+        out[f"lost_{name}_pct"] = float(loss[skip & kind & (rows["loss"] > 0)].sum()
+                                        / total_j * 100)
     if level_ir is not None:
         units = lambda mask: float(w[mask].sum()) / UNIT_SAMPLES
         frames = max(np.unique(rows["frame"]).size, 1)
@@ -166,9 +183,28 @@ def group_masks(rows: dict, by: list[str]) -> dict[str, np.ndarray]:
     return {str(value): key == value for value in np.unique(key)}
 
 
+def per_frame(rows: dict) -> None:
+    """Each frame of `rows` as coded (`--frames`; record with `--sample 1`): its quantizer,
+    the covered leaves' squared error per sample (before the loop filters) and bits (a static
+    skip priced at one), and the share of the area the static skip and the intra leaves took.
+    Two records of one clip, the test off and on, are compared frame by frame with it."""
+    area = rows["weight"] * rows["area"]
+    print(f"{'frame':>6}{'qp':>5}{'mse':>9}{'bits':>10}{'static skip %':>15}{'intra %':>9}")
+    for frame in np.unique(rows["frame"]):
+        m = rows["frame"] == frame
+        total = float(area[m].sum())
+        share = lambda mask: float(area[m & mask].sum() / total * 100)
+        print(f"{int(frame):>6}{int(np.median(rows['qp'][m] - rows['qp_offset'][m])):>5}"
+              f"{float((rows['weight'][m] * rows['error'][m]).sum() / total):>9.3f}"
+              f"{float((rows['weight'][m] * rows['bits'][m]).sum()):>10.0f}"
+              f"{share(rows['static_skip']):>15.1f}{share(rows['intra']):>9.1f}")
+
+
 def fit(rows: dict, a) -> dict:
     """The replay report of `rows` per `--by` group; the worst sub-group (clip and layer)
     bounds each line's loss."""
+    if a.frames:
+        per_frame(rows)
     by = [c for c in ("codec", "preset", *(a.by.split(",") if a.by else [])) if c in rows]
     by = list(dict.fromkeys(by))
     level_ir = tuple(float(v) for v in a.level_ir.split(",")) if a.level_ir else None
@@ -198,6 +234,11 @@ def fit(rows: dict, a) -> dict:
             if line["chroma_scale"] != (best or lines[0])["chroma_scale"] and not a.all_lines:
                 continue
             mark = "  <- fitted" if line is best else ""
+            if a.coded_as:
+                mark += "   coded as (% of accepted / J lost %): " + ", ".join(
+                    f"{kind} {line[f'as_{kind}_pct']:.1f}/{line[f'lost_{kind}_pct']:.3f}"
+                    for kind in ("zero_skip", "moving_skip", "moving_coded", "zero_coded",
+                                 "intra"))
             print(f"  {line['scale']:>6g}{line['chroma_scale']:>7g}{line['accept_pct']:>9.1f}"
                   f"{line['false_accept_pct']:>11.2f}{line['j_lost_pct']:>9.3f}"
                   f"{line['worst_j_lost_pct']:>8.3f}{line['j_net_pct']:>8.3f}"

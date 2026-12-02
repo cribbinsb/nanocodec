@@ -179,6 +179,14 @@ def test_the_gates_settle_what_the_cell_sad_implies_and_the_middle_runs_the_test
         == approx((100 / 3, 100 / 3, 100 / 3))
 
 
+def test_the_accepted_area_is_split_by_what_the_full_path_coded():
+    got = fit_gate_static.replay(static_rows(), 8.0, 4.0, "all")
+    # Three equal leaves accepted: a static skip and a skip CU, and a coded zero vector.
+    assert (got["as_zero_skip_pct"], got["as_zero_coded_pct"], got["as_moving_coded_pct"]) \
+        == approx((200 / 3, 100 / 3, 0.0))
+    assert got["as_moving_skip_pct"] == 0.0 and got["lost_zero_coded_pct"] > 0.0
+
+
 def test_offering_every_leaf_tests_the_moving_ones_too():
     rows = static_rows()
     assert fit_gate_static.replay(rows, 8.0, 4.0, "all")["offered_pct"] == 100.0
@@ -190,6 +198,7 @@ def test_the_fitted_bound_skips_most_within_the_loss_allowed_and_the_summary_che
     rows.update(codec=np.full(4, "av1"), preset=np.full(4, "veryfast"),
                 clip=np.full(4, "c"), layer=np.zeros(4, np.uint8))
     a = SimpleNamespace(by=None, level_ir=None, offer="static", max_loss_pct=0.05, gate=1.0,
+                        coded_as=False, frames=False,
                         all_lines=False, summary=tmp_path / "kept.json", check=None)
     report = fit_gate_static.fit(rows, a)
     best = report["groups"]["av1 veryfast"]["fitted"]
