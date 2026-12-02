@@ -32,8 +32,8 @@ use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
-    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
-    StaticSkipTest, long_term_slot, reference_slots, uses_long_term_slot,
+    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, StaticSkipTest,
+    long_term_slot, reference_slots, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
@@ -591,11 +591,6 @@ impl CodecBackend for H264Backend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-        self.psy_source.get_mut().clear();
-    }
-
     /// The pricing counts CABAC bits; random decisions bypass it.
     fn prices_final_candidates(&self) -> bool {
         self.cabac.is_some() && self.random.is_none()
@@ -617,8 +612,10 @@ impl CodecBackend for H264Backend {
         self.params = self.params.with_rate(rate);
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.psy_source.get_mut().clear();
+        self.refresh.clone_from(&context.refresh);
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {

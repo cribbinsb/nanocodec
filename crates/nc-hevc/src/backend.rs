@@ -280,7 +280,7 @@ pub struct HevcBackend {
     /// Whether the current key frame is an IDR picture.
     idr: bool,
     frame_index: u64,
-    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    /// Intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`).
     refresh: Option<RefreshWindow>,
     scans: Scans,
     /// Context states used for rate estimates during decisions (the slice's

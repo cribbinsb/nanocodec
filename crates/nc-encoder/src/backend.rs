@@ -37,7 +37,6 @@ use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
-use crate::refresh::RefreshWindow;
 pub use crate::spatial::SpatialLayerFrame;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::FrameReferences;
@@ -456,27 +455,21 @@ pub trait CodecBackend {
         let _ = (block, reference);
     }
 
-    /// The intra-refresh window of the next frame, or `None` (the default:
-    /// no refresh, or a key frame), before [`CodecBackend::begin_frame`].
-    /// Backends that choose vectors or intra modes themselves keep them
-    /// inside its rules (`refresh.rs`): no above-right samples for intra
-    /// blocks on the dirty edge, clean-block vectors allowed by
-    /// [`RefreshWindow::allows_area`], and no motion predicted from the
-    /// reference's motion field.
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        let _ = window;
+    /// The engine's decisions for the next frame (`frame_context.rs`: the
+    /// texture-energy term, loop-filter effort, first-key refinement flag,
+    /// noise estimate and intra-refresh window), once per frame before
+    /// [`CodecBackend::begin_frame`]. A backend keeps what its tools read;
+    /// the default ignores them all.
+    fn set_frame_context(&mut self, context: &crate::FrameContext) {
+        let _ = context;
     }
 
     /// Whether intra refresh recovers this codec's decoders after a lost
     /// frame: the backend keeps its choices inside the window's rules
-    /// ([`CodecBackend::set_refresh`]) and no other state a lost frame
+    /// ([`crate::FrameContext::refresh`]) and no other state a lost frame
     /// changes reaches later frames. Opt-in: the engine refuses intra
     /// refresh otherwise (`Encoder::set_intra_refresh`).
     const INTRA_REFRESH: bool = false;
-
-    /// Supply the existing analyzer's running sensor-noise estimate once per frame.
-    /// Backends that do not use noise adaptation keep the default no-op.
-    fn set_noise_sigma(&mut self, _sigma: f32) {}
 
     /// Re-read the [`CodecBackend::FRAME_PARAM_SPECS`] groups from `params`
     /// for the next frame, before [`CodecBackend::begin_frame`]. The engine
@@ -504,21 +497,6 @@ pub trait CodecBackend {
     /// [`CodecBackend::filter_frame`].
     fn use_light_params(&mut self, light: bool) {
         let _ = light;
-    }
-
-    /// The engine's loop-filter decision for the next frame
-    /// (`filter_effort.rs`), before [`CodecBackend::begin_frame`]: whether
-    /// to deblock and whether to search CDEF strengths. Backends without
-    /// such a mapping keep their own filters (the default no-op).
-    fn set_filter_effort(&mut self, effort: crate::FilterEffort) {
-        let _ = effort;
-    }
-
-    /// Whether the frame being coded is an active first-key refinement frame
-    /// (`rate.first_key_refine_frame`): backends may disable aggressive pre-transform/biased skips
-    /// on this single reference-building frame.
-    fn set_first_key_refine(&mut self, active: bool) {
-        let _ = active;
     }
 
     /// The share of the last coded frame's area coded with no residual
@@ -898,15 +876,6 @@ pub trait CodecBackend {
     ) -> Option<f32> {
         let _ = (source, reference, block, mv);
         None
-    }
-
-    /// The texture-energy term (`psy.rd_strength`, [`crate::PsyRd`]) of
-    /// the frame about to be coded, `None` while it is off: a backend whose
-    /// [`CodecBackend::final_coded_cost`] reconstructs candidates adds its
-    /// [`crate::PsyRd::view_penalty`] to their luma distortion. Ignored by
-    /// default.
-    fn set_psy_rd(&mut self, psy: Option<crate::PsyRd>) {
-        let _ = psy;
     }
 
     /// Whether [`CodecBackend::final_coded_cost`] prices candidates in the

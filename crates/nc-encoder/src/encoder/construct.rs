@@ -17,6 +17,7 @@ use crate::effort_class::{LIGHT_PREFIX, LightOverlay};
 use crate::encoder_info::EncoderInfo;
 use crate::feedback::LossFeedback;
 use crate::filter_outcome::FilterOutcomeStats;
+use crate::frame_context::FrameContext;
 use crate::frame_role::{EffortOverlay, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, signalled_timing};
 use crate::in_frame_rate::InFrameRate;
@@ -290,6 +291,7 @@ impl<B: CodecBackend> Encoder<B> {
             activity_map: ActivityMap::default(),
             psy_params,
             frame_psy_rd: None,
+            frame_context: FrameContext::default(),
             psy_source: SourceEnergies::default(),
             effort_overlay,
             light_overlay,

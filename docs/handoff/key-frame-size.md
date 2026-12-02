@@ -271,7 +271,7 @@ DEFAULT_PARAMS, then the preset file (`ks/effective.py` in the keysize-1130 work
 `_lambda_scale`; renamed from `rate.r1_*` on 2026-11-30; `refine_tool_overrides` :3334,
 applied in `encoder.rs` :2006).
 - **What they do:** planner `inter_min_log2` 3, `rd_split` 1, and lambda x 0.7 on the refining
-  frame. AV1 also drops its skip bias there (`set_first_key_refine`).
+  frame. AV1 also drops its skip bias there (`FrameContext::first_key_refine`).
 - **They apply on frame 2:** verified by trace. Frame 2's bytes differ with them on and off in
   H.264 and HEVC. The old names and docs said "frame 1".
 - **Effect:** about 0 in the 3-frame RD (H.264 0.0 %, HEVC +1 % without them).

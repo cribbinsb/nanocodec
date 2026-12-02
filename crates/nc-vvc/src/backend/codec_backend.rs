@@ -449,10 +449,6 @@ impl CodecBackend for VvcBackend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// The pricing predicts from the primary reference only.
     fn prices_final_candidates(&self) -> bool {
         self.active_ref == PRIMARY_REF_IDX
@@ -593,12 +589,10 @@ impl CodecBackend for VvcBackend {
             .configure(&SaoSearchParams::from_overrides(params));
     }
 
-    fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
-        self.filter_usage = effort.usage;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.refresh.clone_from(&context.refresh);
+        self.filter_usage = context.filter_effort.usage;
     }
 
     /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after

@@ -15,7 +15,7 @@
 //! - the coded cost is `inter_cost::residual_cost` (the pricing the planner's
 //!   `inter_leaf_cost` uses: plain quantiser, coefficient bits at a copy of
 //!   the contexts) plus λ times the CU's mode bits; while the frame's
-//!   texture-energy term is on (`nc_encoder::PsyRd`, `CodecBackend::set_psy_rd`)
+//!   texture-energy term is on (`nc_encoder::PsyRd`, `FrameContext::psy_rd`)
 //!   its `view_penalty` of each unit's sample reconstruction (the
 //!   prediction where nothing is coded) joins the luma distortion.
 //!

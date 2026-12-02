@@ -237,7 +237,7 @@ reconstruction).
   `Measurer`, so every ranking path avoids them; static skips need an
   allowed skip vector; H.264 sub-block search vectors are filtered; nodes
   across the clean edge split; leaves overlapping the range are intra.
-  Backends (`CodecBackend::set_refresh`): H.264 drops Intra_4x4 on the dirty
+  Backends (`FrameContext::refresh`): H.264 drops Intra_4x4 on the dirty
   edge (above-right MB) and refined sub-partition vectors that leave the
   clean area; HEVC codes DC on the dirty edge (planar/angular read
   above-right) and turns TMVP off (`slice_temporal_mvp_enabled_flag` 0:

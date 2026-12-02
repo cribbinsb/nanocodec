@@ -349,7 +349,7 @@ pub struct Av1Backend {
     /// The block [`CodecBackend::encode_block`] last coded as a copy of the
     /// reference's luma (zero motion, no luma residual), by position.
     luma_copy: Option<(usize, usize)>,
-    /// This frame's intra-refresh window (`CodecBackend::set_refresh`):
+    /// This frame's intra-refresh window (`nc_encoder::FrameContext::refresh`):
     /// the inter-frame intra search keeps DC on its dirty edge.
     refresh: Option<RefreshWindow>,
     params: Av1Params,
@@ -1482,7 +1482,7 @@ mod parameter_tests {
                 QuantSteps::for_qindex((backend.frame_q_idx as i32 + delta).clamp(0, 255) as u32)
             );
             // Header emission must retain the value used for this frame's pixels.
-            backend.set_noise_sigma(100.0);
+            backend.noise_sigma = 100.0;
             assert_eq!(backend.chroma_delta_q(), delta);
             let _ = backend.end_frame();
             backend.commit_frame();

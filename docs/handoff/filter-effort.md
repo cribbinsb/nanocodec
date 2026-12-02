@@ -18,7 +18,7 @@ outcome is predictable?
   least `filter.usage_quiet_share` (0: off) keeps SAO / ALF off without statistics,
   optionally only after `filter.usage_off_runs` searches in a row ended off; every CTB is
   searched once per `filter.usage_refresh` frames (staggered by CTB index) and on keys.
-  The engine decides per frame (`FilterEffort::usage`, `set_filter_effort`); HEVC SAO and
+  The engine decides per frame (`FilterEffort::usage`, `FrameContext::filter_effort`); HEVC SAO and
   VVC SAO + ALF merge its mask with their own all-skip rules (`merge_skips`). Default off:
   `preset_identity` 369/369. Conformance with the gate forced on (quiet 0.5, refresh 4,
   base 1): HEVC and VVC 82/82 bit-exact in every decoder.

@@ -24,7 +24,7 @@ on frames others predict from (SVT's factors: key 0.3, layer 0 0.6, 1 0.8, 2 0.9
   whole-CU pricing (`cu_pricing.rs`), the RD partition search (`rd_split.rs`), key leaf
   RD (`leaf_rd.rs`), through `Encoder::node_trial_cost_of`. The source's energies are
   cached per block across its candidates (`SourceEnergies`).
-- **Codecs supply only their pricing's inputs** (`CodecBackend::set_psy_rd`, the
+- **Codecs supply only their pricing's inputs** (`FrameContext::psy_rd`, the
   final decision stage's candidates only, where a rung already prices them):
   sample-domain `PsyRd::view_penalty` / `cached_view_penalty` of the pricing's own
   reconstruction in H.264 (`backend/final_cost.rs`), VVC (`inter_cost.rs`) and AV2

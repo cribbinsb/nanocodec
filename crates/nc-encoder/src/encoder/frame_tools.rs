@@ -80,17 +80,17 @@ impl<B: CodecBackend> Encoder<B> {
             && references.refresh.is_empty()
             && !self.reads_frame_reconstruction(frame_type);
         self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
-        self.backend.set_psy_rd(self.frame_psy_rd);
+        self.frame_context.psy_rd = self.frame_psy_rd;
         self.psy_source.clear();
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
         self.note_label_overrides(role, key);
         let inter_frame = frame_type == FrameType::Inter;
         if self.repeating {
-            self.backend.set_filter_effort(FilterEffort::REPEAT);
+            self.frame_context.filter_effort = FilterEffort::REPEAT;
             // A repeat frame is not the first key's refinement frame, even
             // when it follows one.
-            self.backend.set_first_key_refine(false);
+            self.frame_context.first_key_refine = false;
         } else {
             self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
             let r1_active = inter_frame
@@ -99,7 +99,7 @@ impl<B: CodecBackend> Encoder<B> {
                     .rate_control
                     .as_ref()
                     .is_some_and(|rc| rc.refine_tool_overrides().is_some());
-            self.backend.set_first_key_refine(r1_active);
+            self.frame_context.first_key_refine = r1_active;
         }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
@@ -112,8 +112,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.noise_map.update(pre, &motion.fine, still);
         }
 
-        self.backend
-            .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        self.frame_context.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
         if let Some(inheritance) = self.layer.inheritance.as_mut() {
             inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
         }
@@ -145,7 +144,8 @@ impl<B: CodecBackend> Encoder<B> {
             }
             _ => None,
         };
-        self.backend.set_refresh(self.window.as_ref());
+        self.frame_context.refresh.clone_from(&self.window);
+        self.backend.set_frame_context(&self.frame_context);
         FrameTools {
             role,
             planner_params,
@@ -355,7 +355,7 @@ impl<B: CodecBackend> Encoder<B> {
             CdefEffort::Reuse => self.cdef_reused + 1,
             CdefEffort::Search => 0,
         };
-        self.backend.set_filter_effort(effort);
+        self.frame_context.filter_effort = effort;
     }
 
     /// The decision and planner parameters as adjusted for one frame.

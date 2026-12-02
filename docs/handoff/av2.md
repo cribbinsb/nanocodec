@@ -1941,7 +1941,7 @@ J_real against the same binary with the item off.
   frames code zero. Random-decision frames code random deltas half the
   time. Params: `av2.chroma_delta_q` (default 0) and `av2.chroma_noise_scale`
   (2, AV1's attenuation, shared as `nc_encoder::noise_attenuated_chroma_offset`;
-  `set_noise_sigma` is now wired). AV1's `keyframe_chroma_scaled` has no
+  the noise estimate, now `FrameContext::noise_sigma`, is wired). AV1's `keyframe_chroma_scaled` has no
   counterpart: AV2's step doubles every 24 qindex, so the same offset keeps
   the chroma/luma step ratio at the finer key qindex. AV1's −32 is about
   −16 (q100) to −21 (q255) in AV2 units.

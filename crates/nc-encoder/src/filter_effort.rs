@@ -23,12 +23,12 @@
 //!   control.
 //!
 //! Each backend maps the decision onto its own syntax
-//! ([`CodecBackend::set_filter_effort`]). Key frames and base frames (bar
+//! ([`FrameContext::filter_effort`]). Key frames and base frames (bar
 //! the proxy test) keep the full filters; every `filter.*` default leaves
 //! all frames at [`FilterEffort::FULL`], so streams are unchanged.
 //!
 //! [`CodecBackend::coded_skip_share`]: crate::CodecBackend::coded_skip_share
-//! [`CodecBackend::set_filter_effort`]: crate::CodecBackend::set_filter_effort
+//! [`FrameContext::filter_effort`]: crate::FrameContext::filter_effort
 
 use crate::frame_role::FrameRole;
 use crate::params::FilterParams;

@@ -53,8 +53,8 @@ use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
     FrameReferences, GateParams, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, ShapeSet, SlotMask,
-    SpatialConfig, SpatialLayerFrame, TrellisSettings,
+    PredictionMode, QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig,
+    SpatialLayerFrame, TrellisSettings,
 };
 use std::rc::Rc;
 
@@ -771,10 +771,6 @@ impl CodecBackend for Av1Backend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// Random decisions bypass the pricing; a held reference predicts
     /// scaled, not from the picture the stage is given.
     fn prices_final_candidates(&self) -> bool {
@@ -877,12 +873,12 @@ impl CodecBackend for Av1Backend {
             + compound_inter_mode_bits(&self.cdfs, &stack, mvs)
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_noise_sigma(&mut self, sigma: f32) {
-        self.noise_sigma = sigma;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.filter_effort = context.filter_effort;
+        self.first_key_refine = context.first_key_refine;
+        self.noise_sigma = context.noise_sigma;
+        self.refresh.clone_from(&context.refresh);
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
@@ -915,14 +911,6 @@ impl CodecBackend for Av1Backend {
                 light_in_use: false,
             }
         });
-    }
-
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
-    }
-
-    fn set_first_key_refine(&mut self, active: bool) {
-        self.first_key_refine = active;
     }
 
     /// A metadata OBU of a private type after the first key frame's

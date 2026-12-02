@@ -19,8 +19,9 @@
 //!   coefficients) plus λ times the CU's mode bits: a merged vector whose
 //!   blocks all quantise to zero is priced as the skip it will be coded as;
 //! - while the frame's texture-energy term is on (`nc_encoder::PsyRd`,
-//!   handed over by `set_psy_rd`), each transform block's distortion also
-//!   pays its penalty, measured on the coefficients as the distortion is
+//!   handed over in `nc_encoder::FrameContext::psy_rd`), each transform
+//!   block's distortion also pays its penalty, measured on the
+//!   coefficients as the distortion is
 //!   ([`HevcBackend::luma_residual_cost`]).
 //!
 //! Chroma, the trellis, the transform tree and the intra mode search are

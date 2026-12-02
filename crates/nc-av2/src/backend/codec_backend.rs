@@ -432,8 +432,10 @@ impl CodecBackend for Av2Backend {
         })
     }
 
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.filter_effort = context.filter_effort;
+        self.noise_sigma = context.noise_sigma;
     }
 
     fn final_intra_screen(
@@ -475,10 +477,6 @@ impl CodecBackend for Av2Backend {
             self.coder()
                 .final_luma_cost(source, (block.x, block.y), block.size(), inter, psy)?;
         Some(distortion + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
     }
 
     /// Random decisions and lossless coding bypass the pricing.
@@ -593,10 +591,6 @@ impl CodecBackend for Av2Backend {
         self.params = ToolParams::from_overrides(params);
         self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         self.gates = nc_encoder::GateParams::from_overrides(params);
-    }
-
-    fn set_noise_sigma(&mut self, sigma: f32) {
-        self.noise_sigma = sigma;
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {

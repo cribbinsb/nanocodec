@@ -37,6 +37,7 @@ use crate::effort_class::{LightOverlay, LightParams};
 use crate::encoder_info::EncoderInfo;
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_outcome::FilterOutcomeStats;
+use crate::frame_context::FrameContext;
 use crate::frame_role::{EffortOverlay, FrameRole};
 use crate::hold::FrameHold;
 use crate::in_frame_rate::InFrameRate;
@@ -384,6 +385,9 @@ pub struct Encoder<B: CodecBackend> {
     psy_params: PsyParams,
     /// The texture-energy term of the frame being coded; `None` while off.
     frame_psy_rd: Option<PsyRd>,
+    /// The decisions the backend codes the frame with (`frame_context.rs`),
+    /// handed over when the frame's tools are set.
+    frame_context: FrameContext,
     /// The source tile energies of the block the term last priced.
     psy_source: SourceEnergies,
     /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);

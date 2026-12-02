@@ -368,7 +368,7 @@ pub struct VvcBackend {
     frame_rate: nc_encoder::FrameRate,
     key_qp_offset: i32,
     rate_control: bool,
-    /// The intra-refresh window of the current frame (`set_refresh`), if
+    /// The intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`), if
     /// any: then it uses no temporal candidates.
     refresh: Option<nc_encoder::RefreshWindow>,
     inter: bool,

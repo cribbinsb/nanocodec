@@ -339,11 +339,11 @@ impl<B: CodecBackend> Encoder<B> {
         // Spatial layers code every superblock with the frame's settings,
         // and filter every frame fully.
         self.frame_light = None;
-        self.backend
-            .set_filter_effort(crate::filter_effort::FilterEffort::FULL);
-        self.backend.set_noise_sigma(noise_sigma);
+        self.frame_context.filter_effort = crate::filter_effort::FilterEffort::FULL;
+        self.frame_context.noise_sigma = noise_sigma;
         self.window = None;
-        self.backend.set_refresh(None);
+        self.frame_context.refresh = None;
+        self.backend.set_frame_context(&self.frame_context);
         let max_bitrate_bps = self
             .spatial
             .as_ref()

@@ -34,7 +34,7 @@
 //! (`rd_split.rs`), luma only (as
 //! SVT-AV1 applies it to luma in mode decision). Decisions a codec prices
 //! inside its backend (`CodecBackend::final_coded_cost`) see it through
-//! `CodecBackend::set_psy_rd`: every codec adds [`PsyRd::view_penalty`] of
+//! `FrameContext::psy_rd`: every codec adds [`PsyRd::view_penalty`] of
 //! its sample reconstruction (H.264, VVC, AV2) or
 //! [`PsyRd::coefficient_penalty`] of its transform-domain pricing (HEVC,
 //! AV1, VP9). The cheap inter ranking does not (its own prediction-energy

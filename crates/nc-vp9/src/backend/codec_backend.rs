@@ -677,8 +677,9 @@ impl CodecBackend for Vp9Backend {
         (!self.lossless).then(|| [zone(PlaneIndex::Y), zone(PlaneIndex::U)])
     }
 
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.filter_effort = context.filter_effort;
     }
 
     fn final_intra_screen(
@@ -701,10 +702,6 @@ impl CodecBackend for Vp9Backend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
     }
 
     /// Random decisions bypass the pricing.

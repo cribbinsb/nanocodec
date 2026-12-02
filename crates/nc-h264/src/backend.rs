@@ -490,7 +490,7 @@ pub struct H264Backend {
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
-    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    /// Intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`).
     refresh: Option<RefreshWindow>,
     /// The slice's `cabac_init_idc` and deblocking (0, default but in stress tests).
     cabac_init_idc: u8,

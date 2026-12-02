@@ -32,7 +32,7 @@ use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
-    RefreshWindow, long_term_slot, luma_level, reference_slots,
+    long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -673,10 +673,6 @@ impl CodecBackend for HevcBackend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// Random decisions bypass the pricing.
     fn prices_final_candidates(&self) -> bool {
         self.random.is_none()
@@ -775,12 +771,10 @@ impl CodecBackend for HevcBackend {
         self.rate_control_enabled = enabled;
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
-        self.sao_usage = effort.usage;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        self.psy_rd = context.psy_rd;
+        self.refresh.clone_from(&context.refresh);
+        self.sao_usage = context.filter_effort.usage;
     }
 
     /// A `user_data_unregistered` SEI (§D.2.7) after the IRAP pictures'

@@ -2036,7 +2036,7 @@ pan_jaad_0223 / static_cam22, `tools/cost.py`, `tools/longgop.sh`; Jetson wrappe
   the corner translations). No scaling: every picture references the previous one, which
   is also its collocated picture, so both POC distances are 1. `sps_temporal_mvp_enabled_flag`
   (no SbTMVP), `ph_temporal_mvp_enabled_flag` per P picture (0 under intra refresh,
-  `set_refresh`, as HEVC: a decoder that lost a picture would pick other vectors); no
+  `FrameContext::refresh`, as HEVC: a decoder that lost a picture would pick other vectors); no
   `sh_collocated_*` syntax with one L0 reference.
 - **Merge lists of 1-6** (`vvc.merge_candidates`, §8.5.2.2-6): spatial, temporal, history
   (up to size − 1), the pairwise average of the first two (§8.5.2.4, ties towards zero),
