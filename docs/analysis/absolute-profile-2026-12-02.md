@@ -554,6 +554,50 @@ verified by an experiment.
    `coeff/symbols.rs:251-259`, `coeff/models.rs:230`.
    Likely cause: coefficients are coded or priced with adaptive contexts once per RD
    candidate, and AV2 also codes the tile again from the log.
+
+   **Correction (2026-12-02, entropy-cost follow-up; same runs, re-split by function).**
+   The stage classifier matched `code_residual` as entropy. HEVC's
+   `HevcBackend::code_residual` (`nc-hevc/src/backend/residual.rs:75`) and VP9's
+   `Vp9Backend::code_residuals` are the transform, quantiser (trellis inlined) and
+   reconstruction drivers; neither prices nor writes bins. Moved to transform/quant/recon,
+   the entropy share of T0 (mean of the three clips) is:
+
+   | codec@preset | entropy % of T0 (was) | pricing % | final write % | entropy Ir/bit | write Ir/bit |
+   |---|--:|--:|--:|--:|--:|
+   | h264@veryfast | 10.3 (10.3) | 0 | 10.3 | 73-85 | 73-85 |
+   | hevc@faster | 16.6 (24.2) | 7.3 | 9.2 | 87-187 | 80-93 |
+   | hevc@medium | 6.4 (21.7) | 2.2 | 4.2 | 100-134 | 78-86 |
+   | vvc@faster | 23.9 (23.9) | 8.5 | 15.4 | 342-492 | 222-318 |
+   | vvc@medium | 11.4 (11.4) | 4.1 | 7.3 | 389-432 | 237-312 |
+   | av2@faster | 21.6 (21.6) | 3.7 | 17.9 | 294-546 | 237-450 |
+   | av2@medium | 15.1 (15.1) | 2.7 | 12.4 | 371-526 | 301-433 |
+   | vp9@medium | 3.8 (27.4) | 3.6 | 0.2 | 57-156 | not separable |
+
+   Pricing = functions of the rate estimators (`BitEstimator`, `BitCost`, AV2's frozen
+   pricer in `write_typed_with_stats`, `rate_model`, VP9 `coeff::cost`); write = the rest
+   of the entropy stage. VVC's `syntax::amvp_coding` (3.1 M Ir per wildtrack T0 frame) is
+   an MV rate used in motion choice and is counted under write here, so VVC pricing is
+   understated by about 2 points. VP9's real coder is inlined into `code_residuals`, so
+   its write share cannot be split out of a self-cost profile.
+
+   What follows for this defect:
+   - **HEVC is not an outlier.** Its final write costs 78-93 Ir/bit, about H.264's. Most
+     of the old HEVC medium share was the trellis inside `code_residual`.
+   - **VP9 medium's share is its trellis** (defect 4), not entropy coding.
+   - **AV2 does not code the tile twice.** The recording writer only logs intervals, and
+     `Writer::replay` runs the range coder on them once, with no second syntax walk
+     (`entropy.rs:674-700`, `816-847`). AV2 RD pricing is already frozen and modelled
+     (`av2.estimate_adaptation` 0, `av2.coeff_rate_model` 1). Its cost is the single
+     final write, 237-450 Ir/bit: CDF adaptation (`entropy.rs:262-272`), the coefficient
+     walk (`coeff.rs`, `coeff/models.rs:230`) and pricing the log again for in-frame rate
+     control (`Writer::bits_since`, 3.1 M Ir per wildtrack T0 frame).
+   - **VVC is the one codec where pricing dominates:** `walk_sized::<BitCost>` is 24.0 M
+     Ir per wildtrack T0 frame (16.5 %), against 8.7 M for the final walk. The pricing is
+     already table-driven (`Context::price_and_update`, `contexts.rs:117-124`); its
+     per-bin cost is the context update (`contexts.rs:109-112`) and a 1.7 KB
+     `CoeffContexts` copy per priced unit (`inter_cost.rs:131-134`). The open lever is
+     AV2's: price from contexts frozen for the trial. It changes decisions, so it needs
+     the fast loop and a screen.
 3. **VP9 medium: trellis is 9.6-19.1 % of T0** (files `coeff_trellis.rs` and
    `nc-encoder/src/trellis.rs`), plus `coeff.rs` at about 10 %. That makes VP9 medium's
    T0 the most expensive outside VVC medium (64,500 Ir/MB, against HEVC medium 39,900).
@@ -625,7 +669,7 @@ code: the H.264 instance shares that symbol.
 | rank | defect | share | where |
 |--:|---|---|---|
 | 1 | ME + mode decision on static or skip MBs: no early exit | 39-54 % of T1 at every fastest rung; 2,600-5,900 Ir/MB on static content against about 50 | nc-analysis motion search, `nc_encoder::decision` (flag 5) |
-| 2 | Entropy and RD pricing per bit, 3-10x H.264's | 22-25 % of T0 (HEVC faster, VVC faster, AV2 faster, HEVC medium, VP9 medium) | VVC `contexts.rs:110-133`, HEVC `residual.rs:215-224`, AV2 `entropy.rs:270,680` (flag 2) |
+| 2 | Entropy and RD pricing per bit (corrected, flag 2): VVC pricing and VVC and AV2 final writes at 3-5x H.264's Ir/bit; HEVC and VP9 not outliers | VVC faster 23.9 %, AV2 faster 21.6 % of T0 | VVC `walk_sized::<BitCost>` (`coeff.rs:917-960`, `contexts.rs:109-112`), AV2 `entropy.rs:262-272`, `coeff/models.rs:230`, `Writer::bits_since` (flag 2) |
 | 3 | VVC medium ALF statistics gather in scalar code | 28.6 % of T0 (loop-filter stage); `samples` alone 8.4 % | `nc-dsp/src/vvc_alf/mod.rs:713-718` (flag 1) |
 | 4 | VP9 medium trellis | 9.6-19.1 % of T0 (+ about 10 % `coeff.rs`) | `nc-vp9/src/coeff_trellis.rs:138-145,293-321` (flag 3) |
 | 5 | VP9 loop-filter mask build in scalar code | 21 % of T0 and T1 at veryfast; 13.7 % of T1 at medium | `nc-vp9/src/loopfilter.rs:86-120,216-236` (flag 4) |
