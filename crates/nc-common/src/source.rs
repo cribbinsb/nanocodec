@@ -77,7 +77,11 @@ impl<'a> SourcePlane<'a> {
 
     /// The `width` x `height` block whose top-left sample is at (`x`, `y`),
     /// or `None` if it reaches outside the samples held ([`Self::area`]).
+    /// Inline: codecs read every block through it, and out of line it cost
+    /// ~54 instructions a call (H.264 veryfast +2.5 % instructions, callgrind
+    /// 2026-12-02).
     #[must_use]
+    #[inline]
     pub fn region(&self, x: usize, y: usize, width: usize, height: usize) -> Option<PlaneView<'a>> {
         let (x, y) = (x.checked_sub(self.origin.0)?, y.checked_sub(self.origin.1)?);
         self.samples.sub_view(x, y, width, height)
@@ -89,6 +93,7 @@ impl<'a> SourcePlane<'a> {
     ///
     /// If it does not.
     #[must_use]
+    #[inline]
     pub fn block(&self, x: usize, y: usize, width: usize, height: usize) -> PlaneView<'a> {
         self.region(x, y, width, height).unwrap_or_else(|| {
             panic!("source block {width}x{height} at ({x}, {y}) outside the fetched area")
@@ -152,6 +157,7 @@ impl<'a> Source<'a> {
 
     /// Plane `index`.
     #[must_use]
+    #[inline]
     pub fn plane(&self, index: PlaneIndex) -> &SourcePlane<'a> {
         &self.planes[index as usize]
     }
