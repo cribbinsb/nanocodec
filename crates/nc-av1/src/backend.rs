@@ -1151,8 +1151,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // the layer's step, reference coding error 0.15 of the high-quality
     // step. Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
     // clips, PC timed + callgrind check): dJ -0.20 %, dCPU -3.61 %, score
-    // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. The other rungs
-    // pin it off until screened (presets/av1/*.toml).
+    // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. Fast too (2026-12-02:
+    // -0.60 [-1.18, -0.08]); the layered and slow rungs lose and pin it off
+    // (presets/av1/*.toml, with the scores).
     ("analysis.recon_reference", 1.0),
     ("analysis.recon_static_step", 0.15),
     ("analysis.recon_error_step", 0.15),

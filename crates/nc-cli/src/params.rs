@@ -339,7 +339,6 @@ mod tests {
         expected.set("av1.interp_switchable", 0.0);
         // Fast keeps analysis on the source frame when the Default adopted
         // analysis on the reconstruction (2026-12-01; not yet screened).
-        expected.set("analysis.recon_reference", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

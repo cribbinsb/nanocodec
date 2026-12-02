@@ -52,7 +52,10 @@ planner.key_rd_split = 1
 # 62 clips, c8i and c8g timed): -0.49, upper bound -0.03.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
-# Non-monotone: analysis.recon_reference is on at medium only (screened there,
-# IMPROVES THE FRONT, score -0.71 [-1.19, -0.22]); the end rungs are being
-# screened next (coordinator, 2026-12-01), then the ladder is made monotone.
+# Non-monotone: analysis.recon_reference is on at fast and medium only (local screens,
+# draw 2026-12-02, score = dJ + k dCPU): fast IMPROVES -0.60 [-1.18, -0.08] (dJ -0.34 %,
+# dCPU -1.74 %), medium -0.71 [-1.19, -0.22] (2026-12-01). The layered rungs lose: faster
+# +1.64 [+0.29, +2.99] (dJ +2.68 %), veryfast +0.29 [-0.42, +1.07] (CPU unchanged, +0.05 %);
+# so do the slow rungs, where the CPU saving is worth less than the quality it costs:
+# slow +1.06 [+0.21, +1.92] (dJ +1.38 %), slower +1.17 [+0.20, +2.18] (dJ +1.78 %).
 analysis.recon_reference = 0
