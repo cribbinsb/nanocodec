@@ -70,3 +70,22 @@ x the source energy, used both as the intra gate and, with `decision.intra_map_u
 - **A retry should test:** the table fitted per block size and QP band (the fit pooled them),
   on the corrected SAD from the reference-error grid (`PreAnalysis::corrected_sads`, landed
   a16f6825a), which this fit did not have.
+
+## Second pass (2026-12-02, evening)
+
+`git worktree list` went from 33 to 19 (with the release agent's new 0.12.0 trees and a
+transient `aws_cpu_ab.py` build tree under `work/cpu-ab/` included). Removed with `git worktree
+remove`: `av1-svc-conformance`, `fitgate-land`, `h264-chroma-cost`, `nonbase-retune`,
+`static-early-exit`, `t1-base`, `t1-readers-land`, `vvc-dec-trunc` (all in main), the four
+branches below, and the finished releases' trees `release-0.7.0` (its only change an
+unneeded lockfile version line), `release-v0.7.0`, `release-v0.8.0`, `release-v0.10.0`; their
+protection in `tools/dev/retention.toml` now covers only a release in progress (148783448), and
+the tags stay. Branches were kept.
+
+| Branch | What it is | Ledger outcome |
+|---|---|---|
+| `driver-trellis` (ff3d758b5) | VP9 `vp9.inter_tx_trellis`: inter transform-size trials without the trellis | rejected: `vp9-inter-transform-size-trials-withou...` (fast loop dJ +0.70 %, dCPU -3.09 %) |
+| `feature/gemini-h264-hadamard` (e1b5532e4) | H.264: intra prediction deferred past the P-frame fallback, second Hadamard transpose dropped | rejected: `h-264-sparse-hadamard-intra-costs-on-k...` (exact but callgrind veryfast +1.89 %) |
+| `intra-gate-ratio` (3d7484dba) | the same commit as `parked/intra-map` (above) | as `parked/intra-map` |
+| `t1-readers` (be05b3413) | disposable frames feed no distortion reader | partial: `h-264-approximate-skip-admission-on-di...`; carried on by the live `t1-bundle` |
+| `parked/release-v0.8.0-bump` (66b747e5b) | release 0.8.0 bump commit variant left on `release-v0.8.0`'s detached head, on no branch (the tag `v0.8.0` is 81b30c0f1) | n/a (release) |

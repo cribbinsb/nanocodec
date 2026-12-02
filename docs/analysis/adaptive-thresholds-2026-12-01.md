@@ -41,7 +41,7 @@ of that day's -0.10 bar; taken out in 6e967fc6f).
   coding never counts; a replayed re-code (`rate.recode_replay`) keeps the evidence of the coding
   it replays, whose decisions it codes: counted once. Static-skip leaves a replay decides again
   record nothing. Correct as is.
-- **In-frame wind-back (open, being fixed elsewhere).** A superblock the in-frame rate control
+- **In-frame wind-back (closed: the wind-back was removed 2026-12-02, e368a0f4c).** A superblock the in-frame rate control
   winds back (`Verdict::WindBack`) is decided twice and its decision evidence (subpel, rank,
   probe, refine, quarter) recorded twice; depth evidence is not (the partition plan is reused),
   and motion evidence comes from the analysis once per frame. The quarter switch's probe phase

@@ -75,7 +75,7 @@ fixed-L1T3 arms (+2..4%).
 
 Free of speed (< 0.5%): `partial_forward` 1, `partial_forward16_min_q` 0,
 `subpel_half_only`, `subpel_quarter_needs_half_move`, `static_zero_vector`,
-`av1.still_skip`, `planner.lambda_scale` 3, `rect_min_log2` 6,
+`av1.still_skip` (since removed), `planner.lambda_scale` 3, `rect_min_log2` 6,
 `skip_bias_pct` 50, `inter_rounding_q7` 32, `transform_rd_rate_scale` 2,
 `intra_gate_variance` 256.
 

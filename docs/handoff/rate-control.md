@@ -44,6 +44,10 @@ F = 1.0 s every arm keeps 100 %. No point is over-rate by the BP-2 rule (R x dur
 
 ## In-frame rate control, early re-codes and wind-back (recode-cpu, 2026-11-23)
 
+The wind-back (`rate.in_frame_windback`) and key-frame watching (`rate.in_frame_keys`) were
+removed 2026-12-02 (e368a0f4c; rejected in the ledger, off in every preset); the rest of this
+section is the record of the measurement.
+
 The hard buffer bound (ceiling 1.15, key cap 0.8) re-codes every frame that would pass its room;
 `crates/nc-encoder/src/in_frame_rate.rs` watches the frame superblock by superblock instead. All
 of it is off by default; with it off every preset codes as before (`preset_identity` 387/387
@@ -80,10 +84,10 @@ recorded CUs; AV2 and VP9 do not report yet). Uses:
   frame evenly coarser where the last frame of its kind predicts it past the aim, then corrects by
   at most `rate.in_frame_correct_qp`. Only frames predicted within half the aim of their room are
   steered (AV1 then codes `delta_q`).
-- `rate.in_frame_windback`: undo a superblock that pushed the projection past the threshold
+- `rate.in_frame_windback` (removed 2026-12-02): undo a superblock that pushed the projection past the threshold
   (node trial) and code it again at the raised offset. Trials open only once the projection
   nears the threshold.
-- `rate.in_frame_keys`: keys too.
+- `rate.in_frame_keys` (removed 2026-12-02): keys too.
 
 **The key failure (diagnosed).** With keys watched the first screens lost 2-6 dB on periodic
 keys. Measured on AV1 fast `pool_wildtrack_cam1` 300 kbps: key 0 was byte-identical, yet rate

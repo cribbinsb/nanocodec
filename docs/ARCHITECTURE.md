@@ -229,7 +229,8 @@ real cost check only where it matters.
   quarter, with a bias towards the integer vector).
 - Intra is tried only when inter is poor, from a shortlist (`intra_candidates`)
   ranked by SATD; the codec's full mode set is reached through it.
-- Still blocks take a zero-residual skip (`still_skip`, `zero_residual`,
+- Still blocks take a zero-residual skip (the shared static test, `decision.static_skip`;
+  `zero_residual`,
   `pre_tx_skip`) with a quality guard: an unguarded background skip costs
   far more bits than it saves.
 - `psy` adds a psychovisual term; `random_decisions` drives the syntax-

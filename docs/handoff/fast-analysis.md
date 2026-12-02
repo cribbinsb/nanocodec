@@ -146,7 +146,7 @@ Findings (measured):
   audit proposed exists on H.264; its average Ir/MB mixes these cheap blocks with the
   1,516 (vidyo4) / 687 (wildtrack) decided MBs a frame.
 - **AV1 and HEVC take no static skips on these runs:** their static skip
-  (`av1.still_skip`, `hevc.still_skip`) is offered only to blocks the stillness detector
+  (`av1.still_skip`, `hevc.still_skip`, since removed for `decision.static_skip`) was offered only to blocks the stillness detector
   (`nc_analysis::still`, several frames static) marks, so 703-1,586 pre-analysis-static
   areas a frame go through `choose_inter_mode`, and all end as zero-vector copies or skips;
   their decisions measure only 22-33 search positions a frame (already limited to the
@@ -265,8 +265,8 @@ prediction (syntax reason: the vector is predicted, §8.4.1.1).
 
 1. **One shared test, at its current place.** The Parseval variant of AV1 and HEVC
    (`zero_vector_residual_is_zero`, `PlaneZeroLimits`) and `decision.static_skip_static` are
-   removed; `av1.still_skip` / `hevc.still_skip` (still off in every preset) now switch the
-   shared test on for every block pre-analysis marks static, as H.264's is offered.
+   removed; `av1.still_skip` / `hevc.still_skip` then switched the shared test on for every
+   block pre-analysis marks static, as H.264's is offered (both since removed: item 2).
 2. **Exact gates from the analysis SADs** (`static_test::luma_implied`, `chroma_implied`):
    where pre-analysis measured the reference the block predicts from, on every row
    (`analysis.recon_reference`, `PreAnalysis::reference_sad`), a worst 8x8 cell over four 4x4

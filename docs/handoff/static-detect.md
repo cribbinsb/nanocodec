@@ -107,7 +107,12 @@ BETTER, no guard (crowd -1.9, pan -2.0, lowlight -1.1, bodycam -0.7, static
 +0.8 / +1.0; flicker +0.03 dB, periodic pulse -0.21 dB). Flat (TL1) streams
 are byte-identical to before in all five codecs (CQP and CBR, Fast presets).
 
-## Still-block zero-residual skip (`av1.still_skip`, `hevc.still_skip`; default off)
+## Still-block zero-residual skip (`av1.still_skip`, `hevc.still_skip`; removed)
+
+History: both parameters and `still_skip_limit_scale` are gone; the shared static test
+(`decision.static_skip`, `static_test.rs`, `encoder/static_skip.rs`) replaced them, and
+`still_skip.rs` now holds only `StaticSkipTest` and the zero-vector copy. The record below
+describes the removed mode.
 
 `nc_encoder::still_skip`: on an inter leaf of at least 16x16 that the
 stillness detector marks still, `try_static_skip` (now told whether the

@@ -35,7 +35,7 @@ I/O excluded): analysis 4-20 %, search 1-13 %, the HME window scans only
 ## Results
 
 1. **Static skip in VP9 / VVC / AV2: not built.** The same mechanism on
-   today's HEVC/AV1 fast rungs (still_skip on, 31 f CBR 600) costs
+   today's HEVC/AV1 fast rungs (still_skip on, since removed; 31 f CBR 600) costs
    +0.0..+0.7 % P instructions at limit scale 1 and saves only
    -0.5..-1.6 % at scale 4 (scale 4 lost J +7 on crowd, static-detect.md).
    The whole still-block decision is a small ceiling: `static_zero_vector`

@@ -164,7 +164,7 @@ Defaults (`DEFAULT_PARAMS` override after the slash).
 | Zero bound before transform | `inter_zero_*_scale` 1 | `pre_transform_zero_scale` 2 | same 1/2 | `pre_tx_texture_scale` 8 | `pre_transform_zero_scale` 1 | `pre_tx_texture_scale` 8 |
 | Merge list size | – | `merge_candidates` 2/4 | same 2/6 | `near_count` 3 | – | `drl_ranked_entries` 6 |
 | P-frame intra DC only | `inter_intra_dc_only` 0 | same 0 | same 0 | `inter_intra_search` | same 0/1 | – |
-| Still skip | – | `still_skip`, `still_skip_limit_scale` | – | same | – | – |
+| Still skip (done 2026-12-02: one shared `decision.static_skip`; these removed) | – | `still_skip`, `still_skip_limit_scale` | – | same | – | – |
 | Early merge | – | `early_merge_lambdas` 0 | same 0 | – | – | – |
 | Filter λ scale | – | `sao_luma_lambda_scale` 1 | same 1/2.1, `alf_lambda_scale` | `restoration_lambda_scale` | – | – |
 | Filter stats row step | – | `sao_stats_row_step` 4 | same, `alf_stats_row_step` 2/4 | `cdef_search_row_step` 4, `restoration_row_step` 2 | – | `cdef_search_row_period` 8 |

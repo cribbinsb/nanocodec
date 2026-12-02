@@ -78,7 +78,7 @@ clips, 3 rounds) and x86 callgrind instructions (geomean of the 3 clips).
 | `hevc.early_merge_lambdas` 0.1 / 0.2 (Fast 0.03) | +10.3 / +26.4 | bodycam +14.4 / +37.5 | -6.0 / -12.0% | -8.5% / |
 | `hevc.exact_ranking` 0 (bilinear ranking; tried, removed) | -0.2 | | +1.9% | +2.1% |
 
-Free of speed (< 0.5%): `hevc.still_skip`, `decision.static_zero_vector`,
+Free of speed (< 0.5%): `hevc.still_skip` (since removed), `decision.static_zero_vector`,
 `decision.distortion_row_step` 2, `decision.intra_gate_variance` 64,
 `decision.intra_frame_skip_me_dist`, `planner.lambda_scale` 3,
 `analysis.mixed_motion` 0, `analysis.hme_level1_max_variance` 1000;
