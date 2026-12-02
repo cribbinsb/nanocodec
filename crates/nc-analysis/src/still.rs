@@ -158,14 +158,20 @@ impl StillTracker {
             .map(|(_, run)| run.iter().filter(|&&s| s).count())
             .sum();
         let total = pre.sampled_count();
-        let source = pre.source_sads.as_ref().map(|sads| {
-            let limit = static_block_limit(noise_sigma);
-            let statics = sads.iter().map(|&sad| u8::from(u32::from(sad) <= limit));
-            let mut tracked = std::mem::take(&mut self.source_runs);
-            let (runs, static_runs, _) = self.advance(&mut tracked, statics, config);
-            self.source_runs = tracked;
-            SourceRuns { runs, static_runs }
-        });
+        // Until every row's source change is measured the unmeasured rows
+        // hold `UNMEASURED`, not a change: no source runs yet.
+        let source = pre
+            .source_sads
+            .as_ref()
+            .filter(|_| pre.source_change_complete())
+            .map(|sads| {
+                let limit = static_block_limit(noise_sigma);
+                let statics = sads.iter().map(|&sad| u8::from(u32::from(sad) <= limit));
+                let mut tracked = std::mem::take(&mut self.source_runs);
+                let (runs, static_runs, _) = self.advance(&mut tracked, statics, config);
+                self.source_runs = tracked;
+                SourceRuns { runs, static_runs }
+            });
         let rows = still.len() / self.cols.max(1);
         StillMap {
             fraction: count as f32 / total.max(1) as f32,
