@@ -515,3 +515,156 @@ below-left). Exact: identity and the combined `frame_cost` figures are in
 The approximate admission (`decision.skip_run_disposable_scale`) was removed on 2026-12-02
 (off everywhere; fitted bounds of the shared test, `decision.static_skip`, take its place);
 the t1-bundle Hadamard gate is not landed. The T0 cost of runs is still unexplained.
+
+## Disposable frames 2026-12-02
+
+Question (owner): at the fast end, are disposable (top temporal layer, never referenced)
+frames fully optimised, i.e. does a frame nobody predicts from pay only for itself?
+Measured with `tools/dev/frame_cost.py --decode` only (callgrind Ir per frame, user space,
+exact; not time), profiling build of 3fd821882 on the build box, the benchmark's CBR command
+(no reconstruction output, so disposable frames are unseen), 800 kbps, 40 frames (1 key, 19
+T0, 20 T1), forced `layers.count=2 layers.adaptive=0`; static clip `pool_vidyo1`, moving clip
+`quick:crowd_mot17_09` (720p; Ir/MB = Ir / 3600).
+
+### Profile: T1 against T0 and against our decoder (M Ir per frame)
+
+| codec@preset | clip | T0 enc | T0 dec | T0 enc/dec | T1 enc | T1 dec | T1 enc/dec | T1/T0 |
+|---|---|--:|--:|--:|--:|--:|--:|--:|
+| h264@veryfast | vidyo1 | 33.2 | 13.7 | 2.42x | 13.8 | 6.01 | 2.29x | 0.41 |
+| h264@veryfast | crowd | 41.6 | 15.2 | 2.74x | 22.5 | 8.36 | 2.69x | 0.54 |
+| h264@faster | vidyo1 | 43.9 | 14.7 | 2.98x | 16.1 | 6.16 | 2.61x | 0.37 |
+| h264@faster | crowd | 46.4 | 16.0 | 2.91x | 23.2 | 8.17 | 2.84x | 0.50 |
+| av1@veryfast | vidyo1 | 50.3 | 18.9 | 2.66x | 17.3 | 4.30 | 4.03x | 0.34 |
+| av1@veryfast | crowd | 56.2 | 23.2 | 2.42x | 28.0 | 9.59 | 2.92x | 0.50 |
+| av2@faster | vidyo1 | 130.7 | 33.5 | 3.90x | 27.8 | 8.19 | 3.39x | 0.21 |
+| av2@faster | crowd | 127.2 | 36.0 | 3.53x | 36.8 | 12.6 | 2.93x | 0.29 |
+
+Top T1 functions by absolute self cost (static clip, M Ir per frame): H.264 veryfast
+`skip_run::copy_edge` 0.90, `static_test::within_limits` 0.77, `code_picture` 0.70,
+`choose_inter_mode` 0.66, `macroblock_sad` 0.60, `code_leaf` 0.54, `variance_w16` 0.48,
+`SbSearchContext::run` 0.46, `chroma_skip` 0.45, `sad_quads_8x8_row` 0.44; AV1 veryfast
+`variance_w32` 0.71, `code_block` 0.65, memcpy 0.61, `code_plane` 0.59, memset 0.55,
+`sad_grid_best_64x64` 0.54, `SbSearchContext::run` 0.53, `put_taps` 0.52 (moving clip: CDEF
+`block::<8>` 1.64, `block4_pair` 1.37 lead); AV2 faster `variance_w32` 1.02, memset 1.01,
+`choose_inter_mode` 0.95, `variance_w16` 0.90, `variance_w64` 0.89, `sad_grid_best_64x64`
+0.87, memcpy 0.76, `deblock::av2_chunk` 0.70.
+
+### Where a T1 frame's cost goes (M Ir per frame, share of the T1 frame)
+
+Groups are name patterns over self cost, as in the absolute profile; they overlap nowhere but
+do not add up to the frame.
+
+| cost | h264 vf static | h264 vf moving | h264 faster static | h264 faster moving | av1 vf static | av1 vf moving | av2 faster static | av2 faster moving |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| T1 total | 13.8 | 22.5 | 16.1 | 23.2 | 17.3 | 28.0 | 27.8 | 36.8 |
+| in-loop filters | 0 | 0 | 0 | 0 | 0.89 (5.1 %) | 4.84 (17.3 %) | 3.25 (11.7 %) | 5.67 (15.4 %) |
+| still and noise trackers | 0.30 (2.2 %) | 0.29 (1.3 %) | 0.60 (3.7 %) | 0.57 (2.5 %) | 0.60 (3.5 %) | 0.57 (2.0 %) | 0.60 (2.2 %) | 0.57 (1.5 %) |
+| pre-analysis (static map) | 0.91 (6.6 %) | 0.91 (4.1 %) | 1.03 (6.4 %) | 1.03 (4.4 %) | 1.03 (5.9 %) | 1.03 (3.7 %) | 1.03 (3.7 %) | 1.03 (2.8 %) |
+| motion search (analysis) | 1.61 (11.7 %) | 2.88 (12.8 %) | 1.81 (11.3 %) | 3.27 (14.1 %) | 2.35 (13.6 %) | 4.81 (17.2 %) | 3.00 (10.8 %) | 5.28 (14.3 %) |
+| border extension | 0.06 (0.4 %) | 0.02 (0.1 %) | 0.06 (0.3 %) | 0.02 (0.1 %) | 0.06 (0.3 %) | 0.02 (0.1 %) | 0.06 (0.2 %) | 0.02 (0.0 %) |
+| rate control | 0.05 (0.4 %) | 0.05 (0.2 %) | 0.17 (1.0 %) | 0.17 (0.7 %) | 0.17 (1.0 %) | 0.17 (0.6 %) | 0.17 (0.6 %) | 0.17 (0.5 %) |
+| skip-run edge copies | 0.90 (6.6 %) | 0.69 (3.1 %) | 0.90 (5.6 %) | 0.71 (3.0 %) | 0 | 0 | 0 | 0 |
+| static test | 2.21 (16.0 %) | 1.75 (7.8 %) | 2.22 (13.8 %) | 1.77 (7.6 %) | 0 | 0 | 0 | 0 |
+| libc memset + memcpy | 0.66 (4.8 %) | 0.65 (2.9 %) | 0.70 (4.3 %) | 0.69 (3.0 %) | 1.15 (6.6 %) | 1.33 (4.8 %) | 1.76 (6.3 %) | 1.93 (5.2 %) |
+| sub-pel and mode decision | 2.17 (15.8 %) | 5.66 (25.2 %) | 2.63 (16.4 %) | 4.85 (20.9 %) | 2.41 (13.9 %) | 3.28 (11.7 %) | 6.18 (22.2 %) | 6.59 (17.9 %) |
+
+What exists only for later frames, or that a disposable frame should not pay:
+
+- **In-loop filters on AV1, AV2 (and VP9): the largest, 5-17 % of a T1 frame; stream-changing
+  as things stand.** The benchmark's timed encodes ask for no reconstruction (no `--recon`,
+  `--display-recon`, `--layer-md5`, `--sse-log`: `nceval.fairness` command, read), so nothing
+  displays the encoder's copy of a disposable frame, and H.264 already leaves its deblocking to
+  decoders (`signals_unseen_filters`). AV1, AV2 and VP9 still filter, for one reason (found
+  with a debug print in the backend, then read): each measures the **luma/chroma error ratio
+  of the filtered picture** after every frame for the next frame's chroma step and weight
+  (`nc_encoder::plane_error_ratio`; AV1 `chroma.policy` 2 feedback, AV2
+  `av2.chroma_weight_adapt` 0.67 and `av2.chroma_delta_gap_slope` 2, VP9
+  `vp9.chroma_delta_gap_slope` 3). A statistic for later frames, measured on a frame no later
+  frame references, keeps the whole filter chain alive. Leaving it out changes streams.
+  Two more facts in the AV1 profile: its deblocking is already off on these frames
+  (`nonbase.av1.loop_filter = 0`), and its T1 frames run the per-superblock CDEF luma search
+  (`add_luma_gains` executes on them, by-line profile) although the preset searches every
+  fourth frame. Likely cause (read, not verified by a test): the search re-runs whenever the
+  luma candidate differs from the previous frame's (`previous_candidate`,
+  `loop_filters.rs`), that memory is per stream, not per layer, and with layers the previous
+  frame is the other layer at another quantizer.
+- **Skip-run edge copies (H.264): 3-6.6 %, exact, fixed below.**
+- **Analysis state for later frames:** the still tracker and the noise estimate
+  (`StillTracker::update`, `still::dilate`, `noise::update`, `frame_noise`,
+  `recon_analysis::temporal_noise`) 1.3-3.7 %. Whether a T1 frame's update changes later
+  frames' decisions: not measured here (the ledger's "cheaper shared analysis on disposable
+  frames", 2026-12-01, found every output read by this frame or a later one). Two exact
+  per-frame clears inside analysis: `RowSearch::new` (100 calls, 34 K Ir each over 21 frames:
+  0.16 M a frame) and `PrePass::new` (42 calls, 58 K each: 0.12 M a frame) zero freshly
+  allocated buffers every frame (`hotpath_audit.py`, H.264 and AV1 veryfast): about 2 % of a
+  static H.264 T1 frame, for the analysis owner (nc-analysis was out of this brief's scope).
+- **Pre-analysis and the motion search** (16-21 %) serve this frame's own coding. Whether
+  any of a T1 frame's pyramid (`downscale_2x` 0.20 M, 1.5 % of a static H.264 T1) is kept
+  for a later frame: not checked (analyzer out of this brief's scope).
+- **Reference store, border extension, rate control:** already near zero on a T1 frame
+  (borders are extended only for a picture a slot takes, `references.rs`; the 0.02-0.06 M of
+  `extend_border_rows` left on T1 frames is not attributed to a caller; rate control
+  0.05-0.17 M).
+- **Distortion measurement:** already none on disposable frames (02b61a1da).
+- **Entropy-context saves:** not separated in this profile (not known).
+
+### Landed (exact)
+
+- **Deferred skip-run edges copied with one view per plane** (`skip_run.rs`
+  `copy_deferred_neighbours`): the pending edges of a walked superblock's neighbours are
+  collected first, each plane's reference and reconstruction views are taken once (not per
+  edge, and not at all where nothing is pending), and the right column is one walk at the
+  plane's stride. `frame_cost.py`, base against candidate built alike, streams identical:
+  H.264 veryfast T1 vidyo1 13.77 -> 13.47 M (-2.15 %), crowd -0.62 %, faster vidyo1 -1.86 %;
+  whole encode -0.57 / -0.20 / -0.45 %; T0 and key +0.01 %; T1 encode/decode 2.29x -> 2.24x.
+  Only H.264 forms skip runs. The copy (now inlined into `code_picture`, whose self cost
+  rose by 0.61 M) is still about 0.6 M a frame on the static clip.
+
+### Built, exact, not landed: unseen pictures in AV1 (branch `disposable-unseen-filters`)
+
+92bc9a7fe: the engine tells the backend who reads the finished picture
+(`PictureUse`, `CodecBackend::set_picture_use`; `reads_finished_picture` split from
+`reads_frame_reconstruction`, since partition trials read blocks before any filter reaches
+them, so `NODE_TRIALS` no longer makes every non-H.264 picture "read"), and AV1 leaves an
+unseen picture's CDEF to decoders: no band where the strengths are reused, luma only where
+the luma search measures it. preset_identity 387/387 against main on its first version (it
+then never engages at a shipped preset); the final version's streams were identical in the
+four `frame_cost` runs and it has had no identity run with the path engaged. It saves nothing
+at any shipped preset (frame_cost AV1 veryfast T1 +0.05 % / -0.00 %), because the chroma error
+ratio above counts as a reader; it is the base of the first candidate below, and is dead
+code without it, so it is not landed. The same for VP9 (whole loop filter) and AV2 (CDEF
+application after the probe) was written and measured at 0.0 % for the same reason; that
+patch is not kept on the branch.
+
+### Candidates for the coordinator (fast loop, 12 DEV clips, CPU = instructions; ranking only)
+
+| rung | lever | dJ | instructions | score |
+|---|---|--:|--:|--:|
+| av1 veryfast | `chroma.feedback_disposable=0` (6915a328b on `disposable-unseen-filters`): disposable frames do not measure the error ratio, so their CDEF is left to decoders | +0.01 % | -2.03 % | -1.15 [-1.80, -0.55] BETTER |
+| av1 faster | the same | +0.07 % | -0.60 % | -0.18 [-0.41, +0.00] BETTER |
+| av1 veryfast | `nonbase.decision.subpel_half_only=1` | -0.02 % | -0.03 % | -0.04 [-0.12, +0.03] flat |
+| av1 veryfast | `nonbase.analysis.window_half_width=1` | +1.32 % | -2.16 % | +0.09 [-0.55, +0.67] worse |
+| av1 veryfast | `nonbase.decision.intra_gate_variance=1024` | +0.48 % | +0.08 % | +0.53 [+0.07, +1.01] worse |
+| av2 faster | `nonbase.analysis.window_half_width=1` | +1.18 % | -1.80 % | +0.88 [+0.44, +1.27] worse |
+| av2 faster | `nonbase.decision.intra_gate_variance=1024` | +1.20 % | -0.13 % | +1.18 [+0.34, +2.10] worse |
+
+Next for the first row: the same switch for AV2's and VP9's own ratio parameters (their
+`chroma.policy` is 0, so the engine switch does not reach them yet; AV2 T1 filters are
+12-15 %, VP9's 21 % in the absolute profile), then a CDEF memory per layer in AV1 so that
+layered frames stop searching every frame. H.264's levers of this kind are already in its
+presets or rejected in the ledger (cheaper HME, parabola sub-pel, skip admission).
+
+### Should HEVC faster, VP9 veryfast and VVC faster run gated layers? No (measured)
+
+`layers.count=3` with H.264's gate (`adaptive=1`, `adaptive_max_camera_motion=16`,
+`adaptive_max_compensable=1`, `adaptive_max_repeat_share=0.25`, `adaptive_max_static=0.68`,
+`adaptive_max_camera_jitter=2`) against shipped, fast loop, 12 DEV clips, CPU = instructions:
+
+| rung | dJ | instructions | score |
+|---|--:|--:|--:|
+| hevc faster | +2.11 % | -2.43 % | +1.37 [+0.18, +2.83] WORSE |
+| vp9 veryfast | +6.92 % | -3.38 % | +5.53 [+1.56, +9.73] WORSE |
+| vvc faster | +3.89 % | -1.28 % | +3.76 [+1.71, +5.92] WORSE |
+
+The quality loss is the larger term in all three. Why the leaves lose more here than in
+H.264: not known. These runs are without the candidate above (VP9 has no such switch yet).
