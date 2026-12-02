@@ -20,12 +20,11 @@ use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
 use crate::row_filter::{FilterPass, LumaError};
 use crate::source_reach::SourceReach;
-use crate::split_override::SplitOverride;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
 use nc_common::{Source, SourceFetch};
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Code the frame at `plan` into `pictures.recon`, and again, coarser,
@@ -39,7 +38,6 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> (FramePlan, Vec<u8>) {
-        self.leaf_split_override = SplitOverride::of(planner_params);
         let data = if self.repeating {
             self.code_repeat_picture(&plan, pictures, inter)
         } else {
@@ -367,7 +365,6 @@ impl<B: CodecBackend> Encoder<B> {
                         }
                         _ => planner_params,
                     };
-                self.leaf_split_override = SplitOverride::of(planner_params);
                 let decision = &self.frame_decision_params;
                 let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
                     .then_some(NoiseTest {
@@ -398,9 +395,6 @@ impl<B: CodecBackend> Encoder<B> {
                         || (planner_params.rd_split >= 0.5
                             && rd_split::stop_reads_inputs(planner_params)),
                     selector_terms: crate::split_selector::selector_terms(planner_params),
-                    split_override: self.leaf_split_override,
-                    owed: None,
-                    survey: Cell::new(None),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);

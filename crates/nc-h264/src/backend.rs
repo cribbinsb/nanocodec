@@ -451,9 +451,6 @@ pub struct H264Backend {
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
-    /// The engine's split override opens the macroblock about to be coded
-    /// (`sub_block_motion`).
-    split_forced: bool,
     /// Predicted vectors of the macroblock being decided; cleared when a
     /// macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<PredictionCache>>,

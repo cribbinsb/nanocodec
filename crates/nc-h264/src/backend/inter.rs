@@ -150,7 +150,6 @@ impl H264Backend {
                 refine_steps: self.tuning.split_refine_steps.round() as usize,
                 refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
                 range: self.params.mv_range(),
-                forced: self.split_forced,
             },
         );
         let best_split = best_split.filter(|(_, mvs)| self.refresh_allows_quadrants(x, mvs));

@@ -181,7 +181,6 @@ impl CodecBackend for H264Backend {
             access_unit: Vec::new(),
             encoder_info: None,
             sub_vectors: None,
-            split_forced: false,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
@@ -516,10 +515,9 @@ impl CodecBackend for H264Backend {
             })
     }
 
-    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv], split: bool) {
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();
-        self.split_forced = split;
     }
 
     fn wants_sub_block_motion(&self) -> bool {
@@ -630,7 +628,6 @@ impl CodecBackend for H264Backend {
         // Per-macroblock hand-offs never outlive their frame (nor the
         // frame's recode).
         self.sub_vectors = None;
-        self.split_forced = false;
         self.static_skip = None;
         self.screened_intra = None;
         if self.tuning.skip_pred_sad > 0.0 {
@@ -744,7 +741,6 @@ impl CodecBackend for H264Backend {
         // The split override belongs to this macroblock: one the engine
         // reports no sub-block motion for (a still block's zero vector)
         // must not inherit it.
-        self.split_forced = false;
         self.selected_ref = 0;
         self.use_qp(self.qp);
     }

@@ -76,24 +76,6 @@ param_group! {
         /// vector test alone opened the floor on natural clips too.
         inter_floor_sad_ratio: 1.0, [0.0, 1.0],
             "with the motion-gated floor on, it opens only where the quadrants' own motion-search SADs sum to at most this fraction of the block's (1: no SAD test): lower opens it only where the quadrants' own vectors predict them much better",
-        /// One test for every early no-split exit (`split_override.rs`):
-        /// the floors, depth removal, the selector-off split decision and
-        /// H.264's partition gates. On for every codec and preset: the demo's
-        /// scrolling-text scene gained 5-10 dB luma on every rung with an
-        /// inter floor (ledger `shared-split-override-past-early-no-split-exits`).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        split_override: 0.0, [0.0, 1.0],
-            "1 splits any block whose quadrants' motion-search vectors differ by `planner.split_override_samples` whole samples and whose quadrants at their own vectors have at most `planner.split_override_sad_share` of its SAD, past the inter floor, depth removal, the split decision and H.264's partition gates (`split_override.rs`): screen text whose rows snap apart; 0 leaves those exits as they are",
-        split_override_samples: 1.0, [1.0, 16.0],
-            "with `planner.split_override`: whole samples two quadrant vectors must differ by: higher opens only on larger relative motion",
-        split_override_sad_share: 0.1, [0.0, 1.0],
-            "with `planner.split_override`: largest share of the block's one-vector SAD the quadrants' summed SADs may be: higher opens more often (camera noise and texture above about 0.25)",
-        split_override_min_gain: 0.0, [0.0, 16.0],
-            "with `planner.split_override`: smallest SAD per sample the quadrants' own vectors must save over the block's one vector: higher keeps flat, static and noisy areas closed",
-        split_override_force: 0.0, [0.0, 1.0],
-            "with `planner.split_override`: 1 splits every block above one whose quadrants move apart, 0 offers their split to the selector's evidence instead: 0 changes fewer camera blocks",
-        split_override_share_per_step: 0.0, [0.0, 1.0],
-            "with `planner.split_override`: share added per quantizer step of the block's one-vector SAD per sample (capped at 0.9): higher lets blocks whose residual is large against the step split at a smaller relative gain",
         /// 2 vs fixed 16x16 (with AV1's then key-frame chroma scaling), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.

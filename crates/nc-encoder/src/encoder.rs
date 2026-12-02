@@ -61,7 +61,6 @@ use crate::reuse::ReuseTerm;
 use crate::scene::SceneDetector;
 use crate::second_reference::SecondReference;
 use crate::source_scale::SourceScaler;
-use crate::split_override::SplitOverride;
 use crate::startup_lookahead::StartupLookahead;
 use crate::still_plan::StillPlan;
 use crate::structure::{FrameReferences, TemporalStructure};
@@ -380,10 +379,6 @@ pub struct Encoder<B: CodecBackend> {
     filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
-    /// The split override of the superblock being coded (its frame's,
-    /// light class's planner parameters), for the leaves it opens to the
-    /// backend's own partition search (`override_opens_leaf`).
-    leaf_split_override: Option<SplitOverride>,
     /// Tunable mode-decision parameters.
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).

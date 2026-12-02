@@ -18,7 +18,6 @@ use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 use crate::random_decisions::RandomDecisions;
 use crate::refresh::{RefreshRegion, RefreshWindow};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
-use crate::split_override::Opening;
 use nc_analysis::MotionAnalysis;
 use nc_common::{Picture, Source};
 
@@ -92,18 +91,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// are no smaller than its minimum block.
     pub(super) fn legal_shapes(&self, node: &Block) -> ShapeSet {
         crate::backend::legal_shapes(&self.backend, node)
-    }
-
-    /// Whether the split override (`split_override.rs`) opens the leaf
-    /// `node`, for the backend's own partition search
-    /// ([`CodecBackend::sub_block_motion`]).
-    pub(super) fn override_opens_leaf(&self, frame: &FrameInputs<'_>, node: &Block) -> bool {
-        self.leaf_split_override.is_some_and(|split| {
-            let step = self.sample_step(self.frame_quantizer) as f32;
-            let square = (node.x, node.y, node.log2_size());
-            let survey = split.survey(frame.motion, square, step);
-            survey.opening(square, false) != Opening::Closed
-        })
     }
 
     /// Depth-first partition walk of one node, following `plan` where there

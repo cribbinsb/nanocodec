@@ -90,11 +90,7 @@ pub(crate) enum Step<C> {
     Shape { node: Node, shape: PartitionShape },
     /// [`crate::CodecBackend::sub_block_motion`], its vectors at
     /// `vectors` in the log's vector store.
-    SubBlocks {
-        node: Node,
-        vectors: (u32, u32),
-        split: bool,
-    },
+    SubBlocks { node: Node, vectors: (u32, u32) },
     /// A leaf coded as this decision (its `qp_offset` is recomputed at the
     /// re-code's quantizer), with the backend's own choices for it
     /// ([`CodecBackend::coded_leaf_choices`]).
@@ -246,7 +242,7 @@ impl<C: Copy> DecisionReplay<C> {
     }
 
     /// Record a [`Step::SubBlocks`].
-    pub fn push_sub_blocks(&mut self, node: Node, vectors: &[Mv], split: bool) {
+    pub fn push_sub_blocks(&mut self, node: Node, vectors: &[Mv]) {
         if !self.recording {
             return;
         }
@@ -256,7 +252,6 @@ impl<C: Copy> DecisionReplay<C> {
         self.current.steps.push(Step::SubBlocks {
             node,
             vectors: (start, end),
-            split,
         });
     }
 
@@ -295,11 +290,9 @@ impl<C: Copy> DecisionReplay<C> {
                 Step::SubBlocks {
                     node,
                     vectors: (start, end),
-                    split,
                 } => Step::SubBlocks {
                     node,
                     vectors: (start - kept.base + base, end - kept.base + base),
-                    split,
                 },
                 step => step,
             }));
@@ -381,9 +374,9 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The sub-block vectors of `node` ([`CodecBackend::sub_block_motion`]),
     /// recorded.
-    pub(super) fn sub_block_syntax(&mut self, node: Block, vectors: &[Mv], split: bool) {
-        self.backend.sub_block_motion(&node, vectors, split);
-        self.replay.push_sub_blocks(Node::of(node), vectors, split);
+    pub(super) fn sub_block_syntax(&mut self, node: Block, vectors: &[Mv]) {
+        self.backend.sub_block_motion(&node, vectors);
+        self.replay.push_sub_blocks(Node::of(node), vectors);
     }
 
     /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
@@ -435,11 +428,9 @@ impl<B: CodecBackend> Encoder<B> {
             match step {
                 Step::Partition { node, split } => self.partition_syntax(node.block(), split),
                 Step::Shape { node, shape } => self.shape_syntax(node.block(), shape),
-                Step::SubBlocks {
-                    node,
-                    vectors,
-                    split,
-                } => self.sub_block_syntax(node.block(), log.vectors(vectors), split),
+                Step::SubBlocks { node, vectors } => {
+                    self.sub_block_syntax(node.block(), log.vectors(vectors));
+                }
                 Step::Leaf {
                     node,
                     decision,
@@ -572,11 +563,11 @@ mod tests {
         let vectors = [Mv { x: 4, y: 0 }, Mv { x: 0, y: 4 }];
         let node = Node::of(Block::square(0, 0, 4));
         let mark = replay.mark();
-        replay.push_sub_blocks(node, &vectors, false);
+        replay.push_sub_blocks(node, &vectors);
         let mut kept = LogKept::default();
         replay.keep(mark, &mut kept);
         replay.undo(mark);
-        replay.push_sub_blocks(node, &[Mv::ZERO; 3], true);
+        replay.push_sub_blocks(node, &[Mv::ZERO; 3]);
         replay.restore(mark, &kept);
         replay.end_superblock();
         replay.begin_coding((true, true), 4);

@@ -286,7 +286,6 @@ impl<B: CodecBackend> Encoder<B> {
             labels: None,
             leaf_search: LeafSearch::default(),
             filter_outcomes: FilterOutcomeStats::default(),
-            leaf_split_override: None,
             planner_params,
             decision_params,
             frame_decision_params: decision_params,

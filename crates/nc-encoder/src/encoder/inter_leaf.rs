@@ -122,11 +122,7 @@ impl<B: CodecBackend> Encoder<B> {
                 if let Some(window) = refresh {
                     forbid_sub_block_vectors(window, node, &mut vectors[..count]);
                 }
-                // The split override also opens the backend's own partition
-                // search (H.264's 8x8), on the primary reference it measured.
-                let split =
-                    chosen == ReferenceChoice::Primary && self.override_opens_leaf(frame, node);
-                self.sub_block_syntax(*node, &vectors[..count], split);
+                self.sub_block_syntax(*node, &vectors[..count]);
             }
             // No pricing against the secondary reference (no hint), nor on
             // blocks pre-analysis marks static: there an intra leaf
@@ -273,7 +269,7 @@ pub(super) fn random_inter_leaf<B: CodecBackend>(
         if let Some(window) = refresh {
             forbid_sub_block_vectors(window, node, &mut vectors[..count]);
         }
-        backend.sub_block_motion(node, &vectors[..count], false);
+        backend.sub_block_motion(node, &vectors[..count]);
     }
     mode
 }
