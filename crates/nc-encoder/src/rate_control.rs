@@ -26,7 +26,7 @@ use crate::rate_window::WindowLedger;
 use crate::refinement_gain::RefinementGain;
 use crate::skip_budget::SkipBudget;
 use crate::still_rate::StillRate;
-use crate::still_refine::{KeyQuality, RefineCost};
+use crate::still_refine::KeyQuality;
 use crate::{FrameRate, StreamRate};
 use key_budget::{KeyCaps, KeyIntervalTerms, KeySchedule, ToldToKey};
 use std::fmt;
@@ -979,14 +979,9 @@ pub(crate) struct RateController {
     unscaled_budget: f64,
     /// The refinement loan, quiet run-up and held key of still scenes.
     still: StillRate,
-    /// The held quality of a still picture and its refinement price
-    /// (`rate.refine_cost`).
-    refine: RefineCost,
     /// The last key's quality and the inter frames' since (the quiet
     /// run-up's strength).
     key_quality: KeyQuality,
-    /// Share of unchanged blocks of the frame being coded.
-    frame_still_share: f64,
 }
 /// `rate.first_key_model` (0 = off, 1 = full budget + room guard, 2 = room
 /// overflow guard only), `rate.first_key_room_aim`, and the frame-0 luma energy
@@ -1145,9 +1140,7 @@ impl RateController {
             frame_skip_scale: 1.,
             unscaled_budget: 0.,
             still: StillRate::new(params, f64::from(rate.num) / f64::from(rate.den)),
-            refine: RefineCost::new(f64::from(params.refine_cost)),
             key_quality: KeyQuality::default(),
-            frame_still_share: 0.,
         })
     }
     /// Apply a changed target, peak or buffer mid-stream (a transport's

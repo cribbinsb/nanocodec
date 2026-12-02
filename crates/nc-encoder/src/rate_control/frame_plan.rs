@@ -81,7 +81,6 @@ impl RateController {
             self.track_stillness(hint.static_fraction);
         }
         let h = hint.value(key);
-        self.frame_still_share = hint.static_fraction;
         let held = std::mem::take(&mut self.held_pending);
         self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
         self.held_spent = if key { 0. } else { self.held_budget() };
@@ -136,7 +135,6 @@ impl RateController {
         };
         self.quality_capped = q < floor || goal < floor || held || share_capped;
         let mut frame_min_q = self.frame_floor(floor, offset);
-        frame_min_q = frame_min_q.max(self.still_refine_floor(key, hint.static_fraction));
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             frame_min_q = frame_min_q.max(min_q.clamp(self.settings.min, self.settings.max));
         }
@@ -382,7 +380,7 @@ impl RateController {
     /// for its complexity hint (`fallback` before the slot has a model).
     fn predicted_bits(&self, q: u32, fallback: f64) -> f64 {
         let exponent = self.settings.config.rate_exponent;
-        let content = self.model[self.current_slot].map_or_else(
+        self.model[self.current_slot].map_or_else(
             || {
                 if self.last_key
                     && let (Some(cal), Some((features, fast_key))) = (
@@ -399,21 +397,6 @@ impl RateController {
                 }
             },
             |m| m * self.last_hint / (self.steps[q as usize] * self.block_ratio).powf(exponent),
-        );
-        content + self.refinement_price(q)
-    }
-
-    /// Predicted bits of the still picture's refinement at quantizer `q` on
-    /// the frame being coded (`rate.refine_cost`; 0 for keys): the role
-    /// models predict the rest.
-    fn refinement_price(&self, q: u32) -> f64 {
-        if self.last_key {
-            return 0.;
-        }
-        self.refine.price(
-            self.steps[q as usize],
-            self.frame_still_share,
-            self.settings.config.rate_exponent,
         )
     }
 

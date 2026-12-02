@@ -231,22 +231,6 @@ impl RateController {
         }
     }
 
-    /// Finest quantizer a still picture's refinement may take on an inter
-    /// frame with `still_share` unchanged blocks (any on a key): the step
-    /// whose predicted refinement fits the strict room (`rate.refine_cost`,
-    /// `still_refine.rs`); the finest quantizer when off.
-    pub(super) fn still_refine_floor(&self, key: bool, still_share: f64) -> u32 {
-        let exponent = self.settings.config.rate_exponent;
-        match self
-            .refine
-            .finest_step(self.strict_room(false), still_share, exponent)
-            .filter(|_| !key)
-        {
-            Some(step) => self.quantizer_for(step),
-            None => self.settings.min,
-        }
-    }
-
     /// Finest quantizer the quality cap allows the next frame
     /// (`quality_cap.rs`).
     pub(super) fn quality_floor(&self) -> u32 {

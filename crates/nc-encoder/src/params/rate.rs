@@ -467,7 +467,5 @@ param_group! {
         // fast rungs pin it off.
         prekey_quiet: 1.0, [0.0, 10.0],
             "seconds before a scheduled periodic key in which inter frames get no cadence base boost and hold still blocks at the quality they have (`ReuseTerm::hold_still`; 0 = off): whatever they refined there the key codes again",
-        refine_cost: 0.0, [0.0, 2.0],
-            "share of an intra coding a still picture's refinement is priced at (`still_refine.rs`: the last key's cost scale between the held quality's step and the frame's); an inter frame is kept from refining past what the strict buffer's room can take (0 = off, the role models alone)",
     }
 }

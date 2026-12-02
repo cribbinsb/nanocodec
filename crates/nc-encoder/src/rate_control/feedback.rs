@@ -160,12 +160,6 @@ impl RateController {
         if !refined {
             self.learn(bits);
         }
-        self.refine.observe(
-            self.last_key,
-            self.steps[self.current as usize],
-            bits as f64,
-            self.settings.config.rate_exponent,
-        );
         let uniform = self.uniform_budget();
         let bonus = std::mem::take(&mut self.share.reallocated_bits);
         let p = self.inter_budget();
