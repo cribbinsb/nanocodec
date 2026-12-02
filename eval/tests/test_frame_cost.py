@@ -157,6 +157,27 @@ def test_report_labels_identity_and_diff():
     assert "streams: DIFFER" in differ
 
 
+def test_decode_rows_leave_out_frames_without_an_access_unit():
+    rows = [{"type": "Key", "bytes": "900"}, {"type": "Dropped", "bytes": "0"},
+            {"type": "Held", "bytes": "3"}, {"type": "Inter", "bytes": "40"}]
+    assert [r["type"] for r in frame_cost.decoded_rows(rows)] == ["Key", "Held", "Inter"]
+    argv = frame_cost.decode_argv(Path("/b/nanocodec"), "h264", Path("/s.bin"))
+    assert argv == ["/b/nanocodec", "decode", "--codec", "h264", "--input", "/s.bin",
+                    "--output", "/dev/null"]
+
+
+def test_report_adds_decode_cost_and_ratio():
+    base = result("base", 90, "s")
+    decode = result("base", 15, "s")
+    base["decode"] = {key: decode[key] for key in ("arm", "events", "frames", "attribution")}
+    text = frame_cost.report(data([base]), "T0", "fn", 5, None, 0)
+    lines = text.split("our decoder on the same streams")[1].splitlines()
+    t0 = next(line for line in lines if line.strip().startswith("T0"))
+    assert "Ir              25" in t0 and "encode/decode 4.00x" in t0
+    assert "our decoder" not in frame_cost.report(data([result("b", 90, "s")]), "T0", "fn",
+                                                  5, None, 0)
+
+
 def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     binary = tmp_path / "elsewhere" / "nanocodec"
@@ -166,7 +187,7 @@ def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch
                                     1280, 720, 30.0, 300, 3000.0)
     a = SimpleNamespace(out="remote-out/fc", expect_minutes=5.0, codec="h264",
                         preset="veryfast", frames=10, skip=0, param=["layers.count=2"],
-                        rung=None, kbps=None, cache_sim=False,
+                        rung=None, kbps=None, cache_sim=False, decode=True,
                         arm=[frame_cost.Arm("base", binary, []),
                              frame_cost.Arm("cand", binary, ["a.b=1"])])
     command, stage = frame_cost.remote_command(a, clip_info)
@@ -177,6 +198,7 @@ def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch
     assert outer[outer.index("--fetch") + 1] == "remote-out/fc"
     assert "base=remote-out/fc/box/base/nanocodec" in inner
     assert "cand=remote-out/fc/box/cand/nanocodec,a.b=1" in inner
+    assert "--decode" in inner
     assert (stage / "cand" / "nanocodec").read_bytes() == b"bin"
     entry = json.loads((stage / "clip.json").read_text())
     assert entry["yuv"] == "~/nanocodec-data/clips/quick/c.yuv"

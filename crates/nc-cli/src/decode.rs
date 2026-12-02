@@ -266,6 +266,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut yuv_output = args.output.as_ref().map(create).transpose()?;
     let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
     let mut input = stdio::open(&args.input)?;
+    let mut shown = 0;
     decode_stream_with_op(args.codec, args.stream, &mut input, &mut |frame: &Shown| {
         if let Some(output) = yuv_output.as_mut() {
             frame
@@ -275,6 +276,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if let Some(output) = md5_output.as_mut() {
             writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
         }
+        crate::frame_boundary::frame_done(shown);
+        shown += 1;
         Ok(())
     })?;
     for output in yuv_output.iter_mut().chain(md5_output.iter_mut()) {

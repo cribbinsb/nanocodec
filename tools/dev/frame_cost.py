@@ -3,7 +3,7 @@
 
     python3 tools/dev/frame_cost.py run --codec h264 --preset veryfast --clip quick:crowd_mot17_09 \\
         --frames 30 --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
-        [--rung 500 | --kbps N] [--cache-sim] [--remote --expect-minutes M] --out DIR
+        [--rung 500 | --kbps N] [--cache-sim] [--decode] [--remote --expect-minutes M] --out DIR
     python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line] [--top 40]
         [--match REGEX]
 
@@ -23,6 +23,11 @@ What it measures (every figure is labelled with it):
   - **Classes**: `key`, `T0`, `T1`, ... (inter frames by temporal layer), `held`, `dropped`;
     per class the mean per frame, and with `--skip N` the first N inter frames left out
     (warm-up).
+  - **Decode** (`--decode`): our own decoder (`nanocodec decode`) on each arm's stream, under
+    callgrind the same way: the CLI marks each shown picture (`frame_done` again), so dump k is
+    the decode of the k-th coded frame (frames that coded no access unit, dropped ones, are
+    left out), classed as its encode was. The report then adds each class's decode cost and
+    the encode/decode ratio.
   - **Attribution** (`report --by`): exclusive (self) cost per function (`fn`, inlined code
     counted in the function it was inlined into), per source file (`file`, inlined code
     counted in its own file) or per source line (`line`), as a mean per frame of a class.
@@ -288,33 +293,64 @@ def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
     return argv + (["--rate-log", str(rate_log)] if rate_log else [])
 
 
-def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int) -> dict:
-    """Run one arm under callgrind, cutting a dump after every frame; summarise it. An arm
-    that logged other than `frames` frames is an error, never a partial result."""
-    work = out / arm.name
-    work.mkdir(parents=True, exist_ok=True)
+def callgrind_dumps(argv: list[str], work: Path, name: str, cache_sim: bool) -> list[Path]:
+    """Run `argv` under callgrind with a dump after every frame boundary; the dumps in
+    order (`work/name.N`; the final one, after the last boundary, holds the tail)."""
     tool = ["valgrind", "--tool=callgrind", f"--dump-after={BOUNDARY}", "--dump-instr=no",
-            f"--callgrind-out-file={work}/cg.out"]
+            f"--callgrind-out-file={work}/{name}"]
     if cache_sim:
         tool.append("--cache-sim=yes")
     done = subprocess.run([*tool, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           text=True)
     if done.returncode:
-        raise SystemExit(f"{arm.name}: callgrind run failed:\n{done.stderr[-1500:]}")
+        raise SystemExit(f"{work.name}: callgrind run failed:\n{done.stderr[-1500:]}")
+    return sorted(work.glob(f"{name}.*"), key=lambda p: int(p.suffix[1:]))
+
+
+def per_frame(arm: Arm, rows: list[dict], dumps: list[Path], what: str) -> dict:
+    """The summary of one dump per row (refusing a binary without the frame boundary)."""
+    if len(dumps) < len(rows):
+        raise SystemExit(f"{arm.name}: {len(dumps)} per-frame {what} dumps for {len(rows)} "
+                         "frames: the binary predates the frame boundary (frame_boundary.rs); "
+                         "use a build of a commit after it")
+    return summarise(arm, rows, [parse_callgrind(p.read_text()) for p in dumps[:len(rows)]])
+
+
+def decoded_rows(rows: list[dict]) -> list[dict]:
+    """The encode's frames in the order the decoder shows them: those that coded an access
+    unit (a dropped frame codes none; a held frame is coded, as a repeat)."""
+    return [row for row in rows if int(row["bytes"]) > 0]
+
+
+def decode_argv(binary: Path, codec: str, stream: Path) -> list[str]:
+    """Our decoder on `stream`, the shown pictures written nowhere."""
+    return [str(binary), "decode", "--codec", codec, "--input", str(stream),
+            "--output", "/dev/null"]
+
+
+def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
+            decode: str | None = None) -> dict:
+    """Run one arm under callgrind, cutting a dump after every frame; summarise it, and with
+    `decode` (the codec) our decoder's cost on its stream the same way. An arm that logged
+    other than `frames` frames is an error, never a partial result."""
+    work = out / arm.name
+    work.mkdir(parents=True, exist_ok=True)
+    dumps = callgrind_dumps(argv, work, "cg.out", cache_sim)
     rows = read_rate_log(work / "rate.csv")
     if len(rows) != frames:
         raise SystemExit(f"{arm.name}: the encoder logged {len(rows)} frames, not {frames}")
-    dumps = sorted(work.glob("cg.out.*"), key=lambda p: int(p.suffix[1:]))
-    if len(dumps) < len(rows):
-        raise SystemExit(f"{arm.name}: {len(dumps)} per-frame dumps for {len(rows)} frames: "
-                         "the binary predates the frame boundary (frame_boundary.rs); use a "
-                         "build of a commit after it")
     stream = Path(argv[argv.index("--output") + 1])
-    result = summarise(arm, rows, [parse_callgrind(p.read_text()) for p in dumps[:len(rows)]])
+    result = per_frame(arm, rows, dumps, "encode")
+    if decode:
+        shown = decoded_rows(rows)
+        decode_dumps = callgrind_dumps(decode_argv(arm.binary, decode, stream), work,
+                                       "dec.out", cache_sim)
+        result["decode"] = per_frame(arm, shown, decode_dumps, "decode")
+        dumps += decode_dumps
     result["stream_sha256"] = hashlib.sha256(stream.read_bytes()).hexdigest()
     result["stream_bytes"] = stream.stat().st_size
     result["argv"] = argv
-    for path in [*dumps, stream, work / "cg.out"]:
+    for path in [*dumps, stream, work / "cg.out", work / "dec.out"]:
         path.unlink(missing_ok=True)
     return result
 
@@ -409,6 +445,7 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
             extra = " ".join(f"{e}={m[e]:,.0f}" for e in a["events"][1:])
             lines.append(f"  {c:7s} {a['arm']:10s} n={m['frames']:3d}  Ir {m['Ir']:15,.0f}"
                          f"{delta}" + (f"  [{extra}]" if extra else ""))
+    lines += decode_lines(arms, classes, skip)
     total = {a["arm"]: sum(f["totals"]["Ir"] for f in a["frames"]) for a in arms}
     for a in arms:
         lines.append(f"  whole    {a['arm']:10s} Ir {total[a['arm']]:15,} bytes "
@@ -450,6 +487,24 @@ def identity_line(arms: list[dict], frames: int) -> str:
             "change)")
 
 
+def decode_lines(arms: list[dict], classes: list[str], skip: int) -> list[str]:
+    """Per class and arm, our decoder's mean Ir per frame and the encode/decode ratio
+    (arms run with `--decode`; none without)."""
+    decoded = [a for a in arms if "decode" in a]
+    if not decoded:
+        return []
+    lines = ["\nour decoder on the same streams, mean Ir per frame (frame 0 = key + start-up):"]
+    for c in classes:
+        for a in decoded:
+            enc = class_means(a, skip).get(c)
+            dec = class_means(a["decode"], skip).get(c)
+            if not enc or not dec:
+                continue
+            lines.append(f"  {c:7s} {a['arm']:10s} n={dec['frames']:3d}  Ir {dec['Ir']:15,.0f}"
+                         f"  encode/decode {enc['Ir'] / dec['Ir']:.2f}x")
+    return lines
+
+
 def class_order(cls: str) -> tuple[int, str]:
     return (0 if cls == "key" else 1 if cls.startswith("T") else 2, cls)
 
@@ -489,6 +544,8 @@ def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
             inner += [flag, str(value)]
     if a.cache_sim:
         inner.append("--cache-sim")
+    if a.decode:
+        inner.append("--decode")
     command = [str(NC_REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
                "--clip", str(clip.yuv), "--data", box_path(stage), "--fetch", box_path(out)]
     return [*command, "--", *inner], stage
@@ -521,8 +578,9 @@ def run(a) -> None:
         jobs.append((arm, argv_arm))
     with ThreadPoolExecutor(len(jobs)) as pool:
         # map re-raises an arm's error here (after the other arm ends): never a partial run.
-        results = list(pool.map(lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames),
-                                jobs))
+        decode = a.codec if a.decode else None
+        results = list(pool.map(
+            lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode), jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
@@ -545,6 +603,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--rung", type=int, help=f"720p30 ladder rung (default {DEFAULT_RUNG})")
     r.add_argument("--kbps", type=int, help="explicit rate in place of --rung")
     r.add_argument("--cache-sim", action="store_true", help="add callgrind's simulated cache")
+    r.add_argument("--decode", action="store_true",
+                   help="also our decoder's per-frame cost on each arm's stream")
     r.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")
     r.add_argument("--remote", action="store_true", help="run on the build box (nc-remote)")
     r.add_argument("--expect-minutes", type=float, help="the box run's expected wall")
