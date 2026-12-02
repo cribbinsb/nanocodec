@@ -1136,6 +1136,67 @@ Records: `~/nanocodec-data/work/leaf-me/` (the results JSON files and the
 per-block dumps `*-lay.json`). Per-block analysis scripts: `py/mvdiag.py` and
 `py/summ.py`.
 
+### Quadrant search (me-vertical-reach, 2026-12-02)
+
+**Mechanism, confirmed.** Each 64×64 SB gets one HME centre (the best of zero,
+last frame's vector and the camera motion, then a 33×9 quarter-resolution window
+and an 8×3 half-resolution refinement). The full-pel window around it reaches only
+±1 row, and the extra candidates (neighbour SBs, last frame's 32×32 and mixed-motion
+16×16 vectors) carry only motion already found. A mover over part of an SB of
+still background never gets its own centre. The HME's ±16 vertical reach is not
+the limit, and H.264 medium runs HME on every non-static SB (its zero gates are 0).
+On the leaf-me data, blocks whose field misses the oracle by more than one row in y
+hold 42 % (Wildtrack) and 64 % (Vidyo4) of the field's excess error. Flat H.264
+medium, 300 kbps: Wildtrack field-y slope 0.10, |oracle y| ≥ 3 caught within one
+row 0.09; Vidyo4 0.64 and 0.51. SVT-AV1 M12 also has one centre per SB; its slower
+presets widen the full-pel window to 24×16–32×16 instead.
+
+**Fix** (`nc_analysis` `motion/quadrant.rs`, `analysis.quadrant_min_sad_per_pixel`).
+Each 32×32 quadrant whose best SAD per pixel after the window is at least the
+gate searches its own vector at half resolution, ±16 × ±8 luma around the SB
+centre (the HME's 16×16 even-row scan, bounded by the best so far), tried as one
+extra full-pel position. On Vidyo4 the field's excess error fell from 58.6 to
+44–47 per block. On Wildtrack it fell only from 112 to 102–107. There, even the
+best vector per 16×16 leaves large error (field 792, best per 32×32 700, best per
+16×16 526, oracle 477 per pixel on the most-changed blocks).
+
+**Cost.** Every quadrant searched with its vector and four neighbours cost +5.0 %
+instructions (fast loop). `frame_cost` (crowd_mot17_09, base frames) put +4.7 M
+of the +5.2 M per frame in the search and its extra grid positions, the codec's
+functions within ±0.1 M: the codec does not refine extra candidates. The gate, one
+position and the bounded scan bring it to +1.0–1.7 %.
+
+**Fast loops** (12 clips, instructions, gate 4):
+
+| Rung | dJ | instructions | score |
+|---|---:|---:|---|
+| H.264 medium | −0.67 % | +1.08 % | −0.43 [−0.88, −0.00] |
+| H.264 veryfast | −1.08 % | +1.71 % | −0.48 [−1.06, +0.15] |
+| AV1 medium | −0.74 % | +1.29 % | −0.56 [−1.01, −0.16] |
+| HEVC medium | −0.29 % | +0.87 % | −0.20 [−0.44, +0.01] |
+| VP9 medium | −0.47 % | +0.50 % | −0.39 [−0.66, −0.13] |
+| AV2 medium | −0.47 % | +0.63 % | −0.39 [−0.64, −0.15] |
+| VVC medium | −0.17 % | +0.89 % | −0.01 [−0.33, +0.38] |
+| H.264 medium, forced L1T2 both sides | −0.75 % | +1.40 % | −0.44 [−0.84, −0.05] |
+| H.264 veryfast, forced L1T2 | −1.17 % | +1.54 % | −0.64 [−1.64, +0.29] |
+| AV1 medium, forced L1T2 | −0.65 % | +1.20 % | −0.48 [−0.89, −0.08] |
+| HEVC medium, forced L1T2 | −0.26 % | +0.98 % | −0.16 [−0.46, +0.13] |
+
+Rejected variants (H.264 medium fast loop): every quadrant, five positions
+(score +0.36); gate 2 (−0.21); gate 8 (−0.24); a full-resolution search per
+16×16 at gate 12 (dJ −0.62 %, +2.61 %, score −0.05).
+
+**Local screens** (draw 2026-12-02, 62 clips): H.264 medium dJ −0.83 %, CPU
++1.60 %, score −0.48 [−0.72, −0.24]; slower dJ −0.49 %, +1.45 %, −0.47 [−0.67,
+−0.26]; both IMPROVE (time and instructions agreed). Landed on H.264 medium, slow
+and slower (`DEFAULT_PARAMS` 4; fast, faster and veryfast pin 0). The veryfast and
+AV1 screens were stopped unfinished for the timing cores (stage-1 means: H.264
+veryfast −0.47; AV1 medium −0.30, veryfast −0.08, slower −0.52).
+
+**Open:** screen H.264 veryfast and AV1, HEVC, VP9 and AV2 at their end rungs and
+medium, with `--both-param analysis.recon_reference=1` where that is not yet the
+default; VVC is neutral and stays off.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
@@ -1151,6 +1212,8 @@ per-block dumps `*-lay.json`). Per-block analysis scripts: `py/mvdiag.py` and
 - **Tuning:** `layers.*` (ladders, adaptive thresholds, `enter_ratio`) are
   registered params that the joint tuner can search. Judge ladder changes on
   full-length single-key runs.
+- **Quadrant search:** finish the stopped screens (H.264 veryfast, AV1)
+  and screen HEVC, VP9 and AV2 ("Quadrant search" above).
 - **Motion search reach:** the window (±64 x ±16 at quarter-res HME, plus
   seeds) does not scale with distance. On fast motion, T0 at d=4 relies on
   the seeds; adaptive keeps such content flat.

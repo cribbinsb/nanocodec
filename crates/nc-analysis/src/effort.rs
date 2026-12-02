@@ -48,6 +48,9 @@ pub struct MotionEffort {
     pub hme_level1: StageEffort,
     /// Full-pel window search.
     pub full_pel: StageEffort,
+    /// Searches of single 32x32 quadrants (`motion::quadrant`; blocks:
+    /// quadrants, positions: half-resolution 16x16 SADs, every other row).
+    pub quadrant: StageEffort,
     /// SBs with mixed motion that got the extra candidates.
     pub mixed_sbs: u32,
 }
@@ -66,6 +69,7 @@ impl MotionEffort {
             (&mut self.hme, &other.hme),
             (&mut self.hme_level1, &other.hme_level1),
             (&mut self.full_pel, &other.full_pel),
+            (&mut self.quadrant, &other.quadrant),
         ] {
             a.blocks += b.blocks;
             a.positions += b.positions;

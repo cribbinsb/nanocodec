@@ -1011,6 +1011,15 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("h264.intra4x4_all_modes", 1.0),
     ("analysis.window_half_width", 4.0),
     ("analysis.mixed_motion", 1.0),
+    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
+    // window searches its own vector at half resolution (nc_analysis
+    // `motion/quadrant.rs`: one centre per SB missed movers over part of it,
+    // mostly vertical; docs/handoff/hierarchical-p.md "Quadrant search").
+    // Local screens (draw 2026-12-02, 62 clips): medium dJ -0.83 % dCPU
+    // +1.60 % score -0.48 [-0.72, -0.24], slower dJ -0.49 % dCPU +1.45 %
+    // score -0.47 [-0.67, -0.26], both IMPROVE. Fast, Faster and Veryfast
+    // pin it off (Veryfast's screen was stopped unfinished).
+    ("analysis.quadrant_min_sad_per_pixel", 4.0),
     // Motion search without its zero-vector shortcuts (no static
     // superblocks, no zero-only window, HME always run) and DC intra
     // tried from residual variance 16 (was 25): what they skip is whole

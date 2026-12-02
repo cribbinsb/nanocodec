@@ -59,6 +59,7 @@ use crate::link::DistanceRatio;
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
+mod quadrant;
 mod row_search;
 pub use row_search::{RowSearch, search, search_fetch};
 
@@ -143,6 +144,9 @@ pub struct SearchConfig {
     pub hme_level1_max_variance: f32,
     /// Extra full-pel positions for SBs with mixed motion.
     pub mixed_motion: bool,
+    /// Quadrants whose best SAD per pixel after the window is at least this
+    /// search their own vector (`quadrant.rs`); infinite: off.
+    pub quadrant_min_sad_per_pixel: f32,
     /// The full-pel window of a hierarchical SB centres on the previous
     /// frame's HME vector, rescaled to this frame's distance, instead of a
     /// new HME search (when that vector exists). A disposable-frame lever:
@@ -196,6 +200,7 @@ impl Default for SearchConfig {
             hme_level1: true,
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
+            quadrant_min_sad_per_pixel: f32::INFINITY,
             hme_from_seed: false,
             zero_sads: ZeroSads::Measured,
             gates: ZeroVectorGates::default(),
@@ -1303,6 +1308,9 @@ impl SbSearchContext<'_, '_> {
         }
         self.evaluate_positions(src, &tried[..count], &visible, &mut best);
         positions += count as u32;
+        // Quadrants with their own motion (a mover over part of the SB).
+        positions +=
+            self.quadrant_search(src, centre, &visible, &mut best, &tried[..count], effort);
         // Mixed motion (the SB's blocks match much better on their own than
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
