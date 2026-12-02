@@ -11,7 +11,7 @@ use super::{
     Alternate, BlockSettings, CTU_SAMPLES, CachedLuma, CodingTools, DEFAULT_PARAMS, FastForward,
     HevcBackend, InterIntraSearch, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, MAX_BLOCK_LOG2, QP_MAX,
     QP_MIN, RATE_MODEL, SUPERBLOCK_PARAMS, coded_picture_size, cost, cu_trial, final_cost,
-    inter_slice_of, node_trial, sao_components_of, stream_info,
+    inter_slice_of, sao_components_of, stream_info,
 };
 use crate::backend::HevcParams;
 use crate::collocated::MotionStore;
@@ -28,6 +28,7 @@ use crate::scan::Scans;
 use crate::syntax::{Item, TransformSyntax, split_ctx_inc, split_flag_present, write_slice_data};
 use nc_common::{BitWriter, Picture, nal};
 use nc_dsp::Dsp;
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
@@ -279,7 +280,7 @@ impl CodecBackend for HevcBackend {
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
-            node_trials: node_trial::NodeTrials::default(),
+            node_trials: NodeTrials::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
             intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),

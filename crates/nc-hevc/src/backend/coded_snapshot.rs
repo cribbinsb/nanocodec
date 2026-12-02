@@ -2,14 +2,15 @@
 //! can be undone and priced: the shared core of the whole-CU trials
 //! (`cu_trial.rs`, `CodecBackend::begin_cu_trial`) and the partition
 //! search's node trials (`node_trial.rs`, `CodecBackend::begin_node_trial`).
-//! VVC's `backend/coded_snapshot.rs` does the same over its own coded state.
+//! The trial stack over it is the engine's (`nc_encoder::snapshot_trials`,
+//! as VVC's `backend/coded_snapshot.rs` over its own coded state).
 //!
 //! A snapshot notes everything coding the square's CUs changes: its
 //! reconstruction in all planes, its grid cells, the recorded items,
 //! transform units and levels, the CU and TU counters, the quantization
 //! group and the per-CU hints `encode_block` consumes. The ranking's cached
 //! luma prediction is dropped, as trials overwrite the buffer it lives in.
-//! A snapshot taken *after* a trial ([`HevcBackend::save_coded_after`])
+//! A snapshot taken *after* a trial (`SnapshotTrials::save_coded_after`)
 //! also keeps the items, units and levels the trial added, so that coding
 //! can be put back after others were tried: the stores are truncated to the
 //! same marks first, so the indices the kept items hold stay valid.
@@ -23,6 +24,7 @@
 
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::trial_pixels::TrialPixels;
 
 use super::HevcBackend;
@@ -41,7 +43,7 @@ use crate::syntax::{
 
 /// The coded state of one square (buffers reused snapshot to snapshot).
 #[derive(Debug, Default)]
-pub(super) struct CodedSnapshot {
+pub struct CodedSnapshot {
     block: Option<Block>,
     pixels: TrialPixels,
     cells: Vec<Cell>,
@@ -70,39 +72,21 @@ impl CodedSnapshot {
     pub(super) fn items(&self) -> usize {
         self.items
     }
-
-    /// Note only `block` and the number of `items` recorded: what a
-    /// priced-only trial needs (`CodecBackend::begin_node_pricing`).
-    pub(super) fn mark(&mut self, block: &Block, items: usize) {
-        self.block = Some(*block);
-        self.items = items;
-    }
 }
 
-impl HevcBackend {
-    /// Note the reconstruction and grid cells of `block` in `snapshot`.
-    fn save_square(&self, block: &Block, recon: &Picture, snapshot: &mut CodedSnapshot) {
-        snapshot.pixels.save(
-            &self.dsp,
-            recon,
-            (block.x, block.y, block.width(), block.height()),
-        );
-        self.grid.save_square(block, &mut snapshot.cells);
-        snapshot.block = Some(*block);
-        snapshot.next_cu = self.next_cu;
-        snapshot.next_tu = self.next_tu;
-        snapshot.group = self.block_qp.as_ref().map(|b| b.group);
-        snapshot.current = self.current;
-        snapshot.early_merge = self.early_merge;
+impl SnapshotTrials for HevcBackend {
+    type Snapshot = CodedSnapshot;
+
+    fn node_trials(&mut self) -> &mut NodeTrials<CodedSnapshot> {
+        &mut self.node_trials
     }
 
-    /// Note the coded state of `block` (inside the picture) in `snapshot`.
-    pub(super) fn save_coded(
-        &mut self,
-        block: &Block,
-        recon: &Picture,
-        snapshot: &mut CodedSnapshot,
-    ) {
+    fn mark_coded(&self, block: &Block, snapshot: &mut CodedSnapshot) {
+        snapshot.block = Some(*block);
+        snapshot.items = self.items.len();
+    }
+
+    fn save_coded(&mut self, block: &Block, recon: &Picture, snapshot: &mut CodedSnapshot) {
         self.save_square(block, recon, snapshot);
         snapshot.items = self.items.len();
         snapshot.tus = self.tu_store.len();
@@ -117,10 +101,7 @@ impl HevcBackend {
         self.cached_luma = None;
     }
 
-    /// Note the coded state of `before`'s square as coded since `before`
-    /// was taken in `snapshot`, so that [`Self::restore_coded`] can put this
-    /// coding back after others were tried.
-    pub(super) fn save_coded_after(
+    fn save_coded_after(
         &self,
         before: &CodedSnapshot,
         recon: &Picture,
@@ -143,8 +124,7 @@ impl HevcBackend {
             .save_after(before.levels, &mut snapshot.added_levels);
     }
 
-    /// Put back the coded state `snapshot` noted.
-    pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &CodedSnapshot) {
+    fn restore_coded(&mut self, recon: &mut Picture, snapshot: &mut CodedSnapshot) {
         let block = snapshot.block();
         snapshot.pixels.restore(
             &self.dsp,
@@ -169,6 +149,24 @@ impl HevcBackend {
         self.cached_luma = None;
         // The restored neighbours may not be those it was derived from.
         self.l1_amvp = None;
+    }
+}
+
+impl HevcBackend {
+    /// Note the reconstruction and grid cells of `block` in `snapshot`.
+    fn save_square(&self, block: &Block, recon: &Picture, snapshot: &mut CodedSnapshot) {
+        snapshot.pixels.save(
+            &self.dsp,
+            recon,
+            (block.x, block.y, block.width(), block.height()),
+        );
+        self.grid.save_square(block, &mut snapshot.cells);
+        snapshot.block = Some(*block);
+        snapshot.next_cu = self.next_cu;
+        snapshot.next_tu = self.next_tu;
+        snapshot.group = self.block_qp.as_ref().map(|b| b.group);
+        snapshot.current = self.current;
+        snapshot.early_merge = self.early_merge;
     }
 
     /// The price of `block` as coded by the items from index `first` on.

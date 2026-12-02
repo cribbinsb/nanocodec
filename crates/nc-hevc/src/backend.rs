@@ -434,7 +434,7 @@ pub struct HevcBackend {
     /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
     /// The partition search's open node trials (`backend/node_trial.rs`).
-    node_trials: node_trial::NodeTrials,
+    node_trials: nc_encoder::snapshot_trials::NodeTrials<coded_snapshot::CodedSnapshot>,
     /// The luma mode search of intra CUs coded in a pricing trial
     /// (`hevc.trial_full_intra`: the full one), or `None` to keep the
     /// P-frame search.
@@ -1714,6 +1714,8 @@ mod exact_prediction_cache_tests {
     /// block's `mvp_l1_flag` and MVD would be coded against a stale list.
     #[test]
     fn l1_amvp_cache_drops_on_grid_changes() {
+        use nc_encoder::snapshot_trials::SnapshotTrials;
+
         let stale = || {
             Some(L1Amvp {
                 key: (8, 0, 3, 0),
@@ -1730,7 +1732,7 @@ mod exact_prediction_cache_tests {
         assert!(backend.l1_amvp.is_none());
         backend.l1_amvp = stale();
         let mut recon = recon;
-        backend.restore_coded(&mut recon, &snapshot);
+        backend.restore_coded(&mut recon, &mut snapshot);
         assert!(backend.l1_amvp.is_none());
     }
 

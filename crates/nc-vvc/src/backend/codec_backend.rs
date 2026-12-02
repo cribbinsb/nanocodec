@@ -9,7 +9,7 @@ use super::unit_coding::Rounding;
 use super::{
     ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, LAMBDA_AT_QP12,
     LEAF_SIZES, RATE_MODEL, VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config,
-    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop, node_trial,
+    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop,
 };
 use crate::cabac::CabacWriter;
 use crate::chroma_qp::ChromaQpTable;
@@ -20,6 +20,7 @@ use crate::references::References;
 use crate::{VvcParams, headers, syntax, transform_tree};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PartitionShape, PredictionMode, ReferenceChoice, ShapeSet,
@@ -261,7 +262,7 @@ impl CodecBackend for VvcBackend {
             block_qp: None,
             deblock_offsets: params.deblock_offsets(),
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
-            node_trials: node_trial::NodeTrials::default(),
+            node_trials: NodeTrials::default(),
         })
     }
 

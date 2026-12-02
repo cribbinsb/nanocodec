@@ -536,7 +536,7 @@ pub struct VvcBackend {
     /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
     /// The partition search's open node trials (`backend/node_trial.rs`).
-    node_trials: node_trial::NodeTrials,
+    node_trials: nc_encoder::snapshot_trials::NodeTrials<coded_snapshot::CodedSnapshot>,
 }
 impl VvcParams {
     /// log2 of `vvc.ctu_size`, which must be 32 or 64.
