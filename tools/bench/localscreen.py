@@ -7,6 +7,7 @@ to our specific benchmark machines." Also: save cost).
     python3 tools/bench/devscreen.py screen --local ...   (python3 -m nceval.quick --local ...)
     tools/dev/host-timed.sh python3 tools/bench/localscreen.py encode RUN [--cpus 14,15]
     python3 tools/bench/localscreen.py instructions RUN [--workers 4] [--clips 3]
+    python3 tools/bench/localscreen.py fastloop RUN [--workers 8]   (the fast loop's default)
 
 The local screen is the paid screen's draw, plan, scoring and verdict with one series, `pc`, in
 place of the two chips (devscreen.py `--local`). Quality does not depend on the machine: our
@@ -44,6 +45,15 @@ CPU is measured:
   - **Outliers:** after each unit, a rung whose base/candidate time ratio is more than
     OUTLIER_LOG from the unit's median pair is coded again, both sides, once (the boxes'
     timing references bracket a disturbed moment; the PC's cores have none).
+  - **The fast loop by instructions (`fastloop`, `instruction_cpu`; owner, 2026-12-02: six
+    agents' 12-clip fast loops queued 30+ min behind each other and the adoption screens on the
+    two timing cores):** the fast loop ranks ideas and never adopts, so its CPU term needs no
+    timing. Every job is coded once, untimed, for quality, and every clip's middle-rung pair
+    (base and candidate, whatever its window) is counted by callgrind; the clip's dCPU is the
+    log ratio of the pair's instructions. All of it runs `--workers` at once on the general
+    cores (never a timing core or its sibling, never under the host timing lock), so fast loops
+    run beside each other and beside the adoption screens' timing. A count whose stream is not
+    the coded one leaves its clip without CPU (no verdict). Its rows say "CPU = instructions".
   - **The CPU term (`cpu_check`):** the verdict's dCPU is the timed encodes' (per clip, the log
     ratio of CPU-seconds over its ladder, as on the boxes). The instruction counts check it: on
     the matched subset, the median instruction ratio and the median time ratio of the same
@@ -103,6 +113,13 @@ STAGING_FAILED = "STAGING_FAILED"
 #: niceness (the PC stays usable: general cores only, below interactive work).
 SUBSET_CLIPS = 3
 INSTRUCTION_WORKERS = 4
+#: The instruction fast loop's processes at once (callgrind runs and untimed encodes): the
+#: general cores stay shared with the agents and other screens' counts.
+FAST_LOOP_WORKERS = 8
+#: Never used by anything but the timed encodes: the timing cores and their SMT siblings.
+RESERVED_CPUS = frozenset(TIMING_CPUS) | frozenset(HARNESS_CPUS)
+#: The instruction fast loop's record of an encode coded for quality only.
+FAST_LOOP_UNTIMED = "fast loop: coded for quality only; CPU = callgrind instructions"
 NICE = 10
 INSTRUCTIONS = "instructions.jsonl"
 COLLECTED = re.compile(r"Collected\s*:\s*(\d+)")
@@ -530,20 +547,30 @@ def encode(run: Path, cpus: tuple[int, ...]) -> None:
 
 # --- the instruction counts ----------------------------------------------------------------
 
-def subset_pairs(jobs: list[dict], clips: int) -> list[tuple[dict, dict]]:
-    """The matched subset (module doc): (base job, candidate job) at the middle rung of the
-    `clips` short-window clips first by the SHA-256 of their name."""
-    short = sorted({j["input"] for j in jobs if j["frames"] == min(j["windows"])},
-                   key=lambda c: hashlib.sha256(c.encode()).hexdigest())[:clips]
+def middle_pairs(jobs: list[dict], clips: list[str]) -> list[tuple[dict, dict]]:
+    """(base job, candidate job) at the middle rung of each of `clips`."""
     by_id = {j["id"]: j for j in jobs}
     pairs = []
-    for clip in short:
+    for clip in clips:
         bases = sorted((j for j in jobs if j["input"] == clip
                         and not j["family"].endswith(CAND_SUFFIX)), key=lambda j: j["rung"])
         base = bases[len(bases) // 2]
         cand_id = base["id"].replace(base["family"], base["family"] + CAND_SUFFIX, 1)
         pairs.append((base, by_id[cand_id]))
     return pairs
+
+
+def subset_pairs(jobs: list[dict], clips: int) -> list[tuple[dict, dict]]:
+    """The matched subset (module doc): the middle-rung pairs of the `clips` short-window clips
+    first by the SHA-256 of their name."""
+    short = sorted({j["input"] for j in jobs if j["frames"] == min(j["windows"])},
+                   key=lambda c: hashlib.sha256(c.encode()).hexdigest())[:clips]
+    return middle_pairs(jobs, short)
+
+
+def fast_loop_pairs(jobs: list[dict]) -> list[tuple[dict, dict]]:
+    """The instruction fast loop's pairs: every clip's middle-rung pair."""
+    return middle_pairs(jobs, sorted({j["input"] for j in jobs}))
 
 
 def count_instructions(job: dict, clip: Path, work: Path) -> dict:
@@ -621,6 +648,149 @@ def instructions(run: Path, workers: int, clips: int) -> None:
         raise failures[0]
 
 
+# --- the fast loop by instructions ---------------------------------------------------------
+
+def fast_loop_cpus(workers: int) -> list[int]:
+    """The instruction fast loop's CPUs: this process's, away from the timing cores' L3, never a
+    RESERVED_CPUS one, at most `workers` of them."""
+    free = sorted(away_from_timing() - RESERVED_CPUS) or \
+        sorted(os.sched_getaffinity(0) - RESERVED_CPUS)
+    if not free:
+        raise SystemExit("no CPU outside the timing cores for the instruction fast loop")
+    return free[:max(1, workers)]
+
+
+def fastloop_command(run: Path, workers: int) -> list[str]:
+    """The instruction fast loop: memory-capped, never under the host timing lock."""
+    return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ENCODE_MEMORY}",
+            sys.executable, str(HERE / "localscreen.py"), "fastloop", str(run),
+            "--workers", str(workers)]
+
+
+class ClipUse:
+    """Each clip leased on its first task and released after its last (one copy on disk per
+    clip in use, shared with other processes through `Leases`)."""
+
+    def __init__(self, run: Path, tasks: list[tuple[str, dict]]) -> None:
+        self.run, self.leases, self.lock = run, Leases(), threading.Lock()
+        self.left: dict[str, int] = {}
+        for _, job in tasks:
+            self.left[job["input"]] = self.left.get(job["input"], 0) + 1
+
+    def take(self, clip: str) -> Path:
+        with self.lock:  # one maker per clip; the others wait for it here
+            return self.leases.take(clip, self.run / "stage" / "clips" / f"{clip}.yuv.zst")
+
+    def done(self, clip: str) -> None:
+        with self.lock:
+            self.left[clip] -= 1
+            if not self.left[clip]:
+                self.leases.release(clip)
+
+    def close(self) -> None:
+        with self.lock:
+            self.leases.__exit__()
+
+
+def fast_loop_tasks(run: Path) -> list[tuple[str, dict]]:
+    """[("count" | "code", job)] still to do: the pairs' callgrind counts first, longest first
+    (they bound the wall), then every job's untimed encode."""
+    jobs = jobs_of(run)
+    counted = {r["id"] for r in read_records(series_dir(run) / INSTRUCTIONS)
+               if "instructions" in r}
+    coded = {r["id"] for r in read_records(series_dir(run) / "encodes.jsonl")
+             if "stream_sha256" in r}
+    counts = sorted((j for pair in fast_loop_pairs(jobs) for j in pair
+                     if j["id"] not in counted), key=lambda j: -j["frames"] * j["w"] * j["h"])
+    return [("count", j) for j in counts] + [("code", j) for j in jobs if j["id"] not in coded]
+
+
+def fast_loop(run: Path, workers: int) -> None:
+    """The instruction fast loop's run (module doc): its pairs counted and every job coded,
+    untimed, on `fast_loop_cpus`, one task per CPU at a time."""
+    cpus = fast_loop_cpus(workers)
+    os.sched_setaffinity(0, set(cpus))
+    base = series_dir(run)
+    (base / "streams").mkdir(parents=True, exist_ok=True)
+    tasks = fast_loop_tasks(run)
+    print(f"instruction fast loop: {sum(t == 'count' for t, _ in tasks)} callgrind counts and "
+          f"{sum(t == 'code' for t, _ in tasks)} untimed encodes on CPUs {cpus}", flush=True)
+    lock = threading.Lock()
+    failures: list[BaseException] = []
+    with scratch_dir("fastloop") as scratch:
+        clips = ClipUse(run, tasks)
+        own = {"clips": CLIPS, "streams": base / "streams",
+               "bin": bin_dir(jobs_of(run), scratch / "bin"), "cfg": scratch, "series": SERIES,
+               "tmpfs": False}
+
+        def append(name: str, rec: dict) -> None:
+            with lock, open(base / name, "a") as out:
+                out.write(json.dumps(rec) + "\n")
+
+        def one(kind: str, job: dict, cpu: int) -> None:
+            clip = clips.take(job["input"])
+            work = scratch / str(cpu)
+            try:
+                if kind == "count":
+                    rec = count_instructions(job, clip, work / "callgrind")
+                    append(INSTRUCTIONS, rec)
+                    print(f"{job['id']}: {rec['instructions']:,} instructions", flush=True)
+                    return
+                work.mkdir(parents=True, exist_ok=True)
+                try:
+                    rec = box.encode_job(job, cpu, None, {**own, "scratch": work}, base,
+                                         checked=False)
+                    append("encodes.jsonl", {**rec, "untimed": True,
+                                             "untimed_reason": FAST_LOOP_UNTIMED})
+                except box.JobFailure as why:
+                    append("encodes.jsonl", {"id": job["id"], "refused": str(why)})
+            finally:
+                clips.done(job["input"])
+
+        def worker(cpu: int) -> None:
+            while True:
+                with lock:
+                    if not tasks or failures:
+                        return
+                    kind, job = tasks.pop(0)
+                try:
+                    one(kind, job, cpu)
+                except BaseException as why:  # noqa: BLE001 (re-raised below)
+                    failures.append(why)
+                    return
+        # daemon threads: a SIGTERM's exit (main) runs the cleanup without waiting for them
+        threads = [threading.Thread(target=worker, args=(c,), daemon=True) for c in cpus]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            clips.close()
+    if failures:
+        raise failures[0]
+    (base / DONE_MARK).write_text(json.dumps({"quarantined": []}) + "\n")
+
+
+def instruction_cpu(run: Path, points: dict[str, dict]) -> dict[str, float | str]:
+    """{clip: log(candidate instructions / base instructions) of its middle-rung pair, or why
+    not}: the instruction fast loop's CPU term. `points`: the series' {job id: point}; a count
+    whose stream is not the coded one gives no figure."""
+    counts = {r["id"]: r for r in read_records(series_dir(run) / INSTRUCTIONS)
+              if "instructions" in r}
+    out: dict[str, float | str] = {}
+    for base, cand in fast_loop_pairs(jobs_of(run)):
+        clip = base["input"]
+        sides = [(counts.get(j["id"]), points.get(j["id"])) for j in (base, cand)]
+        if any(c is None for c, _ in sides):
+            out[clip] = "no instruction count of its middle-rung pair"
+        elif any(p is None or p.get("stream_sha256") != c["stream_sha256"] for c, p in sides):
+            out[clip] = "its counted stream is not the coded one"
+        else:
+            out[clip] = math.log(sides[1][0]["instructions"] / sides[0][0]["instructions"])
+    return out
+
+
 # --- the CPU check -------------------------------------------------------------------------
 
 def pct(log_ratio: float) -> float:
@@ -676,11 +846,16 @@ def main() -> None:
     i.add_argument("run", type=Path)
     i.add_argument("--workers", type=int, default=INSTRUCTION_WORKERS)
     i.add_argument("--clips", type=int, default=SUBSET_CLIPS)
+    f = sub.add_parser("fastloop", help="the instruction fast loop: counts and untimed encodes")
+    f.add_argument("run", type=Path)
+    f.add_argument("--workers", type=int, default=FAST_LOOP_WORKERS)
     a = ap.parse_args()
     # SIGTERM (a stopped scope or unit) exits through the `finally`s: scratch and leases go
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     if a.step == "encode":
         encode(a.run, tuple(int(c) for c in a.cpus.split(",")))
+    elif a.step == "fastloop":
+        fast_loop(a.run, a.workers)
     else:
         instructions(a.run, a.workers, a.clips)
 

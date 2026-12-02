@@ -564,3 +564,83 @@ def test_a_local_encode_timed_out_twice_counts_for_quality_only(tmp_path):
         points = report.load_series(run, {"j1": job}, check_speed=False)["pc"]
         assert points["j1"]["untimed"]
     assert "c" not in devscreen.clip_cpu(points, BASE, CAND)  # no time to pair
+
+
+def fast_loop_run(tmp_path, base_ir: int, cand_ir: int, cand_sha: str = "s") -> tuple[Path, dict]:
+    """An instruction fast loop's run: two clips (one long-window), every middle-rung pair
+    counted."""
+    import localscreen
+    jobs = []
+    for clip, frames in (("c1", 150), ("c2", 600)):
+        for rung in RUNGS:
+            for family in (BASE, CAND):
+                jobs.append({"id": f"{family}|{clip}|cbr{rung}", "family": family,
+                             "input": clip, "rung": rung, "frames": frames, "w": 64, "h": 64,
+                             "windows": sorted({150, frames})})
+    run = tmp_path / "run-pc"
+    (run / "series" / "pc").mkdir(parents=True)
+    (run / "jobs.json").write_text(json.dumps(jobs))
+    devscreen.write_arm(run, "av1", devscreen.Arm("faster", ("a.b=1",), ()), "c" * 40, None,
+                        cpu=devscreen.CPU_INSTRUCTIONS)
+    counts, points = [], {}
+    for base, cand in localscreen.fast_loop_pairs(jobs):
+        counts += [{"id": base["id"], "instructions": base_ir, "stream_sha256": "s"},
+                   {"id": cand["id"], "instructions": cand_ir, "stream_sha256": "s"}]
+        points[base["id"]] = {"stream_sha256": "s"}
+        points[cand["id"]] = {"stream_sha256": cand_sha}
+    (run / "series" / "pc" / localscreen.INSTRUCTIONS).write_text(
+        "".join(json.dumps(c) + "\n" for c in counts))
+    return run, points
+
+
+def test_the_fast_loop_ranks_on_instructions_of_every_clip_without_timing(tmp_path):
+    """Owner, 2026-12-02: fast loops queued 30+ min on the two timing cores. By default the
+    fast loop's CPU is each clip's middle-rung pair's callgrind count (no time at all, so the
+    points may be untimed), labelled so nobody reads it as an adoption."""
+    import localscreen
+    run, counted = fast_loop_run(tmp_path, 1000, 1010)
+    assert devscreen.by_instructions(run)
+    pairs = localscreen.fast_loop_pairs(localscreen.jobs_of(run))
+    assert {b["input"] for b, _ in pairs} == {"c1", "c2"}  # every clip, the long one too
+    assert all(b["rung"] == c["rung"] == RUNGS[len(RUNGS) // 2] for b, c in pairs)
+    better = {pid: {**p, "untimed": True, "cpu_s": 99.0} for pid, p in
+              series(["c1", "c2"], gain_db=0.5).items()}
+    for pid, p in counted.items():
+        better[pid].update(p)
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": better})
+    assert terms["pc"]["c1"] == pytest.approx(math.log(1.01))
+    result = devscreen.verdict({"pc": better}, BASE, CAND, 0.4, ["c1", "c2"], ("pc",), terms)
+    assert result["verdict"] == devscreen.FAST_BETTER_INSTR
+    assert result["chips"]["pc"]["dcpu_pct"] == pytest.approx(1.0)
+    assert "CPU = instructions" in result["verdict"] and "ranking only" in result["verdict"]
+    assert "CPU = callgrind instructions" in devscreen.describe(
+        {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": []})
+    arm = {**result, "codec": "av1", "preset": "faster", "params": ["a.b=1"], "base_params": [],
+           "commit": "c" * 40}
+    [row] = quick.ledger_rows({"arms": [arm]}, "test")
+    assert row["level"] == quick.INSTRUCTION_FAST_LOOP_LEVEL and row["x86_pct"] == \
+        pytest.approx(1.0)
+    assert "CPU = instructions" in row["x86_how"]
+    # a count whose stream is not the coded one gives that clip no CPU: no verdict
+    run, counted = fast_loop_run(tmp_path / "b", 1000, 1010, cand_sha="other")
+    terms = devscreen.instruction_terms({"pc": run}, {"pc": counted})
+    assert isinstance(terms["pc"]["c1"], str)
+
+
+def test_the_instruction_fast_loop_is_the_default_and_never_uses_the_timing_cores(monkeypatch):
+    import localscreen
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    parse = lambda *extra: p.parse_args(["--codec", "av1", *extra])  # noqa: E731
+    assert devscreen.instruction_fast_loop(parse("--fast-loop"))
+    assert devscreen.instruction_fast_loop(parse("--fast-loop", "--local"))
+    assert not devscreen.instruction_fast_loop(parse("--fast-loop", "--timed-fast-loop"))
+    assert not devscreen.instruction_fast_loop(parse("--local"))  # adoption: unchanged
+    with pytest.raises(SystemExit):
+        devscreen.instruction_fast_loop(parse("--timed-fast-loop"))
+    monkeypatch.setattr(localscreen, "away_from_timing", lambda: set(range(32)))
+    cpus = localscreen.fast_loop_cpus(localscreen.FAST_LOOP_WORKERS)
+    assert len(cpus) == 8 and not set(cpus) & {14, 15, 30, 31}
+    monkeypatch.setattr(localscreen, "away_from_timing", lambda: {14, 15, 30, 31, 3})
+    assert localscreen.fast_loop_cpus(20) == [3]
+    assert "host-timed" not in " ".join(localscreen.fastloop_command(Path("r"), 8))

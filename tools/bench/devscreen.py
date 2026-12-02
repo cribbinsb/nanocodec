@@ -4,7 +4,8 @@
     python3 tools/bench/devscreen.py screen --codec av1 --preset faster --param a.b=1 \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--base-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
-        [--disjoint-from RESULT.json] [--fast-loop] [--json OUT] [--pool-boxes MAX] [--dry-run]
+        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop]] [--json OUT]
+        [--pool-boxes MAX] [--dry-run]
     python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
         --base-commit PARENT --commit SHA      # a code change: the build before against after
     python3 tools/bench/devscreen.py judge RUN [RUN ...]   # take up screens already submitted
@@ -54,7 +55,11 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     in dJ is flagged by name for a look; it never decides.
   - **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
     or NC_DEV_SET), one stage, ranked by the score on each chip: FAST LOOP BETTER or WORSE,
-    for ranking ideas only, never an adoption (12 clips accept half of all null changes).
+    for ranking ideas only, never an adoption (12 clips accept half of all null changes). By
+    default its CPU is callgrind instructions, not time (owner, 2026-12-02): every job coded
+    untimed and each clip's middle-rung pair counted, on this PC's general cores, never the
+    timing cores (localscreen.py `fastloop`), ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR.
+    `--timed-fast-loop` times it instead (with `--local` on the timing cores, else the chips).
   - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
     scoring and decision with one series, `pc`, in place of the chips: every encode timed on
     this PC's reserved timing cores, a matched subset's callgrind instruction counts checking
@@ -139,6 +144,12 @@ MEASURED_ARMS = 8
 #: A local adoption screen's expected wall per arm (validation, 2026-12-01: see
 #: docs/PROCEDURES.md "Local screen"); the arms of one call share the two timing CPUs in turn.
 LOCAL_MINUTES = 25.0
+#: The instruction fast loop's expected wall (2026-12-02: H.264 medium, a 720p 150-frame encode
+#: takes 1 s and 40 s under callgrind; the five 600-frame pairs bound the wall at about 3 min,
+#: eight processes at once; slower rungs scale with their encode time).
+INSTRUCTION_FAST_LOOP_MINUTES = 10.0
+#: The run's CPU measure (`write_arm`): the instruction fast loop's.
+CPU_INSTRUCTIONS = "instructions"
 LOCAL_JUSTIFY = ("the sized sequential screen is the adoption rule; local mode costs no money "
                  "and times on the PC's two reserved cores")
 SEQUENTIAL_JUSTIFY = ("the sized sequential screen is the adoption rule (owner, 2026-11-29; "
@@ -158,6 +169,8 @@ DRIVER_MEMORY = "2G"
 IMPROVES, DOES_NOT, NO_VERDICT = adoption.IMPROVES, adoption.DOES_NOT, adoption.NO_VERDICT
 #: The fast loop's rankings: never an adoption verdict.
 FAST_BETTER, FAST_WORSE = "FAST LOOP BETTER (ranking only)", "FAST LOOP WORSE (ranking only)"
+FAST_BETTER_INSTR = "FAST LOOP BETTER (ranking only; CPU = instructions)"
+FAST_WORSE_INSTR = "FAST LOOP WORSE (ranking only; CPU = instructions)"
 #: The per-chip interval's statistics: the benchmark report's bootstrap (shown, not decisive).
 BOOTSTRAP_RESAMPLES, INTERVAL, BOOTSTRAP_SEED = (report.BOOTSTRAP_RESAMPLES, report.INTERVAL,
                                                  report.BOOTSTRAP_SEED)
@@ -612,13 +625,21 @@ STAGE1_PASS = "STAGE 1 PASS"
 
 
 def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | None,
-              stage: dict | None = None) -> None:
+              stage: dict | None = None, cpu: str | None = None) -> None:
     """The run's arm; for an adoption screen also its `stage`: {"stage": 1 or 2, "seed",
-    "key_size", "unify", "families" (the whole draw's), "next" (stage 1: stage 2's clips)}."""
+    "key_size", "unify", "families" (the whole draw's), "next" (stage 1: stage 2's clips)};
+    for the instruction fast loop `cpu` CPU_INSTRUCTIONS."""
     (run / ARM_FILE).write_text(json.dumps({
         "codec": codec, "preset": arm.preset, "params": list(arm.params),
         "base_params": list(arm.base_params), "commit": commit, "base_commit": base_commit,
-        **({"sequential": stage} if stage else {})}, indent=1) + "\n")
+        **({"sequential": stage} if stage else {}), **({"cpu": cpu} if cpu else {})},
+        indent=1) + "\n")
+
+
+def by_instructions(run: Path) -> bool:
+    """Whether the run is an instruction fast loop's (its CPU from callgrind counts)."""
+    return (run / ARM_FILE).exists() and \
+        json.loads((run / ARM_FILE).read_text()).get("cpu") == CPU_INSTRUCTIONS
 
 
 def stage_of(runs: dict[str, Path]) -> dict | None:
@@ -797,7 +818,7 @@ def pool_settings(a) -> dict:
     """Where the screen's encodes run: the warm pools' options, or the local mode's."""
     if a.local:
         return {"local": True, "cpus": tuple(int(c) for c in a.timing_cpus.split(",")),
-                "workers": a.instruction_workers}
+                "workers": a.instruction_workers}  # None: each mode's default
     return {"boxes": a.pool_boxes, "idle_minutes": a.idle_minutes}
 
 
@@ -808,9 +829,17 @@ def measure_local(run: Path, decoder: Path, pool: dict) -> dict[str, str]:
     failures: dict[str, str] = {}
     log = run / "devscreen.log"
     localscreen.sweep()  # what killed screens left (their leases went with them)
+    if by_instructions(run):  # no timed encode, no timing lock (localscreen `fastloop`)
+        workers = pool["workers"] or localscreen.FAST_LOOP_WORKERS
+        if run_step(localscreen.fastloop_command(run, workers), log):
+            failures[LOCAL] = f"the instruction fast loop failed ({log})"
+        elif run_step(score_command(run, LOCAL), log, score_env(decoder)):
+            failures[LOCAL] = f"{SCORING_FAILED} ({log})"
+        return failures
+    workers = pool["workers"] or localscreen.INSTRUCTION_WORKERS
     counted: list[int] = []
     counting = threading.Thread(target=lambda: counted.append(run_step(
-        localscreen.instructions_command(run, pool["workers"], localscreen.SUBSET_CLIPS), log)))
+        localscreen.instructions_command(run, workers, localscreen.SUBSET_CLIPS), log)))
     counting.start()
     with localscreen.ClipStager(run) as stager:
         status = run_step(localscreen.encode_command(run, pool["cpus"]), log)
@@ -927,19 +956,23 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
 
 
 def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: float,
-            planned_clips: list[str], series: tuple[str, ...] = tuple(SERIES)) -> dict:
+            planned_clips: list[str], series: tuple[str, ...] = tuple(SERIES),
+            instructions: dict[str, dict[str, float | str]] | None = None) -> dict:
     """Each chip's figures over the planned clips (module doc), or what is missing (NO
     VERDICT), with the fast loop's ranking: FAST_BETTER when the score is below 0 on both
     chips. An adoption screen decides on these chips with `nceval.adoption` instead.
     `series_points`: {series: {job id: point}} from the benchmark report's loader; every
-    one of `series` (the chips, or the local mode's) must be there."""
+    one of `series` (the chips, or the local mode's) must be there. `instructions`: the
+    instruction fast loop's CPU term ({series: localscreen.instruction_cpu}) in place of the
+    encodes' times, ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR."""
     chips, missing = {}, {}
     for name in series:
         points = series_points.get(name)
         if not points:
             missing[name] = {"all": "no timed and scored points"}
             continue
-        quality, cpu = clip_quality(points, base, cand), clip_cpu(points, base, cand)
+        quality = clip_quality(points, base, cand)
+        cpu = instructions[name] if instructions else clip_cpu(points, base, cand)
         lacking = {}
         for clip in planned_clips:
             q, t = quality.get(clip, "no quality"), cpu.get(clip, "no CPU")
@@ -949,13 +982,26 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
             missing[name] = lacking
             continue
         chips[name] = chip_score(quality, cpu, planned_clips, k)
+    better, worse = (FAST_BETTER_INSTR, FAST_WORSE_INSTR) if instructions else \
+        (FAST_BETTER, FAST_WORSE)
     if missing:
         decision = NO_VERDICT
     elif all(c["score"] < 0 for c in chips.values()):
-        decision = FAST_BETTER
+        decision = better
     else:
-        decision = FAST_WORSE
-    return {"verdict": decision, "k": k, "chips": chips, "missing": missing}
+        decision = worse
+    out = {"verdict": decision, "k": k, "chips": chips, "missing": missing}
+    if instructions:
+        out["cpu_measure"] = CPU_INSTRUCTIONS
+    return out
+
+
+def instruction_terms(runs: dict[str, Path], points: dict[str, dict]) -> dict | None:
+    """The instruction fast loop's CPU term for `verdict`, or None for a timed run."""
+    run = runs.get(LOCAL)
+    if run is None or not by_instructions(run):
+        return None
+    return {LOCAL: localscreen.instruction_cpu(run, points.get(LOCAL, {}))}
 
 
 def load_points(run: Path) -> dict[str, dict]:
@@ -979,6 +1025,10 @@ def describe(result: dict) -> str:
     rule = ("adoption rule: the 95 % upper bound of the chip-averaged score below the "
             "allowance, each chip's mean too" if "draw" in result else
             "fast loop: ranking only, never an adoption")
+    instructions = result.get("cpu_measure") == CPU_INSTRUCTIONS
+    if instructions:
+        rule += ("; CPU = callgrind instructions of each clip's middle-rung pair, not time: "
+                 "never an adoption verdict")
     lines = [f"{result['codec']}@{result['preset']} {' '.join(result['params'])}"
              + (f" on {' '.join(result['base_params'])}" if result["base_params"] else "")
              + f": {result['verdict']} (k = {result['k']:.3f}; score = dJ + k dCPU; {rule})"]
@@ -991,7 +1041,8 @@ def describe(result: dict) -> str:
     if result.get("local_cpu"):
         lines.append(f"  local CPU check: {result['local_cpu']['reason']}")
     for series, chip in result["chips"].items():
-        lines.append(f"  {series}: dJ {chip['dj_pct']:+.2f}%  dCPU {chip['dcpu_pct']:+.2f}%  "
+        cpu = "dCPU (instructions)" if instructions else "dCPU"
+        lines.append(f"  {series}: dJ {chip['dj_pct']:+.2f}%  {cpu} {chip['dcpu_pct']:+.2f}%  "
                      f"score {chip['score']:+.2f} [{chip['score_low']:+.2f}, "
                      f"{chip['score_high']:+.2f}] over {chip['clips']} clips")
     for series, lacking in result["missing"].items():
@@ -1066,7 +1117,8 @@ def gather(a, arm: Arm, runs: dict[str, Path], builds: dict[str, Path], pool: di
     failures = measure(runs, builds["x86_64"], pool)
     base = f"nanocodec-{a.codec}@{arm.preset}"
     points = {s: load_points(r) for s, r in runs.items()}
-    first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs))
+    first = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs),
+                    instruction_terms(runs, points))
     # a chip whose scoring failed lacks scores, not encodes: never coded again (2026-11-29: a
     # killed scoring pass re-encoded all 368 jobs of a chip), and its streams stay to be scored
     unscored = rescorable(failures)
@@ -1099,9 +1151,11 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
-    result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs))
+    instructions = instruction_terms(runs, points)
+    result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs),
+                     instructions)
     result["retried"] = retried
-    if LOCAL in runs:
+    if LOCAL in runs and not instructions:  # the instruction fast loop has no times to check
         local_check(result, [runs[LOCAL]], points)
     return arm_result(a, arm, commit, runs, result, k, k_source, failures, started)
 
@@ -1235,7 +1289,8 @@ def submit_arm(a, arm: Arm, commit: str, name: str, jobs: list[dict], builds: di
         base = (a.base_commit_canonical, a.base_builds[machine]) if a.base_builds else None
         chip = chip_jobs(jobs, name, commit, builds[machine], base)
         runs[series] = make_run(name, series, chip)
-        write_arm(runs[series], a.codec, arm, commit, a.base_commit_canonical, stage)
+        write_arm(runs[series], a.codec, arm, commit, a.base_commit_canonical, stage,
+                  CPU_INSTRUCTIONS if getattr(a, "instruction_fast_loop", False) else None)
         if not a.dry_run and series != LOCAL:  # the local run is coded by `measure_local`
             devpool.stage(series, builds[machine], X264[machine], clip_files)
             devpool.submit(series, runs[series], chip)
@@ -1272,13 +1327,23 @@ def screen(a) -> dict:
     arms = arms_of(a)
     for arm in arms:  # before any box or build: a rung without a front slope is refused
         front_k.resolve(a.codec, arm.preset, a.k)
+    a.instruction_fast_loop = instruction_fast_loop(a)
+    if a.instruction_fast_loop:
+        a.local = True  # this PC's general cores: no box, no spend
     clips, stage = screen_clips(a)
     planned = {arm: screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
                                 clips) for arm in arms}
     encodes = sum(len(j) for j in planned.values())
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
     series = series_for(a.local)
-    if a.local:
+    if a.instruction_fast_loop:
+        launch.gate(f"local fast loop {a.codec} (CPU = callgrind instructions, ranking only): "
+                    f"{len(arms)} arm(s), {encodes} untimed encodes of {len(clips)} clips and "
+                    f"each clip's middle-rung pair counted, on up to "
+                    f"{a.instruction_workers or localscreen.FAST_LOOP_WORKERS} general cores "
+                    f"(never the timing cores), scored on this PC's GPU",
+                    INSTRUCTION_FAST_LOOP_MINUTES * len(arms), 0.0, a.justify)
+    elif a.local:
         launch.gate(f"local {'adoption screen' if stage else 'fast loop'} {a.codec}: "
                     f"{len(arms)} arm(s), {encodes} encodes in stage 1 of {len(clips)} clips"
                     + (f", up to {len(stage['next'])} more clips each in stage 2" if stage else "")
@@ -1329,6 +1394,14 @@ def screen(a) -> dict:
             "wall_seconds": wall, "arms": results, "ladders": ladders}
 
 
+def instruction_fast_loop(a) -> bool:
+    """Whether the call is the instruction fast loop: `--fast-loop` without
+    `--timed-fast-loop` (owner, 2026-12-02: the default)."""
+    if a.timed_fast_loop and not a.fast_loop:
+        raise SystemExit("--timed-fast-loop is a fast loop's option: give --fast-loop too")
+    return a.fast_loop and not a.timed_fast_loop
+
+
 def ladder_choices(results: list[dict]) -> list[dict]:
     """For each change judged at two or more rungs, whether its passing rungs are monotone
     along the ladder and, if not, the nearest monotone assignment and its summed score loss
@@ -1340,7 +1413,7 @@ def ladder_choices(results: list[dict]) -> list[dict]:
             continue
         by_change.setdefault(tuple(result["params"]), []).append(preset_monotone.RungResult(
             result["preset"], max(c["score"] for c in chips.values()),
-            result["verdict"] in (IMPROVES, FAST_BETTER),
+            result["verdict"] in (IMPROVES, FAST_BETTER, FAST_BETTER_INSTR),
             sum(c["dcpu_pct"] for c in chips.values()) / len(chips)))
     out = []
     for params, rungs in by_change.items():
@@ -1387,7 +1460,12 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                    help="leave out every family this earlier screen coded: a fresh "
                         "confirmation (a bundle, a day's net progress); repeatable")
     p.add_argument("--fast-loop", action="store_true",
-                   help="the fixed 12-clip DEV set, one stage: a ranking, never an adoption")
+                   help="the fixed 12-clip DEV set, one stage: a ranking, never an adoption; "
+                        "its CPU is callgrind instructions on this PC's general cores (no timed "
+                        "encode, no timing-core lock) unless --timed-fast-loop")
+    p.add_argument("--timed-fast-loop", action="store_true",
+                   help="--fast-loop with timed encodes: on the PC's timing cores with --local, "
+                        "else on the paid chips")
     p.add_argument("--json", type=Path, help="write the result here")
     p.add_argument("--record", action="store_true",
                    help="write each arm's lever-ledger row as it is judged (nceval.quick)")
@@ -1408,8 +1486,11 @@ def add_local_arguments(p: argparse.ArgumentParser) -> None:
                         "owner, 2026-12-01: shared, non-SIMD changes)")
     p.add_argument("--timing-cpus", default=",".join(map(str, localscreen.TIMING_CPUS)),
                    help="--local: the timing CPUs, one encode at a time on each")
-    p.add_argument("--instruction-workers", type=int, default=localscreen.INSTRUCTION_WORKERS,
-                   help="--local: callgrind processes at once for the matched subset")
+    p.add_argument("--instruction-workers", type=int, default=None,
+                   help="callgrind processes at once: --local's matched subset (default "
+                        f"{localscreen.INSTRUCTION_WORKERS}), or the instruction fast loop's "
+                        f"counts and encodes (default {localscreen.FAST_LOOP_WORKERS}, never on "
+                        "a timing core)")
 
 
 def main(argv: list[str] | None = None) -> None:

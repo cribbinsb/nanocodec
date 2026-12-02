@@ -1196,8 +1196,10 @@ the methodology so it's reliable"; docs/analysis/screen-reliability-2026-11-29.m
 a small configuration, and is the one adoption path:
 
 ```sh
-# 1. ideas, ranked fast (12 fixed clips, one stage: never an adoption)
-python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --fast-loop
+# 1. ideas, ranked fast (12 fixed clips, one stage: never an adoption; CPU = instructions,
+#    free, on the PC's general cores: no timing-core queue)
+python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --fast-loop \
+    [--instruction-workers 8] [--timed-fast-loop [--local]]
 # 2. adoption: the day's draw, 16 clips then 48 more (--key-size for a key-frame-size change)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--key-size] \
@@ -1331,6 +1333,23 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   `devscreen.py select`; or NC_DEV_SET), one stage, FAST LOOP BETTER / WORSE by the score on
   each chip: for ranking ideas in minutes, never an adoption (its rows are level
   `devscreen-fastloop`).
+  - **CPU = instructions, by default (owner, 2026-12-02: about six agents' fast loops queued
+    30+ min behind each other and the adoption screens on the two timing cores).** A ranking
+    needs no timing, so a fast loop is free and local and takes no timing core: every job is
+    coded once, untimed, for quality (scored on the GPU as before), and every clip's
+    middle-rung pair (base and candidate, the 600-frame job on a long clip) is counted by
+    callgrind; the clip's dCPU is the pair's instruction log ratio, and the score is dJ +
+    k dInstr. `--instruction-workers N` processes (default 8) run at once on the CCD away from
+    the timing cores, never on CPUs 14, 15, 30 or 31 and never under `host-timed.sh`'s lock
+    (`localscreen.py fastloop`). A count whose stream is not the coded one leaves its clip
+    without CPU (NO VERDICT). The verdict reads `FAST LOOP BETTER / WORSE (ranking only; CPU =
+    instructions)`, the printout says "CPU = callgrind instructions ... not time", and the rows
+    are level `devscreen-local-fastloop-instr` with that in `x86_how`: never an adoption
+    verdict, nor a speed figure to quote. Size: H.264 medium, 12 clips, about 3-5 min (a 720p
+    150-frame encode runs ~40x slower under callgrind; the five 600-frame pairs bound the
+    wall); slower rungs scale with their encode time.
+  - `--timed-fast-loop` keeps the timed fast loop: with `--local` on the timing cores (rows
+    `devscreen-local-fastloop`), without it on the paid chips. Adoption screens are unchanged.
 - **Ledger:** one row per arm (level `devscreen`, draw `adoption:<seed>`, quality and both
   chips' CPU, the flags as guards).
 - **Local screen (`--local`; owner, 2026-12-01: "Do you really need full [timing] of BOTH
