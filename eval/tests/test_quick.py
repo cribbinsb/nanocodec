@@ -70,6 +70,62 @@ def test_a_clip_without_quality_gives_no_verdict():
     assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
 
 
+#: vc1k_android_indoor_slowmotion_darklight, H.264 veryfast (2026-12-02): the BASE's MS-SSIM
+#: and PSNR do not rise with rate (300 -> 1200 kbps) while its VMAF does; the candidate matches.
+FLAT_MS_SSIM = (0.98546, 0.98526, 0.98526, 0.98539)
+
+
+def flat_base(points: dict, clip: str) -> dict:
+    """`points` with both arms' MS-SSIM and PSNR flat on `clip` (the base's curves refused)."""
+    out = {}
+    for pid, p in points.items():
+        if p["input"] == clip:
+            i = RUNGS.index(p["rung"])
+            pooled = {**p["pooled"], "ms_ssim": FLAT_MS_SSIM[i] + (0.0001 if CAND in pid else 0),
+                      "psnr_y": 38.0, "psnr_u": 43.0, "psnr_v": 43.0}
+            p = {**p, "pooled": pooled}
+        out[pid] = p
+    return out
+
+
+def test_a_clip_the_base_curve_refuses_leaves_the_view_without_voiding_the_screen():
+    """V14 as the benchmark's report has it: the base is the anchor, so a clip whose BASE curve
+    breaks the rules is out of view for both arms, recorded, and the screen judges the rest."""
+    clips = [f"c{i:02d}" for i in range(12)]
+    points = flat_base(series(clips, gain_db=0.5), "c03")
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, clips)
+    assert result["verdict"] == devscreen.FAST_BETTER and not result["missing"]
+    assert all(chip["clips"] == 11 and "c03" not in chip["per_clip"]
+               for chip in result["chips"].values())
+    view = result["out_of_view"]
+    assert (view["clips"], view["planned"]) == (1, 12)
+    assert view["clip_metrics"] == {"psnr_yuv": 1, "ms_ssim": 1}
+    assert set(next(iter(view["why"]["c03"].values()))) == {"psnr_yuv", "ms_ssim"}
+    assert "out of view" in devscreen.describe({**result, "codec": "h264", "preset": "veryfast",
+                                                "params": [], "base_params": []})
+    json.dumps(result)  # recorded in the result JSON as it stands
+
+
+def test_too_much_of_the_draw_out_of_view_gives_no_verdict_with_the_reason():
+    points = flat_base(series(CLIPS, gain_db=0.5), "b")
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT
+    assert "1 of 3 clips out of view" in result["missing"][devscreen.DRAW]["out of view"]
+    assert set(result["chips"]) == {"c8i", "c8g"}  # the figures still shown beside it
+
+
+def test_a_candidate_curve_the_rules_refuse_is_still_missing():
+    """Only the base's (the anchor's) curve takes a clip out of view; the candidate's own
+    refusal is a finding about the candidate."""
+    points = {pid: p for pid, p in series(CLIPS, gain_db=0.5).items()}
+    for pid, p in points.items():
+        if p["input"] == "b" and p["family"] == CAND:
+            points[pid] = {**p, "pooled": {**p["pooled"], "ms_ssim": 0.9}}
+    result = devscreen.verdict({"c8i": points, "c8g": points}, BASE, CAND, 0.4, CLIPS)
+    assert result["verdict"] == devscreen.NO_VERDICT and "b" in result["missing"]["c8i"]
+    assert result["out_of_view"]["clips"] == 0
+
+
 def test_the_verdict_charges_k_times_the_cpu_of_the_same_encodes():
     better = series(CLIPS, gain_db=0.5, cpu_ratio=1.01)
     result = devscreen.verdict({"c8i": better, "c8g": better}, BASE, CAND, 0.4, CLIPS)

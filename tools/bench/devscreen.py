@@ -989,18 +989,37 @@ def measure(runs: dict[str, Path], decoder: Path, pool: dict) -> dict[str, str]:
 
 # --- the verdict ---------------------------------------------------------------------------
 
+#: The most of a draw the base's own curves may take out of view (`clip_quality`) before the
+#: screen gives NO VERDICT: beyond it the judged clips no longer stand for the draw's classes.
+MAX_OUT_OF_VIEW_FRACTION = 0.10
+#: `verdict`'s `missing` key for a failure of the whole draw (not of one chip): never retried.
+DRAW = "draw"
+
 def clip_quality(points: dict[str, dict], base: str, cand: str,
-                 judged_window: int | None = None) -> dict[str, float | str]:
-    """{clip: the candidate's BD-J log rate ratio against the base (the mean over its windows;
-    with `judged_window`, that window's alone), or why it has none}."""
+                 judged_window: int | None = None
+                 ) -> tuple[dict[str, float | str], dict[str, dict[str, dict[str, str]]]]:
+    """({clip: the candidate's BD-J log rate ratio against the base (the mean over its windows;
+    with `judged_window`, that window's alone), or why it has none},
+    {clip: {window: {metric: why}}} for the windows out of view).
+
+    The base is the anchor, so the benchmark's V14 rule applies (nceval.bdj.anchor_refusals): a
+    window whose BASE curve breaks the rules on any metric leaves the view for both arms, and
+    a clip all of whose windows left it is not judged (never counted as missing: the base's
+    own curve says nothing about the candidate, and coding it again would not change it)."""
     test, _ = report.curves(report.with_windows(points))
     per_window: dict[str, list[float]] = {}
     out: dict[str, float | str] = {}
+    out_of_view: dict[str, dict[str, dict[str, str]]] = {}
     for window in sorted(set(test.get(base, {})) | set(test.get(cand, {}))):
         if judged_window and not window.endswith(f"{report.WINDOW_SEP}{judged_window}"):
             continue
         clip = report.base_clip(window)
         b, c = test.get(base, {}).get(window, []), test.get(cand, {}).get(window, [])
+        refusals = bdj.anchor_refusals(report.bdj_curve(b), report.ENVELOPE, "base") \
+            if complete(b, c) else {}
+        if refusals:
+            out_of_view.setdefault(clip, {})[window] = refusals
+            continue
         try:
             if len(b) < bdj.MIN_POINTS or len(c) < bdj.MIN_POINTS:
                 raise report.CurveRefusal(f"{window}: {len(b)} base and {len(c)} candidate points")
@@ -1011,7 +1030,16 @@ def clip_quality(points: dict[str, dict], base: str, cand: str,
         per_window.setdefault(clip, []).append(math.log1p(float(np.mean(bds)) / 100))
     for clip, logs in per_window.items():
         out.setdefault(clip, float(np.mean(logs)))
-    return out
+    return out, {c: w for c, w in out_of_view.items() if c not in out}
+
+
+def complete(base: list[dict], cand: list[dict]) -> bool:
+    """Whether the base's curve on a window is whole: every rung the candidate coded, every
+    metric scored. Only a whole curve's refusal takes a window out of view; a short one is a
+    failed encode or score, missing (and retried) as before."""
+    curve = report.bdj_curve(base)
+    return len(base) >= max(bdj.MIN_POINTS, len(cand)) and all(
+        v is not None for _, values in curve for v in values.values())
 
 
 def clip_cpu(points: dict[str, dict], base: str, cand: str) -> dict[str, float | str]:
@@ -1070,23 +1098,32 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
     instruction fast loop's CPU term ({series: localscreen.instruction_cpu}) in place of the
     encodes' times, ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR. `window`: a long-window arm's
     one judged window."""
-    chips, missing = {}, {}
+    chips, missing, qualities, out_of_view = {}, {}, {}, {}
     for name in series:
         points = series_points.get(name)
         if not points:
             missing[name] = {"all": "no timed and scored points"}
             continue
-        quality = clip_quality(points, base, cand, window)
-        cpu = instructions[name] if instructions else clip_cpu(points, base, cand)
+        qualities[name], dropped = clip_quality(points, base, cand, window)
+        for clip, windows in dropped.items():
+            out_of_view.setdefault(clip, {}).update(windows)
+    # a clip out of view on one chip is out on every chip, so they score the same clips
+    judged = [c for c in planned_clips if c not in out_of_view]
+    view = out_of_view_record(out_of_view, planned_clips)
+    if view["fraction"] > MAX_OUT_OF_VIEW_FRACTION:
+        missing[DRAW] = {"out of view": view["reason"]}
+    for name, quality in qualities.items():
+        cpu = instructions[name] if instructions else clip_cpu(series_points[name], base, cand)
         lacking = {}
-        for clip in planned_clips:
+        for clip in judged:
             q, t = quality.get(clip, "no quality"), cpu.get(clip, "no CPU")
             if isinstance(q, str) or isinstance(t, str):
                 lacking[clip] = "; ".join(x for x in (q, t) if isinstance(x, str))
         if lacking:
             missing[name] = lacking
             continue
-        chips[name] = chip_score(quality, cpu, planned_clips, k)
+        if judged:
+            chips[name] = chip_score(quality, cpu, judged, k)
     better, worse = (FAST_BETTER_INSTR, FAST_WORSE_INSTR) if instructions else \
         (FAST_BETTER, FAST_WORSE)
     if missing:
@@ -1095,10 +1132,30 @@ def verdict(series_points: dict[str, dict[str, dict]], base: str, cand: str, k: 
         decision = better
     else:
         decision = worse
-    out = {"verdict": decision, "k": k, "chips": chips, "missing": missing}
+    out = {"verdict": decision, "k": k, "chips": chips, "missing": missing,
+           "out_of_view": view}
     if instructions:
         out["cpu_measure"] = CPU_INSTRUCTIONS
     return out
+
+
+def out_of_view_record(out_of_view: dict[str, dict[str, dict[str, str]]],
+                       planned_clips: list[str]) -> dict:
+    """The result JSON's record of the clips the base's curves took out of view: how many
+    clips and clip-metrics, each with its reason, and the fraction of the draw."""
+    clips = sorted(c for c in out_of_view if c in planned_clips)
+    metrics: dict[str, int] = {}
+    for clip in clips:
+        for refusals in out_of_view[clip].values():
+            for metric in refusals:
+                metrics[metric] = metrics.get(metric, 0) + 1
+    fraction = len(clips) / len(planned_clips) if planned_clips else 0.0
+    reason = (f"{len(clips)} of {len(planned_clips)} clips out of view ({100 * fraction:.0f} %, "
+              f"limit {100 * MAX_OUT_OF_VIEW_FRACTION:.0f} %): the base's curves break the "
+              f"rules there")
+    return {"clips": len(clips), "planned": len(planned_clips), "fraction": fraction,
+            "limit": MAX_OUT_OF_VIEW_FRACTION, "clip_metrics": metrics, "reason": reason,
+            "why": {c: out_of_view[c] for c in clips}}
 
 
 def instruction_terms(runs: dict[str, Path], points: dict[str, dict]) -> dict | None:
@@ -1157,6 +1214,12 @@ def describe(result: dict) -> str:
     for series, lacking in result["missing"].items():
         for clip, why in lacking.items():
             lines.append(f"  {series} {clip}: missing ({why})")
+    view = result.get("out_of_view")
+    if view and view["clips"]:
+        lines.append(f"  out of view: {view['reason']}; clip-metrics {view['clip_metrics']}")
+        for clip, windows in view["why"].items():
+            for name, refusals in windows.items():
+                lines.append(f"    {name}: {'; '.join(refusals.values())}")
     if result.get("key_report"):
         lines.append(longwindow.describe_key_report(result["key_report"]))
     return "\n".join(lines)
@@ -1233,7 +1296,7 @@ def gather(a, arm: Arm, runs: dict[str, Path], builds: dict[str, Path], pool: di
     # a chip whose scoring failed lacks scores, not encodes: never coded again (2026-11-29: a
     # killed scoring pass re-encoded all 368 jobs of a chip), and its streams stay to be scored
     unscored = rescorable(failures)
-    lacking = {s: why for s, why in first["missing"].items() if s not in unscored}
+    lacking = {s: why for s, why in first["missing"].items() if s in runs and s not in unscored}
     if lacking:
         points, retry_failures = retry_missing(runs, lacking, builds["x86_64"], pool)
         failures.update({f"{s} retry": why for s, why in retry_failures.items()})

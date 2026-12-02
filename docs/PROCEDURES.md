@@ -1327,6 +1327,20 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   - **Stage 2, 48 more:** **IMPROVES THE FRONT** only when the one-sided 95 % upper bound of
     the mean over all 64 (Student t) is below 0 and each chip's mean is below 0; else **DOES
     NOT IMPROVE**. **NO VERDICT** when any clip lacks quality or CPU on either chip.
+  - **Clips out of view (2026-12-02, the benchmark's V14 rule):** the base arm is the anchor.
+    When the BASE's curve on a clip window breaks section 9's rules on any metric (fewer than
+    `bdj.MIN_POINTS` rising points after the envelope, e.g. an MS-SSIM or PSNR that does not
+    rise with rate), the window leaves the view for both arms, exactly as the report's
+    `clip_table` drops a clip whose zero-line curve is malformed (one check,
+    `nceval.bdj.anchor_refusals`); a clip with no window left is not judged, never "missing",
+    and is not re-coded. The result JSON's `out_of_view` records the clips, the clip-metric
+    counts and each reason; the summary prints them. Over `MAX_OUT_OF_VIEW_FRACTION` (10 %)
+    of the draw out of view: NO VERDICT with that reason. Only a whole base curve (every
+    rung the candidate coded, every metric scored) counts; a short one is a failed encode,
+    missing and retried as before. A refusal of the CANDIDATE's curve is still missing (NO
+    VERDICT): it is a finding about the candidate. Whole-clip, not per-metric: BD-J stays the
+    equal-thirds mean everywhere (a per-metric re-weighting would change the benchmark's BD
+    rules, an owner decision).
   - **Key-frame-size changes** (`--key-size`, a change that makes key frames smaller): the
     owner's allowance, upper bound and chip means below +0.3.
   - **Unification moves** (`--unify`, owner 2026-11-30): a change whose purpose is one setting

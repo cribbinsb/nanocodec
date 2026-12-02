@@ -872,13 +872,13 @@ def clip_table(fam: dict[str, dict[str, list[dict]]],
     with its reason, and the clip stays for the others."""
     table = ClipTable([], {}, defaultdict(dict), defaultdict(dict), defaultdict(dict))
     for clip in sorted({c for f in fam.values() for c in f}):
-        try:
-            for family in sorted(set(ZERO_FAMILY.values())):
-                for metric in METRICS:
-                    bdj.rd_curve(bdj_curve(zero[family].get(clip, [])), metric, ENVELOPE, family)
+        refusals = [why for family in sorted(set(ZERO_FAMILY.values()))
+                    for why in bdj.anchor_refusals(bdj_curve(zero[family].get(clip, [])),
+                                                   ENVELOPE, family).values()]
+        if refusals:
+            table.out_of_view[clip] = "; ".join(refusals)
+        else:
             table.view.append(clip)
-        except bdj.CurveRefusal as refusal:
-            table.out_of_view[clip] = str(refusal)
     families = list(fam)
     rows = per_family(_family_rows, families, fam, zero, table.view)
     # filled in the serial order (family, then clip), so every later iteration is the same

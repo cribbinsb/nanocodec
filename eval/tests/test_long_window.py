@@ -90,8 +90,8 @@ def test_a_long_window_arm_is_judged_on_its_window_alone():
         q = 30.0 + 3 * i
         for p in (window_point(BASE, "c", rung, q, q), window_point(CAND, "c", rung, q - 1, q + 1)):
             points[p["id"]] = p
-    long_only = devscreen.clip_quality(points, BASE, CAND, 600)["c"]
-    both = devscreen.clip_quality(points, BASE, CAND)["c"]
+    long_only = devscreen.clip_quality(points, BASE, CAND, 600)[0]["c"]
+    both = devscreen.clip_quality(points, BASE, CAND)[0]["c"]
     assert long_only < 0 and long_only < both
 
 

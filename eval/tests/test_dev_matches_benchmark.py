@@ -118,3 +118,22 @@ def test_fixed_qp_ab_codes_the_benchmarks_quantizers():
         assert plan.quantizers("nanocodec", codec.value) == ours_points(codec)
     fixedqp_source = (Path(__file__).resolve().parents[1] / "nceval" / "fixedqp.py").read_text()
     assert "list(ours_points(codec))" in fixedqp_source
+
+
+def test_the_screen_and_the_report_take_the_same_clips_out_of_view():
+    """V14: a clip whose anchor curve breaks the rules leaves the view for every family. The
+    report's zero line and the screen's base arm are both judged by bdj.anchor_refusals."""
+    import inspect
+    import sys
+    from nceval import bdj
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import devscreen
+    import report
+    flat = [(r, {"psnr_yuv": 38.0, "vmaf_v1": v, "ms_ssim": m}) for r, v, m in
+            zip((300, 500, 800, 1200), (70, 73, 76, 78), (0.98546, 0.98526, 0.98526, 0.98539))]
+    assert set(bdj.anchor_refusals(flat)) == {"psnr_yuv", "ms_ssim"}
+    rising = [(r, {"psnr_yuv": 30 + i, "vmaf_v1": 70 + i, "ms_ssim": 0.95 + i / 100})
+              for i, r in enumerate((300, 500, 800, 1200))]
+    assert bdj.anchor_refusals(rising) == {}
+    for module in (report, devscreen):
+        assert "anchor_refusals" in inspect.getsource(module)

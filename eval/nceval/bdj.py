@@ -110,6 +110,22 @@ def rd_curve(curve: Curve, metric: str, use_envelope: bool = True,
     return rates, quality
 
 
+def anchor_refusals(anchor: Curve, use_envelope: bool = True,
+                    label: str = "anchor") -> dict[str, str]:
+    """{metric: why} for each metric whose ANCHOR curve breaks the rules on a clip (empty when
+    all are well formed). Section 9, V14 (BP-3.2): such a clip leaves the view for every
+    family, anchor and tests alike, counted with this reason; no family's figure is withheld
+    for it. One definition for the benchmark's report (report.clip_table) and the dev screens
+    (devscreen.verdict, where the base arm is the anchor)."""
+    refusals = {}
+    for metric in METRICS:
+        try:
+            rd_curve(anchor, metric, use_envelope, label)
+        except CurveRefusal as why:
+            refusals[metric] = str(why)
+    return refusals
+
+
 def bd(test: Curve, anchor: Curve, metric: str, use_envelope: bool = True) -> BdResult:
     """BD-rate (%) of `test` against `anchor` on `metric` over the quality range they share,
     with that range's fraction of the smaller curve's span. Raises CurveRefusal for a curve
