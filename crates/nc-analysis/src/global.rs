@@ -44,8 +44,6 @@ pub struct GlobalMotion {
     pub ty: f32,
     /// Zoom: displacement per sample of distance from the centre.
     pub zoom: f32,
-    /// Fraction of the trusted blocks the final fit explains (0 if no model).
-    pub inlier_fraction: f32,
     centre_x: f32,
     centre_y: f32,
 }
@@ -56,7 +54,6 @@ impl GlobalMotion {
         tx: 0.0,
         ty: 0.0,
         zoom: 0.0,
-        inlier_fraction: 0.0,
         centre_x: 0.0,
         centre_y: 0.0,
     };
@@ -157,7 +154,6 @@ pub fn fit(
         tx: tx as f32,
         ty: ty as f32,
         zoom: zoom as f32,
-        inlier_fraction: points.len() as f32 / trusted as f32,
         centre_x: centre_x as f32,
         centre_y: centre_y as f32,
     }

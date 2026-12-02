@@ -11,7 +11,6 @@ use super::{
     Analyzer, ReferencePictures, SeedView, SourceFrame, Stage, StageTimer,
     frame_motion::motion_inputs, replicate_edges, timed,
 };
-use crate::effort::MotionEffort;
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::Pyramid;
@@ -246,7 +245,6 @@ type Reference<'a> = (Option<&'a Picture>, Option<&'a ReferenceError>);
 pub(super) struct RowMotion<'a> {
     pub(super) seeds: Option<SeedView<'a>>,
     pub(super) noise_sigma: f32,
-    pub(super) effort: MotionEffort,
     /// The frame's fields, once searched.
     pub(super) fields: Option<MotionFields>,
 }
@@ -295,7 +293,7 @@ impl RowMotion<'_> {
                 (self.seeds, None),
                 (config, self.noise_sigma),
             );
-            search.search_row(dsp, &inputs, &mut self.effort);
+            search.search_row(dsp, &inputs);
         }
         self.fields = Some(search.finish());
     }

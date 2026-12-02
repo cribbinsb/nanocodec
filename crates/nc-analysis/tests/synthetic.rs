@@ -101,10 +101,9 @@ fn finds_exact_integer_translations() {
 }
 
 #[test]
-fn lighter_search_still_finds_small_translations_with_fewer_positions() {
+fn lighter_search_still_finds_small_translations() {
     let first = picture(detailed);
     let second = picture(|x, y| detailed(x + 5.0, y - 3.0));
-    let full = analyze_pair(&first, &second);
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
     // A narrower window still bridges the half-resolution refinement's
     // last sample; without level 1 a quarter-resolution vector (steps of
@@ -119,8 +118,6 @@ fn lighter_search_still_finds_small_translations_with_fewer_positions() {
     let light = analyzer.analyze(&second).clone();
     let fraction = exact_fraction(&light, Mv::new(5, -3));
     assert!(fraction > 0.99, "light search: only {fraction:.3} exact");
-    let positions = |a: &FrameAnalysis| a.motion.as_ref().unwrap().effort.full_pel.positions;
-    assert!(positions(&light) < positions(&full));
 }
 
 /// Analyse `frames` in order and return the last frame's analysis.
@@ -196,7 +193,6 @@ fn global_motion_recovers_a_pan() {
     assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
     assert!(global.zoom.abs() < 0.005, "{global:?}");
-    assert!(global.inlier_fraction > 0.5, "{global:?}");
 }
 
 #[test]
@@ -209,7 +205,6 @@ fn global_motion_recovers_pan_and_zoom() {
     assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.zoom) - zoom).abs() < 0.005, "{global:?}");
-    assert!(global.inlier_fraction > 0.5, "{global:?}");
 }
 
 #[test]
@@ -351,25 +346,6 @@ fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
     let motion = analysis.motion.as_ref().unwrap();
     for stats in motion.sb.cells() {
         assert!((stats.one_position_gate - 1.5 * configured).abs() < 1e-6);
-    }
-}
-
-#[test]
-fn an_hme_seed_past_the_search_reach_is_held_within_it() {
-    // A seed rescaled past the HME's reach (a larger layer, a longer distance) centres the
-    // window at the reach, not past the full-pel limit where every position clamps to one.
-    use nc_analysis::{FrameLink, Grid, NoTimer};
-    let first = picture(detailed);
-    let second = picture(|x, y| detailed(x + 12.0, y + 4.0));
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer.analyze(&first);
-    analyzer.write_next(&second);
-    let seeds = Grid::filled(WIDTH.div_ceil(64), HEIGHT.div_ceil(64), Mv::new(400, -400));
-    let analysis =
-        analyzer.analyze_written_spatial(FrameLink::PREVIOUS, Some(&seeds), true, &mut NoTimer);
-    let motion = analysis.motion.as_ref().expect("an inter frame");
-    for centre in motion.hme.cells() {
-        assert!(centre.x.abs() <= 128 && centre.y.abs() <= 128, "{centre:?}");
     }
 }
 

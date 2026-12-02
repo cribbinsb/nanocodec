@@ -3,7 +3,6 @@
 //! also holds the reference's coding error, which [`SceneBlocks`] and the
 //! frame sample take out. Split from `analyzer.rs`, which produces them.
 
-use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbStats};
@@ -17,16 +16,15 @@ pub struct MotionAnalysis {
     /// Per-superblock statistics (zz SAD, search path, `me_dist`, 8x8 cost
     /// variance).
     pub sb: Grid<SbStats>,
-    /// Per-superblock HME vector (luma samples).
-    pub hme: Grid<Mv>,
+    /// Per-superblock HME vector (luma samples): the next frame's search seed,
+    /// read only inside this crate.
+    pub(crate) hme: Grid<Mv>,
     /// 8x8 field (vectors in luma samples).
     pub fine: Grid<MotionBlock>,
     /// 16x16, 32x32 and 64x64 fields.
     pub aggregated: [AggregatedField; 3],
     /// Camera motion model.
     pub global: GlobalMotion,
-    /// How much searching this frame took.
-    pub effort: MotionEffort,
     /// The superblock rows the frame-level values below read.
     pub sample: RowSample,
     /// The coding error the reference is expected to carry, SAD per pixel

@@ -30,7 +30,6 @@
 use nc_common::PlaneView;
 
 use super::{AT_32, FINE_LIMIT, SB, SbBest, SbSearchContext};
-use crate::effort::MotionEffort;
 use crate::mv::Mv;
 
 /// Quadrant edge, luma samples.
@@ -56,7 +55,7 @@ impl SbSearchContext<'_, '_> {
     /// config's `quadrant_min_sad_per_pixel`, searched on its own around
     /// `centre`, less those the window around `centre` or `tried` already
     /// measured. Off without `hme_level1`, which keeps the half level's
-    /// border. Returns the positions evaluated.
+    /// border.
     pub(super) fn quadrant_search(
         &self,
         src: &PlaneView<'_>,
@@ -64,12 +63,11 @@ impl SbSearchContext<'_, '_> {
         visible: &[u16; 64],
         best: &mut SbBest,
         tried: &[Mv],
-        effort: &mut MotionEffort,
-    ) -> u32 {
+    ) {
         let config = self.inputs.config;
         let min_sad_per_pixel = config.quadrant_min_sad_per_pixel;
         if !config.hme_level1 || !min_sad_per_pixel.is_finite() {
-            return 0;
+            return;
         }
         let (width, height) = self.inputs.size;
         let mut more = [Mv::ZERO; QUADRANTS];
@@ -85,7 +83,6 @@ impl SbSearchContext<'_, '_> {
             if !inside || per_pixel < min_sad_per_pixel {
                 continue;
             }
-            effort.quadrant.add_block((ROW_POSITIONS * ROWS) as u32);
             let mv = self
                 .quadrant_vector((x / 2, y / 2), centre)
                 .clamped(FINE_LIMIT);
@@ -98,7 +95,6 @@ impl SbSearchContext<'_, '_> {
             }
         }
         self.evaluate_positions(src, &more[..count], visible, best);
-        count as u32
     }
 
     /// The best vector (luma samples) of the quadrant whose half-resolution

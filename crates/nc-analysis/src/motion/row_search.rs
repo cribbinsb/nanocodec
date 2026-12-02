@@ -9,7 +9,6 @@ use nc_dsp::Dsp;
 use super::{
     Fields, Level, MotionFields, MotionInputs, SB, SbSearchContext, SbStats, level1_enabled,
 };
-use crate::effort::MotionEffort;
 use crate::grid::Grid;
 use crate::mv::Mv;
 
@@ -51,7 +50,7 @@ impl RowSearch {
 
     /// Search the next SB row. `inputs` must hold this frame's pre-analysis
     /// and current levels for the rows up to it.
-    pub fn search_row(&mut self, dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) {
+    pub fn search_row(&mut self, dsp: &Dsp, inputs: &MotionInputs<'_>) {
         let sb_row = self.next_row;
         let sb_cols = self.sb_stats.cols();
         let full = Level::new(inputs.cur, inputs.prev);
@@ -77,7 +76,7 @@ impl RowSearch {
                     })
                 }),
             };
-            let (stats, centre, grid_best) = sb.run(effort);
+            let (stats, centre, grid_best) = sb.run();
             if sb_col + 1 < sb_cols {
                 full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
             }
@@ -108,10 +107,10 @@ impl RowSearch {
 
 /// Search every SB of the frame.
 #[must_use]
-pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
+pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>) -> MotionFields {
     let mut rows = RowSearch::new(inputs.size.0, inputs.size.1, level1_enabled(inputs));
     while !rows.is_done() {
-        rows.search_row(dsp, inputs, effort);
+        rows.search_row(dsp, inputs);
     }
     rows.finish()
 }
@@ -122,7 +121,6 @@ pub fn search_fetch(
     dsp: &Dsp,
     cur: &mut SourceFetch<'_>,
     inputs: &MotionInputs<'_>,
-    effort: &mut MotionEffort,
 ) -> MotionFields {
     let (width, height) = inputs.size;
     let coded = (width.next_multiple_of(SB), height.next_multiple_of(SB));
@@ -135,7 +133,7 @@ pub fn search_fetch(
             cur: SourcePlane::from_area(luma, (0, y0), coded.0, coded.1),
             ..*inputs
         };
-        rows.search_row(dsp, &row_inputs, effort);
+        rows.search_row(dsp, &row_inputs);
         sb_row += 1;
     }
     rows.finish()

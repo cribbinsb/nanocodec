@@ -7,7 +7,6 @@ use nc_common::{Picture, PlaneIndex, Source, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
 use super::{SeedView, SourceFrame, Stage, StageTimer, timed};
-use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{self, MotionInputs, SB, SearchConfig};
@@ -29,9 +28,8 @@ pub(super) fn search_frame_motion(
     (seeds, external_hme): (Option<SeedView<'_>>, Option<&Grid<Mv>>),
     (config, noise_sigma): (SearchConfig, f32),
     timer: &mut impl StageTimer,
-) -> (motion::MotionFields, MotionEffort) {
-    let mut effort = MotionEffort::default();
-    let fields = timed(timer, Stage::Motion, || {
+) -> motion::MotionFields {
+    timed(timer, Stage::Motion, || {
         if let Some(fetch) = cur_fetch {
             // `search_fetch` replaces `cur` with each SB row's fetch: the
             // analyzer's own buffer (not written for this input) is never read.
@@ -48,7 +46,7 @@ pub(super) fn search_frame_motion(
                 (seeds, external_hme),
                 (config, noise_sigma),
             );
-            motion::search_fetch(dsp, fetch, &inputs, &mut effort)
+            motion::search_fetch(dsp, fetch, &inputs)
         } else {
             let coded = (size.0.next_multiple_of(SB), size.1.next_multiple_of(SB));
             let source = Source::from_bordered_picture(&cur.picture, coded);
@@ -59,10 +57,9 @@ pub(super) fn search_frame_motion(
                 (seeds, external_hme),
                 (config, noise_sigma),
             );
-            motion::search(dsp, &inputs, &mut effort)
+            motion::search(dsp, &inputs)
         }
-    });
-    (fields, effort)
+    })
 }
 
 /// What the motion search of `cur` against `reference` reads.

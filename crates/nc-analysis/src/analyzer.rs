@@ -24,7 +24,6 @@ use nc_common::{Picture, PlaneIndex, Result, SourceFetch};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 
-use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
@@ -41,6 +40,8 @@ use crate::still::{StillConfig, StillMap, StillTracker};
 
 mod frame_motion;
 mod pre_rows;
+#[cfg(test)]
+mod tests;
 use frame_motion::search_frame_motion;
 use pre_rows::{PendingPre, PreState, RowMotion};
 
@@ -1191,10 +1192,9 @@ impl Analyzer {
             .pending
             .as_ref()
             .is_some_and(|p| p.reference_slot == slot && matches!(p.state, PreState::Done(_)));
-        (!pre_measured && !self.search.reads_frame_preanalysis()).then(|| RowMotion {
+        (!pre_measured && !self.search.reads_frame_preanalysis()).then_some(RowMotion {
             seeds,
             noise_sigma,
-            effort: MotionEffort::default(),
             fields: None,
         })
     }
@@ -1256,10 +1256,10 @@ impl Analyzer {
             None => self.slots[slot].map(|i| (&self.frames[i].picture, &self.frames[i].pyramid)),
         };
         let repeat = self.repeat_of(&pre, last.as_ref());
-        let searched = row_motion.and_then(|r| r.fields.map(|fields| (fields, r.effort)));
+        let searched = row_motion.and_then(|r| r.fields);
         let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
             let dsp = &self.dsp;
-            let (fields, effort) = searched.unwrap_or_else(|| {
+            let fields = searched.unwrap_or_else(|| {
                 search_frame_motion(
                     dsp,
                     cur_fetch,
@@ -1286,7 +1286,6 @@ impl Analyzer {
                 fine: fields.field_8x8,
                 aggregated: fields.aggregated,
                 global,
-                effort,
                 sample: self.frame_sample,
                 reference_error: self.motion_reference_error(),
             }

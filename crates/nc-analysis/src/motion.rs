@@ -50,7 +50,6 @@ use nc_dsp::{
     prefetch_block,
 };
 
-use crate::effort::MotionEffort;
 use crate::gate_net::{GateEvidence, GateInputs, GateNetConfig};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
@@ -746,7 +745,7 @@ impl SbSearchContext<'_, '_> {
     }
 
     /// Search the SB: its statistics, HME centre and per-block bests.
-    fn run(&self, effort: &mut MotionEffort) -> (SbStats, Mv, SbBest) {
+    fn run(&self) -> (SbStats, Mv, SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let src = self.full.source(x, y, SB);
         let size = BlockSize::new(SB, SB).expect("64x64 is valid");
@@ -812,16 +811,15 @@ impl SbSearchContext<'_, '_> {
         } else if gated < gates.skip_hme_per_pixel {
             (SbSearch::WindowAtZero, Mv::ZERO)
         } else {
-            (SbSearch::Hierarchical, self.hme_or_seed(effort))
+            (SbSearch::Hierarchical, self.hme_or_seed())
         };
-        effort.record_sb(search);
 
         let best = match search {
             // One grid at zero: the SADs of the still blocks.
             SbSearch::Static | SbSearch::OnePosition => {
                 zero_grid.unwrap_or_else(|| self.zero_grid(&src, from_pre))
             }
-            SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre, effort),
+            SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre),
         };
         let stats = SbStats {
             zz_sad,
@@ -1054,7 +1052,7 @@ impl SbSearchContext<'_, '_> {
     /// HME's own reach: rescaled to a longer distance or a larger layer it
     /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
     /// positions onto the limit (the same one measured many times).
-    fn hme_or_seed(&self, effort: &mut MotionEffort) -> Mv {
+    fn hme_or_seed(&self) -> Mv {
         let seed = self
             .inputs
             .external_hme
@@ -1066,13 +1064,13 @@ impl SbSearchContext<'_, '_> {
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
         match seed {
             Some(&mv) => mv.clamped(HME_REACH),
-            None => self.hme(effort),
+            None => self.hme(),
         }
     }
 
     /// Quarter-resolution search: the best vector (in luma samples) over
     /// the window around the best of zero and the seed candidates.
-    fn hme(&self, effort: &mut MotionEffort) -> Mv {
+    fn hme(&self) -> Mv {
         let q = self.quarter;
         // A superblock overhanging the picture edge would match its padding
         // too; the HME block slides back inside the picture instead (it
@@ -1084,7 +1082,7 @@ impl SbSearchContext<'_, '_> {
             inside(self.sb_row, q.cur.height()) as isize,
         );
         let src = q.source(x, y, HME_BLOCK);
-        let (centre, cost) = self.hme_centre(&src, x, y, effort);
+        let (centre, cost) = self.hme_centre(&src, x, y);
         let config = self.inputs.config;
         let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
         let mut positions = [0u32; HME_ROW_POSITIONS];
@@ -1113,14 +1111,13 @@ impl SbSearchContext<'_, '_> {
                 best = (row_min, ix, iy);
             }
         }
-        effort.hme.add_block((row.len() * rows) as u32);
         let (_, ix, iy) = best;
         let quarter = Mv::new(
             centre.x - range_x + ix as i16,
             centre.y - range_y + iy as i16,
         );
         if self.level1 {
-            self.hme_level1(quarter, effort)
+            self.hme_level1(quarter)
         } else {
             Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE)
         }
@@ -1136,7 +1133,7 @@ impl SbSearchContext<'_, '_> {
     /// here (`SearchConfig::hme_level1`) because without it about half of the
     /// 8x8 blocks of a synthetic (-60, 30) translation missed their exact
     /// vector.
-    fn hme_level1(&self, quarter: Mv, effort: &mut MotionEffort) -> Mv {
+    fn hme_level1(&self, quarter: Mv) -> Mv {
         let h = self.half;
         let (x, y) = (
             (self.sb_col * HALF_BLOCK) as isize,
@@ -1181,9 +1178,6 @@ impl SbSearchContext<'_, '_> {
                 }
             }
         }
-        effort
-            .hme_level1
-            .add_block((L1_ROW_POSITIONS * L1_ROWS) as u32);
         let mut best = (u32::MAX, centre);
         for (iy, total) in sums.iter().enumerate() {
             for (ix, &sad) in total.iter().enumerate() {
@@ -1201,13 +1195,7 @@ impl SbSearchContext<'_, '_> {
 
     /// The HME window centre: zero, or a seed candidate if it matches better
     /// (quarter-resolution vector).
-    fn hme_centre(
-        &self,
-        src: &PlaneView<'_>,
-        x: isize,
-        y: isize,
-        effort: &mut MotionEffort,
-    ) -> (Mv, u32) {
+    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize) -> (Mv, u32) {
         let q = self.quarter;
         let mut seeds = [None; 2];
         if SEED_CANDIDATES.temporal {
@@ -1238,17 +1226,15 @@ impl SbSearchContext<'_, '_> {
                 best = (sad[0], mv);
             }
         }
-        effort.hme_seeds += tried - 1;
         (best.1, best.0)
     }
 
     /// The 8x3 full-pel window around `centre`, every block keeping its own
     /// best.
-    fn full_pel(&self, src: &PlaneView<'_>, centre: Mv, effort: &mut MotionEffort) -> SbBest {
+    fn full_pel(&self, src: &PlaneView<'_>, centre: Mv) -> SbBest {
         let mut best = SbBest::default();
         let visible = self.visible();
         let config = self.inputs.config;
-        let mut positions = 0;
         // Early exit (off by default): the centre first, and the rest of
         // the window only when the centre leaves a large residual. What it
         // skips: up to 23 grid positions per SB whose motion the HME result
@@ -1262,12 +1248,12 @@ impl SbSearchContext<'_, '_> {
         let centre_only = window_exit > 0.0 && {
             let start = centre.clamped(FINE_LIMIT);
             self.evaluate(src, start, &visible, &mut best);
-            positions += 1;
             let pixels = visible.iter().filter(|&&v| v != 0).count() * BLOCK * BLOCK;
             (best.0.sad(AT_64) as f32) < window_exit * pixels as f32
         };
         if !centre_only {
-            let skip_centre = positions > 0;
+            // The early exit's centre is already measured.
+            let skip_centre = window_exit > 0.0;
             let mut batch = [Mv::ZERO; 4];
             let mut pending = 0;
             for dy in config.window_y() {
@@ -1282,7 +1268,6 @@ impl SbSearchContext<'_, '_> {
                         self.evaluate_x4(src, batch, &visible, &mut best);
                         pending = 0;
                     }
-                    positions += 1;
                 }
             }
             for mv in &batch[..pending] {
@@ -1307,17 +1292,14 @@ impl SbSearchContext<'_, '_> {
             count += 1;
         }
         self.evaluate_positions(src, &tried[..count], &visible, &mut best);
-        positions += count as u32;
         // Quadrants with their own motion (a mover over part of the SB).
-        positions +=
-            self.quadrant_search(src, centre, &visible, &mut best, &tried[..count], effort);
+        self.quadrant_search(src, centre, &visible, &mut best, &tried[..count]);
         // Mixed motion (the SB's blocks match much better on their own than
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
         // SBs never get here.
         if config.mixed_motion && best.0.sad(AT_64) > MIXED_MOTION_FACTOR * best.me_dist()[0].max(1)
         {
-            effort.mixed_sbs += 1;
             let mut more = [Mv::ZERO; 20];
             let mut extra = 0;
             let mixed = mixed_candidates(
@@ -1336,9 +1318,7 @@ impl SbSearchContext<'_, '_> {
                 extra += 1;
             }
             self.evaluate_positions(src, &more[..extra], &visible, &mut best);
-            positions += extra as u32;
         }
-        effort.full_pel.add_block(positions);
         best
     }
 }
