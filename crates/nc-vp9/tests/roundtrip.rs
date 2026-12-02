@@ -203,8 +203,8 @@ fn coded_sequence_of(
 /// (`debug.recode_identity`, the first time at the other end of the
 /// quantizer range) leaves the stream and the reconstruction unchanged,
 /// across keys, a requested key, error-resilient layered frames, the
-/// long-term reference, backward adaptation, the skip segment (whose map
-/// and features later frames continue from) and rate control.
+/// long-term reference, backward adaptation and rate control (segment maps
+/// and features: `block_quantizer_segments_decode_exactly`).
 #[test]
 fn recoding_every_frame_changes_nothing() {
     let cases: [(u8, f32, Option<u64>); 4] = [
@@ -220,7 +220,6 @@ fn recoding_every_frame_changes_nothing() {
                 &[
                     ("debug.recode_identity", identity),
                     ("ltr.interval", ltr_interval),
-                    ("vp9.skip_filter_off", 1.),
                 ],
                 bitrate,
             )
@@ -943,44 +942,39 @@ fn sliding_bands(width: usize, height: usize, frame: usize) -> Picture {
 /// The RD partition search (`planner.rd_split`) codes, undoes and re-codes
 /// nodes and puts kept codings back: every frame must still decode to the
 /// encoder's reconstruction, with partial superblocks (and a size that is
-/// not whole 8x8 units), block quantizers (segment ids, `SEG_LVL_ALT_Q`),
-/// the skip segment and 8x8 inter blocks; the search must change the
-/// stream, and coding every frame twice must not.
+/// not whole 8x8 units), block quantizers (segment ids, `SEG_LVL_ALT_Q`)
+/// and 8x8 inter blocks; the search must change the stream, and coding
+/// every frame twice must not.
 #[test]
 fn rd_split_streams_reconstruct_exactly_and_differ() {
-    let levers: [&[(&str, f32)]; 2] = [
-        &[("rate.aq_strength", 3.), ("rate.aq_max_offset", 12.)],
-        &[("vp9.skip_filter_off", 1.)],
-    ];
     for (width, height) in [(74, 42), (200, 136)] {
-        for extra in levers {
-            let coded = |rd_split: f32, identity: f32| {
-                let mut params = vec![
-                    ("planner.rd_split", rd_split),
-                    ("planner.inter_min_log2", 3.),
-                    ("debug.recode_identity", identity),
-                ];
-                params.extend_from_slice(extra);
-                coded_sequence_of(sliding_bands, (width, height), 1, &params, None)
-            };
-            let (packets, recons, _) = coded(1., 0.);
-            let case = format!("{width}x{height} {extra:?}");
-            let mut decoder = Decoder::new();
-            for (frame, (packet, recon)) in packets.iter().zip(&recons).enumerate() {
-                let decoded = decoder.decode(packet).unwrap();
-                assert_eq!(&bytes(&decoded), recon, "{case} frame {frame}");
-            }
-            assert_ne!(
-                packets,
-                coded(0., 0.).0,
-                "{case}: the search changed nothing"
-            );
-            assert_eq!(
-                packets,
-                coded(1., 1.).0,
-                "{case}: recoding changed the stream"
-            );
+        let coded = |rd_split: f32, identity: f32| {
+            let params = [
+                ("planner.rd_split", rd_split),
+                ("planner.inter_min_log2", 3.),
+                ("debug.recode_identity", identity),
+                ("rate.aq_strength", 3.),
+                ("rate.aq_max_offset", 12.),
+            ];
+            coded_sequence_of(sliding_bands, (width, height), 1, &params, None)
+        };
+        let (packets, recons, _) = coded(1., 0.);
+        let case = format!("{width}x{height}");
+        let mut decoder = Decoder::new();
+        for (frame, (packet, recon)) in packets.iter().zip(&recons).enumerate() {
+            let decoded = decoder.decode(packet).unwrap();
+            assert_eq!(&bytes(&decoded), recon, "{case} frame {frame}");
         }
+        assert_ne!(
+            packets,
+            coded(0., 0.).0,
+            "{case}: the search changed nothing"
+        );
+        assert_eq!(
+            packets,
+            coded(1., 1.).0,
+            "{case}: recoding changed the stream"
+        );
     }
 }
 

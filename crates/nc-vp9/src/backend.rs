@@ -158,10 +158,6 @@ const MV_UNITS_PER_SAMPLE: i32 = 8;
 const MAX_TX_AREA: usize = 32 * 32;
 /// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
 const MAX_TX_BLOCKS: usize = 256 + 2 * 64;
-/// The segment of skipped inter blocks under `vp9.skip_filter_off` and
-/// its filter-level delta (down to level 0).
-const SKIP_SEGMENT: usize = 1;
-const MAX_FILTER_DELTA: i8 = 63;
 /// Segment-tree probabilities of a frame header before its ids are coded:
 /// the frame's own replace them (`own_segment_tree_probs`).
 const PENDING_TREE_PROBS: [u8; segmentation::TREE_PROBS] = [255; segmentation::TREE_PROBS];
@@ -320,14 +316,10 @@ nc_encoder::param_group! {
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
             "key-frame planning measures a leaf's distortion on its coefficients (no inverse transform)",
-        skip_filter_off: 0.0, [0.0, 1.0],
-            "inter frames put skipped inter blocks in a segment with loop-filter level 0",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
         chroma_sse_weight: 4.0, [0.5, 8.0],
             "weight of chroma squared error against luma in the residual-drop decision",
-        chroma_weight_adapt: 0.0, [0.0, 4.0],
-            "residual-drop chroma weight from the previous frame's MSE_Y / MSE_C times this gain (clamped 0.25..16) in place of vp9.chroma_sse_weight (0 off; AV2's)",
     }
 }
 

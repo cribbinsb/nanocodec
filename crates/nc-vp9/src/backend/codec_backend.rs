@@ -475,7 +475,7 @@ impl CodecBackend for Vp9Backend {
 
     /// Frames whose blocks may carry offsets then code segment ids,
     /// segment 0 at the frame quantizer (`nc_encoder::segment_quantizers`). Other frames
-    /// leave segmentation to `vp9.skip_filter_off`: segment ids on every
+    /// code no segmentation: segment ids on every
     /// block of a frame that refines a few cost a 4-clip TRAIN proxy +2.9%
     /// `J_real` (`static_cam22` key 48.7 KB against 46.0 KB).
     fn enable_block_qp(&mut self) {
@@ -1001,12 +1001,8 @@ impl CodecBackend for Vp9Backend {
             self.drop_unprofitable_residual(block, source, recon, known_bits);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-        let (segment_id, segment_predicted) = self.segment_of(
-            row,
-            col,
-            block.log2_size(),
-            block_segment.unwrap_or(u8::from(inter.is_some() && skip)),
-        );
+        let (segment_id, segment_predicted) =
+            self.segment_of(row, col, block.log2_size(), block_segment.unwrap_or(0));
         let info = ModeInfo {
             size_log2: block.log2_size(),
             inter: inter.map(|(mode, mv, _, _)| (mode, mv)),

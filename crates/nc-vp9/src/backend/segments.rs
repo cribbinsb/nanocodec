@@ -1,47 +1,21 @@
 //! Segmentation: the frame's segment plan and tree probabilities, each block's
 //! segment, and the block-QP segments' quantizers.
 
-use super::{MAX_FILTER_DELTA, PENDING_TREE_PROBS, SKIP_SEGMENT, Vp9Backend};
+use super::{PENDING_TREE_PROBS, Vp9Backend};
 use crate::segmentation;
 use crate::segmentation::{SegmentFeatures, Segmentation};
 use crate::types::MI_LOG2;
 
 impl Vp9Backend {
-    /// This frame's segmentation. With `vp9.skip_filter_off`, inter
-    /// frames put skipped inter blocks in segment 1, whose loop-filter
-    /// level is 0: the samples they copy were filtered in the frame they
-    /// come from, and filtering them again every frame smooths texture into
-    /// bands. Off by default: `crowd_pp22_051` q226 gains VMAF 54.3 -> 56.5
-    /// (cambi 0.90 -> 0.58), but the explicit segment map (redundant with
-    /// the skip flag) costs +12% bytes there and +20% on `bodycam_airport`;
-    /// without the map the same filtering change costs only +2%, and
-    /// temporal map prediction costs more still.
+    /// This frame's segmentation: the block quantizers' segments, the stress
+    /// test's random one, else none.
     pub(super) fn plan_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
         if self.block_qp.is_some() && !self.lossless {
             return self.block_qp_segmentation(state);
         }
-        if let Some(random) = &mut self.random {
-            return random.segmentation(state, self.header.key);
-        }
-        let header = &self.header;
-        if header.key
-            || header.filter_level == 0
-            || self.lossless
-            || self.params.skip_filter_off < 0.5
-        {
-            return Segmentation::disabled(state);
-        }
-        let mut features = SegmentFeatures::default();
-        features.filter[SKIP_SEGMENT] = Some(-(MAX_FILTER_DELTA));
-        Segmentation {
-            enabled: true,
-            tree_probs: PENDING_TREE_PROBS,
-            // Skip patterns change too much between frames for predicted
-            // ids to pay: crowd 107.7k -> 112.0k bytes, airport 42.2k ->
-            // 45.8k with temporal_update (150 frames).
-            temporal: None,
-            update_data: features != state,
-            features,
+        match &mut self.random {
+            Some(random) => random.segmentation(state, self.header.key),
+            None => Segmentation::disabled(state),
         }
     }
 
@@ -52,8 +26,8 @@ impl Vp9Backend {
         self.header.segmentation.enabled && self.random.is_none()
     }
 
-    /// The segment of a block (skipped inter blocks to the filter-off
-    /// segment) and whether it is coded as predicted from the last map.
+    /// The segment of a block (its block-quantizer segment, `planned`) and
+    /// whether it is coded as predicted from the last map.
     pub(super) fn segment_of(
         &mut self,
         row: usize,
@@ -81,8 +55,7 @@ impl Vp9Backend {
     /// The segmentation of a frame with block quantizers: always on, so
     /// any block can take a segment; the quantizer features are filled in
     /// once the frame's offsets are known (`finish_segment_quantizers`).
-    /// It replaces `vp9.skip_filter_off`'s use of the segments. In the
-    /// stress test the tree and prediction probabilities and the
+    /// In the stress test the tree and prediction probabilities and the
     /// loop-filter features stay random.
     fn block_qp_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
         let key = self.header.key;
@@ -91,7 +64,7 @@ impl Vp9Backend {
             _ => Segmentation {
                 enabled: true,
                 tree_probs: PENDING_TREE_PROBS,
-                // As for skip segments, ids are coded explicitly.
+                // Ids are coded explicitly, not predicted from the last map.
                 temporal: None,
                 update_data: false,
                 features: SegmentFeatures {

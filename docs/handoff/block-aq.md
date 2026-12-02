@@ -175,7 +175,8 @@ frame's own tree probabilities (the tile recorder counts the ids and the
 header sends the probabilities, so a frame refining a few blocks pays
 almost nothing for the rest). Segmentation is on only on frames whose
 blocks may carry offsets (`FramePlan::block_qp`: block AQ active, or the
-stress test); other frames leave it to `vp9.skip_filter_off`. With the
+stress test); other frames code none (`vp9.skip_filter_off`, which used it
+for a filter-off skip segment, removed 2026-12-02, param purge round 2). With the
 reuse term on, segment ids on every block of every frame cost TRAIN
 proxy-4 J_real +2.9% (`static_cam22` 60 f: the first key alone 48.7 KB
 against 46.0 KB); on active frames only, with the last segmented frame's

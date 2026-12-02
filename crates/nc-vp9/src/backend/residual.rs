@@ -252,25 +252,11 @@ impl Vp9Backend {
         (delta.round() as i32).clamp(-CHROMA_DELTA_LIMIT, CHROMA_DELTA_LIMIT) as i8
     }
 
-    /// Chroma's squared-error weight in the residual drop without the
-    /// engine policy: under `vp9.chroma_weight_adapt`, the previous
-    /// frame's `MSE_Y / MSE_C` times the gain (PSNR-YUV's marginal value of
-    /// chroma error is about 4/6 of that ratio), else `vp9.chroma_sse_weight`.
-    fn own_chroma_weight(&self) -> f32 {
-        let gain = self.params.chroma_weight_adapt;
-        match self.grids.chroma_error_ratio.filter(|_| gain > 0.0) {
-            Some(ratio) => nc_encoder::adaptive_error_weight(gain, ratio) as f32,
-            None => self.params.chroma_sse_weight,
-        }
-    }
-
     /// Whether a chroma control reads the luma/chroma error ratio.
     pub(super) fn measures_chroma_error_ratio(&self) -> bool {
         match self.chroma_policy {
             Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0
-            }
+            None => self.params.chroma_delta_gap_slope > 0.0,
         }
     }
 
@@ -311,8 +297,8 @@ impl Vp9Backend {
     }
 
     /// The squared-error weight of `plane` in the backend's rate-distortion
-    /// decisions: 1 for luma; for chroma `vp9.chroma_sse_weight` (or its
-    /// adaptive form), or the chroma policy's squared step ratio.
+    /// decisions: 1 for luma; for chroma `vp9.chroma_sse_weight`, or the
+    /// chroma policy's squared step ratio.
     pub(super) fn distortion_weight(&self, plane: PlaneIndex) -> f32 {
         match (plane, self.chroma_policy) {
             (PlaneIndex::Y, _) => 1.0,
@@ -327,7 +313,7 @@ impl Vp9Backend {
                     self.grids.chroma_error_ratio,
                 ) as f32
             }
-            (_, None) => self.own_chroma_weight(),
+            (_, None) => self.params.chroma_sse_weight,
         }
     }
 
