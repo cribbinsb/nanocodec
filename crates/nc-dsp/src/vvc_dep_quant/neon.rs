@@ -2,10 +2,10 @@
 //! 16 bytes (four positions of the four paths) per shuffle; an index past
 //! the table, as [`super::lanes::ZERO`], writes zero.
 use core::arch::aarch64::{
-    vadd_u8, vaddq_s64, vand_u8, vbslq_s64, vcgeq_s64, vcgtq_s64, vdup_n_u32, vdup_n_u8,
-    vget_lane_u32, vget_low_s32, vgetq_lane_u64, vld1q_s32, vld1q_s64, vld1q_u8, vmin_u8, vmovl_high_s32,
-    vmovl_s32, vqtbl1q_u8, vreinterpret_u8_u32, vreinterpret_u32_u8, vshr_n_u8, vst1q_s64,
-    vst1q_u8, vsub_u8, vtrn1q_s64, vtrn2q_s64,
+    vadd_u8, vaddq_s64, vand_u8, vbslq_s64, vcgeq_s64, vcgtq_s64, vdup_n_u8, vdup_n_u32,
+    vget_lane_u32, vget_low_s32, vgetq_lane_u64, vld1q_s32, vld1q_s64, vld1q_u8, vmin_u8,
+    vmovl_high_s32, vmovl_s32, vqtbl1q_u8, vreinterpret_u8_u32, vreinterpret_u32_u8, vshr_n_u8,
+    vst1q_s64, vst1q_u8, vsub_u8, vtrn1q_s64, vtrn2q_s64,
 };
 
 use super::lanes::{LANES, Permute};

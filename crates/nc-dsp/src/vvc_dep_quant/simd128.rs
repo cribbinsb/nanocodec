@@ -51,10 +51,7 @@ impl Permute for Simd128 {
             let select = v128_load(select.as_ptr().cast());
             let p = source.as_ptr();
             let d = dst.as_mut_ptr();
-            v128_store(
-                d.cast(),
-                u8x16_swizzle(v128_load(p.cast()), select),
-            );
+            v128_store(d.cast(), u8x16_swizzle(v128_load(p.cast()), select));
             v128_store(
                 d.add(16).cast(),
                 u8x16_swizzle(v128_load(p.add(16).cast()), select),

@@ -29,6 +29,12 @@ const FLAGS: usize = VVC_DQ_MAX_POSITIONS;
 /// [`VvcDqPosition::next_group_right`] / `_below` of no group.
 const NO_GROUP: u8 = u8::MAX;
 
+/// The largest `|distortion_scale|` whose distortions the fast candidate
+/// builders convert unchecked (see their range proofs).
+const MAX_FAST_SCALE: f64 = 1e8;
+/// The largest magnitude [`candidates_ge075`] prices itself.
+const MAX_FAST_MAGNITUDE: f64 = 1e5;
+
 /// Constant shuffle mask when all four lanes continue with level 0 (`from = [0, 2, 1, 3]`).
 const ZERO_SELECT: [u8; 16] = [0, 2, 1, 3, 4, 6, 5, 7, 8, 10, 9, 11, 12, 14, 13, 15];
 
@@ -99,9 +105,8 @@ pub(crate) trait Permute {
             if t3 { o[3] } else { z[3] },
         ];
         let mask = u8::from(t0) | (u8::from(t1) << 1) | (u8::from(t2) << 2) | (u8::from(t3) << 3);
-        let all_zero_valid = mask == 0
-            && start_cost >= best[2]
-            && best.iter().all(|&c| c < Decision::NONE.cost);
+        let all_zero_valid =
+            mask == 0 && start_cost >= best[2] && best.iter().all(|&c| c < Decision::NONE.cost);
         (best, mask, all_zero_valid)
     }
 
@@ -318,13 +323,7 @@ struct Search<'a> {
 )]
 #[inline(always)]
 fn selection(from: [i8; LANES]) -> [u8; 16] {
-    let f = from.map(|s| {
-        if (0..=3).contains(&s) {
-            s as u8
-        } else {
-            ZERO
-        }
-    });
+    let f = from.map(|s| if (0..=3).contains(&s) { s as u8 } else { ZERO });
     [
         f[0],
         f[1],
@@ -809,8 +808,12 @@ fn regular_level_bits(
     }
 }
 
-/// Fast candidate builder for `magnitude >= 0.75` using `P::f64_to_i64_in_range`
-/// when `safe_scale` guarantees all four distortions fit in `i64`.
+/// Fast candidate builder for `magnitude >= 0.75` using `P::f64_to_i64_in_range`.
+/// Range proof: with `0.75 <= m < MAX_FAST_MAGNITUDE` (NaN fails it) each
+/// reconstruction `r <= m + 0.75`, so `|r (r - 2m)| < (m + 1)^2 < 1.1e10`, and
+/// `safe_scale` (`|scale| < MAX_FAST_SCALE`) keeps the product below 1.1e18,
+/// inside `i64` (9.2e18). Outside that range it falls back to the scalar
+/// reference's saturating conversion.
 #[allow(
     clippy::inline_always,
     reason = "keep candidate computation inside the ISA-enabled search"
@@ -823,7 +826,7 @@ fn candidates_ge075<P: Permute>(
     safe_scale: bool,
 ) -> Candidates {
     let m = f64::from(magnitude);
-    if !safe_scale || m >= 1e5 {
+    if !safe_scale || !(0.75..MAX_FAST_MAGNITUDE).contains(&m) {
         return Candidates::of(magnitude, scale as f32, max_level);
     }
     let nearest = 2.0 * m - 1.5;
@@ -1001,7 +1004,10 @@ fn price_general(
     decisions
 }
 
-/// Odd level-1 distortions for `magnitude < 0.75`.
+/// Odd level-1 distortions for `magnitude < 0.75`. Range proof for the
+/// unchecked conversion: with `0 <= m < 0.75` (NaN fails it) both factors
+/// are at most 1 in size, so with `|scale| < MAX_FAST_SCALE` each product is
+/// below 1e8.
 #[allow(
     clippy::inline_always,
     reason = "keep near-zero distortion math inside the ISA-enabled search"
@@ -1009,7 +1015,7 @@ fn price_general(
 #[inline(always)]
 fn near_zero_dists<P: Permute>(magnitude: f32, scale: f64, safe_scale: bool) -> [i64; 2] {
     let m = f64::from(magnitude);
-    if safe_scale {
+    if safe_scale && (0.0..0.75).contains(&m) {
         [
             P::f64_to_i64_in_range((1.0 - 2.0 * m) * scale),
             P::f64_to_i64_in_range(0.5 * (0.5 - 2.0 * m) * scale),
@@ -1055,7 +1061,7 @@ pub(crate) fn search<P: Permute>(
         generation: 0,
     };
     let scale = f64::from(block.distortion_scale);
-    let safe_scale = scale.is_finite() && scale.abs() < 1e8;
+    let safe_scale = scale.abs() < MAX_FAST_SCALE;
     let start_level1 = i64::from(rates.level[0][1]);
     let mut final_costs = [Decision::NONE.cost; LANES];
     for sp in (0..=block.first).rev() {
@@ -1064,8 +1070,8 @@ pub(crate) fn search<P: Permute>(
         let (prev, curr, skip) = split_lanes(search.lanes, search.prev, search.curr);
         let magnitude = block.magnitudes[usize::from(position.raster)];
         let inside = usize::from(position.inside);
-        let last_bits = rates.last_x[usize::from(position.x & 31)]
-            + rates.last_y[usize::from(position.y & 31)];
+        let last_bits =
+            rates.last_x[usize::from(position.x & 31)] + rates.last_y[usize::from(position.y & 31)];
 
         let decisions = if magnitude < 0.75
             && position.kind == VvcDqKind::Inside

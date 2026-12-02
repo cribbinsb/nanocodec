@@ -74,20 +74,14 @@ impl Path {
 
 /// A level as the templates read it, in a byte: exact below 254, its parity
 /// (which the first-pass magnitude reads) kept above.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn stored(level: u16) -> u8 {
     level.min(254 + (level & 1)) as u8
 }
 
 /// A neighbour's magnitude as the first pass knows it (`sumAbsPass1`).
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn pass_one(level: u16) -> u8 {
     level.min(PASS_ONE_LIMIT + (level & 1)) as u8
@@ -95,10 +89,7 @@ pub(super) fn pass_one(level: u16) -> u8 {
 
 /// The Rice parameter of a template whose whole sum is `sum`, above a base
 /// of `base` per neighbour (§9.3.3.2 `locSumAbs`).
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn rice_parameter(sum: u8, base: u8) -> u8 {
     match sum.saturating_sub(5 * base).min(31) {
@@ -110,10 +101,7 @@ pub(super) fn rice_parameter(sum: u8, base: u8) -> u8 {
 }
 
 /// Remainder bits from the table, or computed past it.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn remainder(rates: &VvcDqRates, value: u32, rice: u8) -> i32 {
     match rates.rice[usize::from(rice)].get(value as usize) {
@@ -139,10 +127,7 @@ pub(super) struct Candidates {
 
 impl Candidates {
     /// [`candidates`].
-    #[allow(
-        clippy::inline_always,
-        reason = "inline into ISA-enabled search loops"
-    )]
+    #[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
     #[inline(always)]
     pub(super) fn of(magnitude: f32, scale: f32, max_level: u16) -> Self {
         candidates(magnitude, scale, max_level)
@@ -152,10 +137,7 @@ impl Candidates {
 /// The candidates of a coefficient `magnitude` steps large: the two
 /// reconstruction indices of each quantiser around it (§8.7.3: index `2k`
 /// in Q0, `2k − 1` in Q1, each half a step), or near zero their level 1.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 fn candidates(magnitude: f32, scale: f32, max_level: u16) -> Candidates {
     // (m − r)² − m² = r (r − 2m): no cancellation of the large squares.
@@ -194,10 +176,7 @@ fn candidates(magnitude: f32, scale: f32, max_level: u16) -> Candidates {
 pub(super) type Decisions = [Decision; STATES];
 
 /// Offer a step of `cost` with `level` from `from` into state `to`.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn offer(decisions: &mut Decisions, to: usize, cost: i64, level: u16, from: i8) {
     let slot = &mut decisions[to];
@@ -245,10 +224,7 @@ fn check(
 
 /// Price the steps of the path whose [`Head`] is `path` (in `state`) at a
 /// position of `kind`.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn check_head(
     rates: &VvcDqRates,
@@ -338,10 +314,7 @@ pub(super) fn check_head(
 /// Price a path that starts at this position (its last level: inferred
 /// significance, the level contexts' first set, a zero template), from
 /// state 0, at `last_bits` for its coordinates.
-#[allow(
-    clippy::inline_always,
-    reason = "inline into ISA-enabled search loops"
-)]
+#[allow(clippy::inline_always, reason = "inline into ISA-enabled search loops")]
 #[inline(always)]
 pub(super) fn check_start(
     rates: &VvcDqRates,
