@@ -1604,6 +1604,11 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
     python3 tools/dev/frame_cost.py report remote-out/fc1 --class T1 --by fn|file|line [--match REGEX]
     ```
 
+    `run --labels` also codes each arm natively with `--label-dump` and the report adds each
+    arm's decision shares of the coded leaf area per frame class: offered to the static skip,
+    static skips, exact copies of the reference, intra, and each analysis search path
+    (static, one position, window at zero, hierarchical). Use it to see which gate moved
+    before reading the per-function diff.
     Conditions are the benchmark's CBR command (`nceval.fairness`) at the clip's ladder rate
     (`--rung`, default the middle rung). Binaries built before the frame boundary landed
     are refused (no per-frame dumps). `--by file|line` needs line tables: a `profiling` build
