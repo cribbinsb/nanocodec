@@ -382,20 +382,9 @@ impl Av1Backend {
         let mut types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
         // The estimate is written for square transforms.
         if types.len() > 1 && tx.is_square() && self.params.keyframe_tx_type_search >= 0.5 {
-            let ranked = match self.params.keyframe_tx_type_ranked.round() as usize {
-                0 => types.len(),
-                limit => limit.min(types.len()),
-            };
             types = match self.scratch.key_tx_ranking {
                 Some((b, l, ranking)) if b == *block && l == luma => ranking,
-                _ => {
-                    let mut ranking =
-                        self.rank_key_tx_types(block, luma, &types[..ranked], source, recon);
-                    for &kind in &types[ranked..] {
-                        ranking.push(kind);
-                    }
-                    ranking
-                }
+                _ => self.rank_key_tx_types(block, luma, &types[..], source, recon),
             };
             self.scratch.key_tx_ranking = Some((*block, luma, types));
         }

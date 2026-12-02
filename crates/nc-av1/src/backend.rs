@@ -531,10 +531,6 @@ nc_encoder::param_group! {
             "key frames: 1 lets the RD partition search (planner.key_rd_shapes) code 16x16 to 64x64 nodes as two horizontal or vertical halves (AV1 PARTITION_HORZ / VERT)",
         keyframe_tx_type_search: 0.0, [0.0, 1.0],
             "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
-        /// All by default; a cheaper estimate for the speed rungs
-        /// (docs/analysis/av1-key-intra-2026-11-28.md section 6).
-        keyframe_tx_type_ranked: 0.0, [0.0, 16.0],
-            "with `av1.keyframe_tx_type_search`, estimate only the first this many of a block's luma types (the mode's own and DCT first; 0: all), the rest following unranked: lower is faster",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
