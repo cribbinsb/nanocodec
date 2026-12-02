@@ -1219,11 +1219,26 @@ f934db7bb, fast and faster pinned 0).
 DOES NOT IMPROVE; one clip, vc1k android indoor slow-motion dark light, lost 13.0 %
 (the gate may fire on noise in dark content: not yet looked at). Veryfast stays off.
 
-**Open:** HEVC medium again on a quiet PC, then veryslow; H.264 fast (the
-fast-end switch point); then one engine default of 4 with the fast rungs pinned,
-replacing the per-codec settings. VVC was neutral in the fast loop (−0.01) and
-stays off. A local screen whose stage 2 runs past its caller's `timeout` is taken
-up with `nceval.quick --local --resume RUN` (AV2 slower, 2026-12-02).
+**HEVC** (`--both-param analysis.recon_reference=1`): medium re-run dJ −0.47 %,
+CPU +1.49 %, score −0.31 [−0.50, −0.13] (time and instructions now agree);
+veryslow dJ −0.32 %, +0.03 %, −0.32 [−0.46, −0.18]: both IMPROVE.
+
+**Fast-end switch point.** H.264 fast DOES NOT IMPROVE: dJ −0.83 % for CPU
++3.22 %, score +0.06 [−0.38, +0.48]. With veryfast also out, the switch is between
+fast and medium. The fast rungs pay more for the search (about +3 % CPU against
++0.5–1.6 % on the slower rungs) because their remaining motion work is smaller.
+
+**One engine default (2db94a59a).** `analysis.quadrant_min_sad_per_pixel` is 4 in
+the engine; the per-codec values are gone. Every codec's fast rungs pin 0 (H.264
+fast, faster, veryfast; AV1 and VP9 fast, faster, veryfast and their SVC presets;
+AV2 fast, faster; HEVC fast, faster). VVC keeps 0 in its `DEFAULT_PARAMS` (fast
+loop neutral, −0.01 [−0.33, +0.38]). preset_identity: only HEVC medium to veryslow
+changed with the move.
+
+**Open:** the vc1k android dark slow-motion clip lost 13 % at H.264 veryfast; the
+gate (4 per pixel of SAD) may fire on noise in dark content, and a noise-relative
+gate might let the fast rungs gain. A local screen whose stage 2 runs past its
+caller's `timeout` is taken up with `nceval.quick --local --resume RUN`.
 
 ## Next steps
 
@@ -1240,8 +1255,8 @@ up with `nceval.quick --local --resume RUN` (AV2 slower, 2026-12-02).
 - **Tuning:** `layers.*` (ladders, adaptive thresholds, `enter_ratio`) are
   registered params that the joint tuner can search. Judge ladder changes on
   full-length single-key runs.
-- **Quadrant search:** finish the stopped screens (H.264 veryfast, AV1)
-  and screen HEVC, VP9 and AV2 ("Quadrant search" above).
+- **Quadrant search:** on from medium to the slow end everywhere but VVC;
+  a noise-relative gate is the lead for the fast rungs ("Quadrant search" above).
 - **Motion search reach:** the window (±64 x ±16 at quarter-res HME, plus
   seeds) does not scale with distance. On fast motion, T0 at d=4 relies on
   the seeds; adaptive keeps such content flat.
