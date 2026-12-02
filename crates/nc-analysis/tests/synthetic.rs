@@ -514,6 +514,48 @@ fn source_change_against_the_reconstruction_is_the_sources_own() {
     }
 }
 
+/// A panning camera's noise reads the same against the reconstruction as
+/// against the source: on flat blocks the source's change at the zero
+/// vector holds the pan (here 1.8 per sample over a ramp), which the best
+/// match takes out, so the estimate must not follow the zero vector alone.
+#[test]
+fn a_pans_noise_estimate_against_the_reconstruction_is_the_sources() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    // A ramp (flat blocks, never saturated) moving 12 samples a frame
+    // under noise of +-2.
+    let frames: Vec<Picture> = (0..10)
+        .map(|i| {
+            let shift = f64::from(12 * i);
+            picture(|x, y| {
+                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 5.0 - 2.0;
+                40.0 + 0.15 * (x + shift) + 0.1 * y + grain
+            })
+        })
+        .collect();
+    let on_source = analyze_sequence(&frames).noise_sigma;
+
+    let reconstructions: Vec<Picture> = frames.iter().map(|f| as_reconstruction(f, 0)).collect();
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer
+        .set_reference_source(ReferenceSource::Reconstruction)
+        .unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    let mut on_reconstruction = 0.0;
+    for (frame, reconstruction) in frames.iter().zip(&reconstructions) {
+        analyzer.write_next(frame);
+        on_reconstruction = analyzer
+            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .noise_sigma;
+        analyzer.reconstruction_refreshed(SlotMask::ALL);
+        refs[0] = Some(reconstruction);
+    }
+    assert!(on_source > 0.5 && on_source < 2.5, "source {on_source}");
+    assert!(
+        (on_reconstruction - on_source).abs() < 0.25 * on_source,
+        "reconstruction {on_reconstruction}, source {on_source}"
+    );
+}
+
 /// With its reference's measured coding error, a still source's
 /// zero-vector change against a poor reconstruction reads 0 on every block,
 /// while the SAD against the reference itself is that error; the grid

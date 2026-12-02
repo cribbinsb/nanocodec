@@ -69,6 +69,13 @@ const SMOOTHING: f32 = 0.25;
 /// estimate.
 const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 
+/// Whether `blocks` blocks are enough for [`update`] to measure from: their
+/// flattest [`FLAT_FRACTION`] must reach [`MIN_FLAT_BLOCKS`].
+#[must_use]
+pub fn measurable(blocks: usize) -> bool {
+    (blocks as f32 * FLAT_FRACTION) as usize >= MIN_FLAT_BLOCKS
+}
+
 /// The running noise estimate after a frame with motion analysis: `previous`
 /// updated with this frame's flat blocks (`stats`) and their best matches
 /// (`matches`, the 8x8 motion field's blocks in the same order): the whole

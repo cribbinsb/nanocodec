@@ -1424,23 +1424,44 @@ impl<'a> TemporalSeeds<'a> {
 /// its sampled rows. The noise model reads flat blocks' best-match SADs as
 /// sensor noise; over a longer distance real change adds to them, so only a
 /// frame matched against its immediate predecessor (`adjacent_motion`)
-/// updates it; a first frame (no reference) starts it. Against the
-/// reconstruction (`against_recon`) the source change of every block
-/// (`pre.source_sads`) is read instead, once every row has been measured.
+/// updates it; a first frame (no reference) starts it.
+///
+/// Against the reconstruction (`against_recon`) a best match also holds
+/// the reference's coding error, and the source's change at the zero vector
+/// also holds the scene's motion, so the measurement is the smaller of the
+/// two over this frame's freshly measured source-change rows
+/// ([`MotionAnalysis::frame_sample_blocks`]): on a still block the source
+/// change is the noise alone, on a moving one the match takes the motion
+/// out. The zero-vector change alone read a moving camera's motion as noise
+/// (HEVC medium, 2026-12-02, mean sigma against the source and with it:
+/// `pool_lowlight_bdd100` 0.30 and 0.56, `pool_ducks_take_off` 2.51 and
+/// 3.99), which widened every noise-relative limit (the static share those
+/// clips' QP cadence scales with read 0.40 as 0.44 and 0.07 as 0.17). A
+/// picture too small for its sampled rows to hold the flat blocks the model
+/// needs, or a reference further back, reads every block's last measured
+/// source change, once every row has been measured.
 fn frame_noise(
     noise_hint: f32,
     pre: &PreAnalysis,
     adjacent_motion: Option<&MotionAnalysis>,
     (has_reference, against_recon): (bool, bool),
 ) -> f32 {
+    let fresh_blocks = pre.sampled.as_ref().map_or(0, |rows| rows.sads.len());
+    let scene = adjacent_motion
+        .filter(|_| against_recon && noise::measurable(fresh_blocks))
+        .and_then(|m| m.frame_sample_blocks(pre));
+    if let Some(sample) = scene {
+        let cells = pre.blocks.cells();
+        let (stats, sads): (Vec<_>, Vec<_>) = sample
+            .filter_map(|(cell, block)| Some((*cells.get(cell)?, block.sad)))
+            .unzip();
+        return noise::update_from(noise_hint, &stats, sads);
+    }
     let complete = pre
         .source_sads
         .as_ref()
         .filter(|_| pre.source_change_complete());
     match (complete, adjacent_motion, has_reference) {
-        // Against the reconstruction every block's source change at the
-        // zero vector against the input before is the measurement (on a
-        // flat block motion cannot explain a difference).
         (Some(sads), _, _) => noise::update_from(
             noise_hint,
             pre.blocks.cells(),
