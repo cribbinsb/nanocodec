@@ -67,6 +67,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: hadamard_8x8_tiles,
+        half_hadamard_row_peaks: super::hadamard_peaks::x86::row_peaks_avx2,
     }
 }
 

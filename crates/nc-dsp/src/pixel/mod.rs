@@ -38,6 +38,11 @@
 //!   SATD family: the same Hadamard graph and tiling per ISA, fed samples
 //!   instead of differences, with the DC from a sum of the rows.
 //!
+//! - **Hadamard peaks at half resolution (rows of 8x8 cells):** the largest
+//!   |DC| and |AC| coefficient of the 4x4 transforms of a row of cells'
+//!   2:1 downscaled differences, for the static skip's band test
+//!   ([`hadamard_peaks`]).
+//!
 //! # Kernel contract
 //!
 //! Every kernel is an `unsafe fn`. Callers (only [`crate::Dsp`]) guarantee:
@@ -56,7 +61,9 @@
 
 pub(crate) mod scalar;
 
+pub(crate) mod hadamard_peaks;
 mod hadamard_tile;
+pub use hadamard_peaks::HadamardPeaks;
 pub use hadamard_tile::{HadamardEdge, HadamardTile8x8};
 
 // Paired rows cover the measured cache-resident shapes. The
@@ -423,6 +430,7 @@ pub(crate) struct PixelFns {
     pub satd_8x8_quads: Option<SatdQuadsFn>,
     pub ac_energy_8x8: AcEnergyFn,
     pub hadamard_8x8: HadamardTilesFn,
+    pub half_hadamard_row_peaks: hadamard_peaks::HalfHadamardPeaksFn,
 }
 
 /// Normalisation of a 4x4 Hadamard absolute sum (HEVC reference software).

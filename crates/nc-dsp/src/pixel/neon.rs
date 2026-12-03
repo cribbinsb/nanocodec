@@ -64,6 +64,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: hadamard_8x8_tiles,
+        half_hadamard_row_peaks: super::hadamard_peaks::neon::row_peaks,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;

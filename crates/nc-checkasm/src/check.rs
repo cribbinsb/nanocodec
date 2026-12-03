@@ -251,8 +251,35 @@ fn check_case(
             );
         }
     }
+    if h == 8 {
+        check_hadamard_peaks(candidate, reference, &src_view, &ref_views[0], &mut compare);
+    }
     if (w, h) == (16, 16) {
         check_quads_16x16(candidate, reference, &src_view, &ref_views, &mut compare);
+    }
+}
+
+/// The half-resolution Hadamard peaks of every cell count along an
+/// eight-row block: the wide steps and the two- and one-cell tails.
+fn check_hadamard_peaks(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    rf: &PlaneView<'_>,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    for cells in 1..=src.width() / 8 {
+        let views = [src, rf].map(|view| {
+            view.sub_view(0, 0, 8 * cells, 8)
+                .expect("the block covers the row")
+        });
+        let got = candidate.half_hadamard_row_peaks(&views[0], &views[1]);
+        let want = reference.half_hadamard_row_peaks(&views[0], &views[1]);
+        compare(
+            "half_hadamard_row_peaks",
+            &[u32::from(got.dc), u32::from(got.ac)],
+            &[u32::from(want.dc), u32::from(want.ac)],
+        );
     }
 }
 

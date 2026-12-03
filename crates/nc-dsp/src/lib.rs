@@ -177,7 +177,7 @@ pub use nn::{
 };
 pub use pixel::{
     GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, HadamardEdge,
-    HadamardTile8x8, MacroblockSad,
+    HadamardPeaks, HadamardTile8x8, MacroblockSad,
 };
 pub use prefetch::prefetch_block;
 pub use resample::PlaneResampler;

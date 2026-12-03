@@ -33,6 +33,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: super::hadamard_tile::hadamard_8x8_tiles,
+        half_hadamard_row_peaks: super::hadamard_peaks::row_peaks,
     }
 }
 
@@ -231,6 +232,18 @@ pub(crate) fn hadamard_abs_sum<const N: usize, const NN: usize>(
     rf: &[u8],
     ref_stride: usize,
 ) -> u32 {
+    let d = hadamard_of_difference::<N, NN>(src, src_stride, rf, ref_stride);
+    d.iter().map(|v| v.unsigned_abs()).sum()
+}
+
+/// The 2-D Walsh-Hadamard transform of the `N` x `N` difference block
+/// (`NN` = `N * N`), in raster order with the DC first, as plain sums.
+pub(crate) fn hadamard_of_difference<const N: usize, const NN: usize>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [i32; NN] {
     let mut d = [0i32; NN];
     for y in 0..N {
         for x in 0..N {
@@ -243,7 +256,7 @@ pub(crate) fn hadamard_abs_sum<const N: usize, const NN: usize>(
     for col in 0..N {
         walsh_hadamard_in_place(&mut d[col..], N, N);
     }
-    d.iter().map(|v| v.unsigned_abs()).sum()
+    d
 }
 
 /// In-place fast Walsh-Hadamard transform of the `n` elements

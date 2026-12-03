@@ -208,6 +208,47 @@ impl Dsp {
         unsafe { kernel(src, 2 * src_stride, rf, 2 * rf_stride, size.height() / 2) }
     }
 
+    /// The largest |DC| and the largest |AC| coefficient, over the 8x8
+    /// cells along the top eight rows of `src` and `rf`, of the 4x4
+    /// Walsh-Hadamard transform of each cell's difference at half
+    /// resolution: both cells downscaled 2:1 as [`Dsp::downscale_2x`]
+    /// does (the rounded mean of each 2x2 box), then subtracted. Plain
+    /// sums: a cell's DC is the sum of its 16 downscaled differences. The
+    /// static skip's band test reads it.
+    ///
+    /// # Panics
+    ///
+    /// If the views differ in width, are under eight rows, or their width
+    /// is not a whole number of cells.
+    #[must_use]
+    pub fn half_hadamard_row_peaks(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+    ) -> crate::HadamardPeaks {
+        const CELL: usize = crate::pixel::hadamard_peaks::CELL;
+        let width = src.width();
+        assert!(
+            width.is_multiple_of(CELL) && rf.width() == width,
+            "a row of whole 8x8 cells in both views"
+        );
+        assert!(
+            src.height() >= CELL && rf.height() >= CELL,
+            "eight rows in both views"
+        );
+        // SAFETY: both views cover eight rows of `width` samples, whole
+        // cells (checked above); the table matches a supported ISA.
+        unsafe {
+            (self.pixel.half_hadamard_row_peaks)(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                width / CELL,
+            )
+        }
+    }
+
     /// SADs of the four 4x4 quadrants of each 8x8 block along a row of
     /// `src` and `rf`: block i covers columns 8i..8i+8 of the top 8 rows.
     /// Each entry is [top-left, top-right, bottom-left, bottom-right] and
