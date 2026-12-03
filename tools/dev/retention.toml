@@ -27,6 +27,14 @@ grace_hours = 24
 #   skip-records-h264-2026-12-03 (2.6 GB): skip-test records with the test off, plus
 #     per-encode totals; read by tools/dev/fit_gate.py model; regen ~3 min build box.
 
+# --- offline re-fit ---------------------------------------------------------------------
+
+[[keep]]
+path = "refit"
+class = "tool"
+reader = "tools/dev/refit.py report and emit (nceval.refit.RESULTS): the kept fit of each target, one JSON each"
+regen = "tools/dev/refit.py fit --all: minutes on this PC from the datasets under /mldata/nanocodec-datasets"
+
 # --- published charts' point stores and streams -----------------------------------------
 
 [[keep]]

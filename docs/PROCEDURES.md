@@ -1574,6 +1574,45 @@ reason (`fleet.RELEASE_LIMIT`), so its screen gives NO VERDICT rather than loopi
   waits in line (up to 90 min, then fails loudly; never a fallback to the
   PC), always keeping the build box's 96 vCPU free while it is not running.
 
+### Re-fit (offline re-optimisation from whole-pool captures)
+
+Owner, 2026-12-03: tuned values with an observable ground truth are re-fitted from captured
+statistics of the whole graded pool, not guessed and screened one at a time. The runner is
+`tools/dev/refit.py` over `nceval.refit` (registry: `nceval.refit_targets`; inventory and
+plan: docs/analysis/offline-refit-inventory-2026-12-03.md).
+
+**When:** after a significant change to what a family's inputs are (a new analysis input,
+search, cost model or codec), and before guessing a value by hand. `refit.py list` shows
+which datasets the change made stale (any commit after the capture's that touches its
+inputs); re-capture those first (each dataset's README has the command and cost).
+
+**Commands** (this PC, read-only on the datasets, one niced thread, minutes; never CPUs
+14, 15, 30, 31; no GPU):
+
+```sh
+python3 tools/dev/refit.py list                       # targets, datasets: missing/incomplete/stale/current
+python3 tools/dev/refit.py fit TARGET [...] | --all   # fit on FIT, report FIT and CHECK
+python3 tools/dev/refit.py report                     # one table of every kept fit
+python3 tools/dev/refit.py emit --out FILE            # the parameter lines + screen commands
+```
+
+- **Split:** the pool's families hashed into FIT and CHECK by `--seed` (default: the day),
+  the hash `nceval.tune_spsa` uses; every clip of a family on one side. TEST and adv12 are
+  never read (`devclips.graded_dev_pool`).
+- **Validation gate:** each target states how its offline objective is checked against real
+  whole-pool outcomes. Measured and poor (Pearson r under the target's `min_r`): refused,
+  nothing emitted (`--diagnostic` shows it). Missing: the fit runs flagged, and the pool A/B
+  of its emitted lines is the first validation. Stale or incomplete datasets emit nothing
+  without `--allow-stale` (flagged in the file).
+- **Forms:** simple (thresholds, linear terms); one engine value across codecs unless the
+  data show a codec reason; monotone along the ladder (project onto the nearest monotone
+  assignment before the A/B). A stub target says what dataset its fit still needs.
+
+**What confirms a bundle:** `emit` never applies anything. The emitted lines go through one
+`tools/dev/pool_ab.py run` whole-pool A/B (quality explained per class) and then the
+standard adoption screen (`nceval.quick --local`, the inclusion gate) at the monotone-ladder
+rungs. Offline objectives rank; only real encodes adopt.
+
 ### Fast front (a monitor of the whole front)
 
 **A MONITOR, NOT AN ACCEPTANCE TEST.** The fast front measures how far a build moved our

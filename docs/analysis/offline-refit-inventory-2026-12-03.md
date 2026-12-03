@@ -352,6 +352,48 @@ What exists and what is missing:
    other fitted value, so it is fitted first in later runs).
 6. Then the skip test across codecs (D1 for the other five), the planner cost model and split
    selector (D4), the trial gates (D3), and the B-class tools (D7).
+
+### 3.5 Status (2026-12-03, refit-runner)
+
+- **Step 1 done:** `tools/dev/refit.py` (list / fit / report / emit) over `nceval.refit`, the
+  registry in `nceval.refit_targets`, tests `eval/tests/test_refit.py`; docs/PROCEDURES.md
+  "Re-fit". The split is `tune_spsa`'s family hash. Not built yet from 3.2: `plan` (which
+  families a diff touches; `list` already reports each dataset stale when a later commit
+  touches its inputs) and `capture` (datasets are still made by their own tools).
+- **First proof, MV oracle (seed `refit-2026-12-03`, 83 fit / 79 check clips; objective: RD
+  cost over the cheapest of oracle, zero and today's vector, %, per clip; cost: positions per
+  64x64, a proxy with no CPU attached):**
+
+  | point | fit % | check % | fit pos | check pos |
+  |---|--:|--:|--:|--:|
+  | shipped H.264 medium (gates 0/0/0, the dataset's rung) | 6.84 | 6.48 | 38.0 | 42.4 |
+  | shipped engine default 0.5 / 0.833 / 1.5 | 7.62 | 7.59 | 28.6 | 31.0 |
+  | shipped H.264 veryfast gates (0 / 0 / 3.5) | 8.72 | 9.66 | 29.5 | 31.0 |
+  | shipped VP9 veryfast gates (0.5 / 0.833 / 7.5) | 15.13 | 17.74 | 22.2 | 22.9 |
+  | fitted, same cost as H.264 medium: 0 / 0 / 0.375 | 6.76 | 6.40 | 36.0 | 40.1 |
+  | fitted, same quality: 0.25 / 0.25 / 0.5 | 6.83 | 6.51 | 34.2 | 37.8 |
+
+  Against the front at no more positions (fit / check half): H.264 medium 6.84 -> 6.76 /
+  6.48 -> 6.40; the engine default is on it (7.62 -> 7.61 / 7.59 -> 7.67); the fast-rung
+  pattern of a closed static gate and a wide skip-HME gate is off it: H.264 veryfast's gates
+  8.71 -> 7.46 / 9.66 -> 7.67 (static and skip-HME both at 1.25-1.75 luma), VP9 veryfast's
+  15.12 -> 10.84 / 17.74 -> 10.76 (both at 3.25-3.5 luma). Those two rungs search less than
+  H.264 medium (narrower window and HME), which this proxy costs at medium's search, so this
+  is a lead for one pool_ab per rung, not a result. Under-determined: the optimistic window
+  bound moves the fitted points (0/2 and 0.75/3 in the records' luma units), the one-position
+  gate cannot be priced by a whole-sample oracle, and the gated statistic changed after the
+  capture (0195463b8, the level unit), so the dataset reads stale and nothing is emitted
+  without `--allow-stale`. Window reach (one-sided, report only): a refinement radius 1 around
+  today's result lowers the check objective 6.48 -> 4.58 % for about 7 positions per 64x64.
+  The veryfast and slow oracles were not finished (16 and 0 of 162), so no ladder fit.
+- **Refused, skip test:** the model's per-clip prediction of switching the H.264 veryfast
+  test on against the same encodes' measured change: Pearson r +0.47 without the dark clip
+  (+0.71 with it), rank r +0.38, 162 clips (propagation `refresh`; `reuse` +0.27, `first`
+  +0.27). Under `min_r` 0.7: `fit` refuses, `emit` writes nothing.
+- **Stubs with their needs:** propagation forecast (D8 not under /mldata yet; schema in the
+  target), structure limits (D6), lambda and mode costs (D5, D4 estimate columns), planner cost
+  model (D4; with the list of planner and transform-size decisions that read analysis SADs or
+  the noise sigma, the candidates for AV1 medium's +12 % CPU since the analysis inputs changed).
 ## Appendix A: every registered parameter
 
 Generated from `nanocodec params` (cached build 92e929b3, the parameters of main abf1a59fe) and the preset

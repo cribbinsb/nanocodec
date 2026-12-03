@@ -214,11 +214,12 @@ def reuse_horizon(rows: dict, how: str) -> np.ndarray:
 
 
 def per_clip(rows: dict, form: str, preset: str, totals: dict, against: str = "shipped",
-             propagation: tuple[str, float] = ("first", 0.0)) -> dict:
+             propagation: tuple[str, float] = ("first", 0.0), threshold: float = 1.0) -> dict:
     """Per clip: the form's area accepted, levels and its first-order quality change (BD
     offset in rate, %, positive worse) against `against`: the shipped encoder (the static
-    background's test alone) or `none` (nothing skipped: the records' own encodes)."""
-    level = decide(rows, form, preset)
+    background's test alone) or `none` (nothing skipped: the records' own encodes).
+    `threshold`: the Hadamard level's dead-zone multiple (`decide`)."""
+    level = decide(rows, form, preset, threshold)
     new = accepted(level)
     base = accepted(decide(rows, "shipped", preset)) if against == "shipped" \
         else np.zeros(new.size, bool)
