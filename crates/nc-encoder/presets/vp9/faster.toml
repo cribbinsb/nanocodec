@@ -175,9 +175,9 @@ decision.static_zero_vector = 1
 # pinned off, as before, until screened on this rung.
 decision.skip_no_refine_lambdas = 0
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.279)
+# dJ -2.02 %, dCPU +2.07 %, score -1.44 [-1.96, -0.99].
 # Set by the pick, not in the file it starts from:
 effort.light_nonbase_only = 1
 effort.regular_fraction = 1

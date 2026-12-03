@@ -185,9 +185,6 @@ rate.fixed_qp_moving_key = 0
 # BETTER, no guards.
 decision.static_zero_vector = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
-planner.split_selector = 1
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
 filter.usage_quiet_share = 0.177

@@ -723,9 +723,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
     // against 9ac0fd130 (draw 2026-11-21, k 0.1): L3 J -0.20% [-0.38,
     // -0.03], final-check (600 f) -0.19% [-0.41, -0.00], BETTER, no guard;
-    // cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. Fast and
-    // Slower pin it off (fixed QP +0.1 each).
-    ("planner.split_selector", 1.0),
+    // cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. On from
+    // faster to slower since 2026-12-03 (screens in the preset files); veryslow pins it off.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study
     // vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 ->

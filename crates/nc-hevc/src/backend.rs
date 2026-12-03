@@ -976,9 +976,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP
     // J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%):
     // L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER,
-    // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. The
-    // other HEVC presets pin it off until screened on their own.
-    ("planner.split_selector", 1.0),
+    // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. Fast
+    // to slow run it; faster, slower and veryslow pin it off with their figures.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // The diffuse-chroma TU16 heuristic off: it predates the RD inter
     // transform tree (`inter_tree.rs`), which now decides 32x32 against

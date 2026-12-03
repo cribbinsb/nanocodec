@@ -177,9 +177,9 @@ decision.skip_no_refine_lambdas = 0
 # static_recovery passes.
 analysis.zero_sads_from_pre = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.412)
+# dJ -1.20 %, dCPU +1.38 %, score -0.64 [-0.93, -0.37].
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing,
 # interior (4 -> 8 bits) and whole-block rules. nceval.train (6fbb722d59, base f953cd97d,

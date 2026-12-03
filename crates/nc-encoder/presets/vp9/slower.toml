@@ -52,8 +52,9 @@ planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ -0.21 %, instructions -5.95 %, score -0.71 [-1.14, -0.32].
 planner.split_selector = 0
 # Key frames: VVC slower's key RD search shape (1.5 gate, two levels each way) and periodic
 # keys 2 QP units finer (VP9 medium's). With the search pinned off this rung coded cheaper,

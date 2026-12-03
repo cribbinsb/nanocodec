@@ -64,8 +64,9 @@ key.av2.cdef_search_row_period = 8
 av2.cdef_search_row_period = 8
 nonbase.av2.cdef_search_row_period = 8
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ -0.03 %, instructions -5.28 %, score -0.32 [-0.74, +0.20].
 planner.split_selector = 0
 
 # Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md) is

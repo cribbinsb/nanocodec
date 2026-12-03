@@ -73,8 +73,9 @@ planner.rd_split = 1
 vvc.sao_search_interval = 1
 vvc.sao_stats_row_step = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ -0.14 %, instructions -3.60 %, score -0.44 [-0.86, -0.06].
 planner.split_selector = 0
 # Every row on non-base pictures too (the Default's non-base value is 4).
 nonbase.vvc.sao_stats_row_step = 1

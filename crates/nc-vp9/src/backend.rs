@@ -740,10 +740,12 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // BETTER; final-check (600 f) -0.86% [-1.11, -0.69], its worst-clip
     // periodic-key pulse guard tripped (+0.58 dB > +0.50), adopted on
     // judgement: that clip (meva_bus_detail, static) codes the same keys
-    // to 0.01 dB in both arms while its P frames gain +0.06..+1.0 dB. The
-    // other VP9 presets pin it off (Fast L1 +0.06, Faster +0.81,
-    // Veryfast +1.53 with their CPU at k 0.6; Slower +0.1 fixed QP).
-    ("planner.split_selector", 1.0),
+    // to 0.01 dB in both arms while its P frames gain +0.06..+1.0 dB. On
+    // from veryfast to slow since 2026-12-03 (the screens are in the preset
+    // files; the 11-21 figures at k 0.6 were Fast +0.06, Faster +0.81,
+    // Veryfast +1.53); slower pins it off, pending its screen.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     ("quant.trellis_lambda_scale", 1.139),
     ("decision.intra_gate_variance", 6.857),

@@ -28,6 +28,9 @@ hevc.sao_search_interval = 4
 # the Default (HEVC DEFAULT_PARAMS, salvage-review-2026-11-29).
 planner.rd_split_deepen_context = 0
 planner.rd_split_merge_context = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ +0.15 %, instructions -1.33 %, score +0.02 [-0.20, +0.25].
 planner.split_selector = 0
 planner.split_selector_scale = 0.3465
 quant.trellis_chroma = 0.3725

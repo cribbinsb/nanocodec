@@ -948,7 +948,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // its J is -3.5% / -7.7%. Cycles zen5 / graviton3 / graviton4:
     // Default +1.7 / +1.5 / +1.5%, Fast +1.3 / +1.5 / +1.5%, Faster +1.6 /
     // +1.0 / +1.0%. Slower pins it off (neutral under the RD search).
-    ("planner.split_selector", 1.0),
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     ("av2.lambda_per_step_squared", 0.125),
     ("av2.chroma_delta_q_coarse", -12.0),

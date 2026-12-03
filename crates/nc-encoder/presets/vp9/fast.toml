@@ -134,9 +134,9 @@ decision.skip_no_refine_lambdas = 0
 # +0.78 %, about -0.21 / -0.93 % at the cloud dCPU +0.51 % (k 0.6).
 decision.subpel_quarter_predict = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-02, 62 clips, k 0.173)
+# dJ -2.35 %, dCPU +3.01 %, score -1.83 [-2.40, -1.37].
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): the
 # shared trailing-±1 rule, key frames too. nceval.train (68711f7f46, base f953cd97d,

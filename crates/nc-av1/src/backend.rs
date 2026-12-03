@@ -1064,7 +1064,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.6 / -0.8 / -0.2%, Fast -2.1 / -0.2 / +0.1%, Faster -0.5 / +0.4 /
     // +0.6%, Veryfast -0.5 / -0.1 / +0.3%. Slower and the layered presets
     // pin it off.
-    ("planner.split_selector", 1.0),
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // Trellis quantisation on key frames: nceval.train against 3ebca4466
     // (the 0.6.1 hard buffer with the key search; draw 2026-11-22, k

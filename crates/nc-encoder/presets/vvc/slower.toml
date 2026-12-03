@@ -30,7 +30,6 @@ planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
 planner.rd_split_merge_context = -4
-planner.split_selector = 1
 planner.split_selector_scale = 0.4525
 refs.second = 0
 vvc.angular_candidates = 5

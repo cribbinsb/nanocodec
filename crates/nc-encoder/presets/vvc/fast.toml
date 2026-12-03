@@ -50,7 +50,9 @@ decision.max_cheap_vectors = 2
 # (VVC medium codes at 2; the free sweep found 2 -> 1.25 inert at faster, dJ -0.02 %). Fast is set
 # as faster (between faster 1.5625 and medium, off).
 vvc.zero_residual_texture = 1.5625
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-02, 62 clips, k 0.172)
+# dJ -0.28 %, dCPU +0.06 %, score -0.27 [-0.56, +0.01].
 vvc.sao_stats_row_step = 4
 # Filter-search effort by usage (nc_encoder::UsageGate): on inter pictures, base
 # ones included, CTUs coded as skip over at least 3/4 of their area keep SAO and ALF

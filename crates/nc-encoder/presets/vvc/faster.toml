@@ -166,9 +166,9 @@ decision.max_cheap_vectors = 2
 # as faster (between faster 1.5625 and medium, off).
 vvc.zero_residual_texture = 1.5625
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.101)
+# dJ +0.01 %, dCPU -0.16 %, score -0.00 [-0.23, +0.24]: neutral, taken as the uniform rule.
 # The Default's SAO statistics density on key and base pictures (2026-11-21) is not
 # screened here: every picture keeps every 4th row.
 vvc.sao_stats_row_step = 4

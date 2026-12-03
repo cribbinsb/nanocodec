@@ -120,7 +120,11 @@ param_group! {
         zero_out_gate: 0.2, [0.0, 1.0],
             "inter leaves larger than the backend's full-spectrum transform (VVC's 64-point units) are confirmed against four leaves by coded cost only where their residual's standard deviation is at least this fraction of the quantizer step (0: always): higher skips more trials, keeping large leaves whose fine detail would quantise away anyway",
         /// The zero-trial split selector (`split_selector.rs`).
-        split_selector: 0.0, [0.0, 1.0],
+        // 1 since 2026-12-03 (uniform settings): every codec with the inter planner set it, and
+        // it now runs on every fast and medium-side rung (screens in the VP9 and VVC preset
+        // files); H.264 has no inter planner (streams unchanged). The rungs that still pin 0
+        // carry their figures.
+        split_selector: 1.0, [0.0, 1.0],
             "1 shifts the inter planner's parent bias at each node by a fitted function of its residual, quadrant and motion-search evidence (`split_selector.rs`), 0 compares the plain variance costs: 1 follows the coded cost's split decisions more closely at no coding work",
         split_selector_scale: 1.0, [0.0, 3.0],
             "multiple of the split selector's fitted bias shift (`planner.split_selector`): 0 is the plain planner, higher trusts the selector more",

@@ -142,8 +142,9 @@ rate.fixed_qp_moving_key = 0
 # no guard; L3 -0.48% [-0.69, -0.26] BETTER (n 108). static_recovery passes.
 analysis.zero_sads_from_pre = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ +0.33 %, instructions -0.24 %, score +0.26 [-0.14, +0.69].
 planner.split_selector = 0
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
