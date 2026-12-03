@@ -1160,3 +1160,12 @@ scoring) went to another agent.
   (Jetson), SIMD128 (node) all pass. Callgrind T0 per frame (base 609180c0d): the luma row
   kernel 248 k -> 156 k Ir (crowd); T0 H.264 veryfast -0.21 % crowd, -0.28 % static; HEVC
   faster -0.17 %, -0.19 %; AV1 fast -0.15 %, -0.17 %; AV2 fast -0.01 % (T2 -0.22 %), -0.07 %.
+- **A bypassed SB's sums are taken once** (`motion/zero_sads.rs`, `views.rs`). Confirmed:
+  the search sums the 64 zero-vector SADs into `zz_sad`; on a bypass
+  `cost_variance_from_pre` walked the same blocks again for the sum beside the sum of
+  squares, and a 64x64 `Residual::aggregated_block` query on a bypassed SB walked them a third
+  time (`reference_sad_sum`) for the same total. The variance now takes `zz_sad` as its sum
+  and the 64x64 query returns `SbStats::zz_sad` (smaller blocks still sum their cells). The
+  superblock lookup is done once per query. 387/387 identical. Callgrind T0 per frame (base:
+  the gate fix): H.264 veryfast -0.01 % crowd, -0.03 % static; HEVC faster -0.11 %, -0.17 %;
+  AV1 fast -0.03 %, -0.07 %; AV2 fast crowd -0.01 % (T2 -0.05 %).

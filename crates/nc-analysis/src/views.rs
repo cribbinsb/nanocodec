@@ -408,13 +408,23 @@ impl<'a> Residual<'a> {
         let (pre, motion) = (self.pre?, self.motion?);
         let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
         let block = *motion.aggregated.get(level)?.blocks.try_get(col, row)?;
-        if !bypassed(motion, log2, col, row) {
+        let shift = SB_LOG2 - log2;
+        let Some(sb) = motion.sb.try_get(col >> shift, row >> shift) else {
+            return Some(block);
+        };
+        if !sb.search.is_bypass() {
             return Some(block);
         }
         // Every block of a bypassed superblock keeps the zero vector, so
-        // the whole block and its four children both pay its 8x8 SADs.
-        let cells = 1usize << (log2 - BLOCK_LOG2);
-        let zero = pre.reference_sad_sum(col as usize * cells, row as usize * cells, cells);
+        // the whole block and its four children both pay its 8x8 SADs: for
+        // the superblock itself, the total the search took (`zz_sad`, the
+        // same sum over the same blocks).
+        let zero = if log2 == SB_LOG2 {
+            sb.zz_sad
+        } else {
+            let cells = 1usize << (log2 - BLOCK_LOG2);
+            pre.reference_sad_sum(col as usize * cells, row as usize * cells, cells)
+        };
         Some(AggregatedBlock {
             mv: Mv::ZERO,
             whole_sad: zero,

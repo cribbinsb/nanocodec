@@ -936,7 +936,7 @@ impl SbSearchContext<'_, '_> {
         let best = (!search.is_bypass()).then(|| self.full_pel(&src, centre));
         let (me_dist, cost_variance_8x8) = best.as_ref().map_or_else(
             || {
-                let variance = zero_sads::cost_variance_from_pre(self.inputs.pre, first);
+                let variance = zero_sads::cost_variance_from_pre(self.inputs.pre, first, zz_sad);
                 ([zz_sad; 4], variance)
             },
             |best| (best.me_dist(), best.cost_variance_8x8()),

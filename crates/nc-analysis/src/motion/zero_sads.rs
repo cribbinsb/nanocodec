@@ -195,16 +195,17 @@ pub(super) fn sad_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize)) -> u32 {
 /// The variance of the SB's 64 zero-vector 8x8 SADs from pre-analysis
 /// (blocks outside the grid count as zero): `SbStats::cost_variance_8x8`
 /// of a bypassed SB, in the integers of `SbBest::cost_variance_8x8`.
-pub(super) fn cost_variance_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize)) -> f32 {
-    let (mut sum, mut sum_sq) = (0u64, 0u64);
+/// `sum` is their total, [`sad_from_pre`] of the same SB, which the search
+/// has already taken: only the squares are summed here.
+pub(super) fn cost_variance_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize), sum: u32) -> f32 {
+    let mut sum_sq = 0u64;
     for r in r0..r0 + BLOCKS_PER_SB {
         for block in pre.blocks.row_run(c0, r, BLOCKS_PER_SB) {
             let sad = u64::from(block.sad_prev().unwrap_or(0));
-            sum += sad;
             sum_sq += sad * sad;
         }
     }
-    let n = CELLS as u64;
+    let (n, sum) = (CELLS as u64, u64::from(sum));
     ((n * sum_sq - sum * sum) as f64 / (n * n) as f64) as f32
 }
 
@@ -270,9 +271,10 @@ mod tests {
     #[test]
     fn a_bypassed_superblocks_cost_variance_counts_blocks_outside_as_zero() {
         let pre = pre(300, None);
-        assert_eq!(cost_variance_from_pre(&pre, (0, 0)), 0.0);
+        let variance = |first| cost_variance_from_pre(&pre, first, sad_from_pre(&pre, first));
+        assert_eq!(variance((0, 0)), 0.0);
         // 16 blocks of 300 and 48 of 0: mean 75, variance 300^2 * 3 / 16.
-        assert_eq!(cost_variance_from_pre(&pre, (8, 0)), 16_875.0);
+        assert_eq!(variance((8, 0)), 16_875.0);
     }
 
     #[test]
