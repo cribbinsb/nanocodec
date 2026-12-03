@@ -292,6 +292,9 @@ call. State of main at `10804edb0`. Bytes are at 1280x720 4:2:0, as allocated.
 | `d1a59e58e` | `SourceScaler.input`; `SpatialSession.full_source` | 1,382,400 each |
 | `ae4d43b7b` | the look-ahead's second-frame picture, the first-frame copy, the throwaway analyzer and `SourceChain`'s bordered picture (now a tool/test feature, in no encoder build); `write_raw` | 1,382,400 held, 1,382,400 transient, about 1.79 MB |
 | `5585ef831` (+ `50091b696`, its lock entry) | `Encoder::source_mut` / `encode_written*` and their picture; the pipe reader's two-frame replay buffer | 1,382,400; 2,764,800 |
+| `267c5324c` | AV1's adaptive-resolution probe `shown` plane: the half-size picture as displayed is scaled and measured 16 rows at a time (`DisplayScaler::scale_rows`, `PROBE_BAND_ROWS`); `RetainedSamples::derived_stream_size` is gone | 967,743 (a 1280 x 16 band in its place) |
+| `94e3beb46` | NV12 chroma split again by later fetches: aligned bands with a carried lead-in, luma-only readers fetch luma alone, the chroma offset reads U and V from one fetch (item 2 below) | conversions per chroma sample at 720p: H.264 1.29 -> 1.00, AV1 medium 5.15 -> 2.05 (3.10 x 460,800 samples a frame) |
+| `a4e318f37` | a spatial layer picture's second frame start: analysis and coding share one `FrameSource` (`Encoder::with_layer_frame`) | frame starts per unit 6 -> 4 (AV1/VP9 L2T1 720p); edge blocks 2,449,920 -> 2,365,440 samples over 20 frames |
 | `28eeeae26` | the fetch's whole-area copies: only the padding of the input to the block size is copied, each edge block built on first need and cached for the frame ("The types" above) | per frame 404x720 H.264 947,691 -> 86,736, HEVC 1,438,967 -> 89,616; 960x540 114,802 -> 72,000, 206,315 -> 79,680; 1280x720 79,189 -> 84,480 (the search's row 704..768 with its 2-row lead-in; 0 on a key frame) |
 
 Every one left `preset_identity` at 387/387.
@@ -306,9 +309,25 @@ whose lead-in adds 2,560 to the fetch buffers at this size)
 | downscaled input levels (half + quarter luma per slot + 1, the input's own pair) | 1,906,168 | 1,906,168 | 2,382,710 | 5,809,500 |
 | resampled input (a lower layer's own smaller picture, Lanczos rows) | 0 | 0 | 0 | 1,062,631 |
 | fetch buffers (edge blocks; NV12 band when the input is NV12) | 81,920 | 81,920 | 81,920 | 81,920 |
-| resolution probe, halved source | 0 | 253,503 | 253,503 | 0 |
-| derived stream-size plane (`HalfSizeProbe.shown`) | 0 | 967,743 | 967,743 | 0 |
+| resolution probe, halved source (since `267c5324c` also its 1280 x 16 display band) | 0 | 253,503 | 253,503 | 0 |
+| derived stream-size plane (`HalfSizeProbe.shown`; removed by `267c5324c`, the category with it) | 0 | 967,743 | 967,743 | 0 |
 | **full-resolution input** | **0** | **0** | **0** | **0** |
+
+Measured on main `a4e318f37` (x86 gate build with a diagnostic print of the account
+before each frame, not committed; 60 frames, file input, CBR 800 at 720p `crowd_mot17_09`,
+1500 at 1080p `crowd_pp22_189_1080p`; the account before the 60th frame):
+
+| Size, config | reference reconstructions | other reconstructions | input levels | fetch buffers | resolution probe | full-resolution input | total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1280x720 H.264 veryfast | 5,861,943 | 0 | 1,906,168 | 84,480 | 0 | **0** | 7,852,591 |
+| 1280x720 HEVC faster | 5,861,943 | 0 | 2,918,772 | 84,480 | 0 | **0** | 8,865,195 |
+| 1920x1080 H.264 veryfast (codes 1088) | 11,674,167 | 3,179,709 (visible crop) | 3,659,768 | 144,000 | 0 | **0** | 18,657,644 |
+| 1920x1080 HEVC faster | 11,597,367 | 0 | 5,731,700 | 126,720 | 0 | **0** | 17,455,787 |
+
+HEVC faster's levels are larger than the table above (2,918,772 against 1,906,168 at 720p):
+not traced here (the account counts what the analyzer holds; `0195463b8`, the scene
+agent's half-level unit change, landed between the two measurements). v0.12.0 has no
+account (`c22d94bcb` came after it).
 
 With the look-ahead held (before the first frame only) the levels are 2,382,710 (one more
 pair, 476,542). AV1 coded at 960x540 from a 720p stream: resampled input 1,869,007; at
@@ -326,7 +345,7 @@ at the call site):
 | --- | --- | --- |
 | `nc-encoder/src/references.rs:44` | 3 luma (1,248,319, border 64), 6 chroma | reference reconstructions |
 | `nc-analysis/src/pyramid.rs:70` | 4 x 352,831 | half levels (a size match with a bordered chroma plane; downscaled luma) |
-| `nc-encoder/src/resolution_evidence.rs:51`, `:52` (AV1) | 253,503; 967,743 | the probe's halved source; **`shown`: derived from the input, to remove** |
+| `nc-encoder/src/resolution_evidence.rs:51`, `:52` (AV1) | 253,503; 967,743 | the probe's halved source; `shown`: derived from the input, removed by `267c5324c` (now a 16-row band) |
 | `nc-dsp/src/cdef/mod.rs:393` (AV1, AV2) | 921,600; 2 x 230,400 | unfiltered reconstruction for CDEF (`nc-av1/src/cdef.rs:181`, `:238`, `:651`) |
 | `nc-av2/src/cdef.rs:1238` | 921,600 | CDEF trial output (reconstruction) |
 | `nc-vvc/src/alf.rs:755`; `alf.rs:254` (953,856) | 921,600 | ALF-filtered luma; the padded luma ALF classifies: the reconstruction (`backend/alf_search.rs:178` passes `recon`) |
@@ -349,9 +368,9 @@ No site holds input samples at full resolution.
 
 ### Left for a successor (in this order)
 
-1. **AV1's probe `shown` plane** (`resolution_evidence.rs:52`, 967,743 B, lives the whole
-   run under `resolution.adaptive`): measure the probe band by band so it is not kept; the
-   account's `derived_stream_size` must then be 0 and its field can go.
+1. **AV1's probe `shown` plane: done** (`267c5324c`, 2026-12-03): measured 16 rows at a
+   time, the field `derived_stream_size` is gone; `retained_samples.rs` now holds the probe,
+   like every buffer derived from the input, below a stream-size luma plane.
 2. **NV12 chroma converted once per band: done where one band buffer allows it**
    (2026-12-03). Bands are aligned to 32 chroma rows and carry their 1-row lead-in from
    the band before (moved inside the buffer, not split again), so a pass down the frame
@@ -384,25 +403,34 @@ No site holds input samples at full resolution.
    coding (a pass reorder) or a frame of chroma.
 3. **Pass order and the cost of in-place input:** measured and closed for the PC, see
    "Pass order" below (pass reordering is not the lever there). Open: c8i and c8g.
-4. **Spatial layers start a frame on `SourceBuffers` per pass** (`with_analysis_fetch`, then
-   `code_spatial_layer`), so a layer picture's edge blocks can be built once for its
-   analysis and again for its coding; at 720p coding requests none, so nothing is copied
-   twice there. One `FrameSource` per layer picture needs `spatial_encode.rs`,
-   `base_layer.rs`, `upper_layers.rs` restructured.
-5. **Measured figures still owed:** peak RSS and memory traffic
-   (`tools/dev/concurrency_counters.py`), H.264 veryfast and HEVC faster at 720p and 1080p,
-   released build against main, on the PC and the Jetson. Only this exists (PC, stdin input,
-   60 frames, kB, `83c0592c` -> `7d145e80b`): H.264 veryfast 720p 28,032 -> 25,992, 1080p
-   43,680 -> 39,560; HEVC faster 720p 34,756 -> 32,764, 1080p 58,988 -> 55,168. With file
-   input RSS counts the mapping's pages (101-228 MB) and says nothing about the encoder.
+4. **Spatial layers start a frame per pass: done** (`a4e318f37`, 2026-12-03): each layer
+   picture is started once for its analysis and its coding (`Encoder::with_layer_frame`,
+   padded for the layer's coded size as a single layer's frame is). Frame-hold's test and the
+   downscale of the caller's frame for the lower layers still start their own (the top
+   layer's picture is started twice per unit: downscale, then its analysis and coding).
+5. **Peak RSS, measured** (2026-12-03; v0.12.0 `bc39d6fb2` against main `a4e318f37`, 60
+   frames, CBR 800 at 720p `crowd_mot17_09`, 1500 at 1080p `crowd_pp22_189_1080p`, one run
+   each, KiB as both tools report). PC: `/usr/bin/time -v`, x86 gate builds (`binary_for.sh`). Jetson: the child's
+   `ru_maxrss` (no `/usr/bin/time` there), v0.12.0 the released aarch64 binary (PGO), main
+   the aarch64 gate build. File input maps the clip, and RSS counts every mapped page read
+   (60 frames: 81,000 KiB at 720p, 182,250 at 1080p); stdin input shows the encoder:
+
+   | Machine, input | H.264 veryfast 720p | 1080p | HEVC faster 720p | 1080p |
+   | --- | --- | --- | --- | --- |
+   | PC, file | 106,732 -> 102,084 | 222,620 -> 211,524 | 113,768 -> 109,268 | 236,780 -> 229,088 |
+   | PC, stdin | 28,996 -> 22,996 | 47,000 -> 33,732 | 34,964 -> 30,868 | 60,216 -> 49,056 |
+   | Jetson, file | 102,876 -> 99,052 | 218,752 -> 209,356 | 109,848 -> 106,148 | 233,884 -> 226,756 |
+   | Jetson, stdin | 24,816 -> 19,628 | 42,848 -> 30,384 | 31,596 -> 26,488 | 57,152 -> 46,124 |
+
+   Memory traffic (`tools/dev/concurrency_counters.py`) was not measured here.
 6. **Later, measured changes (not built):** the motion search reads only the visible part
    of a superblock overhanging the picture (then 1280x720 copies 0 bytes a frame; it changes
    what the search measures); the Lanczos resampler's intermediate rows
    (`PlaneResampler::scratch_rows`, out width x in height per plane, 460,800 luma for a 2:1
    Lanczos layer; a row-ring vertical filter would remove them); the corner edge block is
    held in both the column and the row edge (copied twice only when both edges are padded).
-7. Record the series in the ideas ledger (`python3 -m nceval.levers ideas add`): exact,
-   streams identical.
+7. Recorded in the ideas ledger (2026-12-03): `no-input-copies-the-caller-s-frame-read-in-place-nothing-of-it-kept-at-full-resolution`,
+   adopted, exact.
 
 ## Pass order (in-place input, 2026-12-03)
 
@@ -507,9 +535,8 @@ What shows that no input is kept, and what each part does and does not show.
   layers' visible pictures, proxy upscaler rows), downscaled input levels (analyzer, phase
   levels, the look-ahead's pair), resampled input (a scaled or lower spatial layer's own
   smaller picture and the resamplers' rows), the fetch's work buffers, the adaptive-resolution
-  probe's halved source, its stream-size displayed plane (`derived_stream_size`: derived from
-  the input, not a copy; AV1 only; to be removed), and `full_resolution_input`, which must be
-  0. A buffer added to either crate belongs in one category.
+  probe's halved source and its 16-row display band (AV1 only), and `full_resolution_input`,
+  which must be 0. A buffer added to either crate belongs in one category.
   `crates/nc-cli/tests/retained_samples.rs` checks each category against its formula
   (`tests/retained/model.rs`, sizes from real planes of the same geometry) at 1280x720: flat,
   L1T3, AV1 with a source scaler and with two spatial layers, and the look-ahead held.
