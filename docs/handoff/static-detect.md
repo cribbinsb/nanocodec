@@ -623,6 +623,32 @@ block): luma SAD about 8 L - |sum change| (4 L where the change has one sign, 8 
 cancels), static where that is within T. `fit_gate.py --decision scene` needs a `sum` column
 in the cell table to fit it; crowd and lowlight clips belong in the record.
 
+**State at 03:45.** Main: 174319cec (mechanism) and 5f9f325b1 (H.264 veryfast to medium
+switched), both stream-verified. Queued on the timing cores behind another agent's screen
+(a background chain of this session; if it is gone, start them again, one at a time, pgrep
+first): HEVC faster / medium / slow, then AV1 veryfast / slow, `analysis.recon_reference=1`
+against source analysis on 5f9f325b1 (`scratch/recon-hevc/screen-hevc.{log,json}`,
+`screen-av1-ends.{log,json}`). Rule for the switch: both CPU readings, not worse under
+either; no paid screen.
+
+**The crowd clip at H.264 medium is a temporal-structure difference** (`external_otw_
+portrait_crowd_1080p`, build f77f1a83b, `remote-out/crowd-h264`, and
+`scratch/recon-hevc/readers/layers.py`, a scratch script over `--rate-log`): source
+analysis enters layers at frame 5 (60 frames: T0 47, T1 4, T2 8), recon on stays flat (59
+T0). With recon on, `layers.adaptive_max_noise_residual=64` alone brings the layers back
+(T0 17, T1 14, T2 28); camera jitter 64 or max static 1 alone change nothing. So the
+noisy-still gate (`structure.rs`: compensable under 0.2 and residual over 1.8; only H.264
+sets it) reads its residual high: `MotionAnalysis::scene_residual_per_sample` is the
+smaller of the best match against the RECONSTRUCTION and the scene SAD, and on moving blocks
+that is the match with the coding error in it. On the same frames, source / recon:
+compensable 0.00-0.03 / 0.10-0.21, camera motion 0.000 / 0.2-0.6 (`global::fit` on vectors
+found against the reconstruction), static share 0.02-0.25 / 0.33-0.47. Not measured: the
+residual values (not in the rate log) and how much of the +9.6 % dJ the structure explains.
+AV1 has no such gate: its +9.5 % on this clip is another reader. Fix candidate, not built:
+the three frame-level motion scalars (structure residual, compensable share, the global
+fit's vectors) from source-level matches (`scene_matches`) on the sampled rows only (a
+whole frame costs about 370 Ir a moving block).
+
 Next, in order:
 1. the crowd clips (item 2) first, then the same screen and rule (both CPU readings, not
    worse under either) for HEVC faster / medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
