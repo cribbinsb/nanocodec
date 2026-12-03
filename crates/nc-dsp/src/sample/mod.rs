@@ -55,12 +55,6 @@ impl Moments {
     /// Samples in the 8x8 block these moments describe.
     pub const SAMPLES_8X8: u32 = 64;
 
-    /// Mean sample value of an 8x8 block, rounded to nearest.
-    #[must_use]
-    pub fn mean_8x8(self) -> u8 {
-        ((self.sum + Self::SAMPLES_8X8 / 2) / Self::SAMPLES_8X8) as u8
-    }
-
     /// Sum of squared deviations from the mean of an 8x8 block,
     /// `(64 * sum_sq - sum^2) / 64` rounded down. Divide by 64 for the variance.
     #[must_use]

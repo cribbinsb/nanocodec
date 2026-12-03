@@ -58,7 +58,7 @@ impl Analyzer {
         }
         let size = (next.picture.width(), next.picture.height());
         PreRun {
-            pass: preanalysis::PrePass::new(size, source_noise, self.row_marks),
+            pass: preanalysis::PrePass::new(size, self.row_marks),
             source_noise,
         }
     }

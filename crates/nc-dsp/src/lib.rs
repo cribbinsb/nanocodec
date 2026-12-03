@@ -17,7 +17,7 @@
 //! - SIMD modules contain kernels only, never control logic.
 
 mod analysis_stats;
-pub use analysis_stats::{AnalysisBlock, AnalysisChanges, AnalysisSummary};
+pub use analysis_stats::AnalysisBlock;
 
 pub mod av1_film_grain;
 #[allow(unsafe_code)]

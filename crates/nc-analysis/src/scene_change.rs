@@ -151,18 +151,17 @@ impl ScenePass {
     /// do not wholly hold (a last odd column, a last strip of fewer lines)
     /// read the samples they have, scaled to a whole block. Each block's
     /// change goes into `sads` (the frame's grid, raster order) as a luma
-    /// SAD. Returns how many blocks became static and how many stopped
-    /// being.
+    /// SAD. Returns how many of the strip's blocks are static.
     pub(crate) fn strip(
         &mut self,
         dsp: &Dsp,
         (current, reference): (&Plane, &Plane),
         strip: usize,
         (blocks, sads): (&mut Grid<BlockStats>, &mut [u16]),
-    ) -> (usize, usize) {
+    ) -> usize {
         let (cols, rows) = (blocks.cols(), blocks.rows());
         let whole = self.measure(dsp, (current, reference), strip);
-        let (mut gained, mut lost) = (0, 0);
+        let mut still = 0;
         for half in 0..PAIR {
             let row = PAIR * strip + half;
             if row >= rows {
@@ -176,19 +175,15 @@ impl ScenePass {
             for ((pair, sads), quads) in measured {
                 let levels = [quads[PAIR * half], quads[PAIR * half + 1]];
                 for ((block, sad), level) in pair.iter_mut().zip(sads).zip(levels) {
-                    let (was, is) = set(block, sad, u32::from(level), self.scale);
-                    gained += usize::from(is && !was);
-                    lost += usize::from(was && !is);
+                    still += usize::from(set(block, sad, u32::from(level), self.scale));
                 }
             }
             for col in PAIR * whole..cols {
                 let level = partial_level_sad((current, reference), col, row);
-                let (was, is) = set(&mut out[col], &mut sads[col], level, self.scale);
-                gained += usize::from(is && !was);
-                lost += usize::from(was && !is);
+                still += usize::from(set(&mut out[col], &mut sads[col], level, self.scale));
             }
         }
-        (gained, lost)
+        still
     }
 
     /// Fill `quads` with the strip's level SADs through the kernel and
@@ -246,13 +241,13 @@ impl ScenePass {
 
 /// Give `block` its scene change: `sad` the luma SAD of level SAD `level`
 /// (at most 16 * 255, so its luma SAD stays under 16 bits) and the static
-/// flag of it. Returns the flag before and after.
+/// flag of it, the only place a block's flag is set. Returns the flag.
 #[inline]
-fn set(block: &mut BlockStats, sad: &mut u16, level: u32, scale: LevelSad) -> (bool, bool) {
-    let (was, is) = (block.is_static(), level <= scale.static_limit());
+fn set(block: &mut BlockStats, sad: &mut u16, level: u32, scale: LevelSad) -> bool {
+    let is = level <= scale.static_limit();
     *sad = scale.luma(level, 1) as u16;
     *block = block.with_static(is);
-    (was, is)
+    is
 }
 
 /// The [`BLOCK`] lines from line `top` of a level, `width` samples wide.

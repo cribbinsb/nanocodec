@@ -63,7 +63,6 @@ mod tests {
         let m = moments_block(&src, 8);
         assert_eq!(m.sum, (0..64).sum::<u32>());
         assert_eq!(m.sum_sq, (0..64u32).map(|v| v * v).sum::<u32>());
-        assert_eq!(m.mean_8x8(), 32); // 31.5 rounds up
         // Sum of squared deviations of 0..63 from 31.5 = 64 * (64^2 - 1) / 12.
         assert_eq!(m.sum_sq_dev_8x8(), 21840);
     }

@@ -1,9 +1,9 @@
-//! Block-parallel statistics: exact slices, every vector boundary and odd
-//! chroma pairs, inclusive thresholds, key frames and even-row SAD shapes.
+//! Block-parallel statistics: exact slices, every vector boundary, frames
+//! without a reference and the extreme quadrant SADs.
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
-use nc_dsp::{AnalysisBlock, AnalysisChanges, Dsp, Moments};
+use nc_dsp::{AnalysisBlock, Dsp, Moments};
 
 const LENGTHS: [usize; 18] = [
     0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 159, 160, 161,
@@ -14,24 +14,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) 
         for pattern in 0..8 {
             let moments: Vec<_> = (0..len).map(|i| moment(i, pattern)).collect();
             let luma: Vec<_> = (0..len).map(|i| quad(i, pattern)).collect();
-            let u: Vec<_> = (0..len.div_ceil(2))
-                .map(|i| quad(2 * i + 1, pattern))
-                .collect();
-            let v: Vec<_> = (0..len.div_ceil(2))
-                .map(|i| quad(3 * i + 2, pattern))
-                .collect();
-            for bottom in [false, true] {
-                for limits in [(0, 0), (640, 320), (16320, 4080), (u32::MAX, u32::MAX)] {
-                    let c = AnalysisChanges {
-                        luma: &luma,
-                        chroma: [&u, &v],
-                        bottom,
-                        block_limit: limits.0,
-                        quarter_limit: limits.1,
-                    };
-                    compare(candidate, reference, &moments, Some(c), report, pattern);
-                }
-            }
+            compare(candidate, reference, &moments, Some(&luma), report, pattern);
             compare(candidate, reference, &moments, None, report, pattern);
         }
     }
@@ -41,26 +24,22 @@ fn compare(
     candidate: &Dsp,
     reference: &Dsp,
     m: &[Moments],
-    c: Option<AnalysisChanges<'_>>,
+    luma: Option<&[[u16; 4]]>,
     report: &mut CheckReport,
     pattern: usize,
 ) {
     let guard = AnalysisBlock::new(127, 34567, Some(4321), true);
     let mut actual = vec![guard; m.len() + 2];
     let mut expected = actual.clone();
-    let a = candidate.analysis_stats_row(m, c, &mut actual[1..=m.len()]);
-    let b = reference.analysis_stats_row(m, c, &mut expected[1..=m.len()]);
-    record(
-        report,
-        candidate.isa(),
-        a == b && actual == expected,
-        || {
-            format!(
-                "analysis stats len {} pattern {pattern} changes {c:?}",
-                m.len()
-            )
-        },
-    );
+    candidate.analysis_stats_row(m, luma, &mut actual[1..=m.len()]);
+    reference.analysis_stats_row(m, luma, &mut expected[1..=m.len()]);
+    record(report, candidate.isa(), actual == expected, || {
+        format!(
+            "analysis stats len {} pattern {pattern} changes {}",
+            m.len(),
+            luma.is_some()
+        )
+    });
 }
 
 fn moment(block: usize, pattern: usize) -> Moments {

@@ -16,16 +16,14 @@
 //! [`PreAnalysis::scene_sads`]), measured strip by strip in the same pass;
 //! the limit scales with the measured noise level (from the caller, see
 //! `noise`), so sensor noise on a still scene does not read as motion.
-//! Every row of the frame is measured.
-//!
-//! **Mean luma.** The frame's mean luma is reported so the encoder can spot
-//! global lighting or exposure jumps (IR day/night switching, auto-exposure)
-//! by comparing consecutive frames. Live camera input has no scene cuts.
+//! Every row of the frame is measured. That is the one static rule: this
+//! pass decides no flag of its own, and a frame without a reference has no
+//! static block.
 
 use core::ops::Range;
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, Source, SourceFetch};
-use nc_dsp::{AnalysisChanges, Dsp, Moments};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, SourceFetch};
+use nc_dsp::{Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
 
@@ -40,8 +38,6 @@ pub const BLOCK: usize = 8;
 /// `BLOCK` as a power of two.
 const BLOCK_LOG2: u8 = 3;
 const BLOCK_PIXELS: u32 = (BLOCK * BLOCK) as u32;
-const SUB_BLOCK: usize = 4;
-const SUB_BLOCK_PIXELS: u32 = (SUB_BLOCK * SUB_BLOCK) as u32;
 
 /// Minimum static SAD per pixel, for noise-free (e.g. already compressed)
 /// sources. Provisional.
@@ -54,9 +50,6 @@ const STATIC_NOISE_MARGIN: f32 = 1.5;
 /// would also pass. The estimate comes from flat blocks only (`noise`), so
 /// texture does not inflate it. Provisional.
 const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
-/// A 4x4 quarter (or chroma block) may be this much busier per pixel than
-/// the 8x8 limit before the block stops being static. Provisional.
-const STATIC_SUB_BLOCK_FACTOR: f32 = 2.0;
 
 /// Frame-level results of pre-analysis.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,8 +168,8 @@ impl PreAnalysis {
         reason = "inlined into luma_energy, itself always inlined"
     )]
     fn luma_energy_16x16(&self, col: usize, row: usize) -> Option<u64> {
-        if col.is_multiple_of(CHROMA_PAIR) && row.is_multiple_of(CHROMA_PAIR) {
-            let (mb_col, mb_row) = (col / CHROMA_PAIR, row / CHROMA_PAIR);
+        if col.is_multiple_of(PAIR) && row.is_multiple_of(PAIR) {
+            let (mb_col, mb_row) = (col / PAIR, row / PAIR);
             return self
                 .macroblock_energy
                 .try_get(mb_col as isize, mb_row as isize)
@@ -224,24 +217,6 @@ impl PreAnalysis {
     }
 }
 
-/// Thresholds for one frame, as SAD totals.
-#[derive(Debug, Clone, Copy)]
-struct StaticLimits {
-    block: u32,
-    sub_block: u32,
-}
-
-impl StaticLimits {
-    fn for_noise(noise_sigma: f32) -> Self {
-        let per_pixel = (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma)
-            .clamp(STATIC_MIN_SAD_PER_PIXEL, STATIC_MAX_SAD_PER_PIXEL);
-        Self {
-            block: (per_pixel * BLOCK_PIXELS as f32) as u32,
-            sub_block: (STATIC_SUB_BLOCK_FACTOR * per_pixel * SUB_BLOCK_PIXELS as f32) as u32,
-        }
-    }
-}
-
 /// What a frame's changes are measured against.
 #[derive(Debug, Clone, Copy)]
 pub enum PreReference<'a> {
@@ -278,10 +253,13 @@ impl<'a> PreReference<'a> {
 }
 
 /// The luma 8x8 SAD at or under which a block whose source noise is
-/// `noise_sigma` counts as static.
+/// `noise_sigma` counts as static: the one static limit, which the scene
+/// pass reads at the half level (`scene_change.rs`).
 #[must_use]
 pub fn static_block_limit(noise_sigma: f32) -> u32 {
-    StaticLimits::for_noise(noise_sigma).block
+    let per_pixel = (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma)
+        .clamp(STATIC_MIN_SAD_PER_PIXEL, STATIC_MAX_SAD_PER_PIXEL);
+    (per_pixel * BLOCK_PIXELS as f32) as u32
 }
 
 /// Share of 8x8 blocks whose exact moments must equal the previous frame's
@@ -326,24 +304,22 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
 ///
 /// Both pictures must have borders of at least one block, so blocks that
 /// overhang the right or bottom edge read replicated samples. One pass in
-/// strips of two block rows: each 8-row chroma strip holds the chroma of
-/// two luma block rows, so its 4x4 SADs are measured once and read straight
-/// into both rows' statistics (no per-frame chroma grid), while the rows'
-/// luma is still in cache. Each luma block row is also downscaled into the
+/// strips of two block rows: a strip is one row of 8x8 blocks at the half
+/// level, which the scene pass measures in one call while the rows' luma
+/// is still in cache. Each luma block row is also downscaled into the
 /// frame's half level right after its moments, while it is in cache: on the
 /// Cortex-A78 a separate pass re-read the whole luma plane from memory
 /// (Jetson bench, crowd 720p: moments plus downscale 74 -> 47 ns per
 /// macroblock).
 #[derive(Debug)]
 pub struct PrePass {
-    limits: StaticLimits,
     /// The grid so far: rows before [`PrePass::done`] hold their
     /// statistics, its frame-level values are set by [`PrePass::finish`].
     analysis: PreAnalysis,
     /// Per-call kernel scratch, a whole row of blocks each.
     moments: Vec<Moments>,
     quads: Vec<[u16; 4]>,
-    chroma: [Vec<[u16; 4]>; 2],
+    /// Static blocks so far: the scene pass's.
     static_count: usize,
     /// The scene's change against the reference's source, for a frame with
     /// a reference (`scene_change.rs`).
@@ -354,27 +330,23 @@ pub struct PrePass {
 
 impl PrePass {
     /// A pass over a frame of luma `size` `(width, height)`, nothing measured
-    /// yet. `noise_sigma` (the running estimate from `noise`) sets the
-    /// static limits; with `row_marks` the pass marks the frame's marked
-    /// luma rows ([`PreAnalysis::row_marks`]).
+    /// yet. With `row_marks` the pass marks the frame's marked luma rows
+    /// ([`PreAnalysis::row_marks`]). The static limit is the scene's
+    /// ([`SceneReference::noise_sigma`]).
     #[must_use]
-    pub fn new((width, height): (usize, usize), noise_sigma: f32, row_marks: bool) -> Self {
+    pub fn new((width, height): (usize, usize), row_marks: bool) -> Self {
         let cols = width.div_ceil(BLOCK);
         let rows = height.div_ceil(BLOCK);
-        let limits = StaticLimits::for_noise(noise_sigma);
-        let chroma_cols = cols.div_ceil(CHROMA_PAIR);
         let mut analysis = whole_frame(
             Grid::filled(cols, rows, BlockStats::default()),
-            Grid::filled(cols / CHROMA_PAIR, rows / CHROMA_PAIR, 0),
+            Grid::filled(cols / PAIR, rows / PAIR, 0),
             0,
         );
         analysis.row_marks = row_marks.then(RowMarks::default);
         Self {
-            limits,
             analysis,
             moments: vec![Moments::default(); cols],
             quads: vec![[0u16; 4]; cols],
-            chroma: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
             static_count: 0,
             scene: None,
             strips_done: 0,
@@ -390,7 +362,7 @@ impl PrePass {
     /// Block rows measured so far.
     #[must_use]
     pub fn done(&self) -> usize {
-        (CHROMA_PAIR * self.strips_done).min(self.rows())
+        (PAIR * self.strips_done).min(self.rows())
     }
 
     /// The analysis so far: the blocks of the rows before [`Self::done`]
@@ -403,7 +375,7 @@ impl PrePass {
     }
 
     /// Measure block rows of `cur` against `reference` up to `end` (rounded
-    /// up to a whole strip of [`CHROMA_PAIR`] rows, at most the frame's),
+    /// up to a whole strip of [`PAIR`] rows, at most the frame's),
     /// downscaling each luma block row into `half_level` (the frame's half
     /// level) while it is in cache.
     pub fn run_to(
@@ -424,25 +396,12 @@ impl PrePass {
             self.analysis.scene_scale = Some(pass.scale);
             self.scene = Some(pass);
         }
-        let strips = self.rows().div_ceil(CHROMA_PAIR);
-        let last = end.div_ceil(CHROMA_PAIR).min(strips);
-        let chroma_fetch_w = self.chroma[0].len() * CHROMA_PAIR * BLOCK;
+        let strips = self.rows().div_ceil(PAIR);
+        let last = end.div_ceil(PAIR).min(strips);
         for strip in self.strips_done..last {
-            let y0 = strip * CHROMA_PAIR * BLOCK;
-            let strip_rows = y0..y0 + CHROMA_PAIR * BLOCK;
-            if let Some(prev) = prev {
-                // Chroma is read only to measure its change.
-                let source = cur.fetch(0..chroma_fetch_w, strip_rows);
-                chroma_strip_sads(dsp, &source, prev, strip, &mut self.chroma);
-                let luma =
-                    source
-                        .plane(PlaneIndex::Y)
-                        .block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK);
-                self.run_strip_rows(dsp, &luma, Some(prev), strip, half_level);
-            } else {
-                let luma_strip = cur.fetch_luma(0..cols * BLOCK, strip_rows);
-                self.run_strip_rows(dsp, &luma_strip, None, strip, half_level);
-            }
+            let y0 = strip * PAIR * BLOCK;
+            let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + PAIR * BLOCK);
+            self.run_strip_rows(dsp, &luma_strip, prev, strip, half_level);
             if let (Some(scene), Some(pass), Some(sads)) = (
                 scene,
                 self.scene.as_mut(),
@@ -450,8 +409,7 @@ impl PrePass {
             ) {
                 let levels = (&*half_level, scene.half);
                 let grids = (&mut self.analysis.blocks, sads);
-                let (gained, lost) = pass.strip(dsp, levels, strip, grids);
-                self.static_count = self.static_count + gained - lost;
+                self.static_count += pass.strip(dsp, levels, strip, grids);
             }
             // The strip's two block rows are one row of 16x16 blocks.
             let analysis = &mut self.analysis;
@@ -473,7 +431,7 @@ impl PrePass {
     ) {
         let cols = self.analysis.blocks.cols();
         let block_rows = self.rows();
-        let rows = (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < block_rows);
+        let rows = (PAIR * strip..PAIR * (strip + 1)).take_while(|&r| r < block_rows);
         for (half, row) in rows.enumerate() {
             let luma = luma_strip
                 .sub_view(0, half * BLOCK, cols * BLOCK, BLOCK)
@@ -485,26 +443,14 @@ impl PrePass {
             {
                 marks.push(&luma);
             }
+            // A frame without a reference measures no change: its blocks
+            // have no SAD and none is static.
+            let sads = prev.map(|prev| {
+                dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
+                &self.quads[..]
+            });
             let out = self.analysis.blocks.row_mut(row);
-            let Some(prev) = prev else {
-                // A frame without a previous one measures no change, so its
-                // row totals (static blocks) are not read.
-                let _ = dsp.analysis_stats_row(&self.moments, None, out);
-                continue;
-            };
-            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
-            let totals = dsp.analysis_stats_row(
-                &self.moments,
-                Some(AnalysisChanges {
-                    luma: &self.quads,
-                    chroma: [&self.chroma[0], &self.chroma[1]],
-                    bottom: half != 0,
-                    block_limit: self.limits.block,
-                    quarter_limit: self.limits.sub_block,
-                }),
-                out,
-            );
-            self.static_count += totals.static_blocks;
+            dsp.analysis_stats_row(&self.moments, sads, out);
         }
     }
 
@@ -547,14 +493,14 @@ fn quad_energy(cells: [&BlockStats; 4]) -> u32 {
 /// from block rows `2 mb_row` and `2 mb_row + 1` of `blocks`, once both are measured.
 fn macroblock_energy_row(blocks: &Grid<BlockStats>, mb_row: usize, energy: &mut Grid<u32>) {
     let (top, bottom) = (
-        blocks.row_run(0, CHROMA_PAIR * mb_row, blocks.cols()),
-        blocks.row_run(0, CHROMA_PAIR * mb_row + 1, blocks.cols()),
+        blocks.row_run(0, PAIR * mb_row, blocks.cols()),
+        blocks.row_run(0, PAIR * mb_row + 1, blocks.cols()),
     );
     for ((out, t), b) in energy
         .row_mut(mb_row)
         .iter_mut()
-        .zip(top.as_chunks::<CHROMA_PAIR>().0)
-        .zip(bottom.as_chunks::<CHROMA_PAIR>().0)
+        .zip(top.as_chunks::<PAIR>().0)
+        .zip(bottom.as_chunks::<PAIR>().0)
     {
         *out = quad_energy([&t[0], &t[1], &b[0], &b[1]]);
     }
@@ -563,7 +509,7 @@ fn macroblock_energy_row(blocks: &Grid<BlockStats>, mb_row: usize, energy: &mut 
 /// [`PreAnalysis::macroblock_energy`] of a whole measured block grid.
 #[must_use]
 pub fn macroblock_energies(blocks: &Grid<BlockStats>) -> Grid<u32> {
-    let mut energy = Grid::filled(blocks.cols() / CHROMA_PAIR, blocks.rows() / CHROMA_PAIR, 0);
+    let mut energy = Grid::filled(blocks.cols() / PAIR, blocks.rows() / PAIR, 0);
     for mb_row in 0..energy.rows() {
         macroblock_energy_row(blocks, mb_row, &mut energy);
     }
@@ -588,8 +534,9 @@ fn whole_frame(
     }
 }
 
-/// Luma block rows (and columns) per 8x8 chroma block in 4:2:0.
-const CHROMA_PAIR: usize = 2;
+/// Luma block rows (and columns) of a strip: a 16x16 block's, and one 8x8
+/// block's at the half level.
+const PAIR: usize = 2;
 
 /// The 8-row luma strip holding block row `row`.
 fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
@@ -615,38 +562,13 @@ fn downscale_block_row(dsp: &Dsp, luma: &PlaneView<'_>, row: usize, half: &mut P
     fill_half(dsp, luma, &mut out);
 }
 
-/// The 4x4 quadrant SADs (U into `out[0]`, V into `out[1]`) of every 8x8
-/// chroma block of chroma strip `strip` against the previous frame: each
-/// chroma 8x8 block's four quadrants are the chroma of a 2x2 group of luma
-/// blocks. Measuring the whole strip with the quadrant kernel is cheaper
-/// than checking each block's chroma on its own, even though blocks whose
-/// luma already moved do not need it.
-fn chroma_strip_sads(
-    dsp: &Dsp,
-    cur: &Source<'_>,
-    prev: &Picture,
-    strip: usize,
-    out: &mut [Vec<[u16; 4]>; 2],
-) {
-    let y = strip * BLOCK;
-    for (plane, quads) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
-        let width = quads.len() * BLOCK;
-        let a = cur.plane(plane).block(0, y, width, BLOCK);
-        let b = prev
-            .plane(plane)
-            .region(0, y as isize, width, BLOCK)
-            .expect("chroma block row inside padded plane");
-        dsp.sad_quads_8x8_row(&a, &b, quads);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::BlockStats;
     use nc_common::{Picture, PlaneIndex, PlaneView, Source, SourceFetch};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{BLOCK, CHROMA_PAIR, PreAnalysis, PrePass, PreReference, repeats};
+    use super::{BLOCK, PAIR, PreAnalysis, PrePass, PreReference, repeats};
     use crate::grid::Grid;
     use crate::pyramid::Pyramid;
     use crate::scene_change::SceneReference;
@@ -677,8 +599,8 @@ mod tests {
     fn analyze(dsp: &Dsp, cur: &Picture, reference: Option<(&Picture, &Picture)>) -> PreAnalysis {
         let size = (cur.width(), cur.height());
         let coded = (
-            size.0.next_multiple_of(CHROMA_PAIR * BLOCK),
-            size.1.next_multiple_of(CHROMA_PAIR * BLOCK),
+            size.0.next_multiple_of(PAIR * BLOCK),
+            size.1.next_multiple_of(PAIR * BLOCK),
         );
         let mut fetch = SourceFetch::whole(Source::from_bordered_picture(cur, coded));
         let source_levels = reference.map(|(_, source)| levels(dsp, source));
@@ -692,7 +614,7 @@ mod tests {
                 },
             },
         );
-        let mut pass = PrePass::new(size, 0.0, false);
+        let mut pass = PrePass::new(size, false);
         let mut half = Pyramid::new(size.0, size.1).unwrap();
         let rows = pass.rows();
         pass.run_to(dsp, (&mut fetch, against), rows, half.half_to_fill());

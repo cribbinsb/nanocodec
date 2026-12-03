@@ -680,31 +680,27 @@ impl Dsp {
 }
 
 impl Dsp {
-    /// Finish the statistics and static classification of one 8x8 block row.
-    /// Inputs are moments and quadrant SADs from the corresponding sample
-    /// kernels. With no previous-frame
-    /// changes, every output has no previous SAD and is non-static.
+    /// Finish the statistics of one 8x8 block row: each block's sum, spread
+    /// and, with `luma` (its four quadrant SADs against the reference from
+    /// [`Dsp::sad_quads_8x8_row`]), its SAD. Without `luma` no output has a
+    /// SAD. No output is static: the scene's change decides that
+    /// ([`crate::AnalysisBlock::with_static`]).
     ///
     /// # Panics
-    /// If the moment/output lengths differ or a change plane is too short.
-    #[must_use]
+    /// If the moment/output lengths differ or `luma` is too short.
     pub fn analysis_stats_row(
         &self,
         moments: &[Moments],
-        changes: Option<crate::AnalysisChanges<'_>>,
+        luma: Option<&[[u16; 4]]>,
         out: &mut [crate::AnalysisBlock],
-    ) -> crate::AnalysisSummary {
+    ) {
         assert_eq!(moments.len(), out.len(), "one moment per output block");
-        if let Some(c) = changes {
-            assert!(c.luma.len() >= out.len(), "luma changes cover the row");
-            assert!(
-                c.chroma.iter().all(|p| p.len() >= out.len().div_ceil(2)),
-                "chroma changes cover block pairs"
-            );
+        if let Some(luma) = luma {
+            assert!(luma.len() >= out.len(), "luma changes cover the row");
         }
         // SAFETY: all input/output extents are checked above; this table was
         // constructed only for a supported ISA.
-        unsafe { (self.analysis_stats)(moments, changes, out) }
+        unsafe { (self.analysis_stats)(moments, luma, out) }
     }
 
     /// Sum and sum of squares of each 8x8 block along a row of `src`: block
