@@ -299,10 +299,12 @@ fn with_window<R>(
     let (left, top) = (x0.saturating_sub(1), y0.saturating_sub(1));
     let (right, bottom) = ((x0 + side + 1).min(width), (y0 + side + 1).min(height));
     let shift = u32::from(index.is_subsampled());
-    let area = source.fetch(left << shift..right << shift, top << shift..bottom << shift);
-    let window = area
-        .plane(index)
-        .block(left, top, right - left, bottom - top);
+    let area = source.fetch_plane(
+        index,
+        left << shift..right << shift,
+        top << shift..bottom << shift,
+    );
+    let window = area.block(left, top, right - left, bottom - top);
     f(&window, (x0 - left, y0 - top))
 }
 

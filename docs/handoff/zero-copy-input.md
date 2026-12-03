@@ -352,14 +352,36 @@ No site holds input samples at full resolution.
 1. **AV1's probe `shown` plane** (`resolution_evidence.rs:52`, 967,743 B, lives the whole
    run under `resolution.adaptive`): measure the probe band by band so it is not kept; the
    account's `derived_stream_size` must then be 0 and its field can go.
-2. **NV12 chroma converted once per band** (owner approved one 32-row buffer, each band
-   converted once per frame). Today, conversions per chroma sample per frame at 720p:
-   H.264 veryfast 1.29, HEVC faster 2.09, AV1 medium 4.80 (`SourceBuffers::copies()`; no
-   per-reader breakdown yet). The analysis reads no chroma; the conversions are coding's
-   fetches, the row filter a fixed lag behind them (one buffer alternates between two
-   bands), whole-frame filters and frame-end readers. Where one buffer cannot give "once",
-   bring the reader and the bytes of a second band to the owner; do not add buffers or
-   reorder passes unasked.
+2. **NV12 chroma converted once per band: done where one band buffer allows it**
+   (2026-12-03). Bands are aligned to 32 chroma rows and carry their 1-row lead-in from
+   the band before (moved inside the buffer, not split again), so a pass down the frame
+   splits each chroma sample once; luma-only readers fetch luma alone
+   (`SourceFetch::fetch_plane` / `fetch_plane_rows`: AV1 CDEF luma gains and picture
+   variance, AV1/AV2 CDEF and LR per-plane statistics, VVC ALF, the grain window, AV2 CCSO);
+   the chroma offset (`PlaneErrorSums::add_rows`) reads U and V of a block row from one
+   fetch. `crates/nc-cli/tests/raw_input.rs` `nv12_chroma_is_split_once_per_band` holds
+   H.264 to <= 1.0 conversions per chroma sample at every rung and prints HEVC and AV1.
+   Conversions per chroma sample per frame, by reader (NV12 1280x720, `crowd_mot17_09`,
+   20 frames, CBR 800; `SourceBuffers` split counts tagged with the caller, a diagnostic
+   build, not committed):
+
+   | Codec | Before | After | Readers after (each converts its rows again) |
+   | --- | --- | --- | --- |
+   | H.264 veryfast | 1.29 (coding: band start unaligned) | **1.000** | coding only |
+   | HEVC faster | 2.09 | 2.075 | coding 1.025, SAO statistics of row r-1 in `filter_superblock_row(r)` 1.050 (`nc-hevc` `loop_filter.rs:188`) |
+   | VVC fast | 3.41 | 2.075 | coding 1.025, SAO of row r-1 1.050 (`in_loop.rs:138`); ALF luma 1.32 -> 0 |
+   | AV1 medium | 5.15 | 2.047 | coding 1.000, chroma offset 0.547 (frame end), CDEF chroma statistics 0.400 (`cdef.rs` `PlaneErrors::add`), LR chroma statistics 0.100; chroma offset 2.07 -> 0.55, CDEF 1.90 -> 0.40 (its luma reads fetch luma alone) |
+   | AV2 fast | 14.25 | 8.030 | coding 1.000, CDEF strength search 6.482 (`cdef.rs` `add_unit_errors`: each candidate strength's pass over the whole plane, U and V apart), chroma offset 0.547; CDEF luma runs 4.76 -> 0 |
+   | VP9 fast | 2.03 | 1.561 | coding 1.014, chroma offset 0.547 |
+
+   Every stream identical (`preset_identity` 387/387; the NV12 layout tests in
+   `raw_input.rs`). What is left needs the owner (coordinator, 2026-12-03: one proposal with
+   the pass-order question below, no buffers added and no passes reordered until then):
+   (a) a second band buffer held for the SAO lag (HEVC, VVC: 2 x 640 x 34 = 43,520 bytes at
+   720p) would make SAO's reads of row r-1 free; (b) the frame-end chroma readers (AV1 and
+   AV2 CDEF searches, AV1 LR statistics, the chroma offset in AV1, AV2 and VP9) run as
+   whole-frame passes after coding: once per band needs them run band by band behind
+   coding (a pass reorder) or a frame of chroma.
 3. **Pass order and the cost of in-place input.** Same binary, file against stdin:
    instructions equal (within 0.01 %), user cycles +3.8..+8.0 % for the file (HEVC faster,
    H.264 veryfast; 960x540, 404x720): in place every cache line of the frame arrives from

@@ -1317,8 +1317,7 @@ fn add_unit_errors(
 ) {
     let mut first = 0;
     for row_units in units.chunk_by(|left, right| left.y == right.y) {
-        let area = source.fetch_rows(row_units[0].y..row_units[0].y + UNIT);
-        let original = area.plane(plane);
+        let original = &source.fetch_plane_rows(plane, row_units[0].y..row_units[0].y + UNIT);
         let unit_rows = &rows[first..][..row_units.len()];
         first += row_units.len();
         for (unit, &row) in row_units.iter().zip(unit_rows) {
@@ -1337,12 +1336,12 @@ fn add_run_errors(
 ) {
     for row_runs in runs.chunk_by(|left, right| left.1[0].y == right.1[0].y) {
         let top = row_runs[0].1[0].y;
-        let area = source.fetch_rows(top..top + UNIT);
+        let original = source.fetch_plane_rows(plane, top..top + UNIT);
         for &(first, run) in row_runs {
             let run_rows = &rows[first..][..run.len()];
             add_luma_run_errors(
                 dsp,
-                (area.plane(plane), measured),
+                (&original, measured),
                 (run, run_rows),
                 (&mut *errors, stride, index),
             );

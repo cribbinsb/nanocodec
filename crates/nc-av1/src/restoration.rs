@@ -734,8 +734,7 @@ fn plane_stats(
         if first >= band_rows.end {
             continue;
         }
-        let area = source.fetch_rows(band);
-        let target_plane = area.plane(index);
+        let target_plane = source.fetch_plane_rows(index, band);
         for y in (first..band_rows.end).step_by(row_step) {
             for (r, row) in window_rows.iter_mut().enumerate() {
                 let source_row = &recon.row((y + r).saturating_sub(reach).min(height - 1))[..width];

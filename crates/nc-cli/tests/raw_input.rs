@@ -14,6 +14,10 @@
 //! chroma a band at a time: `resampled_nv12_codes_as_the_picture` requires
 //! the stream of the same picture handed over whole, for each resampling
 //! method.
+//!
+//! NV12 chroma is split once per band where every reader of it runs down
+//! the frame with coding: `nv12_chroma_is_split_once_per_band` counts the
+//! conversions (`Encoder::source_copies`).
 
 use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
 use nc_encoder::{
@@ -268,4 +272,78 @@ fn vp9_codes_a_raw_frame_in_place() {
 #[test]
 fn av2_codes_a_raw_frame_in_place() {
     check::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+/// NV12 chroma conversions per chroma sample per frame, for each rung of
+/// `codec` at a size no codec pads (so no edge block is split): H.264, whose
+/// only chroma reader is coding, splits each sample once. The others' frame
+/// passes that read chroma behind coding (HEVC and VVC SAO a row behind,
+/// AV1 and AV2 frame-end filter searches and the chroma offset) split their
+/// rows again with one band buffer (docs/handoff/zero-copy-input.md,
+/// "pass order"): their figures are printed, not bounded.
+fn nv12_conversions<B: CodecBackend>(codec: Codec) -> Vec<(String, f64)> {
+    let (width, height) = (320, 192);
+    let frames = 3;
+    nc_encoder::speeds(codec)
+        .into_iter()
+        .map(|speed| {
+            let mut encoder = Encoder::<B>::new(EncoderConfig {
+                codec,
+                width,
+                height,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: QUANTIZER,
+                intra_period: 1000,
+                block_log2: 4,
+                key_qp_offset: None,
+                temporal_layers: 1,
+                signal: StreamSignal::default(),
+                params: nc_encoder::preset_params(codec, 1, speed.name()).unwrap(),
+            })
+            .unwrap();
+            for index in 0..frames {
+                let picture = frame_of((width, height), index);
+                let buffers = caller_buffers(&picture, Layout::Nv12);
+                let frame = raw_frame(&buffers, Layout::Nv12, (width, height));
+                encoder.encode_raw(&frame).unwrap();
+            }
+            let copies = encoder.source_copies();
+            assert_eq!(
+                copies.padded,
+                0,
+                "{codec:?} {}: nothing padded",
+                speed.name()
+            );
+            let chroma_samples = 2 * (width / 2) * (height / 2) * frames;
+            (
+                speed.name().to_owned(),
+                copies.split as f64 / chroma_samples as f64,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn nv12_chroma_is_split_once_per_band() {
+    for (rung, conversions) in nv12_conversions::<nc_h264::H264Backend>(Codec::H264) {
+        assert!(
+            conversions <= 1.0,
+            "H264 {rung}: {conversions:.3} conversions per chroma sample"
+        );
+    }
+    let others = [
+        (
+            Codec::Hevc,
+            nv12_conversions::<nc_hevc::HevcBackend>(Codec::Hevc),
+        ),
+        (
+            Codec::Av1,
+            nv12_conversions::<nc_av1::Av1Backend>(Codec::Av1),
+        ),
+    ];
+    for (codec, rungs) in others {
+        for (rung, conversions) in rungs {
+            println!("{codec:?} {rung}: {conversions:.3} conversions per chroma sample");
+        }
+    }
 }

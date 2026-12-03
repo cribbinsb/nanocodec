@@ -134,4 +134,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         kept
     }
+
+    /// The samples the fetch's work buffers have written since the encoder
+    /// was made: edge blocks padded, NV12 chroma split
+    /// (`nc_common::SourceCopies`; tests and diagnostics, e.g. how often
+    /// each NV12 chroma sample is converted).
+    #[must_use]
+    pub fn source_copies(&self) -> nc_common::SourceCopies {
+        self.source_buffers.copies()
+    }
 }

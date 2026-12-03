@@ -21,7 +21,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, PlaneIndex, SourceFetch};
+use nc_common::{Picture, PlaneIndex, SourceFetch, SourcePlane};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Side of the blocks [`plane_error_ratio`] sums plane errors over.
@@ -119,7 +119,8 @@ impl PlaneErrorSums {
     /// cover): every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`]
     /// blocks, each counted in the band holding its first line. Each block
     /// row is fetched whole, so a block reaching past `rows.end` reads its
-    /// own lines, not the band's.
+    /// own lines, not the band's. Luma is fetched alone; the two chroma
+    /// planes of a block row share one fetch, so NV12 chroma is split once.
     pub fn add_rows(
         &mut self,
         dsp: &Dsp,
@@ -127,31 +128,26 @@ impl PlaneErrorSums {
         recon: &Picture,
         rows: Range<usize>,
     ) {
-        let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
-        for (plane, sums) in PlaneIndex::ALL.into_iter().zip(&mut self.planes) {
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let band = rows.start >> shift..rows.end >> shift;
-            let recon = recon.plane(plane).view();
-            let coded = plane.size_in(source.coded_size());
-            let columns = coded.0.min(recon.width()) / ERROR_BLOCK;
-            let block_rows = coded.1.min(recon.height()) / ERROR_BLOCK;
-            let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
-            for row in (first..block_rows).step_by(ERROR_ROW_PERIOD) {
-                let y = row * ERROR_BLOCK;
-                if y >= band.end {
-                    break;
-                }
-                let area = source.fetch_rows(y << shift..(y + ERROR_BLOCK) << shift);
-                let source = area.plane(plane);
-                for x in (0..columns).map(|column| column * ERROR_BLOCK) {
-                    let recon = recon
-                        .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
-                        .expect("whole blocks lie inside the plane");
-                    let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
-                    sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
-                    sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
-                }
-            }
+        let [luma, cb, cr] = &mut self.planes;
+        for y in block_rows(PlaneIndex::Y, source.coded_size(), recon, &rows) {
+            let area = source.fetch_plane_rows(PlaneIndex::Y, y..y + ERROR_BLOCK);
+            add_block_row(dsp, (&area, recon, PlaneIndex::Y), y, luma);
+        }
+        let chroma = (rows.start >> 1)..(rows.end >> 1);
+        for y in block_rows(PlaneIndex::U, source.coded_size(), recon, &chroma) {
+            let area = source.fetch_rows(y << 1..(y + ERROR_BLOCK) << 1);
+            add_block_row(
+                dsp,
+                (area.plane(PlaneIndex::U), recon, PlaneIndex::U),
+                y,
+                cb,
+            );
+            add_block_row(
+                dsp,
+                (area.plane(PlaneIndex::V), recon, PlaneIndex::V),
+                y,
+                cr,
+            );
         }
     }
 
@@ -169,6 +165,48 @@ impl PlaneErrorSums {
         let [luma, cb, cr] = self.planes.map(mse);
         let chroma = f64::midpoint(cb, cr);
         (chroma > 0.0).then(|| luma / chroma)
+    }
+}
+
+/// The first lines of the measured block rows of `plane` (a picture coded
+/// at `coded`, reconstructed in `recon`) that start in its rows `band`:
+/// every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`] blocks.
+fn block_rows(
+    plane: PlaneIndex,
+    coded: (usize, usize),
+    recon: &Picture,
+    band: &Range<usize>,
+) -> impl Iterator<Item = usize> + use<> {
+    let height = plane
+        .size_in(coded)
+        .1
+        .min(recon.plane(plane).view().height());
+    let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
+    let end = band.end;
+    (first..height / ERROR_BLOCK)
+        .step_by(ERROR_ROW_PERIOD)
+        .map(|row| row * ERROR_BLOCK)
+        .take_while(move |&y| y < end)
+}
+
+/// Add the squared error and samples of the whole [`ERROR_BLOCK`] blocks of
+/// block row `y` of `plane` (its source and `recon`) to `sums`.
+fn add_block_row(
+    dsp: &Dsp,
+    (source, recon, plane): (&SourcePlane<'_>, &Picture, PlaneIndex),
+    y: usize,
+    sums: &mut (u64, u64),
+) {
+    let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
+    let recon = recon.plane(plane).view();
+    let columns = source.width().min(recon.width()) / ERROR_BLOCK;
+    for x in (0..columns).map(|column| column * ERROR_BLOCK) {
+        let recon = recon
+            .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
+            .expect("whole blocks lie inside the plane");
+        let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
+        sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
+        sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
     }
 }
 

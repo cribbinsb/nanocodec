@@ -282,10 +282,10 @@ fn sampled_sse(
         if first >= rows.end {
             continue;
         }
-        let area = source.fetch_rows(band);
+        let original = source.fetch_plane_rows(index, band);
         // A band's rows lie in the input or in its edge blocks, so its
         // parts are side by side, each with every sampled row.
-        for part in area.plane(index).parts(0..plane.width(), first..rows.end) {
+        for part in original.parts(0..plane.width(), first..rows.end) {
             let ours = plane
                 .sub_view(part.x, first, part.view.width(), rows.end - first)
                 .expect("the band lies inside the plane");
@@ -744,8 +744,7 @@ impl PlaneErrors<'_> {
         let inside = "CDEF units start inside the plane";
         for row_units in units.chunk_by(|a, b| a.y == b.y) {
             let top = row_units[0].y;
-            let area = source.fetch_rows(top..top + FILTER_UNIT_SIZE);
-            let original = area.plane(self.plane);
+            let original = source.fetch_plane_rows(self.plane, top..top + FILTER_UNIT_SIZE);
             for unit in row_units {
                 let (x, y) = (unit.x >> shift, unit.y >> shift);
                 // A unit at the right or bottom edge may be cut by the frame.
@@ -787,8 +786,7 @@ fn add_luma_gains(
     for row_blocks in blocks.chunk_by(|a, b| a.y == b.y) {
         let y0 = row_blocks[0].y;
         let y_end = (y0 + FILTER_UNIT_SIZE).min(height);
-        let area = source.fetch_rows(y0..y_end);
-        let original = area.plane(PlaneIndex::Y);
+        let original = source.fetch_plane_rows(PlaneIndex::Y, y0..y_end);
         // A unit's row of the source: the unit lies in the input or in an
         // edge block, a whole row of the plane need not be one piece.
         let source_row =
@@ -1135,8 +1133,7 @@ pub fn picture_variance(dsp: &Dsp, source: &mut SourceFetch<'_>) -> u32 {
     // superblock past the bottom edge is in the last band, whose last row
     // is the picture's.
     for band in source.bands() {
-        let area = source.fetch_rows(band.clone());
-        let luma = area.plane(PlaneIndex::Y);
+        let luma = source.fetch_plane_rows(PlaneIndex::Y, band.clone());
         let inner_row = band.len() == VARIANCE_BLOCK;
         if inner_row {
             // The inner superblocks, in the parts the source lies in

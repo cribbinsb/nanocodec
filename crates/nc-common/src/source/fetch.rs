@@ -24,7 +24,9 @@
 //! NV12 chroma exists only interleaved: it is split a band of rows at a
 //! time across the coded width into two small buffers, and a band is kept
 //! from fetch to fetch until rows outside it are asked for
-//! ([`SourceCopies::split`] counts it apart: a layout conversion).
+//! ([`SourceCopies::split`] counts it apart: a layout conversion). Bands
+//! are aligned and carry their lead-in row from the band before, so a pass
+//! down the frame splits each chroma sample once.
 
 use core::ops::Range;
 
@@ -499,17 +501,26 @@ struct ChromaBand {
     split: u64,
 }
 
-/// Chroma rows an NV12 fetch splits at a time when its area is not held
-/// yet: a superblock row of the largest superblock, so the fetches of one
-/// row (each superblock, its frame passes) split each sample about once
-/// rather than once per fetch (H.264 fetches every 16x16 macroblock).
+/// Chroma rows of one NV12 band: a superblock row of the largest
+/// superblock, so the fetches of one row (each superblock, its frame passes)
+/// split each sample once rather than once per fetch (H.264 fetches every
+/// 16x16 macroblock). Bands are aligned to it, whatever row a fetch starts
+/// at, so that a pass down the frame splits each row once.
 const NV12_BAND_ROWS: usize = SOURCE_BAND / 2;
+
+/// Chroma rows a band holds before its first: the line above a superblock
+/// that coding's reach reads ([`EDGE_LEAD_IN`] in chroma). Carried over
+/// from the band before when it holds them, so not split again.
+const NV12_LEAD_IN: usize = EDGE_LEAD_IN / 2;
 
 impl ChromaBand {
     /// Hold chroma `rows` of `uv` across the whole coded chroma width
     /// (`size`), edges repeated: kept when they are held already (at that
-    /// width: the frame's passes may differ in coded size), else
-    /// split from `rows.start` for at least [`NV12_BAND_ROWS`] rows.
+    /// width: the frame's passes may differ in coded size), else the
+    /// aligned band of [`NV12_BAND_ROWS`] whose lead-in holds `rows.start`,
+    /// stretched to `rows.end` when they reach past it. Rows the last band
+    /// held at the start of the new one are moved to the top of the
+    /// buffers, not split again: a pass down the frame splits each row once.
     fn hold(
         &mut self,
         deinterleave: DeinterleaveFn<'_>,
@@ -517,20 +528,36 @@ impl ChromaBand {
         (width, height): (usize, usize),
         rows: Range<usize>,
     ) {
-        if self
-            .rows
+        let held = self.rows.clone().filter(|_| self.width == width);
+        if held
             .as_ref()
             .is_some_and(|held| held.start <= rows.start && rows.end <= held.end)
-            && self.width == width
         {
             return;
         }
-        let band = rows.start..(rows.start + NV12_BAND_ROWS).max(rows.end).min(height);
+        let aligned = (rows.start + NV12_LEAD_IN) / NV12_BAND_ROWS * NV12_BAND_ROWS;
+        let band = aligned.saturating_sub(NV12_LEAD_IN)
+            ..(aligned + NV12_BAND_ROWS).max(rows.end).min(height);
+        let carried = held
+            .filter(|held| held.start <= band.start && band.start < held.end)
+            .map_or(0, |held| {
+                let from = (band.start - held.start) * width;
+                let carried = held.end.min(band.end) - band.start;
+                for plane in &mut self.planes {
+                    plane.copy_within(from..from + carried * width, 0);
+                }
+                carried
+            });
         let len = width * band.len();
         let [cb, cr] = &mut self.planes;
-        let planes = (area_buffer(cb, len), area_buffer(cr, len));
-        split_extended(deinterleave, planes, uv, &(0..width), &band);
-        self.split += 2 * len as u64;
+        let (cb, cr) = (area_buffer(cb, len), area_buffer(cr, len));
+        let split = band.start + carried..band.end;
+        if !split.is_empty() {
+            let kept = carried * width;
+            let planes = (&mut cb[kept..], &mut cr[kept..]);
+            split_extended(deinterleave, planes, uv, &(0..width), &split);
+            self.split += 2 * (len - kept) as u64;
+        }
         self.width = width;
         self.rows = Some(band);
     }
@@ -767,6 +794,32 @@ impl<'a> SourceFetch<'a> {
                     .expect("luma is planar in every layout")
             }
         }
+    }
+
+    /// Plane `index` for a reader of that plane alone, over luma columns
+    /// `x` and rows `y` (frame coordinates, clipped to the coded size):
+    /// luma through [`Self::fetch_luma`], so a luma reader splits no NV12
+    /// chroma, and a chroma plane through [`Self::fetch`].
+    ///
+    /// # Panics
+    ///
+    /// If the clipped area is empty.
+    pub fn fetch_plane(
+        &mut self,
+        index: PlaneIndex,
+        x: Range<usize>,
+        y: Range<usize>,
+    ) -> SourcePlane<'_> {
+        if index == PlaneIndex::Y {
+            self.fetch_luma(x, y)
+        } else {
+            *self.fetch(x, y).plane(index)
+        }
+    }
+
+    /// [`Self::fetch_plane`] of luma rows `y` across the whole coded width.
+    pub fn fetch_plane_rows(&mut self, index: PlaneIndex, y: Range<usize>) -> SourcePlane<'_> {
+        self.fetch_plane(index, 0..self.coded.0, y)
     }
 
     /// The luma rows of each [`SOURCE_BAND`] of the coded picture, top
@@ -1242,7 +1295,37 @@ mod tests {
             "NV12 luma inside the input is read in place"
         );
         // Chroma rows 0..32 (twice: the third area's band replaced them)
-        // and 31..40, both planes across the coded chroma width.
-        assert_eq!(buffers.copies().split, 2 * 56 * (32 + 9 + 32));
+        // and 32..40 (row 31 of that band is carried from the first), both
+        // planes across the coded chroma width.
+        assert_eq!(buffers.copies().split, 2 * 56 * (32 + 8 + 32));
+    }
+
+    /// Macroblock rows fetched down the frame with the line above each
+    /// (coding's reach), as H.264 codes: each chroma row is split once,
+    /// the lead-in row of a band carried from the band before.
+    #[test]
+    fn a_pass_down_the_frame_splits_each_chroma_row_once() {
+        let (width, height) = (96, 200);
+        let p = picture(width, height);
+        let want = bordered(&p);
+        let packed = nv12(&p);
+        let frame = RawFrame::packed_nv12(&packed, width, height).unwrap();
+        let coded = (width, height.next_multiple_of(16));
+        let padding = SourcePadding { coded, ..PADDING };
+        let mut buffers = SourceBuffers::new();
+        let mut source = buffers.frame(frame, padding, &deinterleave);
+        let mut fetch = source.fetch(coded);
+        for top in (0..coded.1).step_by(16) {
+            for left in (0..width).step_by(16) {
+                let (x, y) = (
+                    left.saturating_sub(2)..left + 16,
+                    top.saturating_sub(2)..top + 16,
+                );
+                let area = fetch.fetch(x.clone(), y.clone());
+                assert_area_matches(&area, &want, (x.start, x.end), (y.start, y.end));
+            }
+        }
+        let chroma = (width / 2) * (coded.1 / 2);
+        assert_eq!(buffers.copies().split, 2 * chroma as u64);
     }
 }
