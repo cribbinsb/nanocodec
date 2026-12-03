@@ -401,6 +401,19 @@ No site holds input samples at full resolution.
    AV2 CDEF searches, AV1 LR statistics, the chroma offset in AV1, AV2 and VP9) run as
    whole-frame passes after coding: once per band needs them run band by band behind
    coding (a pass reorder) or a frame of chroma.
+   **CDEF searches scored band by band** (2026-12-03, branch `cdef-nv12`): the AV2 strength
+   search and probe (`nc-av2` `cdef/search_errors.rs` `unit_errors`) and AV1's key-frame
+   set search (`set_errors`) and `choose_chroma` score chroma one source band at a time,
+   every plane and candidate of a band before the next, so each band's U and V are split
+   once rather than once per candidate and plane; luma, read in place, keeps the
+   whole-plane order. Streams identical (`preset_identity` 387/387). Test figure (320x192,
+   3 frames, `nv12_chroma_is_split_once_per_band`, now bounded for AV1 and AV2): AV2
+   fast..slower 9.68 -> 2.68, faster 7.09 -> 2.35; AV1 unchanged at 2.34 (its search runs on
+   key frames only). At 720p (`frame_cost`, release builds, `pool_ducks_take_off_pristine`,
+   20 frames, AV2 fast): NV12 `deinterleave_uv` per T0 frame 968,435 -> 266,633 Ir (-72 %;
+   from 6.48 CDEF conversions of 8.03, about 2.2 left, scaled from those instructions);
+   whole-encode instructions I420 -0.001 %, NV12 -0.33 % (T0 -0.16 %, T1 -1.13 %, T2
+   -1.03 %); AV1 medium I420 -0.01 %, NV12 -0.04 % (key -0.16 %, T0 unchanged).
 3. **Pass order and the cost of in-place input:** measured and closed for the PC, see
    "Pass order" below (pass reordering is not the lever there). Open: c8i and c8g.
 4. **Spatial layers start a frame per pass: done** (`a4e318f37`, 2026-12-03): each layer

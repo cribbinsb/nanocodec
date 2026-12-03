@@ -14,7 +14,12 @@
 //! Frames default to one strength set (`cdef_bits = 0`); the optional
 //! two-set path selects luma off/model per 64x64 filter block, and key
 //! frames may search up to eight sets ([`search_sets`], AV2's multi-set
-//! pattern: `nc_encoder::select_joint_strength_sets`).
+//! pattern: `nc_encoder::select_joint_strength_sets`). Their chroma, and
+//! [`choose_chroma`]'s, is scored one source band at a time, every plane
+//! and candidate of a band before the next, so NV12 chroma is split once
+//! per band rather than once per candidate; AV2's search (`nc-av2`
+//! `cdef.rs` `unit_errors`) follows the same pattern in its own copy, its
+//! units, strengths and filter driver being AV2's.
 //! 8x8 blocks whose four 4x4 units are all `skip` are left unfiltered, as
 //! decoders do; the non-skipped ones are listed once per call, so a 64x64
 //! filter block with none (libaom `cdef_count == 0`) costs nothing.
@@ -26,7 +31,11 @@
 //! distortion on every 4th row, and reused on the other frames; damping
 //! `3 + (base_q_idx >> 6)`.
 
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, SourceFetch, plane_rows};
+use std::ops::Range;
+
+use nc_common::{
+    BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, SourceFetch, SourcePlane, plane_rows,
+};
 use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSets, CdefSource, Dsp, Moments};
 
 use crate::cdef_map::{self, CdefMap, CdefScratch};
@@ -227,32 +236,41 @@ pub fn choose_chroma(
         with_directions,
     );
     // Off leaves the reconstruction as it is; each candidate filters a copy
-    // of it in one buffer per plane, from one filter input per plane.
+    // of a band of it in one buffer per plane. Every plane and candidate of
+    // a source band is scored before the next band: NV12 chroma is split
+    // into the fetch's one band buffer (U and V together), which a
+    // plane-then-candidate pass over the whole plane split again per
+    // candidate and per plane. The integer sums do not depend on the order.
     let mut errors = vec![0u64; candidates.len()];
     let mut off_error = 0;
     let mut filtered = Vec::new();
-    for plane in [PlaneIndex::U, PlaneIndex::V] {
-        let unfiltered = recon.plane(plane).view();
-        let (width, height) = (unfiltered.width(), unfiltered.height());
-        off_error += sampled_sse(dsp, &unfiltered, (&mut *source, plane), row_step);
-        storage.fill_from(&unfiltered);
-        for (error, &strength) in errors.iter_mut().zip(candidates) {
-            filtered.clear();
-            for row in unfiltered.rows() {
-                filtered.extend_from_slice(row);
+    let step = row_step.max(1);
+    for (band, band_units) in units_by_band(source, &units.list) {
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let unfiltered = recon.plane(plane).view();
+            let rows = plane_rows(plane, &band, unfiltered.height());
+            let sampled = rows.start.next_multiple_of(step)..rows.end;
+            if sampled.is_empty() {
+                continue;
             }
-            if strength != (0, 0) {
-                let trial = CdefParams {
-                    uv_pri: strength.0,
-                    uv_sec: strength.1,
-                    ..params
+            let original = source.fetch_plane_rows(plane, band.clone());
+            off_error += band_sse(dsp, &unfiltered, &original, &sampled, step);
+            fill_band(storage, &unfiltered, &rows);
+            for (error, &strength) in errors.iter_mut().zip(candidates) {
+                let view = if strength == (0, 0) {
+                    unfiltered
+                } else {
+                    let trial = CdefParams {
+                        uv_pri: strength.0,
+                        uv_sec: strength.1,
+                        ..params
+                    };
+                    let mut out = band_copy(&mut filtered, &unfiltered, &rows);
+                    filter_plane(dsp, storage, &mut out, band_units, trial, plane);
+                    plane_like(&filtered, &unfiltered)
                 };
-                let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
-                    .expect("a buffer of the plane's size");
-                filter_plane(dsp, storage, &mut out, &units.list, trial, plane);
+                *error += band_sse(dsp, &view, &original, &sampled, step);
             }
-            let view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
-            *error += sampled_sse(dsp, &view, (&mut *source, plane), row_step);
         }
     }
     let mut best = ((0, 0), off_error);
@@ -262,6 +280,22 @@ pub fn choose_chroma(
         }
     }
     best.0
+}
+
+/// The source bands ([`SourceFetch::bands`]) with the units of `units`
+/// (raster order) whose top row lies in each.
+fn units_by_band<'u>(
+    source: &SourceFetch<'_>,
+    mut units: &'u [Unit],
+) -> Vec<(Range<usize>, &'u [Unit])> {
+    source
+        .bands()
+        .map(|band| {
+            let (inside, rest) = units.split_at(units.partition_point(|unit| unit.y < band.end));
+            units = rest;
+            (band, inside)
+        })
+        .collect()
 }
 
 /// Squared error of `plane` (all of a plane of the reconstruction, or a
@@ -278,21 +312,68 @@ fn sampled_sse(
     let mut sse = 0;
     for band in source.bands() {
         let rows = plane_rows(index, &band, plane.height());
-        let first = rows.start.next_multiple_of(step);
-        if first >= rows.end {
-            continue;
-        }
-        let original = source.fetch_plane_rows(index, band);
-        // A band's rows lie in the input or in its edge blocks, so its
-        // parts are side by side, each with every sampled row.
-        for part in original.parts(0..plane.width(), first..rows.end) {
-            let ours = plane
-                .sub_view(part.x, first, part.view.width(), rows.end - first)
-                .expect("the band lies inside the plane");
-            sse += rows_sse(dsp, &ours, &part.view, step);
+        let sampled = rows.start.next_multiple_of(step)..rows.end;
+        if !sampled.is_empty() {
+            let original = source.fetch_plane_rows(index, band);
+            sse += band_sse(dsp, plane, &original, &sampled, step);
         }
     }
     sse
+}
+
+/// Squared error of `plane` (a plane of the reconstruction, or a filtered
+/// copy) against `original` (the source of the same band) on every
+/// `step`-th row of `sampled` (plane rows, its start on the step).
+fn band_sse(
+    dsp: &Dsp,
+    plane: &PlaneView<'_>,
+    original: &SourcePlane<'_>,
+    sampled: &Range<usize>,
+    step: usize,
+) -> u64 {
+    let mut sse = 0;
+    // A band's rows lie in the input or in its edge blocks, so its parts
+    // are side by side, each with every sampled row.
+    for part in original.parts(0..plane.width(), sampled.clone()) {
+        let ours = plane
+            .sub_view(part.x, sampled.start, part.view.width(), sampled.len())
+            .expect("the band lies inside the plane");
+        sse += rows_sse(dsp, &ours, &part.view, step);
+    }
+    sse
+}
+
+/// Hold `unfiltered`'s plane `rows` in `storage` with the rows above and
+/// below that their filter reads, as the filter's input.
+fn fill_band(storage: &mut CdefSource, unfiltered: &PlaneView<'_>, rows: &Range<usize>) {
+    storage.start(unfiltered.width(), unfiltered.height());
+    storage.drop_rows_before(rows.start.saturating_sub(CDEF_PADDING));
+    storage.fill_rows_to(unfiltered, rows.end + CDEF_PADDING);
+}
+
+/// `buffer` as a plane of `unfiltered`'s size holding its `rows` (the
+/// others are not read), for a trial filtering of those rows.
+fn band_copy<'b>(
+    buffer: &'b mut Vec<u8>,
+    unfiltered: &PlaneView<'_>,
+    rows: &Range<usize>,
+) -> PlaneViewMut<'b> {
+    let (width, height) = (unfiltered.width(), unfiltered.height());
+    // Only grows: every sample a trial reads is copied first.
+    if buffer.len() < width * height {
+        buffer.resize(width * height, 0);
+    }
+    for y in rows.clone() {
+        buffer[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
+    }
+    PlaneViewMut::new(&mut buffer[..width * height], width, width, height)
+        .expect("a plane-sized buffer")
+}
+
+/// The first plane-sized part of `buffer`, as a plane of `like`'s size.
+fn plane_like<'b>(buffer: &'b [u8], like: &PlaneView<'_>) -> PlaneView<'b> {
+    let (width, height) = (like.width(), like.height());
+    PlaneView::new(&buffer[..width * height], width, width, height).expect("a plane-sized buffer")
 }
 
 /// Squared error of `plane` against `reference` on every `step`-th row
@@ -642,27 +723,14 @@ pub fn search_sets(
     let row = |unit: &Unit| rows[block_of(unit)];
     let mut filtered = Vec::new();
     let mut measure = |planes: &[PlaneIndex], candidates: &[(u8, u8)], storage: &mut CdefSource| {
-        let mut errors = vec![0; coded.len() * candidates.len()];
-        for &plane in planes {
-            let measured = PlaneErrors {
-                unfiltered: &recon.plane(plane).view(),
-                plane,
-            };
-            storage.fill_from(measured.unfiltered);
-            for (index, &strength) in candidates.iter().enumerate() {
-                let params = if plane == PlaneIndex::Y {
-                    set(strength, (0, 0))
-                } else {
-                    set((0, 0), strength)
-                };
-                let buffers = (&*storage, &mut filtered);
-                let units = (&mut *source, &sampled[..]);
-                measured.add(dsp, buffers, units, params, |unit, error| {
-                    errors[row(unit) * candidates.len() + index] += error;
-                });
-            }
-        }
-        errors
+        set_errors(
+            dsp,
+            (&mut *source, &*recon),
+            &sampled,
+            (planes, candidates, &set),
+            (coded.len(), &row),
+            (storage, &mut filtered),
+        )
     };
     let luma_errors = measure(&[PlaneIndex::Y], &luma, storage);
     let chroma_errors = measure(&[PlaneIndex::U, PlaneIndex::V], &chroma, storage);
@@ -700,16 +768,72 @@ pub fn search_sets(
     Some(SetChoice { sets, indices })
 }
 
+/// [`search_sets`]' error table of `units` on `planes`: per error-table row
+/// (`row(unit)` of `rows`) the squared error of each of `candidates` (made
+/// a set by `set`, luma then chroma strength).
+///
+/// Luma, read in place in every layout, is scored over the whole plane
+/// (the longest filter batches); chroma a source band at a time, every
+/// plane and candidate of a band before the next, as [`choose_chroma`]:
+/// the fetch then splits each NV12 chroma row once.
+fn set_errors(
+    dsp: &Dsp,
+    (source, recon): (&mut SourceFetch<'_>, &Picture),
+    units: &[Unit],
+    (planes, candidates, set): (
+        &[PlaneIndex],
+        &[(u8, u8)],
+        &impl Fn((u8, u8), (u8, u8)) -> CdefParams,
+    ),
+    (rows, row): (usize, &impl Fn(&Unit) -> usize),
+    (storage, filtered): (&mut CdefSource, &mut Vec<u8>),
+) -> Vec<u64> {
+    let mut errors = vec![0; rows * candidates.len()];
+    let groups = if planes == [PlaneIndex::Y] {
+        vec![(0..recon.plane(PlaneIndex::Y).height(), units)]
+    } else {
+        units_by_band(source, units)
+    };
+    for (band, band_units) in groups {
+        if band_units.is_empty() {
+            continue;
+        }
+        for &plane in planes {
+            let unfiltered = recon.plane(plane).view();
+            let measured = PlaneErrors {
+                unfiltered: &unfiltered,
+                plane,
+                rows: plane_rows(plane, &band, unfiltered.height()),
+            };
+            fill_band(storage, &unfiltered, &measured.rows);
+            for (index, &strength) in candidates.iter().enumerate() {
+                let params = if plane == PlaneIndex::Y {
+                    set(strength, (0, 0))
+                } else {
+                    set((0, 0), strength)
+                };
+                let buffers = (&*storage, &mut *filtered);
+                let units = (&mut *source, band_units);
+                measured.add(dsp, buffers, units, params, |unit, error| {
+                    errors[row(unit) * candidates.len() + index] += error;
+                });
+            }
+        }
+    }
+    errors
+}
+
 /// One plane's measurement for [`search_sets`]: its unfiltered
-/// reconstruction.
+/// reconstruction and the plane rows measured (those of the units given).
 struct PlaneErrors<'a> {
     unfiltered: &'a PlaneView<'a>,
     plane: PlaneIndex,
+    rows: Range<usize>,
 }
 
 impl PlaneErrors<'_> {
     /// Filter `units` of the plane with `params` from `storage` (its
-    /// unfiltered samples) into `buffer` (one for every candidate) and
+    /// unfiltered samples of the rows) into `buffer` (one for every candidate) and
     /// report each unit's squared error against the source, fetched a row
     /// of units at a time. Strengths of zero filter nothing: the unfiltered
     /// plane is measured as it is.
@@ -730,14 +854,9 @@ impl PlaneErrors<'_> {
         let filtered = if strength == (0, 0) {
             *self.unfiltered
         } else {
-            buffer.clear();
-            for row in self.unfiltered.rows() {
-                buffer.extend_from_slice(row);
-            }
-            let mut out =
-                PlaneViewMut::new(buffer, width, width, height).expect("a plane-sized buffer");
+            let mut out = band_copy(buffer, self.unfiltered, &self.rows);
             filter_plane(dsp, storage, &mut out, units, params, self.plane);
-            PlaneView::new(buffer, width, width, height).expect("the same buffer")
+            plane_like(buffer, self.unfiltered)
         };
         let shift = usize::from(self.plane != PlaneIndex::Y);
         let side = FILTER_UNIT_SIZE >> shift;

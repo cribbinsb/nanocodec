@@ -3,7 +3,8 @@
 
     python3 tools/dev/frame_cost.py run --codec h264 --preset veryfast --clip quick:crowd_mot17_09 \\
         --frames 30 --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
-        [--rung 500 | --kbps N] [--cache-sim] [--decode] [--remote --expect-minutes M] --out DIR
+        [--rung 500 | --kbps N] [--cache-sim] [--decode] [--input-format nv12]
+        [--remote --expect-minutes M] --out DIR
     python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line|call] [--top 40]
         [--match REGEX] [--frames]
 
@@ -325,9 +326,11 @@ def refuse(problems: list[str]) -> None:
 
 
 def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
-                params: list[str], output: Path, rate_log: Path | None = None) -> list[str]:
+                params: list[str], output: Path, rate_log: Path | None = None,
+                input_format: str = "i420") -> list[str]:
     """The benchmark's CBR command for `nanocodec-CODEC@PRESET` (nceval.fairness), then the
-    shared and the arm's parameters, writing `output` (and `--rate-log` when given)."""
+    shared and the arm's parameters, writing `output` (and `--rate-log` when given), reading
+    `input_format` (the benchmark's I420 unless asked)."""
     num, den = rate_ladder.frame_rate(clip.fps)
     argv = fairness.command(f"nanocodec-{codec}@{preset}", "cbr", {
         "BIN": str(arm.binary.parent), "INPUT": str(clip.yuv), "OUTPUT": str(output),
@@ -336,7 +339,36 @@ def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
     argv[0] = str(arm.binary)
     for p in [*params, *arm.params]:
         argv += ["--param", p]
+    if input_format != "i420":
+        argv += ["--input-format", input_format]
     return argv + (["--rate-log", str(rate_log)] if rate_log else [])
+
+
+@contextlib.contextmanager
+def nv12_frames(encode_input, frames: int):
+    """`encode_input` (a function returning one encode's I420 input clip) converted to NV12:
+    each call starts an ffmpeg (the pinned clip decoder, a lossless rearrangement of the
+    chroma) writing the clip's `frames` frames into a fresh FIFO the encoder reads (no YUV
+    file is written). For measuring the encoder's NV12 input path (`--input-format nv12`)."""
+    from nceval import clipframes, tempdirs
+    converters = []
+    with tempdirs.temp_dir("frame-cost-nv12") as scratch:
+        def reader() -> ClipInfo:
+            clip = encode_input()
+            fifo = Path(scratch) / f"nv12-{len(converters)}.yuv"
+            os.mkfifo(fifo)
+            converters.append(subprocess.Popen(
+                [str(clipframes.clip_decoder()), "-nostdin", "-v", "error", "-f", "rawvideo",
+                 "-pix_fmt", "yuv420p", "-s", f"{clip.width}x{clip.height}", "-i", str(clip.yuv),
+                 "-frames:v", str(frames), "-f", "rawvideo", "-pix_fmt", "nv12", "-y", str(fifo)],
+                env=clipframes.decoder_environment()))
+            return replace(clip, yuv=fifo)
+        try:
+            yield reader
+        finally:
+            for converter in converters:
+                if converter.wait() != 0:
+                    raise SystemExit(f"NV12 conversion failed (ffmpeg exit {converter.returncode})")
 
 
 @contextlib.contextmanager
@@ -801,6 +833,8 @@ def remote_command(a, clip: ClipInfo) -> tuple[list[str], Path]:
         inner.append("--decode")
     if a.labels:
         inner.append("--labels")
+    if a.input_format != "i420":
+        inner += ["--input-format", a.input_format]
     command = [str(NC_REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
                "--name", remote_job_name(out), "--clip", str(clip.yuv),
                "--data", box_path(stage), "--fetch", box_path(out)]
@@ -826,13 +860,18 @@ def run(a) -> None:
     refuse([p for p in [cap_problem(clip, kbps), *input_problems(a.arm, [clip])] if p])
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    with served_frames(clip, a.frames) as encode_input:
+    if a.input_format != "i420" and a.labels:
+        raise SystemExit("--labels reads the source as I420: not with --input-format")
+    with contextlib.ExitStack() as stack:
+        encode_input = stack.enter_context(served_frames(clip, a.frames))
+        if a.input_format == "nv12":
+            encode_input = stack.enter_context(nv12_frames(encode_input, a.frames))
         jobs = []
         for arm in a.arm:
             (out / arm.name).mkdir(parents=True, exist_ok=True)
             argv_arm = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
                                    a.param, out / arm.name / "stream.bin",
-                                   out / arm.name / "rate.csv")
+                                   out / arm.name / "rate.csv", a.input_format)
             labels_argv = (encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
                                        a.param, out / arm.name / "labels.bin"),
                            encode_input().yuv) if a.labels else None
@@ -844,7 +883,8 @@ def run(a) -> None:
                 lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2]), jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL, "evidence": False,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
-            "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
+            "kbps": kbps, "params": a.param, "input_format": a.input_format,
+            "cache_sim": a.cache_sim, "arms": results}
     (out / RESULT).write_text(json.dumps(data) + "\n")
     print(report(data, None, "fn", 25, None, a.skip))
 
@@ -864,6 +904,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--rung", type=int, help=f"720p30 ladder rung (default {DEFAULT_RUNG})")
     r.add_argument("--kbps", type=int, help="explicit rate in place of --rung")
     r.add_argument("--cache-sim", action="store_true", help="add callgrind's simulated cache")
+    r.add_argument("--input-format", choices=("i420", "nv12"), default="i420",
+                   help="the encoder's input layout (nv12: the clip converted on the fly)")
     r.add_argument("--decode", action="store_true",
                    help="also our decoder's per-frame cost on each arm's stream")
     r.add_argument("--labels", action="store_true",

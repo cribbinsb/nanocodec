@@ -280,7 +280,9 @@ fn av2_codes_a_raw_frame_in_place() {
 /// passes that read chroma behind coding (HEVC and VVC SAO a row behind,
 /// AV1 and AV2 frame-end filter searches and the chroma offset) split their
 /// rows again with one band buffer (docs/handoff/zero-copy-input.md,
-/// "pass order"): their figures are printed, not bounded.
+/// "pass order"): HEVC's figures are printed; AV1's and AV2's are held to
+/// what the CDEF searches' band-by-band scoring left (each band's U and V
+/// split once for every candidate strength).
 fn nv12_conversions<B: CodecBackend>(codec: Codec) -> Vec<(String, f64)> {
     let (width, height) = (320, 192);
     let frames = 3;
@@ -325,25 +327,39 @@ fn nv12_conversions<B: CodecBackend>(codec: Codec) -> Vec<(String, f64)> {
 
 #[test]
 fn nv12_chroma_is_split_once_per_band() {
+    // The most per chroma sample at any rung (320x192, three frames), with
+    // the CDEF searches scoring every candidate of a band from one split:
+    // AV2 fast was 9.68 when each candidate's pass split the plane again.
+    const AV1_MOST: f64 = 2.35;
+    const AV2_MOST: f64 = 2.68;
     for (rung, conversions) in nv12_conversions::<nc_h264::H264Backend>(Codec::H264) {
         assert!(
             conversions <= 1.0,
             "H264 {rung}: {conversions:.3} conversions per chroma sample"
         );
     }
-    let others = [
-        (
-            Codec::Hevc,
-            nv12_conversions::<nc_hevc::HevcBackend>(Codec::Hevc),
-        ),
+    for (rung, conversions) in nv12_conversions::<nc_hevc::HevcBackend>(Codec::Hevc) {
+        println!("Hevc {rung}: {conversions:.3} conversions per chroma sample");
+    }
+    let bounded = [
         (
             Codec::Av1,
             nv12_conversions::<nc_av1::Av1Backend>(Codec::Av1),
+            AV1_MOST,
+        ),
+        (
+            Codec::Av2,
+            nv12_conversions::<nc_av2::Av2Backend>(Codec::Av2),
+            AV2_MOST,
         ),
     ];
-    for (codec, rungs) in others {
+    for (codec, rungs, most) in bounded {
         for (rung, conversions) in rungs {
             println!("{codec:?} {rung}: {conversions:.3} conversions per chroma sample");
+            assert!(
+                conversions <= most,
+                "{codec:?} {rung}: {conversions:.3} conversions per chroma sample (at most {most})"
+            );
         }
     }
 }
