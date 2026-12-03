@@ -1,7 +1,13 @@
 """The partition transplant's identity and work, per rung and clip (runs on the build box).
 
     python3 -I eval/distill/replay_check.py --binary target/gate/nanocodec --arms ARMS.json \\
-        --clips-dir ~/nanocodec-data/clips/quick --out OUT.json [--frames 150] [--bitrate 600]
+        --clips-dir ~/nanocodec-data/clips/quick --clips crowd_mot17_09,... --out OUT.json \
+        [--frames 150] [--bitrate 600]
+
+DIAGNOSTIC: it codes the clips it is named (no default since 2026-12-03: an offline replay on
+a few clips flattered a change the adoption screen rejected), says so, and each row carries
+`evidence: false`; ideas are ranked by `nceval.quick --local --fast-loop` and adopted on the
+screen.
 
 ARMS.json (written on the PC by `python3 -m distill.arms_json`): a list of
 {"codec", "rung", "arm", "params": [k=v ...]}, the params on top of `--preset rung`.
@@ -30,7 +36,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CLIPS = {  # the four quick clips of the CPU A/B tool (tools/dev/aws_cpu_ab.py)
+DIAGNOSTIC_BANNER = "DIAGNOSTIC: hand-picked clips, not evidence"  # nceval.devclips' (run -I)
+CLIPS = {  # the raw quick clips it can code: their sizes and rates
     "crowd_mot17_09": (1280, 720, "30"),
     "bodycam_airport": (1280, 720, "29.97"),
     "pan_jaad_0117": (1280, 720, "30"),
@@ -111,10 +118,11 @@ def main() -> None:
     p.add_argument("--frames", type=int, default=150)
     p.add_argument("--bitrate", type=int, default=600)
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 4))
-    p.add_argument("--clips", default=",".join(CLIPS))
+    p.add_argument("--clips", required=True, help=f"of {', '.join(CLIPS)}: DIAGNOSTIC only")
     p.add_argument("--keep-logs", type=Path,
                    help="keep each partition log as DIR/<codec>-<rung>/<clip>.plog")
     args = p.parse_args()
+    print(DIAGNOSTIC_BANNER, flush=True)
     perf = perf_available()
     print(f"perf instructions: {'yes' if perf else 'no'}", flush=True)
     jobs = [{**arm, "clip": clip} for arm in json.loads(args.arms.read_text())
@@ -125,7 +133,7 @@ def main() -> None:
         with ThreadPoolExecutor(args.workers) as pool:
             results = []
             for r in pool.map(lambda j: one(j, args, work, perf), jobs):
-                results.append(r)
+                results.append({**r, "evidence": False})
                 ins = {v: r[v]["instructions"] for v in ("fast", "search", "replay")}
                 print(f"{r['codec']} {r['rung']} {r['arm']} {r['clip']}: identical "
                       f"{r['identical']} instructions {ins}", flush=True)

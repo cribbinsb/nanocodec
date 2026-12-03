@@ -1190,17 +1190,30 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 
 ### Three-stage checks (fast loop → sized screen → fresh confirmation)
 
+**The order (owner, 2026-12-03: "you MUST STOP the structural failure of doing your local work
+on a narrow unrepresentative sample").** (a) The first answer is the local screen's first
+stage on the day's draw (`--local --stage1-only`, about 4 min, timed) or the fast loop
+(instructions), whose sample is half a fixed list of deliberately diverse and difficult clips
+and half the day's stratified draw; no tool defaults to a smaller or hand-picked set. (b) Then
+the sized screen. Offline per-block models (fit_gate.py, replays) fit on the whole graded dev
+pool and must reproduce real screen results before they are used. Named clips (`--clips`,
+FASTBD_CLIPS, frame_cost's `--clip`) are diagnosis only: those tools print "DIAGNOSTIC:
+hand-picked clips, not evidence" and their JSON carries `evidence: false`. The clips come from
+one place, `eval/nceval/devclips.py`.
+
 **Every stream-changing adoption goes through one sized screen (owner, 2026-11-29: "improve
 the methodology so it's reliable"; docs/analysis/screen-reliability-2026-11-29.md).**
 `python3 -m nceval.quick` runs `tools/bench/devscreen.py screen`, the benchmark's own tools in
 a small configuration, and is the one adoption path:
 
 ```sh
-# 1. ideas, ranked fast (12 fixed clips, one stage: never an adoption; CPU = instructions,
-#    free, on the PC's general cores: no timing-core queue)
+# 1. ideas, ranked fast (16 clips: 8 of the fixed hard list + 8 of the day's draw; one stage:
+#    never an adoption; CPU = instructions, free, on the PC's general cores)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --fast-loop \
-    [--instruction-workers 8] [--timed-fast-loop [--local]]
-# 1b. key and rate-control ideas on long windows (the fixed long set, both key shares)
+    [--loop-clips N] [--instruction-workers 8] [--timed-fast-loop [--local]]
+#    or the first answer timed: the local screen's first stage (16 clips of the day's draw)
+python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 --local --stage1-only
+# 1b. key and rate-control ideas on long windows (the same two halves, 900+ frame clips)
 python3 -m nceval.quick --codec av1 --preset medium --param rate.x=1 --fast-loop --long-window
 # 2. adoption: the day's draw, 16 clips then 48 more (--key-size for a key-frame-size change)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
@@ -1219,10 +1232,10 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
 
 - **Long windows (`--fast-loop --long-window`, tools/bench/longwindow.py; owner, 2026-12-02:
   nothing makes up its own measurement).** The one way to measure key frames, periodic keys
-  and rate control over long windows. It is the instruction fast loop on the fixed long set
-  (`eval/clipset/dev-long.json`, 12 clips of 900+ frames: static 4, crowd 3, lowlight 3,
-  pan 2; one per family, none of the DEV set's, never sealed; `devscreen.py select-long`
-  rewrites it). Each arm runs at both key shares ("Key shares"): 1 key in 150 on 600 frames
+  and rate control over long windows. It is the instruction fast loop on 12 sources (default;
+  `--loop-clips`) of 900+ frames: the fixed list's long entries and the day's stratified draw
+  of the dev pool's long clips (static, crowd, lowlight and pan are the classes that have
+  them), one per family, never sealed. Each arm runs at both key shares ("Key shares"): 1 key in 150 on 600 frames
   and 1 in 300 on 900, each source's window its own raw clip (`<clip>-w600`, `-w900`). Each
   share is judged on that window alone (BD-J of PSNR-YUV, VMAF v1 and MS-SSIM, every frame
   scored by score.py), CPU = instructions. The change ranks LONG WINDOW BETTER only when it
@@ -1230,12 +1243,12 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   same points' stored per-frame scores and frame sizes: the first key's bytes as a share of
   the 1 s buffer, the periodic keys' bytes ratio and the PSNR-YUV and VMAF v1 change at the
   first and periodic keys. It describes and never ranks. Ledger rows have level
-  `devscreen-local-fastloop-instr-long` and draw `dev-long:1/150` or `dev-long:1/300`. This
+  `devscreen-local-fastloop-instr-long` and draw `fast-loop:<seed>:1/150` or `:1/300`. This
   is ranking only; adoption is the sized screen, whose draw codes the 600-frame window on its
   long clips. Private window scripts with their own encode loop or scorer are forbidden
   (2026-12-02: one sampled MS-SSIM on every 8th frame and coded sealed history clips).
-  Expect about 2.5 times a fast-loop arm per share (LONG_WINDOW_COST). The first call
-  makes the 24 raw clips (about 8 GB, kept with the DEV clips).
+  Expect about 2.5 times a fast-loop arm per share (LONG_WINDOW_COST). A day's new long
+  sources need their two raw clips made first (about 20 s each, kept with the DEV clips).
 - **Monotone presets (owner, 2026-11-29).** A feature's on/off pattern across a codec's
   presets is monotone along the speed ladder, never a checkerboard. Screen each change at the
   two end rungs of the range that can use it and at medium, each on its accepted state. All
@@ -1394,10 +1407,17 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
   and a day's net progress before it is quoted, is confirmed on a disjoint draw
   (`--disjoint-from` the accepting screens' result files): the same rule, on families the
   acceptance did not code.
-- **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
-  `devscreen.py select`; or NC_DEV_SET), one stage, FAST LOOP BETTER / WORSE by the score on
-  each chip: for ranking ideas in minutes, never an adoption (its rows are level
-  `devscreen-fastloop`).
+- **Fast loop (`--fast-loop`; owner, 2026-12-03: "a set of deliberately diverse and difficult
+  examples that are fixed (say half) + a random but diverse other half"):** `--loop-clips N`
+  clips (default 16): the first N // 2 of `eval/configs/fast-loop-fixed.json` (hard clips
+  chosen from 109 judged screen arms, every content class and the pool's resolutions in the
+  first 8, each with why it is there) and a stratified draw of the rest of the graded dev pool
+  with the screen's daily rotation seed, never a fixed half's family. The header prints both
+  halves and the class mix; the result records each clip's half (`clip_halves`) and each
+  half's score per chip (`halves`), so a change that wins on one half only shows. One stage,
+  FAST LOOP BETTER / WORSE by the score on each chip: for ranking ideas in minutes, never an
+  adoption (its rows are level `devscreen-fastloop`, draw `fast-loop:<seed>`). `--clips A,B`
+  codes named clips instead: DIAGNOSTIC, `evidence: false`, draw `diagnostic`.
   - **CPU = instructions, by default (owner, 2026-12-02: about six agents' fast loops queued
     30+ min behind each other and the adoption screens on the two timing cores).** A ranking
     needs no timing, so a fast loop is free and local and takes no timing core: every job is
@@ -1414,7 +1434,7 @@ python3 tools/bench/devpool.py status | plan | stop --series c8i
     only; CPU = instructions)`, the printout says "CPU = instructions (perf, user space) ...
     not time", and the rows are level `devscreen-local-fastloop-instr` with that in
     `x86_how`: never an adoption verdict, nor a speed figure to quote. Size: about the
-    encodes' native CPU time over 8 cores plus scoring (H.264 medium, 12 clips: a few
+    encodes' native CPU time over 8 cores plus scoring (H.264 medium, 16 clips: a few
     minutes).
   - `--timed-fast-loop` keeps the timed fast loop: with `--local` on the timing cores (rows
     `devscreen-local-fastloop`), without it on the paid chips. Adoption screens are unchanged.

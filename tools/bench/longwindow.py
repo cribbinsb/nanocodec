@@ -3,15 +3,14 @@ key shares, through the benchmark's own path (owner, 2026-12-02: nothing makes u
 measurement; a private window scorer that took MS-SSIM on every 8th frame steered decisions).
 
     python3 -m nceval.quick --codec av1 --preset medium --param rate.x=1 --fast-loop --long-window
-    python3 tools/bench/devscreen.py select-long   # (re)write eval/clipset/dev-long.json
 
 `devscreen.py screen --fast-loop --long-window` is the fast loop (devscreen.py) with three
 differences, all defined here:
 
-  - **Clips (`share_clips`):** the fixed long set (LONG_SET, chosen by `select-long` from the
-    dev pool: one clip per source family, LONG_COUNTS per class, each with the longest share's
-    frames, every ladder rung within the 50 % cap, never sealed or held out, no family of the
-    DEV set). Each source is coded once per key share (`nceval.key_shares`:
+  - **Clips (`share_clips`):** the fast loop's two halves (nceval.devclips.loop_sample, 12 by
+    default here: the fixed hard list's entries and the day's stratified draw) among the dev
+    pool's clips with the longest share's frames (LONGEST), every ladder rung within the 50 %
+    cap, never sealed or held out. Each source is coded once per key share (`nceval.key_shares`:
     1 key in 150 frames on its first 600 frames, 1 in 300 on its first 900), as its own raw
     clip `<source>-w<frames>` (`window_name`): a raw clip holds exactly the frames a job codes
     (box.py V9), so the two lengths are two clips.
@@ -36,7 +35,6 @@ of every encode) unless `--timed-fast-loop`.
 from __future__ import annotations
 
 import json
-import os
 import statistics
 import sys
 from pathlib import Path
@@ -49,11 +47,8 @@ import report  # noqa: E402
 from nceval import key_shares  # noqa: E402
 from nceval.metrics import weighted_yuv  # noqa: E402
 
-#: The long set (checked in; `devscreen.py select-long`), or NC_DEV_LONG_SET.
-LONG_SET = Path(os.environ.get("NC_DEV_LONG_SET", REPO / "eval" / "clipset" / "dev-long.json"))
-#: Clips per class: the dev pool's families with 900 frames or more are static, crowd,
-#: lowlight and pan only (2026-12-02: 11, 7, 6 and 3 of 27), so the mix follows them.
-LONG_COUNTS = {"static": 4, "crowd": 3, "lowlight": 3, "pan": 2}
+#: The long-window loop's default sources (each coded at both shares; LONG_WINDOW_COST).
+LOOP_CLIPS = 12
 #: The key shares every long-window arm is screened at (owner minimum: 1/150 and 1/300).
 SHARES = tuple(key_shares.KeyShare(p) for p in key_shares.KEY_SHARES)
 #: Frames a long-set source must hold: the longest share's window.
@@ -69,17 +64,13 @@ def share_of(period: int) -> key_shares.KeyShare:
     return key_shares.KeyShare(period)
 
 
-def long_clips() -> list[dict]:
-    return json.loads(LONG_SET.read_text())["clips"]
-
-
-def share_clips(share: key_shares.KeyShare, clips: list[dict] | None = None) -> list[dict]:
-    """The long set as one share's clip entries: each source's window as its own raw clip."""
+def share_clips(share: key_shares.KeyShare, clips: list[dict]) -> list[dict]:
+    """Long sources as one share's clip entries: each source's window as its own raw clip."""
     return [{**c, "name": window_name(c["name"], share.window), "source": c["name"],
-             "frames_available": share.window} for c in (clips or long_clips())]
+             "frames_available": share.window} for c in clips]
 
 
-def all_share_clips(clips: list[dict] | None = None) -> list[dict]:
+def all_share_clips(clips: list[dict]) -> list[dict]:
     return [c for share in SHARES for c in share_clips(share, clips)]
 
 

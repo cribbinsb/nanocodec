@@ -3,7 +3,8 @@
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--both-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
-        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop] [--long-window]] [--json OUT]
+        [--disjoint-from RESULT.json] [--fast-loop [--loop-clips N | --clips A,B] [--timed-fast-loop]
+        [--long-window]] [--json OUT]
         [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
@@ -30,15 +31,22 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     look whatever the mean says.
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh
     confirmation of a bundle, or of a day's net progress, against the winner's curse.
-  - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
-    for ranking ideas only, never an adoption. Its CPU is instructions by default (owner,
+  - `--fast-loop` codes `--loop-clips` clips (default 16), half the fixed hard list
+    (eval/configs/fast-loop-fixed.json, each clip with why it is there) and half the day's
+    stratified draw of the rest of the graded dev pool (nceval.devclips; owner, 2026-12-03:
+    "a set of deliberately diverse and difficult examples that are fixed (say half) + a random
+    but diverse other half"), one stage, ranked FAST LOOP BETTER / WORSE with each half's score
+    beside it: for ranking ideas only, never an adoption. `--clips A,B` codes named clips
+    instead, for diagnosis only: "DIAGNOSTIC: hand-picked clips, not evidence", and the result
+    carries `evidence: false`. Its CPU is instructions by default (owner,
     2026-12-02: fast loops queued 30+ min on the two timing cores): every job coded untimed
     under `perf stat -e instructions:u`, `--instruction-workers` (default 8) at once on this
     PC's general cores, never a timing core and never under the timing lock; it
     is free and labelled "CPU = instructions". `--timed-fast-loop` times it instead (with
     `--local` on the timing cores, else on the paid chips).
   - `--fast-loop --long-window` (tools/bench/longwindow.py) ranks key and rate-control ideas on
-    long windows: the fixed long set, each arm at both key shares (1/150 on 600 frames, 1/300
+    long windows: the same two halves among clips of 900+ frames (12 by default), each arm at
+    both key shares (1/150 on 600 frames, 1/300
     on 900), judged on that window, with a key report (first and periodic keys' bytes and
     quality from the same points' every-frame scores). The one way to measure long windows: a
     private window scorer is forbidden (owner, 2026-12-02). Ranking only.
@@ -158,10 +166,12 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             cpu["x86_how"] = INSTRUCTION_CPU_HOW
             levels = (None, INSTRUCTION_FAST_LOOP_LEVEL)
         level = levels[0] if draw else levels[1]
-        draw_name = f"adoption:{draw['seed']}" if draw else "dev-screen"
+        loop = arm.get("loop") or {}
+        draw_name = (f"adoption:{draw['seed']}" if draw else
+                     f"fast-loop:{loop['seed']}" if loop.get("seed") else "diagnostic")
         if arm.get("key_period"):  # tools/bench/longwindow.py
             level += LONG_WINDOW_SUFFIX
-            draw_name = f"dev-long:1/{arm['key_period']}"
+            draw_name += f":1/{arm['key_period']}"
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),

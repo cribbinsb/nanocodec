@@ -1,6 +1,11 @@
 """Quick BD-rate (PSNR-YUV) of a nanocodec build vs anchor points already in
-the main results DB, from our encoder's own reconstruction, quick clips,
-10 s IP. Points are not decoded unless FASTBD_GATE asks
+the main results DB, from our encoder's own reconstruction, named quick clips,
+10 s IP. DIAGNOSTIC ONLY: it has no default clips (owner, 2026-12-03: a narrow
+hand-picked sample flattered a change the adoption screen rejected); name
+clips of clips/quick.json with FASTBD_CLIPS=a,b. Ranking ideas is
+`python3 -m nceval.quick --local --fast-loop` (fixed hard half + the day's
+draw); its output says "DIAGNOSTIC: hand-picked clips, not evidence" and its
+FASTBD_JSON carries "evidence": false. Points are not decoded unless FASTBD_GATE asks
 (nceval.gatepolicy: conformance is checked when a change lands). Points are
 streamed (nceval.point): the reconstruction is scored while it encodes and
 no video file is written.
@@ -30,6 +35,7 @@ from nceval.codecs import Codec
 from nceval.diskguard import check_disk
 from nceval.config import load_paths
 from nceval.clips import load_clipset
+from nceval.devclips import DIAGNOSTIC_BANNER
 from nceval.fingerprint import clip_fingerprint, measurement_fingerprint
 from nceval.sweep import payload_bytes
 from nceval.metrics import Measurement, NativeVmafMetric, PsnrMetric, StreamSpec
@@ -47,7 +53,12 @@ QUANTIZERS = {"h264": [22, 26, 30, 34, 38, 42, 46, 50], "hevc": [22, 26, 30, 34,
               "av1": [40, 65, 90, 115, 140, 165, 190, 215, 240, 255]}
 PATHS = load_paths()
 clips = {c["name"]: c for c in json.load(open(PATHS.data_root / "clips/quick.json"))["clips"]}
-names = ["static_chirla_s000c3", "crowd_mot17_09", "pan_jaad_0117", "bodycam_airport", "lowlight_pp22_004"]
+if not os.environ.get("FASTBD_CLIPS"):
+    raise SystemExit("fastbd.py has no default clips: rank ideas with `python3 -m nceval.quick "
+                     "--local --fast-loop`; for diagnosis name clips of clips/quick.json with "
+                     "FASTBD_CLIPS=a,b")
+names = os.environ["FASTBD_CLIPS"].split(",")
+print(f"{DIAGNOSTIC_BANNER}: {', '.join(names)}", flush=True)
 # FASTBD_QPS="40,42,..." overrides the grid, e.g. to keep four legal points
 # under a low source bitrate cap.
 qps = ([int(q) for q in os.environ["FASTBD_QPS"].split(",")] if os.environ.get("FASTBD_QPS")
@@ -62,6 +73,9 @@ clip_specs = {c.name: c for c in load_clipset(
     PATHS.data_root / "clips/quick.json", PATHS.data_root).clips}
 # Bump when what is measured changes (grid, metric definitions, sampling);
 # plumbing changes that leave every number identical keep saved anchors valid.
+unknown = [n for n in names if n not in clips]
+if unknown:
+    raise SystemExit(f"FASTBD_CLIPS: not in clips/quick.json: {', '.join(unknown)}")
 PROTOCOL_REVISION = "fastbd-2"
 identity = {"clips": {n: clip_fingerprint(clip_specs[n]) for n in names},
             "measurement": measurement_fingerprint(),
@@ -129,7 +143,7 @@ print(f"gate ({GATE.value}): " + ", ".join(f"{level} {levels.count(level)}"
                                            for level in sorted(set(levels))))
 if os.environ.get("FASTBD_JSON"):
     Path(os.environ["FASTBD_JSON"]).write_text(json.dumps({
-        "codec": codec, "frames": FRAMES, "vmaf_subsample": VMAF_SUBSAMPLE, "gate": GATE.value,
+        "evidence": False, "codec": codec, "frames": FRAMES, "vmaf_subsample": VMAF_SUBSAMPLE, "gate": GATE.value,
         "binary": binary, "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         "settings": settings, "points": res, "identity": identity,
     }, indent=2))

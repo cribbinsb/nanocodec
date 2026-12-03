@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 sys.path.insert(0, str(REPO / "eval"))
 import devscreen  # noqa: E402
-from nceval import adoption  # noqa: E402
+from nceval import adoption, devclips  # noqa: E402
 
 K = 0.2
 
@@ -124,8 +124,8 @@ def fake_pool() -> list:
 
 
 def patch_draw(monkeypatch):
-    monkeypatch.setattr(devscreen, "whole_ladder", lambda clip: True)
-    monkeypatch.setattr(devscreen, "check_unsealed", lambda clips: None)
+    monkeypatch.setattr(devclips, "whole_ladder", lambda clip: True)
+    monkeypatch.setattr(devclips, "check_unsealed", lambda clips: None)
     monkeypatch.setattr(devscreen, "prepared_frames", lambda: {})
 
 
@@ -138,7 +138,7 @@ def test_the_draw_is_one_clip_per_family_in_the_pools_class_mix(monkeypatch):
     counts = {c: sum(d["content_class"] == c for d in drawn) for c in ("crowd", "static")}
     assert counts == {"crowd": 23, "static": 20}  # 64 x 60/164 and 64 x 50/164
     assert sum(c["content_class"] == "crowd" for c in first) == 6  # each stage in the mix
-    assert all(c["frames_available"] == devscreen.LONG for c in drawn)  # a family's longest
+    assert all(c["frames_available"] == devclips.LONG for c in drawn)  # a family's longest
 
 
 def test_the_draw_rotates_and_a_confirmation_draws_other_families(monkeypatch):
@@ -154,8 +154,8 @@ def test_the_draw_rotates_and_a_confirmation_draws_other_families(monkeypatch):
 
 def test_class_quotas_share_by_largest_remainder_within_what_a_class_has():
     weights = {"a": 13, "b": 12, "c": 11, "d": 2}
-    assert devscreen.class_quotas(weights, weights, 16) == {"a": 5, "b": 5, "c": 5, "d": 1}
-    assert devscreen.class_quotas({"a": 2, "b": 50}, {"a": 50, "b": 50}, 10) == {"a": 2, "b": 8}
+    assert devclips.class_quotas(weights, weights, 16) == {"a": 5, "b": 5, "c": 5, "d": 1}
+    assert devclips.class_quotas({"a": 2, "b": 50}, {"a": 50, "b": 50}, 10) == {"a": 2, "b": 8}
 
 
 # --- the two stages ----------------------------------------------------------------------

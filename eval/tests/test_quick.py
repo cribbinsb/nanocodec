@@ -17,7 +17,7 @@ import box  # noqa: E402
 import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
-from nceval import checkrun, levels, quick, screen  # noqa: E402
+from nceval import checkrun, devclips, levels, quick, screen  # noqa: E402
 
 BASE, CAND = "nanocodec-av1@faster", "nanocodec-av1@faster~cand"
 RUNGS = (300, 500, 800, 1200)
@@ -244,13 +244,26 @@ def test_each_clip_is_one_unit_of_interleaved_pairs():
     assert queue.take("box", set()) is None
 
 
-def test_the_dev_set_is_fixed_unsealed_and_in_the_fast_subsets_mix():
-    clips = devscreen.dev_clips()
-    devscreen.check_unsealed(clips)
-    classes = [c["content_class"] for c in clips]
-    assert {k: classes.count(k) for k in set(classes)} == devscreen.CLASS_COUNTS
-    assert len({c["family"] for c in clips}) == len(clips)
-    assert sum(c["frames_available"] == devscreen.LONG for c in clips) >= 4
+def test_the_fast_loops_fixed_half_is_unsealed_diverse_and_explained():
+    entries = devclips.fixed_list()
+    assert all(e["why"] for e in entries) and len({e["name"] for e in entries}) == len(entries)
+    devclips.check_unsealed([{"name": e["name"], "family": e["name"]} for e in entries])
+    assert len(entries) >= 2 * (devclips.LOOP_CLIPS // 2)
+
+
+def test_the_fast_loop_records_each_clips_half_and_scores_each_half():
+    loop = {"choice": "loop sample", "seed": "2026-12-03",
+            "halves": {"a": devclips.FIXED, "b": devclips.RANDOM, "c": devclips.RANDOM}}
+    chip = {"per_clip": {"a": {"dj_pct": 1.0, "dcpu_pct": 0.0},
+                         "b": {"dj_pct": -1.0, "dcpu_pct": -2.0},
+                         "c": {"dj_pct": -3.0, "dcpu_pct": 0.0}}}
+    got = devscreen.loop_result(loop, {"chips": {"pc": chip}}, 0.5)
+    assert got["halves"][devclips.FIXED]["pc"] == {"clips": 1, "score": 1.0}
+    assert got["halves"][devclips.RANDOM]["pc"] == {"clips": 2, "score": -2.5}
+    assert got["clip_halves"] == loop["halves"] and "evidence" not in got
+    named = devscreen.loop_result({"choice": "diagnostic", "evidence": False,
+                                   "halves": {"a": "named"}}, {"chips": {}}, 0.5)
+    assert named["evidence"] is False
 
 
 def test_the_retired_packed_screen_options_are_refused():
@@ -486,24 +499,15 @@ def test_one_arm_whose_judgement_raises_leaves_the_others_judged(monkeypatch, ca
     assert "encodes.jsonl" in results[1]["missing"]["all"]
 
 
-def test_a_run_gives_back_its_arm_for_resume(tmp_path, monkeypatch):
-    clips = [{"name": "c1", "class": "static", "w": 640, "h": 360, "fps": "30/1",
-              "frames": 600}]
-    monkeypatch.setattr(devscreen, "dev_clips", lambda: clips)
-    monkeypatch.setattr(devscreen.plan, "plan", lambda *a, **k: [{
-        "id": "nanocodec-vp9@fast|c1|cbr300", "family": "nanocodec-vp9@fast", "input": "c1",
-        "codec": "vp9", "argv": ["nanocodec", "encode", "--preset", "fast"]}])
+def test_a_run_gives_back_its_arm_for_resume(tmp_path):
     arm = devscreen.Arm("fast", ("x.y=2",), ("e.f=3",))
-    (tmp_path / "nanocodec").write_bytes(b"build")
-    jobs = devscreen.chip_jobs(devscreen.screen_jobs("vp9", "fast", list(arm.params),
-                                                     list(arm.base_params), clips),
-                               "run1", "d59c940fbd67aa", tmp_path / "nanocodec")
-    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
-    assert devscreen.read_arm(tmp_path) == {
-        "codec": "vp9", "preset": "fast", "params": ["x.y=2"], "base_params": ["e.f=3"],
-        "commit": "d59c940fbd67", "base_commit": None}
-    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None)
-    assert devscreen.read_arm(tmp_path)["commit"] == "d59c940fbd67aa"
+    with pytest.raises(SystemExit, match="not resumable"):
+        devscreen.read_arm(tmp_path)
+    loop = {"choice": "loop sample", "seed": "2026-12-03", "halves": {"c1": "fixed"}}
+    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None, loop=loop)
+    got = devscreen.read_arm(tmp_path)
+    assert got["commit"] == "d59c940fbd67aa" and got["params"] == ["x.y=2"]
+    assert got["base_params"] == ["e.f=3"] and got["loop"] == loop
 
 
 def test_a_resumed_screen_adopts_its_request(tmp_path, monkeypatch):

@@ -294,8 +294,9 @@ tools/  eval/  docs/
   - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
     comes only from the sized screen on the day's rotating draw of the graded pool
     (`nceval.quick`), and a bundle or a day's net progress is confirmed on a disjoint
-    draw. No agent picks its clips; fixed sets (`--fast-loop`, `--clips
-    train|val|names`) only rank ideas. TEST and adv12 stay sealed for milestones.
+    draw. No agent picks its clips; the fast loop (`--fast-loop`: half a fixed hard list, half
+    the day's draw) only ranks ideas, and named clips are diagnosis only. TEST and adv12 stay
+    sealed for milestones.
   - **Proportionate checks (owner, 2026-11-28, replaces "L3 + full final-check for every
     preset bundle"):** size the check to the risk, never run the whole pool on every
     rung by default. Land on the sized screen's IMPROVES at the rungs the monotone-ladder

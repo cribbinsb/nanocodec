@@ -16,8 +16,11 @@ would not have won. The fit minimises the summed loss plus the trials' CPU price
 front slope k, so a gate is compared with the others on the inclusion gate's own terms.
 
 `record` runs the benchmark's CBR command (nceval.fairness, the rung's ladder rate from
-nceval.rate_ladder) on the dev screen's raw clips (tools/bench/devscreen.py DEV_CLIPS; default
-the fixed 12-clip fast-loop set), with `--label-dump --label-tables frame,leaf` and the
+nceval.rate_ladder) on the dev screen's raw clips (tools/bench/devscreen.py DEV_CLIPS, made on
+first use): by default every usable clip of the graded dev pool (nceval.devclips; owner,
+2026-12-03: an offline model fitted on a few clips flattered a change the screen rejected, so
+it fits on the whole pool and must reproduce real screen results before it is used); `--clips`
+names clips for diagnosis only (DIAGNOSTIC, not evidence), with `--label-dump --label-tables frame,leaf` and the
 decision's flag (`--label-intra-trials`), at each preset, layer mode (`forced`: two fixed layers,
 `layers.count=2 layers.adaptive=0`; `shipped`: the preset's own) and rung. Of each dump it keeps
 one compact `.npz` (every row whose trial would have won, and a `--sample` share of the rest,
@@ -64,13 +67,12 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "bench"))
-from nceval import fairness, rate_ladder, tempdirs  # noqa: E402
+from nceval import devclips, fairness, rate_ladder, tempdirs  # noqa: E402
+import devscreen  # noqa: E402  (its raw clips)
 import fit_gate_static  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
-DEV_CLIPS = Path.home() / "nanocodec-data" / "bench" / "devscreen" / "clips"
-CLIPSET_DIR = REPO / "eval" / "clipset"
-FAST_LOOP_SET = CLIPSET_DIR / "dev-screen.json"
+DEV_CLIPS = devscreen.DEV_CLIPS
 FRONT_K = REPO / "eval" / "configs" / "front_k.json"
 #: The layer modes `record` codes: their extra parameters.
 LAYER_MODES = {"forced": ["layers.count=2", "layers.adaptive=0"], "shipped": []}
@@ -157,17 +159,12 @@ DECISIONS = {
 # --- record ---------------------------------------------------------------------------------
 
 def clip_entries(names: list[str] | None) -> list[dict]:
-    """The DEV set's entries (default) or the named clips, from the dev clip sets."""
+    """Every usable clip of the graded dev pool (default), or the named clips (diagnosis)."""
+    made = devscreen.prepared_frames()
     if not names:
-        return json.loads(FAST_LOOP_SET.read_text())["clips"]
-    known: dict[str, dict] = {}
-    for path in sorted(CLIPSET_DIR.glob("dev-*.json")):
-        for entry in json.loads(path.read_text())["clips"]:
-            known.setdefault(entry["name"], entry)
-    missing = [n for n in names if n not in known]
-    if missing:
-        raise SystemExit(f"no dev clip-set entry for {', '.join(missing)}")
-    return [known[n] for n in names]
+        return devclips.graded_dev_pool(made)
+    print(devclips.DIAGNOSTIC_BANNER, flush=True)
+    return devclips.named(names, made)
 
 
 def load_rows(dump: Path, decision: Decision) -> dict[str, np.ndarray]:
@@ -261,11 +258,14 @@ def record(a) -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = [(clip, preset, layers, rung) for clip in clip_entries(a.clips)
             for preset in a.preset for layers in a.layers for rung in a.rung]
-    missing = sorted({c["name"] for c, *_ in jobs
-                      if not (DEV_CLIPS / f"{c['name']}.yuv.zst").exists()})
-    if missing:
-        raise SystemExit(f"no raw clip in {DEV_CLIPS} for {', '.join(missing)}")
-    print(f"plan: {len(jobs)} encodes with the {a.decision} trials priced, {a.workers} at once")
+    clips = {c["name"]: c for c, *_ in jobs}
+    missing = [c for name, c in sorted(clips.items())
+               if not (DEV_CLIPS / f"{name}.yuv.zst").exists()]
+    if missing:  # about 10 s a clip (one decode of its frames)
+        print(f"making {len(missing)} raw clips in {DEV_CLIPS} first", flush=True)
+        devscreen.make_clips(missing)
+    print(f"plan: {len(jobs)} encodes with the {a.decision} trials priced over {len(clips)} "
+          f"clips ({devclips.class_mix(list(clips.values()))}), {a.workers} at once")
     with tempdirs.temp_dir("fit-gate") as scratch:
         with ThreadPoolExecutor(a.workers) as pool:
             for line in pool.map(lambda j: record_one(a, decision, *j, Path(scratch)), jobs):
@@ -390,7 +390,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--preset", type=lambda s: s.split(","), required=True)
     r.add_argument("--layers", type=lambda s: s.split(","), default=["forced", "shipped"])
     r.add_argument("--rung", type=lambda s: [int(v) for v in s.split(",")], required=True)
-    r.add_argument("--clips", type=lambda s: s.split(","), help="default: the fast-loop set")
+    r.add_argument("--clips", type=lambda s: s.split(","),
+                   help="named clips, DIAGNOSTIC only (default: the whole graded dev pool)")
     r.add_argument("--param", action="append", default=[], help="name=value, every encode")
     r.add_argument("--frames", type=int, default=KEY_INTERVAL)
     r.add_argument("--sample", type=float, default=0.1,

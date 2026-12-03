@@ -1,0 +1,22 @@
+{
+ "name": "fast-loop-fixed",
+ "_comment": "The fast loop's fixed half (nceval.devclips.loop_sample; owner, 2026-12-03: 'a set of deliberately diverse and difficult examples that are fixed (say half) + a random but diverse other half'). Ordered: the first n // 2 usable entries are taken, so the first 8 (the default loop's half) cover every content class of the graded dev pool and its main resolutions (1280x720, 720x1280 portrait, 960x540, 640x360, an odd width). Evidence: 109 judged adoption-screen arms (day draws, ~/nanocodec-data/bench/devscreen/results to 2026-12-03), per clip the mean |score - arm mean| ('spread'), how often the clip was the arm's worst, how often it was flagged LOOK and how often its sign was against the arm's mean ('against'), plus the owner's named hard cases. Graded dev pool only: never TEST, adv12, independent or held-out (the 404-wide clips are all held out, so the odd size here is 772x540).",
+ "clips": [
+  {"name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123115", "why": "videocall, dark phone call, portrait 720x1280 (owner: the vc1k android darklight clip); spread 1.67, sign against the mean in 3 of 4 arms"},
+  {"name": "pool_ducks_take_off_pristine", "why": "texture, moving water (owner: ducks_take_off); the most-drawn clip (87 arms) with its sign against the mean in 43 of them, worst 3, best 5"},
+  {"name": "pool_crowd_mot20_04_540p", "why": "crowd, dense MOT20 crowd, odd size 772x540 (not a multiple of 16), 1000 frames (long window); against the mean in 22 of 40 arms"},
+  {"name": "pool_drone_rounda_roundabouthd_c004", "why": "drone, aerial roundabout, 600 frames (long window) (owner: drone_rounda_c004)"},
+  {"name": "pool_fit_pan_jaad_0202_540p", "why": "pan, vehicle pan 960x540 (owner: pan_jaad_0202); spread 1.35, against the mean in 11 of 40 arms"},
+  {"name": "pool_external_antare_intruder_bwc_720p_540p", "why": "bodycam, handheld body-worn camera 960x540; the arm's worst clip 5 times of 46, flagged once, against the mean in 25"},
+  {"name": "pool_meva_hospital_g301", "why": "static, still MEVA hospital CCTV (noisy, 640x360), 1200 frames (long window) (owner: a school/hospital meva clip, a noisy still CCTV scene); spread 2.08, worst 4 of 30, flagged once, against the mean in 16"},
+  {"name": "pool_fit_lowlight_pp22_093_540p", "why": "lowlight, night street 960x540; worst 5 of 56, flagged once"},
+  {"name": "static_chirla_s000c3", "why": "static, indoor still CCTV 1080x720; the most frequent worst clip of all (15 of 44 arms), flagged once, against the mean in 14"},
+  {"name": "pool_waterfall", "why": "texture, falling water; worst in 8 of 17 arms, flagged twice, spread 2.84"},
+  {"name": "fit_pan_bdd_ce82", "why": "pan, dashcam; the largest spread of the frequently drawn clips (5.55 over 30 arms), flagged 3 times"},
+  {"name": "pool_external_otw_natural_noise_720p_540p", "why": "static, still camera with natural sensor noise (owner: a noisy still CCTV scene), 1199 frames; spread 1.66"},
+  {"name": "pool_vidyo4", "why": "static, talking-head video conference (owner: talking-head call content; no screen content is in the graded pool); worst 3 of 49, flagged once"},
+  {"name": "pool_wildtrack_cam1", "why": "crowd, dense pedestrian square, 1200 frames; spread 2.00 over 48 arms, worst 4"},
+  {"name": "pool_handheld_mot17_11_540p", "why": "bodycam, handheld walk through a crowd, 629 frames; against the mean in 23 of 46 arms"},
+  {"name": "vc1k_android_indoor_fastmotion_goodlight_1280x720_30_3687971809", "why": "videocall, landscape phone call with fast motion; flagged once, against the mean in 12 of 28 arms"}
+ ]
+}

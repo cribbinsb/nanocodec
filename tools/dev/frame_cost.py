@@ -48,6 +48,11 @@ nceval.clips); a clip the pool stores encoded (or measures from a rotated start 
 served to the encoder through a FIFO by nceval.clipframes, one decode shared by both arms
 (no YUV file is written).
 
+A diagnostic, never evidence (owner, 2026-12-03): it profiles the one clip it is given, so its
+report says "DIAGNOSTIC: hand-picked clips, not evidence" and its result carries
+`evidence: false`; a speed change is ranked by the fast loop's instruction counts over its
+sample (`nceval.quick --local --fast-loop`) and adopted on the screen.
+
 A/B: each arm's stream is hashed. The report says whether the arms' streams are IDENTICAL
 (the difference is pure CPU) or DIFFER (the arms coded different frames: their per-class
 costs compare different work, so read them with the bytes and quality change beside them).
@@ -79,6 +84,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 from nceval import fairness, rate_ladder  # noqa: E402
+from nceval.devclips import DIAGNOSTIC_BANNER  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
 #: The dump boundary (crates/nc-cli/src/frame_boundary.rs).
@@ -572,6 +578,7 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
            skip: int, frames: bool = False) -> str:
     arms = data["arms"]
     lines = [f"measured: {MEASURE_LABEL}" + (f"; {CACHE_LABEL}" if data["cache_sim"] else ""),
+             f"{DIAGNOSTIC_BANNER} (one named clip: where the work goes, not a ranking)",
              f"encode: {data['codec']}@{data['preset']} {data['clip']} {data['frames']} frames "
              f"at {data['kbps']} kbps, the benchmark's CBR command (nceval.fairness)"
              + (f" + {' '.join(data['params'])}" if data["params"] else "")]
@@ -835,7 +842,7 @@ def run(a) -> None:
             decode = a.codec if a.decode else None
             results = list(pool.map(
                 lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2]), jobs))
-    data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL,
+    data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL, "evidence": False,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "cache_sim": a.cache_sim, "arms": results}
     (out / RESULT).write_text(json.dumps(data) + "\n")
