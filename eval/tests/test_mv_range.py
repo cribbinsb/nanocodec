@@ -65,3 +65,16 @@ def test_the_report_counts_every_block():
     assert pooled["radius 2 enough | static zero check (gated SAD per pixel < 1)"][
         "precision %"] == pytest.approx(100)
     assert out["superblocks"]["HME centre SAD over the oracle %"] == pytest.approx(10)
+
+
+def test_block_stats_are_each_16x16_blocks_error_and_spread():
+    source = np.zeros((2, 32, 48), np.uint8)
+    source[:, :16, :16] = np.arange(16, dtype=np.uint8)[None, :]  # one ramp block
+    recon = source.copy()
+    recon[1, 16:, 32:] = 3  # frame 1's bottom-right block is off by 3 everywhere
+    sse, variance = mv_range.block_stats(source, recon)
+    assert sse.shape == variance.shape == (2, 2, 3)
+    assert sse[1, 1, 2] == 9 * 256 and sse.sum() == 9 * 256
+    ramp = np.arange(16)
+    assert variance[0, 0, 0] == 16 * ((ramp - ramp.mean()) ** 2).sum()
+    assert variance[:, 1:, :].sum() == 0

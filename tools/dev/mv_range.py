@@ -4,9 +4,11 @@ before any search, and an exhaustive whole-sample oracle, per 16x16 block and 64
 superblock of the graded dev pool. Evidence for the analysis redesign; it decides nothing.
 
     python3 tools/dev/mv_range.py record --binary BIN --out DIR [--clips NAMES] \\
-        [--clip-dir DIR] [--preset medium] [--rung 800] [--frames 30] [--workers N]
+        [--clip-dir DIR] [--codec h264] [--preset medium] [--rung 800] [--frames 30] \\
+        [--workers N]
     python3 tools/dev/mv_range.py oracle DIR --clip-dir DIR [--every 4] [--device cuda]
     python3 tools/dev/mv_range.py report DIR [--json OUT]
+    python3 tools/dev/mv_range.py gate DIR [DIR ...] [--loss-budget 0.001] [--seed S]
 
 Why (owner, 2026-12-03): "please have your 'offline model' collect stats on required MV search
 range; the bigger picture will be to improve the analysis code".
@@ -21,6 +23,17 @@ the camera model's vector; `sb/gated_per_sample`; the 16x16 field's vector and S
 `leaf/static_analysis_*`) and the coded vector, with each frame's temporal layer and reference
 distance. Raw dumps are deleted.
 
+Each record also keeps the candidate normalisers of a zero-vector gate (what a block's change
+is measured against): per frame the quantizer, its sample step, lambda and the noise sigma
+the encoder used, and per
+16x16 luma block of every frame the coding error of its reconstruction against its source
+(`mb_coded_sse`; a block's reference carries the row of its reference frame,
+`frame_index - frame_reference_distance`) and the source's spatial variance (`mb_variance`,
+sum of squared deviations from the block mean). They are computed from the clip and the
+reconstruction already at hand; the encode is the preset's own. `--codec` picks the codec
+whose reconstruction (and coded vectors) is recorded: the analysis is shared, the references
+it searches are each codec's own.
+
 `oracle` (on a GPU) searches every `--every`-th inter frame exhaustively over whole samples,
 +-128 x +-64 luma per frame of reference distance, against the reference's reconstruction (what
 the analysis searches against), and keeps per 16x16 block: the best vector and SAD; the SAD at
@@ -30,7 +43,10 @@ best SAD within radius r (0, 1, 2, 4, 8, 16, 32, 64, 128, the larger of the two 
 around each candidate. Per 64x64 superblock: the best vector and SAD, and the SAD at zero and
 at today's HME vector. A window is cut at the window's edge, never past it.
 
-`report` tabulates them, pooled and per content class.
+`report` tabulates them, pooled and per content class. `gate` reads one or more datasets
+(rungs, codecs) and judges the static / zero-vector gate's candidate forms as classifiers
+against the oracle (`nceval.gate_forms`: one threshold fitted on half the pool's families,
+reported on the other half by rung, codec and content class).
 """
 
 from __future__ import annotations
@@ -92,6 +108,25 @@ def table(dump: Path, name: str, columns: tuple[str, ...]) -> dict[str, np.ndarr
     return {c: np.load(dump / name / f"{c}.npy") for c in columns}
 
 
+def block_stats(source: np.ndarray, recon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per 16x16 block of luma frames `source` and `recon` ([frames, h, w] uint8): the
+    reconstruction's squared error against the source and the source's sum of squared
+    deviations from its block mean, each [frames, h // 16, w // 16] uint32 (a partial block at
+    the right or bottom edge is left out, as the oracle's grid leaves it)."""
+    frames, h, w = source.shape
+    rows, cols = h // MB, w // MB
+    sse = np.zeros((frames, rows, cols), np.uint32)
+    variance = np.zeros((frames, rows, cols), np.uint32)
+    # A frame at a time: the int64 blocks of a whole clip would hold gigabytes per worker.
+    for f in range(frames):
+        src = source[f, :rows * MB, :cols * MB].astype(np.int64).reshape(rows, MB, cols, MB)
+        rec = recon[f, :rows * MB, :cols * MB].astype(np.int64).reshape(rows, MB, cols, MB)
+        sse[f] = ((src - rec) ** 2).sum(axis=(1, 3))
+        total, squares = src.sum(axis=(1, 3)), (src * src).sum(axis=(1, 3))
+        variance[f] = squares - (total * total) // (MB * MB)
+    return sse, variance
+
+
 def record_one(a, clip: dict, scratch: Path) -> str:
     """Code one clip with the reconstruction and the dump; keep the compact record."""
     name = clip["name"]
@@ -106,7 +141,7 @@ def record_one(a, clip: dict, scratch: Path) -> str:
     fit_gate.write_frames(a.clip_dir / f"{name}.yuv.zst", yuv, w * h * 3 // 2 * frames)
     num, den = rate_ladder.frame_rate(clip["fps"])
     kbps = rate_ladder.scaled_kbps(a.rung, w, h, clip["fps"])
-    argv = fairness.command(f"nanocodec-h264@{a.preset}", "cbr", {
+    argv = fairness.command(f"nanocodec-{a.codec}@{a.preset}", "cbr", {
         "BIN": str(a.binary.parent), "INPUT": str(yuv), "OUTPUT": str(work / "out.bin"),
         "W": w, "H": h, "FPS_NUM": num, "FPS_DEN": den, "N": frames, "KEYINT": KEY_INTERVAL,
         "KBPS": kbps, "CFG": ""})
@@ -118,19 +153,23 @@ def record_one(a, clip: dict, scratch: Path) -> str:
     if done.returncode != 0:
         shutil.rmtree(work)
         return f"{name}: FAILED: {done.stderr[-300:]}"
-    frame = table(dump, "frame", ("index", "key", "temporal_layer", "reference_distance"))
+    frame = table(dump, "frame", ("index", "key", "temporal_layer", "reference_distance",
+                                  "quantizer", "step", "lambda", "noise_sigma"))
     sb = table(dump, "sb", ("frame", "x", "y", "analysis_search", "gated_per_sample", "zero_sad"))
     leaf = table(dump, "leaf", ("frame", "x", "y", "mode", "mv", "has_static_trial",
                                 "static_analysis_mv", "static_analysis_best_sad"))
     # One row a macroblock: the leaf at its top-left sample.
     at_mb = (leaf["x"] % MB == 0) & (leaf["y"] % MB == 0)
     leaf = {k: v[at_mb] for k, v in leaf.items()}
+    coded_sse, variance = block_stats(read_luma(yuv, w, h, frames),
+                                      read_luma(work / "recon.yuv", w, h, frames))
     recon = work / "recon.yuv.zst"
     subprocess.run(["zstd", "-q", "-3", "-T1", str(work / "recon.yuv"), "-o", str(recon)],
                    check=True)
     np.savez_compressed(
         target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
-        frames=frames, kbps=kbps, preset=a.preset,
+        frames=frames, kbps=kbps, preset=a.preset, codec=a.codec, rung=a.rung,
+        mb_coded_sse=coded_sse, mb_variance=variance,
         **{f"frame_{k}": v for k, v in frame.items()},
         **{f"sb_{k}": v for k, v in sb.items()},
         **{f"leaf_{k}": v for k, v in leaf.items()})
@@ -153,6 +192,13 @@ def record(a) -> None:
 
 
 # --- oracle ---------------------------------------------------------------------------------
+
+def read_luma(path: Path, w: int, h: int, frames: int) -> np.ndarray:
+    """Luma of the first `frames` frames of raw I420 file `path`, [frames, h, w] uint8."""
+    size = w * h * 3 // 2
+    raw = np.fromfile(path, dtype=np.uint8, count=size * frames)
+    return raw.reshape(frames, size)[:, :w * h].reshape(frames, h, w)
+
 
 def read_frames(path: Path, w: int, h: int, frames: int) -> np.ndarray:
     """Luma of the first `frames` frames of a zstd raw I420 file, [frames, h, w] uint8."""
@@ -358,6 +404,20 @@ def report(a) -> dict:
     return mv_range_report.report(load_oracles(a.directory), a)
 
 
+def gate(a) -> None:
+    from nceval import devclips, gate_forms
+    families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
+    blocks = []
+    for directory in a.directories:
+        for path in sorted((directory / ORACLE).glob("*.oracle.npz")):
+            name = path.name[:-len(".oracle.npz")]
+            with np.load(directory / RECORDS / f"{name}.npz", allow_pickle=True) as r, \
+                    np.load(path, allow_pickle=True) as o:
+                blocks.append(gate_forms.clip_blocks(dict(r), dict(o), families.get(name, name)))
+    seed = a.seed or devclips.default_seed()
+    print("\n".join(gate_forms.report(blocks, seed, a.loss_budget)))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -368,6 +428,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--clip-set", type=Path, help="the clips' entries as a JSON clip set "
                    "({\"clips\": [...]}, made where the pool is: the build box has no pool)")
     r.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
+    r.add_argument("--codec", default="h264", help="the codec whose reconstruction is recorded")
     r.add_argument("--preset", default="medium")
     r.add_argument("--rung", type=int, default=800)
     r.add_argument("--frames", type=int, default=30)
@@ -381,8 +442,13 @@ def main(argv: list[str] | None = None) -> None:
     t = sub.add_parser("report", help="the tables")
     t.add_argument("directory", type=Path)
     t.add_argument("--json", type=Path)
+    g = sub.add_parser("gate", help="the static gate's forms against the oracle")
+    g.add_argument("directories", type=Path, nargs="+")
+    g.add_argument("--loss-budget", type=float, default=0.001,
+                   help="RD cost the FIT threshold may lose, a fraction of the oracle's")
+    g.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
     a = p.parse_args(argv)
-    {"record": record, "oracle": oracle, "report": report}[a.command](a)
+    {"record": record, "oracle": oracle, "report": report, "gate": gate}[a.command](a)
 
 
 if __name__ == "__main__":

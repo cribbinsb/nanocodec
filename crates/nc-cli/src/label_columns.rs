@@ -8,7 +8,7 @@
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
     CANDIDATE_SLOTS, CellGrid, CellLabel, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel,
-    MOTION_GRID, NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, STOP_INPUTS, SkipVectorEvidence,
+    MOTION_GRID, NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, PlanLabel, STOP_INPUTS, SkipVectorEvidence,
     StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
 };
 
@@ -132,6 +132,7 @@ pub const FRAME: &[Spec<FrameContext>] = &[
     col!("key_distance", "<u4", [], |r, _| r.key_distance),
     col!("reference_distance", "<u4", [], |r, _| r.reference_distance),
     col!("quantizer", "<u4", [], |r, _| r.quantizer),
+    col!("step", "<f4", [], |r, _| r.step),
     col!("lambda", "<f4", [], |r, _| r.lambda),
     col!("noise_sigma", "<f4", [], |r, _| r.noise_sigma),
     col!("rate", "<f4", [4], |r, _| r.rate),
@@ -207,6 +208,7 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
 
 pub const NODE: &[Spec<NodeLabel>] = &[
     col!("frame", "<u4", [], |_, p| p.frame),
+    col!("trial", "|u1", [], |r, _| r.trial),
     col!("sb", "<u4", [], |r, p| p.sb_base + r.superblock),
     col!("parent", "<i4", [], |r, p| if r.parent < 0 {
         -1
@@ -247,6 +249,25 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("nonzero", "<u2", [CANDIDATE_SLOTS], |r, _| r.nonzero),
     col!("tx_blocks", "<u2", [CANDIDATE_SLOTS], |r, _| r.tx_blocks),
     col!("max_tx", "|u1", [CANDIDATE_SLOTS], |r, _| r.max_tx),
+];
+
+pub const PLAN: &[Spec<PlanLabel>] = &[
+    col!("frame", "<u4", [], |_, p| p.frame),
+    col!("x", "<u4", [], |r, _| r.x),
+    col!("y", "<u4", [], |r, _| r.y),
+    col!("log2", "|u1", [], |r, _| r.log2),
+    col!("flags", "|u1", [], |r, _| r.flags),
+    col!("area", "<f4", [], |r, _| r.area),
+    col!("search_mv", "<i2", [2], |r, _| r.search_mv),
+    col!("search", "<f4", [2], |r, _| r.search),
+    col!("zero", "<f4", [2], |r, _| r.zero),
+    col!("lambda", "<f4", [], |r, _| r.lambda),
+    col!("leaf_bits", "<f4", [], |r, _| r.leaf_bits),
+    col!("split_bits", "<f4", [], |r, _| r.split_bits),
+    col!("bias", "<f4", [], |r, _| r.bias),
+    col!("selector", "<f4", [], |r, _| r.selector),
+    col!("superblock_terms", "<f4", [5], |r, _| r.superblock_terms),
+    col!("leaf_cost", "<f4", [], |r, _| r.leaf_cost),
 ];
 
 pub const LEAF: &[Spec<LeafLabel>] = &[

@@ -27,6 +27,7 @@ impl<B: CodecBackend> Encoder<B> {
             key: plan.frame_type == FrameType::Key,
             temporal_layer: plan.references.position.layer,
             quantizer: plan.quantizer,
+            step: self.sample_step(plan.quantizer) as f32,
             lambda: self.backend.lambda(),
             noise_sigma: self.labels.as_ref().map_or(0.0, |l| l.noise_sigma),
             width: self.layer.coded_width as u32,
@@ -209,6 +210,9 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         } = pictures;
         for (slot, (engine, backend)) in tools.iter().enumerate() {
+            if let Some(labeller) = self.labels.as_mut() {
+                labeller.trial_slot = slot;
+            }
             self.backend.begin_node_trial(&sb, recon);
             let mark = self.engine_mark();
             let depths = self.depths.clone();

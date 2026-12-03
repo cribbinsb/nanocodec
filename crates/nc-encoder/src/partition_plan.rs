@@ -128,6 +128,7 @@
 
 use std::cell::{LazyCell, OnceCell, RefCell};
 
+use nc_analysis::motion::SbStats;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{MotionAnalysis, ResidualSad};
 use nc_common::{Picture, Source};
@@ -144,6 +145,8 @@ use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::split_selector::{SelectorTerms, SplitEvidence};
 use crate::trial_inputs::TrialInputs;
+
+mod terms;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -1140,21 +1143,40 @@ impl<B: CodecBackend> Planner<'_, B> {
             .expect("a block has a tiling square")
     }
 
-    fn limits(&self, sb: &Block) -> Limits {
+    /// The planned quantizer: (SVT's 0..63 scale of the coded quantizer,
+    /// the relative quantizer continued past the largest, λ's headroom).
+    fn plan_quantizer(&self) -> (f32, f32, f32) {
         let coded_q = self.backend.relative_quantizer();
-        let qp = coded_q * SVT_QP_MAX;
         // Past the largest quantizer: the planned quantizer, continued by
         // the step octaves λ grew by (λ ∝ step²).
         let headroom = self.lambda_headroom.max(1.0);
         let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
+        (coded_q * SVT_QP_MAX, q, headroom)
+    }
+
+    /// Superblock `sb`'s motion-search statistics.
+    fn superblock_stats(&self, sb: &Block) -> Option<SbStats> {
+        let s = sb.size();
         // Residual: the superblock's search statistics.
-        let stats = self.motion.and_then(|m| {
-            let s = sb.size();
-            m.residual()
-                .superblocks()?
-                .try_get((sb.x / s) as isize, (sb.y / s) as isize)
-                .copied()
-        });
+        self.motion?
+            .residual()
+            .superblocks()?
+            .try_get((sb.x / s) as isize, (sb.y / s) as isize)
+            .copied()
+    }
+
+    /// The inputs of superblock `sb`'s limits besides the parameters: the
+    /// relative planned quantizer and the 8x8 search-cost spread.
+    fn limit_inputs(&self, sb: &Block) -> (f32, f32) {
+        let spread = self
+            .superblock_stats(sb)
+            .map_or(0.0, |s| s.cost_variance_8x8);
+        (self.plan_quantizer().1, spread)
+    }
+
+    fn limits(&self, sb: &Block) -> Limits {
+        let (qp, q, headroom) = self.plan_quantizer();
+        let stats = self.superblock_stats(sb);
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
 
         let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) * headroom {
@@ -1205,22 +1227,12 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// where removal was tested and did not fire: `None` elsewhere (removal
     /// off, below its quantizer, or the frame's smallest block already 32x32).
     pub fn depth_removal_margin(&self, sb: &Block) -> Option<f32> {
-        let coded_q = self.backend.relative_quantizer();
-        let qp = coded_q * SVT_QP_MAX;
-        let headroom = self.lambda_headroom.max(1.0);
-        let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
+        let (qp, q, _) = self.plan_quantizer();
         let floor = self.params.inter_min_log2.round() as u8;
         if q < self.params.depth_removal_min_quantizer || floor >= CAPPED_MAX_LOG2 {
             return None;
         }
-        let s = sb.size();
-        // Residual: the superblock's search statistics.
-        let stats = self
-            .motion?
-            .residual()
-            .superblocks()?
-            .try_get((sb.x / s) as isize, (sb.y / s) as isize)
-            .copied()?;
+        let stats = self.superblock_stats(sb)?;
         removal_margin(
             stats.me_dist().map(ResidualSad::luma),
             stats.cost_variance_8x8,

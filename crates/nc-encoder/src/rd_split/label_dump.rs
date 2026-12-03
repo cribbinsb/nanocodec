@@ -4,8 +4,8 @@
 
 use super::super::engine_trial::EngineMark;
 use super::super::{Encoder, FrameInputs};
-use super::RdSplit;
 use super::candidates::{Candidate, Candidates, MAX_CANDIDATES, Planned, ShapeReach};
+use super::{RdSplit, StaticNodes};
 use crate::backend::CodecBackend;
 use crate::labels;
 use crate::partition::Block;
@@ -45,7 +45,8 @@ fn label_slot(candidate: Candidate) -> u8 {
 impl<B: CodecBackend> Encoder<B> {
     /// The candidates of `node` the preset's gates leave out of `preset`:
     /// those of the same depth window with no margin, context, residual or
-    /// motion gate, and every shape where a leaf is tried.
+    /// motion gate, every shape where a leaf is tried, and a static node's
+    /// alternatives (the planner's static rule needs their cost too).
     pub(super) fn ungated_extras(
         &self,
         node: &Block,
@@ -61,6 +62,7 @@ impl<B: CodecBackend> Encoder<B> {
             deepen_residual: 0.0,
             shape_min_cost: 0.0,
             shapes: ShapeReach::Leaves,
+            static_nodes: StaticNodes::Search,
             ..rd
         };
         let mut extras = Candidates {

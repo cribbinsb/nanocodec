@@ -181,6 +181,18 @@ struct RdSplit {
     tail_satd: f32,
     /// Whether the search reports the partition it chose.
     tree: TreeReport,
+    /// What a static node is offered.
+    static_nodes: StaticNodes,
+}
+
+/// What the search offers a node pre-analysis finds static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaticNodes {
+    /// The plan only, as the planner never splits one.
+    KeepPlan,
+    /// Its alternatives too: the label dump's ungated extras, recorded and
+    /// never chosen (the planner's static rule needs their cost).
+    Search,
 }
 
 /// Which candidate of a planned split is coded first.
@@ -264,6 +276,7 @@ impl RdSplit {
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
             tree: TreeReport::None,
+            static_nodes: StaticNodes::KeepPlan,
         })
     }
 
@@ -309,6 +322,7 @@ impl RdSplit {
             min_log2: params.intra_min_log2.round() as u8,
             tail_satd: 0.0,
             tree: TreeReport::None,
+            static_nodes: StaticNodes::KeepPlan,
         })
     }
 }
@@ -667,7 +681,8 @@ impl<B: CodecBackend> Encoder<B> {
             len: 0,
         };
         let pre = frame.and_then(|frame| frame.pre);
-        let static_node = !matches!(planned, Planned::Below(1..))
+        let static_node = rd.static_nodes == StaticNodes::KeepPlan
+            && !matches!(planned, Planned::Below(1..))
             && pre.is_some_and(|pre| is_static::<B>(pre, node));
         let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {

@@ -987,6 +987,8 @@ mod round_trips {
                 intra_trials: false,
                 static_trials: false,
                 cells: false,
+                plan_terms: false,
+                node_tool: None,
             })
             .unwrap();
         for frame in 0..8 {

@@ -396,6 +396,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
             static_trials: args.iter().any(|a| a == "--label-static-trials"),
             cells: args.iter().any(|a| a == "--label-cells"),
+            plan_terms: args.iter().any(|a| a == "--label-plan-terms"),
+            tool_nodes: args.iter().any(|a| a == "--label-tool-nodes"),
         },
         label_tables: get("--label-tables")
             .map(|list| label_dump::parse_tables(&list))

@@ -190,6 +190,7 @@ def test_remote_command_stages_the_binaries_and_clip_entry(tmp_path, monkeypatch
     a = SimpleNamespace(out="remote-out/fc", expect_minutes=5.0, codec="h264",
                         preset="veryfast", frames=10, skip=0, param=["layers.count=2"],
                         rung=None, kbps=None, cache_sim=False, decode=True, labels=True,
+                        input_format="i420",
                         arm=[frame_cost.Arm("base", binary, []),
                              frame_cost.Arm("cand", binary, ["a.b=1"])])
     command, stage = frame_cost.remote_command(a, clip_info)
@@ -268,7 +269,9 @@ def test_label_shares_are_area_weighted_per_class_and_reported():
     assert shares["T0"]["static-offered"] == 0.5 and shares["T0"]["static-skip"] == 0.5
     assert shares["T0"]["search hierarchical"] == 0.5 and shares["T0"]["intra"] == 0.125
     assert shares["T0"]["no-residual"] == 0.625
-    assert shares["T1"] == {"search one-position": 1.0, "static-offered": 1.0}
+    assert shares["T1"] == {"search one-position": 1.0, "static-offered": 1.0,
+                            "leaf 16x16": 1.0}
+    assert shares["T0"]["leaf 16x16"] == 0.5 and shares["T0"]["leaf 8x8"] == 0.5
     base, cand = result("base", 90, "s"), result("cand", 80, "t")
     frames = len(base["frames"])
     per_frame = frame_cost.frame_shares(leaves, frames)

@@ -444,7 +444,8 @@ def label_shares(leaves: dict, rows: list[dict]) -> dict[str, dict[str, float]]:
         cls, size = frame_class(rows[frame]), float(1 << (int(log2[0]) + int(log2[1])))
         area[cls] += size
         marks = {"static-offered": static, "static-skip": mode == MODE_STATIC_SKIP,
-                 "copied": copied, "no-residual": skip, "intra": mode == MODE_INTRA}
+                 "copied": copied, "no-residual": skip, "intra": mode == MODE_INTRA,
+                 f"leaf {1 << int(log2[0])}x{1 << int(log2[1])}": True}
         if int(search) < len(SEARCH_NAMES):
             marks["search " + SEARCH_NAMES[int(search)]] = True
         for name, on in marks.items():

@@ -430,12 +430,20 @@ impl<B: CodecBackend> Encoder<B> {
                             && !self.replays_partitions();
                         let partition = planner.plan(sb, record_margins);
                         self.plan_margins = planner.take_margins();
+                        let plan_rows = self
+                            .labels
+                            .as_ref()
+                            .is_some_and(|l| l.records_plan())
+                            .then(|| planner.plan_terms(sb));
                         record_depth_evidence(
                             &planner,
                             &sb,
                             &partition,
                             &mut self.decision_scratch.evidence,
                         );
+                        if let (Some(rows), Some(labeller)) = (plan_rows, self.labels.as_mut()) {
+                            labeller.current.plan.extend(rows);
+                        }
                         Some(self.replayed(&sb).unwrap_or(partition))
                     }
                     None if splittable && key_mode != KeyPlanMode::Fixed => {

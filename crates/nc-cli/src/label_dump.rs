@@ -39,7 +39,7 @@ pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
 }
 
 /// The tables of the dump (`--label-tables`).
-const TABLES: [&str; 5] = ["frame", "sb", "node", "leaf", "cell"];
+const TABLES: [&str; 6] = ["frame", "sb", "node", "leaf", "cell", "plan"];
 
 /// `--label-tables LIST`: comma-separated names of [`TABLES`].
 pub fn parse_tables(list: &str) -> Result<Vec<String>, String> {
@@ -174,6 +174,10 @@ fn write_npy(
 
 /// The dump's optional records, each leaving the stream the preset's own.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per command-line flag"
+)]
 pub struct Extras {
     /// `--label-intra-trials`: price every leaf's intra trial.
     pub intra_trials: bool,
@@ -183,6 +187,12 @@ pub struct Extras {
     /// `--label-cells`: record every coded frame's 8x8 cells (the `cell`
     /// table).
     pub cells: bool,
+    /// `--label-plan-terms`: the plan table (the planner's view of every
+    /// square node).
+    pub plan_terms: bool,
+    /// `--label-tool-nodes`: the first `--label-tool`'s trials record their
+    /// partition search's nodes.
+    pub tool_nodes: bool,
 }
 
 /// A shard being gathered, written by [`LabelDump::finish`].
@@ -213,6 +223,8 @@ impl LabelDump {
             intra_trials: extras.intra_trials,
             static_trials: extras.static_trials,
             cells: extras.cells,
+            plan_terms: extras.plan_terms,
+            node_tool: (extras.tool_nodes && !tools.is_empty()).then_some(0),
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
         Ok(Some(Self {
@@ -233,8 +245,9 @@ impl LabelDump {
         let codec = format!("{codec:?}").to_lowercase();
         let frames = encoder.take_labels();
         let tools = self.tools.len() + 1;
-        let (mut contexts, mut sb, mut nodes, mut leaves, mut cells) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut contexts, mut sb, mut nodes, mut leaves) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut cells, mut plan) = (Vec::new(), Vec::new());
         for frame in &frames {
             let place = Place {
                 frame: u32::try_from(frame.context.index).unwrap_or(u32::MAX),
@@ -246,6 +259,7 @@ impl LabelDump {
             nodes.extend(frame.nodes.iter().map(|n| (n, place)));
             leaves.extend(frame.leaves.iter().map(|l| (l, place)));
             cells.extend(frame.cells.iter().map(|c| (c, place)));
+            plan.extend(frame.plan.iter().map(|n| (n, place)));
         }
         let wanted = |name: &str| {
             self.tables
@@ -279,6 +293,10 @@ impl LabelDump {
         if wanted("cell") && !cells.is_empty() {
             let columns = write_table(&self.dir.join("cell"), label_columns::CELL, &cells, tools)?;
             tables.push(("cell", columns));
+        }
+        if wanted("plan") && !plan.is_empty() {
+            let columns = write_table(&self.dir.join("plan"), label_columns::PLAN, &plan, tools)?;
+            tables.push(("plan", columns));
         }
         let tables: Vec<String> = tables
             .iter()

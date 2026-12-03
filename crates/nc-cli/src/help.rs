@@ -388,7 +388,7 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
         opt(
             "--label-tables",
             "LIST",
-            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf, cell; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
+            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf, cell, plan; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
         ),
         opt(
             "--label-static-trials",
@@ -399,6 +399,16 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "--label-cells",
             "",
             "With --label-dump: record every coded frame's 8x8 cells into the cell table (cell/reuse: the reuse term's error, measurement age, owed error, last coded error and step, finest step held, flags and offset; cell/propagation: layer propagation's forecast reuse, the previous base frame's measured reuse and the intra cost; cell/still: the still map's run and the zero-vector SAD), the stream unchanged; for calibrating those models offline (tools/dev/reuse_calibration.py).",
+        ),
+        opt(
+            "--label-plan-terms",
+            "",
+            "With --label-dump: the plan table: at every square node of every planned superblock, the terms of the partition planner's leaf and split costs (prediction variance and mean energy at the search and zero vectors, lambda, partition and leaf bits, bias, selector factor, the superblock's limits) and its flags, each node costed whether or not the plan reached it; the stream unchanged; for re-fitting the planner offline (docs/handoff/planner-fit.md).",
+        ),
+        opt(
+            "--label-tool-nodes",
+            "",
+            "With --label-dump and --label-tool: the first tool's trials record their partition search's nodes (node/trial = 1), every candidate coded in full: with planner.rd_split and its reach in the tool, each node's leaf and split are coded, a ground truth for the planner; the stream unchanged (the trial is undone).",
         ),
         opt(
             "--qp-replay",

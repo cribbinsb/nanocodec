@@ -81,6 +81,19 @@ pub const MODE_PRIMARY_PAIR: u8 = 5;
 pub const NO_COUNT: u16 = u16::MAX;
 /// [`NodeLabel::max_tx`] likewise.
 pub const NO_TX: u8 = u8::MAX;
+/// [`NodeLabel::trial`] of a node of the kept coding (no tool trial).
+pub const TRIAL_KEPT: u8 = u8::MAX;
+/// [`PlanLabel::flags`]: the node lies inside the picture.
+pub const PLAN_INSIDE: u8 = 1;
+/// The node may be coded as one leaf (inside, not above the size cap).
+pub const PLAN_MAY_BE_LEAF: u8 = 2;
+/// The node may be split (above the floor, or forced at the picture edge).
+pub const PLAN_CAN_SPLIT: u8 = 4;
+/// Pre-analysis finds every cell of the node static: the planner keeps it
+/// whole.
+pub const PLAN_STATIC: u8 = 8;
+/// The noise split forces the node's split.
+pub const PLAN_NOISE_SPLIT: u8 = 16;
 /// Cells per side of the superblocks' motion grids ([`SuperblockFeatures`]).
 pub const MOTION_GRID: usize = 8;
 /// Pre-analysis and motion statistics are on an 8x8 grid.
@@ -90,6 +103,10 @@ const QUARTER: isize = 4;
 
 /// What enables the dump.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per optional record"
+)]
 pub struct LabelConfig {
     /// A monotonic clock in nanoseconds, supplied by the front end so the
     /// engine itself never reads time.
@@ -108,6 +125,18 @@ pub struct LabelConfig {
     /// Record every coded frame's 8x8 cells ([`FrameLabels::cells`]); the
     /// stream stays the preset's own.
     pub cells: bool,
+    /// Record what the partition planner sees at every square node of every
+    /// planned superblock ([`PlanLabel`]), each node costed as a leaf
+    /// whether or not the planner's early exit reached it; the stream stays
+    /// the preset's own.
+    pub plan_terms: bool,
+    /// The tool (index into `tools`) whose trial codings record their RD
+    /// partition search's nodes ([`NodeLabel::trial`]), each candidate
+    /// coded in full: with the search switched on and widened by the tool's
+    /// overrides, every node's leaf and split are coded, a ground truth for
+    /// the planner's choice, while the stream stays the preset's own (the
+    /// trial is undone).
+    pub node_tool: Option<usize>,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -154,6 +183,9 @@ pub struct FrameContext {
     pub temporal_layer: u8,
     /// The frame quantizer, in the codec's own units.
     pub quantizer: u32,
+    /// The frame quantizer's sample step (luma sample units): a codec-free
+    /// scale for the error a coding at it leaves.
+    pub step: f32,
     /// The mode-decision λ of the frame quantizer (engine cost units).
     pub lambda: f32,
     /// Pre-analysis' noise estimate (σ of a half-level sample, half the
@@ -280,6 +312,9 @@ pub type CellGrid = [[CellStats; MOTION_GRID]; MOTION_GRID];
 pub struct NodeLabel {
     /// Index of its superblock in the frame's records.
     pub superblock: u32,
+    /// The tool trial that searched it ([`LabelConfig::node_tool`], its
+    /// slot: 1 for the first tool), or [`TRIAL_KEPT`] for the kept coding.
+    pub trial: u8,
     /// Index of its parent node in the frame's records (-1: none).
     pub parent: i32,
     /// Position (luma samples) and size (log2).
@@ -529,6 +564,57 @@ pub struct SkipVectorEvidence {
 /// [`LeafLabel::search`]: no motion analysis (key frames, first frame).
 pub const SEARCH_NONE: u8 = u8::MAX;
 
+/// What the partition planner sees at one square node of a planned
+/// superblock (`partition_plan/terms.rs`), enough to recompute its leaf and
+/// split costs under other planner parameters: the leaf cost is
+/// `min over {search, zero} of (variance + min(mean energy, λ dc_bits))`,
+/// capped at `λ distortion_cap_per_lambda area`, plus `λ leaf_bits`; the
+/// split's is `λ split_rate_factor split_bits` plus its quadrants' costs,
+/// and the leaf wins where `bias leaf <= 1000 split`, with λ the backend's
+/// λ times `planner.lambda_scale`. Rows join the node table by frame,
+/// position and size.
+#[derive(Debug, Clone, Copy)]
+pub struct PlanLabel {
+    /// Position (luma samples) and size (log2).
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// Size (log2).
+    pub log2: u8,
+    /// `PLAN_*` flags.
+    pub flags: u8,
+    /// Leaf area in samples (the leaf's extent inside the picture).
+    pub area: f32,
+    /// The motion search's vector (quarter samples) the leaf was measured at.
+    pub search_mv: [i16; 2],
+    /// Prediction variance and mean residual energy at the search vector
+    /// (NaN where the node may not be a leaf).
+    pub search: [f32; 2],
+    /// The same at the zero vector.
+    pub zero: [f32; 2],
+    /// The backend's λ at the node (before `planner.lambda_scale`).
+    pub lambda: f32,
+    /// Bits of coding the node as a leaf: its `PARTITION_NONE` symbol and a
+    /// leaf's mode bits.
+    pub leaf_bits: f32,
+    /// Bits of its split symbol (before `planner.split_rate_factor`).
+    pub split_bits: f32,
+    /// The parent bias (‰) the node is weighed with, after the split
+    /// selector's factor at it.
+    pub bias: f32,
+    /// The split selector's factor at the node (1 where it is off or not
+    /// measured).
+    pub selector: f32,
+    /// The superblock's planner limits and their inputs: the relative
+    /// quantizer continued past the largest, the 8x8 search-cost spread, the
+    /// largest and smallest planned leaf (log2) and the bias before any
+    /// selector factor.
+    pub superblock_terms: [f32; 5],
+    /// The leaf cost the planner computes from the terms above at the
+    /// shipped parameters (a check on any recomputation).
+    pub leaf_cost: f32,
+}
+
 /// One frame's records.
 #[derive(Debug, Clone)]
 pub struct FrameLabels {
@@ -543,6 +629,9 @@ pub struct FrameLabels {
     /// Its 8x8 cells' reuse and propagation state after its coding
     /// ([`CellLabel`]); empty unless asked (`LabelConfig::cells`).
     pub cells: Vec<CellLabel>,
+    /// The planner's view of every square node of its planned superblocks
+    /// ([`LabelConfig::plan_terms`]).
+    pub plan: Vec<PlanLabel>,
 }
 
 /// One 8x8 cell of a coded frame, as the encoder's temporal models saw it
@@ -578,6 +667,7 @@ impl FrameLabels {
             nodes: Vec::new(),
             leaves: Vec::new(),
             cells: Vec::new(),
+            plan: Vec::new(),
         }
     }
 }
@@ -589,6 +679,7 @@ impl Default for FrameContext {
             key: false,
             temporal_layer: 0,
             quantizer: 0,
+            step: 0.0,
             lambda: 0.0,
             noise_sigma: 0.0,
             width: 0,
@@ -619,8 +710,11 @@ pub(crate) struct Labeller {
     /// cycles are fitted once on a quiet machine.
     pub work: u64,
     /// While a tool trial codes a superblock: the search codes as the preset
-    /// does and records no nodes.
+    /// does and records no nodes, unless the trial is
+    /// [`LabelConfig::node_tool`]'s.
     pub in_tool_trial: bool,
+    /// The slot of the tool trial in progress (0: the preset's own trial).
+    pub trial_slot: usize,
     /// The dump's own map of final leaf sizes, on every rung.
     pub depths: DepthContext,
     /// The backend overrides of the frame's regular and light superblocks,
@@ -640,6 +734,7 @@ impl Labeller {
             noise_sigma: 0.0,
             work: 0,
             in_tool_trial: false,
+            trial_slot: 0,
             depths: DepthContext::default(),
             backend_regular: ParamOverrides::default(),
             backend_light: None,
@@ -695,9 +790,24 @@ impl Labeller {
     }
 
     /// Whether the search records its nodes (and codes every candidate):
-    /// not inside a tool trial.
+    /// in the kept coding, and in the trials of [`LabelConfig::node_tool`].
     pub fn records_nodes(&self) -> bool {
-        !self.in_tool_trial
+        !self.in_tool_trial || self.node_trial()
+    }
+
+    /// Whether the trial in progress is [`LabelConfig::node_tool`]'s.
+    fn node_trial(&self) -> bool {
+        self.in_tool_trial
+            && self
+                .config
+                .node_tool
+                .is_some_and(|t| t + 1 == self.trial_slot)
+    }
+
+    /// Whether the planner's view of each node is recorded: in the kept
+    /// coding only (a trial reuses the kept coding's plan).
+    pub fn records_plan(&self) -> bool {
+        self.config.plan_terms && !self.in_tool_trial
     }
 
     /// Note `samples` luma samples of coding work.
@@ -723,8 +833,14 @@ impl Labeller {
     pub fn open_node(&mut self, node: &Block, planned: u8) -> u32 {
         let index = self.current.nodes.len() as u32;
         let superblock = self.current.superblocks.len().saturating_sub(1) as u32;
+        let trial = if self.in_tool_trial {
+            u8::try_from(self.trial_slot).unwrap_or(TRIAL_KEPT - 1)
+        } else {
+            TRIAL_KEPT
+        };
         self.current.nodes.push(NodeLabel {
             superblock,
+            trial,
             parent: self.open.last().map_or(-1, |&p| p as i32),
             x: node.x as u32,
             y: node.y as u32,

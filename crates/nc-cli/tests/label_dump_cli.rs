@@ -3,8 +3,10 @@
 //! context gate (`slow`: `planner.rd_split_context`), with tool trials on.
 //! The context-gated rung once panicked in the tool trials' undo of the depth
 //! map (2026-11-22: the map was first sized inside a trial). The intra-trial
-//! labels (`--label-intra-trials`) leave it unchanged too, and
-//! `--label-tables` writes only the tables named.
+//! labels (`--label-intra-trials`), the planner's terms
+//! (`--label-plan-terms`) and the first tool's node records
+//! (`--label-tool-nodes`) leave it unchanged too, and `--label-tables`
+//! writes only the tables named.
 //!
 //! Under rate control too, on frames that are coded again: a re-code replays
 //! the decisions of the coding before it (`rate.recode_replay`), and the
@@ -135,6 +137,44 @@ fn the_dump_leaves_every_stream_unchanged() {
             );
             assert!(dump.join("labels.json").exists() && dump.join("node/cost.npy").exists());
         }
+    }
+}
+
+#[test]
+fn plan_terms_and_tool_nodes_leave_the_stream_unchanged() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("source.yuv");
+    fs::write(&input, source()).unwrap();
+    // The first tool switches the RD partition search on: its trials code
+    // every node's leaf and split and record them.
+    let extra = ["--label-plan-terms", "--label-tool-nodes"];
+    for codec in ["hevc", "av1", "vp9"] {
+        let plain = encode(&input, codec, "medium", &scratch.0.join("plain.bin"), None);
+        let dump = scratch.0.join(format!("plan-{codec}"));
+        let dumped = encode_with(
+            &input,
+            codec,
+            "medium",
+            &scratch.0.join("dump.bin"),
+            Some(&dump),
+            &extra,
+        );
+        assert!(
+            plain == dumped,
+            "{codec}: the plan terms changed the stream"
+        );
+        let trials = npy_body(&dump.join("node/trial.npy"));
+        assert!(trials.contains(&1), "{codec}: no node of the tool's trials");
+        let costs: Vec<f32> = npy_body(&dump.join("plan/leaf_cost.npy"))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+        assert!(
+            costs.iter().any(|c| c.is_finite() && *c >= 0.0),
+            "{codec}: no costed plan node"
+        );
     }
 }
 

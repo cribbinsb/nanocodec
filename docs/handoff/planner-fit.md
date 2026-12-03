@@ -1,0 +1,96 @@
+# Planner fit: why the partition moved, and the offline ground truth for the planner and the static gate
+
+Owner (2026-12-03): "why the partition and transform-size choices moved when only the analysis
+inputs changed ... figure out a way to optimally tune it offline!" Inventory item: class A
+item 6 of `docs/analysis/offline-refit-inventory-2026-12-03.md` (the planner cost model).
+
+## 1. The cause (measured 2026-12-03)
+
+`tools/dev/frame_cost.py run --labels`, AV1 medium, 30 frames, rung 800, build box; v0.12.0
+(bc39d6fb) against 81c79b7a3 (the one analysis path) and main (257d5a0b). Shares of the coded
+inter leaf area (frame 0 left out); Ir per T0 frame.
+
+| clip | static-offered | leaf 64 / 32 / 16 / 8 | static search path | Ir per frame |
+|---|---|---|---|---|
+| drone_rounda c004 | 41.5 -> 88.1 -> 87.8 % | 24.6/42.2/28.0/5.2 -> 52.5/36.0/7.1/4.4 -> 54.1/34.7/6.8/4.4 | 24 -> 75 -> 75 % | 181.5 -> 175.7 -> 174.0 M |
+| crowd_mot20_04_540p | 19.5 -> 9.4 -> 3.3 % | 16.7/49.5/32.8/1.0 -> 20.3/46.5/31.7/1.5 -> 20.1/44.8/33.7/1.4 | 1.2 -> 0.2 -> 0.0 % | 74.6 -> 64.8 -> 73.6 M |
+| static_chirla_s000c3 | 58.2 -> 63.7 -> 64.0 % | 37.7/49.0/12.4/1.0 -> 39.7/45.4/13.7/1.2 -> 39.3/46.1/13.4/1.2 | 37.8 -> 37.4 -> 37.4 % | 96.1 -> 107.2 -> 106.0 M |
+| ducks_take_off | 1.3 -> 2.8 -> 0.3 % | 51.2/39.0/9.8/- -> 54.2/36.5/9.2/- -> 52.5/38.7/8.8/- | 0.5 -> 1.3 -> 0.1 % | 143.2 -> 144.5 -> 150.9 M |
+
+- **The decision that moved** is the planner's static-node rule
+  (`partition_plan.rs` `plan_node`: a node whose cells pre-analysis calls static is never split;
+  `decision.rs` `is_static` -> `Scene::all_static`). Its input is the scene static flag,
+  limit `static_level_limit` = clamp(3 x 0.8 sigma_L, 1, 10) per level sample
+  (`scene_change.rs`, constants marked provisional). No registered parameter.
+- **The input changed meaning, not scale.** v0.12.0 AV1 fast and medium analysed on the
+  reconstruction (`analysis.recon_reference` 1) with a rate-relative static rule: a block whose
+  change against the reconstruction is under `analysis.recon_static_step` 0.15 x its layer's
+  step is static, with the measured per-8x8 reference error taken out. 81c79b7a3 replaced it
+  with the scene rule (source against the reference's source at the half level,
+  noise-relative, no quantiser term). The drift has opposite signs by content (drone up, crowd
+  down), so no scale of the new input restores the old one.
+- **Causal check** (a diagnostic build in which the planner ignores the static rule, not
+  landed; main against it on drone): 64x64 54.1 -> 12.0 %, 32x32 34.7 -> 44.4, 16x16 6.8 ->
+  37.0, 8x8 4.4 -> 6.5; `forward_64` 2.20 -> 0.49 M Ir a frame, `forward_8` 0.42 -> 1.60 M;
+  Ir +23.4 %. v0.12.0 sits between the two.
+- For AV1 medium no planner cost term or threshold of non-static nodes had an input whose
+  meaning changed at the switch: the search vectors, `me_dist`, the 8x8 spread (size cap,
+  bias steps) and the split selector's SADs were already against the reconstruction at
+  v0.12.0, and depth removal is off at medium. Not isolated term by term (thin).
+- The extra CPU at main on chirla / crowd is not the partition (unchanged there): it is the
+  search paths (window-at-zero 0.2 -> 11.5 % on chirla) and the coding behind them.
+- HEVC medium on drone (v0.12.0 analysed the source): static-offered 80.4 -> 89.1 %, 64x64
+  69.9 -> 74.7 %, 16x16 10.1 -> 7.3 %, Ir -3.5 %: the same direction, smaller. VP9, AV2, VVC
+  and the other AV1 rungs were not measured (VP9's callgrind arm overran and was stopped).
+- Better or stale: not decidable from single clips (30-frame diagnostics go both ways). It is
+  a rule whose input changed meaning by accident; the gate proof below decides it.
+
+## 2. The static / zero-vector gate, proven offline
+
+The owner's definition: "fully refined means it would not be chosen to be improved at the
+current QP anyway"; static skip only on fully refined background. One definition is shared
+with the analysis designer and the data agent.
+
+- **Data:** `tools/dev/mv_range.py record` keeps, besides the analysis' per-block results,
+  per frame the quantizer, its sample step (`frame/step`, new label column), λ and the noise
+  sigma, and per 16x16 block of every frame the reconstruction's coded SSE and the source's
+  spatial variance. Sets: H.264 and AV1 medium at rungs 300, 800 and 1500, the 162 graded dev
+  clips, 30 frames. The exhaustive oracle (`mv_range.py oracle`, GPU) runs on the r300 and
+  r1500 sets; their reconstructions are staged in scratch only while it runs.
+- **Proof:** `mv_range.py gate DIR...` (`eval/nceval/gate_forms.py`): truths (zero-good: the
+  zero vector within 2 SAD-λ bits of the oracle's RD best; static: zero-good and the
+  reference's coded MSE within step^2/12), forms (`scene` today, `recon`, `recon/step` with
+  v0.12.0's 0.15 as a named point, `recon-ref/step`, `recon/noise`, `refined` = the owner's
+  predicate at gate time), one threshold fitted on half the families at a loss budget,
+  reported on the other half by rung, codec and content class with the spread of the called
+  share and loss (stability). Still to add: the compute-vs-RD front priced by the rung's k
+  (`eval/configs/front_k.json`) with frame_cost's per-path cost calibration, and the three
+  rungs' points.
+
+## 3. The planner's ground truth (capture design)
+
+Two label-dump options, exact for the stream (the preset's own encode is what is written):
+
+- `--label-plan-terms`: the plan table, one row per square node of every planned inter
+  superblock, parents before children, every node costed as a leaf whether or not the plan's
+  early exit reached it (`partition_plan/terms.rs`): variance and mean energy at the search
+  and zero vectors, λ, leaf and split bits, the bias after the split selector, the
+  superblock's limits and their inputs, flags (static, noise split, may be leaf / split).
+  The planner's whole decision can be recomputed offline under other parameters
+  (`docs/analysis/nn-dataset-schema.md`, "plan/").
+- `--label-tool-nodes` with a first `--label-tool` that switches the RD partition search on
+  and widens it: each superblock is coded once more in a trial that is undone, and that
+  trial's nodes are recorded with every candidate coded in full (leaf, quad split; static
+  nodes' alternatives too, recorded and never chosen): per node the coded J, distortion, bits,
+  time and work of the leaf and of the split. That is the oracle the plan table is fitted
+  against: per node, RD cost lost by the planner's choice against the better coded one, and
+  the work each choice costs.
+
+Fit (to come, as a `tools/dev/refit.py` target): the planner's parameters (λ scale, split
+rate factor, bias base / slope / clamps, dc bits, distortion cap, the static rule) as a
+cost model against that truth, objective RD cost lost against the oracle choice per
+instruction saved, fitted on half the pool by family and reported on the other half, one
+form for every codec unless the data shows a codec reason, monotone across rungs. Transform
+size is not in this capture (the choice is inside each backend); `node/max_tx` and
+`tx_blocks` record what each candidate coded. Validation before any screen: one whole-pool
+`tools/dev/pool_ab.py` run of the fitted setting, its predicted change stated in advance.
