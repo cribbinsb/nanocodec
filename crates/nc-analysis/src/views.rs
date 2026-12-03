@@ -209,8 +209,7 @@ impl<'a> Scene<'a> {
     /// content.
     #[must_use]
     pub fn compensable_share(self) -> Option<f32> {
-        self.motion
-            .and_then(|motion| motion.compensable_share(self.pre))
+        self.motion.and_then(MotionAnalysis::compensable_share)
     }
 
     /// The camera's motion against the reference.

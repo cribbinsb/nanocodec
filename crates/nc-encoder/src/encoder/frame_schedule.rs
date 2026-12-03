@@ -314,11 +314,11 @@ pub(super) fn motion_signal(
     let camera = scene.camera_motion()?;
     Some(MotionSignal {
         camera_motion: camera_displacement(camera, width) / distance.max(1) as f32,
-        compensable: scene.compensable_share().filter(|_| adjacent),
+        compensable: adjacent.then(|| scene.compensable_share()).flatten(),
         still_fraction: scene.still().map_or(0.0, |still| still.fraction),
         repeat: frame.repeat,
         static_fraction: adjacent.then(|| scene.static_share()),
-        residual: scene.noisy_still_residual().filter(|_| adjacent),
+        residual: adjacent.then(|| scene.noisy_still_residual()).flatten(),
     })
 }
 
@@ -331,7 +331,9 @@ pub(super) fn cadence_motion_hint(
     width: usize,
 ) -> Option<MotionHint> {
     let camera = scene.camera_motion()?;
-    let compensable = scene.compensable_share().filter(|_| distance == 1)?;
+    let compensable = (distance == 1)
+        .then(|| scene.compensable_share())
+        .flatten()?;
     Some(MotionHint {
         camera_motion: f64::from(camera_displacement(camera, width) / distance.max(1) as f32),
         compensable: f64::from(compensable),

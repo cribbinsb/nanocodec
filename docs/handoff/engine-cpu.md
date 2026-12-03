@@ -1169,3 +1169,22 @@ scoring) went to another agent.
   superblock lookup is done once per query. 387/387 identical. Callgrind T0 per frame (base:
   the gate fix): H.264 veryfast -0.01 % crowd, -0.03 % static; HEVC faster -0.11 %, -0.17 %;
   AV1 fast -0.03 %, -0.07 %; AV2 fast crowd -0.01 % (T2 -0.05 %).
+- **The frame's compensable share is taken once** (`motion_analysis.rs`
+  `CompensableChange`, second review of main 01e72a1c2). Confirmed in the code and the
+  linked binary: `Scene::compensable_share` and `Scene::noisy_still_residual` each called
+  `MotionAnalysis::compensable_share` (one walk of every SB's 8x8 scene SADs), the residual
+  then summed the whole scene grid a third time, `motion_signal` asked for both and the
+  cadence hint (scheduler, rate plan, block plan) for the share again; on reference
+  distances over 1 the scheduler computed and then dropped them (`Option::filter`). Now the
+  share and the grid's total change (the SBs tile the block grid, so the walk's sum is the
+  total) are one `CompensableChange` stored on `MotionAnalysis` when the frame is analysed
+  (`None` without a scene grid or without quarter-level evidence, as before); every reader
+  takes it from there and the scheduler checks the distance first. 387/387 identical.
+  Callgrind AV1 medium, crowd_pp22_189_1080p, 20 frames, base main 963970f2e (gate builds
+  from the build box): `compensable_share` 1,064,564 + `noisy_still_residual` 22,337 Ir
+  per T0 frame -> `CompensableChange::of` 212,851; T0 395.89 M -> 395.12 M (-0.19 %), key
+  +0.01 %. `__memcpy_avx_unaligned_erms` showed +103 k "Ir" per T0 frame from a call site
+  outside the change (codegen of a move after the struct grew; `rep movsb` bytes count as
+  instructions), inside the net fall. H.264, HEVC, VP9, AV2 and VVC read the same shared
+  view through the same schedulers: the same saving applies to every codec and preset with
+  motion analysis; nothing codec-local exists.

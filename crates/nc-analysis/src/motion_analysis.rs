@@ -45,29 +45,45 @@ pub struct MotionAnalysis {
     /// that term. Only on a frame a reader asked for
     /// ([`crate::Analyzer::set_scene_matches`]); `None` otherwise.
     pub(crate) scene_matches: Option<Vec<u16>>,
+    /// The frame's change and the share of it motion compensation removes
+    /// ([`CompensableChange::of`]), taken once when the frame is analysed:
+    /// the structure, the QP cadence and rate planning each ask for it.
+    pub(crate) compensable: Option<CompensableChange>,
 }
 
-impl MotionAnalysis {
-    /// The share of the scene's change that motion compensation removes,
-    /// source against source, from statistics the search already has: over
-    /// the superblocks the quarter-level search ran on, the share of their
-    /// zero-vector SAD its best vector removed ([`HmeSads`]), times those
+/// The scene's change over the frame and the share of it that motion
+/// compensation removes, source against source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CompensableChange {
+    /// The share removed, 0..1.
+    share: f32,
+    /// The scene grid's total level SAD (`PreAnalysis::scene_sads`).
+    change: u64,
+}
+
+impl CompensableChange {
+    /// The frame's change and its compensable share, from statistics the
+    /// search already has: over the superblocks the quarter-level search
+    /// ran on (`sb`), the share of their zero-vector SAD its best vector
+    /// removed ([`HmeSads`](crate::motion::HmeSads)), times those
     /// superblocks' share of the frame's change on the scene grid
     /// (`PreAnalysis::scene_sads`). A superblock whose zero vector a gate
     /// accepted removes nothing. Near 0 for a still scene (even a noisy
     /// one: noise is not compensable), towards 1 for moving content. Two
-    /// ratios, each of SADs of one kind: no unit is in it.
+    /// ratios, each of SADs of one kind: no unit is in it. The superblocks
+    /// tile the block grid, so the change summed over them is the grid's.
     ///
-    /// `None` where the frame holds no evidence: superblocks that searched
-    /// from a lower spatial layer's vectors (`MotionInputs::external_hme`)
-    /// without a quarter-level search of their own.
+    /// `None` where the frame holds no evidence: no scene grid, or
+    /// superblocks that searched from a lower spatial layer's vectors
+    /// (`MotionInputs::external_hme`) without a quarter-level search of
+    /// their own.
     #[must_use]
-    pub(crate) fn compensable_share(&self, pre: &PreAnalysis) -> Option<f32> {
+    pub(crate) fn of(sb: &Grid<SbStats>, pre: &PreAnalysis) -> Option<Self> {
         let cells = SB / BLOCK;
         let (mut zero, mut best) = (0u64, 0u64);
         let (mut searched, mut frame) = (0u64, 0u64);
-        for (col, row) in self.sb.positions() {
-            let stats = self.sb.get(col, row);
+        for (col, row) in sb.positions() {
+            let stats = sb.get(col, row);
             let change = u64::from(pre.scene_sad_sum(col * cells, row * cells, cells)?);
             frame += change;
             match (stats.search, stats.hme_sads) {
@@ -80,11 +96,26 @@ impl MotionAnalysis {
                 _ => {}
             }
         }
-        if zero == 0 || frame == 0 {
-            return Some(0.0);
-        }
-        let removed = (zero - best) as f32 / zero as f32;
-        Some(removed * (searched as f32 / frame as f32))
+        let share = if zero == 0 || frame == 0 {
+            0.0
+        } else {
+            let removed = (zero - best) as f32 / zero as f32;
+            removed * (searched as f32 / frame as f32)
+        };
+        Some(Self {
+            share,
+            change: frame,
+        })
+    }
+}
+
+impl MotionAnalysis {
+    /// The share of the scene's change that motion compensation removes
+    /// ([`CompensableChange::of`]); `None` where the frame holds no
+    /// evidence.
+    #[must_use]
+    pub(crate) fn compensable_share(&self) -> Option<f32> {
+        self.compensable.map(|compensable| compensable.share)
     }
 
     /// The scene's change per level sample that motion compensation leaves
@@ -94,10 +125,9 @@ impl MotionAnalysis {
     /// structure's noisy-still gate reads it.
     #[must_use]
     pub(crate) fn noisy_still_residual(&self, pre: &PreAnalysis) -> Option<f32> {
-        let share = self.compensable_share(pre)?;
-        let scene = pre.scene_sads.as_deref()?;
-        let change: u64 = scene.iter().map(|&sad| u64::from(sad)).sum();
-        let samples = scene.len().max(1) as f32 * LEVEL_SAMPLES as f32;
+        let CompensableChange { share, change } = self.compensable?;
+        let cells = pre.scene_sads.as_deref()?.len();
+        let samples = cells.max(1) as f32 * LEVEL_SAMPLES as f32;
         Some(change as f32 / samples * (1.0 - share))
     }
 

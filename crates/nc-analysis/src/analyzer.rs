@@ -28,6 +28,7 @@ use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{AggregatedField, SB, SearchConfig, SeedField};
+use crate::motion_analysis::CompensableChange;
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
 use crate::noise;
@@ -699,6 +700,7 @@ impl Analyzer {
             let global = timed(timer, Stage::GlobalMotion, || {
                 camera_fit(&fields.hme, &pre, size)
             });
+            let compensable = CompensableChange::of(&fields.sb, &pre);
             MotionAnalysis {
                 sb: fields.sb,
                 hme: fields.hme,
@@ -706,6 +708,7 @@ impl Analyzer {
                 aggregated: fields.aggregated,
                 global,
                 scene_matches: None,
+                compensable,
             }
         });
         self.measure_scene_matches(motion.as_mut(), &pre, slot, cur, timer);
