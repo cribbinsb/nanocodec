@@ -237,3 +237,11 @@ planner.fine_floor_camera = 0
 # 2026-12-02) stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`), as HEVC
+# faster. Local screen 2026-12-03 (`nceval.quick --local`, 63 clips, k 0.252, commit
+# d6fd07695): dJ +0.15 %, timed dCPU -3.20 %, score -0.65 [-1.06, -0.29], IMPROVES THE FRONT
+# (mean -0.62, upper bound -0.31; CPU check on 6 pairs: time -1.93 %, instructions -2.63 %,
+# agree). HEVC medium does not take it: stage 1 (16 clips, k 0.106) dJ +0.46 %, dCPU -2.39 %,
+# score +0.21 [-0.42, +1.05], DOES NOT IMPROVE; so the switch point is between fast and medium.
+decision.early_skip = 1
