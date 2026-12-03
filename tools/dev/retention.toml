@@ -501,6 +501,14 @@ regen = "made on demand"
 evicted_by = ["chart_refresh"]
 
 [[keep]]
+path = "cache/pool-ab-score-index"
+class = "cache"
+reader = "tools/dev/pool_ab.py SCORE_INDEX (localscore.copy_known): stream SHA-256 -> the pool_ab score record that holds its scores"
+regen = "rebuilt from the runs' scores.jsonl on the next refresh"
+evicted_by = ["pool_ab"]
+cap_gb = 0.5  # one row a scored stream; entries of removed runs go at each refresh
+
+[[keep]]
 path = "cache/score-refs"
 class = "cache"
 reader = "tools/bench/refcache.py (pool_ab's scoring passes): each clip's first frames decoded once, raw, keyed by the compressed clip's SHA-256 and the bytes kept"

@@ -148,3 +148,22 @@ def test_the_json_index_is_imported_once_and_its_entries_kept(tmp_path):
     known = localscore.refresh_index(index, bench)
     assert known["aa"] == [str(series / "scores.jsonl"), 0, len(line)]
     assert not (index / "index.json").exists()
+
+
+def test_a_pool_ab_base_arm_scored_by_one_run_is_copied_into_the_next(tmp_path, monkeypatch):
+    """pool_ab names its runs' root (SCORE_ROOT_ENV): the base arm, coded again bit-exactly by
+    the same build, is scored once (2026-12-03)."""
+    root = tmp_path / "pool-ab"
+    first = root / "run-a" / "series" / "pc"
+    second = root / "run-b" / "series" / "pc"
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+    rec = {"id": "base|clip|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [2.0]}}
+    (first / "scores.jsonl").write_text(json.dumps(rec) + "\n")
+    monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
+    monkeypatch.setenv(localscore.SCORE_ROOT_ENV, str(root))
+    todo = [{"id": "base|clip|cbr500", "stream_sha256": "aa"},
+            {"id": "cand|clip|cbr500", "stream_sha256": "bb"}]
+    assert [r["id"] for r in localscore.copy_known(second, "pc", todo)] == ["cand|clip|cbr500"]
+    copied = json.loads((second / "scores.jsonl").read_text())
+    assert copied["per_frame"] == rec["per_frame"] and copied["copied_from"] == "run-a/pc"

@@ -463,7 +463,18 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str]) -> None
                         f"MemoryMax={SCORE_MEMORY}", sys.executable,
                         str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
                         "--series", localscreen.SERIES, "--ids", chosen.name],
-                       check=True, cwd=REPO)
+                       check=True, cwd=REPO, env=score_env())
+
+
+#: pool_ab's own index of scored streams (localscore.copy_known): a stream already scored by
+#: any run (the same SHA-256: a base arm coded again by the same build) is copied, not scored
+#: again, so a second candidate against one base scores only its own arm.
+SCORE_INDEX = DATA / "cache" / "pool-ab-score-index"
+
+
+def score_env() -> dict[str, str]:
+    return {**os.environ, "NC_BENCH_SCORE_INDEX": str(SCORE_INDEX),
+            "NC_BENCH_SCORE_ROOT": str(ROOT)}
 
 
 def scored_ids(run: Path) -> set[str]:

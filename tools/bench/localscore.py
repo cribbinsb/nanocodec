@@ -574,6 +574,9 @@ def merge_pass(base: Path, scores: Path) -> int:
 #: `copied_from`. The index (sha -> file, offset) lives in this directory, refreshed from the
 #: new bytes of every score file under the bench root before each pass.
 SCORE_INDEX_ENV = "NC_BENCH_SCORE_INDEX"
+#: The tree whose score files the index covers (default: the bench directory above the run);
+#: pool_ab names its own runs' root, so a base arm scored by one run is copied into the next.
+SCORE_ROOT_ENV = "NC_BENCH_SCORE_ROOT"
 
 
 def score_files(bench: Path) -> list[Path]:
@@ -585,7 +588,9 @@ def score_files(bench: Path) -> list[Path]:
             # the dev screens' runs (tools/bench/devscreen.py): a base stream scored once
             "devscreen/runs/*/series/*/scores.jsonl",
             # the fast front's runs (tools/bench/fastfront.py)
-            "fastfront/runs/*/series/*/scores.jsonl")
+            "fastfront/runs/*/series/*/scores.jsonl",
+            # pool_ab's runs (tools/dev/pool_ab.py, SCORE_ROOT_ENV its root)
+            "*/series/pc/scores.jsonl")
     return sorted({p for pat in pats for p in bench.glob(pat)})
 
 
@@ -715,7 +720,8 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
     index_dir = os.environ.get(SCORE_INDEX_ENV)
     if not index_dir or not todo:
         return todo
-    bench = next(p for p in base.parents if p.name == "bench")
+    root = os.environ.get(SCORE_ROOT_ENV)
+    bench = Path(root) if root else next(p for p in base.parents if p.name == "bench")
     known = refresh_index(Path(index_dir), bench)
     copies, left = [], []
     for r in todo:
