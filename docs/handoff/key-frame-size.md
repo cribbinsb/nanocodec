@@ -1206,10 +1206,14 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
 - `rate.key_recode_miss` with `rate.key_plan_first`: off everywhere. The key size re-code
   measured +0.36..+1.82 % J (11-21); the plan-first coding served only it.
 
-**Delete candidates** (off everywhere with negative or no evidence):
-- `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence (removed 2026-12-03).
-- `rate.key_repay_still_*`: no evidence.
+**Removed 2026-12-03** (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+- `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence.
+- `rate.key_repay_still_seconds` (with `_full` and the first-key re-plan): no evidence;
+  `rate.key_repay_still_from` stays, read by `rate.key_hold_still`.
 - `rate.first_key_full_motion` and `_fixed_camera`: held at +0.06.
+- `rate.first_key_refine_cap_ref`: cap 7 + C 12 failed every medium screen (11-30), cap 9 / 10
+  + C 12 did not improve (12-02: AV1 +0.17 / +0.10).
+- `rate.startup_temporal_ref`: taking it out scored better at every codec's medium (11-29).
 
 **Kept as switches** by owner decision:
 - `rate.key_hold_still`, a buffer and latency option;

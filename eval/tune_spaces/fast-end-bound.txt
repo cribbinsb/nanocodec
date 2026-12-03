@@ -4,8 +4,6 @@
 # the key budget's distance term. Long-window, two key shares, the rung's front k.
 # Format (nceval.tune_pool): name [low high] [int|log]
 rate.key_cap_buffer 0.5 1.0
-rate.first_key_full_motion 0 4
-rate.first_key_fixed_camera 0 1
 rate.recode_fill 0.75 1.0
 rate.recode_first_exponent 1.5 5
 rate.recode_max 2 3 int

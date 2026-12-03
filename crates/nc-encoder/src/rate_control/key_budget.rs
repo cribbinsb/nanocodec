@@ -4,74 +4,19 @@
 
 use super::{
     Complexity, DB_PER_STEP_OCTAVE, HELD_KEY_MIN_PHASE_SHARE, KEY_MODEL, LayerShare,
-    MIN_BUDGET_CORRECTION, REPLAN_MIN_SECONDS, RateController, STILL_AVERAGE_SECONDS,
+    MIN_BUDGET_CORRECTION, RateController,
 };
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
-use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::step_ratio;
 
 impl RateController {
     /// Frames over which a key's loan is repaid: the key period,
     /// capped at `rate.key_repay_seconds` so very long or infinite periods
     /// (single-key streams, intra refresh) still repay the first key.
     pub(super) fn repay_frames(&self) -> u32 {
-        let horizon = (self.phase_repay_seconds * self.frame_fps).ceil().max(1.);
+        let horizon = (self.key_repay_seconds * self.frame_fps).ceil().max(1.);
         self.period.max(1).min(horizon as u32)
-    }
-
-    /// The repay horizon of a key planned now: `rate.key_repay_seconds`,
-    /// blended linearly towards `rate.key_repay_still_seconds` as the running
-    /// share of unchanged blocks rises from `rate.key_repay_still_from` to
-    /// `rate.key_repay_still_full`. Chosen once per key, so a phase's loan
-    /// and repayment stay consistent; the first key has no history, takes
-    /// the moving-scene horizon and is re-planned once a second of history
-    /// exists (`replan_first_key`). Safe for the rate: the loan is repaid in
-    /// full either way, only more slowly, and the debit term keeps the
-    /// moving-scene horizon, so the long-run rate holds.
-    fn repay_seconds_for_key(&self) -> f64 {
-        let still = if self.key_repay_still_seconds > 0. {
-            self.key_repay_still_seconds
-        } else {
-            self.key_repay_seconds
-        };
-        let span = self.key_repay_still_full - self.key_repay_still_from;
-        let weight = if span > 0. {
-            ((self.still_share - self.key_repay_still_from) / span).clamp(0., 1.)
-        } else if self.still_share >= self.key_repay_still_full {
-            1.
-        } else {
-            0.
-        };
-        self.key_repay_seconds + weight * (still - self.key_repay_seconds)
-    }
-
-    /// Re-plan the first key's repayment once [`STILL_AVERAGE_SECONDS`] of
-    /// inter frames show how still the scene is: single-key and long-GOP
-    /// streams have no history at their first key, which is the key a still
-    /// scene keeps referencing longest. The remaining loan is spread over the
-    /// rest of the new horizon by choosing the boost whose repayment phase
-    /// repays exactly that loan in exactly those frames (with uniform budget
-    /// U and per-frame repayment r = debt / remaining frames, the phase's
-    /// inter budget U·F/(F-1+b) repays U-r when b = (U + r(F-1)) / (U - r)),
-    /// so no loan is forgiven or double-counted. A horizon the loan cannot
-    /// be spread over (the phase already over, or r >= U) is left alone.
-    pub(super) fn replan_first_key(&mut self) {
-        let horizon = self.repay_seconds_for_key();
-        if (horizon - self.phase_repay_seconds).abs() < REPLAN_MIN_SECONDS {
-            return;
-        }
-        let frames = (horizon * self.frame_fps)
-            .ceil()
-            .max(1.)
-            .min(f64::from(self.period.max(1)));
-        let remaining = frames - f64::from(self.frames_since_key);
-        let uniform = self.uniform_budget();
-        let repayment = self.scheduled_key_debt / remaining.max(1.);
-        if remaining < 1. || repayment >= uniform {
-            return;
-        }
-        self.phase_repay_seconds = horizon;
-        self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
     }
 
     /// The buffer share the key being planned may take: the first key's
@@ -294,9 +239,6 @@ impl RateController {
             self.first_key_cap_buffer = 0.;
         }
         self.last_key_index = index;
-        self.phase_repay_seconds = self.repay_seconds_for_key();
-        self.first_key_replan_at = (self.stats.frames == 0 && self.key_repay_still_seconds > 0.)
-            .then(|| (STILL_AVERAGE_SECONDS * self.frame_fps).ceil() as u32);
     }
 
     /// Ratio (at most 1) from `level_step` to the step at which the key
@@ -499,24 +441,6 @@ impl RateController {
     fn key_plan_for_cap(&self, cap: f64) -> f64 {
         let boost = self.key_boost_for_cap(cap);
         (self.phase_inter_budget(boost) * boost).min(self.settings.capacity)
-    }
-
-    /// QP units the first-key cap takes from the key being planned below
-    /// a key capped at `rate.first_key_refine_cap_ref` mean frames: the
-    /// octaves between the two plans' bits, one octave of bits taken as one
-    /// octave of step. 0 when the reference is off or no larger, or when
-    /// neither cap binds.
-    pub(super) fn first_key_cut_qp(&self) -> f64 {
-        let frames = self.first_frames_cap();
-        if frames <= 0. || self.first_key_refine_cap_ref <= frames {
-            return 0.;
-        }
-        let cap_of = |frames| {
-            self.key_bits_cap_with(self.key_cap_buffer(), self.first_key_cap_buffer, frames)
-        };
-        let reference = self.key_plan_for_cap(cap_of(self.first_key_refine_cap_ref));
-        let capped = self.key_plan_for_cap(cap_of(frames));
-        QP_UNITS_PER_OCTAVE * (reference / capped).log2().max(0.)
     }
 }
 

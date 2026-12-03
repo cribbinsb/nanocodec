@@ -64,15 +64,9 @@ impl RateController {
             .config
             .initial_bits_per_pixel
             .unwrap_or(calibrated);
-        let temporal_scale = if !key && self.startup_temporal_ref > 0. {
-            (hint.temporal / hint.spatial.max(1.) / self.startup_temporal_ref).clamp(1., 4.)
-        } else {
-            1.
-        };
         let reference_bits = self.pixels
             * bpp
             * activity
-            * temporal_scale
             * if key {
                 self.settings.config.initial_key_complexity
             } else {
@@ -97,19 +91,10 @@ impl RateController {
     /// the picture is replaced within seconds and a smaller key (cap
     /// 0.2-0.3) won pan by 12-15% in a blanket screen, which lost crowd by
     /// 2-11% (`rate.key_cap_buffer`).
-    ///
-    /// The cap eases in with the motion (`FirstKeyLookahead::cap_buffers`) instead of
-    /// switching at one sample per frame: a near-still dark clip whose
-    /// motion fit read 1.06 samples had its first key halved (HEVC
-    /// `pp22_dark`, 82 kbps).
     pub fn observe_startup_scene(&mut self, peak_displacement: f64, still_share: f64) {
         self.startup_still_share = still_share;
         if self.stats.frames == 0 {
-            self.first_key_cap_buffer = self.first_key_lookahead.cap_buffers(
-                peak_displacement,
-                still_share,
-                self.key_cap_buffer(),
-            );
+            self.first_key_cap_buffer = self.first_key_lookahead.cap_buffers(peak_displacement);
         }
     }
 
@@ -334,8 +319,7 @@ impl RateController {
     /// The first-key refinement of the inter frame being planned at
     /// `quantizer` (`rate.first_key_refine_*`), or `None` when this frame
     /// does not refine. Its target is `rate.first_key_refine_qp` finer than
-    /// the key, and deeper by what the first-key cap took from the key
-    /// (`rate.first_key_refine_cap_ref`).
+    /// the key.
     pub(crate) fn first_key_mc_block_refine(&self, quantizer: u32) -> Option<FirstKeyRefine> {
         let pass = self.first_key_refine_pass().filter(|_| !self.last_key)?;
         if quantizer <= self.frame_min_quantizer {
@@ -344,7 +328,7 @@ impl RateController {
         let key_step = self.last_key_step?;
         let frame_step = self.steps[quantizer as usize];
         let min_step = self.steps[self.frame_min_quantizer as usize];
-        let depth = self.first_key_refine_qp + self.first_key_refine_cut_qp;
+        let depth = self.first_key_refine_qp;
         let target_step = (key_step * step_ratio(-depth)).max(min_step);
         let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
         (delta_qp > 0.).then_some(FirstKeyRefine {

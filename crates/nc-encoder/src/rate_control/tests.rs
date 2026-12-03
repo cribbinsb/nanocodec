@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::LayerPosition;
-use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::step_ratio;
 
 /// A controller whose first key gets the normal key budget, so the
 /// key-loan tests see one boost (`rate.first_key_boost_scale` 1), and
@@ -519,75 +519,6 @@ fn misses_on_unchanged_content_do_not_restart_the_model() {
 }
 
 #[test]
-fn a_still_scene_key_repays_over_the_still_horizon() {
-    let still = Complexity {
-        static_fraction: 0.95,
-        ..HINT
-    };
-    let half = Complexity {
-        static_fraction: 0.7,
-        ..HINT
-    };
-    let plan = |overrides: &[(&str, f32)], hint: Complexity| {
-        let mut r = controller_with(500_000, overrides);
-        r.period = 600;
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        r.feedback(10_000);
-        for i in 1..300 {
-            r.select(false, i, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
-            r.feedback(1_000);
-        }
-        r.select(true, 300, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
-        r.repay_frames()
-    };
-    // Default (still horizon 0): every key repays over rate.key_repay_seconds.
-    assert_eq!(plan(&[], still), 150);
-    let longer = [("rate.key_repay_still_seconds", 10.)];
-    // The first key has no history: the moving-scene horizon until a
-    // second of inter frames is in.
-    let mut first = controller_with(500_000, &longer);
-    first.period = 600;
-    first.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-    assert_eq!(first.repay_frames(), 150);
-    // A still scene's later key takes the still horizon; half-way between
-    // `still_from` (0.5) and `still_full` (0.9), half of the extra time.
-    assert_eq!(plan(&longer, still), 300);
-    assert!((224..=226).contains(&plan(&longer, half))); // 225 up to rounding
-    assert_eq!(plan(&longer, HINT), 150);
-}
-
-#[test]
-fn a_still_scene_replans_its_first_key_and_repays_it_in_full() {
-    let still = Complexity {
-        static_fraction: 0.95,
-        ..HINT
-    };
-    let run = |overrides: &[(&str, f32)], hint: Complexity| {
-        let mut r = controller_with(500_000, overrides);
-        r.period = 900;
-        let key = r.loan_inter_budget() * 8.;
-        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
-        r.feedback(key.round() as u64);
-        let mut debts = Vec::new();
-        for i in 1..400 {
-            r.select(false, i, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
-            r.feedback(r.inter_budget().round() as u64);
-            debts.push(r.scheduled_key_debt);
-        }
-        (r.repay_frames(), debts)
-    };
-    let (moving, _) = run(&[("rate.key_repay_still_seconds", 10.)], HINT);
-    assert_eq!(moving, 150);
-    let (frames, debts) = run(&[("rate.key_repay_still_seconds", 10.)], still);
-    assert_eq!(frames, 300);
-    // Still owed half-way through the longer phase, repaid at its end.
-    assert!(debts[200] > 0.);
-    assert!(debts[310] < 1.);
-    // Without a still horizon the first key is never re-planned.
-    assert_eq!(run(&[], still).0, 150);
-}
-
-#[test]
 fn an_infinite_key_period_repays_the_key_within_the_horizon() {
     let mut r = controller(500_000);
     r.period = u32::MAX;
@@ -652,53 +583,6 @@ fn startup_camera_motion_caps_only_the_first_key() {
     moving.feedback(10_000);
     moving.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     assert!(moving.key_bits_cap().is_infinite());
-}
-
-#[test]
-fn a_smaller_first_key_cap_deepens_the_refinement_by_what_it_took() {
-    let cut = |cap: f32, reference: f32| {
-        controller_with(
-            500_000,
-            &[
-                ("rate.key_cap_frames_first", cap),
-                ("rate.first_key_refine_cap_ref", reference),
-            ],
-        )
-        .first_key_cut_qp()
-    };
-    // Off, or a reference no larger than the cap: no extra depth.
-    assert_eq!(cut(7., 0.), 0.);
-    assert_eq!(cut(12., 12.), 0.);
-    // Both caps bind: one QP octave per octave of the key's planned bits.
-    let deeper = cut(6., 12.);
-    assert!(
-        deeper > 0. && deeper <= QP_UNITS_PER_OCTAVE + 1e-9,
-        "{deeper}"
-    );
-    assert!(cut(9., 12.) < deeper);
-}
-
-#[test]
-fn first_key_cap_eases_in_with_camera_motion() {
-    let settings = [
-        ("rate.first_key_lookahead", 0.25),
-        ("rate.key_cap_buffer", 0.75),
-        ("rate.first_key_full_motion", 3.),
-        ("rate.first_key_fixed_camera", 1.),
-    ];
-    let cap_at = |motion: f64, still: f64| {
-        let mut c = controller_with(500_000, &settings);
-        c.observe_startup_scene(motion, still);
-        c.first_key_cap_buffer
-    };
-    assert_eq!(cap_at(STARTUP_CAMERA_MOTION / 2., 0.), 0.);
-    // Halfway from 1 to 3 samples: halfway from 0.75 to 0.25 buffers.
-    assert!((cap_at(2., 0.) - 0.5).abs() < 1e-9);
-    assert_eq!(cap_at(4., 0.), 0.25);
-    // Half a fixed camera lifts it halfway back to the key cap; a wholly
-    // unchanged picture leaves only the key cap itself.
-    assert!((cap_at(4., 0.9) - 0.5).abs() < 1e-9);
-    assert_eq!(cap_at(4., 1.), 0.);
 }
 
 #[test]
@@ -895,13 +779,7 @@ fn drops_hold_the_target_rate_bucket_under_a_higher_peak() {
 
 #[test]
 fn a_second_recode_at_a_repeated_step_is_not_sent_to_the_largest_quantizer() {
-    let mut r = controller_with(
-        300_000,
-        &[
-            ("rate.recode_overflow", 1.4),
-            ("rate.startup_temporal_ref", 0.),
-        ],
-    );
+    let mut r = controller_with(300_000, &[("rate.recode_overflow", 1.4)]);
     r.period = 300;
     let capacity = r.settings.capacity;
     // A key at 1.2 buffers; then a burst half again past the inter frame's room.
@@ -927,10 +805,7 @@ fn a_second_recode_at_a_repeated_step_is_not_sent_to_the_largest_quantizer() {
 }
 #[test]
 fn a_burst_just_before_a_key_is_recoded_to_keep_the_keys_room() {
-    let mut r = controller_with(
-        300_000,
-        &[("rate.key_reserve", 1.), ("rate.startup_temporal_ref", 0.)],
-    );
+    let mut r = controller_with(300_000, &[("rate.key_reserve", 1.)]);
     r.period = 30;
     r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     r.feedback(r.uniform_budget() as u64);
@@ -1038,7 +913,7 @@ fn debit_credit_follows_a_reconfigured_buffer() {
 
 #[test]
 fn a_refined_frames_extra_is_repaid_by_the_frames_after_it() {
-    let mut r = controller_with(300_000, &[("rate.startup_temporal_ref", 0.)]);
+    let mut r = controller_with(300_000, &[]);
     r.period = 30;
     r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     r.feedback(r.uniform_budget() as u64 * 4);
@@ -1167,44 +1042,6 @@ fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
     r2.feedback(100_000);
     assert_eq!(r2.model, model_before, "R2 feedback polluted inter model");
     let _ = model_before_r2;
-}
-
-#[test]
-fn startup_temporal_ref_scales_high_motion_f1_upward_only() {
-    let low = Complexity {
-        spatial: 400_000.,
-        temporal: 40_000., // t/s = 0.10 <= 0.18
-        ..HINT
-    };
-    let high = Complexity {
-        spatial: 400_000.,
-        temporal: 200_000., // t/s = 0.50 > 0.18
-        ..HINT
-    };
-    let mut base_low = controller_with(500_000, &[("rate.startup_temporal_ref", 0.)]);
-    let mut tref_low = controller_with(500_000, &[("rate.startup_temporal_ref", 0.18)]);
-    for r in [&mut base_low, &mut tref_low] {
-        r.select(true, 0, low, LayerPosition::FLAT, &LayerShare::WHOLE);
-        r.feedback(120_000);
-    }
-    assert_eq!(
-        base_low.select(false, 1, low, LayerPosition::FLAT, &LayerShare::WHOLE),
-        tref_low.select(false, 1, low, LayerPosition::FLAT, &LayerShare::WHOLE),
-        "low t/s must be unchanged"
-    );
-
-    let mut base_hi = controller_with(500_000, &[("rate.startup_temporal_ref", 0.)]);
-    let mut tref_hi = controller_with(500_000, &[("rate.startup_temporal_ref", 0.18)]);
-    for r in [&mut base_hi, &mut tref_hi] {
-        r.select(true, 0, high, LayerPosition::FLAT, &LayerShare::WHOLE);
-        r.feedback(120_000);
-    }
-    let q_base = base_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
-    let q_tref = tref_hi.select(false, 1, high, LayerPosition::FLAT, &LayerShare::WHOLE);
-    assert!(
-        q_tref > q_base,
-        "high t/s must start coarser: {q_tref} vs {q_base}"
-    );
 }
 
 #[test]

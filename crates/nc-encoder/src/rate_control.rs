@@ -18,9 +18,7 @@
 //! frame sizes for arrival over a lossy packet link.
 use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::loss_rate::LossRateControl;
-use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
-use crate::period_ledger::fixed_camera;
 use crate::qp_cadence::{CadenceRole, LayerLadder, MotionHint, QpCadence};
 use crate::quality_cap::QualityFloor;
 use crate::rate_window::WindowLedger;
@@ -234,14 +232,12 @@ const H26X_SAMPLE_STEP_AT_QP0: f64 = 0.625;
 const AC_LOOKUP_PER_SAMPLE_STEP: f64 = 8.;
 /// The start-up lookahead's first-key cap: `rate.first_key_lookahead` when
 /// set, else the backend's (`RateModel::first_key_lookahead`; 0 = off,
-/// `rate.first_key_lookahead_off` turns it off), and how it eases in with
-/// the camera motion (`rate.first_key_full_motion`,
-/// `rate.first_key_fixed_camera`).
+/// `rate.first_key_lookahead_off` turns it off). (An ease-in with the camera
+/// motion, `rate.first_key_full_motion` / `_fixed_camera`, measured neutral
+/// and never shipped; removed 2026-12-03.)
 #[derive(Debug, Clone, Copy)]
 struct FirstKeyLookahead {
     cap: f64,
-    full_motion: f64,
-    fixed_camera: f64,
 }
 impl FirstKeyLookahead {
     fn of(params: &RateParams, model: &RateModel) -> Self {
@@ -253,32 +249,17 @@ impl FirstKeyLookahead {
         } else {
             model.first_key_lookahead
         };
-        Self {
-            cap,
-            full_motion: f64::from(params.first_key_full_motion),
-            fixed_camera: f64::from(params.first_key_fixed_camera),
-        }
+        Self { cap }
     }
 
     /// The first key's buffer share under start-up motion `peak_displacement`
-    /// with `still_share` unchanged blocks (0 = no cap): the cap at full
-    /// motion, easing linearly up to `key_cap_buffer` (the key cap in force
-    /// without it; one buffer when that is off) as the motion falls to one
-    /// sample per frame, and lifted towards it on a fixed camera. The
-    /// defaults are the step: the whole cap from one sample per frame.
-    fn cap_buffers(&self, peak_displacement: f64, still_share: f64, key_cap_buffer: f64) -> f64 {
-        let moving = camera_motion_share(peak_displacement, self.full_motion)
-            * (1. - self.fixed_camera * fixed_camera(still_share));
-        if moving <= 0. {
-            return 0.;
-        }
-        let uncapped = if key_cap_buffer > 0. {
-            key_cap_buffer
+    /// (0 = no cap): the cap from one sample per frame.
+    fn cap_buffers(self, peak_displacement: f64) -> f64 {
+        if peak_displacement >= STARTUP_CAMERA_MOTION {
+            self.cap
         } else {
-            ONE_BUFFER
-        };
-        // Weighted so full motion gives the cap exactly.
-        moving * self.cap + (1. - moving) * uncapped
+            0.
+        }
     }
 }
 /// The QP cadence rate control plans with: the configured one, scaled for
@@ -624,9 +605,6 @@ const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
 /// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
 pub(crate) const STARTUP_CAMERA_MOTION: f64 = 1.0;
-/// The first-key cap a near-still start eases up to when
-/// `rate.key_cap_buffer` is off: the whole buffer (`FirstKeyLookahead::cap_buffers`).
-const ONE_BUFFER: f64 = 1.0;
 /// Range of the debt correction of a frame budget (`budget`): a buffer of
 /// debt quarters it, a buffer of credit doubles it at most.
 const MIN_BUDGET_CORRECTION: f64 = 0.25;
@@ -687,12 +665,10 @@ impl RecodeRule {
 /// wound it up and static scenes then ran 6% under the target for the next
 /// 15 s (`long_static_chirla_s024c2` AV1 400 kbps, 5 s horizon).
 const DEBIT_MAX_BUFFERS: f64 = 0.25;
-/// Time constant of the running share of unchanged blocks that sets each
-/// key's repay horizon (`repay_seconds_for_key`): about a second of history,
-/// so one frame's flash or pan does not decide a 10 s phase.
+/// Time constant of the running share of unchanged blocks the still-scene
+/// key settings read: about a second of history, so one frame's flash or
+/// pan does not decide a 10 s phase.
 const STILL_AVERAGE_SECONDS: f64 = 1.0;
-/// Smallest change of the first key's horizon worth re-planning for.
-const REPLAN_MIN_SECONDS: f64 = 1e-6;
 /// PSNR change per octave of quantizer step where distortion goes with the
 /// step squared (20 log10 2): how far a key's step must move to gain the dB
 /// its inter frames stand above the last key (`quality_matched_ratio`).
@@ -820,27 +796,18 @@ pub(crate) struct RateController {
     /// Effective step ratio of the frame's block-level offsets (planned at
     /// `select`, replaced by the realised one before `feedback`); 1 without.
     block_ratio: f64,
-    /// `rate.key_repay_seconds`: the moving-scene repay horizon and the
-    /// debit term's horizon.
+    /// `rate.key_repay_seconds`: each key's repay horizon and the debit
+    /// term's horizon.
     key_repay_seconds: f64,
-    /// `rate.key_repay_still_seconds` (0: the same as `key_repay_seconds`),
-    /// `rate.key_repay_still_from` and `rate.key_repay_still_full`.
-    key_repay_still_seconds: f64,
+    /// `rate.key_repay_still_from`: the running unchanged-block share from
+    /// which a scene is still (`rate.key_hold_still`).
     key_repay_still_from: f64,
-    key_repay_still_full: f64,
     /// Running share of unchanged 8x8 blocks over the inter frames: their
     /// mean until [`STILL_AVERAGE_SECONDS`] of them are in, then an average
     /// with that time constant; 0 before the first one.
     still_share: f64,
     /// Inter frames counted into `still_share` (saturating).
     still_frames: u32,
-    /// The current key's repay horizon, chosen when the key is planned
-    /// (`repay_seconds_for_key`).
-    phase_repay_seconds: f64,
-    /// The first key's re-plan, while pending: the inter frame after the
-    /// first key at which a second of stillness history exists
-    /// (`replan_first_key`).
-    first_key_replan_at: Option<u32>,
     /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
     /// `rate.key_cap_frames_first` (`key_bits_cap`).
     key_caps: KeyCaps,
@@ -869,13 +836,6 @@ pub(crate) struct RateController {
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
-    /// `rate.first_key_refine_cap_ref`: the first-key cap, in mean frames,
-    /// whose key the refinement is deepened to make up for (0: off).
-    first_key_refine_cap_ref: f64,
-    /// QP units the first-key cap took from the key below a key of
-    /// `first_key_refine_cap_ref` mean frames, added to the refinement's
-    /// depth ([`Self::first_key_cut_qp`]).
-    first_key_refine_cut_qp: f64,
     startup_max_cam: f64,
     first_key_refine_from: f64,
     first_key_refine_full: f64,
@@ -887,7 +847,6 @@ pub(crate) struct RateController {
     first_key_refine_inter_8x8: bool,
     first_key_refine_rd_split: bool,
     first_key_refine_lambda_scale: f64,
-    startup_temporal_ref: f64,
     /// `rate.first_key_bits_per_pixel` (0 = the codec's calibration).
     first_key_bits_per_pixel: f64,
     last_refine_applied: bool,
@@ -1042,13 +1001,9 @@ impl RateController {
             held_spent: 0.,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
-            key_repay_still_seconds: f64::from(params.key_repay_still_seconds),
             key_repay_still_from: f64::from(params.key_repay_still_from),
-            key_repay_still_full: f64::from(params.key_repay_still_full),
             still_share: 0.,
             still_frames: 0,
-            phase_repay_seconds: f64::from(params.key_repay_seconds),
-            first_key_replan_at: None,
             key_caps: KeyCaps::of(params),
             key_cap_buffer_still: f64::from(params.key_cap_buffer_still),
             key_level_mean: f64::from(params.key_level_mean),
@@ -1063,8 +1018,6 @@ impl RateController {
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
-            first_key_refine_cap_ref: f64::from(params.first_key_refine_cap_ref),
-            first_key_refine_cut_qp: 0.,
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),
             first_key_refine_full: f64::from(params.first_key_refine_full),
@@ -1076,7 +1029,6 @@ impl RateController {
             first_key_refine_inter_8x8: params.first_key_refine_inter_8x8 >= 0.5,
             first_key_refine_rd_split: params.first_key_refine_rd_split >= 0.5,
             first_key_refine_lambda_scale: f64::from(params.first_key_refine_lambda_scale),
-            startup_temporal_ref: f64::from(params.startup_temporal_ref),
             first_key_bits_per_pixel: f64::from(params.first_key_bits_per_pixel),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,

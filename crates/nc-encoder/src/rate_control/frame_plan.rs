@@ -147,9 +147,6 @@ impl RateController {
         }
         if key {
             self.startup_max_cam = 0.;
-            if self.stats.frames == 0 {
-                self.first_key_refine_cut_qp = self.first_key_cut_qp();
-            }
             let base_boost = self.key_boost();
             self.loan_boost = if self.stats.frames == 0 && self.first_key_keep_loan > 0. {
                 let uncapped_cap = self.key_bits_cap_with(self.key_caps.buffer(false), 0., 0.);

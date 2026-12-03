@@ -160,7 +160,7 @@ Quality (CBR, `crates/nc-encoder/src/rate_control.rs`):
 | `rate.key_quality_match` (key at the inter frames' measured PSNR) | `quality_matched_ratio` 1593 | no | no: a calibration of where "equal quality" is, the value judgement is the finer term on top | - |
 | `rate.key_level_mean` (layered keys at the mini-GOP mean) | `key_quality_step` | no | no: a reference point, as above | - |
 | Key budget: `keyframe_boost` (first key x `rate.first_key_boost_scale` 2.5) over a repay phase of F = min(period, `rate.key_repay_seconds` 5 s) frames, key = b·U·F/(F-1+b) | `key_boost` 1134, `budget_at` 1169, `repay_frames` 1022 | only below 5 s: **every period of 150 frames or more at 30 fps gets the same key budget** | yes | `rate.key_boost_ln_interval` (never screened, removed 2026-12-03) |
-| Repay horizon (`rate.key_repay_still_seconds`, the first-key re-plan) | `repay_seconds_for_key` 1035 | capped at the period | no further: a repayment schedule, not a value | - |
+| Repay horizon (`rate.key_repay_still_seconds` and the first-key re-plan: removed unscreened 2026-12-03) | `repay_seconds_for_key` 1035 | capped at the period | no further: a repayment schedule, not a value | - |
 | `rate.key_cap_buffer` 0.8 buffers, first-key lookahead cap | `key_bits_cap` 1116, `first_key_lookahead` 187 | no | no: the receiver's buffer (delay), which does not depend on N | - |
 | `rate.key_cap_gop` (removed 2026-11-30: off everywhere, measured worse 11-09 and 11-16) | - | - | - | - |
 | Allowance: peak channel, physical buffer, re-code ceiling 1.15, repayable loan | `key_allowance` 1686, `recode_ceiling` 1369, `repayable_key_bits` 1699 | repayable loan through F | no: physical bounds | - |
@@ -342,7 +342,7 @@ H.264 neither change costs J alone; both together cost it.
   `rate.key_reserve`, `rate.period_ceiling` 0 and the cap leave frame 8 unchanged. The
   static loss is the burst the bound forbids.
 - **First-key lookahead cap** (`rate.first_key_full_motion`, `rate.first_key_fixed_camera`,
-  2e4779f0e, default off). This is the continuous form of the 1-sample-per-frame step that
+  2e4779f0e, default off; removed 2026-12-03). This was the continuous form of the 1-sample-per-frame step that
   halved `pp22_dark`'s first key. On HEVC fast (3, 1) it measures L1 +0.06 and probe 0.00:
   few pool clips sit near the threshold.
 - **Joint studies.** `tune_spaces/fast-end-bound.txt`: 600 f, both shares, front k. HEVC fast

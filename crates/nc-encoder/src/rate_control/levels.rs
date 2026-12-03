@@ -11,21 +11,13 @@ use crate::qp_cadence::{CadenceRole, step_ratio};
 use crate::still_refine::KEY_RUN_UP_FRAMES;
 
 impl RateController {
-    /// Count an inter frame's share of unchanged blocks into `still_share`,
-    /// and re-plan the first key once a second of it is in.
+    /// Count an inter frame's share of unchanged blocks into `still_share`.
     pub(super) fn track_stillness(&mut self, static_fraction: f64) {
         self.still_frames = self.still_frames.saturating_add(1);
         let weight = (1. / f64::from(self.still_frames))
             .max(1. / (STILL_AVERAGE_SECONDS * self.frame_fps))
             .min(1.);
         self.still_share += (static_fraction - self.still_share) * weight;
-        if self
-            .first_key_replan_at
-            .is_some_and(|at| self.frames_since_key >= at)
-        {
-            self.first_key_replan_at = None;
-            self.replan_first_key();
-        }
     }
 
     /// Model slot of a frame: one for keys; one per temporal-layer role in

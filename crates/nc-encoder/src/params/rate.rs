@@ -30,10 +30,6 @@ param_group! {
             "rate control: when the caller hands over the second frame before the first (`Encoder::look_ahead`) and it shows camera motion, the first key takes at most this many buffers of bits (0 = the backend's value): lower starts moving scenes coarser and spends the bits on the frames that follow",
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "1 turns the start-up lookahead's first-key cap off whatever the backend's value",
-        first_key_full_motion: 0.0, [0.0, 16.0],
-            "camera motion (luma samples per frame) at which the start-up lookahead's first-key cap takes its whole value: from 1 sample per frame up to it the cap eases down from `rate.key_cap_buffer` (one buffer when that is off); at most 1 (0 = today) switches the whole cap on at 1 sample per frame",
-        first_key_fixed_camera: 0.0, [0.0, 1.0],
-            "how far a fixed camera (the start-up lookahead's share of unchanged blocks above 0.8) lifts the first-key cap back towards `rate.key_cap_buffer`, whatever the motion fit reads: 1 lifts it wholly on a fully unchanged picture, 0 ignores the share",
         first_key_model: 0.0, [0.0, 2.0],
             "1 predicts the first key frame's bits from frame-0 luma energy histograms (deadzone survival curve, calibrated per codec) instead of `bootstrap_step` and clamps to `rate.first_key_room_aim` of `strict_room`; 2 keeps `bootstrap_step` and clamps only first keys predicted to pass `rate.first_key_trigger` of `strict_room` (overflow guard; 0 = off)",
         first_key_room_aim: 0.92, [0.5, 1.0],
@@ -137,17 +133,8 @@ param_group! {
             "rate control: share of a periodic key's room with empty buffers (peak and strict buckets, `key_allowance`) that the inter frames before it keep free: an inter frame may take at most what leaves that room once the frames up to the key have drained, and is re-coded coarser past it (0 = off): higher keeps a burst just before a key from starving it",
         key_repay_seconds: 5.0, [0.1, 60.0],
             "rate control: longest time over which a key's extra bits are repaid by the following P frames (the key period if shorter), and the debit term's horizon (`rate.debit`): lower recovers sooner after a key in long or single-key streams",
-        // A still scene's key is referenced for its whole period, so it may
-        // be repaid more slowly; a moving one's frames after the key need
-        // the bits back soon. Tuner, 720-frame long-horizon clips (H.264
-        // Default, repay 7.7-8.1 s for every scene): static J -5.1..-8.0%
-        // with worst-1% much better, crowd worst-1% VMAF +8.2..+8.3%.
-        key_repay_still_seconds: 0.0, [0.0, 60.0],
-            "rate control: the key repay horizon of a still scene (0 = `rate.key_repay_seconds`); each key's horizon blends linearly from `rate.key_repay_seconds` to this as the running share of unchanged blocks rises from `rate.key_repay_still_from` to `rate.key_repay_still_full`; the debit term keeps `rate.key_repay_seconds`: higher repays still scenes' keys more slowly, keeping their quality up for longer",
         key_repay_still_from: 0.5, [0.0, 1.0],
-            "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks below which a key repays over `rate.key_repay_seconds`",
-        key_repay_still_full: 0.9, [0.0, 1.0],
-            "rate control, with `rate.key_repay_still_seconds`: share of unchanged 8x8 blocks from which a key repays over the still horizon",
+            "rate control: running share of unchanged 8x8 blocks from which a scene counts as still for `rate.key_hold_still`",
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_keep_loan: 1.0, [0.0, 1.0],
             "rate control: share of the uncapped first key's loan kept scheduled when a first-key cap (`rate.key_cap_frames_first` or `rate.key_cap_buffer_first`) binds, so the bits the cap saves flow to the early inter frames (the refinement frame) instead of being repaid",
@@ -157,8 +144,6 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
-        first_key_refine_cap_ref: 0.0, [0.0, 24.0],
-            "rate control, with `rate.first_key_refine_qp` and `rate.key_cap_frames_first`: the first-key cap (mean frames) whose key the refinement makes up to: when the cap is smaller, the refinement goes deeper by the octaves of key bits the cap took (one QP octave per octave of bits; 0 = off): a smaller first key at a smaller loss",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
@@ -186,16 +171,6 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_lambda_scale: 0.7, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: the refinement frame's decision and planner `lambda_scale` are multiplied by this (0 = off)",
-        // Upward-only cold-start temporal scaling (L3 n=98, 150f, --strict-buffer, 2026-11-26):
-        // H.264 J -0.28% [-0.47, -0.10], AV1 -0.32% [-0.55, -0.13],
-        // HEVC -0.24% [-0.43, -0.11], VVC -0.18% [-0.35, -0.03] (0 guards on all 4).
-        // Off in every codec (2026-11-29 remediation): the replay's 12-clip dev screens passed it
-        // on 32 rungs with 83 % of the gain from one clip (pool_bodycam_knife_drawn_04;
-        // docs/analysis/screen-reliability-2026-11-29.md section 8). On 16 fresh dev-pool clips
-        // at each codec's medium, taking it out scored (chip mean) AV1 -0.48, AV2 -0.12,
-        // H.264 -0.74, VVC -0.53 (HEVC, VP9 below in the remediation doc), the clips within
-        // about +-0.6 but one 10 fps dark start at about -12: a heavy-tailed coin flip, not a
-        // front gain (docs/analysis/remediation-2026-11-28.md "Wide re-check").
         /// The first key's prior, in bits per pixel at the seed quantizer, in place of the
         /// codec's calibration (`RateModel::bootstrap_bits_per_pixel`, which also seeds
         /// the first inter frame). H.264, HEVC and VVC share one calibration, and capped
@@ -203,8 +178,6 @@ param_group! {
         /// (docs/analysis/key-size-regression-2026-11-30.md): this measures a codec's own.
         first_key_bits_per_pixel: 0.0, [0.0, 1.0],
             "rate control: bits per pixel at the seed quantizer that the first key's plan assumes (0 = the codec's calibration): lower plans the first key finer, closer to its budget where the calibration over-predicts",
-        startup_temporal_ref: 0.0, [0.0, 1.0],
-            "rate control: when > 0, scale frame-1 inter `bootstrap_step` `reference_bits` upward by `(temporal_hint / spatial_hint / this).clamp(1.0, 4.0)` so high-motion starts do not overshoot",
         // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,
         // 150f, --strict-buffer, 2026-11-26): HEVC -0.82%, VP9 -0.69%, AV1 -0.45%,
         // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).

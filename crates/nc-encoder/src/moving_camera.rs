@@ -35,8 +35,6 @@ const CAMERA_MOTION_SMOOTHING: f64 = 0.25;
 /// How much of a moving camera `motion` (luma samples per frame) is, `[0, 1]`:
 /// none below [`STARTUP_CAMERA_MOTION`], rising linearly to all of it at
 /// `full_motion`. A `full_motion` at or below the threshold is a step there.
-/// Shared by the fixed-QP key offset here and the start-up lookahead's
-/// first-key cap (`RateController::observe_startup_scene`).
 pub(crate) fn camera_motion_share(motion: f64, full_motion: f64) -> f64 {
     if full_motion <= STARTUP_CAMERA_MOTION {
         return if motion >= STARTUP_CAMERA_MOTION {
