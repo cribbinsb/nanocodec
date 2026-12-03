@@ -58,6 +58,27 @@ param_group! {
             "HME window half-width in quarter-resolution samples (x4 luma): lower is faster, misses fast motion until it is seeded",
         hme_range_y: 4.0, [0.0, 4.0],
             "HME window half-height in quarter-resolution samples (x4 luma): lower is faster, misses vertical motion until it is seeded",
+        // The predictive search (`nc_analysis::motion` `predict.rs`, the
+        // owner's analysis redesign 2026-12-03): off until judged on real
+        // encodes; starting values from the design hand-over.
+        predict: 0.0, [0.0, 1.0],
+            "1: superblocks on the hierarchical path take the predictive search (free candidates, a short descent, and the coarse walk only where the result is unexpectedly bad) instead of HME and the full-pel window",
+        predict_radius: 1.0, [0.0, 2.0],
+            "the predictive search's descent ring radius in luma samples (0: the cross of the four nearest positions): higher measures more positions per ring",
+        predict_steps: 2.0, [0.0, 3.0],
+            "the predictive search's most descent rings: higher follows a vector further",
+        predict_trigger: nc_analysis::motion::PREDICT_TRIGGER, [0.0, 4.0],
+            "the predictive search runs its coarse walk where the 64x64 SAD per sample is above this times its neighbourhood's: lower walks more often (0 with a 0 floor: always)",
+        predict_floor_per_sample: nc_analysis::motion::PREDICT_FLOOR_PER_SAMPLE, [0.0, 32.0],
+            "a 64x64 luma SAD per sample at or below this never makes the predictive search walk: lower walks more often",
+        predict_window: 1.0, [0.0, 1.0],
+            "1: the predictive search's recovery ends with the full-pel window around the coarse walk's vector; 0: a descent from it (fewer positions)",
+        predict_distance_scale: 0.0, [0.0, 1.0],
+            "1: the predictive search's descent steps and coarse-walk budget grow with the reference distance",
+        predict_audit: 0.0, [0.0, 1.0],
+            "1: on base frames a learned share of superblocks also runs the hierarchical search, keeps the better vectors, and the share rises where that search wins",
+        search_compare: 0.0, [0.0, 1.0],
+            "Diagnostic: 1 runs both the predictive and the hierarchical search on every superblock on the hierarchical path and records them in the label dump (`sb/search_compare`); the stream is `analysis.predict`'s search",
         hme_level1_max_variance: 0.0, [0.0, 10000.0],
             "HME level 1 only on frames whose mean 8x8 luma variance is below this (0 = every frame; SVT M12 uses 1000): lower is faster",
         // The three zero-vector gates judge the scene's change, a level SAD
@@ -201,6 +222,27 @@ impl AnalysisParams {
             zero_gate_shift: None,
             window_exit_shift: None,
             gate_net: nc_analysis::gate_net::GateNetConfig::default(),
+            predict: nc_analysis::motion::PredictConfig {
+                enabled: self.predict >= 0.5,
+                radius: self.predict_radius.round() as i16,
+                steps: self.predict_steps.round() as u8,
+                trigger: self.predict_trigger,
+                floor_per_sample: self.predict_floor_per_sample,
+                window: self.predict_window >= 0.5,
+                distance_scale: if self.predict_distance_scale >= 0.5 {
+                    nc_analysis::motion::MAX_DISTANCE_SCALE
+                } else {
+                    1
+                },
+                audit: nc_analysis::motion::AuditConfig {
+                    enabled: self.predict_audit >= 0.5,
+                    ..nc_analysis::motion::AuditConfig::default()
+                },
+                compare: self.search_compare >= 0.5,
+                ..nc_analysis::motion::PredictConfig::default()
+            },
+            // Frame-dependent: the frame's λ, set per frame.
+            mv_cost_per_bit: 0.0,
         }
         .clamped()
     }

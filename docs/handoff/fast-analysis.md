@@ -1514,6 +1514,60 @@ records and replays as any encode does and labels the kept coding as it is repla
 (`code_or_replay_superblock`). `crates/nc-cli/tests/label_dump_cli.rs` has a rate-controlled
 case that re-codes frames on all six codecs.
 
+## Predictive search (predict-search agent, 2026-12-03; off, being judged)
+
+The owner's analysis redesign for superblocks on the hierarchical path, built as one engine
+search (`nc-analysis` `motion/predict.rs`, `analysis.predict`, off by default; module doc for
+the steps): free candidates as full-pel grid positions, a priced descent, and the owner's
+coarse walk (`LevelSearch::walk`: 9x3, a 9-wide block left/right and a row top/bottom while
+the minimum is on that edge, ties to the start, repetitive texture widened to the whole
+window) only where the result is unexpectedly bad or the descent did not settle; then the
+level-1 refinement and the full-pel window (`analysis.predict_window`).
+
+**Diagnostic** (`analysis.search_compare = 1`): both searches on every such superblock, the
+label dump's `sb/search_compare`; `tools/dev/search_compare.py run|report` (build box clip
+store, FIT/CHECK halves by family). Same-or-better = the predictive 64x64 vector's SAD + vector
+bits (sqrt(lambda) a bit) at most the hierarchical one's. FIT half, 97 clips, 60 frames, rung
+800, closed loop (the coded search is the predictive one):
+
+| rung, setting | same-or-better | same vector | 16x16 cost sum | full-pel P / H | coarse P / H | Ir (crowd_mot17_09, frame_cost) |
+|---|--:|--:|--:|--:|--:|---|
+| AV1 veryfast, default (r1, 2 steps, trigger 1.25, floor 4) | 95.4 % | 87.0 % | -0.55 % | 21.4 / 26.9 | 21 / 299 | T0 -0.69 %, T1 -1.84 %, T2 -1.79 % |
+| H.264 veryfast, default | 96.3 % | 84.7 % | -0.62 % | 16.4 / 13.9 | 19 / 155 | T0 +0.25 %, T1 -0.37 %, T2 +0.25 % |
+| H.264 medium M1 (default) | 95.9 % | 85.9 % | -0.13 % | 19.5 / 26.2 | 16 / 298 | T0 -2.30 %, T1 -3.57 %, T2 -3.13 % |
+| H.264 medium M3 (r2, 3 steps, trigger 1.0) | 96.5 % | 85.4 % | -0.13 % | 32.7 / 26.4 | 18 / 298 | T0 -0.57 %, T1 -1.53 %, T2 -0.17 % |
+| H.264 medium M4 (always walk) | 98.4 % | 95.0 % | -0.11 % | 29.2 / 26.1 | 38 / 298 | T0 -0.65 %, T1 -1.64 %, T2 +0.28 % |
+| AV1 medium M1 | 96.4 % | 89.3 % | -0.63 % | 18.4 / 26.7 | 13 / 298 | -3.00 % (one layer) |
+| AV1 medium M4 | 98.8 % | 96.6 % | -0.57 % | 29.2 / 26.6 | 36 / 298 | -0.79 % |
+
+- Misses concentrate on bodycam (92-95 % even walking always; misses +8-11 % cost) and
+  distance-4 frames (93-97 %); texture agrees best (98-100 %). Superblocks accepted straight
+  from the free candidates agree 95.5 %.
+- At H.264 veryfast there is no saving: its full-pel window is 4x3 / 2x3, so the free stage
+  and a ring cost what today's full-pel stage does; only the coarse scan (~0.6 M Ir a frame)
+  goes, and the control code costs about as much.
+- Variants that lost: a cross descent with trigger 1.5 (84-91 %), recovery by a descent
+  instead of the window (91-93 %), a descent before the first trigger on superblocks whose
+  best candidate is already unexpectedly bad (more positions, no better).
+- Owner's variants on M1 (diagnostic, H.264 medium): distance scaling (descent steps and
+  walk budget x distance up to 4, `analysis.predict_distance_scale`) 95.8 %, distance 4
+  92.2 % against 93.3 %: more steps let more distance-4 superblocks settle without walking;
+  no gain. The audit (`analysis.predict_audit`, X from 1/4, floor 1/16, doubled where the
+  hierarchical search wins over 5 % of audits by over 5 % cost, else halved; rotating
+  diagonal lattice; audited superblocks keep each block's better vector) 96.2 %: 6.5 % of
+  superblocks audited, the hierarchical search won 1.4 % of audits (bodycam 9.7 % audited,
+  2.6 % won): the share sits near its floor everywhere, since the misses are small.
+- Whole-pool real encodes (pool_ab, 171 clips, H.264 medium, same build, predict 0 vs 1):
+  M1 dJ +0.15 % [-0.28, +0.59] (bodycam -2.62 %; static +0.80, lowlight +0.80, pan +0.66;
+  worst static_meva_hospital +12.8, lowlight_pp22_004 +10.6, pool_otw_homes_00015 +8.6);
+  M4 dJ -0.23 % [-0.57, +0.11] (bodycam -2.82 %, every other class within 0.35, worst clip
+  +1.40). M1's outliers were a frame-structure flip, not vectors (measured, frame_cost on
+  static_meva_hospital, 60 frames): its untriggered superblocks reported the quarter-level
+  best SAD at their own vector, the compensable share (`motion_analysis.rs`, read by the
+  frame schedule's layer decision) fell to about zero on still scenes, and base frames went
+  from 21 to 44 of 59 (+7.7 % bytes). Fixed in ec5fcf988 (the 9x3 first window's minimum):
+  21 / 13 / 25 frames per layer as main, Ir T0 -0.58 %, T1 -1.63 %, T2 -2.51 %.
+
 ## Non-exact candidates
 
 > Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.

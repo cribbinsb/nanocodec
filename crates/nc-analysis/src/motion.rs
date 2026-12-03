@@ -60,12 +60,18 @@ use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
 mod level_search;
+mod predict;
 mod quadrant;
 mod row_search;
 mod scene_match;
 mod zero_sads;
 use level_search::LevelSearch;
 pub(crate) use level_search::search_levels;
+use predict::PositionCounts;
+pub use predict::{
+    AUDIT_FLOOR, AUDIT_RAISE_RATE, AUDIT_WIN_MARGIN, AuditState, MAX_DISTANCE_SCALE,
+    MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, PredictStage,
+};
 pub use row_search::{RowSearch, search_fetch};
 use zero_sads::JudgedSads;
 
@@ -171,6 +177,64 @@ pub struct SearchConfig {
     pub window_exit_shift: Option<LinearThreshold<WINDOW_EXIT_FEATURES>>,
     /// The zero-gate network's settings (`gate_net.rs`).
     pub gate_net: GateNetConfig,
+    /// The predictive search's settings (`predict.rs`).
+    pub predict: PredictConfig,
+    /// SAD per bit of vector cost in the predictive search's comparisons
+    /// (the square root of the frame's λ; 0: vectors are free). Set per
+    /// frame by the encoder.
+    pub mv_cost_per_bit: f32,
+}
+
+/// The predictive search's settings (`predict.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PredictConfig {
+    /// Superblocks on the hierarchical path take the predictive search
+    /// instead of HME and the full-pel window.
+    pub enabled: bool,
+    /// The descent ring radius (0..=[`MAX_PREDICT_RADIUS`]; 0: the cross
+    /// of the four nearest positions).
+    pub radius: i16,
+    /// The most descent rings (0..=[`MAX_PREDICT_STEPS`]).
+    pub steps: u8,
+    /// The trigger: the recovery runs where the 64x64 SAD per luma sample
+    /// is above this times the neighbourhood's.
+    pub trigger: f32,
+    /// The floor: a 64x64 SAD per luma sample at or below this never
+    /// triggers.
+    pub floor_per_sample: f32,
+    /// The recovery ends with the full-pel window around the walk's vector
+    /// (else a descent from it).
+    pub window: bool,
+    /// The largest factor the reference distance scales the descent's
+    /// steps and the walk's position budget by (1: no scaling); a
+    /// distance-4 frame's vectors are about four times a distance-1
+    /// frame's.
+    pub distance_scale: u32,
+    /// The frame's reference distance (set per frame by the analyzer).
+    pub distance: u32,
+    /// The audit (`predict.rs`, "Audit").
+    pub audit: AuditConfig,
+    /// Diagnostic: every superblock on the hierarchical path runs both
+    /// searches, records them in [`SbStats::compare`], and keeps the one
+    /// `enabled` names (the stream is that search's).
+    pub compare: bool,
+}
+
+impl Default for PredictConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            radius: 1,
+            steps: 2,
+            trigger: PREDICT_TRIGGER,
+            floor_per_sample: PREDICT_FLOOR_PER_SAMPLE,
+            window: true,
+            distance_scale: 1,
+            distance: 1,
+            audit: AuditConfig::default(),
+            compare: false,
+        }
+    }
 }
 
 /// Features of [`SearchConfig::zero_gate_shift`]: the source noise
@@ -197,9 +261,34 @@ impl Default for SearchConfig {
             zero_gate_shift: None,
             window_exit_shift: None,
             gate_net: GateNetConfig::default(),
+            predict: PredictConfig::default(),
+            mv_cost_per_bit: 0.0,
         }
     }
 }
+
+/// The predictive search's audit settings (`predict.rs`, "Audit").
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AuditConfig {
+    /// On audited frames a share of the superblocks also runs the
+    /// hierarchical search.
+    pub enabled: bool,
+    /// This frame is audited (a base frame; set per frame by the encoder).
+    pub frame: bool,
+    /// The share of superblocks audited on this frame (set per frame by
+    /// the analyzer from its audit state).
+    pub share: f32,
+    /// The audit lattice's phase (set per frame by the analyzer).
+    pub phase: u32,
+}
+
+/// The predictive search's default trigger: the design hand-over's medium
+/// value (fitted on the whole pool offline, a starting value).
+pub const PREDICT_TRIGGER: f32 = 1.25;
+/// The predictive search's default floor, a luma SAD per sample: the
+/// design hand-over's starting value (4 per sample), below which a match is
+/// at the level of noise and coding error at the benchmark's rates.
+pub const PREDICT_FLOOR_PER_SAMPLE: f32 = 4.0;
 
 impl SearchConfig {
     /// Whether a frame with pre-analysis `pre` runs HME level 1
@@ -230,6 +319,11 @@ impl SearchConfig {
             window_half_height: self.window_half_height.clamp(0, MAX_WINDOW_HALF_HEIGHT),
             hme_range_x: self.hme_range_x.clamp(1, HME_RANGE_X),
             hme_range_y: self.hme_range_y.clamp(0, HME_RANGE_Y),
+            predict: PredictConfig {
+                radius: self.predict.radius.clamp(0, MAX_PREDICT_RADIUS),
+                steps: self.predict.steps.min(MAX_PREDICT_STEPS),
+                ..self.predict
+            },
             ..self
         }
     }
@@ -450,6 +544,9 @@ pub enum HmeSeed {
     Temporal,
     /// Last frame's camera motion at the superblock's centre.
     Global,
+    /// The predictive search's (`predict.rs`): its free candidates and
+    /// descent, and where triggered its coarse walk.
+    Predicted,
 }
 
 /// How the quarter-level search of a superblock reached its vector: the
@@ -502,6 +599,42 @@ pub struct SbStats {
     /// The zero-gate network's inputs, where recorded
     /// ([`GateNetConfig::record_inputs`]).
     pub gate_inputs: Option<GateInputs>,
+    /// Diagnostic ([`PredictConfig::compare`]): both searches of a
+    /// superblock on the hierarchical path.
+    pub compare: Option<SearchCompare>,
+    /// Where the predictive search's audit ran on this superblock
+    /// ([`PredictConfig::audit`]): whether the hierarchical search won.
+    pub audit: Option<bool>,
+}
+
+/// Diagnostic: the predictive search (`predict.rs`) and the hierarchical
+/// search of one superblock, side by side ([`SearchConfig::compare`]).
+/// Each pair is [predictive, hierarchical]; SADs are the grid's luma SADs
+/// (even rows doubled), costs add the vector's bits at
+/// [`SearchConfig::mv_cost_per_bit`] against the neighbours' median.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SearchCompare {
+    /// Which stage gave the predictive search its result.
+    pub stage: PredictStage,
+    /// The predictive search's result is the one coded.
+    pub predicted_coded: bool,
+    /// The 64x64 vectors.
+    pub vectors: [Mv; 2],
+    /// The 64x64 SADs.
+    pub sad_64: [u32; 2],
+    /// The 64x64 costs.
+    pub cost_64: [u32; 2],
+    /// Sums over the sixteen 16x16 blocks of their best SADs.
+    pub sad_16: [u32; 2],
+    /// Sums over the sixteen 16x16 blocks of their best costs.
+    pub cost_16: [u32; 2],
+    /// 16x16 blocks with the same vector in both, cheaper (or equal) with
+    /// the predictive search, cheaper with the hierarchical.
+    pub blocks_16: [u8; 3],
+    /// Full-pel grid positions each measured.
+    pub full_positions: [u16; 2],
+    /// Quarter-level positions each measured.
+    pub coarse_positions: [u16; 2],
 }
 
 /// The motion fields of one frame.
@@ -726,6 +859,29 @@ const AT_32: usize = 80;
 const AT_64: usize = 84;
 
 impl SbBest {
+    /// The 64x64 block's best SAD.
+    fn sad_64(&self) -> u32 {
+        self.0.large[AT_64 - AT_32]
+    }
+
+    /// Every block's better of its best here and in `other` (an equal SAD
+    /// keeps this one's).
+    fn merge(&mut self, other: &SbBest) {
+        let (mine, theirs) = (&mut self.0, &other.0);
+        for (i, (sad, &their)) in mine.small.iter_mut().zip(&theirs.small).enumerate() {
+            if their < *sad {
+                *sad = their;
+                mine.tag[i] = theirs.tag[i];
+            }
+        }
+        for (i, (sad, &their)) in mine.large.iter_mut().zip(&theirs.large).enumerate() {
+            if their < *sad {
+                *sad = their;
+                mine.tag[AT_32 + i] = theirs.tag[AT_32 + i];
+            }
+        }
+    }
+
     /// Block `i`'s best vector and SAD.
     fn block(&self, i: usize) -> MotionBlock {
         MotionBlock {
@@ -761,6 +917,17 @@ impl SbBest {
     }
 }
 
+/// What [`SbSearchContext::hierarchical`] returns: the centre, the HME
+/// statistics, the per-block bests, the diagnostic's comparison and the
+/// audit's verdict.
+type HierarchicalResult = (
+    Mv,
+    Option<(HmeSads, HmeTrace)>,
+    SbBest,
+    Option<SearchCompare>,
+    Option<bool>,
+);
+
 /// Every 8x8 block of an SB counts (the SB is inside the picture).
 const ALL_VISIBLE: [u16; 64] = [u16::MAX; 64];
 
@@ -790,11 +957,16 @@ struct SbSearchContext<'a, 'b> {
     /// are gathered only for SBs that take that step (~1K instructions
     /// each otherwise spent on every SB).
     fields: &'a Fields,
+    /// 64x64 SAD per luma sample of the left, top and top-right SBs, where
+    /// searched (the predictive search's trigger).
+    neighbour_sads: [Option<f32>; 3],
+    /// Positions measured, for the diagnostic.
+    counts: PositionCounts,
 }
 
-impl<'a, 'b> SbSearchContext<'a, 'b> {
+impl<'b> SbSearchContext<'_, 'b> {
     /// The level searches of this SB (`level_search.rs`).
-    fn level_search(&self) -> LevelSearch<'a, 'b> {
+    fn level_search(&self) -> LevelSearch<'_, 'b> {
         LevelSearch {
             dsp: self.dsp,
             config: &self.inputs.config,
@@ -805,6 +977,7 @@ impl<'a, 'b> SbSearchContext<'a, 'b> {
             last_global: self.inputs.last_global,
             sb_col: self.sb_col,
             sb_row: self.sb_row,
+            counts: &self.counts,
         }
     }
 }
@@ -919,21 +1092,23 @@ impl SbSearchContext<'_, '_> {
         // whatever its SADs (with `GateCell::Noise` its worst cell is then
         // 0, so this decides only at a gate scaled to 0).
         let still = gated < gates.static_per_sample || self.all_static();
-        let (search, (centre, hme)) = if still {
-            (SbSearch::Static, (Mv::ZERO, None))
-        } else if gated < gates.one_position_per_sample {
-            (SbSearch::OnePosition, (Mv::ZERO, None))
-        } else if gated < gates.skip_hme_per_sample {
-            (SbSearch::WindowAtZero, (Mv::ZERO, None))
-        } else {
-            (SbSearch::Hierarchical, self.hme_or_seed())
-        };
-
         // A bypassed SB's blocks all keep the zero vector, at pre-analysis'
         // SADs: nothing is made or stored for them (`SbSearch::is_bypass`),
         // and a block of any size sums its 8x8 SADs, so every size's total
         // is the SB's.
-        let best = (!search.is_bypass()).then(|| self.full_pel(&src, centre));
+        let mut audit = None;
+        let (search, (centre, hme, best, compare)) = if still {
+            (SbSearch::Static, (Mv::ZERO, None, None, None))
+        } else if gated < gates.one_position_per_sample {
+            (SbSearch::OnePosition, (Mv::ZERO, None, None, None))
+        } else if gated < gates.skip_hme_per_sample {
+            let best = self.full_pel(&src, Mv::ZERO);
+            (SbSearch::WindowAtZero, (Mv::ZERO, None, Some(best), None))
+        } else {
+            let (centre, hme, best, compare, audited) = self.hierarchical(&src);
+            audit = audited;
+            (SbSearch::Hierarchical, (centre, hme, Some(best), compare))
+        };
         let (me_dist, cost_variance_8x8) = best.as_ref().map_or_else(
             || {
                 let variance = zero_sads::cost_variance_from_pre(self.inputs.pre, first, zz_sad);
@@ -951,8 +1126,99 @@ impl SbSearchContext<'_, '_> {
             me_dist,
             cost_variance_8x8,
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
+            compare,
+            audit,
         };
         (stats, centre, best)
+    }
+
+    /// The search of an SB on the hierarchical path: the predictive search
+    /// where configured (`predict.rs`), else HME and the full-pel window;
+    /// with the diagnostic on, both, side by side. Its centre, HME
+    /// statistics, per-block bests and the diagnostic's comparison.
+    fn hierarchical(&self, src: &PlaneView<'_>) -> HierarchicalResult {
+        let config = self.inputs.config;
+        let hierarchical = || {
+            let (centre, hme) = self.hme_or_seed();
+            (centre, hme, self.full_pel(src, centre))
+        };
+        // A lower spatial layer's vector stands in for the HME: nothing to
+        // predict.
+        if self.inputs.external_hme.is_some() || !(config.predict.enabled || config.predict.compare)
+        {
+            let (centre, hme, best) = hierarchical();
+            return (centre, hme, best, None, None);
+        }
+        if !config.predict.compare {
+            let (predicted, audit) = self.audited(src);
+            return (
+                predicted.centre,
+                Some(predicted.hme),
+                predicted.best,
+                None,
+                audit,
+            );
+        }
+        self.counts.take();
+        let (predicted, audit) = self.audited(src);
+        let [predicted_full, predicted_coarse] = self.counts.take();
+        let (centre, hme, best) = hierarchical();
+        let [full, coarse] = self.counts.take();
+        let predictor = self.vector_predictor();
+        let per_bit = config.mv_cost_per_bit;
+        let pair = [&predicted.best, &best];
+        let at_64 = pair.map(|b| b.block(AT_64));
+        let (sad_16, cost_16, blocks_16) = predict::compare_16x16(pair, predictor, per_bit);
+        let compare = SearchCompare {
+            stage: predicted.stage,
+            predicted_coded: config.predict.enabled,
+            vectors: at_64.map(|b| b.mv),
+            sad_64: at_64.map(|b| b.sad),
+            cost_64: at_64.map(|b| predict::priced(b.sad, b.mv, predictor, per_bit)),
+            sad_16,
+            cost_16,
+            blocks_16,
+            full_positions: [predicted_full, full],
+            coarse_positions: [predicted_coarse, coarse],
+        };
+        if config.predict.enabled {
+            (
+                predicted.centre,
+                Some(predicted.hme),
+                predicted.best,
+                Some(compare),
+                audit,
+            )
+        } else {
+            (centre, hme, best, Some(compare), None)
+        }
+    }
+
+    /// The predictive search, and where the audit picks this SB
+    /// (`predict.rs`, "Audit") the hierarchical search too, every block
+    /// keeping the better of the two; whether the hierarchical search won.
+    fn audited(&self, src: &PlaneView<'_>) -> (predict::Predicted, Option<bool>) {
+        let mut predicted = self.predicted(src);
+        if !self.audit_picks() {
+            return (predicted, None);
+        }
+        let (centre, hme) = self.hme_or_seed();
+        let full = self.full_pel(src, centre);
+        let predictor = self.vector_predictor();
+        let per_bit = self.inputs.config.mv_cost_per_bit;
+        let cost = |best: &SbBest| {
+            let block = best.block(AT_64);
+            predict::priced(block.sad, block.mv, predictor, per_bit)
+        };
+        let won = predict::audit_won(cost(&predicted.best), cost(&full));
+        predicted.best.merge(&full);
+        if won {
+            predicted.centre = centre;
+            if let Some(hme) = hme {
+                predicted.hme = hme;
+            }
+        }
+        (predicted, Some(won))
     }
 
     /// Mask of the SB's 64 8x8 blocks inside the picture (`u16::MAX`) or
@@ -976,6 +1242,7 @@ impl SbSearchContext<'_, '_> {
     /// Fold the SB's SADs at `mv` into `best`.
     fn evaluate(&self, src: &PlaneView<'_>, mv: Mv, visible: &[u16; 64], best: &mut SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+        self.counts.add_full(1);
         match self.full.sb_position(x, y, mv) {
             Some(position) => self.dsp.sad_grid_best_64x64_at(
                 src,
@@ -1002,6 +1269,7 @@ impl SbSearchContext<'_, '_> {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let positions = mvs.map(|mv| self.full.sb_position(x, y, mv));
         if let [Some(a), Some(b), Some(c), Some(d)] = positions {
+            self.counts.add_full(mvs.len());
             self.dsp.sad_grid_best_x4_at(
                 src,
                 &self.full.reference,
@@ -1166,8 +1434,23 @@ impl SbSearchContext<'_, '_> {
             count += 1;
         }
         self.evaluate_positions(src, &tried[..count], &visible, &mut best);
+        self.sub_superblock(src, centre, &visible, &mut best, &tried[..count]);
+        best
+    }
+
+    /// The searches for motion of part of the SB, around full-pel `centre`
+    /// once its own positions (the window and `tried`) are in `best`.
+    fn sub_superblock(
+        &self,
+        src: &PlaneView<'_>,
+        centre: Mv,
+        visible: &[u16; 64],
+        best: &mut SbBest,
+        tried: &[Mv],
+    ) {
+        let config = self.inputs.config;
         // Quadrants with their own motion (a mover over part of the SB).
-        self.quadrant_search(src, centre, &visible, &mut best, &tried[..count]);
+        self.quadrant_search(src, centre, visible, best, tried);
         // Mixed motion (the SB's blocks match much better on their own than
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
@@ -1185,15 +1468,14 @@ impl SbSearchContext<'_, '_> {
             for mv in mixed.into_iter().flatten() {
                 let mv = mv.clamped(FINE_LIMIT);
                 let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
-                if in_window || tried[..count].contains(&mv) || more[..extra].contains(&mv) {
+                if in_window || tried.contains(&mv) || more[..extra].contains(&mv) {
                     continue;
                 }
                 more[extra] = mv;
                 extra += 1;
             }
-            self.evaluate_positions(src, &more[..extra], &visible, &mut best);
+            self.evaluate_positions(src, &more[..extra], visible, best);
         }
-        best
     }
 }
 

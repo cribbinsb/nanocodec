@@ -28,7 +28,7 @@ use std::cell::OnceCell;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
-use crate::motion::{AggregatedField, SB, SearchConfig, SeedField};
+use crate::motion::{AggregatedField, AuditState, SB, SearchConfig, SeedField};
 use crate::motion_analysis::CompensableChange;
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
@@ -246,6 +246,9 @@ pub struct Analyzer {
     /// Reference distance the last frame's motion was measured over.
     last_distance: u32,
     search: SearchConfig,
+    /// The predictive search's audit share, learned over the stream
+    /// (`motion::AuditState`).
+    audit: AuditState,
     still: StillTracker,
     still_config: StillConfig,
     /// Detect [`FrameAnalysis::repeat`].
@@ -308,6 +311,7 @@ impl Analyzer {
             last: None,
             last_distance: 1,
             search: SearchConfig::default(),
+            audit: AuditState::default(),
             still: StillTracker::new(
                 width.div_ceil(preanalysis::BLOCK),
                 height.div_ceil(preanalysis::BLOCK),
@@ -373,7 +377,22 @@ impl Analyzer {
     /// Set how much the motion search does (default: SVT M12's search).
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
+        let (per_bit, audit_frame) = (self.search.mv_cost_per_bit, self.search.predict.audit.frame);
         self.search = config.clamped();
+        self.search.mv_cost_per_bit = per_bit;
+        self.search.predict.audit.frame = audit_frame;
+    }
+
+    /// Whether the next frame is one the predictive search audits (a base
+    /// frame: `motion::AuditConfig::frame`).
+    pub fn set_audit_frame(&mut self, audited: bool) {
+        self.search.predict.audit.frame = audited;
+    }
+
+    /// Set the motion search's price of a vector bit in SAD units
+    /// ([`SearchConfig::mv_cost_per_bit`]), the frame's own.
+    pub fn set_mv_cost_per_bit(&mut self, per_bit: f32) {
+        self.search.mv_cost_per_bit = per_bit;
     }
 
     /// Set how strict the stillness test is (default
@@ -666,6 +685,10 @@ impl Analyzer {
         let last = self.last.take();
         let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
+        // The predictive search's frame-dependent settings.
+        self.search.predict.distance = link.reference.distance;
+        self.search.predict.audit.share = self.audit.share();
+        self.search.predict.audit.phase = self.serial as u32;
         let seeds = TemporalSeeds::of(last.as_ref().filter(|_| run_motion), ratio);
         let mut row_motion = (builds_levels && has_reference)
             .then(|| self.row_motion(slot, seeds.as_ref().map(TemporalSeeds::view), noise_hint))
@@ -714,6 +737,10 @@ impl Analyzer {
                 still_counts: OnceCell::new(),
             }
         });
+        if let Some(motion) = motion.as_ref().filter(|_| self.search.predict.audit.frame) {
+            self.audit
+                .update(motion.sb.cells().iter().map(|stats| stats.audit));
+        }
         self.measure_scene_matches(motion.as_mut(), &pre, slot, cur, timer);
         let noise_measured = last.as_ref().is_some_and(|l| l.noise_measured);
         let (noise_sigma, noise_measured) = frame_noise(

@@ -169,6 +169,12 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("gated_per_sample", "<f4", [], |r, _| r
         .features
         .gated_per_sample),
+    col!(
+        "search_compare",
+        "<i4",
+        [nc_encoder::labels::SEARCH_COMPARE_COLUMNS],
+        |r, _| r.features.search_compare
+    ),
     col!("residual_energy", "<f4", [], |r, _| r
         .features
         .residual_energy),

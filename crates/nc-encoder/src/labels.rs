@@ -252,6 +252,17 @@ pub struct SuperblockFeatures {
     /// The zero-vector SAD per pixel its gates judged
     /// (`SbStats::gated_per_sample`; NaN with no motion field).
     pub gated_per_sample: f32,
+    /// Diagnostic (`analysis.search_compare`): the analysis superblock's
+    /// predictive and hierarchical searches side by side
+    /// (`nc_analysis::motion::SearchCompare`, pairs [predictive,
+    /// hierarchical]): the predictive stage, whether it was coded, the two
+    /// 64x64 vectors (x, y each), 64x64 SADs, 64x64 costs, 16x16 SAD sums,
+    /// 16x16 cost sums, the 16x16 blocks with the same vector / cheaper
+    /// predictive / cheaper hierarchical, full-pel positions, quarter-level
+    /// positions, the audit's verdict (-1 none, 0 the predictive search
+    /// held, 1 the hierarchical won); -1 in the first entry where it was
+    /// not compared.
+    pub search_compare: [i32; SEARCH_COMPARE_COLUMNS],
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
     /// Against the frame's second reference, where it carries one (0 otherwise):
@@ -929,6 +940,41 @@ pub(crate) fn shape_slot(shape: PartitionShape) -> u8 {
     SLOT_SPLIT + 1 + index as u8
 }
 
+/// Entries of [`SuperblockFeatures::search_compare`].
+pub const SEARCH_COMPARE_COLUMNS: usize = 22;
+
+/// [`SuperblockFeatures::search_compare`] of a comparison, if any.
+fn search_compare(
+    compare: Option<nc_analysis::motion::SearchCompare>,
+    audit: Option<bool>,
+) -> [i32; SEARCH_COMPARE_COLUMNS] {
+    let mut out = [0; SEARCH_COMPARE_COLUMNS];
+    out[0] = -1;
+    let Some(c) = compare else {
+        return out;
+    };
+    let pair = |p: [u32; 2]| p.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+    let [v0, v1] = c.vectors;
+    let values = [
+        [c.stage as i32, i32::from(c.predicted_coded)],
+        [i32::from(v0.x), i32::from(v0.y)],
+        [i32::from(v1.x), i32::from(v1.y)],
+        pair(c.sad_64),
+        pair(c.cost_64),
+        pair(c.sad_16),
+        pair(c.cost_16),
+        c.full_positions.map(i32::from),
+        c.coarse_positions.map(i32::from),
+    ];
+    for (slot, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let blocks = c.blocks_16.map(i32::from);
+    out[18..21].copy_from_slice(&blocks);
+    out[21] = audit.map_or(-1, i32::from);
+    out
+}
+
 /// The inputs a superblock's features read.
 pub(crate) struct FeatureInputs<'a> {
     pub source: &'a Source<'a>,
@@ -946,6 +992,7 @@ pub(crate) struct FeatureInputs<'a> {
 fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut SuperblockFeatures) {
     features.analysis_search = [-1, -1, 0, 0, 0, 0, 0, 0];
     features.gated_per_sample = f32::NAN;
+    features.search_compare = search_compare(None, None);
     let Some(motion) = inputs.motion else {
         return;
     };
@@ -969,6 +1016,7 @@ fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut Superb
                 HmeSeed::Zero => 0,
                 HmeSeed::Temporal => 1,
                 HmeSeed::Global => 2,
+                HmeSeed::Predicted => 3,
             };
             (seed, trace.quarter)
         });
@@ -995,6 +1043,7 @@ fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut Superb
         camera.y,
     ];
     features.gated_per_sample = stats.gated_per_sample;
+    features.search_compare = search_compare(stats.compare, stats.audit);
 }
 
 /// The record of superblock `sb` before it is coded (cost and time unset).

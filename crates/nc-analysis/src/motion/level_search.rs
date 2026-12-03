@@ -9,6 +9,7 @@
 use nc_common::PlaneView;
 use nc_dsp::Dsp;
 
+use super::predict::PositionCounts;
 use super::{
     HALF_BLOCK, HME_BLOCK, HME_LIMIT, HME_RANGE_X, HME_RANGE_Y, HME_ROW_POSITIONS, HME_SCALE,
     HmeSads, HmeSeed, HmeTrace, L1_RANGE_X, L1_RANGE_Y, L1_REGION_HEIGHT, L1_REGION_WIDTH,
@@ -33,6 +34,70 @@ pub(super) struct LevelSearch<'a, 'b> {
     pub(super) last_global: GlobalMotion,
     pub(super) sb_col: usize,
     pub(super) sb_row: usize,
+    /// The diagnostic's position counts (`predict.rs`).
+    pub(super) counts: &'a PositionCounts,
+}
+
+/// The coarse walk's first window: x in -4..=4, y in -1..=1 quarter
+/// samples around its start (the owner's 9x3; `coarse_walk.py` on the
+/// whole pool: the wide answer lies inside it on about 95 % of
+/// superblocks).
+const WALK_HALF_WIDTH: i16 = 4;
+const WALK_HALF_HEIGHT: i16 = 1;
+/// Positions of the first window.
+const WALK_FIRST: usize = (2 * WALK_HALF_WIDTH as usize + 1) * (2 * WALK_HALF_HEIGHT as usize + 1);
+/// A left or right extension of the walk: a whole first window's width.
+const WALK_BLOCK_WIDTH: i16 = 2 * WALK_HALF_WIDTH + 1;
+/// Repetitive texture: a second minimum of the first window, at least
+/// [`TEXTURE_MIN_DISTANCE`] positions from the first, within 1/2^this of
+/// it (at least one SAD unit). Hypothesis of the design hand-over (texture
+/// leads the walk away ~60 % of the time on the whole pool, and its first
+/// windows have near-equal minima); measured by the diagnostic.
+const TEXTURE_TOLERANCE_SHIFT: u32 = 5;
+const TEXTURE_MIN_DISTANCE: i16 = 2;
+
+/// The coarse walk's result (`LevelSearch::walk`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Walk {
+    /// The best quarter-level vector, in quarter samples.
+    pub(super) quarter: Mv,
+    /// Its SAD and the zero vector's (even rows of the 16x16 quarter block).
+    pub(super) sad: u32,
+    pub(super) zero: u32,
+    /// The first window looked like repetitive texture and the whole
+    /// coarse window was searched instead of walking.
+    pub(super) widened: bool,
+}
+
+/// The walk's best so far: the smallest SAD, then the nearest to the start
+/// (city-block), then the first measured.
+#[derive(Debug, Clone, Copy)]
+struct WalkBest {
+    sad: u32,
+    distance: u32,
+    offset: Mv,
+}
+
+impl WalkBest {
+    fn offer(&mut self, sad: u32, offset: Mv) {
+        let distance = offset.l1_distance(Mv::ZERO);
+        if (sad, distance) < (self.sad, self.distance) {
+            *self = Self {
+                sad,
+                distance,
+                offset,
+            };
+        }
+    }
+}
+
+/// The rectangle of offsets the walk has measured, inclusive.
+#[derive(Debug, Clone, Copy)]
+struct Region {
+    x0: i16,
+    x1: i16,
+    y0: i16,
+    y1: i16,
 }
 
 impl LevelSearch<'_, '_> {
@@ -42,15 +107,7 @@ impl LevelSearch<'_, '_> {
     /// quarter-level vector.
     pub(super) fn hme(&self) -> (Mv, HmeSads, HmeTrace) {
         let q = self.quarter;
-        // A superblock overhanging the picture edge would match its padding
-        // too; the HME block slides back inside the picture instead (it
-        // then also covers part of the neighbouring SB, which moves alike).
-        let inside =
-            |sb: usize, extent: usize| (sb * HME_BLOCK).min(extent.saturating_sub(HME_BLOCK));
-        let (x, y) = (
-            inside(self.sb_col, q.cur.width()) as isize,
-            inside(self.sb_row, q.cur.height()) as isize,
-        );
+        let (x, y) = self.quarter_origin();
         let src = q.source(x, y, HME_BLOCK);
         let (seed, centre, cost, zero) = self.hme_centre(&src, x, y);
         let config = self.config;
@@ -75,6 +132,7 @@ impl LevelSearch<'_, '_> {
                 row,
                 bound,
             );
+            self.counts.add_coarse(row.len());
             let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
             if row_min < bound {
                 let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
@@ -114,7 +172,7 @@ impl LevelSearch<'_, '_> {
     /// here (`SearchConfig::hme_level1`) because without it about half of the
     /// 8x8 blocks of a synthetic (-60, 30) translation missed their exact
     /// vector.
-    fn hme_level1(&self, quarter: Mv) -> Mv {
+    pub(super) fn hme_level1(&self, quarter: Mv) -> Mv {
         let h = self.half;
         let (x, y) = (
             (self.sb_col * HALF_BLOCK) as isize,
@@ -174,6 +232,183 @@ impl LevelSearch<'_, '_> {
         best.1.scaled(2)
     }
 
+    /// The quarter-level block's top-left sample. A superblock overhanging
+    /// the picture edge would match its padding too; the block slides back
+    /// inside the picture instead (it then also covers part of the
+    /// neighbouring SB, which moves alike).
+    fn quarter_origin(&self) -> (isize, isize) {
+        let q = self.quarter;
+        let inside =
+            |sb: usize, extent: usize| (sb * HME_BLOCK).min(extent.saturating_sub(HME_BLOCK));
+        (
+            inside(self.sb_col, q.cur.width()) as isize,
+            inside(self.sb_row, q.cur.height()) as isize,
+        )
+    }
+
+    /// The quarter-level SADs at the vectors `mvs` (quarter samples, held
+    /// within [`HME_LIMIT`]).
+    pub(super) fn quarter_sads<const N: usize>(&self, mvs: [Mv; N]) -> [u32; N] {
+        let q = self.quarter;
+        let (x, y) = self.quarter_origin();
+        let src = q.source(x, y, HME_BLOCK);
+        self.counts.add_coarse(N);
+        mvs.map(|mv| {
+            let mut sad = [0u32; 1];
+            let position = q.position(x, y, mv.clamped(HME_LIMIT));
+            self.dsp
+                .sad_scan_16x16_even_rows_at(&src, &q.reference, position, &mut sad);
+            sad[0]
+        })
+    }
+
+    /// The zero vector's quarter-level SAD and the smallest over the walk's
+    /// first window around `start` (quarter samples): the quarter-level
+    /// statistics ([`HmeSads`]) of a superblock the predictive search did
+    /// not walk, measured over a window as the hierarchical search's are,
+    /// so the frame's compensable share (`motion_analysis.rs`) keeps its
+    /// meaning.
+    pub(super) fn first_window_sads(&self, start: Mv) -> (u32, u32) {
+        let q = self.quarter;
+        let (x, y) = self.quarter_origin();
+        let src = q.source(x, y, HME_BLOCK);
+        let start = start.clamped(HME_LIMIT - WALK_HALF_WIDTH);
+        let [zero] = self.quarter_sads([Mv::ZERO]);
+        let mut row = [0u32; 2 * WALK_HALF_WIDTH as usize + 1];
+        let mut best = zero;
+        for dy in -WALK_HALF_HEIGHT..=WALK_HALF_HEIGHT {
+            let left = Mv::new(start.x - WALK_HALF_WIDTH, start.y + dy);
+            let position = q.position(x, y, left);
+            self.dsp
+                .sad_scan_bounded_16x16_at(&src, &q.reference, position, &mut row, best);
+            best = row.iter().copied().fold(best, u32::min);
+        }
+        self.counts.add_coarse(WALK_FIRST);
+        (zero, best)
+    }
+
+    /// The owner's coarse walk from quarter-level vector `start`: the 9x3
+    /// first window, then, while its best is on the measured region's edge,
+    /// a whole window's width of columns on that side (left, right) and a
+    /// row on that side (top, bottom), until the best is inside, the reach
+    /// ([`HME_LIMIT`]) is met or the hierarchical window's position count
+    /// is spent (`budget_scale` times it). A first window with a second, distant near-equal minimum
+    /// (repetitive texture, where the walk is led away) searches the
+    /// hierarchical window around `start` instead. Ties go to the vector
+    /// nearest `start`: no raster-order bias toward the top left.
+    pub(super) fn walk(&self, start: Mv, budget_scale: usize) -> Walk {
+        let q = self.quarter;
+        let (x, y) = self.quarter_origin();
+        let src = q.source(x, y, HME_BLOCK);
+        let start = Mv::new(
+            start
+                .x
+                .clamp(-HME_LIMIT + WALK_HALF_WIDTH, HME_LIMIT - WALK_HALF_WIDTH),
+            start
+                .y
+                .clamp(-HME_LIMIT + WALK_HALF_HEIGHT, HME_LIMIT - WALK_HALF_HEIGHT),
+        );
+        let reach = Region {
+            x0: -HME_LIMIT - start.x,
+            x1: HME_LIMIT - start.x,
+            y0: -HME_LIMIT - start.y,
+            y1: HME_LIMIT - start.y,
+        };
+        let [zero] = self.quarter_sads([Mv::ZERO]);
+        // The first window in full: the texture test reads every SAD.
+        let mut first =
+            [[0u32; 2 * WALK_HALF_WIDTH as usize + 1]; 2 * WALK_HALF_HEIGHT as usize + 1];
+        let mut best = WalkBest {
+            sad: u32::MAX,
+            distance: u32::MAX,
+            offset: Mv::ZERO,
+        };
+        for (iy, row) in first.iter_mut().enumerate() {
+            let dy = iy as i16 - WALK_HALF_HEIGHT;
+            let left = Mv::new(start.x - WALK_HALF_WIDTH, start.y + dy);
+            self.dsp
+                .sad_scan_16x16_even_rows_at(&src, &q.reference, q.position(x, y, left), row);
+            for (ix, &sad) in row.iter().enumerate() {
+                best.offer(sad, Mv::new(ix as i16 - WALK_HALF_WIDTH, dy));
+            }
+        }
+        self.counts.add_coarse(WALK_FIRST);
+        let region = Region {
+            x0: -WALK_HALF_WIDTH,
+            x1: WALK_HALF_WIDTH,
+            y0: -WALK_HALF_HEIGHT,
+            y1: WALK_HALF_HEIGHT,
+        };
+        let widened = repeated_minimum(&first, best);
+        let (range_x, range_y) = (self.config.hme_range_x, self.config.hme_range_y);
+        let scan = |region: Region, best: &mut WalkBest| {
+            self.scan_region(&src, (x, y), start, region, best)
+        };
+        if widened {
+            let whole = Region {
+                x0: (-range_x).max(reach.x0).min(region.x0),
+                x1: range_x.min(reach.x1).max(region.x1),
+                y0: (-range_y).max(reach.y0).min(region.y0),
+                y1: range_y.min(reach.y1).max(region.y1),
+            };
+            for part in whole.around(region) {
+                scan(part, &mut best);
+            }
+        } else {
+            let budget = (2 * range_x as usize + 1) * (2 * range_y as usize + 1) * budget_scale;
+            grow(region, reach, budget, &mut best, scan);
+        }
+        Walk {
+            quarter: Mv::new(start.x + best.offset.x, start.y + best.offset.y),
+            sad: best.sad,
+            zero,
+            widened,
+        }
+    }
+
+    /// Offer every position of `region` (offsets from `start`) to `best`,
+    /// one bounded scan per row (in parts of at most a hierarchical row);
+    /// the positions measured.
+    fn scan_region(
+        &self,
+        src: &PlaneView<'_>,
+        (x, y): (isize, isize),
+        start: Mv,
+        region: Region,
+        best: &mut WalkBest,
+    ) -> usize {
+        let q = self.quarter;
+        let mut row = [0u32; HME_ROW_POSITIONS];
+        let mut positions = 0;
+        for dy in region.y0..=region.y1 {
+            let mut dx = region.x0;
+            while dx <= region.x1 {
+                let n = ((region.x1 - dx + 1) as usize).min(HME_ROW_POSITIONS);
+                let out = &mut row[..n];
+                // One above the best: an equal SAD is measured exactly, so
+                // the tie rule sees it.
+                let bound = best.sad.saturating_add(1);
+                let left = Mv::new(start.x + dx, start.y + dy);
+                self.dsp.sad_scan_bounded_16x16_at(
+                    src,
+                    &q.reference,
+                    q.position(x, y, left),
+                    out,
+                    bound,
+                );
+                for (i, &sad) in out.iter().enumerate() {
+                    if sad < bound {
+                        best.offer(sad, Mv::new(dx + i as i16, dy));
+                    }
+                }
+                positions += n;
+                dx += n as i16;
+            }
+        }
+        self.counts.add_coarse(positions);
+        positions
+    }
+
     /// The HME window centre: zero, or a seed candidate if it matches better
     /// (which, and its quarter-resolution vector), its SAD and the zero
     /// vector's.
@@ -206,6 +441,7 @@ impl LevelSearch<'_, '_> {
             let mut sad = [0u32; 1];
             self.dsp
                 .sad_scan_16x16_even_rows_at(src, &q.reference, q.position(x, y, mv), &mut sad);
+            self.counts.add_coarse(1);
             if tried == 0 {
                 zero = sad[0];
             }
@@ -216,6 +452,125 @@ impl LevelSearch<'_, '_> {
         }
         (best.2, best.1, best.0, zero)
     }
+}
+
+impl Region {
+    /// The parts of `self` outside `inner` (which it contains): the rows
+    /// above and below it, then the columns left and right of it.
+    fn around(self, inner: Region) -> impl Iterator<Item = Region> {
+        [
+            Region {
+                y1: inner.y0 - 1,
+                ..self
+            },
+            Region {
+                y0: inner.y1 + 1,
+                ..self
+            },
+            Region {
+                x1: inner.x0 - 1,
+                y0: inner.y0,
+                y1: inner.y1,
+                ..self
+            },
+            Region {
+                x0: inner.x1 + 1,
+                y0: inner.y0,
+                y1: inner.y1,
+                ..self
+            },
+        ]
+        .into_iter()
+        .filter(|r| r.x0 <= r.x1 && r.y0 <= r.y1)
+    }
+}
+
+/// The owner's grow rule from the measured `region` (offsets inside
+/// `reach`): while `best` lies on its edge, a whole first window's width
+/// of columns on that side (left, right) and a row on that side (top,
+/// bottom), each measured by `scan`, until `best` is inside, the reach is
+/// met or `budget` positions are spent.
+fn grow(
+    mut region: Region,
+    reach: Region,
+    budget: usize,
+    best: &mut WalkBest,
+    mut scan: impl FnMut(Region, &mut WalkBest) -> usize,
+) {
+    let mut positions = WALK_FIRST;
+    while positions < budget {
+        let at = best.offset;
+        let mut grew = false;
+        if at.x == region.x0 && region.x0 > reach.x0 {
+            let x0 = (region.x0 - WALK_BLOCK_WIDTH).max(reach.x0);
+            positions += scan(
+                Region {
+                    x0,
+                    x1: region.x0 - 1,
+                    ..region
+                },
+                best,
+            );
+            region.x0 = x0;
+            grew = true;
+        } else if at.x == region.x1 && region.x1 < reach.x1 {
+            let x1 = (region.x1 + WALK_BLOCK_WIDTH).min(reach.x1);
+            positions += scan(
+                Region {
+                    x0: region.x1 + 1,
+                    x1,
+                    ..region
+                },
+                best,
+            );
+            region.x1 = x1;
+            grew = true;
+        }
+        if at.y == region.y0 && region.y0 > reach.y0 {
+            let y0 = region.y0 - 1;
+            positions += scan(
+                Region {
+                    y0,
+                    y1: y0,
+                    ..region
+                },
+                best,
+            );
+            region.y0 = y0;
+            grew = true;
+        } else if at.y == region.y1 && region.y1 < reach.y1 {
+            let y1 = region.y1 + 1;
+            positions += scan(
+                Region {
+                    y0: y1,
+                    y1,
+                    ..region
+                },
+                best,
+            );
+            region.y1 = y1;
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+}
+
+/// Whether the walk's first window has a second minimum within the texture
+/// tolerance of `best`, at least [`TEXTURE_MIN_DISTANCE`] positions from it
+/// (Chebyshev): the surface of repetitive texture.
+fn repeated_minimum<const W: usize, const H: usize>(first: &[[u32; W]; H], best: WalkBest) -> bool {
+    let tolerance = (best.sad >> TEXTURE_TOLERANCE_SHIFT).max(1);
+    first.iter().enumerate().any(|(iy, row)| {
+        row.iter().enumerate().any(|(ix, &sad)| {
+            let offset = Mv::new(ix as i16 - WALK_HALF_WIDTH, iy as i16 - WALK_HALF_HEIGHT);
+            let apart = (offset.x - best.offset.x)
+                .abs()
+                .max((offset.y - best.offset.y).abs());
+            apart >= TEXTURE_MIN_DISTANCE && sad <= best.sad.saturating_add(tolerance)
+        })
+    })
 }
 
 /// The level searches alone over a `size` (luma) frame whose levels are
@@ -234,6 +589,7 @@ pub(crate) fn search_levels(
     let quarter = Level::from_plane(current.quarter(), reference.quarter());
     let half = Level::from_plane(current.half(), reference.half());
     let mut vectors = Grid::filled(width.div_ceil(SB), height.div_ceil(SB), Mv::ZERO);
+    let counts = PositionCounts::default();
     for (sb_col, sb_row) in vectors.positions() {
         if is_still(sb_col, sb_row) {
             continue;
@@ -248,6 +604,7 @@ pub(crate) fn search_levels(
             last_global: GlobalMotion::NONE,
             sb_col,
             sb_row,
+            counts: &counts,
         };
         *vectors.get_mut(sb_col, sb_row) = search.hme().0;
     }

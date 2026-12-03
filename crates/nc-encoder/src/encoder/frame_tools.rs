@@ -206,6 +206,10 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
         }
+        // The predictive search prices vectors in SAD units: the square
+        // root of the frame's squared-error λ; it audits base frames.
+        analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
+        analyzer.set_audit_frame(role == FrameRole::Base && !key);
         analyzer.set_scene_matches(self.reads_scene_blocks(index, planned, key));
     }
 

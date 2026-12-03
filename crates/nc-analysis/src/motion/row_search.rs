@@ -6,8 +6,9 @@
 use nc_common::{SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
+use super::predict::PositionCounts;
 use super::{
-    Fields, Level, MotionFields, MotionInputs, SB, SbSearchContext, SbStats, level1_enabled,
+    BLOCK, Fields, Level, MotionFields, MotionInputs, SB, SbSearchContext, SbStats, level1_enabled,
 };
 use crate::grid::Grid;
 use crate::mv::Mv;
@@ -22,6 +23,9 @@ pub struct RowSearch {
     fields: Fields,
     sb_stats: Grid<SbStats>,
     hme: Grid<Mv>,
+    /// Each searched SB's 64x64 SAD per luma sample (`None`: bypassed),
+    /// the predictive search's neighbourhood.
+    sad_per_sample: Grid<Option<f32>>,
     level1: bool,
     /// The next SB row to search.
     next_row: usize,
@@ -37,6 +41,7 @@ impl RowSearch {
             fields: Fields::new(width, height),
             sb_stats: Grid::filled(sb_cols, sb_rows, SbStats::default()),
             hme: Grid::filled(sb_cols, sb_rows, Mv::ZERO),
+            sad_per_sample: Grid::filled(sb_cols, sb_rows, None),
             level1,
             next_row: 0,
         }
@@ -68,6 +73,8 @@ impl RowSearch {
                 sb_col,
                 sb_row,
                 neighbours: self.fields.neighbour_vectors(sb_col, sb_row),
+                neighbour_sads: neighbours_of(&self.sad_per_sample, sb_col, sb_row),
+                counts: PositionCounts::default(),
                 fields: &self.fields,
                 temporal: inputs.last_32x32.map_or([None; 4], |f| {
                     [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
@@ -78,6 +85,9 @@ impl RowSearch {
                 }),
             };
             let (stats, centre, grid_best) = sb.run();
+            let samples = (sb.visible_blocks() * BLOCK * BLOCK).max(1) as f32;
+            *self.sad_per_sample.get_mut(sb_col, sb_row) =
+                (!stats.search.is_bypass()).then(|| stats.me_dist[3] as f32 / samples);
             if sb_col + 1 < sb_cols {
                 full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
             }
@@ -106,6 +116,13 @@ impl RowSearch {
             aggregated,
         }
     }
+}
+
+/// The values of `grid` at the left, top and top-right SBs of (`sb_col`,
+/// `sb_row`), where present.
+fn neighbours_of(grid: &Grid<Option<f32>>, sb_col: usize, sb_row: usize) -> [Option<f32>; 3] {
+    let (c, r) = (sb_col as isize, sb_row as isize);
+    [(c - 1, r), (c, r - 1), (c + 1, r - 1)].map(|(nc, nr)| grid.try_get(nc, nr).copied().flatten())
 }
 
 /// Search every SB of the frame, fetching each SB row's current luma
