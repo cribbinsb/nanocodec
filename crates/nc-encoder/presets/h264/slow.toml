@@ -57,3 +57,12 @@ nonbase.decision.subpel_half_only = 0
 nonbase.analysis.window_half_width = 4
 nonbase.decision.intra_gate_variance = 16
 nonbase.h264.inter_zero_luma_scale = 1
+# Analysis on the reconstruction stays off from here to the slow end (monotone: on
+# from veryfast to medium, `DEFAULT_PARAMS`): at slower the local screen of 2026-12-03
+# (recon on against source analysis, 16 clips, stage 1, futile) read dJ +0.57 %, dCPU
+# -2.74 % by time (3-pair check: time -2.89 %, instructions -0.37 %), score +0.54
+# [-0.34, +1.80] at k 0.012; `external_nyc_crowd_720p` dJ +8.6 %. Slow was not screened: it
+# takes slower's side of the switch.
+# On the remediation list: docs/handoff/static-detect.md (the static share on crowd
+# clips).
+analysis.recon_reference = 0

@@ -1137,6 +1137,20 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("key.h264.trellis_intra_lambda_ratio", 0.4),
     ("key.h264.deblock_alpha_offset", -2.0),
     ("key.h264.deblock_beta_offset", -2.0),
+    // Analysis on the reconstruction (owner, 2026-12-02: the one analysis
+    // path; a replacement of source analysis, not a lever): no source ring
+    // and no input copy, the scene's change read source against source at
+    // the half level (`nc_analysis::scene_change`). Against source analysis,
+    // local screen of 2026-12-03 (build f77f1a83b, timed on the PC, the
+    // day's draw; the tool gave no verdict because time and instruction
+    // counts disagree, so both readings are given): veryfast, 62 clips, dJ
+    // -0.42 %, dCPU -7.03 % by time (6-pair check: time -11.83 %,
+    // instructions -1.37 %), score -2.87 [-3.71, -2.18]; medium, 63 clips,
+    // dJ -0.03 %, dCPU -4.08 % by time (check: time -4.44 %, instructions
+    // +0.28 %), score -0.92 [-1.50, -0.35]. Faster and fast lie between the
+    // two (monotone ladder; not screened). Slow and slower pin it off:
+    // slower loses quality (presets/h264/slower.toml).
+    ("analysis.recon_reference", 1.0),
 ];
 
 /// Writes the syntax of macroblock `(col, row)` as `coded` and records its

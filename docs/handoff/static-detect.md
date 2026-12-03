@@ -584,12 +584,22 @@ required)": time and instructions disagree, time always the better.
 | medium | 63 | -0.03 % | -4.08 % | -0.92 [-1.50, -0.35] | -4.44 % / +0.28 % |
 | slower | 16 (futile at stage 1) | +0.57 % | -2.74 % | +0.54 [-0.34, +1.80] | -2.89 % / -0.37 % (3 pairs) |
 
-Why the timed encodes are 3-12 % faster than their instruction counts with recon on is NOT
-MEASURED (the recon path keeps no source ring and copies no input frame;
-`tools/dev/concurrency_counters.py` is the tool that would show memory stalls). By the
-procedure this case goes to the paid both-chip screen (owner's go needed). The coordinator
-has the verdicts and decides the switch. Slower loses quality: LOOK
-`external_nyc_crowd_720p` dJ +8.6 %.
+**Decided and done (coordinator, 2026-12-03 03:00): no paid screen; each rung judged under
+both CPU readings.** H.264 veryfast, faster, fast and medium analyse on the reconstruction
+(`analysis.recon_reference` 1 in H.264's `DEFAULT_PARAMS`; slow and slower pinned 0 with the
+slower figures: remediation list, the crowd clips below). `preset_identity` against
+174319cec: exactly those four rungs change (36 of 387 streams); H.264 landing conformance
+61 / 61, static_recovery and the codec's tests pass.
+
+**Why time and instructions disagree, measured** (`tools/dev/concurrency_counters.py`, the
+PC, core 4, one encode at a time, 6 interleaved rounds, H.264 veryfast, 150 frames,
+`quick:crowd_mot17_09`, `pan_jaad_0117`, `lowlight_pp22_004`, build f77f1a83b;
+`scratch/recon-hevc/counters-c1.json`; another agent's fast loop ran on other cores). Per
+frame, recon on against source analysis: instructions +1.58 %, user cycles -3.37 %, L2
+demand misses -3.21 %, L2 prefetches hitting L3 -6.24 %, L2 prefetches missing L3 -10.92 %,
+CPU seconds (user + system) -6.83 %, wall -11.58 %. CPU seconds fall about twice as far as
+user cycles: part of the saving is outside user-space cycles; not broken down, and not
+measured on the Jetson.
 
 **The LOOK clips: one reader, the static share.** Rate-log readers, main aaf8776c0 (its recon
 path) / f77f1a83b, 60 frames (`scratch/recon-hevc/readers/ab.py`, a scratch script over
@@ -614,8 +624,8 @@ cancels), static where that is within T. `fit_gate.py --decision scene` needs a 
 in the cell table to fit it; crowd and lowlight clips belong in the record.
 
 Next, in order:
-1. the coordinator's decision on the H.264 switch (above); the same screen for HEVC faster /
-   medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
+1. the crowd clips (item 2) first, then the same screen and rule (both CPU readings, not
+   worse under either) for HEVC faster / medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
    and +1.8 % instructions), then VVC, VP9 (veryfast uses the even-row level: unmeasured),
    AV2;
 2. the static rule on crowd and lowlight content (above), since slower rungs pay it in
