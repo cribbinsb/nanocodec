@@ -1614,6 +1614,21 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
   callgrind scraper (2026-12-02: a private MS-SSIM window scorer that sampled every 8th
   frame steered key-policy decisions with wrong numbers). A need no tool covers is added to
   the tool (with a test and a line here), not scripted beside it. The tools:
+  - **What the encoder holds on the heap, and where it is allocated:**
+    `tools/dev/heap_census.py` (valgrind dhat on the benchmark's CBR encode, one run per
+    `--config CODEC@PRESET[:nv12][,name=value...]`): every allocation site whose blocks are
+    64 kB or more, with its stack (file:line), block size, live and total block counts,
+    lifetime as a share of the run and bytes at exit, and `FULL-RES` on blocks the size of a
+    plane of the clip's own size (a size match; the stack says what the buffer is). `--remote`
+    builds the worktree's encoder on the build box with line tables and runs there. It is the
+    heap half of the no-retained-input proof (docs/handoff/zero-copy-input.md, "Proof").
+
+    ```sh
+    python3 tools/dev/heap_census.py run --clip quick:crowd_mot17_09 --frames 8 --rung 800 \
+        --config h264@veryfast --config av1@medium,spatial.layers=2 --config vp9@fast:nv12 \
+        --remote --expect-minutes 14 --out remote-out/heap-census
+    python3 tools/dev/heap_census.py report remote-out/heap-census [--config vp9@fast] [--min-kb 64]
+    ```
   - **Per-frame / per-layer instruction counts and attribution:**
     `tools/dev/frame_cost.py` (callgrind, one dump per frame at the encoder's
     `frame_boundary::frame_done`; the frame's type and layer from the rate log's

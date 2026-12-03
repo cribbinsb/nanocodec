@@ -302,6 +302,18 @@ What shows that no input is kept, and what each part does and does not show.
   L1T3, AV1 with a source scaler and with two spatial layers, and the look-ahead held.
 - **Outside the account:** the codec backends' own buffers (mode grids, syntax stores, filter
   scratch). They are covered by the heap census below, not by a test.
+- **The heap census** (`tools/dev/heap_census.py`, valgrind dhat; docs/PROCEDURES.md "Measure
+  speed"): every allocation site of the whole process whose blocks are 64 kB or more, with
+  its call stack, block size, count and lifetime, and a `FULL-RES` mark on blocks the size
+  of a plane of the clip's own size. It covers the backends and anything the account
+  missed; a full-resolution copy of the input would be a marked site whose stack is not a
+  reconstruction's. Run it after a change to what an encoder holds:
+
+      python3 tools/dev/heap_census.py run --clip quick:crowd_mot17_09 --frames 8 --rung 800 \
+          --config h264@veryfast --config hevc@faster --config av1@medium --config vp9@fast \
+          --config av2@fast --config vvc@fast --config av1@medium,spatial.layers=2 \
+          --config h264@veryfast:nv12 --remote --expect-minutes 14 --out remote-out/heap-census
+      python3 tools/dev/heap_census.py report remote-out/heap-census [--config av1@medium]
 
 ## Step 2b2.3 (engine)
 
