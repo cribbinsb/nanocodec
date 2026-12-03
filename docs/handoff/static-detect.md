@@ -1089,6 +1089,8 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
 | `nc-encoder/src/encoder/controls.rs:last_scene` | Scene | the whole view, for a caller's diagnostics and the tests. |
 | `nc-encoder/src/encoder/frame_end.rs:finish_coded_frame_feedback` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/encoder/frame_end.rs:record_label_cells` | Residual | each cell's zero-vector SAD against the reference. |
+| `nc-encoder/src/encoder/frame_end.rs:record_label_cells` | Scene | how long each cell's source has been still. |
 | `nc-encoder/src/encoder/frame_end.rs:record_motion_evidence` | Residual | each superblock's search path and gate evidence. |
 | `nc-encoder/src/encoder/frame_schedule.rs:decide_structure` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/frame_schedule.rs:motion_signal` | Scene | how did the camera and the picture move, and how much of the picture is static, still, or noise that no motion removes? |
@@ -1116,6 +1118,8 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/static_trial.rs:analysis_zero_sad` | Residual | the node's summed zero-vector SAD. |
 | `nc-encoder/src/fine_floor.rs:opens` | Residual | how did the search treat this superblock? |
 | `nc-encoder/src/key_oracle.rs:of` | Residual | each block's best match against the reference. |
+| `nc-encoder/src/labels.rs:analysis_search` | Residual | how the search treated the superblock, and its HME vectors. |
+| `nc-encoder/src/labels.rs:analysis_search` | Scene | the camera's motion at the superblock. |
 | `nc-encoder/src/labels.rs:grid_statistics` | Residual | each block's best vector and match SAD (label dump). |
 | `nc-encoder/src/labels.rs:grid_statistics` | Residual | the block's best vector and match SAD (label dump). |
 | `nc-encoder/src/labels.rs:grid_statistics` | Residual | the block's zero-vector SAD (label dump). |
