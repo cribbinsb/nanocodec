@@ -576,9 +576,7 @@ def yield_to_landing() -> None:
     """Wait between clips while a landing candidate waits for the shared GPU scorer
     (`pool_ab.py --priority landing`): research yields the GPU to landing checks."""
     import pool_ab
-    while any(t.name.startswith(pool_ab.PRIORITIES["landing"] + "-")
-              and pool_ab.pid_alive(int(t.name.rsplit("-", 1)[1]))
-              for t in (pool_ab.QUEUE.iterdir() if pool_ab.QUEUE.exists() else [])):
+    while any(t.startswith(pool_ab.PRIORITIES["landing"] + "-") for t in pool_ab.live_tickets()):
         time.sleep(10)
 
 

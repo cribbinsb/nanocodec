@@ -50,11 +50,13 @@ against the 16 clips of its local screen, rank r +0.99, mean dJ +1.29 % here and
 from __future__ import annotations
 
 import argparse
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -367,12 +369,12 @@ class ScorerTurn:
         self.lock = None
 
     def live(self) -> list[str]:
-        return sorted(t.name for t in QUEUE.iterdir()
-                      if t.name[0].isdigit() and pid_alive(int(t.name.rsplit("-", 1)[1])))
+        return live_tickets()
 
     def __enter__(self) -> "ScorerTurn":
         import fcntl
         self.ticket.touch()
+        OWN_TICKETS.add(self.ticket)
         said = False
         while True:
             live = self.live()
@@ -396,8 +398,49 @@ class ScorerTurn:
 
     def __exit__(self, *_) -> None:
         self.ticket.unlink(missing_ok=True)
+        OWN_TICKETS.discard(self.ticket)
         if self.lock:
             self.lock.close()
+
+
+#: This process's tickets in the queue: removed at exit and on a kill (`drop_own_tickets`).
+OWN_TICKETS: set[Path] = set()
+
+
+def drop_own_tickets(*_) -> None:
+    for ticket in list(OWN_TICKETS):
+        ticket.unlink(missing_ok=True)
+
+
+def exit_on_signal(signum: int, _frame) -> None:
+    """A kill (SIGTERM, a closed terminal) removes this process's tickets at once: the chunks'
+    threads may sit in a scoring pass for minutes, which a normal exit would wait for."""
+    drop_own_tickets()
+    os._exit(128 + signum)
+
+
+def live_tickets() -> list[str]:
+    """The queue's tickets whose process still runs, in queue order; a dead process's ticket
+    (killed, or ended past its cleanup) is removed here, at every read (2026-12-03: dead
+    tickets were counted as runs waiting, and removed by hand three times in one evening)."""
+    live = []
+    for ticket in (QUEUE.iterdir() if QUEUE.exists() else []):
+        if not ticket.name[0].isdigit():
+            continue
+        if ticket_owner_alive(int(ticket.name.rsplit("-", 1)[1])):
+            live.append(ticket.name)
+        else:
+            ticket.unlink(missing_ok=True)
+    return sorted(live)
+
+
+def ticket_owner_alive(pid: int, proc: Path = Path("/proc")) -> bool:
+    """Whether `pid` runs and is a Python process (a ticket's owner); a reused PID of
+    another program does not keep a dead ticket."""
+    try:
+        return b"python" in (proc / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return False
 
 
 def pid_alive(pid: int) -> bool:
@@ -588,6 +631,9 @@ def run(a) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    atexit.register(drop_own_tickets)
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, exit_on_signal)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run", help="code, score and judge a change over the whole pool")

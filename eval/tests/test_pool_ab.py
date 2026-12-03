@@ -155,3 +155,23 @@ def test_the_judge_names_every_clip_without_a_figure_and_gives_no_table(
     assert not out["complete"] and set(out["missing"]) == {"y", "z"}
     pool_ab.judge(tmp_path, [], allow_partial=True)
     assert capsys.readouterr().out.startswith("PARTIAL")
+
+
+def test_a_dead_processs_ticket_is_removed_when_the_queue_is_read(tmp_path, monkeypatch):
+    """2026-12-03: killed runs' tickets stayed and counted as runs waiting."""
+    monkeypatch.setattr(pool_ab, "QUEUE", tmp_path)
+    alive, dead = os.getpid(), 2 ** 22 + 12345
+    (tmp_path / f"0-1.000000-{dead}").touch()
+    (tmp_path / f"1-2.000000-{alive}").touch()
+    (tmp_path / ".slot0").touch()
+    assert pool_ab.live_tickets() == [f"1-2.000000-{alive}"]
+    assert not (tmp_path / f"0-1.000000-{dead}").exists() and (tmp_path / ".slot0").exists()
+
+
+def test_a_killed_run_drops_its_own_tickets(tmp_path, monkeypatch):
+    monkeypatch.setattr(pool_ab, "QUEUE", tmp_path)
+    turn = pool_ab.ScorerTurn("research", turns=1)
+    with turn:
+        assert turn.ticket.exists()
+        pool_ab.drop_own_tickets()  # what the SIGTERM/SIGHUP handler and atexit do
+        assert not turn.ticket.exists()
