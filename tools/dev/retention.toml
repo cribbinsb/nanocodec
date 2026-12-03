@@ -501,6 +501,14 @@ regen = "made on demand"
 evicted_by = ["chart_refresh"]
 
 [[keep]]
+path = "cache/preset-identity"
+class = "cache"
+reader = "tools/dev/preset_identity.py (preset_identity_cache.CACHE_DIR): stream hashes keyed by content, one JSON per binary sha256; uploaded to the build box with --data and fetched back"
+regen = "re-encode: ~200 s of build-box time per binary for a full run"
+evicted_by = ["preset_identity"]
+cap_gb = 0.1  # ~45 KB a binary; the tool keeps the newest 300 files (preset_identity_cache.prune)
+
+[[keep]]
 path = "work/cpu-ab"
 class = "cache"
 reader = "aws_cpu_ab.py WORK (builds by commit, cut clips, runs; a run's cut clips go at its end (aws_cpu_ab.ClipLeases); capped, pruned by its tool: aws_cpu_ab.prune, least recently used clips first)"

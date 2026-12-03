@@ -23,6 +23,11 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   Default and every shipped preset (three clips, CBR at two rates, fixed QP).
   Build OLD_BIN from the same rebased head as NEW_BIN minus your change:
   a base from before a rebase shows other landings as false differences.
+  Stream hashes are cached by content (binary bytes, arguments, clip bytes read,
+  environment, CPU; `~/nanocodec-data/cache/preset-identity`, failures never
+  stored), so a landed base is encoded once; `--changed-only` checks only the
+  codecs the commits' diff reaches (the landing conformance's crate-graph plan;
+  clean stamped builds only); `--no-cache` encodes everything.
 - **Shared first** (CLAUDE.md): a unification that moves a codec onto the
   shared mechanism or default is adopted at equal or slightly worse J (L3
   within about +0.3 %, no guard tripped); say so in the commit.
