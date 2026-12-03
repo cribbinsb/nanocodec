@@ -68,6 +68,8 @@ V012_STATIC_STEP = 0.15
 SCENE_STATIC = 0.5
 #: Today's and v0.12.0's rules as points of their forms.
 NAMED_POINTS = (("main", "scene", SCENE_STATIC), ("v0.12.0 floor", "recon/step", V012_STATIC_STEP))
+#: Loss budgets of the front (fractions of the oracle's RD cost).
+FRONT_BUDGETS = (0.0003, 0.001, 0.003, 0.01)
 FORMS = ("scene", "recon", "recon/step", "recon-ref/step", "recon/noise", "refined")
 
 
@@ -117,7 +119,9 @@ def clip_blocks(record: dict, oracle: dict, family: str) -> Blocks:
         f = rows_of[frame]
         step = float(record["frame_step"][f])
         lam = float(record["frame_lambda"][f])
-        sigma = max(LUMA_PER_LEVEL_SIGMA * float(record["frame_noise_sigma"][f]), MIN_SIGMA)
+        # NaN where the record has no noise estimate (a backfilled dataset).
+        sigma = np.fmax(LUMA_PER_LEVEL_SIGMA * float(record["frame_noise_sigma"][f]), MIN_SIGMA)
+        sigma = np.nan if np.isnan(record["frame_noise_sigma"][f]) else sigma
         sad_lambda = np.sqrt(lam)
         pred = oracle["candidates"][k, :, :, MEDIAN]
         zero = within[k, :, :, ZERO, 0].astype(np.float64)
@@ -130,7 +134,9 @@ def clip_blocks(record: dict, oracle: dict, family: str) -> Blocks:
         zero_good = loss <= TOLERANCE_BITS * sad_lambda
         refined = ref_mse <= REFINED_SLACK * UNIFORM_ERROR * step * step
         change = zero / BLOCK_SAMPLES
-        beyond_ref = np.maximum(change - MEAN_ABS_PER_RMS * np.sqrt(ref_mse), 0.0)
+        # Not clamped at 0: a block whose change is below its reference's own error
+        # ranks below one that only matches it.
+        beyond_ref = change - MEAN_ABS_PER_RMS * np.sqrt(ref_mse)
         scores = {
             "scene": oracle["gated"][k].astype(np.float64),
             "recon": change,
@@ -154,15 +160,15 @@ def operating_point(blocks: list[Blocks], form: str, loss_budget: float) -> floa
     loss = np.concatenate([b.loss for b in blocks])
     total = sum(b.oracle.sum() for b in blocks)
     order = np.argsort(score, kind="stable")
+    ranked = score[order]
     cumulative = np.cumsum(loss[order]) / total
-    ok = np.nonzero(cumulative <= loss_budget)[0]
+    # A threshold calls a whole run of tied scores: only a run's last block can end it.
+    run_end = np.append(ranked[1:] != ranked[:-1], True) & np.isfinite(ranked)
+    ok = np.nonzero(run_end & (cumulative <= loss_budget))[0]
     if ok.size == 0:
-        return 0.0
-    last = ok[-1]
-    finite = score[order][: last + 1]
-    finite = finite[np.isfinite(finite)]
+        return float(ranked[0]) if ranked.size else 0.0
     # Called static is score < threshold: the threshold sits just above the last block.
-    return float(np.nextafter(finite[-1], np.inf)) if finite.size else 0.0
+    return float(np.nextafter(ranked[ok[-1]], np.inf))
 
 
 def metrics(blocks: list[Blocks], form: str, threshold: float) -> dict[str, float]:
@@ -196,7 +202,7 @@ def auc(blocks: list[Blocks], form: str, truth: str) -> float:
 def groups(blocks: list[Blocks], key: str) -> dict[str, list[Blocks]]:
     out: dict[str, list[Blocks]] = {}
     for b in blocks:
-        out.setdefault(str(getattr(b, key)), []).append(b)
+        out.setdefault(str(getattr(b, key)) or "(none)", []).append(b)
     return dict(sorted(out.items()))
 
 
@@ -209,7 +215,20 @@ def report(blocks: list[Blocks], seed: str, loss_budget: float) -> list[str]:
     lines = [f"gate forms: {len(blocks)} clip sets ({len(halves['FIT'])} FIT, "
              f"{len(halves['CHECK'])} CHECK), loss budget {100 * loss_budget:.3f} % of the "
              f"oracle's RD cost on FIT; figures on CHECK"]
+    available = [f for f in FORMS if not all(np.isnan(b.scores[f]).all() for b in blocks)]
+    lines.append("\nfront (CHECK: % of blocks called static / % RD loss, threshold fitted on FIT "
+                 "at each budget):")
+    lines.append("  budget   " + "".join(f"{f:>18s}" for f in available))
+    for budget in FRONT_BUDGETS:
+        cells = []
+        for form in available:
+            m = metrics(halves["CHECK"], form, operating_point(halves["FIT"], form, budget))
+            cells.append(f"{100 * m['called']:8.1f} / {m['loss_pct']:6.3f}")
+        lines.append(f"  {100 * budget:6.2f} % " + "".join(f"{c:>18s}" for c in cells))
     for form in FORMS:
+        if form not in available:
+            lines.append(f"\n{form}: not available (no input recorded)")
+            continue
         t = operating_point(halves["FIT"], form, loss_budget)
         pooled = metrics(halves["CHECK"], form, t)
         lines.append(f"\n{form}: threshold {t:.4g}  CHECK: called {100 * pooled['called']:.1f} %"

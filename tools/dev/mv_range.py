@@ -9,6 +9,7 @@ superblock of the graded dev pool. Evidence for the analysis redesign; it decide
     python3 tools/dev/mv_range.py oracle DIR --clip-dir DIR [--every 4] [--device cuda]
     python3 tools/dev/mv_range.py report DIR [--json OUT]
     python3 tools/dev/mv_range.py gate DIR [DIR ...] [--loss-budget 0.001] [--seed S]
+    python3 tools/dev/mv_range.py backfill DIR --skip-records DIR --clip-dir DIR --out DIR
 
 Why (owner, 2026-12-03): "please have your 'offline model' collect stats on required MV search
 range; the bigger picture will be to improve the analysis code".
@@ -42,6 +43,12 @@ the left, top and top-right neighbours' vectors and their median, and today's ve
 best SAD within radius r (0, 1, 2, 4, 8, 16, 32, 64, 128, the larger of the two directions)
 around each candidate. Per 64x64 superblock: the best vector and SAD, and the SAD at zero and
 at today's HME vector. A window is cut at the window's edge, never past it.
+
+`backfill` gives a dataset recorded before the normaliser columns (mv-oracle-2026-12-03, H.264
+medium rung 800) those columns in a new directory, without coding again: each block's coded
+SSE and variance from its reconstruction and the clip, and each frame's step and λ from the
+H.264 skip records of the same build, rung and frames (the frame's area-weighted mean QP; the
+H.264 step 0.625 x 2^(QP/6)); the noise sigma is not known there (NaN). The oracle is linked.
 
 `report` tabulates them, pooled and per content class. `gate` reads one or more datasets
 (rungs, codecs) and judges the static / zero-vector gate's candidate forms as classifiers
@@ -404,6 +411,44 @@ def report(a) -> dict:
     return mv_range_report.report(load_oracles(a.directory), a)
 
 
+#: H.264's quantiser step at QP 0 and QP per step doubling (H.264 Table 8-14 rounded).
+H264_STEP_AT_QP0, H264_QP_PER_DOUBLING = 0.625, 6.0
+
+
+def backfill(a) -> None:
+    for part in (RECORDS, ORACLE):
+        (a.out / part).mkdir(parents=True, exist_ok=True)
+    for path in sorted((a.directory / ORACLE).glob("*.oracle.npz")):
+        name = path.name[:-len(".oracle.npz")]
+        target = a.out / RECORDS / f"{name}.npz"
+        skip = a.skip_records / f"h264-{name}-medium-shipped-800.npz"
+        if target.exists() or not skip.exists():
+            print(f"{name}: {'kept' if target.exists() else 'no skip record'}", flush=True)
+            continue
+        rec = dict(np.load(a.directory / RECORDS / f"{name}.npz", allow_pickle=True))
+        w, h, frames = int(rec["width"]), int(rec["height"]), int(rec["frames"])
+        with np.load(skip) as z:
+            weight = z["area"].astype(np.float64)
+            per_frame = [(z["frame"] == f) for f in range(frames)]
+            qp = np.array([np.average(z["qp"][m], weights=weight[m]) if m.any() else np.nan
+                           for m in per_frame])
+            lam = np.array([np.average(z["lambda"][m], weights=weight[m]) if m.any()
+                            else np.nan for m in per_frame])
+        rec_frames = rec["frame_index"].astype(int)
+        source = read_frames(a.clip_dir / f"{name}.yuv.zst", w, h, frames)
+        recon = read_frames(a.directory / RECON / f"{name}.recon.yuv.zst", w, h, frames)
+        coded_sse, variance = block_stats(source, recon)
+        rec.update(frame_quantizer=qp[rec_frames],
+                   frame_step=H264_STEP_AT_QP0 * 2 ** (qp[rec_frames] / H264_QP_PER_DOUBLING),
+                   frame_lambda=lam[rec_frames], frame_noise_sigma=np.full(rec_frames.size, np.nan),
+                   mb_coded_sse=coded_sse, mb_variance=variance, codec="h264", rung=800)
+        np.savez_compressed(target, **rec)
+        link = a.out / ORACLE / path.name
+        if not link.exists():
+            link.symlink_to(path.resolve())
+        print(f"{name}: backfilled", flush=True)
+
+
 def gate(a) -> None:
     from nceval import devclips, gate_forms
     families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
@@ -447,8 +492,14 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--loss-budget", type=float, default=0.001,
                    help="RD cost the FIT threshold may lose, a fraction of the oracle's")
     g.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
+    b = sub.add_parser("backfill", help="the normaliser columns for an older dataset")
+    b.add_argument("directory", type=Path)
+    b.add_argument("--skip-records", type=Path, required=True)
+    b.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
+    b.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
-    {"record": record, "oracle": oracle, "report": report, "gate": gate}[a.command](a)
+    {"record": record, "oracle": oracle, "report": report, "gate": gate,
+     "backfill": backfill}[a.command](a)
 
 
 if __name__ == "__main__":
