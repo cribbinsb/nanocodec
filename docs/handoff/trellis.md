@@ -1,5 +1,10 @@
 # Trellis quantisation (RDOQ)
 
+> Removed 2026-12-03 (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+> `h264.split_refine_mv16`, `h264.inter_intra_dc_only`, `h264.subpel_skip_lambda`,
+> `h264.skip_pred_sad` (`skip_pred.rs`), `h264.trellis_i16x16` and
+> `h264.deblock_beta_offset_qp_from`. Mentions below are history.
+
 Owner: the trellis agent (2026-11-09). Worktree `~/nanocodec-data/worktrees/trellis`,
 branch `trellis`, build dir `~/nanocodec-data/targets/trellis`.
 

@@ -20,7 +20,6 @@ use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
 use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
-use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_skip_run};
 use crate::{H264Params, deblock};
 use core::cell::Cell;
@@ -184,7 +183,6 @@ impl CodecBackend for H264Backend {
             alt_residual: None,
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
-            neighbour_sads: NeighbourSads::default(),
             mb_pred: None,
             final_pred: None,
             screened_intra: None,
@@ -316,12 +314,7 @@ impl CodecBackend for H264Backend {
     /// below 10 per sample gains H.264 nothing measurable on the quick clips
     /// and costs 6 M instructions/frame.
     fn subpel_skip_variance(&self) -> f32 {
-        let fixed = self.tuning.subpel_skip_variance;
-        if self.tuning.subpel_skip_lambda > 0.0 {
-            fixed.min(self.tuning.subpel_skip_lambda * self.rd_lambda)
-        } else {
-            fixed
-        }
+        self.tuning.subpel_skip_variance
     }
 
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
@@ -427,14 +420,12 @@ impl CodecBackend for H264Backend {
         Some(self.quantizers.inter_zero_limits())
     }
 
-    /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
-    /// it records each coded macroblock's SAD, which a run's members,
-    /// never coded one by one, would leave out. One skip symbol per
+    /// Skip runs, except under random decisions: one skip symbol per
     /// macroblock (CABAC `mb_skip_flag` with the neighbours' contexts,
     /// §9.3.3.1.1.1; CAVLC `mb_skip_run`, §7.3.4) is what makes a run
     /// cheaper to write than its members.
     fn codes_skip_runs(&self) -> bool {
-        self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
+        self.random.is_none()
     }
 
     fn code_skip_run(&mut self, start: &Block, count: usize) {
@@ -576,10 +567,6 @@ impl CodecBackend for H264Backend {
         self.sub_vectors = None;
         self.static_skip = None;
         self.screened_intra = None;
-        if self.tuning.skip_pred_sad > 0.0 {
-            self.neighbour_sads
-                .reset(self.params.mb_cols, self.params.mb_rows);
-        }
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(
@@ -614,7 +601,7 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
-        let mut deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
+        let mut deblock = self.tuning.deblock_control(plan.frame_type);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
             deblock = random.deblock_control();

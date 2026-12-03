@@ -21,9 +21,9 @@ use nc_common::{Picture, Source};
 use nc_encoder::{Block, BlockDecision, Mv, PredictionMode, QuantParams};
 
 /// The registered trellis controls (`nc_encoder::QuantParams`,
-/// `h264.trellis_i16x16`, `h264.trellis_i8x8`) and the search's buffers. Inter macroblocks' luma,
-/// optionally their chroma AC and intra macroblocks' AC; the DC blocks and
-/// `Intra_4x4` macroblocks keep the plain quantiser.
+/// `h264.trellis_i8x8`) and the search's buffers. Inter macroblocks' luma,
+/// optionally their chroma AC and `Intra_8x8` macroblocks' AC; the DC blocks,
+/// `Intra_16x16` and `Intra_4x4` macroblocks keep the plain quantiser.
 #[derive(Debug)]
 pub(super) struct H264Trellis {
     /// The engine's trellis controls; the chroma AC scale applies before
@@ -75,8 +75,7 @@ impl H264Trellis {
     pub(super) fn covers(&self, kind: ResidualKind, slice: SliceKind, tuning: &H264Params) -> bool {
         let kind_covered = match kind {
             ResidualKind::Inter | ResidualKind::Inter8x8 => true,
-            ResidualKind::Intra16x16 => tuning.trellis_i16x16 >= 0.5,
-            ResidualKind::Intra4x4 => false,
+            ResidualKind::Intra16x16 | ResidualKind::Intra4x4 => false,
             ResidualKind::Intra8x8 => tuning.trellis_i8x8 >= 0.5,
         };
         kind_covered && self.serves(slice) && self.settings.covers(slice == SliceKind::I)

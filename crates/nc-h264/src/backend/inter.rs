@@ -83,7 +83,6 @@ impl H264Backend {
             predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
         }
         let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
-        let zero16 = self.screen_luma((x, y), zero16, self.quantizers.inter_zero_luma_limit());
         self.choose_predicted_inter(
             (source, reference),
             (x, y),
@@ -94,8 +93,7 @@ impl H264Backend {
     }
 
     /// [`Self::choose_inter`] once the 16x16 prediction at `mv` is in
-    /// `pred` and its residual skips (screened, [`Self::screen_luma`]) are
-    /// `zero16`.
+    /// `pred` and its residual skips are `zero16`.
     fn choose_predicted_inter(
         &mut self,
         (source, reference): (&Source<'_>, &Picture),
@@ -139,7 +137,6 @@ impl H264Backend {
                     self.tuning.split_gate_satd
                 },
                 refine_steps: self.tuning.split_refine_steps.round() as usize,
-                refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
                 range: self.params.mv_range(),
             },
         );
@@ -190,7 +187,6 @@ impl H264Backend {
         let predicted = self.predicted_vectors(block);
         let zero =
             inter_residual_skip_views(&self.dsp, source, pos, (&luma, &chroma), &self.quantizers);
-        let zero = self.screen_luma(pos, zero, self.quantizers.inter_zero_luma_limit());
         // The exact-ranking cache holds this whole-sample prediction at
         // best: the reference blocks themselves.
         self.exact_luma.set(None);

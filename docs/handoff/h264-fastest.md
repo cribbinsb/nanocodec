@@ -1,5 +1,10 @@
 # H.264 Fastest: the speed point below Faster (H.264 Veryfast agent, 2026-11-11)
 
+> Removed 2026-12-03 (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+> `h264.split_refine_mv16`, `h264.inter_intra_dc_only`, `h264.subpel_skip_lambda`,
+> `h264.skip_pred_sad` (`skip_pred.rs`), `h264.trellis_i16x16` and
+> `h264.deblock_beta_offset_qp_from`. Mentions below are history.
+
 Goal (coordinator, a lower-priority bonus): an H.264 preset that takes x264
 `ultrafast` off the BD-vs-speed Pareto front: at least 200 fps on the Jetson
 and 550 fps on x86 (ultrafast: 190.5 / 525.8) at BD-J at most +30% against

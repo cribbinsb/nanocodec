@@ -19,7 +19,6 @@ use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
 use crate::references::ReferenceTracker;
-use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
 use nc_common::{BitWriter, Picture, Source};
@@ -102,40 +101,13 @@ nc_encoder::param_group! {
         /// motion-compensated SATDs per quadrant.
         split_refine_steps: 2.0, [0.0, 2.0],
             "split search refinement steps per quadrant (rounded): 2 half+quarter sample, 1 quarter only, 0 none; lower is faster",
-        /// Off by default since candidate C (with `analysis.window_half_width`
-        /// 3 and `analysis.mixed_motion` 0, see `DEFAULT_PARAMS`): crowd P
-        /// frames 43.89M -> 42.71M instructions; capped TRAIN BD +0.67% PSNR /
-        /// +0.49% VMAF-NEG, VAL +0.36% / +0.28%.
-        split_refine_mv16: 0.0, [0.0, 1.0],
-            "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
         /// A speed lever (H.264 Veryfast): 0 codes every inter macroblock as
         /// `P_L0_16x16` (or `P_Skip`), with no split search and no 8x8
         /// motion vectors gathered for it.
         partition_search: 1.0, [0.0, 1.0],
             "1 searches 16x8/8x16/8x8 partitions above the split gate; 0 codes every inter macroblock as 16x16: faster",
-        /// A speed lever (H.264 Veryfast): intra macroblocks of P slices
-        /// predict `Intra_16x16` and chroma from DC only (`Intra_4x4` keeps
-        /// its own gate), sparing three luma and six chroma SATDs per trial.
-        inter_intra_dc_only: 0.0, [0.0, 1.0],
-            "1 tries only the DC Intra_16x16 and chroma modes for intra macroblocks in P slices: faster, coarser intra in P frames",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
-        /// A fixed variance gate skips refinement on the same blocks at every
-        /// QP, but at fine quantisers (small λ) the residual a sub-sample
-        /// vector removes is worth far more bits: on grainy high-rate crowd
-        /// content (crowd_pp22_027, QP 25) the fixed gate costs ~16% rate at
-        /// equal PSNR. Positive values cap the gate at this multiple of λ
-        /// per sample, so refinement widens at high rates only. It acts only
-        /// where the bilinear ranking refines its winner (Faster, Veryfast;
-        /// the exact ranking of Fast and up has no such gate). 0.4 binds below
-        /// about QP 30 (λ < 60), under most of the benchmark ladder; rate-scaling
-        /// audit 2026-11-28 (5 clips, 150 f, CBR): Faster -11.5 % / Veryfast
-        /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
-        /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
-        /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        subpel_skip_lambda: 0.0, [0.0, 1.0],
-            "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
         /// libaom's bilinear sub-pixel variance, which mis-ranks fractional
@@ -166,23 +138,11 @@ nc_encoder::param_group! {
             "drop all inter luma below this macroblock cost: higher drops more",
         eliminate_chroma_ac: 3.915_538, [0.0, 10.0],
             "drop inter chroma AC costing less: higher drops more",
-        /// Static macroblocks (pre-analysis, noise-aware) are offered
-        /// The neighbour screen of the zero-residual luma test (`skip_pred.rs`)
-        /// on the 16x16 inter test of a coded macroblock: its luma passes or
-        /// fails as a whole beside its neighbours' SADs. Not on the skip
-        /// test, which is the engine's.
-        skip_pred_sad: 0.0, [0.0, 8.0],
-            "above 0 passes or fails a macroblock's luma residual as a whole when its 16x16 SAD is well below or above its left/top/top-right neighbours' (the 4x4 zero test decides the rest): higher decides more blocks that way (0: off)",
         /// Rate-distortion pruning of inter luma residuals (`residual_rd`):
         /// sparse luma quadrants are kept only when the squared error they
         /// remove exceeds this multiple of λ times their CABAC bits.
         residual_rd_lambda: 0.0, [0.0, 4.0],
             "sparse inter luma quadrants kept only if their squared-error gain exceeds this many lambda per CABAC bit (0: off): higher drops more",
-        /// With `quant.trellis` on, also trellis-quantise `I_16x16`
-        /// macroblocks (luma AC; with `quant.trellis_chroma` > 0 their
-        /// chroma AC), in key frames only when `quant.trellis_key` is 1.
-        trellis_i16x16: 0.0, [0.0, 1.0],
-            "1 also trellis-quantises I_16x16 macroblocks' luma AC (and chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
         /// Coded inter luma uses the 8x8 transform (`inter_residual_kind`);
         /// this also codes it with 4x4 transforms and keeps the one with the
         /// lower squared error plus λ times its CABAC bits.
@@ -267,14 +227,6 @@ nc_encoder::param_group! {
             "slice_alpha_c0_offset_div2 (§7.4.3): higher treats more edges as blocking and allows larger corrections (more filtering)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
             "slice_beta_offset_div2 (§7.4.3): higher filters edges with more texture across them (more filtering)",
-        /// Where `deblock_beta_offset` applies: only on slices coded at
-        /// this QP or coarser (0: every slice). A positive beta offset
-        /// clears specks a skip carries on flat background, which show at
-        /// coarse QP; at finer QP it filters real texture (31 clips, CBR
-        /// ladder: beta +2 gained at the lowest rung, lost above it;
-        /// docs/analysis/trailing-dots-2026-11-30.md).
-        deblock_beta_offset_qp_from: 0.0, [0.0, 51.0],
-            "with deblock_beta_offset, the slice QP from which it applies (0: every slice): higher limits the offset to coarser, low-rate slices",
         /// A speed lever (H.264 Veryfast): CAVLC slice data
         /// (`entropy_coding_mode_flag` 0, `cavlc.rs`) instead of CABAC. Mode
         /// decision and the rate-distortion tools keep pricing with the
@@ -439,8 +391,6 @@ pub struct H264Backend {
     static_skip: Option<(usize, usize)>,
     /// The prediction of a skip candidate (`CodecBackend::predict_at`).
     static_pred: Box<Prediction>,
-    /// The frame's 16x16 luma SADs for `h264.skip_pred_sad`.
-    neighbour_sads: NeighbourSads,
     /// The prediction buffer of the macroblock being coded, reused: every
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
@@ -785,12 +735,9 @@ macroblock_settings!(
     split_gate_lambda,
     split_uniform_qpel,
     split_refine_steps,
-    split_refine_mv16,
     intra4x4_gate_satd,
     intra8x8_gate_satd,
-    inter_intra_dc_only,
     subpel_skip_variance,
-    subpel_skip_lambda,
     residual_rd_lambda,
     inter_zero_luma_scale,
     inter_zero_chroma_scale,
@@ -816,17 +763,12 @@ impl H264Params {
     }
 
     /// The slice deblocking control of a `frame_type` frame.
-    fn deblock_control(&self, frame_type: FrameType, qp: u8) -> DeblockControl {
-        let beta_applies = f32::from(qp) >= self.deblock_beta_offset_qp_from.round();
+    fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
         match frame_type {
             FrameType::Inter if self.deblock_inter < 0.5 => DeblockControl::OFF,
             _ => DeblockControl {
                 alpha_offset_div2: self.deblock_alpha_offset.round() as i8,
-                beta_offset_div2: if beta_applies {
-                    self.deblock_beta_offset.round() as i8
-                } else {
-                    0
-                },
+                beta_offset_div2: self.deblock_beta_offset.round() as i8,
                 ..DeblockControl::DEFAULT
             },
         }
@@ -969,7 +911,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Split search without the uniform-vector exit: whole-sample
     // quadrant vectors that agree with the 16x16 one still hide the
     // sub-sample motion differences fine texture has. Fixed QP (with
-    // split_refine_mv16, draw fixedqp-2026-11-14) -0.7% J. Adoption
+    // split_refine_mv16, since removed; draw fixedqp-2026-11-14) -0.7% J. Adoption
     // screen (k 0.1, dCPU +2.4% Jetson cycles, day's pool draw): L1 J
     // +0.08% [-0.24, +0.43] n 24, L2 -0.29% [-0.46, -0.13] n 48,
     // L3 (600 f, single-point) J -1.29% [-2.04, -0.51] n 27, BETTER, no
@@ -1266,38 +1208,6 @@ mod weight_tests {
         assert!(!trellis.covers(ResidualKind::Intra8x8, SliceKind::I, &plain));
         overrides.set("quant.trellis_key", 0.0);
         assert!(H264Trellis::from_params(&QuantParams::from_overrides(&overrides)).is_none());
-    }
-
-    #[test]
-    fn the_beta_offset_applies_from_its_qp() {
-        let mut params = ParamOverrides::default();
-        params.set("h264.deblock_beta_offset", 2.0);
-        params.set("h264.deblock_beta_offset_qp_from", 36.0);
-        let tuning = H264Params::from_overrides(&params);
-        assert_eq!(
-            tuning
-                .deblock_control(FrameType::Inter, 35)
-                .beta_offset_div2,
-            0
-        );
-        assert_eq!(
-            tuning
-                .deblock_control(FrameType::Inter, 36)
-                .beta_offset_div2,
-            2
-        );
-        assert_eq!(
-            tuning.deblock_control(FrameType::Key, 40).beta_offset_div2,
-            2
-        );
-        params.set("h264.deblock_beta_offset_qp_from", 0.0);
-        let everywhere = H264Params::from_overrides(&params);
-        assert_eq!(
-            everywhere
-                .deblock_control(FrameType::Inter, 20)
-                .beta_offset_div2,
-            2
-        );
     }
 
     #[test]

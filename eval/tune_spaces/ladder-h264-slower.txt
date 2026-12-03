@@ -10,7 +10,6 @@ refs.second 0 1 int
 refs.second_hold 0 10
 refs.second_hold_rearm 0 1 int
 h264.split_gate_lambda 0.2 0.8
-h264.split_refine_mv16 0 1 int
 h264.subpel_skip_variance 4 24
 decision.subpel_walk 1 2 int
 decision.codec_subpel_seed_lambdas 0 0.1

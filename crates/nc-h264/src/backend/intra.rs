@@ -9,14 +9,13 @@ use crate::cabac::SliceKind;
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
-    ALL_QUADRANTS, IntraModes, IntraNxnLevels, Prediction, Residual, ResidualKind, ResidualSkip,
+    IntraModes, IntraNxnLevels, Prediction, Residual, ResidualKind, ResidualSkip,
     intra_nxn_residual, predict_intra, reconstruct_macroblock,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
 use crate::predict::ChromaMode;
 use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::luma_sse;
-use crate::skip_pred::LumaScreen;
 use crate::syntax::CodedMb;
 use nc_common::{Picture, Source};
 use nc_encoder::{Block, IntraGate, Mv};
@@ -78,38 +77,6 @@ fn restore_luma(picture: &mut Picture, (x, y): (usize, usize), luma: &[u8; MB_SI
 }
 
 impl H264Backend {
-    /// `zero` with its luma verdict replaced by the neighbour screen's where
-    /// the screen is sure (`h264.skip_pred_sad`), its SAD recorded for the
-    /// macroblocks after it; `zero` unchanged when the screen is off.
-    pub(super) fn screen_luma(
-        &mut self,
-        (x, y): (usize, usize),
-        zero: ResidualSkip,
-        bound: u32,
-    ) -> ResidualSkip {
-        let strength = self.tuning.skip_pred_sad;
-        if strength <= 0.0 {
-            return zero;
-        }
-        let pos = (x / MB_SIZE, y / MB_SIZE);
-        let verdict = self
-            .neighbour_sads
-            .screen(pos, zero.luma_sad, bound, strength);
-        self.neighbour_sads.record(pos, zero.luma_sad);
-        match verdict {
-            LumaScreen::Pass => ResidualSkip {
-                luma: true,
-                luma_quadrants: ALL_QUADRANTS,
-                ..zero
-            },
-            LumaScreen::Fail => ResidualSkip {
-                luma: false,
-                ..zero
-            },
-            LumaScreen::Unsure => zero,
-        }
-    }
-
     /// The intra prediction of macroblock `(col, row)`: the best
     /// `Intra_16x16` and chroma modes, and `Intra_8x8` or `Intra_4x4` if
     /// they beat them. Trying `I_NxN` reconstructs its luma into `recon` as
@@ -123,8 +90,7 @@ impl H264Backend {
         pred: &mut Prediction,
     ) -> (MbChoice, f32) {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
-        let dc_only = self.slice == SliceKind::P && self.tuning.inter_intra_dc_only >= 0.5;
-        let modes = predict_intra(&self.dsp, source, recon, (x, y), pred, dc_only);
+        let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
         // I_NxN is only searched where Intra_16x16 predicts poorly (the
         // shared intra gate, one per block size): a smooth macroblock gains nothing from per-block directions. Quick

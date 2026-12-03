@@ -43,10 +43,6 @@ pub struct SplitSearch {
     pub gate_satd: f32,
     /// How many of [`REFINE_STEPS`] refine each quadrant's vector.
     pub refine_steps: usize,
-    /// Refine a quadrant whose best candidate is the 16x16 vector. That
-    /// vector was already refined by the engine for the whole macroblock,
-    /// so skipping saves the search where the quadrant agrees with it.
-    pub refine_mv16: bool,
     /// The vectors the stream's level allows: a quadrant never takes one
     /// past it.
     pub range: MvRange,
@@ -223,7 +219,9 @@ pub fn choose_partition(
             .map(|mv| (mv, cost_of(&mut costs, &[q], mv)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .expect("two candidates");
-        let steps = if best.0 == mv16 && !search.refine_mv16 {
+        // The 16x16 vector was already refined by the engine for the whole
+        // macroblock: a quadrant that agrees with it is not searched again.
+        let steps = if best.0 == mv16 {
             0
         } else {
             search.refine_steps.min(REFINE_STEPS.len())
