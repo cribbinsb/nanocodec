@@ -677,6 +677,9 @@ unsafe fn scan_short(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize
     }
 }
 
+/// Candidates one sliding step measures: a `vmpsadbw` lane's eight offsets.
+const SLIDING_GROUP: usize = 8;
+
 /// Scan eight adjacent 16x16 candidates at once over rows 0, 2, ..., 14.
 ///
 /// Four sliding four-byte SADs build the full row cost, as in SVT-AV1
@@ -700,12 +703,16 @@ unsafe fn scan_sliding<const ICL: bool, const BOUNDED: bool>(
 ) {
     // SAFETY: the caller covers every whole group and tail and enables the ISA.
     unsafe {
-        // Short edge windows leave too much of the sliding scan unused.
-        if out.len() < 16 {
+        // A window shorter than one group leaves part of the sliding scan
+        // unused. One whole group (the half-resolution refinement's eight
+        // positions) is already half the short path's SAD instructions:
+        // 16 sliding `vmpsadbw` and one reduction against 32 `vpsadbw` and
+        // eight reductions.
+        if out.len() < SLIDING_GROUP {
             scan_short(src, src_stride, rf, ref_stride, out);
             return;
         }
-        let (groups, tail) = out.as_chunks_mut::<8>();
+        let (groups, tail) = out.as_chunks_mut::<SLIDING_GROUP>();
         let mut source = [_mm256_setzero_si256(); 8];
         for (row, reg) in source.iter_mut().enumerate() {
             let samples = _mm_loadu_si128(src.as_ptr().add(2 * row * src_stride).cast());
@@ -719,7 +726,9 @@ unsafe fn scan_sliding<const ICL: bool, const BOUNDED: bool>(
                 // byte of candidate 7. The right load covers bytes 7..23;
                 // shifting drops byte 7 and the zero byte is unused.
                 let references = {
-                    let p = rf.as_ptr().add(2 * row * ref_stride + 8 * group);
+                    let p = rf
+                        .as_ptr()
+                        .add(2 * row * ref_stride + SLIDING_GROUP * group);
                     if ICL {
                         let window = _mm256_maskz_loadu_epi8((1 << 23) - 1, p.cast());
                         _mm256_permutevar8x32_epi32(
@@ -764,7 +773,7 @@ unsafe fn scan_sliding<const ICL: bool, const BOUNDED: bool>(
         if let [last] = tail {
             // Common odd windows end in one position. Reuse the source
             // samples already resident in registers for the full groups.
-            let start = rf.as_ptr().add(groups.len() * 8);
+            let start = rf.as_ptr().add(groups.len() * SLIDING_GROUP);
             let mut sums = [_mm_setzero_si128(); 2];
             for (pair, src_rows) in source.as_chunks::<2>().0.iter().enumerate() {
                 for (row, &samples) in src_rows.iter().enumerate() {
@@ -780,7 +789,13 @@ unsafe fn scan_sliding<const ICL: bool, const BOUNDED: bool>(
             *last =
                 _mm_cvtsi128_si32(_mm_add_epi32(total, _mm_shuffle_epi32::<0x4e>(total))) as u32;
         } else if !tail.is_empty() {
-            scan_short(src, src_stride, &rf[groups.len() * 8..], ref_stride, tail);
+            scan_short(
+                src,
+                src_stride,
+                &rf[groups.len() * SLIDING_GROUP..],
+                ref_stride,
+                tail,
+            );
         }
     }
 }
