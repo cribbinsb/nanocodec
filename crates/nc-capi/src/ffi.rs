@@ -1123,6 +1123,9 @@ unsafe fn raw_frame<'a>(frame: &NcFrame, width: usize, height: usize) -> Option<
 }
 
 #[cfg(test)]
+mod input_poison_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

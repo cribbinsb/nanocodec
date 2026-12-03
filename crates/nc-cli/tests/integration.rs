@@ -12,6 +12,7 @@ mod film_grain_cli;
 mod frame_hold;
 mod grey_chroma_cli;
 mod input_format_cli;
+mod input_not_read_after_call;
 mod intra_refresh_cli;
 mod key_qp_offset_cli;
 mod keyframe_cli;
