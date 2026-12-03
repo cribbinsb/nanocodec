@@ -10,5 +10,4 @@ rate.recode_fill 0.75 1.0
 rate.recode_first_exponent 1.5 5
 rate.recode_max 2 3 int
 rate.key_reserve 0 1
-rate.key_boost_ln_interval -2 2
 rate.key_level_finer 0 4

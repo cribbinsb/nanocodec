@@ -28,7 +28,7 @@ use crate::skip_budget::SkipBudget;
 use crate::still_rate::StillRate;
 use crate::still_refine::KeyQuality;
 use crate::{FrameRate, StreamRate};
-use key_budget::{KeyCaps, KeyIntervalTerms, KeySchedule, ToldToKey};
+use key_budget::{KeyCaps, KeySchedule, ToldToKey};
 use std::fmt;
 mod budget;
 mod feedback;
@@ -847,9 +847,9 @@ pub(crate) struct RateController {
     key_cap_buffer_still: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
-    /// The key settings that follow the key interval (`rate.key_level_finer`,
-    /// `rate.key_boost_ln_interval` and their terms).
-    key_interval: KeyIntervalTerms,
+    /// `rate.key_level_finer`: QP units a key's quality requirement is
+    /// finer than the inter level.
+    key_level_finer: f64,
     /// `rate.key_quality_match`: share of `quality_matched_ratio` a key takes.
     key_quality_match: f64,
     /// Step of the last key frame coded (`quality_matched_ratio`).
@@ -1052,7 +1052,7 @@ impl RateController {
             key_caps: KeyCaps::of(params),
             key_cap_buffer_still: f64::from(params.key_cap_buffer_still),
             key_level_mean: f64::from(params.key_level_mean),
-            key_interval: KeyIntervalTerms::of(params),
+            key_level_finer: f64::from(params.key_level_finer),
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),

@@ -1207,7 +1207,7 @@ medium; one local screen at a time on the PC; built from the commit, so valid):
   measured +0.36..+1.82 % J (11-21); the plan-first coding served only it.
 
 **Delete candidates** (off everywhere with negative or no evidence):
-- `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence.
+- `rate.key_boost_ln_interval` and `rate.key_level_finer_ln_interval`: no ledger evidence (removed 2026-12-03).
 - `rate.key_repay_still_*`: no evidence.
 - `rate.first_key_full_motion` and `_fixed_camera`: held at +0.06.
 

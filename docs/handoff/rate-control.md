@@ -156,10 +156,10 @@ Quality (CBR, `crates/nc-encoder/src/rate_control.rs`):
 | Decision | Where | Knows N? | Should it? | Term |
 |---|---|---|---|---|
 | Key step: finer of level step and budget step, floored by the allowance | `key_step` 1482 | through the budget only (below) | yes | via the two rows below |
-| Quality requirement: inter level minus `rate.key_level_finer` | `key_quality_step` 1499 | weight only | yes | `rate.key_level_finer_ln_interval` (5e9ba6a5b) |
+| Quality requirement: inter level minus `rate.key_level_finer` | `key_quality_step` 1499 | weight only | yes | `rate.key_level_finer_ln_interval` (5e9ba6a5b; never screened, removed 2026-12-03) |
 | `rate.key_quality_match` (key at the inter frames' measured PSNR) | `quality_matched_ratio` 1593 | no | no: a calibration of where "equal quality" is, the value judgement is the finer term on top | - |
 | `rate.key_level_mean` (layered keys at the mini-GOP mean) | `key_quality_step` | no | no: a reference point, as above | - |
-| Key budget: `keyframe_boost` (first key x `rate.first_key_boost_scale` 2.5) over a repay phase of F = min(period, `rate.key_repay_seconds` 5 s) frames, key = b·U·F/(F-1+b) | `key_boost` 1134, `budget_at` 1169, `repay_frames` 1022 | only below 5 s: **every period of 150 frames or more at 30 fps gets the same key budget** | yes | `rate.key_boost_ln_interval` (new) |
+| Key budget: `keyframe_boost` (first key x `rate.first_key_boost_scale` 2.5) over a repay phase of F = min(period, `rate.key_repay_seconds` 5 s) frames, key = b·U·F/(F-1+b) | `key_boost` 1134, `budget_at` 1169, `repay_frames` 1022 | only below 5 s: **every period of 150 frames or more at 30 fps gets the same key budget** | yes | `rate.key_boost_ln_interval` (never screened, removed 2026-12-03) |
 | Repay horizon (`rate.key_repay_still_seconds`, the first-key re-plan) | `repay_seconds_for_key` 1035 | capped at the period | no further: a repayment schedule, not a value | - |
 | `rate.key_cap_buffer` 0.8 buffers, first-key lookahead cap | `key_bits_cap` 1116, `first_key_lookahead` 187 | no | no: the receiver's buffer (delay), which does not depend on N | - |
 | `rate.key_cap_gop` (removed 2026-11-30: off everywhere, measured worse 11-09 and 11-16) | - | - | - | - |
@@ -188,16 +188,16 @@ Effort (CPU) on keys:
 | Decision | Where | Knows N? | Term |
 |---|---|---|---|
 | `planner.key_rd_split` on/off, `key_rd_deeper` / `shallower` / `shapes`, `key_rd_leaf_first` | `rd_split.rs` `of_key` | no | discrete, a per-rung choice; screened at both shares (below) |
-| `planner.key_rd_margin` (`key_rd_merge_margin` removed 2026-12-03) | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
-| `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |
+| `planner.key_rd_margin` (`key_rd_merge_margin` removed 2026-12-03) | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; never screened, removed 2026-12-03) |
+| `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (+ w·ln within 0..1; never screened, removed 2026-12-03) |
 | `planner.intra_plan` | planner | no | not built: ranking cuts below the leaf search; queued |
 | `quant.trellis_key`, `quant.rd_trim_key` | `trellis.rs` 60, `rate_trim.rs` 76 | no | binary, per rung, screened at both shares |
 | Codec key tools: H.264 `intra8x8` (1: keys), `intra8x8_rd_candidates`, `trellis_i8x8`; HEVC `key_intra_coarse`; VVC `trellis_key_lambda_scale`, `dep_quant_key_scale`; AV1 `keyframe_*` (tx-type search, intra RD candidates, directional, angle deltas, filter intra, CfL, flat gate, model candidates), `key_rect_partitions`; AV2 `key_rounding_q7`, `key_plan_chroma` | each backend's param group | no | through the shared effort overlay (below); no per-codec term |
 
 **Codec-local key tools follow the distance through the effort overlay.** A key frame's light
 superblocks take the `light.*` settings (`effort_class.rs`), and the share of key superblocks kept
-regular is `effort.key_regular_fraction` with its distance term
-(`effort.key_regular_fraction_ln_interval`). Any backend parameter in the codec's
+regular is `effort.key_regular_fraction` (its distance term
+`effort.key_regular_fraction_ln_interval` was removed unscreened, 2026-12-03). Any backend parameter in the codec's
 `CodecBackend::SUPERBLOCK_PARAMS` can be given a light value, so its key search is spent on fewer
 superblocks of short-GOP keys and more of long-GOP keys with no codec-specific distance code:
 AV1 `keyframe_cfl`, `keyframe_intra_modes`, `keyframe_directional`, `keyframe_angle_deltas`,

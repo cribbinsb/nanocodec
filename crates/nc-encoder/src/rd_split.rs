@@ -276,8 +276,6 @@ impl RdSplit {
     /// (on the key plan's margins), since every other gate of the inter
     /// search reads motion, residual or co-located leaves a key frame does
     /// not have.
-    /// `params` are the key frame's, already at its key interval
-    /// (`key_interval::key_search_params`).
     fn of_key(params: &PlannerParams) -> Option<Self> {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,

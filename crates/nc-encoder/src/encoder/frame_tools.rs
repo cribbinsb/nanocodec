@@ -284,10 +284,7 @@ impl<B: CodecBackend> Encoder<B> {
                 overlay.applies_to_key().then(|| {
                     KeyClassifier {
                         pre: analysis.pre(),
-                        effort: &crate::key_interval::key_effort_params(
-                            overlay.effort,
-                            self.key_ln_interval(),
-                        ),
+                        effort: &overlay.effort,
                         step,
                         width,
                         height,
@@ -383,10 +380,6 @@ impl<B: CodecBackend> Encoder<B> {
         references: &FrameReferences,
         (role, key, analysis): (FrameRole, bool, Option<&FrameAnalysis>),
     ) -> (DecisionParams, PlannerParams) {
-        if key {
-            planner_params =
-                crate::key_interval::key_search_params(planner_params, self.key_ln_interval());
-        }
         if let Some(control) = &self.threshold_control {
             control.apply(role, &mut decision_params, &mut planner_params);
         }

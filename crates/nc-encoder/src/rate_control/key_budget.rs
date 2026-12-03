@@ -74,13 +74,6 @@ impl RateController {
         self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
     }
 
-    /// The key interval feature of the key being planned
-    /// (`key_interval.rs`): every key restarts the schedule, so each serves
-    /// the key period.
-    fn key_ln_interval(&self) -> f64 {
-        crate::key_interval::ln_interval(u64::from(self.period), self.fps)
-    }
-
     /// The buffer share the key being planned may take: the first key's
     /// (`rate.key_cap_buffer_first`) before any frame, every later key's
     /// (`rate.key_cap_buffer`) after.
@@ -158,14 +151,11 @@ impl RateController {
     pub(super) fn key_boost_for_cap(&self, cap: f64) -> f64 {
         let phase_frames = f64::from(self.repay_frames());
         let phase = phase_frames * self.uniform_budget();
-        let boost = self.key_interval.boost(
-            if self.stats.frames == 0 {
-                self.first_key_boost
-            } else {
-                self.settings.config.keyframe_boost
-            },
-            self.key_ln_interval(),
-        );
+        let boost = if self.stats.frames == 0 {
+            self.first_key_boost
+        } else {
+            self.settings.config.keyframe_boost
+        };
         if cap >= phase {
             return boost;
         }
@@ -252,7 +242,7 @@ impl RateController {
         let level_step = self.steps[level as usize]
             * step_ratio(
                 self.key_level_mean * self.last_level_mean_offset + reuse_offset
-                    - self.key_interval.finer(self.key_ln_interval()),
+                    - self.key_level_finer,
             );
         Some(
             level_step
@@ -581,45 +571,4 @@ pub(super) enum ToldToKey {
     /// Frames from the next frame to the next scheduled key (`None`: none
     /// scheduled).
     Frames(Option<u64>),
-}
-
-/// Rate control's key settings that follow the key interval
-/// (`key_interval.rs`; every weight 0: the constant settings).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct KeyIntervalTerms {
-    /// `rate.key_level_finer`: QP units a key's quality requirement is
-    /// finer than the inter level.
-    finer: f64,
-    /// `rate.key_level_finer_ln_interval`: its change per unit of the
-    /// key interval feature.
-    finer_per_ln: f64,
-    /// `rate.key_boost_ln_interval`: the key budget's boost is multiplied
-    /// by (key period / 300 frames) to this power.
-    boost_per_ln: f64,
-}
-
-impl KeyIntervalTerms {
-    pub(super) fn of(params: &RateParams) -> Self {
-        Self {
-            finer: f64::from(params.key_level_finer),
-            finer_per_ln: f64::from(params.key_level_finer_ln_interval),
-            boost_per_ln: f64::from(params.key_boost_ln_interval),
-        }
-    }
-
-    /// QP units a key is planned finer than its inter level at key
-    /// interval feature `ln`.
-    fn finer(self, ln: f64) -> f64 {
-        crate::key_interval::finer_qp(self.finer, self.finer_per_ln, ln)
-    }
-
-    /// Key budget boost `boost` at key interval feature `ln` (at least 1
-    /// where the term moves it).
-    fn boost(self, boost: f64, ln: f64) -> f64 {
-        if self.boost_per_ln == 0.0 {
-            boost
-        } else {
-            (boost * (self.boost_per_ln * ln).exp()).max(1.)
-        }
-    }
 }

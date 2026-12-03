@@ -1,6 +1,5 @@
 //! The key interval as a feature of key-frame settings: `ln(N / 300)`, with
-//! `N` the frames the key serves until the next scheduled key, and the one
-//! place that applies it to a key frame's search settings.
+//! `N` the frames the key serves until the next scheduled key.
 //!
 //! Why: a key's value scales with the frames that predict from it, and the
 //! CPU of its searches amortises over them, so a key-frame setting tuned for
@@ -8,12 +7,11 @@
 //! 300-frame intervals are considered in every key decision). Settings that
 //! read this feature take it as one term of a linear function whose weight is
 //! 0 by default (today's constant setting), so default streams are unchanged:
-//! - rate control: `rate.key_level_finer_ln_interval` (the key's quality
-//!   requirement), `rate.key_boost_ln_interval` (its bit budget),
-//!   `rate.fixed_qp_key_ln_interval` (the fixed-QP key quantizer);
-//! - key searches ([`key_search_params`], [`key_effort_params`]):
-//!   `planner.key_rd_margin_ln_interval`,
-//!   `effort.key_regular_fraction_ln_interval`.
+//! `rate.fixed_qp_key_ln_interval` (the fixed-QP key quantizer). The
+//! interval terms of the key's quality requirement, its bit budget, the key
+//! RD search's margin and the key effort classes were never screened nor
+//! shipped and were removed 2026-12-03 (`docs/handoff/uniform-settings.md`
+//! "Dormant parameters").
 //!
 //! `N` is the key period: every key restarts the schedule (`key_clock.rs`), so
 //! each key serves the period until the next scheduled one (a later requested
@@ -24,8 +22,6 @@
 //! intervals (finer, larger, more searched) and less into shorter ones. A
 //! term never turns a gate or a search on or off; it only moves a setting
 //! that is already on.
-
-use crate::params::{EffortParams, PlannerParams};
 
 /// The interval the constant settings were tuned at (10 s at 30 fps, the
 /// BD-rate sweeps' key period): the feature is 0 there.
@@ -45,39 +41,6 @@ pub(crate) fn ln_interval(period: u64, fps: f64) -> f64 {
     (frames.max(1.0) / REFERENCE_FRAMES).ln()
 }
 
-/// `value` moved by `weight` per unit of `ln`, where both are non-zero:
-/// a gate at 0 (off) stays off, and a gate on stays on (at least
-/// `f32::MIN_POSITIVE`).
-fn shifted(value: f32, weight: f32, ln: f64) -> f32 {
-    if value > 0.0 && weight != 0.0 {
-        (value + weight * ln as f32).max(f32::MIN_POSITIVE)
-    } else {
-        value
-    }
-}
-
-/// A key frame's search settings at key interval feature `ln`: the RD
-/// partition search's margin (`planner.key_rd_margin`) shifted by
-/// `planner.key_rd_margin_ln_interval`.
-pub(crate) fn key_search_params(mut planner: PlannerParams, ln: f64) -> PlannerParams {
-    let margin_weight = planner.key_rd_margin_ln_interval;
-    planner.key_rd_margin = shifted(planner.key_rd_margin, margin_weight, ln);
-    planner
-}
-
-/// A key frame's effort classes at key interval feature `ln`: the share of
-/// its superblocks coded with the regular settings
-/// (`effort.key_regular_fraction`, below 1 only) shifted by
-/// `effort.key_regular_fraction_ln_interval`, within 0..=1.
-pub(crate) fn key_effort_params(mut effort: EffortParams, ln: f64) -> EffortParams {
-    let weight = effort.key_regular_fraction_ln_interval;
-    if effort.key_regular_fraction < 1.0 && weight != 0.0 {
-        effort.key_regular_fraction =
-            (effort.key_regular_fraction + weight * ln as f32).clamp(0.0, 1.0);
-    }
-    effort
-}
-
 /// QP units (6 per octave of quantizer step) a key's setting moves finer:
 /// `constant` plus `per_ln_interval` per unit of `ln` (exactly `constant`
 /// at weight 0).
@@ -92,7 +55,6 @@ pub(crate) fn finer_qp(constant: f64, per_ln_interval: f64, ln: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::ParamOverrides;
 
     #[test]
     fn zero_at_the_reference_interval() {
@@ -104,55 +66,6 @@ mod tests {
         assert_eq!(ln_interval(0, 30.0), 0.0);
         assert_eq!(ln_interval(u64::MAX, 30.0), 0.0);
         assert!((ln_interval(150, 30.0) - 0.5f64.ln()).abs() < 1e-12);
-    }
-
-    fn params(settings: &[(&str, f32)]) -> (PlannerParams, EffortParams) {
-        let mut overrides = ParamOverrides::default();
-        for &(name, value) in settings {
-            overrides.set(name, value);
-        }
-        (
-            PlannerParams::from_overrides(&overrides),
-            EffortParams::from_overrides(&overrides),
-        )
-    }
-
-    #[test]
-    fn weight_zero_leaves_every_setting_as_it_is() {
-        let (planner, effort) = params(&[
-            ("planner.key_rd_margin", 1.5),
-            ("effort.key_regular_fraction", 0.5),
-        ]);
-        let ln = ln_interval(150, 30.0);
-        assert_eq!(key_search_params(planner, ln), planner);
-        assert_eq!(key_effort_params(effort, ln), effort);
-    }
-
-    #[test]
-    fn positive_weights_search_longer_intervals_more() {
-        let (planner, effort) = params(&[
-            ("planner.key_rd_margin", 1.5),
-            ("planner.key_rd_margin_ln_interval", 1.0),
-            ("effort.key_regular_fraction", 0.5),
-            ("effort.key_regular_fraction_ln_interval", 0.5),
-        ]);
-        let long = ln_interval(600, 30.0);
-        let short = ln_interval(150, 30.0);
-        assert!(
-            key_search_params(planner, long).key_rd_margin
-                > key_search_params(planner, short).key_rd_margin
-        );
-        assert!(
-            key_effort_params(effort, long).key_regular_fraction
-                > key_effort_params(effort, short).key_regular_fraction
-        );
-    }
-
-    #[test]
-    fn a_term_never_turns_a_search_on_or_off() {
-        let (planner, _) = params(&[("planner.key_rd_margin_ln_interval", 2.0)]);
-        let p = key_search_params(planner, ln_interval(30, 30.0));
-        assert_eq!(p.key_rd_margin, 0.0);
     }
 
     #[test]

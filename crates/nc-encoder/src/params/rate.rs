@@ -124,16 +124,6 @@ param_group! {
         // keeps its quantizer and banks nothing.
         key_level_finer: 0.0, [0.0, 6.0],
             "rate control: QP units finer than the quality requirement (the inter level) a key with an inter level is planned at; the buffers still bound it (0 = off): higher invests more in the periodic keys later frames inherit",
-        /// `key_level_finer` as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant offset.
-        key_level_finer_ln_interval: 0.0, [-4.0, 4.0],
-            "rate control: added to `rate.key_level_finer` per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive invests more in keys that more frames predict from (0: constant)",
-        /// The key budget as a function of the key interval
-        /// (`key_interval.rs`): today's budget repays the key over
-        /// `rate.key_repay_seconds` (5 s) whatever the period, so keys every
-        /// 150 and every 300 frames get the same budget. 0 is that.
-        key_boost_ln_interval: 0.0, [-2.0, 2.0],
-            "rate control: the key budget's boost (the first key's and the periodic one) multiplied by (key period / 300 frames) to this power (open-ended GOPs count as 10 s), at least 1 and within the key caps: positive gives keys that more frames predict from a larger budget (0: constant)",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost

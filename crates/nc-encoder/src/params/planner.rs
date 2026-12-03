@@ -259,10 +259,6 @@ param_group! {
         /// margins. Measured in docs/analysis/intra-selection-2026-11-21.md.
         key_rd_margin: 0.0, [0.0, 4.0],
             "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
-        /// The key margins as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant margins.
-        key_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
-            "with the key RD search's margin gate on (`key_rd_margin` above 0), added to its margins per unit of ln(key period / 300 frames): positive searches more nodes on long GOPs, fewer on short ones (0: constant)",
         key_rd_leaf_first: 0.0, [0.0, 1.0],
             "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost (same streams but for exact cost ties): faster where the plan over-splits",
     }

@@ -89,8 +89,6 @@ param_group! {
             "share of each key frame's superblocks, those with the most source texture (8x8 luma standard deviation per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every key superblock regular): lower spends the key frame's intra search on fewer superblocks",
         key_regular_proxy: 0.0, [0.0, 16.0],
             "a key superblock whose texture proxy (steps) is at least this is regular whatever its rank (0: rank only)",
-        key_regular_fraction_ln_interval: 0.0, [-1.0, 1.0],
-            "with `effort.key_regular_fraction` below 1, added to it per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; within 0..1): positive codes more of a long GOP's key with the regular settings, less of a short one's (0: constant)",
         light_nonbase_only: 0.0, [0.0, 1.0],
             "1 keeps every superblock of base frames (key, cadence base) regular, as SVT runs regular PD1 on its base frames",
     }
