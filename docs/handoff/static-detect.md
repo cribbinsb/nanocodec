@@ -649,6 +649,42 @@ the three frame-level motion scalars (structure residual, compensable share, the
 fit's vectors) from source-level matches (`scene_matches`) on the sampled rows only (a
 whole frame costs about 370 Ir a moving block).
 
+**Ordered by the coordinator at 03:50, NOT STARTED (hand-over point: this agent's context
+ran out): the three frame-level motion scalars read source against source.** The noisy-still
+gate's residual (`MotionAnalysis::scene_residual_per_sample`), the compensable share
+(`compensable_share`, today from `sb` SADs against the reconstruction) and the global fit's
+camera motion (`global::fit` on `aggregated[2]`) are "did the scene move" readers. Design
+worked out, with the measured facts it rests on:
+
+- One sparse sample for all three, in `source_match.rs`: on every frame against a
+  reconstruction with a scene grid, match the blocks of ONE block row per sampled superblock
+  row (`RowSample`, the first 8x8 row of each sampled SB row) source against source, by the
+  existing `matched_under`. The whole-frame `scene_matches` stays for the frames a per-block
+  reader asks for; the sparse sample is its subset (keep which rows are measured beside the
+  vector, e.g. a `rows: RowSample`-like field, and let `SceneBlocks` refuse a sparse one).
+- Cost: a match is about 370 Ir a moving block with phase levels, 890 without. 720p, H.264
+  veryfast (`analysis.frame_sample_rows = 4`: 3 SB rows): 480 blocks, at most 0.18 M Ir
+  plus the levels; where the preset samples every row (the default) 12 rows, 1,920 blocks,
+  0.7 M. The input side of a match lies within the block's own rows plus one luma line (the
+  reference side carries the displacement), so `PhaseLevels::build` needs only those bands:
+  about 8 k Ir a band and phase. Target from the coordinator: under 0.5 % of a frame at
+  H.264 veryfast and AV1 fast; state the row share and the Ir.
+- The scalars from it: residual = sum of the matches (each already the smaller of match and
+  zero term) per sample; compensable = sum(zero - match) / sum(zero) over the same blocks
+  (source analysis sums per superblock, `me_dist[0].min(zz_sad)`: compare, do not assume);
+  the global fit takes a block's vector as zero where no sampled cell under it beats its
+  zero term (the fit's field is 32x32: decide the mapping by measurement).
+- Acceptance (coordinator): on the crowd clip, a moving-camera clip and a still noisy one,
+  each scalar within a few percent of source analysis' at reference distances 1, 2 and 4
+  (`layers.count=3 layers.adaptive=0`), and the adaptive structure frame by frame equal to
+  source analysis' (`scratch/recon-hevc/readers/layers.py` prints the layers; the residual
+  and camera motion need a rate-log column or the label dump); a synthetic test where it
+  can be. Then H.264 medium dJ on the crowd clip; the AV1 medium reader behind that clip's
+  +9.5 % (static share 0.33 / 0.48; first refinement frame QP 157 against 123: which reader
+  sets that QP); fast loops at H.264 slow / slower and AV1 medium; screens at H.264
+  veryfast and medium and AV1 medium before landing (their streams change); if H.264 slow
+  and slower recover, screen and switch them.
+
 Next, in order:
 1. the crowd clips (item 2) first, then the same screen and rule (both CPU readings, not
    worse under either) for HEVC faster / medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
