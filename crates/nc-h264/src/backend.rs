@@ -862,6 +862,14 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("h264.intra4x4_all_modes", 1.0),
     ("analysis.window_half_width", 4.0),
     ("analysis.mixed_motion", 1.0),
+    // The predictive analysis search (nc-analysis motion/predict.rs): free
+    // candidates, a short descent, and the coarse walk only where the result
+    // is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw
+    // 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %;
+    // whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam
+    // -2.62 %; instructions -2.23 % (fast loop). The other rungs pin 0 until
+    // screened (docs/handoff/fast-analysis.md "Predictive search").
+    ("analysis.predict", 1.0),
     // Motion search without its zero-vector shortcuts (no static
     // superblocks, no zero-only window, HME always run) and DC intra
     // tried from residual variance 16 (was 25): what they skip is whole

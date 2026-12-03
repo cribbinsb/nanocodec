@@ -137,3 +137,10 @@ rate.first_key_bits_per_pixel = 0.072
 # stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# Non-monotone: analysis.predict (on at medium, off at slow by its screen) is pinned off
+# here until this rung is screened: a CPU-saving feature's monotone range runs from the
+# fast end to medium, but at veryfast its full-pel windows are too small for it to save
+# instructions (frame_cost 2026-12-03, docs/handoff/fast-analysis.md "Predictive
+# search"); not a measured interaction, a pending screen.
+analysis.predict = 0
