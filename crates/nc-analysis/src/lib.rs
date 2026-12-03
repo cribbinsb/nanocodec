@@ -29,6 +29,7 @@
 
 mod analyzer;
 pub mod cell_stats;
+pub mod chroma_cells;
 pub mod gate_net;
 mod gate_net_weights;
 pub mod global;

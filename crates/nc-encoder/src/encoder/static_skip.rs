@@ -800,7 +800,21 @@ impl<B: CodecBackend> Encoder<B> {
         match implied {
             Some(false) => Some(false),
             Some(true) => {
-                static_test::chroma_cells_implied(&self.dsp, node, source, reference, at, limits)
+                // Residual: the chroma cells' SADs, where the analysis
+                // measured them (it measured this reference: the luma
+                // verdict above is from its cells).
+                let stored = frame
+                    .pre
+                    .and_then(|pre| pre.residual().chroma_cells())
+                    .and_then(|cells| {
+                        static_test::stored_chroma_cells_implied(node, cells, limits)
+                    });
+                stored
+                    .unwrap_or_else(|| {
+                        static_test::chroma_cells_implied(
+                            &self.dsp, node, source, reference, at, limits,
+                        )
+                    })
                     .or_else(test)
             }
             None => test(),
@@ -813,27 +827,16 @@ impl<B: CodecBackend> Encoder<B> {
     /// picture, for every cell of the node.
     fn worst_analysis_cell(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
         let pre = frame.pre.filter(|_| frame.on_reference)?;
-        let grid_columns = pre.cols();
-        let (col0, row0) = (
+        let first = (
             node.x >> PRE_ANALYSIS_BLOCK_LOG2,
             node.y >> PRE_ANALYSIS_BLOCK_LOG2,
         );
-        let (columns, rows) = (
+        let extent = (
             node.width() >> PRE_ANALYSIS_BLOCK_LOG2,
             node.height() >> PRE_ANALYSIS_BLOCK_LOG2,
         );
-        if col0 + columns > grid_columns {
-            return None;
-        }
         // Residual: the worst zero-vector SAD of the node's blocks.
-        let zeros = pre.residual();
-        let mut worst = 0;
-        for row in row0..row0 + rows {
-            for col in col0..col0 + columns {
-                worst = worst.max(zeros.zero_sad(row * grid_columns + col)?.luma());
-            }
-        }
-        Some(worst)
+        pre.residual().worst_zero_sad(first, extent)
     }
 
     /// Count an accepted static skip of `node` that `test` found within the

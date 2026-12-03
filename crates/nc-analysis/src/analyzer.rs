@@ -33,7 +33,7 @@ use crate::motion_analysis::CompensableChange;
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
 use crate::noise;
-use crate::preanalysis::{self, PreAnalysis};
+use crate::preanalysis::{self, PreAnalysis, PreExtras};
 use crate::pyramid::Pyramid;
 use crate::source_match::{PhaseLevels, SceneMatching};
 use crate::still::{StillConfig, StillMap, StillTracker};
@@ -257,8 +257,9 @@ pub struct Analyzer {
     scene_matches: SceneMatching,
     /// The scene matches' scratch (`source_match.rs`).
     phase_levels: PhaseLevels,
-    /// Whether pre-analysis marks its luma rows ([`Analyzer::set_row_marks`]).
-    row_marks: bool,
+    /// What pre-analysis measures beside its statistics
+    /// ([`Analyzer::set_row_marks`], [`Analyzer::set_chroma_cells`]).
+    pre_extras: PreExtras,
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
@@ -318,7 +319,7 @@ impl Analyzer {
             ),
             still_config: StillConfig::default(),
             detect_repeats: false,
-            row_marks: false,
+            pre_extras: PreExtras::default(),
             external_hme_seeded: false,
             pending: None,
         })
@@ -411,7 +412,14 @@ impl Analyzer {
     /// ([`PreAnalysis::row_marks`]; off by default: only frame hold's exact
     /// repeat test reads them).
     pub fn set_row_marks(&mut self, enabled: bool) {
-        self.row_marks = enabled;
+        self.pre_extras.row_marks = enabled;
+    }
+
+    /// Whether pre-analysis measures each whole 16x16 unit's chroma cells
+    /// against the reconstruction (`chroma_cells.rs`): for a coding that
+    /// asks the static skip's test of its blocks.
+    pub fn set_chroma_cells(&mut self, enabled: bool) {
+        self.pre_extras.chroma_cells = enabled;
     }
 
     /// Whether normal inter frames receive external HME centres

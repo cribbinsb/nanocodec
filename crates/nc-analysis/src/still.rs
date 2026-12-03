@@ -196,6 +196,7 @@ mod tests {
         PreAnalysis {
             scene_sads: None,
             row_marks: None,
+            chroma_cells: None,
             macroblock_energy: crate::preanalysis::macroblock_energies(&blocks),
             blocks,
             static_fraction: 0.0,

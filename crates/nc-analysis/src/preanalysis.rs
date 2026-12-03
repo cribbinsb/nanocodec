@@ -27,6 +27,7 @@ use nc_dsp::{Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
 
+use crate::chroma_cells::{self, ChromaCellSads};
 use crate::grid::Grid;
 use crate::pyramid::fill_half;
 use crate::row_marks::RowMarks;
@@ -55,6 +56,15 @@ impl From<&BlockStats> for BlockMoments {
             sum_sq_dev: block.sum_sq_dev,
         }
     }
+}
+
+/// What an analyzer's pre-analysis measures beside its block statistics.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreExtras {
+    /// The marks of the frame's marked luma rows ([`PreAnalysis::row_marks`]).
+    pub row_marks: bool,
+    /// The whole units' chroma cells ([`PrePass::set_chroma_cells`]).
+    pub chroma_cells: bool,
 }
 
 /// Frame-level results of pre-analysis.
@@ -91,6 +101,11 @@ pub struct PreAnalysis {
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
     /// with `blocks`.
     pub row_marks: Option<RowMarks>,
+    /// Each whole 16x16 unit's chroma cells' SADs against the same
+    /// reconstruction as `blocks`' (`chroma_cells.rs`), where asked for
+    /// ([`PrePass::set_chroma_cells`]) on a frame with a reference: on the
+    /// grid of `macroblock_energy`. Filled row by row with `blocks`.
+    pub(crate) chroma_cells: Option<Grid<ChromaCellSads>>,
 }
 
 impl PreAnalysis {
@@ -384,6 +399,10 @@ pub struct PrePass {
     scene: Option<ScenePass>,
     /// Strips (pairs of block rows) measured so far.
     strips_done: usize,
+    /// Whether the pass measures the chroma cells ([`Self::set_chroma_cells`]).
+    chroma: bool,
+    /// Per-call kernel scratch of the chroma cells, a row of units.
+    chroma_sads: Vec<u16>,
 }
 
 impl PrePass {
@@ -408,7 +427,16 @@ impl PrePass {
             static_count: 0,
             scene: None,
             strips_done: 0,
+            chroma: false,
+            chroma_sads: Vec::new(),
         }
+    }
+
+    /// Measure the chroma cells too (`chroma_cells.rs`): for a frame whose
+    /// coding asks the static skip's test of its blocks. Set before any row
+    /// is measured.
+    pub fn set_chroma_cells(&mut self, on: bool) {
+        self.chroma = on;
     }
 
     /// The frame's block rows.
@@ -445,6 +473,10 @@ impl PrePass {
     ) {
         let cols = self.analysis.blocks.cols();
         let (prev, scene) = (reference.picture(), reference.scene());
+        if let (true, Some(_), None) = (self.chroma, prev, &self.analysis.chroma_cells) {
+            let energy = &self.analysis.macroblock_energy;
+            self.analysis.chroma_cells = Some(Grid::filled(energy.cols(), energy.rows(), None));
+        }
         if let (Some(scene), None) = (scene, &self.scene) {
             // The grid lives in the analysis so far: the motion search of
             // the rows already measured judges its gates by it
@@ -459,6 +491,9 @@ impl PrePass {
             let y0 = strip * PAIR * BLOCK;
             let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + PAIR * BLOCK);
             self.run_strip_rows(dsp, &luma_strip, prev, strip, half_level);
+            if let (Some(cells), Some(prev)) = (self.analysis.chroma_cells.as_mut(), prev) {
+                chroma_cells::measure_row(dsp, (cur, prev), strip, cells, &mut self.chroma_sads);
+            }
             if let (Some(scene), Some(pass), Some(sads)) = (
                 scene,
                 self.scene.as_mut(),
@@ -526,6 +561,7 @@ impl PrePass {
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
             row_marks: self.analysis.row_marks,
+            chroma_cells: self.analysis.chroma_cells,
             ..whole_frame(
                 self.analysis.blocks,
                 self.analysis.macroblock_energy,
@@ -590,6 +626,7 @@ fn whole_frame(
         macroblock_energy,
         scene_sads: None,
         row_marks: None,
+        chroma_cells: None,
     }
 }
 
@@ -777,6 +814,7 @@ mod tests {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
             row_marks: None,
+            chroma_cells: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
         };
@@ -792,6 +830,7 @@ mod tests {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
             row_marks: None,
+            chroma_cells: None,
             blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
             static_fraction: 0.,
         };

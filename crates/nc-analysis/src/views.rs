@@ -25,6 +25,7 @@
 //! frame's results: building one computes nothing.
 
 use crate::analyzer::{FrameAnalysis, MotionAnalysis, SceneBlocks};
+use crate::chroma_cells::ChromaCellSads;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
@@ -269,6 +270,37 @@ impl<'a> Residual<'a> {
             .map(|sad| ResidualSad::new(u32::from(sad)))
     }
 
+    /// The largest zero-vector SAD of the `cols` x `rows` blocks from block
+    /// (`col`, `row`), a row run at a time ([`Residual::zero_sad`] of each);
+    /// `None` where a block lies outside the grid or has no reference.
+    #[must_use]
+    pub fn worst_zero_sad(
+        self,
+        (col, row): (usize, usize),
+        (cols, rows): (usize, usize),
+    ) -> Option<u32> {
+        let pre = self.pre?;
+        let mut worst = 0;
+        for r in row..row + rows {
+            let run = pre.blocks.row_run(col, r, cols);
+            if run.len() != cols {
+                return None;
+            }
+            for block in run {
+                worst = worst.max(block.sad_prev()?);
+            }
+        }
+        Some(u32::from(worst))
+    }
+
+    /// Each whole 16x16 unit's `[U, V]` chroma cell SADs against the same
+    /// reconstruction as the blocks' (`chroma_cells.rs`), on the unit grid;
+    /// `None` where pre-analysis did not measure them.
+    #[must_use]
+    pub fn chroma_cells(self) -> Option<&'a Grid<ChromaCellSads>> {
+        self.pre?.chroma_cells.as_ref()
+    }
+
     /// The reference slot whose reconstruction the SADs and vectors were
     /// measured against: a reader reusing them as measurements of its own
     /// prediction checks that it predicts from this slot.
@@ -491,6 +523,7 @@ impl PreAnalysis {
             static_fraction: static_share,
             scene_sads,
             row_marks: None,
+            chroma_cells: None,
         }
     }
 

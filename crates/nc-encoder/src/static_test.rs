@@ -30,6 +30,8 @@
 //! ([`GATE_ACCEPT_BOUNDS`]); the finer check only runs for the undecided
 //! middle.
 
+use nc_analysis::Grid;
+use nc_analysis::chroma_cells::ChromaCellSads;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
 
@@ -409,6 +411,50 @@ pub fn chroma_cells_implied(
     }
     Some(true)
 }
+
+/// [`chroma_cells_implied`] from the chroma cells' SADs the analysis
+/// measured against the same reference at the zero vector (`stored`, on
+/// the whole-unit grid, `nc_analysis::chroma_cells`): the same verdict from
+/// the same SADs, in the same order, with no sample read. `None` where a
+/// unit of the block has none stored (the caller measures them).
+#[must_use]
+pub fn stored_chroma_cells_implied(
+    block: &Block,
+    stored: &Grid<ChromaCellSads>,
+    limits: [u32; 3],
+) -> Option<Option<bool>> {
+    let (col, row) = (block.x / UNIT, block.y / UNIT);
+    let (cols, rows) = (block.width() / UNIT, block.height() / UNIT);
+    let mut sads = [[0u16; 2]; MAX_STORED_UNITS];
+    if cols * rows > MAX_STORED_UNITS {
+        return None;
+    }
+    let mut count = 0;
+    for r in row..row + rows {
+        let run = stored.row_run(col, r, cols);
+        if run.len() != cols {
+            return None;
+        }
+        for cell in run {
+            sads[count] = (*cell)?;
+            count += 1;
+        }
+    }
+    // Plane by plane, units in raster order: `chroma_cells_implied`'s order.
+    for plane in 0..2 {
+        for cell in &sads[..count] {
+            match chroma_implied(u32::from(cell[plane]), limits) {
+                Some(true) => {}
+                verdict => return Some(verdict),
+            }
+        }
+    }
+    Some(Some(true))
+}
+
+/// The most whole units of a block [`stored_chroma_cells_implied`] reads:
+/// a 128x128 block's.
+const MAX_STORED_UNITS: usize = 64;
 
 /// Whether `block` is one the static test covers: whole [`UNIT`]s.
 #[must_use]
@@ -934,6 +980,22 @@ mod tests {
                     &reference,
                     Displacement::ZERO,
                     limits,
+                );
+                // The analysis' stored cells give the same chroma verdict.
+                let cell = BlockSize::new(CELL, CELL).unwrap();
+                let stored_sad = |plane| {
+                    let (src, from) =
+                        plane_pair(plane, &block, &source, &reference, Displacement::ZERO).unwrap();
+                    u16::try_from(dsp.sad(cell, &src, &from)).unwrap()
+                };
+                let stored = [stored_sad(PlaneIndex::U), stored_sad(PlaneIndex::V)];
+                let mut grid = Grid::filled(4, 4, None);
+                *grid.get_mut(block.x / UNIT, block.y / UNIT) = Some(stored);
+                let from_stored = stored_chroma_cells_implied(&block, &grid, limits);
+                assert_eq!(
+                    from_stored,
+                    Some(chroma),
+                    "pattern {pattern} strength {strength}"
                 );
                 if luma == Some(false) || chroma == Some(false) {
                     assert!(!full, "pattern {pattern} strength {strength}");

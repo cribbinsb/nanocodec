@@ -370,6 +370,7 @@ mod tests {
             blocks,
             static_fraction: 0.0,
             row_marks: None,
+            chroma_cells: None,
             scene_sads: scene,
         }
     }
