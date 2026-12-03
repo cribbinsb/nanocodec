@@ -512,8 +512,151 @@ landed (it would be 0 in every preset). What would change this: a rejection that
 nothing for H.264's non-zero skip vector (a SAD bound from the analysis vector field), and
 the unit-verdict cache below.
 
+### The early test before the plan (early-static agent, 2026-12-03): landed, off
+
+Owner's requirement: the skip test runs FIRST, before motion search and mode decision, gated
+positively and negatively by cheaper tests, one shared mechanism for every codec, one
+threshold per preset. Landed as `decision.static_skip_early` (85de8078e; 0 in every preset,
+preset_identity 387/387; landing conformance with it forced to 2 at every preset of all six
+codecs: 732/732 streams bit-exact in every decoder). Code: `encoder/static_skip.rs` ("The
+early test"), `static_test.rs` (`rows_within`).
+
+**Profile first** (`frame_cost.py`, callgrind Ir per frame, gate build of main 16fee17a, 40
+frames, 800 kbps; H.264 / AV1 / AV2 with two forced layers (T1 frames), HEVC / VP9 / VVC as
+shipped (no layers: T0); static clip pool_vidyo1, moving clip crowd_mot17_09 in brackets):
+
+| | frame | analysis | planner | `choose_inter_mode` | `encode_block` | loop filters | area with no residual / flagged static |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| H.264 veryfast T1 | 16.8 (26.3) | 4.8 (6.0) | 0 | 2.8 (7.3) | 2.5 (6.4) | 0 | 70 % in skip runs / 70 % |
+| AV1 veryfast T1 | 20.0 (30.1) | 5.6 (8.0) | 2.1 (2.3) | 3.1 (3.6) | 4.5 (7.9) | 1.4 (4.9) | 96 % / 20 % |
+| AV2 faster T1 | 31.0 (40.2) | 6.3 (8.5) | 3.8 (4.5) | 7.2 (7.7) | 6.2 (9.8) | 3.8 (6.2) | 98 % / 22 % |
+| HEVC faster T0 | 43.2 (50.6) | 5.5 (8.3) | 1.8 (3.2) | 5.8 (8.0) | 15.8 (16.6) | 4.5 (5.5) | 65 % / 30 % |
+| VP9 veryfast T0 | 40.0 (51.4) | 6.1 (7.6) | 2.1 (3.6) | 7.3 (9.4) | 14.6 (20.3) | 5.4 (5.9) | 67 % / 27 % |
+| VVC faster T0 | 88.9 (108.2) | 7.4 (9.7) | 6.6 (7.4) | 12.7 (16.7) | 35.3 (47.4) | 9.2 (10.4) | 53 % / 29 % |
+
+- An H.264 skip-run member pays about 1,090 Ir (the test 697 per macroblock tested, the run
+  write, edge copy and quantizer offset 395); a macroblock on the leaf walk 5,970.
+- Callgrind cannot split a frame's cost by block outcome. The A/B of the built exit does:
+  the superblocks it accepts cost 1,570 Ir per 16x16 before (AV1 T1; HEVC 2,600), the rest of
+  the picture 4,400 (HEVC 12,400). So the frame averages overstate what a static block pays,
+  and the flag, not the test, was the bottleneck: 20-30 % of the area is flagged static
+  where 53-98 % ends with no residual.
+
+**The design, as built.** One test (the 4x4 SAD test above) with one hierarchy in front:
+
+1. *Free, per frame:* the camera is still (`noise_skip::camera_is_still`, the translation of
+   the frame's camera model under 0.5 samples); read once a frame (`EarlyStatic::begin_frame`).
+2. *Free, per block:* pre-analysis flags every cell static, or the analysis motion search
+   bypassed the block's 64x64 on its zero-vector SAD (`SbSearch::Static`, SVT's test).
+   Anything else is not offered and pays nothing.
+3. *The samples:* the 4x4 SADs of the zero-vector residual against the reference, a row of
+   8x8 cells per kernel call (`sad_quads_8x8_row`), luma first, stopping at the first row
+   over the bounds; one compare per row.
+
+It is offered to a whole superblock before the planner (`early_static_superblock`, in
+`code_picture`), and an accepted one is coded as the codec's largest zero-vector skips
+(`code_early_static_superblock`: a copy of the reference and the skip syntax; no plan, no
+candidates, no prediction, transform or quantisation). Only the largest blocks take the
+early offer; H.264's macroblock is its superblock, so its early offer is where a macroblock
+joins a skip run (the samples are tested before the skip vector is predicted). A re-code
+replays the same test. The late test (`decision.static_skip`, flagged leaves) is unchanged;
+a block both tests take is tested at the larger scale.
+
+**Offline proof** (`fit_gate.py --decision static`, new `--unit superblock` and `--offer
+bypassed|near|all`; source analysis as shipped, 7 clips incl. vc1k android fast motion and
+handheld_mot17_11, two rates, 90 frames, every leaf). Accepted share of ALL the area / worst
+clip-and-layer J lost, T0 then T1, superblock unit:
+
+| | flag only, scale 1 | flag or bypassed, 1 | flag or bypassed, 2 | every superblock, 1 |
+|---|--:|--:|--:|--:|
+| AV1 veryfast | 7.0 / 0.02, 14.5 / 0.02 | 18.6 / 0.15, 36.4 / 0.15 | 30.1 / 0.26, 40.5 / 0.23 | 23.7 / 5.2, 35.9 / 6.8 |
+| AV2 faster | 5.8 / 0.00, 14.3 / 0.01 | 7.8 / 0.00, 21.3 / 0.01 | 20.2 / 0.05, 31.3 / 0.02 | 20.1 / 5.4, 46.5 / 9.6 |
+| VP9 veryfast | 6.1 / 0.02, 12.5 / 0.01 | 6.1 / 0.02, 12.7 / 0.01 | 9.3 / 0.03, 17.7 / 0.02 | 14.2 / 5.1, 44.1 / 8.8 |
+| VVC faster | 7.8 / 0.01, 14.0 / 0.02 | 6.6 / 0.01, 14.6 / 0.02 | 9.6 / 0.01, 19.2 / 0.02 | 28.3 / 7.8, 51.4 / 16.0 |
+
+- The free gate is what makes the early test safe: offered to every superblock the worst
+  clip loses 5-16 % of J at scale 1 (every leaf: 0.5-22 % from scale 0.5). So the review's
+  "return from `choose_inter_mode` once a residual is inside the dead zone" (4.1 b) is not
+  built: without scene evidence it is this losing test.
+- One-position superblocks (`--offer near`) double the worst-clip loss for 1.5 points of
+  area; leaves below the superblock add 3 points. Neither is offered.
+- The replay does not see later frames. The first loop without the still-camera level lost
+  +1.5 to +2.8 % J on vc1k android fast motion at every scale (replay: 0.15 %); with it
+  +0.1 % (AV1 veryfast, scale 2).
+
+**What an accepted superblock pays** (`frame_cost.py report --by call`, pool_vidyo1, early 1
+against 0): AV1 veryfast T1, 119 superblocks (52.7 % of the area): 13,000 Ir each, was 25,000
+(the test 5,500 including the failed tests of other offered superblocks, AV1's skip syntax
+with its MV stack 3,500, the reference copy 1,000, the engine's walk 1,400). HEVC: test 0.63 M
+and coding 0.41 M a frame for 73 superblocks. AV2: coding 1.58 M a frame, of which its
+`encode_block` 1.32 M: its forced skip still predicts and measures the block before
+`skip_next` is read (`block_coder/inter_search.rs`), an exact trim left for the AV2 backend.
+AV1 predicted an accepted skip's three planes a second time; removed here (exact). The floor
+is the test: a 4x4 SAD pass costs 3 to 5 copies of the samples. It is free only where the
+analysis has read those samples against the same picture (analysis on the reconstruction:
+`samples_within` then takes `PreAnalysis::reference_sad`).
+
+**Measured and removed:** a 16x16 luma SAD in front of H.264's fused kernel (reject over 16
+bounds): streams identical, H.264 veryfast T0 +1.0 %, T1 +2.6 % (failing macroblocks are
+rarely that far over). A per-macroblock lookup of the bypass (0.33 M Ir a frame in H.264):
+now per frame.
+
+**Fast loops** (`nceval.quick --local --fast-loop`, 12 DEV clips, shipped layering, CPU =
+instructions, ranking only; f531cfc5a, the landed code):
+
+| rung | early | dJ | instructions | score |
+|---|--:|--:|--:|--:|
+| H.264 veryfast | 1 | +0.02 % | +0.85 % | +0.32 [+0.02, +0.65] worse |
+| H.264 veryfast | 2 | +0.28 % | -17.18 % | -5.71 [-10.16, -2.65] better |
+| HEVC faster | 2 | -0.03 % | -9.84 % | -3.06 [-5.12, -1.42] better |
+| HEVC faster | 4 | +0.99 % | -16.88 % | -4.21 [-7.74, -1.81] better |
+| AV1 veryfast | 2 | +0.25 % | -5.61 % | -2.97 [-4.90, -1.34] better |
+| AV1 veryfast | 4 | +1.60 % | -10.58 % | -4.46 [-7.80, -2.00] better |
+| AV2 faster | 2 | -0.04 % | -4.20 % | -0.73 [-1.40, -0.16] better |
+| AV2 faster | 4 | +1.45 % | -12.42 % | -0.61 [-2.28, +0.50] better |
+| VVC faster | 2 | -0.33 % | -2.91 % | -0.62 [-1.11, -0.24] better |
+| VVC faster | 4 | +0.05 % | -5.84 % | -0.54 [-1.26, +0.04] better |
+| VP9 veryfast | 2 | +0.15 % | -1.29 % | -0.38 [-0.74, -0.08] better |
+
+- Scale 1 buys almost nothing (the bounds sit at the noise level: on pool_vidyo1 AV1 accepts
+  8 % of T1 area at 0.5 and 57 % at 1); scale 2 is where still-camera clips fall 8-38 % in
+  instructions (H.264 veryfast: chad -38 %, aboda -31 %, meva -31 %; HEVC faster: chad -24 %).
+  Scale 4 costs +1 to +6 % J on those clips. One value, 2, is the candidate for every codec.
+- Moving-camera clips are untouched (android, ios, handheld, ducks: |dJ| and |dCPU| under
+  0.3 %).
+
+**VP9 and VVC get no bypass** (for the nc-analysis owner): `analysis.zero_gate_cell` is 64
+(the superblock's average zero-vector SAD) at H.264 veryfast, AV1 veryfast and HEVC faster and
+32 at AV2 faster; VP9 veryfast and VVC faster do not set it and take the engine default 0
+(the worst moving 8x8 cell), so 17-20 % of a static clip takes the bypass against 66-77 %.
+VP9 faster and fast pin 64, so VP9 veryfast is a checkerboard. It changes the search too:
+it needs its own loop.
+
+**What a coding-side exit cannot reach** (AV1 veryfast T1, 20.0 M): analysis 5.44 M
+(pre-pass 1.36, `Fields::store` 0.90 whatever the content, still tracker 0.45, `frame_noise`
+0.30, global fit 0.21, `zero_grid` 0.33) and the rate plan 1.36 M (`temporal_noise` 0.94,
+`Complexity::from_preanalysis` 0.39).
+
+**Not built, with the reason:**
+- Skip runs for the 64x64 codecs (review 1.3): a skipped superblock is one skip block there;
+  what a run would save is the per-superblock copy (1,000 Ir of 13,000 in AV1) and, on unread
+  frames, the copy itself. Each codec's skip syntax per superblock, read: H.264 one
+  `mb_skip_flag` per macroblock (the run loop exists); HEVC split flag, skip flag, merge
+  index and the CTU's SAO syntax, 3,100 Ir measured; AV1 partition, skip, segment, CDEF,
+  reference and mode symbols with the MV stack scan for the mode contexts, 3,500 Ir; VP9 and
+  VVC the same kind (not measured apart); AV2 12,000 Ir until its forced skip stops
+  predicting.
+- One read for the static test and the variance (review 4.8): a new fused kernel in three
+  ISA tiers; with the early offer limited to the largest blocks and stopping at the first
+  failing row the double read is small (not measured apart).
+- The Hadamard middle: the 4x4 SADs come out of the same kernel call as the cell SADs, so
+  there is no undecided middle left to refine at the fitted scale.
+
 ### Next steps (in order of expected value)
 
+0. Screen `decision.static_skip_early = 2` per rung (local screens queued 2026-12-03, results
+   in the ledger), find each codec's switch rung, then fold `decision.static_zero_vector`
+   into it where the numbers allow.
 1. Make the static flag mean scene stillness under analysis on the reconstruction (the
    explained gap above), then repeat the switch-on loops and loop H.264's presets.
 2. One verdict per 16x16 unit kept for the superblock (exact): removes the repeated tests
