@@ -303,3 +303,30 @@ def test_scene_hint_scale_matches_the_sums_of_square_roots():
     rows = {"s_src": np.array([64, 144], np.uint16), "level": np.array([4, 9], np.uint16),
             "distance": np.array([1, 1], np.uint8)}
     assert fit_gate_scene.hint_scales(rows) == {"1": 16.0}
+
+
+def test_the_band_test_accepts_over_the_bounds_only_where_the_low_frequencies_are_small():
+    rows = static_rows()
+    # At scale 0.5 nothing passes the SAD bounds (worst 4x4 SADs 6, 8, 10 over 5). The band
+    # to 2 bounds takes the leaves whose low frequencies are within one dead zone (2.5: sums
+    # up to 5), which the fixture's zeros all are; a leaf with a large DC is left out.
+    assert fit_gate_static.replay(rows, 0.5, 1.0, "static")["accept_frame_pct"] == 0.0
+    band = (2.0, 1.0, "low")
+    assert fit_gate_static.replay(rows, 0.5, 1.0, "static", band=band)["accept_frame_pct"] \
+        == approx(75.0)
+    rows["luma_dc"] = np.array([0, 6, 0, 0], np.uint32)
+    assert fit_gate_static.replay(rows, 0.5, 1.0, "static", band=band)["accept_frame_pct"] \
+        == approx(50.0)
+
+
+def test_records_load_one_shared_string_a_row_and_skip_unselected_files(tmp_path):
+    for codec in ("hevc", "h264"):
+        np.savez(tmp_path / f"{codec}.npz", weight=np.ones(3), loss=np.zeros(3), codec=codec,
+                 clip="a_clip_with_a_long_name", preset="faster", layers="shipped", rung=800)
+    rows = fit_gate.load_records(tmp_path, {"codec": "hevc"})
+    assert rows["weight"].size == 3 and set(rows["codec"]) == {"hevc"}
+    # An object column is a pointer a row, not a fixed-width copy of the name.
+    assert rows["clip"].dtype == object and rows["clip"].itemsize == 8
+    assert fit_gate.load_records(tmp_path)["weight"].size == 6
+    assert list(fit_gate_static.group_masks(fit_gate.load_records(tmp_path), ["codec", "rung"])) \
+        == ["h264 800", "hevc 800"]

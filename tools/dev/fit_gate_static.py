@@ -25,6 +25,9 @@ bound is replayed without coding anything:
 - false accept: accepted where the full path coded something else at a lower J. Its loss is
   reported as a share of the WHOLE FRAME's J (every covered leaf's J as coded, in the frames
   of the group), not of the decided leaves';
+- `--band HI,T,WHICH` adds the band test to each scale: a leaf over the bounds at the scale
+  but within `HI` times them is also accepted when its low frequencies predict an all-zero
+  block (`band_passes`); the `false fr%` column is the falsely accepted share of ALL the area;
 - `--coded-as` splits the accepted area by what the full path coded there (a zero-vector
   skip, a skip or residual-free block at another vector, a coded block at another vector, a
   coded block at the zero vector, intra) with the loss in each;
@@ -107,6 +110,9 @@ def derive(raw: dict) -> dict:
         "chroma_cell": sads[:, 4], "chroma_block": sads[:, 5],
         "limit_luma": limits[:, 0], "limit_chroma": limits[:, 1], "limit_chroma_dc": limits[:, 2],
         "low_luma": low[:, :3].max(axis=1), "low_chroma": low[:, 3:].max(axis=1),
+        # The band test's inputs (`LowFrequencies`): DC, the two lowest AC, every AC.
+        "luma_dc": low[:, 0], "luma_low": low[:, 1], "luma_ac": low[:, 2],
+        "chroma_dc": low[:, 3], "chroma_low": low[:, 4], "chroma_ac": low[:, 5],
         "dead_luma": raw["dead_zones"][:, 0], "dead_chroma": raw["dead_zones"][:, 1],
         "lambda": lam, "coded_j": coded_j, "loss": loss,
         "error": coded_error, "bits": bits, "static_skip": static,
@@ -125,15 +131,22 @@ def offered_leaves(rows: dict, offer: str) -> np.ndarray:
     return np.ones(rows["loss"].size, bool)
 
 
+def codes(column: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`(values, per-row index into them)` of a column, without a string copy of it."""
+    return np.unique(column, return_inverse=True)
+
+
 def superblock_groups(rows: dict) -> np.ndarray:
     """Per row, the index of its superblock among the records' (one per record, frame and
     superblock), for `--unit superblock`."""
-    key = rows["frame"].astype(np.int64) << 32 | rows["superblock"].astype(np.int64)
-    record = np.zeros(key.size, np.int64)
+    record = np.zeros(rows["frame"].size, np.int64)
     for column in ("codec", "preset", "clip", "layers", "rung"):
         if column in rows:
-            record = record * 4096 + np.unique(rows[column].astype(str), return_inverse=True)[1]
-    return np.unique(np.stack([record, key]), axis=1, return_inverse=True)[1].reshape(-1)
+            values, index = codes(rows[column])
+            record = record * values.size + index
+    key = (rows["frame"].astype(np.int64) << 32 | rows["superblock"].astype(np.int64))
+    _, key = np.unique(key, return_inverse=True)
+    return np.unique(record * (int(key.max()) + 1) + key, return_inverse=True)[1]
 
 
 def whole_superblocks(rows: dict) -> np.ndarray:
@@ -145,9 +158,9 @@ def whole_superblocks(rows: dict) -> np.ndarray:
     group = rows["group"]
     area = np.bincount(group, weights=rows["area"])
     full = np.zeros(area.size)
-    codec = rows["codec"].astype(str) if "codec" in rows else np.full(group.size, "")
-    for name in np.unique(codec):
-        of_codec = np.unique(group[codec == name])
+    values, codec = codes(rows["codec"]) if "codec" in rows else (np.array([""]), 0)
+    for name in range(values.size):
+        of_codec = np.unique(group[codec == name] if values.size > 1 else group)
         full[of_codec] = area[of_codec].max()
     return (area == full)[group]
 
@@ -157,8 +170,31 @@ def every(rows: dict, mask: np.ndarray) -> np.ndarray:
     return (np.bincount(rows["group"], weights=(~mask).astype(np.float64)) == 0)[rows["group"]]
 
 
+#: A `LowFrequencies` magnitude over an orthonormal 8x8 transform's coefficient: the 4x4
+#: Walsh-Hadamard sums of the 2:1 downscaled residual are a quarter of the cell's own sums,
+#: and an orthonormal 8x8 coefficient is the cell's sum over 8 (`static_test.rs`).
+LOW_FREQUENCY_GAIN = 2.0
+
+
+def band_passes(rows: dict, hi: float, chroma_hi: float, threshold: float,
+                which: str) -> np.ndarray:
+    """The band test (`--band HI,T,WHICH`): the leaves whose 4x4 SADs are within `hi` times
+    the codec's bounds (chroma `chroma_hi`) and whose low frequencies predict an all-zero
+    block: the DC and the AC magnitudes of each cell's 2:1 downscaled residual (WHICH `low`:
+    the two lowest AC; `ac`: every AC of the 4x4 Walsh-Hadamard transform) within `threshold`
+    times the quantizer's dead zone for that plane."""
+    bound = lambda column, by: np.floor(rows[column].astype(np.float32) * np.float32(by))
+    sads = (rows["luma_block"] <= bound("limit_luma", hi)) \
+        & (rows["chroma_block"] <= bound("limit_chroma", chroma_hi)) \
+        & (rows["chroma_cell"] <= bound("limit_chroma_dc", chroma_hi))
+    luma = threshold * LOW_FREQUENCY_GAIN * rows["dead_luma"]
+    chroma = threshold * LOW_FREQUENCY_GAIN * rows["dead_chroma"]
+    return sads & (rows["luma_dc"] <= luma) & (rows[f"luma_{which}"] <= luma) \
+        & (rows["chroma_dc"] <= chroma) & (rows[f"chroma_{which}"] <= chroma)
+
+
 def levels(rows: dict, scale: float, chroma_scale: float, offer: str,
-           gate: float = 1.0, unit: str = "leaf",
+           gate: float = 1.0, unit: str = "leaf", band: tuple | None = None,
            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The test at `scale` as masks `(offered, accepted, gate rejected, gate accepted)`.
 
@@ -180,6 +216,10 @@ def levels(rows: dict, scale: float, chroma_scale: float, offer: str,
         & (rows["chroma_cell"] <= np.minimum(gate * block, dc))
     tested = (rows["luma_block"] <= luma) & (rows["chroma_block"] <= block) \
         & (rows["chroma_cell"] <= dc)
+    if band is not None:
+        hi, threshold, which = band
+        tested = tested | band_passes(rows, hi, hi * chroma_scale, threshold, which)
+        over = over & ~tested
     if unit == "superblock":
         offered = rows["whole"] & every(rows, offered)
         reject = offered & ~every(rows, ~over)
@@ -199,12 +239,12 @@ def accepted(rows: dict, scale: float, chroma_scale: float, offer: str,
 
 def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
            level_ir: tuple[float, float, float] | None = None, gate: float = 1.0,
-           unit: str = "leaf") -> dict:
+           unit: str = "leaf", band: tuple | None = None) -> dict:
     """One bound's outcome on `rows`: shares of the offered area, losses as shares of the
     frames' J."""
     w = rows["weight"] * rows["area"]
     offered, skip, gate_reject, gate_accept = levels(rows, scale, chroma_scale, offer, gate,
-                                                     unit)
+                                                     unit, band)
     total_j = float((rows["weight"] * rows["coded_j"]).sum())
     offered_area = max(float(w[offered].sum()), 1.0)
     loss = rows["weight"] * rows["loss"]
@@ -217,6 +257,7 @@ def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
         "accept_pct": share(skip),
         "accept_frame_pct": float(w[skip].sum() / w.sum() * 100),
         "false_accept_pct": share(false_accept),
+        "false_accept_frame_pct": float(w[false_accept].sum() / w.sum() * 100),
         "j_lost_pct": float(loss[false_accept].sum() / total_j * 100),
         "j_net_pct": float(loss[skip].sum() / total_j * 100),
         "false_reject_pct": share(offered & ~skip & rows["zero_skip"]),
@@ -250,13 +291,15 @@ def fitted(lines: list[dict], max_loss_pct: float) -> dict | None:
 
 
 def group_masks(rows: dict, by: list[str]) -> dict[str, np.ndarray]:
-    """Row masks per distinct value of the `by` columns."""
+    """Row masks per distinct value of the `by` columns (named by the values, space-separated)."""
     if not by:
         return {"all": np.ones(rows["weight"].size, bool)}
-    key = rows[by[0]].astype(str)
-    for column in by[1:]:
-        key = np.char.add(np.char.add(key, " "), rows[column].astype(str))
-    return {str(value): key == value for value in np.unique(key)}
+    key, names = np.zeros(rows["weight"].size, np.int64), [""]
+    for column in by:
+        values, index = codes(rows[column])
+        key = key * values.size + index
+        names = [f"{name} {value}".strip() for name in names for value in values]
+    return {names[k]: key == k for k in np.unique(key)}
 
 
 def per_frame(rows: dict) -> None:
@@ -285,6 +328,10 @@ def fit(rows: dict, a) -> dict:
     by = list(dict.fromkeys(by))
     level_ir = tuple(float(v) for v in a.level_ir.split(",")) if a.level_ir else None
     unit = getattr(a, "unit", "leaf")
+    band = None
+    if getattr(a, "band", None):
+        hi, threshold, which = a.band.split(",")
+        band = (float(hi), float(threshold), which)
     if unit == "superblock":
         rows["group"] = superblock_groups(rows)
         rows["whole"] = whole_superblocks(rows)
@@ -296,10 +343,11 @@ def fit(rows: dict, a) -> dict:
         lines = []
         for chroma in CHROMA_SCALES:
             for scale in SCALES:
-                line = replay(sub, scale, chroma, a.offer, level_ir, a.gate, unit)
+                line = replay(sub, scale, chroma, a.offer, level_ir, a.gate, unit, band)
                 line["worst_j_lost_pct"] = max(
                     replay({k: v[m] for k, v in sub.items()}, scale, chroma, a.offer,
-                           gate=a.gate, unit=unit)["j_lost_pct"] for m in parts.values())
+                           gate=a.gate, unit=unit, band=band)["j_lost_pct"]
+                    for m in parts.values())
                 lines.append(line)
         best = fitted(lines, a.max_loss_pct)
         report["groups"][group] = {"leaves": float(sub["weight"].sum()), "lines": lines,
@@ -308,7 +356,7 @@ def fit(rows: dict, a) -> dict:
               f"unit {unit}, {lines[0]['offered_pct']:.1f} % of the area offered "
               f"(shares of the offered area, `frame%`: accepted share of the whole area; "
               f"J of the whole frames)")
-        print(f"  {'scale':>6}{'chroma':>7}{'accept%':>9}{'frame%':>8}{'false acc%':>11}{'J lost%':>9}"
+        print(f"  {'scale':>6}{'chroma':>7}{'accept%':>9}{'frame%':>8}{'false fr%':>10}{'false acc%':>11}{'J lost%':>9}"
               f"{'worst%':>8}{'net%':>8}{'false rej%':>11}{'gate rej%':>10}{'gate acc%':>10}"
               f"{'middle%':>9}" + (f"{'Ir/frame':>11}" if level_ir else ""))
         for line in lines:
@@ -321,7 +369,8 @@ def fit(rows: dict, a) -> dict:
                     for kind in ("zero_skip", "moving_skip", "moving_coded", "zero_coded",
                                  "intra"))
             print(f"  {line['scale']:>6g}{line['chroma_scale']:>7g}{line['accept_pct']:>9.1f}"
-                  f"{line['accept_frame_pct']:>8.1f}{line['false_accept_pct']:>11.2f}{line['j_lost_pct']:>9.3f}"
+                  f"{line['accept_frame_pct']:>8.1f}{line['false_accept_frame_pct']:>10.2f}"
+                  f"{line['false_accept_pct']:>11.2f}{line['j_lost_pct']:>9.3f}"
                   f"{line['worst_j_lost_pct']:>8.3f}{line['j_net_pct']:>8.3f}"
                   f"{line['false_reject_pct']:>11.1f}{line['gate_reject_pct']:>10.1f}"
                   f"{line['gate_accept_pct']:>10.1f}{line['middle_pct']:>9.1f}"

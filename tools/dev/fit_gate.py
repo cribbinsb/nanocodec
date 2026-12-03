@@ -300,19 +300,30 @@ def record(a) -> None:
 
 # --- fit ------------------------------------------------------------------------------------
 
-def load_records(directory: Path) -> dict[str, np.ndarray]:
-    """Every record of `directory`, concatenated, with its condition per row."""
+#: A record's conditions, one value per file.
+CONDITIONS = ("clip", "preset", "layers", "codec", "rung")
+
+
+def load_records(directory: Path, select: dict[str, str] | None = None) -> dict[str, np.ndarray]:
+    """Every record of `directory`, concatenated, with its condition per row; `select`
+    ({condition: value}) leaves out the files of other conditions before their rows are read.
+
+    A condition column holds one shared string per file (an object array: 8 bytes a row). As
+    fixed-width strings the five columns took about 1 kB a row, 7 GB for one codec pair's
+    records (2026-12-03: six such fits at once filled this PC's memory)."""
     parts = []
     for path in sorted(directory.glob("*.npz")):
         with np.load(path) as z:
+            conditions = {key: str(z[key]) for key in CONDITIONS if key in z.files}
+            if any(conditions.get(key, value) != value for key, value in (select or {}).items()):
+                continue
             rows = {k: z[k] for k in z.files if z[k].ndim == 1}
             n = rows["weight"].size
-            for key in ("clip", "preset", "layers", "codec", "rung"):
-                if key in z.files:
-                    rows[key] = np.full(n, str(z[key]))
+            for key, value in conditions.items():
+                rows[key] = np.full(n, value, dtype=object)
             parts.append(rows)
     if not parts:
-        raise SystemExit(f"no records in {directory}")
+        raise SystemExit(f"no records in {directory}" + (f" with {select}" if select else ""))
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
@@ -342,10 +353,12 @@ def groups(rows: dict, by: str | None) -> dict[str, np.ndarray]:
 
 def fit(a) -> dict:
     decision = DECISIONS[a.decision]
-    rows = load_records(a.directory)
-    for key, value in (item.split("=", 1) for item in a.select):
-        keep = rows[key].astype(str) == value
-        rows = {k: v[keep] for k, v in rows.items()}
+    selected = dict(item.split("=", 1) for item in a.select)
+    rows = load_records(a.directory, {k: v for k, v in selected.items() if k in CONDITIONS})
+    for key, value in selected.items():
+        if key not in CONDITIONS:
+            keep = rows[key].astype(str) == value
+            rows = {k: v[keep] for k, v in rows.items()}
     if a.decision in ("static", "scene"):
         module = fit_gate_static if a.decision == "static" else fit_gate_scene
         report = module.fit(rows, a)
@@ -424,6 +437,8 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--unit", choices=fit_gate_static.UNITS, default="leaf",
                    help="static: the block the test decides (superblock: the early test; "
                         "records made with --sample 1)")
+    f.add_argument("--band", help="static: HI,T,low|ac: also accept within HI bounds where the "
+                                  "low frequencies are within T dead zones")
     f.add_argument("--offer", choices=fit_gate_static.OFFERS, default="static",
                    help="static: the leaves offered the test (pre-analysis static, default) "
                    "or every covered leaf (the test before the motion search)")
