@@ -39,7 +39,7 @@ pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
 }
 
 /// The tables of the dump (`--label-tables`).
-const TABLES: [&str; 4] = ["frame", "sb", "node", "leaf"];
+const TABLES: [&str; 5] = ["frame", "sb", "node", "leaf", "cell"];
 
 /// `--label-tables LIST`: comma-separated names of [`TABLES`].
 pub fn parse_tables(list: &str) -> Result<Vec<String>, String> {
@@ -180,6 +180,9 @@ pub struct Extras {
     /// `--label-static-trials`: record every inter leaf's static-test
     /// evidence.
     pub static_trials: bool,
+    /// `--label-cells`: record every coded frame's 8x8 cells (the `cell`
+    /// table).
+    pub cells: bool,
 }
 
 /// A shard being gathered, written by [`LabelDump::finish`].
@@ -209,6 +212,7 @@ impl LabelDump {
             tools: tools.to_vec(),
             intra_trials: extras.intra_trials,
             static_trials: extras.static_trials,
+            cells: extras.cells,
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
         Ok(Some(Self {
@@ -229,8 +233,8 @@ impl LabelDump {
         let codec = format!("{codec:?}").to_lowercase();
         let frames = encoder.take_labels();
         let tools = self.tools.len() + 1;
-        let (mut contexts, mut sb, mut nodes, mut leaves) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut contexts, mut sb, mut nodes, mut leaves, mut cells) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for frame in &frames {
             let place = Place {
                 frame: u32::try_from(frame.context.index).unwrap_or(u32::MAX),
@@ -241,6 +245,7 @@ impl LabelDump {
             sb.extend(frame.superblocks.iter().map(|s| (s, place)));
             nodes.extend(frame.nodes.iter().map(|n| (n, place)));
             leaves.extend(frame.leaves.iter().map(|l| (l, place)));
+            cells.extend(frame.cells.iter().map(|c| (c, place)));
         }
         let wanted = |name: &str| {
             self.tables
@@ -270,6 +275,10 @@ impl LabelDump {
         if wanted("leaf") {
             let columns = write_table(&self.dir.join("leaf"), label_columns::LEAF, &leaves, tools)?;
             tables.push(("leaf", columns));
+        }
+        if wanted("cell") && !cells.is_empty() {
+            let columns = write_table(&self.dir.join("cell"), label_columns::CELL, &cells, tools)?;
+            tables.push(("cell", columns));
         }
         let tables: Vec<String> = tables
             .iter()

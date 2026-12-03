@@ -569,6 +569,8 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--propagation", choices=skip_model.PROPAGATIONS, default="first",
                    help="how a skip's distortion carries to later frames (skip_model."
                         "reuse_horizon): the frame alone, its still run, or until refreshed")
+    m.add_argument("--realised", type=Path, help="reuse-calibration records of the same clips "
+                   "and preset (`--propagation realised`)")
     m.add_argument("--propagation-weight", type=float, default=1.0,
                    help="a in 1 + a R, the weight of each frame R a skip's distortion lives on")
     m.add_argument("--json", type=Path)

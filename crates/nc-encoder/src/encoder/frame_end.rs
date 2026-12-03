@@ -7,11 +7,14 @@ use super::picture_coding::bit_count;
 use super::staging::Padding;
 use super::staging::{visible_luma, visible_source_luma};
 use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
+use crate::aq::BlockAq;
 use crate::backend::CodecBackend;
 use crate::backend::{FramePlan, FrameType};
+use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
 use crate::filter_outcome::OutcomeRole;
 use crate::frame_role::FrameRole;
 use crate::inheritance::Tier;
+use crate::labels::CellLabel;
 use crate::layer::LayerPosition;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
@@ -77,6 +80,54 @@ impl<B: CodecBackend> Encoder<B> {
         );
         if frame_type == FrameType::Inter && !self.repeating {
             self.gather_resolution_evidence(stream_luma, coded_source, recon);
+        }
+        self.record_label_cells(analysis);
+    }
+
+    /// The label dump's cells of the frame just finished (`labels::CellLabel`,
+    /// with `LabelConfig::cells`): the reuse term's and layer propagation's
+    /// state after the frame, and the still map's run.
+    fn record_label_cells(&mut self, analysis: Option<&FrameAnalysis>) {
+        if !self.labels.as_ref().is_some_and(|l| l.config.cells) {
+            return;
+        }
+        let Some(analysis) = analysis else {
+            return;
+        };
+        let pre = analysis.pre();
+        let (cols, rows) = (pre.cols(), pre.rows());
+        // Scene: how long each cell's source has been still.
+        let still = analysis.scene().still();
+        // Residual: each cell's zero-vector SAD against the reference.
+        let zeros = analysis.residual();
+        let reuse = self.layer.reuse.as_ref();
+        let propagation = self.layer.aq.as_ref().and_then(BlockAq::propagation_state);
+        let nan = f32::NAN;
+        let at = |values: Option<&[f32]>, cell: usize| {
+            values.and_then(|v| v.get(cell)).copied().unwrap_or(nan)
+        };
+        let cells = (0..cols * rows)
+            .map(|cell| {
+                let (col, row) = (cell % cols, cell / cols);
+                let (forecast, measured, intra) = propagation.unwrap_or((None, None, &[][..]));
+                CellLabel {
+                    x: (col << PRE_ANALYSIS_BLOCK_LOG2) as u32,
+                    y: (row << PRE_ANALYSIS_BLOCK_LOG2) as u32,
+                    reuse: reuse.and_then(|r| r.cell_state(cell)).unwrap_or([nan; 8]),
+                    propagation: [
+                        at(forecast, cell),
+                        at(measured, cell),
+                        at(Some(intra), cell),
+                    ],
+                    still: [
+                        still.map_or(nan, |s| f32::from(*s.static_runs.get(col, row))),
+                        zeros.zero_sad(cell).map_or(nan, |sad| sad.luma() as f32),
+                    ],
+                }
+            })
+            .collect();
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.record_cells(cells);
         }
     }
 

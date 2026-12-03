@@ -8,6 +8,18 @@ the build box and scores on this PC's GPU, in minutes. It ranks and explains; it
         [--screen SCREEN.json ...] [--name NAME] [--json OUT]
     python3 tools/dev/pool_ab.py judge RUN [--screen SCREEN.json ...] [--json OUT]
 
+How to call it from another worktree (it runs that worktree's own code and build):
+
+    cd ~/nanocodec-data/worktrees/<yours> && nc-remote build of target/gate/nanocodec, then
+    python3 tools/dev/pool_ab.py run --codec C --preset P --param X=V --priority landing \
+        [--base-binary $(tools/dev/binary_for.sh main)/nanocodec] --json OUT
+
+Each call gets its own run directory (ROOT/<worktree>-<time>-<codec>-<preset> unless
+`--name`). Scoring takes the shared GPU scorer one chunk at a time through a first-come,
+first-served queue: `--priority landing` callers go before `research` ones, between chunks.
+A judged run keeps only its scores, its jobs and its result (`--keep-streams` keeps the
+streams). The start line gives the plan's size and expected time.
+
 Why (owner, 2026-12-03: "it takes MOMENTS to collect the stats from 20 clips, or 100, or
 500"): a per-block replay of a rule predicts its CPU (rank r 0.82-0.93 against the screens)
 but not its quality (r about 0.1-0.3: what a skip does to the frames that predict from it is
@@ -26,7 +38,7 @@ against the 16 clips of its local screen, rank r +0.99, mean dJ +1.29 % here and
   frames (BOX_STORE). A clip it lacks is made here, sent, and deleted here at once.
 - **Scores (this PC):** `fleet.py score` (the screens' GPU scorer) in a memory-capped scope,
   CHUNK clips a pass, so only a few raw clips are staged at a time. Each pass waits while a
-  local timed screen runs (QUIET_CHECK). Each pass is first checked against the disk floor
+  local screen runs (`local_screen_running`). Each pass is first checked against the disk floor
   (`nceval.diskguard`) and this tool's cap (DISK_CAP_BYTES over its root).
 - **Judge:** the screens' per-clip quality (`devscreen.clip_quality`: BD-J over PSNR-YUV, VMAF
   v1 and MS-SSIM, with the benchmark's view rules): pooled, per content class and the worst
@@ -79,9 +91,21 @@ SCORE_MEMORY = "4G"
 CHUNK = 12
 #: This tool's own disk cap over ROOT and the scorer's staging.
 DISK_CAP_BYTES = 10 * 1024**3
-#: A local timed screen running: the scorer waits for it to end.
-QUIET_CHECK = ["pgrep", "-f", r"nceval\.quick .*--local"]
+#: How often the scorer looks again while a local screen runs.
 QUIET_POLL_S = 30
+
+
+#: Box minutes per 1,000 encodes of 150 frames (measured 2026-12-03 on the 48-CPU box:
+#: H.264 veryfast about 1, AV1 slower about 5); other rungs between.
+BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2.5,
+                        "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
+#: Scoring seconds per stream on the shared GPU scorer when it is free (measured: 1,296
+#: streams in about 8 min).
+SCORE_S_PER_STREAM = 0.4
+
+
+def box_minutes(preset: str, encodes: int) -> float:
+    return BOX_MINUTES_PER_1000.get(preset, 3.0) * encodes / 1000
 
 
 def pool_clips(frames: int) -> list[dict]:
@@ -191,14 +215,83 @@ def check_cap(where: Path) -> None:
                          f"{DISK_CAP_BYTES / 1e9:.0f} GB cap: judge and remove finished runs")
 
 
+def local_screen_running(proc: Path = Path("/proc")) -> bool:
+    """Whether a local screen runs: a Python process of `nceval.quick ... --local` or of
+    `localscreen.py encode`. Only interpreters count: a shell whose command line merely
+    names them (an agent's wait loop, days old) does not."""
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        args = [a.decode(errors="replace") for a in args if a]
+        if not args or not Path(args[0]).name.startswith("python"):
+            continue
+        quick = "nceval.quick" in args and "--local" in args
+        timed = any(a.endswith("localscreen.py") for a in args) and "encode" in args
+        if quick or timed:
+            return True
+    return False
+
+
+#: The scorer queue: one ticket per waiting chunk, `<priority>-<time>-<pid>`; the first
+#: ticket in sorted order whose process lives scores next, under the lock.
+QUEUE = DATA / "run" / "pool-ab-queue"
+PRIORITIES = {"landing": "0", "research": "1"}
+
+
+class ScorerTurn:
+    """A chunk's turn at the shared GPU scorer: first come, first served, landing candidates
+    before research (`--priority`), taken between chunks so a long research run yields."""
+
+    def __init__(self, priority: str) -> None:
+        QUEUE.mkdir(parents=True, exist_ok=True)
+        stamp = f"{PRIORITIES[priority]}-{time.time():017.6f}-{os.getpid()}"
+        self.ticket = QUEUE / stamp
+        self.lock = None
+
+    def __enter__(self) -> "ScorerTurn":
+        import fcntl
+        self.ticket.touch()
+        said = False
+        while True:
+            live = sorted(t.name for t in QUEUE.iterdir()
+                          if t.name[0].isdigit() and pid_alive(int(t.name.rsplit("-", 1)[1])))
+            if live and live[0] == self.ticket.name:
+                self.lock = open(QUEUE / ".lock", "w")
+                fcntl.flock(self.lock, fcntl.LOCK_EX)
+                return self
+            if not said:
+                print(f"scorer queue: {live.index(self.ticket.name)} ahead", flush=True)
+                said = True
+            time.sleep(5)
+
+    def __exit__(self, *_) -> None:
+        if self.lock:
+            self.lock.close()
+        self.ticket.unlink(missing_ok=True)
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def wait_quiet() -> None:
-    """Wait while a local timed screen runs (its cores and the GPU scorer are its own)."""
-    while subprocess.run(QUIET_CHECK, capture_output=True).returncode == 0:
-        print("a local timed screen is running: scoring waits", flush=True)
+    """Wait while a local screen runs (its cores and the GPU scorer are its own)."""
+    while local_screen_running():
+        print("a local screen is running: scoring waits", flush=True)
         time.sleep(QUIET_POLL_S)
 
 
-def score(run: Path) -> None:
+def score(run: Path, priority: str = "research") -> None:
     """The screens' local scorer over the run, CHUNK clips a pass, in a capped scope."""
     records = localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl")
     by_clip: dict[str, list[str]] = {}
@@ -206,18 +299,47 @@ def score(run: Path) -> None:
         if "stream_sha256" in r:
             by_clip.setdefault(r["id"].split("|")[1], []).append(r["id"])
     clips = sorted(by_clip)
+    jobs = {j["input"]: j for j in json.loads((run / "jobs.json").read_text())}
+    done = scored_ids(run)
     for first in range(0, len(clips), CHUNK):
+        chunk = [c for c in clips[first:first + CHUNK]
+                 if any(i not in done for i in by_clip[c])]
+        if not chunk:
+            continue
         wait_quiet()
         check_cap(run)
-        ids = [i for c in clips[first:first + CHUNK] for i in by_clip[c]]
-        with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
-            json.dump(ids, chosen)
-            chosen.flush()
-            subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
-                            f"MemoryMax={SCORE_MEMORY}", sys.executable,
-                            str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
-                            "--series", localscreen.SERIES, "--ids", chosen.name],
-                           check=True, cwd=REPO)
+        ids = [i for c in chunk for i in by_clip[c]]
+        with ScorerTurn(priority):
+            score_chunk(run, jobs, chunk, ids)
+
+
+def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str]) -> None:
+    """One chunk through `fleet.py score`: its clips' coded frames staged for it alone."""
+    # The scorer reads the reference from the run's stage: the coded frames only (a
+    # longer source is refused, "frame counts differ"), copied for this chunk alone.
+    with tempfile.TemporaryDirectory(dir=run) as staged, \
+            tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
+        for clip in chunk:
+            job = jobs[clip]
+            copy = Path(staged) / f"{clip}.yuv.zst"
+            copy_frames(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst", copy,
+                        job["w"] * job["h"] * 3 // 2 * job["frames"])
+            link = run / "stage" / "clips" / f"{clip}.yuv.zst"
+            link.unlink(missing_ok=True)
+            link.symlink_to(copy)
+        json.dump(ids, chosen)
+        chosen.flush()
+        subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
+                        f"MemoryMax={SCORE_MEMORY}", sys.executable,
+                        str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
+                        "--series", localscreen.SERIES, "--ids", chosen.name],
+                       check=True, cwd=REPO)
+
+
+def scored_ids(run: Path) -> set[str]:
+    """The stream ids the run's series already has scores for."""
+    path = run / "series" / localscreen.SERIES / "scores.jsonl"
+    return {r["id"] for r in localscreen.read_records(path) if "id" in r}
 
 
 def judge(run: Path, screens: list[str]) -> dict:
@@ -268,7 +390,7 @@ def summary(lines: list[dict]) -> dict:
 
 def run(a) -> None:
     started = time.monotonic()
-    a.name = a.name or time.strftime(f"%Y%m%d-%H%M%S-{a.codec}-{a.preset}")
+    a.name = a.name or time.strftime(f"{REPO.name}-%Y%m%d-%H%M%S-{a.codec}-{a.preset}")
     clips = pool_clips(a.frames)
     missing = [c for c in clips if not (fit_gate.DEV_CLIPS / f"{c['name']}.yuv.zst").exists()]
     if missing:  # about 10 s a clip (one decode of its frames), as fit_gate's record does
@@ -279,16 +401,23 @@ def run(a) -> None:
     if not (run_dir / "jobs.json").exists():
         check_cap(ROOT.parent)
         make_run(a, clips)
-    print(f"plan: {len(clips)} clips at {a.frames} frames, "
-          f"{len(json.loads((run_dir / 'jobs.json').read_text()))} encodes on the build box, "
-          f"scored on this PC's GPU {CHUNK} clips a pass", flush=True)
+    encodes = len(json.loads((run_dir / "jobs.json").read_text()))
+    print(f"plan: {a.name}: {len(clips)} clips at {a.frames} frames, {encodes} encodes on the "
+          f"build box (about {box_minutes(a.preset, encodes):.0f} min), scored on this PC's "
+          f"GPU {CHUNK} clips a pass (about {encodes * SCORE_S_PER_STREAM / 60:.0f} min when "
+          f"the scorer is free; {a.priority} priority); about 0.5 GB until judged", flush=True)
     encode_on_box(run_dir, clips, a.frames, a.expect_minutes)
-    score(run_dir)
+    if a.encode_only:  # several builds coded while the scorer waits; `run` again scores
+        return
+    score(run_dir, a.priority)
     out = judge(run_dir, a.screen)
     out["minutes"] = (time.monotonic() - started) / 60
     print(f"{out['minutes']:.1f} min")
     if a.json:
         a.json.write_text(json.dumps(out, indent=1, default=float))
+    if not a.keep_streams:  # judged: the scores and the result stay, the streams go
+        shutil.rmtree(run_dir / "series" / localscreen.SERIES / "streams", ignore_errors=True)
+        shutil.rmtree(run_dir / "bin", ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -304,6 +433,12 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--frames", type=int, default=devscreen.SHORT)
     r.add_argument("--name")
     r.add_argument("--expect-minutes", type=int, default=12)
+    r.add_argument("--priority", choices=sorted(PRIORITIES), default="research",
+                   help="the scorer queue: landing candidates before research")
+    r.add_argument("--keep-streams", action="store_true",
+                   help="keep the streams after judging (default: scores and result only)")
+    r.add_argument("--encode-only", action="store_true",
+                   help="code on the box and stop (the same `run` again scores and judges)")
     j = sub.add_parser("judge", help="judge a run already coded and scored")
     j.add_argument("run_dir", type=Path)
     for q in (r, j):

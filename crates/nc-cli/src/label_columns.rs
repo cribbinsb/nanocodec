@@ -7,9 +7,9 @@
 
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
-    CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
-    NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, STOP_INPUTS, SkipVectorEvidence, StaticTrialLabel,
-    SuperblockLabel, TRIAL_INPUTS,
+    CANDIDATE_SLOTS, CellGrid, CellLabel, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel,
+    MOTION_GRID, NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, STOP_INPUTS, SkipVectorEvidence,
+    StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -387,3 +387,12 @@ fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {
 fn static_trial(leaf: &LeafLabel, field: impl Fn(&StaticTrialLabel) -> f32) -> f32 {
     leaf.static_trial.as_ref().map_or(f32::NAN, field)
 }
+
+pub const CELL: &[Spec<CellLabel>] = &[
+    col!("frame", "<u4", [], |_, p| p.frame),
+    col!("x", "<u4", [], |r, _| r.x),
+    col!("y", "<u4", [], |r, _| r.y),
+    col!("reuse", "<f4", [8], |r, _| r.reuse),
+    col!("propagation", "<f4", [3], |r, _| r.propagation),
+    col!("still", "<f4", [2], |r, _| r.still),
+];

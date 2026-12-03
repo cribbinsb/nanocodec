@@ -60,9 +60,10 @@ CELL_ACCEPT = 1.0
 SEARCH_BYPASSED = static.SEARCH_BYPASSED
 #: Bits of an H.264 `P_Skip` macroblock (a skip run's share).
 SKIP_BITS = 1.0
-#: Samples of a macroblock, and its side.
+#: Samples of a macroblock, and its side; the cell grid's side.
 MB = 256.0
 MB_SIDE = 16
+CELL_SIDE = 8
 #: The record columns the model reads (`fit_gate.load_records`).
 COLUMNS = ("weight", "area", "static_block", "search", "zero_skip", "loss", "error", "bits",
            "copy_error", "luma_sad", "chroma_sad", "limit_luma", "limit_chroma",
@@ -72,7 +73,10 @@ COLUMNS = ("weight", "area", "static_block", "search", "zero_skip", "loss", "err
            "skip_mv_y", "frame", "layer", "x", "y", "no_residual", "intra",
            *static.EVIDENCE, *(f"at_{name}" for name in static.EVIDENCE))
 #: `--propagation`: how a skip's distortion is carried to the frames that predict from it.
-PROPAGATIONS = ("first", "reuse", "refresh")
+PROPAGATIONS = ("first", "reuse", "refresh", "realised")
+#: `realised`: the horizon (frames) realised reuse is counted over
+#: (`reuse_calibration.py`'s `realised_h16`).
+REALISED_HORIZON = 16
 #: Levels a form decides at, in order.
 LEVELS = ("not offered", "free reject", "shipped accepts", "comparison rejects",
           "SADs accept", "Hadamard accepts", "Hadamard rejects")
@@ -170,7 +174,33 @@ def accepted(level: np.ndarray) -> np.ndarray:
     return np.isin(level, list(ACCEPTS))
 
 
-def reuse_horizon(rows: dict, how: str) -> np.ndarray:
+def realised_horizon(rows: dict, record: Path, frames_left: np.ndarray) -> np.ndarray:
+    """Per row, R from the clip's reuse-calibration record (`reuse_calibration.py record`,
+    the same clip and preset coded with the test off): the cells later frames carried from the
+    macroblock's four cells, per frame, over the next REALISED_HORIZON frames, times the
+    frames the skip record still has after this one (capped at the horizon). NaN-free: a
+    frame or cell the record lacks gives 0."""
+    with np.load(record, allow_pickle=True) as z:
+        base = z["base_frames"].astype(np.int64)
+        reuse = z[f"realised_h{REALISED_HORIZON}"].astype(np.float32)
+        width = int(z["width"])
+    cols = -(-width // CELL_SIDE)
+    position = {int(f): i for i, f in enumerate(base)}
+    out = np.zeros(rows["frame"].size)
+    x = rows["x"].astype(np.int64) // CELL_SIDE
+    y = rows["y"].astype(np.int64) // CELL_SIDE
+    for k, frame in enumerate(rows["frame"].astype(np.int64)):
+        i = position.get(int(frame))
+        if i is None:
+            continue
+        cells = [(y[k] + dy) * cols + x[k] + dx for dy in (0, 1) for dx in (0, 1)]
+        cells = [c for c in cells if c < reuse.shape[1]]
+        if cells:
+            out[k] = float(reuse[i, cells].mean())
+    return out * np.minimum(frames_left, REALISED_HORIZON)
+
+
+def reuse_horizon(rows: dict, how: str, realised: Path | None = None) -> np.ndarray:
     """Per row, R: the frames a skip's distortion is expected to live on in (`--propagation`).
     `first`: 0, the frame alone. `reuse`: the macroblock's still run so far (the frames it has
     been coded residual-free at the zero vector in a row, as reuse.rs counts a still cell's
@@ -181,6 +211,16 @@ def reuse_horizon(rows: dict, how: str) -> np.ndarray:
     n = rows["frame"].size
     if how == "first":
         return np.zeros(n)
+    if how == "realised":
+        if realised is None:
+            raise SystemExit("--propagation realised needs --realised DIR (reuse-calibration "
+                             "records of the same clips and preset)")
+        clip = str(rows["clip"][0])
+        record = realised / f"{clip}.npz"
+        if not record.exists():
+            return np.full(n, np.nan)
+        last = int(rows["frame"].max())
+        return realised_horizon(rows, record, (last - rows["frame"].astype(np.int64)))
     out = np.zeros(n)
     encode = np.char.add(rows["clip"].astype(str), np.char.add("|", rows["rung"].astype(str)))
     for key in np.unique(encode):
@@ -214,7 +254,8 @@ def reuse_horizon(rows: dict, how: str) -> np.ndarray:
 
 
 def per_clip(rows: dict, form: str, preset: str, totals: dict, against: str = "shipped",
-             propagation: tuple[str, float] = ("first", 0.0), threshold: float = 1.0) -> dict:
+             propagation: tuple[str, float] = ("first", 0.0), threshold: float = 1.0,
+             realised: Path | None = None) -> dict:
     """Per clip: the form's area accepted, levels and its first-order quality change (BD
     offset in rate, %, positive worse) against `against`: the shipped encoder (the static
     background's test alone) or `none` (nothing skipped: the records' own encodes).
@@ -226,7 +267,10 @@ def per_clip(rows: dict, form: str, preset: str, totals: dict, against: str = "s
     w = rows["weight"]
     changed = ~rows["skipped"]
     how, weight = propagation
-    carried = 1 + weight * reuse_horizon(rows, how)
+    horizon = reuse_horizon(rows, how, realised)
+    if np.isnan(horizon).all():
+        return {}  # no realised record for this clip
+    carried = 1 + weight * horizon
     d_error = (rows["cand_error"] - rows["error"]) * changed * carried
     d_bits = (SKIP_BITS - rows["bits"]) * changed
     sign = new.astype(np.float64) - base.astype(np.float64)
@@ -334,6 +378,8 @@ def spearman(a: list[float], b: list[float]) -> float:
 def screen_clips(path: Path) -> tuple[str, dict]:
     """A screen result's preset and per-clip {clip: (dJ %, dCPU %)}."""
     result = json.loads(path.read_text())
+    if "arms" not in result:  # a pool_ab.py result: its per-clip quality, no CPU
+        return None, {c: (v["dj_pct"], math.nan) for c, v in result["clips"].items()}
     arm = result["arms"][0]
     clips = next(iter(arm["chips"].values()))["per_clip"]
     return arm.get("preset") or result.get("preset"), {
@@ -344,8 +390,9 @@ def validate(model: dict, screen: Path, costs: tuple[float, float] | None) -> di
     """Predicted against measured per clip for one screen."""
     _, measured = screen_clips(screen)
     common = sorted(set(model) & set(measured))
-    pairs = [(model[c], measured[c][1]) for c in common]
-    costs = costs or (fit_costs(pairs) if len(pairs) >= 3 else (0.0, 0.0))
+    pairs = [(model[c], measured[c][1]) for c in common if np.isfinite(measured[c][1])]
+    costs = costs or (fit_costs(pairs) if len(pairs) >= 3 else (math.nan, math.nan))
+    dark = [c for c in common if DARK_CLIP not in c]
     rows = [{"clip": c, "dj": measured[c][0], "dj_model": model[c]["dj_pct"],
              "dcpu": measured[c][1], "dcpu_model": predicted_cpu(model[c], costs),
              "new_accept_pct": model[c]["new_accept_pct"]} for c in common]
@@ -353,7 +400,10 @@ def validate(model: dict, screen: Path, costs: tuple[float, float] | None) -> di
     return {"screen": str(screen), "clips": len(rows), "missing": len(measured) - len(rows),
             "costs": costs,
             "dj": {"measured": mean("dj"), "model": mean("dj_model"),
-                   "spearman": spearman([r["dj"] for r in rows], [r["dj_model"] for r in rows])},
+                   "spearman": spearman([r["dj"] for r in rows], [r["dj_model"] for r in rows]),
+                   "pearson": pearson([r["dj"] for r in rows], [r["dj_model"] for r in rows]),
+                   "pearson_without_dark": pearson(
+                       [measured[c][0] for c in dark], [model[c]["dj_pct"] for c in dark])},
             "dcpu": {"measured": mean("dcpu"), "model": mean("dcpu_model"),
                      "spearman": spearman([r["dcpu"] for r in rows],
                                           [r["dcpu_model"] for r in rows])},
@@ -371,11 +421,13 @@ def report(a, clips, totals: dict, measured: dict | None, shipped: dict | None =
         rows = candidate_rows(rows)
         for form in a.form:
             models[form].update(per_clip(rows, form, a.preset, totals,
-                                         propagation=(a.propagation, a.propagation_weight)))
+                                         propagation=(a.propagation, a.propagation_weight),
+                                         realised=a.realised))
         if measured is not None:
             against = "shipped" if shipped is not None else "none"
             unshipped.update(per_clip(rows, "new", a.preset, totals, against=against,
-                                      propagation=(a.propagation, a.propagation_weight)))
+                                      propagation=(a.propagation, a.propagation_weight),
+                                      realised=a.realised))
     out = {"forms": {}, "validation": []}
     if measured is not None:
         real = measured_offsets(shipped if shipped is not None else totals, measured)
@@ -435,7 +487,8 @@ def report(a, clips, totals: dict, measured: dict | None, shipped: dict | None =
             print(f"  validate {Path(screen).name}: {check['clips']} clips "
                   f"({check['missing']} not in the records); dJ measured "
                   f"{check['dj']['measured']:+.2f} model {check['dj']['model']:+.2f} "
-                  f"(rank r {check['dj']['spearman']:+.2f}); dCPU measured "
+                  f"(rank r {check['dj']['spearman']:+.2f}, Pearson {check['dj']['pearson']:+.2f}, "
+                  f"{check['dj']['pearson_without_dark']:+.2f} without the dark clip); dCPU measured "
                   f"{check['dcpu']['measured']:+.2f} model {check['dcpu']['model']:+.2f} "
                   f"(rank r {check['dcpu']['spearman']:+.2f}, costs "
                   f"{check['costs'][0]:.3f},{check['costs'][1]:.3f})")

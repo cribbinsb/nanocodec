@@ -105,6 +105,9 @@ pub struct LabelConfig {
     /// it covers ([`LeafLabel::static_trial`]); the stream stays the
     /// preset's own.
     pub static_trials: bool,
+    /// Record every coded frame's 8x8 cells ([`FrameLabels::cells`]); the
+    /// stream stays the preset's own.
+    pub cells: bool,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -532,6 +535,34 @@ pub struct FrameLabels {
     pub nodes: Vec<NodeLabel>,
     /// Its final coded leaves, in coding order.
     pub leaves: Vec<LeafLabel>,
+    /// Its 8x8 cells' reuse and propagation state after its coding
+    /// ([`CellLabel`]); empty unless asked (`LabelConfig::cells`).
+    pub cells: Vec<CellLabel>,
+}
+
+/// One 8x8 cell of a coded frame, as the encoder's temporal models saw it
+/// after the frame: the reuse term's state (`reuse.rs`, `ReuseTerm::cell_state`)
+/// and, on a base frame, layer propagation's forecast and its inputs
+/// (`layer_propagation.rs`, `LayerPropagation::forecast_state`). For the
+/// offline calibration of those models against what later frames did
+/// (`tools/dev/reuse_calibration.py`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellLabel {
+    /// The cell's top-left sample.
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// The reuse term's state (`ReuseTerm::cell_state`; NaN with the term
+    /// off): error, age of the measurement, owed error, last coded error
+    /// and step, finest step held, flags, planned offset.
+    pub reuse: [f32; 8],
+    /// Layer propagation (NaN with it off or nothing to show): the
+    /// forecast reuse of this frame's cell, the measured reuse of the
+    /// previous base frame's cell, and this base frame's intra cost.
+    pub propagation: [f32; 3],
+    /// Pre-analysis: the still map's run at the cell (frames its source has
+    /// been still) and its zero-vector SAD against the reference.
+    pub still: [f32; 2],
 }
 
 impl FrameLabels {
@@ -541,6 +572,7 @@ impl FrameLabels {
             superblocks: Vec::new(),
             nodes: Vec::new(),
             leaves: Vec::new(),
+            cells: Vec::new(),
         }
     }
 }
@@ -627,6 +659,13 @@ impl Labeller {
             FrameLabels::new(context),
         ));
         self.depths.commit();
+    }
+
+    /// Attach the cells of the frame finished last ([`FrameLabels::cells`]).
+    pub fn record_cells(&mut self, cells: Vec<CellLabel>) {
+        if let Some(frame) = self.done.last_mut() {
+            frame.cells = cells;
+        }
     }
 
     /// Note the leaves superblock `sb` finally coded in the dump's own depth

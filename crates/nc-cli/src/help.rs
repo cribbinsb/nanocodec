@@ -388,12 +388,17 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
         opt(
             "--label-tables",
             "LIST",
-            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
+            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf, cell; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
         ),
         opt(
             "--label-static-trials",
             "",
             "With --label-dump: record the shared static test's evidence of every inter leaf it covers into the leaf table (leaf/static_*: the zero-vector SADs of the block and its worst cell, the downscaled cells' lowest Hadamard frequencies, the quantizer's dead zones, the zero-vector copy's squared error, and the squared error and bits of the leaf as coded), the stream unchanged; for fitting the test offline (tools/dev/fit_gate.py).",
+        ),
+        opt(
+            "--label-cells",
+            "",
+            "With --label-dump: record every coded frame's 8x8 cells into the cell table (cell/reuse: the reuse term's error, measurement age, owed error, last coded error and step, finest step held, flags and offset; cell/propagation: layer propagation's forecast reuse, the previous base frame's measured reuse and the intra cost; cell/still: the still map's run and the zero-vector SAD), the stream unchanged; for calibrating those models offline (tools/dev/reuse_calibration.py).",
         ),
         opt(
             "--qp-replay",

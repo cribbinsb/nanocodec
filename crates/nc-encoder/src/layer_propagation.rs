@@ -135,6 +135,10 @@ pub(crate) struct LayerFrame<'a> {
     pub motion: Option<&'a MotionAnalysis>,
 }
 
+/// [`LayerPropagation::forecast_state`]: the forecast, the previous base
+/// frame's measured reuse, and the base frame's intra cost, per cell.
+pub(crate) type ForecastState<'a> = (Option<&'a [f32]>, Option<&'a [f32]>, &'a [f32]);
+
 /// Per-stream propagation state.
 #[derive(Debug)]
 pub(crate) struct LayerPropagation {
@@ -157,6 +161,11 @@ pub(crate) struct LayerPropagation {
     offsets: Vec<f64>,
     /// Offset error of the last measured period (for reports and tests).
     last_error: Option<f64>,
+    /// The previous base frame's measured reuse per cell, as the last base
+    /// frame measured it (for the label dump's calibration of the forecast).
+    measured: Option<Vec<f32>>,
+    /// The current base frame's intra cost per cell (label dump).
+    intra: Vec<f32>,
 }
 
 impl LayerPropagation {
@@ -174,6 +183,8 @@ impl LayerPropagation {
             error: 0.,
             offsets: Vec::new(),
             last_error: None,
+            measured: None,
+            intra: Vec::new(),
         })
     }
 
@@ -185,6 +196,18 @@ impl LayerPropagation {
             Period::Cadence => self.flat,
             Period::None => false,
         }
+    }
+
+    /// The base frame's forecast reuse per cell in `[0, 1]` (set on a base
+    /// frame with history; the next base frame replaces it), the previous
+    /// base frame's measured reuse, and the base frame's intra cost: the
+    /// forecast's inputs and outcome, for the label dump.
+    pub fn forecast_state(&self) -> ForecastState<'_> {
+        (
+            self.forecast.as_deref(),
+            self.measured.as_deref(),
+            &self.intra,
+        )
     }
 
     /// The current frame's offsets, if it has any.
@@ -255,6 +278,7 @@ impl LayerPropagation {
             };
             self.last_error = Some(error);
         }
+        self.measured.clone_from(&measured);
         let history = match (measured, self.forecast.take()) {
             (Some(measured), Some(forecast)) => measured
                 .iter()
@@ -265,6 +289,7 @@ impl LayerPropagation {
             (None, forecast) => forecast.unwrap_or_default(),
         };
         let current = self.period.pop().expect("pushed above");
+        self.intra.clone_from(&current.intra);
         self.period.clear();
         if history.len() == current.intra.len() {
             let forecast = warp(&history, &current.motion, cols);
@@ -520,6 +545,8 @@ mod tests {
                 noise: 0,
             }],
             forecast: None,
+            measured: None,
+            intra: Vec::new(),
             error: 0.,
             offsets: Vec::new(),
             last_error: None,

@@ -32,3 +32,24 @@ def test_a_clip_is_coded_at_the_window_or_its_own_length(monkeypatch):
                         lambda names: [{"name": "a", "frames_available": 600},
                                  {"name": "b", "frames_available": 147}])
     assert [c["frames_available"] for c in pool_ab.pool_clips(150)] == [150, 147]
+
+
+def test_only_interpreters_count_as_a_running_screen(tmp_path):
+    def process(pid, *args):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in args))
+
+    process(10, "/bin/bash", "-c", "until ! pgrep -f 'nceval.quick --local'; do sleep 5; done")
+    assert not pool_ab.local_screen_running(tmp_path)
+    process(11, "python3", "-m", "nceval.quick", "--local", "--codec", "av1")
+    assert pool_ab.local_screen_running(tmp_path)
+
+
+def test_landing_callers_score_before_research(tmp_path, monkeypatch):
+    monkeypatch.setattr(pool_ab, "QUEUE", tmp_path)
+    research = pool_ab.ScorerTurn("research")
+    landing = pool_ab.ScorerTurn("landing")
+    assert sorted([research.ticket.name, landing.ticket.name])[0] == landing.ticket.name
+    with landing:
+        assert landing.ticket.exists()
+    assert not landing.ticket.exists()

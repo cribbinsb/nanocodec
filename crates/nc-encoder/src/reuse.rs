@@ -423,6 +423,28 @@ impl ReuseTerm {
         if self.any_offset { &self.offsets } else { &[] }
     }
 
+    /// Cell `cell`'s state, for the label dump's study of the term
+    /// (`labels::CellLabel`): its last measured error and how many frames
+    /// ago it was measured, the error it is owed back to (infinite: none),
+    /// its last coding's error and step, the finest step since its source
+    /// last moved, its flags (known 1, owes 2, refined 4, dirty 8) and its
+    /// planned offset. `None` outside the grid.
+    pub fn cell_state(&self, cell: usize) -> Option<[f32; 8]> {
+        let error = *self.error.get(cell)?;
+        let age = self.frame.saturating_sub(self.measured[cell]);
+        let offset = self.offsets.get(cell).copied().unwrap_or(0.);
+        Some([
+            error as f32,
+            age as f32,
+            self.restore[cell] as f32,
+            self.coded_error[cell] as f32,
+            self.coded_step[cell] as f32,
+            self.held[cell] as f32,
+            f32::from(self.flags[cell]),
+            offset as f32,
+        ])
+    }
+
     /// The planned offsets as one offset for the whole frame (their mean),
     /// for codecs without block quantizers.
     pub fn frame_offset(&self) -> f64 {

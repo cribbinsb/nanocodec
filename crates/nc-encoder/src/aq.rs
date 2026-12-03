@@ -31,7 +31,7 @@ use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
 use nc_analysis::{MotionAnalysis, ResidualSad, SceneSad};
 
 use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
-use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
+use crate::layer_propagation::{ForecastState, LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
@@ -152,6 +152,14 @@ impl BlockAq {
             total_weight: 0.,
             bit_weight: Vec::new(),
         })
+    }
+
+    /// The layer propagation term's forecast state, if it is on
+    /// (`LayerPropagation::forecast_state`; the label dump).
+    pub fn propagation_state(&self) -> Option<ForecastState<'_>> {
+        self.propagation
+            .as_ref()
+            .map(LayerPropagation::forecast_state)
     }
 
     /// Whether the layer propagation term is on.
