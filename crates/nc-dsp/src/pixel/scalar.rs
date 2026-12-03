@@ -21,6 +21,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<64>,
         ],
         sad_quads_8x8_row,
+        sad_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: None,
         sad_scan_16x16_even_rows,
@@ -76,6 +77,18 @@ fn sad_quads_8x8_row(
     for (i, quads) in out.iter_mut().enumerate() {
         *quads =
             sad_quads::<4>(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride).map(narrow_sad_4x4);
+    }
+}
+
+fn sad_8x8_row(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u16]) {
+    for (i, block) in out.iter_mut().enumerate() {
+        *block = narrow_sad_8x8(sad::<8>(
+            &src[8 * i..],
+            src_stride,
+            &rf[8 * i..],
+            ref_stride,
+            8,
+        ));
     }
 }
 

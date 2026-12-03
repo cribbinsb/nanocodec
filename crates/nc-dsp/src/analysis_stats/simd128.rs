@@ -7,10 +7,10 @@
 )]
 
 use super::generic::{self, Lanes};
-use super::{AnalysisBlock, Moments, QuadSads};
+use super::{AnalysisBlock, BlockSads, Moments};
 use core::arch::wasm32::{
-    i16x8_splat, i32x4_add, i32x4_dot_i16x8, i32x4_mul, i32x4_shl, i32x4_shuffle, i32x4_splat,
-    i32x4_sub, u32x4_shr, v128, v128_load, v128_store,
+    i32x4_add, i32x4_mul, i32x4_shl, i32x4_shuffle, i32x4_splat, i32x4_sub,
+    u32x4_load_extend_u16x4, u32x4_shr, v128, v128_load, v128_store,
 };
 
 #[derive(Clone, Copy)]
@@ -66,23 +66,14 @@ impl Lanes for Wasm {
         }
     }
     #[inline(always)]
-    unsafe fn block_sads(quads: *const [u16; 4]) -> Self {
-        // SAFETY: a complete batch of four quadrant tuples.
-        unsafe {
-            let low = v128_load(quads.cast());
-            let high = v128_load(quads.add(2).cast());
-            let pa = i32x4_dot_i16x8(low, i16x8_splat(1));
-            let pb = i32x4_dot_i16x8(high, i16x8_splat(1));
-            Self(i32x4_add(
-                i32x4_shuffle::<0, 2, 4, 6>(pa, pb),
-                i32x4_shuffle::<1, 3, 5, 7>(pa, pb),
-            ))
-        }
+    unsafe fn block_sads(sads: *const u16) -> Self {
+        // SAFETY: a complete batch of four block SADs.
+        unsafe { Self(u32x4_load_extend_u16x4(sads)) }
     }
 }
 
 #[target_feature(enable = "simd128")]
-pub(super) unsafe fn stats(m: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [AnalysisBlock]) {
+pub(super) unsafe fn stats(m: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     // SAFETY: only compiled with SIMD128 and the caller checks row extents.
     unsafe { generic::run::<Wasm>(m, luma, out) }
 }

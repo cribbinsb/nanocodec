@@ -374,7 +374,9 @@ pub struct PrePass {
     analysis: PreAnalysis,
     /// Per-call kernel scratch, a whole row of blocks each.
     moments: Vec<Moments>,
-    quads: Vec<[u16; 4]>,
+    /// Each block's SAD against the reference: the statistics need only
+    /// the total (the scene pass measures its own quadrants).
+    sads: Vec<u16>,
     /// Static blocks so far: the scene pass's.
     static_count: usize,
     /// The scene's change against the reference's source, for a frame with
@@ -402,7 +404,7 @@ impl PrePass {
         Self {
             analysis,
             moments: vec![Moments::default(); cols],
-            quads: vec![[0u16; 4]; cols],
+            sads: vec![0; cols],
             static_count: 0,
             scene: None,
             strips_done: 0,
@@ -499,7 +501,7 @@ impl PrePass {
                 // blocks have no SAD and none is static.
                 if let Some(prev) = prev {
                     let prev = luma_row(prev, row, blocks.clone());
-                    dsp.sad_quads_8x8_row(&part.view, &prev, &mut self.quads[blocks]);
+                    dsp.sad_8x8_row(&part.view, &prev, &mut self.sads[blocks]);
                 }
             }
             if let Some(marks) = self.analysis.row_marks.as_mut()
@@ -507,7 +509,7 @@ impl PrePass {
             {
                 marks.push(parts.as_slice());
             }
-            let sads = prev.map(|_| &self.quads[..]);
+            let sads = prev.map(|_| &self.sads[..]);
             let out = self.analysis.blocks.row_mut(row);
             dsp.analysis_stats_row(&self.moments, sads, out);
         }

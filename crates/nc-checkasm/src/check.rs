@@ -237,18 +237,7 @@ fn check_case(
         check_grid(candidate, reference, &src_view, &wide, rng, &mut compare);
     }
     if h == 8 {
-        // Every row length, including tails after a 2/4-block SIMD batch.
-        for count in 1..=w / 8 {
-            let mut got = vec![[0u16; 4]; count];
-            let mut want = got.clone();
-            candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
-            reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
-            compare(
-                "sad_quads_8x8_row",
-                &widen(got.as_flattened()),
-                &widen(want.as_flattened()),
-            );
-        }
+        check_block_rows(candidate, reference, &src_view, &ref_views[0], &mut compare);
     }
     if h == 8 {
         check_hadamard_peaks(candidate, reference, &src_view, &ref_views[0], &mut compare);
@@ -716,6 +705,33 @@ fn checkerboard(buf: &mut [u8], stride: usize, phase: usize) {
 }
 
 /// u16 SADs as the u32 values `compare` takes.
+/// The row kernels of 8x8 blocks, at every row length `src` holds (tails
+/// after a 2- or 4-block SIMD batch included).
+fn check_block_rows(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    rf: &PlaneView<'_>,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    for count in 1..=src.width() / 8 {
+        let mut got = vec![[0u16; 4]; count];
+        let mut want = got.clone();
+        candidate.sad_quads_8x8_row(src, rf, &mut got);
+        reference.sad_quads_8x8_row(src, rf, &mut want);
+        compare(
+            "sad_quads_8x8_row",
+            &widen(got.as_flattened()),
+            &widen(want.as_flattened()),
+        );
+        let mut got = vec![0u16; count];
+        let mut want = got.clone();
+        candidate.sad_8x8_row(src, rf, &mut got);
+        reference.sad_8x8_row(src, rf, &mut want);
+        compare("sad_8x8_row", &widen(&got), &widen(&want));
+    }
+}
+
 fn widen(sads: &[u16]) -> Vec<u32> {
     sads.iter().map(|&sad| u32::from(sad)).collect()
 }

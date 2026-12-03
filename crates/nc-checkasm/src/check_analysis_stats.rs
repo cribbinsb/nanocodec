@@ -1,5 +1,5 @@
 //! Block-parallel statistics: exact slices, every vector boundary, frames
-//! without a reference and the extreme quadrant SADs.
+//! without a reference and the extreme block SADs.
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -13,7 +13,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) 
     for len in LENGTHS {
         for pattern in 0..8 {
             let moments: Vec<_> = (0..len).map(|i| moment(i, pattern)).collect();
-            let luma: Vec<_> = (0..len).map(|i| quad(i, pattern)).collect();
+            let luma: Vec<_> = (0..len).map(|i| block_sad(i, pattern)).collect();
             compare(candidate, reference, &moments, Some(&luma), report, pattern);
             compare(candidate, reference, &moments, None, report, pattern);
         }
@@ -24,7 +24,7 @@ fn compare(
     candidate: &Dsp,
     reference: &Dsp,
     m: &[Moments],
-    luma: Option<&[[u16; 4]]>,
+    luma: Option<&[u16]>,
     report: &mut CheckReport,
     pattern: usize,
 ) {
@@ -57,21 +57,19 @@ fn moment(block: usize, pattern: usize) -> Moments {
     m
 }
 
-fn quad(block: usize, pattern: usize) -> [u16; 4] {
-    core::array::from_fn(|q| match pattern {
+/// A block SAD: zero, the 8x8 maximum (16320), alternating extremes, small
+/// and boundary values, then a spread across the range.
+fn block_sad(block: usize, pattern: usize) -> u16 {
+    const MAX: usize = 64 * 255;
+    let sad = match pattern {
         0 => 0,
-        1 => 4080,
-        2 => {
-            if (block + q).is_multiple_of(2) {
-                4080
-            } else {
-                0
-            }
-        }
-        3 => [160, 160, 160, 160][q],
-        4 => [320, 0, 0, 0][(block + q) % 4],
-        5 => [321, 0, 0, 0][(block + q) % 4],
-        6 => [320, 320, 1, 0][(block + q) % 4],
-        _ => ((block * 191 + q * 701) % 4081) as u16,
-    })
+        1 => MAX,
+        2 => block % 2 * MAX,
+        3 => 640,
+        4 => [320, 0, 0, 0][block % 4],
+        5 => [321, 0, 0, 0][block % 4],
+        6 => [641, 640, 1, 0][block % 4],
+        _ => (block * 2741 + 113) % (MAX + 1),
+    };
+    sad as u16
 }

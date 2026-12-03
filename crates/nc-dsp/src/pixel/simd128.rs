@@ -20,9 +20,9 @@ use core::arch::wasm32::{
     i16x8_abs, i16x8_add, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add,
     i32x4_extend_high_i16x8, i32x4_extend_low_i16x8, i32x4_shuffle, u8x16_sub_sat, u16x8_add,
     u16x8_extadd_pairwise_u8x16, u16x8_extend_low_u8x16, u16x8_lt, u16x8_max, u16x8_min,
-    u16x8_shuffle, u16x8_splat, u32x4, u32x4_extadd_pairwise_u16x8, u32x4_extract_lane,
-    u32x4_splat, u64x2, v128, v128_bitselect, v128_load, v128_load64_zero, v128_or, v128_store,
-    v128_store64_lane,
+    u16x8_narrow_i32x4, u16x8_shuffle, u16x8_splat, u32x4, u32x4_extadd_pairwise_u16x8,
+    u32x4_extract_lane, u32x4_splat, u64x2, v128, v128_bitselect, v128_load, v128_load64_zero,
+    v128_or, v128_store, v128_store64_lane,
 };
 
 use super::{
@@ -52,6 +52,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<64>,
         ],
         sad_quads_8x8_row,
+        sad_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: None,
         sad_scan_16x16_even_rows,
@@ -335,6 +336,67 @@ unsafe fn sad_quads_8x8_row(
                 ref_stride,
             )
         };
+    }
+}
+
+/// SADs of the 8x8 blocks along a row, four blocks per pair of 16-byte
+/// chunks: pair sums of each row's absolute differences put a block's row
+/// in four u16 lanes (eight rows: at most 4080 a lane), widening pair sums
+/// two u32 lanes; the even and odd lanes then add to one a block (at most
+/// 16320, so it narrows to u16 unchanged).
+#[target_feature(enable = "simd128")]
+unsafe fn sad_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u16],
+) {
+    let (groups, tail) = out.as_chunks_mut::<4>();
+    for (g, sads) in groups.iter_mut().enumerate() {
+        let column = 32 * g;
+        let mut halves = [u16x8_splat(0); 2];
+        for y in 0..8 {
+            for (h, half) in halves.iter_mut().enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        v128_load(src.as_ptr().add(at + y * src_stride).cast()),
+                        v128_load(rf.as_ptr().add(at + y * ref_stride).cast()),
+                    )
+                };
+                *half = u16x8_add(*half, abs_diff_widened(a, b));
+            }
+        }
+        let (low, high) = (
+            u32x4_extadd_pairwise_u16x8(halves[0]),
+            u32x4_extadd_pairwise_u16x8(halves[1]),
+        );
+        let blocks = i32x4_add(
+            i32x4_shuffle::<0, 2, 4, 6>(low, high),
+            i32x4_shuffle::<1, 3, 5, 7>(low, high),
+        );
+        let packed = u16x8_narrow_i32x4(blocks, blocks);
+        // SAFETY: the four u16 SADs are 8 writable bytes.
+        unsafe { v128_store64_lane::<0>(packed, sads.as_mut_ptr().cast()) };
+    }
+    for (i, sad) in tail.iter_mut().enumerate() {
+        let column = 32 * groups.len() + 8 * i;
+        let mut lanes = u16x8_splat(0);
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    v128_load64_zero(src.as_ptr().add(column + y * src_stride).cast()),
+                    v128_load64_zero(rf.as_ptr().add(column + y * ref_stride).cast()),
+                )
+            };
+            lanes = u16x8_add(lanes, abs_diff_widened(a, b));
+        }
+        *sad = super::narrow_sad_8x8(sum_u32_lanes(u32x4_extadd_pairwise_u16x8(lanes)));
     }
 }
 

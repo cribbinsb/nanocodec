@@ -6,12 +6,12 @@
     reason = "ISA primitives and the shared graph must inline into their target-feature wrapper"
 )]
 
-use super::{AnalysisBlock, Moments, QuadSads, SAD_PRESENT, scalar};
+use super::{AnalysisBlock, BlockSads, Moments, SAD_PRESENT, scalar};
 
 const SQUARE_ROUND: i32 = (Moments::SAMPLES_8X8 - 1) as i32;
 
 /// Methods execute their ISA, only inside its target-feature wrapper.
-/// Raw loads read exactly LANES moments or quadrant tuples;
+/// Raw loads read exactly LANES moments or block SADs;
 /// `run` enters only for complete batches, after Dsp's extent validation.
 pub(super) trait Lanes: Copy {
     const LANES: usize;
@@ -23,15 +23,15 @@ pub(super) trait Lanes: Copy {
     fn shl16(self) -> Self;
     unsafe fn store_records(header: Self, spread: Self, out: *mut AnalysisBlock);
     unsafe fn moments(src: *const Moments) -> (Self, Self);
-    /// Each block's SAD: the sum of its four quadrant SADs.
-    unsafe fn block_sads(quads: *const [u16; 4]) -> Self;
+    /// Each block's SAD, widened to its lane.
+    unsafe fn block_sads(sads: *const u16) -> Self;
 }
 
 /// ISA and validated extents are inherited from the wrapper/Dsp table.
 #[inline(always)]
 pub(super) unsafe fn run<V: Lanes>(
     moments: &[Moments],
-    luma: Option<QuadSads<'_>>,
+    luma: Option<BlockSads<'_>>,
     out: &mut [AnalysisBlock],
 ) {
     // Specialise once per row: a frame without a reference loads no SADs.
@@ -47,7 +47,7 @@ pub(super) unsafe fn run<V: Lanes>(
 #[inline(always)]
 unsafe fn batches<V: Lanes, const CHANGED: bool>(
     moments: &[Moments],
-    luma: QuadSads<'_>,
+    luma: BlockSads<'_>,
     out: &mut [AnalysisBlock],
 ) {
     let full = out.len() / V::LANES * V::LANES;

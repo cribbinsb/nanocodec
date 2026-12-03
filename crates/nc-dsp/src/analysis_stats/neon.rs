@@ -1,5 +1,6 @@
 //! Four independent blocks per NEON vector; structure loads deinterleave
-//! moments and quadrant SADs directly from their existing row buffers.
+//! moments, and widening loads take the block SADs, directly from their
+//! existing row buffers.
 
 #![allow(
     clippy::inline_always,
@@ -7,10 +8,10 @@
 )]
 
 use super::generic::{self, Lanes};
-use super::{AnalysisBlock, Moments, QuadSads};
+use super::{AnalysisBlock, BlockSads, Moments};
 use core::arch::aarch64::{
-    int32x4_t, int32x4x2_t, vaddl_u16, vaddq_s32, vaddq_u32, vdupq_n_s32, vld2q_u32, vld4_u16,
-    vmulq_s32, vreinterpretq_s32_u32, vshlq_n_s32, vshrq_n_s32, vst2q_s32, vsubq_s32,
+    int32x4_t, int32x4x2_t, vaddq_s32, vdupq_n_s32, vld1_u16, vld2q_u32, vmovl_u16, vmulq_s32,
+    vreinterpretq_s32_u32, vshlq_n_s32, vshrq_n_s32, vst2q_s32, vsubq_s32,
 };
 
 #[derive(Clone, Copy)]
@@ -65,18 +66,14 @@ impl Lanes for Neon {
         }
     }
     #[inline(always)]
-    unsafe fn block_sads(quads: *const [u16; 4]) -> Self {
-        // SAFETY: a complete batch of four quadrant tuples.
-        unsafe {
-            let q = vld4_u16(quads.cast());
-            let sum = vaddq_u32(vaddl_u16(q.0, q.1), vaddl_u16(q.2, q.3));
-            Self(vreinterpretq_s32_u32(sum))
-        }
+    unsafe fn block_sads(sads: *const u16) -> Self {
+        // SAFETY: a complete batch of four block SADs.
+        unsafe { Self(vreinterpretq_s32_u32(vmovl_u16(vld1_u16(sads)))) }
     }
 }
 
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn stats(m: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [AnalysisBlock]) {
+pub(super) unsafe fn stats(m: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     // SAFETY: the table validates NEON and the caller checks row extents.
     unsafe { generic::run::<Neon>(m, luma, out) }
 }

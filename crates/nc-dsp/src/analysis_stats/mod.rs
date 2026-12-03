@@ -1,11 +1,11 @@
 //! Finish pre-analysis statistics across independent 8x8 blocks. Pixel moments
-//! and quadrant SADs are already measured by the shared sample kernels; this
-//! family computes the exact variance and the block SAD and packs each
-//! block's record, on 8 AVX2 / 16 ICL / 4 NEON or SIMD128 blocks at a time.
+//! and block SADs are already measured by the shared sample kernels; this
+//! family computes the exact variance and packs each block's record with its
+//! SAD, on 8 AVX2 / 16 ICL / 4 NEON or SIMD128 blocks at a time.
 //! Whether a block is static is not decided here: the scene's change sets
 //! that flag (`nc-analysis`, `scene_change.rs`).
-//! All arithmetic fits i32: sum <= 16320, sum^2 + 63 < 2^28, quadrant
-//! SAD <= 4080 and block SAD <= 16320.
+//! All arithmetic fits i32: sum <= 16320, sum^2 + 63 < 2^28 and block
+//! SAD <= 16320.
 
 use crate::{Isa, Moments};
 
@@ -91,15 +91,14 @@ impl AnalysisBlock {
     }
 }
 
-/// A block row's luma quadrant SADs against the reference, four a block.
-pub(crate) type QuadSads<'a> = &'a [[u16; 4]];
+/// A block row's luma SADs against the reference, one a block.
+pub(crate) type BlockSads<'a> = &'a [u16];
 
-pub(crate) type StatsFn = unsafe fn(&[Moments], Option<QuadSads<'_>>, &mut [AnalysisBlock]);
+pub(crate) type StatsFn = unsafe fn(&[Moments], Option<BlockSads<'_>>, &mut [AnalysisBlock]);
 
-pub(crate) fn scalar(moments: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [AnalysisBlock]) {
+pub(crate) fn scalar(moments: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     for (i, (out, &m)) in out.iter_mut().zip(moments).enumerate() {
-        // Four quadrant SADs of at most 4080 each fit 16 bits.
-        let sad_prev = luma.map(|quads| quads[i].iter().sum::<u16>());
+        let sad_prev = luma.map(|sads| sads[i]);
         *out = AnalysisBlock::new(m.sum as u16, m.sum_sq_dev_8x8(), sad_prev, false);
     }
 }

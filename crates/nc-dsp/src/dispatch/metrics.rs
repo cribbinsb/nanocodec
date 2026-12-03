@@ -267,6 +267,24 @@ impl Dsp {
         }
     }
 
+    /// The SAD of each 8x8 block along a row of `src` and `rf`: block i
+    /// covers columns 8i..8i+8 of the top 8 rows. Each equals the sum of
+    /// that block's [`Dsp::sad_quads_8x8_row`] entry, for a caller that
+    /// needs only the total.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn sad_8x8_row(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>, out: &mut [u16]) {
+        check_covers_row(out.len(), src, "source");
+        check_covers_row(out.len(), rf, "reference");
+        // SAFETY: both views cover the row of blocks (checked above); the
+        // table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_8x8_row)(src.data(), src.stride(), rf.data(), rf.stride(), out);
+        }
+    }
+
     /// The 4x4 SADs of a whole 16x16 block, as four 8x8 blocks in raster
     /// order, each `[top-left, top-right, bottom-left, bottom-right]`: the
     /// same values as two [`Dsp::sad_quads_8x8_row`] calls, behind one check.
@@ -681,8 +699,8 @@ impl Dsp {
 
 impl Dsp {
     /// Finish the statistics of one 8x8 block row: each block's sum, spread
-    /// and, with `luma` (its four quadrant SADs against the reference from
-    /// [`Dsp::sad_quads_8x8_row`]), its SAD. Without `luma` no output has a
+    /// and, with `luma` (its SAD against the reference from
+    /// [`Dsp::sad_8x8_row`]), its SAD. Without `luma` no output has a
     /// SAD. No output is static: the scene's change decides that
     /// ([`crate::AnalysisBlock::with_static`]).
     ///
@@ -691,7 +709,7 @@ impl Dsp {
     pub fn analysis_stats_row(
         &self,
         moments: &[Moments],
-        luma: Option<&[[u16; 4]]>,
+        luma: Option<&[u16]>,
         out: &mut [crate::AnalysisBlock],
     ) {
         assert_eq!(moments.len(), out.len(), "one moment per output block");

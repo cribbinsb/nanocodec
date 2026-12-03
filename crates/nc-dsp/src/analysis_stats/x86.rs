@@ -7,16 +7,14 @@
 )]
 
 use super::generic::{self, Lanes};
-use super::{AnalysisBlock, Moments, QuadSads};
+use super::{AnalysisBlock, BlockSads, Moments};
 use core::arch::x86_64::{
-    __m256i, __m512i, _mm256_add_epi32, _mm256_hadd_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
-    _mm256_mullo_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
-    _mm256_permutevar8x32_epi32, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi32,
-    _mm256_unpackhi_epi32, _mm256_unpacklo_epi32, _mm512_add_epi32, _mm512_loadu_si512,
-    _mm512_madd_epi16, _mm512_mullo_epi32, _mm512_permutex2var_epi32, _mm512_set1_epi16,
-    _mm512_set1_epi32, _mm512_setr_epi32, _mm512_slli_epi32, _mm512_srli_epi32,
-    _mm512_storeu_si512, _mm512_sub_epi32,
+    __m256i, __m512i, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepu16_epi32, _mm256_loadu_si256,
+    _mm256_mullo_epi32, _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32, _mm256_set1_epi32,
+    _mm256_setr_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi32,
+    _mm256_unpackhi_epi32, _mm256_unpacklo_epi32, _mm512_add_epi32, _mm512_cvtepu16_epi32,
+    _mm512_loadu_si512, _mm512_mullo_epi32, _mm512_permutex2var_epi32, _mm512_set1_epi32,
+    _mm512_setr_epi32, _mm512_slli_epi32, _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi32,
 };
 
 #[derive(Clone, Copy)]
@@ -78,18 +76,9 @@ impl Lanes for Avx2 {
         }
     }
     #[inline(always)]
-    unsafe fn block_sads(quads: *const [u16; 4]) -> Self {
-        // SAFETY: a complete batch of quadrant tuples and the matching ISA.
-        unsafe {
-            let low = _mm256_loadu_si256(quads.cast());
-            let high = _mm256_loadu_si256(quads.add(4).cast());
-            let ones = _mm256_set1_epi16(1);
-            let pairs_a = _mm256_madd_epi16(low, ones);
-            let pairs_b = _mm256_madd_epi16(high, ones);
-            Self(_mm256_permute4x64_epi64::<0xd8>(_mm256_hadd_epi32(
-                pairs_a, pairs_b,
-            )))
-        }
+    unsafe fn block_sads(sads: *const u16) -> Self {
+        // SAFETY: a complete batch of block SADs and the matching ISA.
+        unsafe { Self(_mm256_cvtepu16_epi32(_mm_loadu_si128(sads.cast()))) }
     }
 }
 
@@ -162,26 +151,14 @@ impl Lanes for Icl {
         }
     }
     #[inline(always)]
-    unsafe fn block_sads(quads: *const [u16; 4]) -> Self {
-        // SAFETY: a complete batch of quadrant tuples and the matching ISA.
-        unsafe {
-            let low = _mm512_loadu_si512(quads.cast());
-            let high = _mm512_loadu_si512(quads.add(8).cast());
-            let even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
-            let odd = _mm512_add_epi32(even, _mm512_set1_epi32(1));
-            let ones = _mm512_set1_epi16(1);
-            let pa = _mm512_madd_epi16(low, ones);
-            let pb = _mm512_madd_epi16(high, ones);
-            Self(_mm512_add_epi32(
-                _mm512_permutex2var_epi32(pa, even, pb),
-                _mm512_permutex2var_epi32(pa, odd, pb),
-            ))
-        }
+    unsafe fn block_sads(sads: *const u16) -> Self {
+        // SAFETY: a complete batch of block SADs and the matching ISA.
+        unsafe { Self(_mm512_cvtepu16_epi32(_mm256_loadu_si256(sads.cast()))) }
     }
 }
 
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn avx2(m: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [AnalysisBlock]) {
+pub(super) unsafe fn avx2(m: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     // SAFETY: the table validates AVX2 support and the caller checks slices.
     unsafe { generic::run::<Avx2>(m, luma, out) }
 }
@@ -189,7 +166,7 @@ pub(super) unsafe fn avx2(m: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [
 #[target_feature(
     enable = "avx2,avx512f,avx512bw,avx512dq,avx512vl,avx512cd,avx512vbmi,avx512vbmi2,avx512vnni,avx512bitalg,avx512vpopcntdq,gfni"
 )]
-pub(super) unsafe fn icl(m: &[Moments], luma: Option<QuadSads<'_>>, out: &mut [AnalysisBlock]) {
+pub(super) unsafe fn icl(m: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     // SAFETY: the table validates the full ICL tier and the caller checks slices.
     unsafe { generic::run::<Icl>(m, luma, out) }
 }

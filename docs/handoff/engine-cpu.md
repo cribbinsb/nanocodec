@@ -1144,3 +1144,19 @@ scoring) went to another agent.
   2,277.44 M (-0.19 %), static -0.17 %; HEVC faster crowd -0.17 %, static -0.12 %. Callgrind
   AV1 fast T0 -0.03 % crowd, -0.10 % static; AV2 fast T0 -0.01 % crowd, -0.06 % static
   (base: main 609180c0d built in the same way on the build box).
+- **One full-resolution SAD per 8x8 block in pre-analysis** (`Dsp::sad_8x8_row`, new shared
+  row kernel: scalar, AVX2 (one 32-byte `vpsadbw` a row covers four blocks; the AVX-512
+  table keeps it, as it kept the quadrant kernel), NEON, SIMD128; checkasm `sad_8x8_row`
+  at every row length, 1-8 blocks). Every reader of `PrePass`'s quadrant scratch was traced
+  first: the only one was `analysis_stats_row`, which summed the four; the skip/static test,
+  noise, the Residual view's zero SADs and labels read the block record's total
+  (`sad_prev`); the half-level scene pass keeps its own quadrants and kernel. The statistics
+  kernel now takes one u16 a block (a widening load in each tier). The two other quadrant
+  callers need quadrants and keep the old kernel: `static_test::within_limits` (the worst
+  4x4) and VP9's `residual_skip::plane_quad_sads` (4x4 cells). AVX2 hot loop in the linked
+  binary: per four blocks 8 `vmovdqu` + 8 `vpsadbw` (memory operand) + 7 `vpaddq`, then
+  `vpermd`, `vpackusdw`, `vmovq`; no spills, no bounds checks, no calls; the tail is the
+  same on 8-byte `vmovq` loads. 387/387 identical; checkasm AVX2, AVX-512 (build box), NEON
+  (Jetson), SIMD128 (node) all pass. Callgrind T0 per frame (base 609180c0d): the luma row
+  kernel 248 k -> 156 k Ir (crowd); T0 H.264 veryfast -0.21 % crowd, -0.28 % static; HEVC
+  faster -0.17 %, -0.19 %; AV1 fast -0.15 %, -0.17 %; AV2 fast -0.01 % (T2 -0.22 %), -0.07 %.

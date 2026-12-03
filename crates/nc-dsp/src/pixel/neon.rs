@@ -52,6 +52,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4_wide::<64>,
         ],
         sad_quads_8x8_row,
+        sad_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
         sad_scan_16x16_even_rows,
@@ -316,6 +317,59 @@ unsafe fn sad_quads_8x8_row(
         // SAFETY: the last block lies inside the row in both slices.
         out[last] =
             unsafe { sad_quads_8x8(&src[8 * last..], src_stride, &rf[8 * last..], ref_stride) };
+    }
+}
+
+/// SADs of the 8x8 blocks along a row, four blocks per pair of 16-byte
+/// loads: pair sums of each row's absolute differences put a block's row
+/// in four u16 lanes (eight rows: at most 4080 a lane); two pairwise adds
+/// leave one lane a block (at most 16320).
+#[target_feature(enable = "neon")]
+unsafe fn sad_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u16],
+) {
+    let (groups, tail) = out.as_chunks_mut::<4>();
+    for (g, sads) in groups.iter_mut().enumerate() {
+        let column = 32 * g;
+        let mut halves = [vdupq_n_u16(0); 2];
+        for y in 0..8 {
+            for (h, half) in halves.iter_mut().enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        vld1q_u8(src.as_ptr().add(at + y * src_stride)),
+                        vld1q_u8(rf.as_ptr().add(at + y * ref_stride)),
+                    )
+                };
+                *half = vpadalq_u8(*half, vabdq_u8(a, b));
+            }
+        }
+        let pairs = vpaddq_u16(halves[0], halves[1]);
+        let blocks = vpaddq_u16(pairs, pairs);
+        // SAFETY: the four u16 SADs are 8 writable bytes.
+        unsafe { vst1_u16(sads.as_mut_ptr(), vget_low_u16(blocks)) };
+    }
+    for (i, sad) in tail.iter_mut().enumerate() {
+        let column = 32 * groups.len() + 8 * i;
+        let mut lanes = vdupq_n_u16(0);
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1_u8(src.as_ptr().add(column + y * src_stride)),
+                    vld1_u8(rf.as_ptr().add(column + y * ref_stride)),
+                )
+            };
+            lanes = vabal_u8(lanes, a, b);
+        }
+        *sad = vaddvq_u16(lanes);
     }
 }
 

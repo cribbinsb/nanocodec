@@ -120,6 +120,11 @@ pub(crate) type SadQuadsFn =
 pub(crate) type SadQuads8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u16; 4]]);
 
+/// The SAD of each 8x8 block along a row: block i covers columns 8i..8i+8.
+/// An 8x8 SAD is at most `64 * 255 = 16320`, so they are u16.
+pub(crate) type Sad8x8RowFn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u16]);
+
 /// Largest SAD of a 4x4 block: 16 samples of 8 bits.
 const MAX_SAD_4X4: u32 = 16 * 255;
 
@@ -417,6 +422,7 @@ pub(crate) struct PixelFns {
     /// Indexed by width class (4, 8, 16, 32, 64).
     pub sad_x4: [SadX4Fn; 5],
     pub sad_quads_8x8_row: SadQuads8x8RowFn,
+    pub sad_8x8_row: Sad8x8RowFn,
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
     pub sad_scan_bounded: Option<SadScanBoundedFn>,
     /// Indexed by `GridRows` (every row, every other row).
