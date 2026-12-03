@@ -368,15 +368,17 @@ What exists and what is missing:
   |---|--:|--:|--:|--:|
   | shipped H.264 medium (gates 0/0/0, the dataset's rung) | 6.84 | 6.48 | 38.0 | 42.4 |
   | shipped engine default 0.5 / 0.833 / 1.5 | 7.62 | 7.59 | 28.6 | 31.0 |
-  | shipped H.264 veryfast gates (0 / 0 / 3.5) | 8.72 | 9.66 | 29.5 | 31.0 |
+  | shipped H.264 veryfast gates (0.5 / 0.833 / 3.5; corrected, was read as 0 / 0 / 3.5) | 9.17 | 10.14 | 25.7 | 26.6 |
   | shipped VP9 veryfast gates (0.5 / 0.833 / 7.5) | 15.13 | 17.74 | 22.2 | 22.9 |
   | fitted, same cost as H.264 medium: 0 / 0 / 0.375 | 6.76 | 6.40 | 36.0 | 40.1 |
   | fitted, same quality: 0.25 / 0.25 / 0.5 | 6.83 | 6.51 | 34.2 | 37.8 |
 
   Against the front at no more positions (fit / check half): H.264 medium 6.84 -> 6.76 /
-  6.48 -> 6.40; the engine default is on it (7.62 -> 7.61 / 7.59 -> 7.67); the fast-rung
-  pattern of a closed static gate and a wide skip-HME gate is off it: H.264 veryfast's gates
-  8.71 -> 7.46 / 9.66 -> 7.67 (static and skip-HME both at 1.25-1.75 luma), VP9 veryfast's
+  6.48 -> 6.40; the engine default is on it (7.62 -> 7.61 / 7.59 -> 7.67); H.264 veryfast's
+  true gates (0.5 / 0.833 / 3.5; the first run read them as 0 / 0 / 3.5, corrected in
+  `refit_mv.SHIPPED_GATES`, gate-candidates 2026-12-03) sit off it under the pessimistic window
+  bound, 9.17 -> 8.68 / 10.14 -> 9.09 at static = one position 1.75, skip-HME 2.25 (level), and
+  on it under the optimistic bound (8.18 -> 8.24 on the check half): not decided; VP9 veryfast's
   15.12 -> 10.84 / 17.74 -> 10.76 (both at 3.25-3.5 luma). Those two rungs search less than
   H.264 medium (narrower window and HME), which this proxy costs at medium's search, so this
   is a lead for one pool_ab per rung, not a result. Under-determined: the optimistic window

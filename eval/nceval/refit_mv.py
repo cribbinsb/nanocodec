@@ -320,7 +320,9 @@ SHIPPED_GATES = [
      "values": {STATIC: 0.0, ONE: 0.0, HME: 0.0}},
     {"label": "engine default (cell rungs differ)",
      "values": {STATIC: 0.5, ONE: 5.0 / 6.0, HME: 1.5}},
-    {"label": "h264 veryfast (gates only)", "values": {STATIC: 0.0, ONE: 0.0, HME: 3.5}},
+    # H.264 veryfast pins static and one position to the engine's values over H.264's 0 / 0
+    # (presets/h264/veryfast.toml), and skip-HME to 3.5.
+    {"label": "h264 veryfast (gates only)", "values": {STATIC: 0.5, ONE: 5.0 / 6.0, HME: 3.5}},
     {"label": "vp9 veryfast (gates only)", "values": {STATIC: 0.5, ONE: 5.0 / 6.0, HME: 7.5}},
 ]
 
