@@ -332,36 +332,57 @@ QUEUE = DATA / "run" / "pool-ab-queue"
 PRIORITIES = {"landing": "0", "research": "1"}
 
 
-class ScorerTurn:
-    """A chunk's turn at the shared GPU scorer: first come, first served, landing candidates
-    before research (`--priority`), taken between chunks so a long research run yields."""
+#: Chunks scored at once. One VMAFx server peaks at four to six concurrent runs (about
+#: 1,460-1,490 frames/s at 720p; docs/handoff/vmafx-gpu.md) and runs at most six, so four
+#: turns of a few workers each keep the card busy where one left it mostly idle.
+TURNS = 4
 
-    def __init__(self, priority: str) -> None:
+
+class ScorerTurn:
+    """A chunk's turn at the shared GPU scorer: up to TURNS at once, first come, first served,
+    landing candidates before research (`--priority`); research takes a turn only when fewer
+    than TURNS landing chunks want one. Turns are taken between chunks, so a long research run
+    yields."""
+
+    def __init__(self, priority: str, turns: int = TURNS) -> None:
         QUEUE.mkdir(parents=True, exist_ok=True)
         stamp = f"{PRIORITIES[priority]}-{time.time():017.6f}-{os.getpid()}"
         self.ticket = QUEUE / stamp
+        self.turns = turns
         self.lock = None
+
+    def live(self) -> list[str]:
+        return sorted(t.name for t in QUEUE.iterdir()
+                      if t.name[0].isdigit() and pid_alive(int(t.name.rsplit("-", 1)[1])))
 
     def __enter__(self) -> "ScorerTurn":
         import fcntl
         self.ticket.touch()
         said = False
         while True:
-            live = sorted(t.name for t in QUEUE.iterdir()
-                          if t.name[0].isdigit() and pid_alive(int(t.name.rsplit("-", 1)[1])))
-            if live and live[0] == self.ticket.name:
-                self.lock = open(QUEUE / ".lock", "w")
-                fcntl.flock(self.lock, fcntl.LOCK_EX)
-                return self
+            live = self.live()
+            if self.ticket.name in live[:self.turns]:
+                # One of the TURNS slot locks: a ticket in the first TURNS still waits while
+                # every slot is held (a finished turn's ticket goes before its slot frees).
+                for slot in range(self.turns):
+                    handle = open(QUEUE / f".slot{slot}", "w")
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        handle.close()
+                        continue
+                    self.lock = handle
+                    return self
             if not said:
-                print(f"scorer queue: {live.index(self.ticket.name)} ahead", flush=True)
+                ahead = live.index(self.ticket.name) if self.ticket.name in live else 0
+                print(f"scorer queue: {ahead} ahead, {self.turns} at once", flush=True)
                 said = True
-            time.sleep(5)
+            time.sleep(2)
 
     def __exit__(self, *_) -> None:
+        self.ticket.unlink(missing_ok=True)
         if self.lock:
             self.lock.close()
-        self.ticket.unlink(missing_ok=True)
 
 
 def pid_alive(pid: int) -> bool:

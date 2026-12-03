@@ -107,3 +107,14 @@ def test_a_clip_already_staged_is_kept(tmp_path):
 def test_the_box_job_names_the_clips_its_store_lacks():
     script = pool_ab.box_script(Path.home() / "x", 150, ["a", "b"])
     assert "for c in a b" in script and pool_ab.MISSING in script
+
+
+def test_up_to_turns_chunks_score_at_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(pool_ab, "QUEUE", tmp_path)
+    turns = [pool_ab.ScorerTurn("landing", turns=2) for _ in range(2)]
+    for t in turns:
+        t.__enter__()  # both admitted at once
+    assert all(t.lock for t in turns)
+    for t in turns:
+        t.__exit__()
+    assert not list(tmp_path.glob("0-*"))
