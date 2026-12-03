@@ -551,6 +551,10 @@ def main() -> int:
     BIN = a.bin
     if a.metrics_backend == VMAFX_BACKEND:
         os.environ["NC_METRICS_BACKEND"] = "vmafx-cuda"  # nceval.metrics: never the CPU
+        # the PC decodes into memory, bounded by MEMORY_BUDGET_ENV (DECODE_IN_MEMORY_ENV); only
+        # the dev screens set it until 2026-12-03, and pool_ab's passes, sized for decode files
+        # on disk, ran 3 workers instead of LOCAL_WORKERS_MAX
+        os.environ.setdefault(DECODE_IN_MEMORY_ENV, "1")
     heartbeat(a.out)
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
     # one per id (a re-coded job's two records name the same stream; scoring both at once would
