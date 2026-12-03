@@ -42,7 +42,6 @@ layers.adaptive_max_camera_jitter = 2
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
-nonbase.analysis.hme_from_seed = 0
 # Disposable frames keep deblocking (2026-12-02): signalled, so decoders filter, but the encoder
 # runs none of it where nobody reads its reconstruction (the benchmark's timed path,
 # CodecBackend::signals_unseen_filters), so encode work is unchanged (instructions +0.00 %).

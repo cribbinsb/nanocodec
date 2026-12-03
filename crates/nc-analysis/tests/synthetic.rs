@@ -261,50 +261,6 @@ fn layered_links_search_against_the_named_slot() {
 }
 
 #[test]
-fn seeded_disposable_frames_track_a_pan_and_can_become_references() {
-    // L1T2 with `hme_from_seed`: the disposable T1 frames centre their
-    // window on the T0 frame's HME vectors, halved, and build no pyramid.
-    // Frame 3 is then refreshed as a reference (a scene cut coded as a key),
-    // and frame 4 turns sharply: only an HME search against frame 3's own
-    // levels finds that.
-    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
-    let positions = [(0, 0), (12, 4), (24, 8), (36, 12), (-4, 24)];
-    let frames: Vec<Picture> = positions
-        .iter()
-        .map(|&(px, py)| picture(|x, y| detailed(x + f64::from(px), y + f64::from(py))))
-        .collect();
-    let link = |distance, refresh| FrameLink {
-        reference: ReferenceLink { slot: 0, distance },
-        refresh,
-    };
-    let structure = [
-        link(1, SlotMask::ALL),
-        link(1, SlotMask::NONE),
-        link(2, SlotMask::ALL),
-        link(1, SlotMask::NONE),
-        link(1, SlotMask::ALL),
-    ];
-    let references = [0, 0, 0, 2, 3];
-    let mut analyzer = chain(1);
-    for (i, (frame, link)) in frames.iter().zip(structure).enumerate() {
-        analyzer.analyzer_mut().set_search_config(SearchConfig {
-            hme_from_seed: link.refresh == SlotMask::NONE,
-            ..SearchConfig::default()
-        });
-        let analysis = analyzer.analyze_linked(frame, link).unwrap();
-        if i > 0 {
-            let (r, c) = (positions[references[i]], positions[i]);
-            let expected = Mv::new((c.0 - r.0) as i16, (c.1 - r.1) as i16);
-            let fraction = exact_fraction(analysis, expected);
-            assert!(fraction > 0.99, "frame {i}: only {fraction:.3} exact");
-        }
-        if i == 3 {
-            analyzer.refresh(SlotMask::ALL, frame).unwrap();
-        }
-    }
-}
-
-#[test]
 fn a_small_mover_on_a_still_background_is_searched() {
     // A faint 16x16 patch moves 3 samples right over a still textured picture:
     // its superblock's average zero-vector SAD per sample stays under the
@@ -542,8 +498,8 @@ fn flat(value: u8) -> Picture {
 }
 
 /// One frame of a tagged structure: its link, the input its reference
-/// slot holds, and whether it is analysed without building its search
-/// levels (its HME seeds reused).
+/// slot holds, and whether it is coded into every slot after all, whatever
+/// its link planned (a scene cut coded as a key).
 type TaggedFrame = (nc_analysis::FrameLink, usize, bool);
 
 /// The temporal structures of
@@ -556,7 +512,7 @@ fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
         refresh,
     };
     let (none, both) = (SlotMask::NONE, SlotMask::ALL);
-    // (link, the input its reference slot holds, analysed without levels).
+    // (link, the input its reference slot holds, coded as a key after all).
     let flat_chain: Vec<_> = (0..9)
         .map(|i: usize| (FrameLink::PREVIOUS, i.saturating_sub(1), false))
         .collect();
@@ -584,12 +540,10 @@ fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
         (FrameLink::PREVIOUS, 5, false),
         (FrameLink::PREVIOUS, 7, false),
     ];
-    // A chain where input 4 is analysed as a disposable frame, its HME
-    // seeds reused (no search levels), and is then coded into the slot
-    // after all (a scene cut coded as a key): its pre-analysis filled its
-    // half level from the input all the same, so it measures its own scene
-    // change and input 5 measures against it.
-    let unbuilt: Vec<_> = (0..9)
+    // A chain where input 4 is analysed as a disposable frame and is then
+    // coded into the slot after all (a scene cut coded as a key): it
+    // measures its own scene change and input 5 measures against it.
+    let rekeyed: Vec<_> = (0..9)
         .map(|i: usize| match i {
             4 => (link(0, 1, none), 3, true),
             _ => (FrameLink::PREVIOUS, i.saturating_sub(1), false),
@@ -599,7 +553,7 @@ fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
         ("flat", flat_chain),
         ("layered", layered),
         ("switching", switching),
-        ("unbuilt", unbuilt),
+        ("rekeyed", rekeyed),
     ]
 }
 
@@ -609,9 +563,8 @@ fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
 /// with its own level (a tag) and each reconstruction is 100 brighter than
 /// its source, so each block's change names the two pictures it was
 /// measured between: `|tag - reference tag|` a level sample; two inputs
-/// share a tag, and only they are still. A frame analysed without building
-/// its search levels is no exception, nor is the frame predicted from it:
-/// every frame's pre-analysis fills its half level from its input.
+/// share a tag, and only they are still. A frame planned as disposable and
+/// then coded as a key is no exception, nor is the frame predicted from it.
 #[test]
 fn scene_readers_measure_against_the_source_in_the_reference_slot() {
     use nc_analysis::preanalysis::static_block_limit;
@@ -627,11 +580,7 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
         let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
         let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
         let (mut sigma, mut stills) = (0.0, 0);
-        for (i, &(link, reference, without_levels)) in structure.iter().enumerate() {
-            analyzer.set_search_config(SearchConfig {
-                hme_from_seed: without_levels,
-                ..SearchConfig::default()
-            });
+        for (i, &(link, reference, keyed_after_all)) in structure.iter().enumerate() {
             let analysis =
                 nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
             let pre = analysis.pre();
@@ -666,7 +615,7 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                 stills += usize::from(still);
             }
             sigma = analysis.scene().noise_sigma().unwrap();
-            let refresh = if without_levels {
+            let refresh = if keyed_after_all {
                 SlotMask::ALL
             } else {
                 link.refresh

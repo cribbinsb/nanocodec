@@ -224,22 +224,8 @@ fn held_of<B: CodecBackend>(
     input: impl Fn(usize) -> Picture,
     raw: bool,
 ) -> usize {
-    held_with::<B>(codec, layers, &[], input, raw)
-}
-
-/// [`held_of`] with the parameter overrides `extra` as well.
-fn held_with<B: CodecBackend>(
-    codec: Codec,
-    layers: u8,
-    extra: &[(&str, f32)],
-    input: impl Fn(usize) -> Picture,
-    raw: bool,
-) -> usize {
     const INPUTS: usize = 16;
     let mut params = ParamOverrides::default();
-    for &(name, value) in extra {
-        params.set(name, value);
-    }
     params.set("layers.count", f32::from(layers));
     params.set("layers.adaptive", 0.0);
     let mut encoder = Encoder::<B>::new(EncoderConfig {
@@ -332,29 +318,6 @@ fn a_few_changed_rows_are_never_held() {
                 0,
                 "H.264 {setup:?} raw {raw}"
             );
-        }
-    }
-}
-
-/// Frames analysed without search levels (their HME seeds reused: the
-/// upper-layer frames, or every frame nothing references) are held and
-/// refused like any other: the repeat test reads block statistics and row
-/// marks, which every pre-analysis measures, never a level or a kept input.
-#[test]
-fn frames_reusing_hme_seeds_hold_repeats_and_refuse_permutations() {
-    const HELD_REPEATS: usize = 14;
-    let seeded = [
-        ("analysis.hme_from_seed", 1.0),
-        ("nonbase.analysis.hme_from_seed", 1.0),
-    ];
-    for raw in [false, true] {
-        for setup in [2, 3] {
-            let held = |alternating| {
-                let input = |index| permuted_input(index, alternating);
-                held_with::<nc_av1::Av1Backend>(Codec::Av1, setup, &seeded, input, raw)
-            };
-            assert_eq!(held(true), 0, "{setup:?} raw {raw}");
-            assert_eq!(held(false), HELD_REPEATS, "{setup:?} raw {raw} repeats");
         }
     }
 }

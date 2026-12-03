@@ -881,7 +881,7 @@ reference SLOT's levels, which since 174319cec are the coded frame's own input l
 (source against source); the full-pel window matches the reconstruction. HME stored only
 its vector; its zero-vector SAD and best SAD (quarter level, even rows of the 16x16 block)
 were computed and dropped. It runs only on superblocks no zero-vector gate accepts, and
-not on seeded frames (`hme_from_seed`, spatial enhancement layers).
+not on seeded frames (spatial enhancement layers; `hme_from_seed`, deleted 2026-12-03).
 
 **The scalars as built (fbefe87ef; no pass, kernel or parameter added).**
 `SbStats::hme_sads` keeps the two quarter-level SADs. `compensable_share` = over searched

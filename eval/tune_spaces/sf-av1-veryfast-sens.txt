@@ -15,7 +15,6 @@ analysis.hme_range_y 0 4 int
 analysis.skip_hme_sad_per_pixel 2 8
 analysis.window_exit_sad_per_pixel 0 4
 analysis.one_position_sad_per_pixel 1.3333334 6
-analysis.hme_from_seed 0 1 int
 decision.max_cheap_vectors 2 16 int
 decision.intra_gate_variance 64 512
 decision.intra_frame_skip_me_dist 0 10000

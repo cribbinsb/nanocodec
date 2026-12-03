@@ -42,7 +42,7 @@ fn picture(dx: f64, dy: f64) -> Picture {
 
 #[test]
 fn an_hme_seed_past_the_search_reach_is_held_within_it() {
-    // A seed rescaled past the HME's reach (a larger layer, a longer distance) centres the
+    // A seed scaled to a larger layer, past the HME's reach, centres the
     // window at the reach, not past the full-pel limit where every position clamps to one.
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
     crate::analyze_picture(

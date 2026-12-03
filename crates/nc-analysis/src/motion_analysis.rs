@@ -57,7 +57,8 @@ impl MotionAnalysis {
     /// one: noise is not compensable), towards 1 for moving content.
     ///
     /// `None` where the frame holds no evidence: superblocks that searched
-    /// from seeds without a quarter-level search of their own.
+    /// from a lower spatial layer's vectors (`MotionInputs::external_hme`)
+    /// without a quarter-level search of their own.
     #[must_use]
     pub(crate) fn compensable_share(&self, pre: &PreAnalysis) -> Option<f32> {
         let cells = SB / BLOCK;

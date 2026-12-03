@@ -20,11 +20,11 @@
 //! contents per codec ([`check_scalars`]): a pan (the camera's motion at
 //! the reference's distance, and a change that motion compensation
 //! removes), a noisy still (a change that it does not) and a cut (the key).
-//! A frame that ran no quarter-level search of its own (its search centres
-//! were seeds: a disposable frame under `analysis.hme_from_seed`, a spatial
-//! enhancement layer) has no evidence for the two scalars read from that
-//! search, and they are `None` ([`check_seeded`], [`check_spatial`]): the
-//! adaptive structure then keeps its average and the cut test has no cost.
+//! A frame that ran no quarter-level search of its own (a spatial
+//! enhancement layer, whose search centres are the lower layer's vectors)
+//! has no evidence for the two scalars read from that search, and they are
+//! `None` ([`check_spatial`]). The adaptive structure reads the first of
+//! them ([`check_adaptive_structure`]).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, LevelSad, ParamOverrides,
@@ -491,75 +491,12 @@ fn keys(stream: &[Scalars]) -> Vec<usize> {
         .collect()
 }
 
-/// The disposable-frame lever (`params/analysis.rs`): the frames nothing
-/// references are the non-base frames (at any quantizer: VP9's Default
-/// makes every frame base at a fine one), and centre their search on the
-/// previous frame's vectors instead of a quarter-level search of their own
-/// (`Analyzer::reuses_hme_seeds`).
-const SEEDED: [(&str, f32); 3] = [
-    ("decision.nonbase_disposable_only", 1.),
-    ("decision.nonbase_min_quantizer", 0.),
-    ("nonbase.analysis.hme_from_seed", 1.),
-];
-
-/// `params` with the lever on.
-fn seeded(params: &[(&'static str, f32)]) -> Vec<(&'static str, f32)> {
-    [params, &SEEDED[..]].concat()
-}
-
-/// `codec`'s seeded frames: their two scalars and what the engine does
-/// without them.
-fn check_seeded<B: CodecBackend>(codec: Codec) {
-    let name = format!("{codec:?}");
-    let layered = [
-        ("layers.count", 2.),
-        ("layers.adaptive", 0.),
-        ("hold.enable", 0.),
-    ];
-
-    // A pan in two fixed layers: a top-layer frame after a searched frame
-    // is seeded, every superblock of a pan is searched, and a search from a
-    // seed measured nothing at the quarter level
-    // (`MotionAnalysis::compensable_share`): no share, no residual. The
-    // base frames search their own levels and have both.
-    let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &seeded(&layered), 2);
-    for (index, frame) in pan.iter().enumerate().skip(2) {
-        let measured = (frame.compensable.is_some(), frame.residual.is_some());
-        let base = frame.layer == 0;
-        assert_eq!(measured, (base, base), "{name} seeded pan {index}: {pan:?}");
-    }
-    assert!(
-        pan.iter().skip(2).filter(|frame| frame.layer > 0).count() >= FRAMES / 3,
-        "{name} seeded pan: {pan:?}"
-    );
-
-    // A cut on a seeded frame: the cut test reads the residual
-    // (`FrameCosts::of`), so that frame has no cost and is coded as
-    // planned; the base frame after it searches its own levels, sees the
-    // cut and is the key.
-    assert_eq!(CUT % 2, 1, "the cut is on a top-layer frame");
-    let detect = [
-        layered[0],
-        layered[1],
-        layered[2],
-        ("scene.detect", 1.),
-        ("scene.min_key_interval", 1.),
-    ];
-    let cut = scalars::<B>(codec, (Content::Cut, FRAMES), &seeded(&detect), 2);
-    assert_eq!(keys(&cut), [0, CUT + 1], "{name} seeded cut: {cut:?}");
-
-    check_seeded_structure::<B>(codec);
-}
-
 /// The adaptive structure with only its compensable-share gate live
 /// (`TemporalStructure::choose_pattern`), on a still scene that starts to
 /// pan. Its running average of the share takes a frame's value only where
-/// the frame has one (`TemporalStructure::observe`). Searched, the
-/// top-layer frames of the pan raise the average past the limit and the
-/// stream turns flat. Seeded, they have no share (and the base frames, two
-/// frames from their reference, never carry one): the average stays where
-/// the still scene left it and the stream stays layered.
-fn check_seeded_structure<B: CodecBackend>(codec: Codec) {
+/// the frame has one (`TemporalStructure::observe`): the top-layer frames
+/// of the pan raise the average past the limit and the stream turns flat.
+fn check_adaptive_structure<B: CodecBackend>(codec: Codec) {
     let name = format!("{codec:?}");
     let adaptive = [
         ("layers.count", 2.),
@@ -580,20 +517,15 @@ fn check_seeded_structure<B: CodecBackend>(codec: Codec) {
         frames.filter(|&index| stream[index].layer > 0).count()
     };
     let end = LONG_FRAMES - FRAMES..LONG_FRAMES;
-    let searched = scalars::<B>(codec, content, &adaptive, 2);
+    let stream = scalars::<B>(codec, content, &adaptive, 2);
     assert!(
-        top_layer(&searched, 0..PAN_START) > 0,
-        "{name} searched: never layered: {searched:?}"
+        top_layer(&stream, 0..PAN_START) > 0,
+        "{name}: never layered: {stream:?}"
     );
     assert_eq!(
-        top_layer(&searched, end.clone()),
+        top_layer(&stream, end),
         0,
-        "{name} searched: still layered: {searched:?}"
-    );
-    let seeded = scalars::<B>(codec, content, &seeded(&adaptive), 2);
-    assert!(
-        top_layer(&seeded, end.clone()) >= end.len() / 2,
-        "{name} seeded: not layered to the end: {seeded:?}"
+        "{name}: still layered: {stream:?}"
     );
 }
 
@@ -608,13 +540,13 @@ fn the_frame_scalars_follow_the_scene_in_every_codec() {
 }
 
 #[test]
-fn seeded_frames_have_no_search_scalars_in_every_codec() {
-    check_seeded::<nc_h264::H264Backend>(Codec::H264);
-    check_seeded::<nc_hevc::HevcBackend>(Codec::Hevc);
-    check_seeded::<nc_vvc::VvcBackend>(Codec::Vvc);
-    check_seeded::<nc_av1::Av1Backend>(Codec::Av1);
-    check_seeded::<nc_vp9::Vp9Backend>(Codec::Vp9);
-    check_seeded::<nc_av2::Av2Backend>(Codec::Av2);
+fn the_adaptive_structure_turns_flat_on_a_pan_in_every_codec() {
+    check_adaptive_structure::<nc_h264::H264Backend>(Codec::H264);
+    check_adaptive_structure::<nc_hevc::HevcBackend>(Codec::Hevc);
+    check_adaptive_structure::<nc_vvc::VvcBackend>(Codec::Vvc);
+    check_adaptive_structure::<nc_av1::Av1Backend>(Codec::Av1);
+    check_adaptive_structure::<nc_vp9::Vp9Backend>(Codec::Vp9);
+    check_adaptive_structure::<nc_av2::Av2Backend>(Codec::Av2);
 }
 
 /// Spatial layers are AV1's (two or three) and VP9's (two):

@@ -155,7 +155,7 @@ beside the setting; "u" = unscreened or no figure.
 `planner.split_override`, `planner.fine_floor_static` (and the other non-camera fine-floor
 terms), `structure.depth_model`, `decision.analysis_zero_prune`, `analysis.zero_gate_net_*`,
 `scene.detect`, `layers.adaptive_min_still`, `persist.strength`, `hold.code_skip`,
-`rate.noise_floor_scale`, `analysis.hme_from_seed`.
+`rate.noise_floor_scale` (`analysis.hme_from_seed`, off everywhere too, was deleted 2026-12-03).
 
 **On at the same value everywhere:** `still.min_run` 8, `still.guard` 1, `hold.enable` 1,
 `layers.adaptive` 1, `rate.cadence_period` 4, `rate.cadence_static_scaling` 1,

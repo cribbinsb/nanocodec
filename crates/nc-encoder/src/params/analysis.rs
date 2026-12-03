@@ -102,11 +102,6 @@ param_group! {
         // Rungs not screened (and HEVC slow, L3 +0.33 %) pin 64.
         zero_gate_cell: 0.0, [0.0, 64.0],
             "what the three zero-vector gates judge (`motion.rs` step 1): 64 the superblock's average zero-vector SAD per pixel, 8 or 16 its worst cell of that side, below 8 its worst 8x8 block among those pre-analysis' noise-relative test finds moving: the cells see a small mover the superblock average hides, at more motion search",
-        // A disposable-frame lever (`nonbase.analysis.hme_from_seed` with
-        // `decision.nonbase_disposable_only`): such a frame then builds no
-        // pyramid either. Measured in docs/handoff/h264-faster.md.
-        hme_from_seed: 0.0, [0.0, 1.0],
-            "1 centres the full-pel window on the previous frame's HME vectors rescaled to this frame's distance instead of a new HME search (frames nothing references then build no pyramid): faster, misses changes of motion",
     }
 }
 
@@ -185,7 +180,6 @@ impl AnalysisParams {
             } else {
                 f32::INFINITY
             },
-            hme_from_seed: self.hme_from_seed >= 0.5,
             gates: nc_analysis::motion::ZeroVectorGates {
                 static_per_pixel: self.static_sad_per_pixel,
                 one_position_per_pixel: self.one_position_sad_per_pixel,

@@ -1779,7 +1779,7 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
 
   ```sh
   python3 tools/dev/aws_cpu_ab.py --base 87fe15c9 --cand da273f66 --rungs hevc:fast,av1:faster
-  python3 tools/dev/aws_cpu_ab.py --base B --cand B --cand-param analysis.hme_from_seed=1 \
+  python3 tools/dev/aws_cpu_ab.py --base B --cand B --cand-param analysis.hme_level1=0 \
       --rungs hevc:faster --targets graniterapids,graviton4,zen5
   python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json --boxes 5     # many pairs, split per target
   ```

@@ -522,15 +522,6 @@ impl Analyzer {
         self.levels.of(slot).is_some() && refs[slot].is_some()
     }
 
-    /// Whether a frame analysed against `link` centres its search on the
-    /// previous frame's HME vectors instead of searching its own levels
-    /// (`SearchConfig::hme_from_seed`), so builds no pyramid.
-    fn reuses_hme_seeds(&self, link: FrameLink) -> bool {
-        self.search.hme_from_seed
-            && link.refresh == SlotMask::NONE
-            && self.last.as_ref().is_some_and(|l| l.motion.is_some())
-    }
-
     /// The begun input's pre-analysis, after
     /// [`Analyzer::pre_analyze_source_against`].
     #[must_use]
@@ -662,7 +653,7 @@ impl Analyzer {
         let size = self.size;
         let (sb_cols, sb_rows) = (size.0.div_ceil(SB), size.1.div_ceil(SB));
         let external_hme = external_hme.filter(|g| g.cols() >= sb_cols && g.rows() >= sb_rows);
-        let seeded = self.reuses_hme_seeds(link) || external_hme.is_some();
+        let seeded = external_hme.is_some();
         let slot = link.reference.slot;
         let has_reference = self.has_reference(slot, refs);
         let builds_levels = run_motion && !seeded && (!self.external_hme_seeded || has_reference);

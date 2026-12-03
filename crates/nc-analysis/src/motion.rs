@@ -151,11 +151,6 @@ pub struct SearchConfig {
     /// Quadrants whose best SAD per pixel after the window is at least this
     /// search their own vector (`quadrant.rs`); infinite: off.
     pub quadrant_min_sad_per_pixel: f32,
-    /// The full-pel window of a hierarchical SB centres on the previous
-    /// frame's HME vector, rescaled to this frame's distance, instead of a
-    /// new HME search (when that vector exists). A disposable-frame lever:
-    /// the frame then needs no pyramid of its own.
-    pub hme_from_seed: bool,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
     /// The linear shift (`linear_threshold.rs`) on the scale of `gates`:
@@ -191,7 +186,6 @@ impl Default for SearchConfig {
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
             quadrant_min_sad_per_pixel: f32::INFINITY,
-            hme_from_seed: false,
             gates: ZeroVectorGates::default(),
             zero_gate_shift: None,
             window_exit_shift: None,
@@ -427,7 +421,8 @@ pub struct HmeSads {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SbStats {
     /// The quarter-level search's SADs; `None` where the superblock ran
-    /// none (a zero-vector gate accepted it, or its centre was a seed).
+    /// none (a zero-vector gate accepted it, or its centre was a lower
+    /// spatial layer's vector).
     ///
     /// Private to the crate, with no accessor: they are source against
     /// source, so not a [`ResidualSad`](crate::views::ResidualSad), and sums over the even rows of a
@@ -1034,20 +1029,14 @@ impl SbSearchContext<'_, '_> {
     }
 
     /// The window centre of a hierarchical SB: an external HME seed when
-    /// supplied, else the previous frame's (rescaled) HME vector with
-    /// `hme_from_seed`, else a new HME search. A seed is held within the
-    /// HME's own reach: rescaled to a longer distance or a larger layer it
+    /// supplied (a lower spatial layer's vector), else a new HME search. A
+    /// seed is held within the HME's own reach: scaled to a larger layer it
     /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
     /// positions onto the limit (the same one measured many times).
     fn hme_or_seed(&self) -> (Mv, Option<HmeSads>) {
         let seed = self
             .inputs
             .external_hme
-            .or_else(|| {
-                self.inputs
-                    .last_hme
-                    .filter(|_| self.inputs.config.hme_from_seed)
-            })
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
         if let Some(&mv) = seed {
             return (mv.clamped(HME_REACH), None);
