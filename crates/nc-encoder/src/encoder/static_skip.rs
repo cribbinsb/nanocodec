@@ -140,11 +140,11 @@ pub(super) struct EarlyStatic {
     /// The superblock the test declined: the same block as one leaf is
     /// not tested a second time.
     declined: Option<Block>,
-    /// The bounds last derived, with the scales and frame quantizer they
-    /// are for: they change with the frame and the settings class, not
+    /// The bounds last derived for the SAD form and for the frequency
+    /// form, with the scales and frame quantizer they are for: they change with the frame and the settings class, not
     /// with the block (derived per macroblock they were 0.24 M
     /// instructions of an H.264 veryfast base frame, callgrind).
-    bounds: Option<(StaticScales, u32, Option<StaticBounds>)>,
+    bounds: [Option<(StaticScales, u32, Option<StaticBounds>)>; 2],
 }
 
 impl EarlyStatic {
@@ -161,7 +161,7 @@ impl EarlyStatic {
     ) {
         self.bypassed.clear();
         self.columns = 0;
-        self.bounds = None;
+        self.bounds = [None; 2];
         let Some((scene, residual)) = frame else {
             return;
         };
@@ -315,7 +315,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let passes = if let Some(at) = candidate.at {
             !self.found_better(node, (source, reference), at, candidate.found_sad)?
-                && self.samples_within(node, frame, (source, reference), at, bounds)?
+                && (self.static_background(
+                    node,
+                    frame,
+                    (source, reference),
+                    &candidate,
+                    static_block,
+                ) || self.samples_within(node, frame, (source, reference), at, bounds)?)
         } else {
             self.predicted_within(node, &candidate, (source, reference), recon?, bounds)?
         };
@@ -324,6 +330,38 @@ impl<B: CodecBackend> Encoder<B> {
             predicted: candidate.at.is_none(),
             within_noise: false,
         })
+    }
+
+    /// Whether an early offer at the zero candidate passes the static
+    /// background's own test first (`decision.static_skip`: a block
+    /// pre-analysis marks static, its 4x4 SADs within the codec's bounds).
+    ///
+    /// Speed heuristic. What it skips: the frequencies of a block the
+    /// cheaper test a preset already ships accepts (one fused SAD kernel a
+    /// 16x16 unit, settled from the analysis' cell SADs for most). Why it
+    /// is safe: it accepts exactly what that preset accepts with the early
+    /// test off. Measured (H.264 veryfast, a static video-call clip, 24
+    /// frames, callgrind): with the frequencies in its place the test cost
+    /// 3.4 M instructions a frame (`frequencies_within` 1.60 M, the peaks
+    /// kernel 1.57 M, its dispatch 0.27 M) against the 1.8 M of the SAD
+    /// test it replaced.
+    fn static_background(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: (&Source<'_>, &Picture),
+        candidate: &SkipCandidate,
+        static_block: bool,
+    ) -> bool {
+        if !candidate.early || candidate.vector != Mv::ZERO {
+            return false;
+        }
+        self.static_scale(static_block, false)
+            .and_then(|scales| self.frame_static_bounds(scales))
+            .and_then(|bounds| {
+                self.samples_within(node, frame, pictures, Displacement::ZERO, bounds)
+            })
+            == Some(true)
     }
 
     /// The skip candidate `node` is tested at, or `None` where the test is
@@ -472,15 +510,14 @@ impl<B: CodecBackend> Encoder<B> {
     /// settings class.
     fn frame_static_bounds(&mut self, scales: StaticScales) -> Option<StaticBounds> {
         let quantizer = self.frame_quantizer;
-        if let Some((_, _, bounds)) = self
-            .early_static
-            .bounds
-            .filter(|&(of, at, _)| of == scales && at == quantizer)
+        let slot = usize::from(scales.frequencies.is_some());
+        if let Some((_, _, bounds)) =
+            self.early_static.bounds[slot].filter(|&(of, at, _)| of == scales && at == quantizer)
         {
             return bounds;
         }
         let bounds = self.static_bounds(scales);
-        self.early_static.bounds = Some((scales, quantizer, bounds));
+        self.early_static.bounds[slot] = Some((scales, quantizer, bounds));
         bounds
     }
 
