@@ -711,6 +711,13 @@ def timed_screen_running() -> bool:
     return done.returncode == 0
 
 
+def landing_scorer_running() -> bool:
+    """Whether a `pool_ab.py run --priority landing` is scoring: it has the GPU first
+    (coordinator, 2026-12-03); the replay waits between clips."""
+    done = subprocess.run(["pgrep", "-af", "pool_ab.py run"], capture_output=True, text=True)
+    return "--priority landing" in done.stdout
+
+
 def run(a) -> None:
     import time
     import torch
@@ -727,7 +734,7 @@ def run(a) -> None:
         for name in names:
             if name in done:
                 continue
-            while a.polite and timed_screen_running():
+            while (a.polite and timed_screen_running()) or landing_scorer_running():
                 time.sleep(30)
             done[name] = run_clip(name, a, torch)
             print(f"{name}: done", flush=True)

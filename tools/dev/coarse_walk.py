@@ -456,6 +456,9 @@ def run(a) -> None:
         for name in names:
             if name in done:
                 continue
+            while cl.landing_scorer_running():
+                import time
+                time.sleep(30)
             frame_tables(name, a, torch, out)
             done.add(name)
             print(f"{name}: done", flush=True)
