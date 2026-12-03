@@ -266,7 +266,7 @@ a block that ran the tool can report about the decision without coding anything 
 
 | tool (registered parameter) | Fast | Faster (base / non-base) | CPU share Fast; Faster | decision-change signal |
 |---|---|---|---|---|
-| CDEF per-block search (`av1.cdef_local_search_period`; engine `filter.cdef_reuse_proxy`, `filter.cdef_max_reuse`) | every frame | every 4th frame | `choose_superblocks` 13.0 / 16.3 %; 7.5 / 6.2 % (+ reuse `cdef_map::apply` 3.1 / 8.3 %) | share of filter blocks whose on/off choice the search flips against the choice it would have reused |
+| CDEF per-block search (`av1.cdef_local_search_period`; the engine's proxy reuse `filter.cdef_reuse_proxy` was removed 2026-12-03) | every frame | every 4th frame | `choose_superblocks` 13.0 / 16.3 %; 7.5 / 6.2 % (+ reuse `cdef_map::apply` 3.1 / 8.3 %) | share of filter blocks whose on/off choice the search flips against the choice it would have reused |
 | sub-pel refinement of the search seed (`decision.codec_subpel_seed_lambdas`, `_large`) and of the best cheap vector (`decision.refine_cheap_min_lambdas`, `decision.seed_refine_ratio`) | 0.1 / 0.05 | 0.1 / 0.05, ratio 1.1 / cheap off | `refine_codec_seed` 2.6 / 3.7 %; 2.9 / 4.5 % | the refined vector moved off its seed and won the ranking |
 | exact-filter ranking prune (`decision.exact_rank_margin`) | 1.1 | 1.1 | `Measurer::predict_into` 1.1 / 2.0 %; 1.3 / 2.7 % | a candidate inside the margin became the best |
 | integer-neighbour probes (`decision.codec_fullpel_probe_min_lambdas`) | 0.0094 | 0.0094 | inside `Measurer::measure` (3.1 % in all) | the probed vector won the ranking |

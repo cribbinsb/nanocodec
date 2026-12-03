@@ -74,8 +74,6 @@ pub(crate) struct Finalists {
 #[derive(Debug, Clone, Copy)]
 struct Screened {
     candidate: FinalCandidate,
-    /// Luma squared error with no residual.
-    sse: f32,
     cost: f32,
 }
 
@@ -92,7 +90,6 @@ pub(crate) fn decide<B: CodecBackend>(
     let mut screened = [None::<Screened>; MAX_CANDIDATES];
     let inter_screen = |backend: &B, f: InterFinalist| Screened {
         candidate: FinalCandidate::Inter(f.mv),
-        sse: f.sse,
         cost: f.sse + lambda * backend.mode_bits(block, &PredictionMode::Inter(f.mv)),
     };
     let winner = inter_screen(backend, finalists.winner);
@@ -109,7 +106,6 @@ pub(crate) fn decide<B: CodecBackend>(
             .final_intra_screen(source, recon, block)
             .map(|(sse, bits)| Screened {
                 candidate: FinalCandidate::Intra,
-                sse,
                 cost: sse + lambda * bits,
             });
     }
@@ -122,18 +118,8 @@ pub(crate) fn decide<B: CodecBackend>(
     // residual would buy.)
     let close_to_winner = winner.cost + params.final_margin_lambdas * lambda_area;
     let close = |s: &Screened| s.cost <= close_to_winner;
-    // A prediction whose whole error is below `final_price_min_lambdas` λ
-    // per sample codes no residual worth its bits: its screen cost is its
-    // coded cost, up to the header bits' estimate.
-    let uncoded = params.final_price_min_lambdas * lambda_area;
     let chosen = if screened[1..].iter().flatten().any(&close) {
-        price_close(
-            backend,
-            (source, reference),
-            block,
-            &screened,
-            (close, uncoded),
-        )
+        price_close(backend, (source, reference), block, &screened, close)
     } else {
         winner.candidate
     };
@@ -167,25 +153,20 @@ fn cheapest(list: impl Iterator<Item = Screened>) -> FinalCandidate {
 }
 
 /// The cheapest by the codec's coded cost of the `close` screened
-/// candidates, those with less error than `uncoded` at their screen cost;
-/// the winner (the first) if the codec cannot price it. An alternative the
+/// candidates; the winner (the first) if the codec cannot price it. An alternative the
 /// codec cannot price is left out: the priced ones still compare.
 fn price_close<B: CodecBackend>(
     backend: &mut B,
     (source, reference): (&Source<'_>, &Picture),
     block: &Block,
     screened: &[Option<Screened>; MAX_CANDIDATES],
-    (close, uncoded): (impl Fn(&Screened) -> bool, f32),
+    close: impl Fn(&Screened) -> bool,
 ) -> FinalCandidate {
     let mut priced = [None::<Screened>; MAX_CANDIDATES];
     for (index, (slot, s)) in priced.iter_mut().zip(screened).enumerate() {
         let Some(s) = s.filter(|s| close(s)) else {
             continue;
         };
-        if s.sse < uncoded {
-            *slot = Some(s);
-            continue;
-        }
         match backend.final_coded_cost(source, reference, block, s.candidate) {
             Some(cost) => *slot = Some(Screened { cost, ..s }),
             None if index == 0 => return s.candidate,
@@ -382,11 +363,7 @@ mod tests {
 
     #[test]
     fn a_cost_that_is_not_a_number_never_wins() {
-        let screened = |candidate, cost| Screened {
-            candidate,
-            sse: 0.0,
-            cost,
-        };
+        let screened = |candidate, cost| Screened { candidate, cost };
         let list = [
             screened(FinalCandidate::Inter(WINNER), 10.0),
             screened(FinalCandidate::Intra, f32::NAN),

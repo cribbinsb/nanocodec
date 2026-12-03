@@ -48,7 +48,7 @@ use crate::labels::Labeller;
 use crate::ltr::{LongTermReference, LtrAction};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
-use crate::params::{AnalysisParams, DecisionParams, EffortParams, FilterParams, PlannerParams};
+use crate::params::{AnalysisParams, DecisionParams, FilterParams, PlannerParams};
 use crate::partition_plan::NodeMargins;
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, PsyRd, SourceEnergies};
@@ -418,9 +418,6 @@ pub struct Encoder<B: CodecBackend> {
     /// The light superblocks of the frame being coded and their engine
     /// parameters; `None` when it has none.
     frame_light: Option<FrameLight>,
-    /// The benefit proxy's settings (`effort.*`), for the frame-level
-    /// filter decision as well as the superblock classes.
-    effort_params: EffortParams,
     /// Frame-level loop-filter effort (`filter.*`, `filter_effort.rs`).
     filter_params: FilterParams,
     /// The last coded frame's skipped share of its area, from its backend.
@@ -428,9 +425,6 @@ pub struct Encoder<B: CodecBackend> {
     /// The last committed frame's relative quantizer (`0..=1`), for high-rate
     /// gates (`decision.nonbase_min_quantizer`).
     last_relative_quantizer: Option<f32>,
-    /// Consecutive frames, up to the last, whose CDEF search the filter
-    /// effort skipped.
-    cdef_reused: u32,
     /// Adaptive tool thresholds (`adapt.*`, `threshold_control.rs`);
     /// `None` while every tool is off.
     threshold_control: Option<ThresholdControl>,

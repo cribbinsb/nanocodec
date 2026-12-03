@@ -27,10 +27,10 @@ use crate::ltr::{LongTermReference, long_term_slot};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
 use crate::params::{
-    AdaptParams, AnalysisParams, ChromaParams, DebugParams, DecisionParams, EffortParams,
-    FilterParams, LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams,
-    RefParams, RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams,
-    StructureParams, engine_specs,
+    AdaptParams, AnalysisParams, ChromaParams, DebugParams, DecisionParams, FilterParams,
+    LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams, RefParams,
+    RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams, StructureParams,
+    engine_specs,
 };
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
@@ -80,7 +80,6 @@ impl<B: CodecBackend> Encoder<B> {
         let planner_params = PlannerParams::from_overrides(&config.params);
         let psy_params = PsyParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
-        let effort_params = EffortParams::from_overrides(&config.params);
         let filter_params = FilterParams::from_overrides(&config.params);
         let threshold_control = ThresholdControl::new(AdaptParams::from_overrides(&config.params));
         let motion_shifts = Some(AnalysisParams::from_overrides(&config.params))
@@ -296,11 +295,9 @@ impl<B: CodecBackend> Encoder<B> {
             effort_overlay,
             light_overlay,
             frame_light: None,
-            effort_params,
             filter_params,
             previous_skip_share: None,
             last_relative_quantizer: None,
-            cdef_reused: 0,
             threshold_control,
             motion_shifts,
             random,

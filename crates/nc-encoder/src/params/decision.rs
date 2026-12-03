@@ -110,8 +110,6 @@ param_group! {
             "with the final stage on, candidates whose screen cost is within this many lambda per sample of the best are priced by coded cost: higher is slower",
         final_intra_energy_ratio: 4.0, [0.0, 64.0],
             "with the final stage on, intra is screened only where the source block's AC energy is below this multiple of the winner's screen cost (0: always): higher is slower",
-        final_price_min_lambdas: 0.0, [0.0, 4.0],
-            "with the final stage on, a close candidate whose uncoded luma error is below this many lambda per sample keeps its screen cost instead of being priced: higher is faster",
         final_max_winner_lambdas: 0.0, [0.0, 64.0],
             "with the final stage on, blocks whose winner's prediction error exceeds this many lambda per sample keep the ranking's own decision (0: no limit): lower is faster",
         /// The final stage's own intra gate, λ-relative for the reason

@@ -8,7 +8,7 @@ use super::{FrameDecision, FrameSchedule, FrameTools};
 use crate::backend::CodecBackend;
 use crate::backend::FrameType;
 use crate::effort_class::{Classifier, KeyClassifier, LightParams};
-use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
+use crate::filter_effort::{FilterEffort, FrameActivity};
 use crate::frame_role::FrameRole;
 use crate::noise_skip::camera_is_still;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
@@ -336,34 +336,21 @@ impl<B: CodecBackend> Encoder<B> {
         inter: bool,
         motion: Option<&MotionAnalysis>,
     ) {
-        // Residual: each superblock's search statistics.
-        let mut effort = match motion.and_then(|m| m.residual().superblocks()) {
-            Some(sb) => {
-                let proxy = Classifier {
-                    sb,
-                    effort: &self.effort_params,
-                    step: self.sample_step(self.frame_quantizer) as f32,
-                    width: self.layer.coded_width,
-                    height: self.layer.coded_height,
-                }
-                .frame_proxy();
-                let activity = FrameActivity {
-                    role,
-                    proxy: Some(proxy),
-                    previous_skip_share: self.previous_skip_share,
-                    cdef_reused: self.cdef_reused,
-                };
-                crate::filter_effort::decide(&self.filter_params, activity)
-            }
-            None => FilterEffort::FULL,
+        // Only frames with a motion search are judged (key frames keep the
+        // full filters).
+        let searched = motion.is_some_and(|m| m.residual().superblocks().is_some());
+        let mut effort = if searched {
+            let activity = FrameActivity {
+                role,
+                previous_skip_share: self.previous_skip_share,
+            };
+            crate::filter_effort::decide(&self.filter_params, activity)
+        } else {
+            FilterEffort::FULL
         };
         if inter {
             effort.usage = crate::filter_effort::usage_gate(&self.filter_params, role, index);
         }
-        self.cdef_reused = match effort.cdef {
-            CdefEffort::Reuse => self.cdef_reused + 1,
-            CdefEffort::Search => 0,
-        };
         self.frame_context.filter_effort = effort;
     }
 
