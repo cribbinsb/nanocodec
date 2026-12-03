@@ -15,7 +15,17 @@ down it says "unknown".
 
 **The surface.** 846 registered parameters (`nanocodec params`): 475 engine, 371 codec-local. 41
 are not tuning (debug, syntax, product modes). 187 are dormant (default 0 and no preset sets them:
-off switches and unused linear-shift and network terms). On top of these are 258 unregistered float
+off switches and unused linear-shift and network terms).
+
+> **Update 2026-12-03 (dormant clean-up, `docs/handoff/uniform-settings.md` "Dormant
+> parameters").** Nine of the 187 rows were not dormant: `h264.intra8x8_rd_candidates`,
+> `hevc.inter_intra_dc_only` (role-prefixed preset values), `decision.noise_skip`,
+> `rate.skip_budget`, `planner.noise_split` (the still-camera set), `h264.deblock_alpha_offset`,
+> `h264.deblock_beta_offset`, `h264.trellis_i8x8` and `av2.dc_rounding_delta_q7` (`key.` values
+> in `DEFAULT_PARAMS`); their rows below are corrected. Of the other 178, 57 were deleted (with 4
+> companion parameters: 61 registered parameters in all; their rows are struck through below);
+> 121 stay dormant, each with its reason in that handoff. The class tables and counts in this
+> section are as of abf1a59fe and were not recomputed. On top of these are 258 unregistered float
 constants in nc-encoder and nc-analysis (67 units or mathematics) and the codecs' own lambda bases.
 
 | class | registered (live / dormant) | engine | codec-local | unregistered constants (rule-assigned) |
@@ -471,7 +481,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av1.cdef_local_strong_model_scale` | 0 | [0, 16] | nc-av1/src/backend.rs:497 | av1:faster=3 av1:l2-fast=3 av1:l3-fast=3 av1:veryfast=3 | unknown | 15 | A |
 | `av1.cdef_local_strong_primary` | 15 | [0, 15] | nc-av1/src/backend.rs:488 | - | unknown | 6 | B |
 | `av1.cdef_local_strong_secondary` | 2 | [0, 3] | nc-av1/src/backend.rs:504 | - | screened, reference | 3 | B |
-| `av1.cdef_local_strong_variance_min` | 0 | [0, 16384] | nc-av1/src/backend.rs:512 | - | unknown | 6 | A. |
+| ~~`av1.cdef_local_strong_variance_min`~~ (deleted 2026-12-03) | 0 | [0, 16384] | nc-av1/src/backend.rs:512 | - | unknown | 6 | A. |
 | `av1.cdef_per_superblock` | 1 | [0, 1] | nc-av1/src/backend.rs:463 | - | screened, reference, cpu-measured, tuner x1 | 16 | B |
 | `av1.cdef_search_row_step` | 4 | [1, 8] | nc-av1/src/backend.rs:452 | av1:DEF=1 av1:faster=8 av1:veryfast=8 | reference, tuner x72 | 104 | B |
 | `av1.cdef_uv_search_primary` | 0 | [0, 15] | nc-av1/src/backend.rs:508 | - | reference | 1 | B. |
@@ -480,7 +490,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av1.chroma_skip_min_error` | 1 | [0, 8] | nc-av1/src/backend.rs:674 | - | screened | 24 | B |
 | `av1.chroma_skip_sad_num` | 5 | [0, 32] | nc-av1/src/backend.rs:654 | - | tuner x578 | 675 | A |
 | `av1.chroma_skip_zero_scale` | 4 | [0, 64] | nc-av1/src/backend.rs:667 | av1:l2-fast=0 av1:l2-medium=0 av1:l3-fast=0 av1:l3-medium=0 | screened, cpu-measured | 48 | A |
-| `av1.coeff_rate_linear` | 0 | [0, 1] | nc-av1/src/backend.rs:732 | - | reference | 16 | B. |
+| ~~`av1.coeff_rate_linear`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av1/src/backend.rs:732 | - | reference | 16 | B. |
 | `av1.compound` | 1 | [0, 1] | nc-av1/src/backend.rs:792 | - | unknown | 0 | B |
 | `av1.delta_q_res` | 0 | [0, 3] | nc-av1/src/backend.rs:764 | av1:DEF=2 | screened | 23 | C |
 | `av1.frame_ids` | 0 | [0, 1] | nc-av1/src/backend.rs:752 | - | unknown | 0 | N. |
@@ -489,11 +499,11 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av1.inter_intra_search` | 0 | [0, 2] | nc-av1/src/backend.rs:590 | av1:DEF=1 av1:slower=2 | tuner x32 | 126 | B |
 | `av1.inter_rounding_q7` | 48 | [16, 64] | nc-av1/src/backend.rs:448 | av1:DEF=41 av1:faster=32 av1:l2-fast=41 av1:l3-fast=41 av1:veryfast=32 | screened, cpu-measured, tuner x631 | 663 | A |
 | `av1.inter_tx_split` | 1 | [0, 1] | nc-av1/src/backend.rs:698 | av1:fast=0 av1:faster=0 av1:l2-fast=0 av1:l3-fast=0 av1:veryfast=0 | reference, cpu-measured, tuner x3 | 108 | B |
-| `av1.inter_tx_split_concentration` | 0 | [0, 4] | nc-av1/src/backend.rs:705 | - | unknown | 1 | A. |
+| ~~`av1.inter_tx_split_concentration`~~ (deleted 2026-12-03) | 0 | [0, 4] | nc-av1/src/backend.rs:705 | - | unknown | 1 | A. |
 | `av1.inter_tx_split_energy` | 0.25 | [0, 4] | nc-av1/src/backend.rs:703 | - | tuner x92 | 170 | A |
 | `av1.interp_switchable` | 0 | [0, 3] | nc-av1/src/backend.rs:794 | av1:DEF=3 | screened | 3 | B |
 | `av1.intra_rate_scale` | 1 | [0.25, 4] | nc-av1/src/backend.rs:588 | - | unknown | 4 | A |
-| `av1.key_linear_rate_eob_share` | 0 | [0, 1] | nc-av1/src/backend.rs:745 | - | reference, cpu-measured | 5 | A. |
+| ~~`av1.key_linear_rate_eob_share`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av1/src/backend.rs:745 | - | reference, cpu-measured | 5 | A. |
 | `av1.key_rect_partitions` | 0 | [0, 1] | nc-av1/src/backend.rs:549 | av1:slower=1 | unknown | 24 | B |
 | `av1.keyframe_angle_deltas` | 0 | [0, 2] | nc-av1/src/backend.rs:530 | av1:DEF=1 av1:slower=2 | unknown | 125 | B |
 | `av1.keyframe_cfl` | 0 | [0, 1] | nc-av1/src/backend.rs:514 | av1:DEF=1 | unknown | 41 | B |
@@ -505,7 +515,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av1.keyframe_flat_gate_size_scale` | 1 | [1, 16] | nc-av1/src/backend.rs:581 | av1:fast=3 av1:faster=3 av1:veryfast=3 | fitted | 17 | A |
 | `av1.keyframe_intra_modes` | 2 | [0, 2] | nc-av1/src/backend.rs:522 | av1:fast=0 av1:faster=0 av1:veryfast=0 | screened, reference, cpu-measured | 44 | B |
 | `av1.keyframe_intra_rd_candidates` | 3 | [1, 16] | nc-av1/src/backend.rs:553 | av1:fast=1 av1:faster=1 av1:slower=8 av1:veryfast=1 | tuner x2 | 155 | B |
-| `av1.keyframe_mode_tx_type` | 0 | [0, 1] | nc-av1/src/backend.rs:543 | - | reference | 5 | B. |
+| ~~`av1.keyframe_mode_tx_type`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av1/src/backend.rs:543 | - | reference | 5 | B. |
 | `av1.keyframe_model_candidates` | 0 | [0, 16] | nc-av1/src/backend.rs:586 | av1:fast=7 av1:faster=7 av1:veryfast=7 | unknown | 28 | B |
 | `av1.keyframe_rank_max_log2` | 6 | [3, 6] | nc-av1/src/backend.rs:568 | - | unknown | 2 | B |
 | `av1.keyframe_rounding_q7` | 48 | [16, 64] | nc-av1/src/backend.rs:446 | - | unknown | 4 | A |
@@ -521,7 +531,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av1.local_warp_saving` | 1 | [0, 64] | nc-av1/src/backend.rs:605 | - | unknown | 0 | B |
 | `av1.loop_filter` | 1 | [0, 1] | nc-av1/src/backend.rs:716 | av1:l2-fast=0 av1:l3-fast=0 nonbase: av1:faster=0 av1:veryfast=0 | screened, reference, tuner x87 | 131 | B |
 | `av1.loop_filter_level_scale` | 1 | [0, 2] | nc-av1/src/backend.rs:718 | - | unknown | 14 | C |
-| `av1.loop_filter_sharpness` | 0 | [0, 7] | nc-av1/src/backend.rs:720 | - | unknown | 3 | C. |
+| ~~`av1.loop_filter_sharpness`~~ (deleted 2026-12-03) | 0 | [0, 7] | nc-av1/src/backend.rs:720 | - | unknown | 3 | C. |
 | `av1.near_count` | 3 | [0, 3] | nc-av1/src/backend.rs:722 | - | reference, tuner x113 | 209 | B |
 | `av1.partial_forward` | 0 | [0, 2] | nc-av1/src/backend.rs:437 | av1:l2-fast=2 av1:l3-fast=2 av1:veryfast=2 | reference | 155 | B |
 | `av1.partial_forward16_min_q` | 256 | [0, 256] | nc-av1/src/backend.rs:441 | - | tuner x2 | 3 | B |
@@ -576,12 +586,12 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av2.coeff_trim_chroma_rate_scale` | 1 | [0, 4] | nc-av2/src/backend.rs:55 | - | tuner x12 | 12 | A |
 | `av2.coeff_trim_rate_scale` | 1 | [0.25, 4] | nc-av2/src/backend.rs:54 | - | tuner x384 | 387 | A |
 | `av2.cross_frame_cdf` | 1 | [0, 1] | nc-av2/src/backend.rs:101 | - | screened | 0 | B |
-| `av2.dc_rounding_delta_q7` | 0 | [-32, 32] | nc-av2/src/backend.rs:52 | - | unknown | 0 | A. |
+| `av2.dc_rounding_delta_q7` | 0 | [-32, 32] | nc-av2/src/backend.rs:52 | - | unknown | 0 | A |
 | `av2.deblock` | 1 | [0, 1] | nc-av2/src/backend.rs:40 | - | unknown | 44 | B |
 | `av2.deblock_chroma` | 1 | [0, 1] | nc-av2/src/backend.rs:42 | av2:fast=0 av2:faster=0 | screened, cpu-measured, tuner x46 | 73 | B |
-| `av2.deblock_delta` | 0 | [-2, 1] | nc-av2/src/backend.rs:41 | - | unknown | 4 | B. |
+| ~~`av2.deblock_delta`~~ (deleted 2026-12-03) | 0 | [-2, 1] | nc-av2/src/backend.rs:41 | - | unknown | 4 | B. |
 | `av2.drl_ranked_entries` | 6 | [1, 6] | nc-av2/src/backend.rs:108 | - | tuner x10 | 16 | B |
-| `av2.estimate_adaptation` | 0 | [0, 1] | nc-av2/src/backend.rs:37 | - | screened, cpu-measured | 1 | B. |
+| ~~`av2.estimate_adaptation`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av2/src/backend.rs:37 | - | screened, cpu-measured | 1 | B. |
 | `av2.inter_chroma_rounding_delta_q7` | 0 | [-32, 32] | nc-av2/src/backend.rs:51 | av2:DEF=22 av2:fast=18 | screened, cpu-measured, tuner x373 | 395 | A |
 | `av2.inter_rounding_q7` | 32 | [16, 64] | nc-av2/src/backend.rs:50 | av2:DEF=36 av2:fast=37 | screened, tuner x517 | 538 | A |
 | `av2.inter_split_min_nonzero` | 4 | [0, 16] | nc-av2/src/backend.rs:68 | av2:slower=0 nonbase: av2:faster=16 | screened, tuner x440 | 637 | B |
@@ -591,16 +601,16 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `av2.intra_delta_search` | 2 | [0, 2] | nc-av2/src/backend.rs:59 | - | unknown | 93 | B |
 | `av2.intra_flat_gate` | 0 | [0, 4096] | nc-av2/src/backend.rs:72 | av2:faster=150 | unknown | 26 | A |
 | `av2.intra_flat_gate_size_scale` | 1 | [1, 16] | nc-av2/src/backend.rs:73 | av2:faster=3 | unknown | 26 | A |
-| `av2.intra_layouts_per_candidate` | 0 | [0, 1] | nc-av2/src/backend.rs:61 | - | unknown | 8 | B. |
+| ~~`av2.intra_layouts_per_candidate`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av2/src/backend.rs:61 | - | unknown | 8 | B. |
 | `av2.intra_modes` | 3 | [0, 4] | nc-av2/src/backend.rs:63 | av2:faster=4 | screened, cpu-measured | 36 | B |
 | `av2.intra_rd_candidates` | 2 | [1, 4] | nc-av2/src/backend.rs:74 | av2:faster=1 av2:slow=3 av2:slower=4 | screened, cpu-measured, tuner x57 | 187 | B |
 | `av2.intra_tx_types` | 1 | [0, 1] | nc-av2/src/backend.rs:76 | - | unknown | 87 | B |
 | `av2.key_dc_delta_q` | -8 | [-64, 63] | nc-av2/src/backend.rs:84 | - | screened, tuner x12 | 15 | C |
-| `av2.key_plan_chroma` | 0 | [0, 1] | nc-av2/src/backend.rs:62 | - | unknown | 0 | B. |
+| ~~`av2.key_plan_chroma`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-av2/src/backend.rs:62 | - | unknown | 0 | B. |
 | `av2.key_rounding_q7` | 56 | [16, 64] | nc-av2/src/backend.rs:49 | - | unknown | 3 | A |
 | `av2.keyframe_step_permille` | 240 | [100, 1000] | nc-av2/src/backend.rs:75 | - | unknown | 12 | C |
 | `av2.lambda_per_step_squared` | 0.135 | [0.01, 4] | nc-av2/src/backend.rs:39 | av2:DEF=0.125 nonbase: av2:fast=0.1322 av2:faster=0.135 | tuner x528 | 629 | A |
-| `av2.large_tx_rounding_delta_q7` | 0 | [-32, 32] | nc-av2/src/backend.rs:56 | - | unknown | 0 | A. |
+| ~~`av2.large_tx_rounding_delta_q7`~~ (deleted 2026-12-03) | 0 | [-32, 32] | nc-av2/src/backend.rs:56 | - | unknown | 0 | A. |
 | `av2.max_drl_bits` | 1 | [1, 5] | nc-av2/src/backend.rs:100 | av2:DEF=3 av2:fast=2 av2:slower=5 | screened, tuner x150 | 215 | B |
 | `av2.max_leaf_log2` | 6 | [3, 6] | nc-av2/src/backend.rs:109 | - | unknown | 0 | B |
 | `av2.p_intra_chroma_candidates` | 1 | [1, 13] | nc-av2/src/backend.rs:67 | av2:slower=13 | tuner x72 | 101 | B |
@@ -659,7 +669,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `decision.final_intra_gate_lambdas` | 0.03 | [0, 4] | nc-encoder/src/params/decision.rs:120 | - | screened | 6 | A |
 | `decision.final_margin_lambdas` | 0.1 | [0, 4] | nc-encoder/src/params/decision.rs:109 | h264:DEF=0.03 vvc:DEF=0.03 vvc:slower=0.02475 | screened, tuner x189 | 394 | A |
 | `decision.final_max_winner_lambdas` | 0 | [0, 64] | nc-encoder/src/params/decision.rs:115 | h264:DEF=1 vvc:DEF=1 | unknown | 141 | A |
-| `decision.final_price_min_lambdas` | 0 | [0, 4] | nc-encoder/src/params/decision.rs:113 | - | screened | 18 | A. |
+| ~~`decision.final_price_min_lambdas`~~ (deleted 2026-12-03) | 0 | [0, 4] | nc-encoder/src/params/decision.rs:113 | - | screened | 18 | A. |
 | `decision.final_skip_candidate` | 1 | [0, 1] | nc-encoder/src/params/decision.rs:122 | - | unknown | 28 | B |
 | `decision.final_stage` | 0 | [0, 1] | nc-encoder/src/params/decision.rs:107 | h264:DEF=1 hevc:slower=1 hevc:veryslow=1 vvc:DEF=1 | screened, loop, cpu-measured, tuner x237 | 558 | B |
 | `decision.intra_direction_bits` | 3 | [0, 64] | nc-encoder/src/params/decision.rs:77 | - | unknown | 0 | A |
@@ -673,7 +683,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `decision.lambda_scale` | 1 | [0.5, 2] | nc-encoder/src/params/decision.rs:183 | h264:DEF=0.6625 av1:l2-medium=1.006 vvc:DEF=0.9125 vvc:fast=0.8 vvc:faster=0.8 | screened, cpu-measured, tuner x2738 | 2888 | A |
 | `decision.max_cheap_vectors` | 16 | [1, 16] | nc-encoder/src/params/decision.rs:207 | hevc:faster=2 vvc:fast=2 vvc:faster=2 | cpu-measured, tuner x401 | 476 | B |
 | `decision.new_rate_scale` | 1 | [0, 1] | nc-encoder/src/params/decision.rs:218 | - | reference | 4 | A |
-| `decision.noise_skip` | 0 | [0, 8] | nc-encoder/src/params/decision.rs:229 | - | unknown | 30 | A. |
+| `decision.noise_skip` | 0 | [0, 8] | nc-encoder/src/params/decision.rs:229 | - | unknown | 30 | A |
 | `decision.noise_skip_chroma_ratio` | 1 | [0.25, 4] | nc-encoder/src/params/decision.rs:233 | - | unknown | 30 | A |
 | `decision.noise_skip_still_translation` | 0 | [0, 1] | nc-encoder/src/params/decision.rs:231 | - | fitted | 0 | A. |
 | `decision.nonbase_disposable_only` | 0 | [0, 1] | nc-encoder/src/params/decision.rs:191 | h264:DEF=1 | screened, tuner x2 | 44 | C |
@@ -714,17 +724,17 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `decision.winner_walk_square` | 0 | [0, 1] | nc-encoder/src/params/decision.rs:96 | h264:slow=1 h264:slower=1 | unknown | 298 | B |
 | `decision.winner_walk_steps` | 0 | [0, 3] | nc-encoder/src/params/decision.rs:94 | h264:DEF=2 h264:slow=3 h264:slower=3 hevc:slower=2 hevc:veryslow=3 av1:slower=3 vp9:DEF=3 av2:slower=3 vvc:veryslow=3 | screened, reference, cpu-measured, tuner x329 | 708 | B |
 | `effort.key_regular_fraction` | 1 | [0, 1] | nc-encoder/src/params/coding_tools.rs:94 | - | tuner x240 | 308 | B |
-| `effort.key_regular_fraction_ln_interval` | 0 | [-1, 1] | nc-encoder/src/params/coding_tools.rs:98 | - | tuner x115 | 117 | B. |
+| ~~`effort.key_regular_fraction_ln_interval`~~ (deleted 2026-12-03) | 0 | [-1, 1] | nc-encoder/src/params/coding_tools.rs:98 | - | tuner x115 | 117 | B. |
 | `effort.key_regular_proxy` | 0 | [0, 16] | nc-encoder/src/params/coding_tools.rs:96 | - | unknown | 0 | A. |
 | `effort.light_nonbase_only` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:100 | hevc:fast=1 av1:faster=1 av1:veryfast=1 av2:fast=1 av2:faster=1 | reference, tuner x97 | 399 | B |
 | `effort.regular_fraction` | 1 | [0, 1] | nc-encoder/src/params/coding_tools.rs:90 | hevc:fast=0.174 av1:faster=0 av1:veryfast=0 av2:faster=0 | screened, loop, cpu-measured, tuner x516 | 861 | B |
 | `effort.spread_weight` | 1 | [0, 4] | nc-encoder/src/params/coding_tools.rs:92 | - | tuner x248 | 256 | A |
 | `filter.cdef_max_reuse` | 7 | [1, 64] | nc-encoder/src/params/coding_tools.rs:17 | - | unknown | 0 | B |
-| `filter.cdef_reuse_proxy` | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:15 | - | tuner x252 | 276 | A. |
-| `filter.deblock_skip_proxy` | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:13 | - | unknown | 2 | A. |
+| ~~`filter.cdef_reuse_proxy`~~ (deleted 2026-12-03) | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:15 | - | tuner x252 | 276 | A. |
+| ~~`filter.deblock_skip_proxy`~~ (deleted 2026-12-03) | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:13 | - | unknown | 2 | A. |
 | `filter.deblock_skip_share` | 1 | [0, 1] | nc-encoder/src/params/coding_tools.rs:11 | - | reference, tuner x232 | 252 | A |
 | `filter.usage_base` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:25 | vvc:fast=1 | screened, cpu-measured | 20 | A |
-| `filter.usage_off_runs` | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:21 | - | unknown | 0 | A. |
+| ~~`filter.usage_off_runs`~~ (deleted 2026-12-03) | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:21 | - | unknown | 0 | A. |
 | `filter.usage_quiet_share` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:19 | hevc:DEF=0.75 hevc:fast=0.177 vvc:DEF=0.75 | screened, cpu-measured, tuner x77 | 120 | A |
 | `filter.usage_refresh` | 8 | [1, 64] | nc-encoder/src/params/coding_tools.rs:23 | - | unknown | 0 | B |
 | `gate.interp_search_max_gain` | 1 | [0, 1] | nc-encoder/src/work_gate.rs:44 | av1:DEF=0.25 | unknown | 3 | A |
@@ -743,16 +753,16 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `grain.strength` | 1 | [0, 4] | nc-av1/src/grain.rs:28 | - | unknown | 0 | N |
 | `h264.cavlc` | 0 | [0, 1] | nc-h264/src/backend.rs:282 | - | unknown | 6 | N. |
 | `h264.chroma_qp_offset` | -3 | [-12, 12] | nc-h264/src/backend.rs:157 | - | cpu-measured, tuner x540 | 565 | C |
-| `h264.deblock_alpha_offset` | 0 | [-6, 6] | nc-h264/src/backend.rs:266 | - | unknown | 8 | C. |
-| `h264.deblock_beta_offset` | 0 | [-6, 6] | nc-h264/src/backend.rs:268 | - | unknown | 7 | C. |
-| `h264.deblock_beta_offset_qp_from` | 0 | [0, 51] | nc-h264/src/backend.rs:276 | - | unknown | 0 | C. |
+| `h264.deblock_alpha_offset` | 0 | [-6, 6] | nc-h264/src/backend.rs:266 | - | unknown | 8 | C |
+| `h264.deblock_beta_offset` | 0 | [-6, 6] | nc-h264/src/backend.rs:268 | - | unknown | 7 | C |
+| ~~`h264.deblock_beta_offset_qp_from`~~ (deleted 2026-12-03) | 0 | [0, 51] | nc-h264/src/backend.rs:276 | - | unknown | 0 | C. |
 | `h264.deblock_inter` | 1 | [0, 1] | nc-h264/src/backend.rs:264 | - | screened, cpu-measured, tuner x49 | 79 | B |
 | `h264.eliminate_chroma_ac` | 3.91554 | [0, 10] | nc-h264/src/backend.rs:167 | - | tuner x20 | 21 | B |
 | `h264.eliminate_luma_8x8` | 2.30317 | [0, 10] | nc-h264/src/backend.rs:163 | - | reference, tuner x466 | 469 | B |
 | `h264.eliminate_luma_mb` | 6 | [0, 16] | nc-h264/src/backend.rs:165 | - | tuner x305 | 307 | B |
 | `h264.exact_ranking` | 1 | [0, 1] | nc-h264/src/backend.rs:150 | h264:veryfast=0 | screened, reference, cpu-measured, tuner x88 | 148 | B |
 | `h264.final_chroma` | 0 | [0, 1] | nc-h264/src/backend.rs:303 | h264:slow=1 h264:slower=1 | unknown | 44 | B |
-| `h264.inter_intra_dc_only` | 0 | [0, 1] | nc-h264/src/backend.rs:119 | - | unknown | 50 | B. |
+| ~~`h264.inter_intra_dc_only`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-h264/src/backend.rs:119 | - | unknown | 50 | B. |
 | `h264.inter_rounding_divisor` | 5.60279 | [2, 16] | nc-h264/src/backend.rs:161 | - | tuner x699 | 709 | A |
 | `h264.inter_zero_chroma_scale` | 1 | [1, 4] | nc-h264/src/backend.rs:159 | - | tuner x518 | 530 | A |
 | `h264.inter_zero_luma_scale` | 1 | [1, 4] | nc-h264/src/backend.rs:152 | h264:fast=1.25 h264:faster=1.25 h264:veryfast=1.25 nonbase: h264:DEF=3 h264:slow=1 h264:slower=1 | screened, tuner x826 | 966 | A |
@@ -761,24 +771,24 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `h264.intra8x8` | 0 | [0, 2] | nc-h264/src/backend.rs:207 | h264:DEF=2 h264:veryfast=1 | screened, cpu-measured, tuner x68 | 192 | B |
 | `h264.intra8x8_all_modes` | 0 | [0, 1] | nc-h264/src/backend.rs:211 | h264:slower=1 | tuner x3 | 47 | B |
 | `h264.intra8x8_gate_satd` | 24.3143 | [0, 64] | nc-h264/src/backend.rs:209 | h264:DEF=9.6 | screened, cpu-measured, tuner x156 | 240 | A |
-| `h264.intra8x8_rd_candidates` | 0 | [0, 9] | nc-h264/src/backend.rs:218 | - | unknown | 31 | B. |
+| `h264.intra8x8_rd_candidates` | 0 | [0, 9] | nc-h264/src/backend.rs:218 | - | unknown | 31 | B |
 | `h264.intra_rd` | 0 | [0, 2] | nc-h264/src/backend.rs:195 | h264:DEF=2 h264:fast=1 h264:faster=1 | screened, cpu-measured, tuner x157 | 253 | A |
 | `h264.intra_rd_candidates` | 9 | [1, 9] | nc-h264/src/backend.rs:197 | h264:DEF=5 | screened, cpu-measured, tuner x13 | 74 | B |
 | `h264.keyframe_qp_offset` | 6 | [0, 12] | nc-h264/src/backend.rs:79 | - | tuner x273 | 291 | C |
 | `h264.partition_search` | 1 | [0, 1] | nc-h264/src/backend.rs:114 | h264:veryfast=0 | screened, cpu-measured, tuner x52 | 96 | B |
 | `h264.residual_rd_lambda` | 0 | [0, 4] | nc-h264/src/backend.rs:179 | h264:slower=0.315 | tuner x675 | 717 | A |
 | `h264.scaling_list` | 0 | [0, 1] | nc-h264/src/backend.rs:297 | h264:DEF=1 | unknown | 56 | B |
-| `h264.skip_pred_sad` | 0 | [0, 8] | nc-h264/src/backend.rs:174 | - | screened | 15 | A. |
+| ~~`h264.skip_pred_sad`~~ (deleted 2026-12-03) | 0 | [0, 8] | nc-h264/src/backend.rs:174 | - | screened | 15 | A. |
 | `h264.split_gate_lambda` | 0 | [0, 4] | nc-h264/src/backend.rs:90 | h264:DEF=0.8 h264:faster=1.8 | tuner x757 | 857 | A |
 | `h264.split_gate_satd` | 33.3477 | [0, 96] | nc-h264/src/backend.rs:83 | h264:veryfast=96 | tuner x303 | 384 | A |
-| `h264.split_refine_mv16` | 0 | [0, 1] | nc-h264/src/backend.rs:109 | - | cpu-measured, tuner x46 | 67 | B. |
+| ~~`h264.split_refine_mv16`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-h264/src/backend.rs:109 | - | cpu-measured, tuner x46 | 67 | B. |
 | `h264.split_refine_steps` | 2 | [0, 2] | nc-h264/src/backend.rs:103 | h264:veryfast=1 | tuner x1 | 47 | B |
 | `h264.split_uniform_qpel` | 4 | [0, 8] | nc-h264/src/backend.rs:98 | h264:DEF=0 | screened, reference, cpu-measured, tuner x204 | 268 | B |
-| `h264.subpel_skip_lambda` | 0 | [0, 1] | nc-h264/src/backend.rs:137 | - | unknown | 19 | A. |
+| ~~`h264.subpel_skip_lambda`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-h264/src/backend.rs:137 | - | unknown | 19 | A. |
 | `h264.subpel_skip_variance` | 24 | [0, 64] | nc-h264/src/backend.rs:121 | - | tuner x199 | 247 | A |
 | `h264.transform_size_rd` | 0 | [0, 1] | nc-h264/src/backend.rs:189 | h264:slower=1 | tuner x52 | 98 | A |
-| `h264.trellis_i16x16` | 0 | [0, 1] | nc-h264/src/backend.rs:184 | - | tuner x1 | 31 | B. |
-| `h264.trellis_i8x8` | 0 | [0, 1] | nc-h264/src/backend.rs:228 | - | unknown | 22 | B. |
+| ~~`h264.trellis_i16x16`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-h264/src/backend.rs:184 | - | tuner x1 | 31 | B. |
+| `h264.trellis_i8x8` | 0 | [0, 1] | nc-h264/src/backend.rs:228 | - | unknown | 22 | B |
 | `h264.trellis_intra_final` | 0 | [0, 1] | nc-h264/src/backend.rs:250 | - | reference, cpu-measured | 0 | B. |
 | `h264.trellis_intra_lambda_ratio` | 1 | [0.1, 2] | nc-h264/src/backend.rs:237 | - | unknown | 16 | A |
 | `hevc.b_slice_min_share` | 0 | [0, 1] | nc-hevc/src/backend.rs:705 | - | cpu-measured | 27 | A. |
@@ -787,19 +797,19 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `hevc.chroma_qp_offset` | -3 | [-12, 12] | nc-hevc/src/backend.rs:647 | - | tuner x548 | 584 | C |
 | `hevc.coarse_inter_intra` | 1 | [0, 1] | nc-hevc/src/backend.rs:747 | hevc:slower=0 hevc:veryslow=0 | cpu-measured, tuner x67 | 126 | B |
 | `hevc.column_zero_scale` | 1 | [1, 4] | nc-hevc/src/backend.rs:713 | - | tuner x653 | 655 | A |
-| `hevc.deblock_beta_offset` | 0 | [-6, 6] | nc-hevc/src/backend.rs:692 | - | tuner x12 | 28 | C. |
+| ~~`hevc.deblock_beta_offset`~~ (deleted 2026-12-03) | 0 | [-6, 6] | nc-hevc/src/backend.rs:692 | - | tuner x12 | 28 | C. |
 | `hevc.deblock_inter` | 1 | [0, 1] | nc-hevc/src/backend.rs:709 | - | unknown | 8 | B |
-| `hevc.deblock_tc_offset` | 0 | [-6, 6] | nc-hevc/src/backend.rs:694 | - | tuner x12 | 28 | C. |
+| ~~`hevc.deblock_tc_offset`~~ (deleted 2026-12-03) | 0 | [-6, 6] | nc-hevc/src/backend.rs:694 | - | tuner x12 | 28 | C. |
 | `hevc.early_merge_lambdas` | 0 | [0, 1] | nc-hevc/src/backend.rs:779 | hevc:faster=0.03 | tuner x673 | 729 | A |
 | `hevc.fast_forward16` | 1 | [0, 1] | nc-hevc/src/backend.rs:717 | - | cpu-measured | 25 | B |
 | `hevc.fast_forward32` | 1 | [0, 1] | nc-hevc/src/backend.rs:719 | - | unknown | 25 | B |
 | `hevc.forward_zero_columns` | 1 | [0, 1] | nc-hevc/src/backend.rs:729 | - | cpu-measured | 1 | B |
-| `hevc.inter_intra_dc_only` | 0 | [0, 1] | nc-hevc/src/backend.rs:772 | - | unknown | 57 | B. |
+| `hevc.inter_intra_dc_only` | 0 | [0, 1] | nc-hevc/src/backend.rs:772 | - | unknown | 57 | B |
 | `hevc.inter_intra_dc_only_max_log2` | 6 | [3, 6] | nc-hevc/src/backend.rs:777 | - | unknown | 0 | B |
-| `hevc.inter_intra_smooth` | 0 | [0, 1] | nc-hevc/src/backend.rs:768 | - | unknown | 0 | B. |
+| ~~`hevc.inter_intra_smooth`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-hevc/src/backend.rs:768 | - | unknown | 0 | B. |
 | `hevc.inter_rounding` | 128 | [0, 256] | nc-hevc/src/backend.rs:651 | hevc:DEF=109 hevc:fast=85 hevc:faster=85 | screened, reference, cpu-measured, tuner x711 | 753 | A |
 | `hevc.inter_tu_split` | 1 | [0, 1] | nc-hevc/src/backend.rs:813 | hevc:faster=0 | screened, reference, cpu-measured | 43 | B |
-| `hevc.inter_tu_split_min_cost` | 0 | [0, 64] | nc-hevc/src/backend.rs:817 | - | cpu-measured, tuner x148 | 148 | A. |
+| ~~`hevc.inter_tu_split_min_cost`~~ (deleted 2026-12-03) | 0 | [0, 64] | nc-hevc/src/backend.rs:817 | - | cpu-measured, tuner x148 | 148 | A. |
 | `hevc.inter_tu_split_spread` | 2 | [1, 4] | nc-hevc/src/backend.rs:819 | - | unknown | 24 | B |
 | `hevc.intra_leaf_cost` | 1 | [0, 1] | nc-hevc/src/backend.rs:795 | hevc:faster=0 | screened, tuner x48 | 74 | A |
 | `hevc.intra_nxn` | 1 | [0, 1] | nc-hevc/src/backend.rs:797 | hevc:fast=0 hevc:faster=0 | cpu-measured | 38 | B |
@@ -873,7 +883,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `planner.fine_floor_camera` | 0 | [-4, 4] | nc-encoder/src/params/planner.rs:60 | hevc:DEF=-1 av1:DEF=-1 vp9:slow=-1 av2:DEF=-1 vvc:DEF=-1 | fitted, tuner x34 | 86 | A |
 | `planner.fine_floor_motion_gain` | 0 | [-4, 4] | nc-encoder/src/params/planner.rs:64 | hevc:DEF=1 av1:DEF=1 vp9:slow=1 av2:DEF=1 vvc:DEF=1 | tuner x26 | 38 | A |
 | `planner.fine_floor_residual` | 0 | [-4, 4] | nc-encoder/src/params/planner.rs:66 | - | tuner x26 | 26 | A. |
-| `planner.fine_floor_static` | 0 | [-4, 4] | nc-encoder/src/params/planner.rs:62 | - | tuner x30 | 66 | A. |
+| ~~`planner.fine_floor_static`~~ (deleted 2026-12-03) | 0 | [-4, 4] | nc-encoder/src/params/planner.rs:62 | - | tuner x30 | 66 | A. |
 | `planner.flip_direction` | 0 | [0, 2] | nc-encoder/src/params/planner.rs:157 | - | unknown | 4 | B. |
 | `planner.flip_tree` | 0 | [0, 8] | nc-encoder/src/params/planner.rs:155 | - | unknown | 6 | B. |
 | `planner.high_8x8_cost_variance` | 150000 | [5000, 1000000] | nc-encoder/src/params/planner.rs:35 | - | screened, reference, tuner x452 | 455 | A |
@@ -881,14 +891,14 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `planner.inter_floor_sad_ratio` | 1 | [0, 1] | nc-encoder/src/params/planner.rs:77 | - | unknown | 54 | A |
 | `planner.inter_min_log2` | 4 | [3, 5] | nc-encoder/src/params/planner.rs:54 | hevc:DEF=3 av1:DEF=3 vp9:slow=3 vp9:slower=3 av2:DEF=3 vvc:DEF=3 | screened, reference, cpu-measured, tuner x97 | 393 | B |
 | `planner.intra_bias` | 1050 | [800, 1400] | nc-encoder/src/params/planner.rs:93 | - | screened, reference | 69 | A |
-| `planner.intra_flat_stop` | 0 | [0, 16] | nc-encoder/src/params/planner.rs:101 | - | unknown | 19 | A. |
+| ~~`planner.intra_flat_stop`~~ (deleted 2026-12-03) | 0 | [0, 16] | nc-encoder/src/params/planner.rs:101 | - | unknown | 19 | A. |
 | `planner.intra_min_log2` | 3 | [3, 6] | nc-encoder/src/params/planner.rs:95 | av2:faster=4 | cpu-measured, tuner x32 | 116 | B |
 | `planner.intra_plan` | 2 | [0, 2] | nc-encoder/src/params/planner.rs:82 | av1:veryfast=1 vp9:veryfast=1 | cpu-measured, tuner x26 | 125 | B |
 | `planner.key_rd_deeper` | 1 | [0, 3] | nc-encoder/src/params/planner.rs:284 | hevc:slower=2 hevc:veryslow=2 vp9:slower=2 av2:slower=2 vvc:slower=2 vvc:veryslow=2 | tuner x181 | 730 | B |
 | `planner.key_rd_leaf_first` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:299 | - | unknown | 114 | B. |
 | `planner.key_rd_margin` | 0 | [0, 4] | nc-encoder/src/params/planner.rs:291 | hevc:DEF=1.3 hevc:slow=1.2 hevc:slower=1.5 hevc:veryslow=1.5 av1:slow=1.2 av1:slower=1.2 vp9:slow=1.1 vp9:slower=1.5 av2:slow=1.2 av2:slower=1.5 ... | screened, cpu-measured, tuner x375 | 862 | A |
-| `planner.key_rd_margin_ln_interval` | 0 | [-2, 2] | nc-encoder/src/params/planner.rs:297 | - | tuner x275 | 279 | A. |
-| `planner.key_rd_merge_margin` | 0 | [0, 4] | nc-encoder/src/params/planner.rs:293 | - | unknown | 110 | A. |
+| ~~`planner.key_rd_margin_ln_interval`~~ (deleted 2026-12-03) | 0 | [-2, 2] | nc-encoder/src/params/planner.rs:297 | - | tuner x275 | 279 | A. |
+| ~~`planner.key_rd_merge_margin`~~ (deleted 2026-12-03) | 0 | [0, 4] | nc-encoder/src/params/planner.rs:293 | - | unknown | 110 | A. |
 | `planner.key_rd_shallower` | 1 | [0, 3] | nc-encoder/src/params/planner.rs:286 | hevc:slow=2 hevc:slower=2 hevc:veryslow=2 vp9:slower=2 av2:slower=2 vvc:slower=2 vvc:veryslow=2 | tuner x139 | 682 | B |
 | `planner.key_rd_shape_leaves` | 1 | [0, 1] | nc-encoder/src/params/planner.rs:279 | - | unknown | 3 | B |
 | `planner.key_rd_shape_min_cost` | 0 | [0, 64] | nc-encoder/src/params/planner.rs:282 | - | unknown | 0 | A. |
@@ -897,27 +907,27 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `planner.key_shape_ratio` | 0 | [0, 2] | nc-encoder/src/params/planner.rs:99 | - | unknown | 0 | A. |
 | `planner.lambda_scale` | 2 | [0.25, 8] | nc-encoder/src/params/planner.rs:8 | hevc:DEF=2.58125 hevc:faster=3.163 av1:l2-medium=2.418 vp9:DEF=2.379 vp9:faster=2.052 vp9:l2-fast=1.97221 vp9:l2-medium=3.1625 vp9:l3-fast=1.97221 ... | screened, tuner x3124 | 3381 | A |
 | `planner.leaf_bits` | 0 | [0, 64] | nc-encoder/src/params/planner.rs:17 | - | tuner x72 | 72 | A. |
-| `planner.noise_split` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:10 | - | unknown | 3 | B. |
+| `planner.noise_split` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:10 | - | unknown | 3 | B |
 | `planner.rd_split` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:164 | hevc:slow=1 hevc:slower=1 hevc:veryslow=1 av1:slow=1 av1:slower=1 vp9:slow=1 vp9:slower=1 av2:slow=1 av2:slower=1 vvc:slow=1 vvc:slower=1 ... | screened, cpu-measured, tuner x32 | 491 | B |
 | `planner.rd_split_context` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:177 | hevc:slow=1 av1:slow=1 vp9:slow=1 av2:slow=1 vvc:slow=1 | tuner x189 | 540 | A |
 | `planner.rd_split_deepen_context` | -1 | [-3, 3] | nc-encoder/src/params/planner.rs:179 | hevc:slower=0 vvc:slow=3 vvc:slower=-3 | tuner x317 | 402 | A |
 | `planner.rd_split_deepen_residual` | 0 | [0, 4] | nc-encoder/src/params/planner.rs:185 | - | unknown | 35 | A. |
-| `planner.rd_split_deepen_shift_bias` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:192 | - | tuner x440 | 470 | A. |
-| `planner.rd_split_deepen_shift_co_located` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:196 | - | tuner x416 | 420 | A. |
-| `planner.rd_split_deepen_shift_margin` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:200 | - | tuner x419 | 423 | A. |
-| `planner.rd_split_deepen_shift_neighbours` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:194 | - | tuner x415 | 419 | A. |
-| `planner.rd_split_deepen_shift_residual` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:202 | - | tuner x411 | 415 | A. |
-| `planner.rd_split_deepen_shift_size` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:198 | - | tuner x402 | 406 | A. |
+| ~~`planner.rd_split_deepen_shift_bias`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:192 | - | tuner x440 | 470 | A. |
+| ~~`planner.rd_split_deepen_shift_co_located`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:196 | - | tuner x416 | 420 | A. |
+| ~~`planner.rd_split_deepen_shift_margin`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:200 | - | tuner x419 | 423 | A. |
+| ~~`planner.rd_split_deepen_shift_neighbours`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:194 | - | tuner x415 | 419 | A. |
+| ~~`planner.rd_split_deepen_shift_residual`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:202 | - | tuner x411 | 415 | A. |
+| ~~`planner.rd_split_deepen_shift_size`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:198 | - | tuner x402 | 406 | A. |
 | `planner.rd_split_deeper` | 1 | [0, 3] | nc-encoder/src/params/planner.rs:166 | - | tuner x44 | 95 | B |
 | `planner.rd_split_frame_period` | 1 | [1, 16] | nc-encoder/src/params/planner.rs:183 | - | tuner x38 | 58 | B |
 | `planner.rd_split_margin` | 0 | [0, 4] | nc-encoder/src/params/planner.rs:174 | - | tuner x132 | 180 | A. |
 | `planner.rd_split_merge_context` | -1 | [-4, 4] | nc-encoder/src/params/planner.rs:181 | hevc:slower=0 vvc:slower=-4 | tuner x273 | 326 | A |
-| `planner.rd_split_merge_shift_bias` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:204 | - | tuner x441 | 471 | A. |
-| `planner.rd_split_merge_shift_co_located` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:208 | - | tuner x415 | 419 | A. |
-| `planner.rd_split_merge_shift_margin` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:212 | - | tuner x416 | 420 | A. |
-| `planner.rd_split_merge_shift_neighbours` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:206 | - | tuner x406 | 410 | A. |
-| `planner.rd_split_merge_shift_size` | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:210 | - | tuner x403 | 407 | A. |
-| `planner.rd_split_merge_skipped` | 0 | [0, 1] | nc-encoder/src/params/planner.rs:187 | - | tuner x11 | 20 | B. |
+| ~~`planner.rd_split_merge_shift_bias`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:204 | - | tuner x441 | 471 | A. |
+| ~~`planner.rd_split_merge_shift_co_located`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:208 | - | tuner x415 | 419 | A. |
+| ~~`planner.rd_split_merge_shift_margin`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:212 | - | tuner x416 | 420 | A. |
+| ~~`planner.rd_split_merge_shift_neighbours`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:206 | - | tuner x406 | 410 | A. |
+| ~~`planner.rd_split_merge_shift_size`~~ (deleted 2026-12-03) | 0 | [-3, 3] | nc-encoder/src/params/planner.rs:210 | - | tuner x403 | 407 | A. |
+| ~~`planner.rd_split_merge_skipped`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-encoder/src/params/planner.rs:187 | - | tuner x11 | 20 | B. |
 | `planner.rd_split_shallower` | 1 | [0, 3] | nc-encoder/src/params/planner.rs:168 | - | tuner x30 | 94 | B |
 | `planner.rd_split_shapes` | 2 | [0, 2] | nc-encoder/src/params/planner.rs:170 | - | unknown | 22 | B |
 | `planner.rd_split_skip_exit` | 1 | [0, 1] | nc-encoder/src/params/planner.rs:172 | - | unknown | 0 | B |
@@ -965,8 +975,8 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `psy.rd_strength` | 0 | [0, 8] | nc-encoder/src/psy_rd.rs:65 | - | reference | 56 | C. |
 | `quant.rd_trim` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:134 | hevc:faster=1 av1:fast=1 av1:faster=1 av1:veryfast=1 vp9:fast=1 vp9:faster=1 vp9:veryfast=1 vvc:faster=1 | screened, cpu-measured, tuner x27 | 294 | B |
 | `quant.rd_trim_block` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:144 | hevc:faster=1 av1:fast=1 av1:faster=1 av1:veryfast=1 vp9:fast=1 vp9:faster=1 vp9:veryfast=1 vvc:faster=1 | screened | 205 | B |
-| `quant.rd_trim_chroma` | 0 | [0, 4] | nc-encoder/src/params/coding_tools.rs:148 | - | unknown | 4 | A. |
-| `quant.rd_trim_csf` | 0 | [0, 2] | nc-encoder/src/params/coding_tools.rs:150 | - | unknown | 6 | C. |
+| ~~`quant.rd_trim_chroma`~~ (deleted 2026-12-03) | 0 | [0, 4] | nc-encoder/src/params/coding_tools.rs:148 | - | unknown | 4 | A. |
+| ~~`quant.rd_trim_csf`~~ (deleted 2026-12-03) | 0 | [0, 2] | nc-encoder/src/params/coding_tools.rs:150 | - | unknown | 6 | C. |
 | `quant.rd_trim_interior_bits` | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:140 | vp9:veryfast=4 vvc:faster=4 | unknown | 119 | A |
 | `quant.rd_trim_interior_hf_bits` | 0 | [0, 8] | nc-encoder/src/params/coding_tools.rs:142 | vp9:veryfast=8 vvc:faster=8 | unknown | 119 | A |
 | `quant.rd_trim_key` | 0 | [0, 1] | nc-encoder/src/params/coding_tools.rs:146 | vp9:fast=1 | unknown | 49 | B |
@@ -1001,15 +1011,15 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `rate.first_key_bits_per_pixel` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:214 | h264:fast=0.072 h264:faster=0.072 h264:veryfast=0.0738 av1:veryfast=0.03 vp9:faster=0.03 vp9:veryfast=0.03 | fitted, screened | 27 | A |
 | `rate.first_key_boost_scale` | 2.5 | [1, 8] | nc-encoder/src/params/rate.rs:27 | av2:DEF=3 | tuner x85 | 87 | C |
 | `rate.first_key_cold_learn_damp` | 0.7 | [0, 1] | nc-encoder/src/params/rate.rs:188 | h264:veryfast=0 av1:veryfast=0 vp9:faster=0 vp9:veryfast=0 | unknown | 70 | C |
-| `rate.first_key_fixed_camera` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:35 | - | fitted, tuner x54 | 57 | C. |
-| `rate.first_key_full_motion` | 0 | [0, 16] | nc-encoder/src/params/rate.rs:33 | - | tuner x42 | 45 | A. |
+| ~~`rate.first_key_fixed_camera`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-encoder/src/params/rate.rs:35 | - | fitted, tuner x54 | 57 | C. |
+| ~~`rate.first_key_full_motion`~~ (deleted 2026-12-03) | 0 | [0, 16] | nc-encoder/src/params/rate.rs:33 | - | tuner x42 | 45 | A. |
 | `rate.first_key_keep_loan` | 1 | [0, 1] | nc-encoder/src/params/rate.rs:162 | h264:veryfast=0 av1:veryfast=0 vp9:faster=0 vp9:veryfast=0 | unknown | 96 | C |
 | `rate.first_key_lookahead` | 0 | [0, 2] | nc-encoder/src/params/rate.rs:29 | - | unknown | 0 | C. |
 | `rate.first_key_lookahead_off` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:31 | - | unknown | 0 | C. |
 | `rate.first_key_model` | 0 | [0, 2] | nc-encoder/src/params/rate.rs:37 | - | unknown | 42 | A. |
 | `rate.first_key_refine_cam_scale` | 2 | [0, 32] | nc-encoder/src/params/rate.rs:185 | - | unknown | 118 | A |
 | `rate.first_key_refine_cam_shoulder` | 1 | [0, 16] | nc-encoder/src/params/rate.rs:182 | - | unknown | 79 | A |
-| `rate.first_key_refine_cap_ref` | 0 | [0, 24] | nc-encoder/src/params/rate.rs:170 | - | unknown | 9 | C. |
+| ~~`rate.first_key_refine_cap_ref`~~ (deleted 2026-12-03) | 0 | [0, 24] | nc-encoder/src/params/rate.rs:170 | - | unknown | 9 | C. |
 | `rate.first_key_refine_frame` | 2 | [1, 4] | nc-encoder/src/params/rate.rs:168 | - | unknown | 79 | C |
 | `rate.first_key_refine_from` | 0.5 | [0, 1] | nc-encoder/src/params/rate.rs:172 | - | unknown | 215 | A |
 | `rate.first_key_refine_full` | 0.85 | [0, 1] | nc-encoder/src/params/rate.rs:174 | - | unknown | 215 | A |
@@ -1033,20 +1043,20 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `rate.in_frame_proactive` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:315 | av1:DEF=1 av2:DEF=1 | unknown | 232 | C |
 | `rate.in_frame_step_qp` | 1 | [0.25, 12] | nc-encoder/src/params/rate.rs:309 | - | unknown | 0 | C |
 | `rate.key_aq_qp` | 0 | [0, 12] | nc-encoder/src/params/rate.rs:229 | hevc:DEF=4 | screened | 37 | C |
-| `rate.key_boost_ln_interval` | 0 | [-2, 2] | nc-encoder/src/params/rate.rs:135 | - | tuner x163 | 165 | C. |
+| ~~`rate.key_boost_ln_interval`~~ (deleted 2026-12-03) | 0 | [-2, 2] | nc-encoder/src/params/rate.rs:135 | - | tuner x163 | 165 | C. |
 | `rate.key_cap_buffer` | 1 | [0, 4] | nc-encoder/src/params/rate.rs:73 | h264:DEF=0.85 hevc:DEF=0.7 hevc:slow=0.85 hevc:slower=0.85 hevc:veryslow=0.85 av1:DEF=0.7 av1:l2-fast=0.8 av1:l2-medium=0.7 av1:l3-fast=0.8 ... | screened, tuner x51 | 485 | C |
 | `rate.key_cap_buffer_first` | 0.8 | [0, 4] | nc-encoder/src/params/rate.rs:83 | vp9:fast=1 | screened | 317 | C |
 | `rate.key_cap_buffer_still` | 1 | [0, 4] | nc-encoder/src/params/rate.rs:90 | av1:l2-fast=0 av1:l3-fast=0 av1:veryfast=0.8 vp9:l2-fast=0 vp9:l2-medium=0 vp9:l3-fast=0 vp9:l3-medium=0 av2:slow=0 | screened | 93 | C |
 | `rate.key_cap_frames_first` | 12 | [0, 60] | nc-encoder/src/params/rate.rs:96 | h264:veryfast=0 av1:veryfast=0 vp9:faster=0 vp9:veryfast=0 | screened | 248 | C |
 | `rate.key_hold_still` | 0 | [0, 4] | nc-encoder/src/params/rate.rs:430 | - | unknown | 24 | C. |
 | `rate.key_level_finer` | 0 | [0, 6] | nc-encoder/src/params/rate.rs:125 | hevc:DEF=2 vp9:DEF=2 av2:DEF=2 vvc:DEF=3 | screened, cpu-measured, tuner x421 | 649 | C |
-| `rate.key_level_finer_ln_interval` | 0 | [-4, 4] | nc-encoder/src/params/rate.rs:129 | - | tuner x298 | 305 | C. |
+| ~~`rate.key_level_finer_ln_interval`~~ (deleted 2026-12-03) | 0 | [-4, 4] | nc-encoder/src/params/rate.rs:129 | - | tuner x298 | 305 | C. |
 | `rate.key_level_mean` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:107 | av1:veryfast=1 av2:faster=1 | screened, reference, cpu-measured | 241 | C |
 | `rate.key_quality_match` | 1 | [0, 1] | nc-encoder/src/params/rate.rs:119 | - | unknown | 0 | C |
 | `rate.key_repay_seconds` | 5 | [0.1, 60] | nc-encoder/src/params/rate.rs:148 | - | tuner x106 | 206 | C |
 | `rate.key_repay_still_from` | 0.5 | [0, 1] | nc-encoder/src/params/rate.rs:157 | - | tuner x45 | 52 | A |
 | `rate.key_repay_still_full` | 0.9 | [0, 1] | nc-encoder/src/params/rate.rs:159 | - | tuner x42 | 49 | A |
-| `rate.key_repay_still_seconds` | 0 | [0, 60] | nc-encoder/src/params/rate.rs:155 | - | tuner x30 | 40 | C. |
+| ~~`rate.key_repay_still_seconds`~~ (deleted 2026-12-03) | 0 | [0, 60] | nc-encoder/src/params/rate.rs:155 | - | tuner x30 | 40 | C. |
 | `rate.key_reserve` | 1 | [0, 1] | nc-encoder/src/params/rate.rs:146 | - | tuner x39 | 45 | C |
 | `rate.key_still_boost` | 6 | [0, 18] | nc-encoder/src/params/rate.rs:428 | hevc:DEF=4 av1:l2-fast=0 av1:l3-fast=0 vp9:l2-fast=0 vp9:l3-fast=0 vp9:veryfast=0 | screened, tuner x25 | 326 | C |
 | `rate.lambda_headroom_octaves` | 3 | [0, 4] | nc-encoder/src/params/rate.rs:274 | - | screened, reference | 0 | C |
@@ -1074,11 +1084,11 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `rate.recode_replay_max_octaves` | 0.5 | [0, 4] | nc-encoder/src/params/rate.rs:334 | - | unknown | 6 | B |
 | `rate.recode_replay_record_room` | 32 | [0, 1000] | nc-encoder/src/params/rate.rs:329 | - | cpu-measured | 6 | B |
 | `rate.scene_hint_ratio` | 1.5 | [1, 10] | nc-encoder/src/params/rate.rs:276 | - | unknown | 0 | A |
-| `rate.skip_budget` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:352 | - | unknown | 21 | C. |
+| `rate.skip_budget` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:352 | - | unknown | 21 | C |
 | `rate.skip_budget_floor` | 0.1 | [0.02, 1] | nc-encoder/src/params/rate.rs:356 | - | unknown | 0 | C |
 | `rate.skip_budget_starved` | 0.3 | [0, 1] | nc-encoder/src/params/rate.rs:354 | - | unknown | 0 | C |
 | `rate.startup_lookahead` | 1 | [0, 1] | nc-encoder/src/params/rate.rs:43 | - | unknown | 24 | C |
-| `rate.startup_temporal_ref` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:216 | - | screened | 72 | A. |
+| ~~`rate.startup_temporal_ref`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-encoder/src/params/rate.rs:216 | - | screened | 72 | A. |
 | `rate.still_level_damping` | 0.5 | [0, 1] | nc-encoder/src/params/rate.rs:392 | hevc:DEF=0 av1:l2-fast=0 av1:l2-medium=0 av1:l3-fast=0 av1:l3-medium=0 av1:veryfast=0 vp9:DEF=0 | screened, loop, cpu-measured | 162 | C |
 | `rate.window_keys` | 0 | [0, 1] | nc-encoder/src/params/rate.rs:262 | - | unknown | 0 | C. |
 | `rate.window_seconds` | 0 | [0, 10] | nc-encoder/src/params/rate.rs:258 | - | fitted | 35 | C. |
@@ -1088,7 +1098,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `refs.second_compound_margin` | 0.15 | [0, 4] | nc-encoder/src/params.rs:518 | - | unknown | 8 | A |
 | `refs.second_full` | 0 | [0, 1] | nc-encoder/src/params.rs:516 | all:slowest=1 | tuner x48 | 510 | B |
 | `refs.second_hold` | 0 | [0, 10] | nc-encoder/src/params.rs:520 | av1:slow=5 vp9:slow=5 | unknown | 62 | C |
-| `refs.second_hold_engage` | 0 | [0, 1] | nc-encoder/src/params.rs:524 | - | unknown | 4 | C. |
+| ~~`refs.second_hold_engage`~~ (deleted 2026-12-03) | 0 | [0, 1] | nc-encoder/src/params.rs:524 | - | unknown | 4 | C. |
 | `refs.second_hold_min_share` | 0 | [0, 1] | nc-encoder/src/params.rs:528 | - | unknown | 4 | A. |
 | `refs.second_hold_moving` | 0 | [0, 1] | nc-encoder/src/params.rs:526 | av1:slow=1 vp9:slow=1 | unknown | 21 | C |
 | `refs.second_hold_rearm` | 0 | [0, 1] | nc-encoder/src/params.rs:522 | av1:slow=1 vp9:slow=1 | unknown | 48 | C |
@@ -1136,7 +1146,7 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `vp9.chroma_delta_gap_pivot` | 10 | [0, 30] | nc-vp9/src/backend.rs:201 | - | unknown | 0 | A |
 | `vp9.chroma_delta_gap_slope` | 0 | [0, 4] | nc-vp9/src/backend.rs:199 | vp9:DEF=3 | screened | 40 | A |
 | `vp9.chroma_delta_q` | -8 | [-15, 15] | nc-vp9/src/backend.rs:191 | vp9:DEF=-14 vp9:l2-fast=-6 vp9:l3-fast=-6 vp9:veryfast=-11 | tuner x425 | 503 | C |
-| `vp9.chroma_delta_q_coarse` | 0 | [-15, 0] | nc-vp9/src/backend.rs:193 | - | unknown | 12 | C. |
+| ~~`vp9.chroma_delta_q_coarse`~~ (deleted 2026-12-03) | 0 | [-15, 0] | nc-vp9/src/backend.rs:193 | - | unknown | 12 | C. |
 | `vp9.chroma_delta_q_coarse_end` | 210 | [1, 255] | nc-vp9/src/backend.rs:197 | - | unknown | 12 | C |
 | `vp9.chroma_delta_q_coarse_start` | 150 | [0, 255] | nc-vp9/src/backend.rs:195 | - | unknown | 12 | C |
 | `vp9.chroma_rounding` | 2 | [0, 2] | nc-vp9/src/backend.rs:245 | - | tuner x56 | 56 | A |
@@ -1145,8 +1155,8 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `vp9.exact_ranking` | 0 | [0, 1] | nc-vp9/src/backend.rs:214 | vp9:DEF=1 | screened, cpu-measured, tuner x25 | 102 | B |
 | `vp9.filter_level_scale` | 1 | [0, 2] | nc-vp9/src/backend.rs:203 | vp9:DEF=0.6274 | reference, tuner x486 | 536 | C |
 | `vp9.filter_search_rt` | 0 | [0, 1] | nc-vp9/src/backend.rs:313 | vp9:faster=1 vp9:veryfast=1 | screened, reference, cpu-measured, tuner x5 | 15 | B |
-| `vp9.filter_sharpness` | 0 | [0, 7] | nc-vp9/src/backend.rs:243 | - | tuner x14 | 14 | C. |
-| `vp9.high_precision_qindex` | 0 | [0, 256] | nc-vp9/src/backend.rs:207 | - | reference | 16 | B. |
+| ~~`vp9.filter_sharpness`~~ (deleted 2026-12-03) | 0 | [0, 7] | nc-vp9/src/backend.rs:243 | - | tuner x14 | 14 | C. |
+| ~~`vp9.high_precision_qindex`~~ (deleted 2026-12-03) | 0 | [0, 256] | nc-vp9/src/backend.rs:207 | - | reference | 16 | B. |
 | `vp9.inter_intra_dc_only` | 0 | [0, 2] | nc-vp9/src/backend.rs:290 | vp9:DEF=1 vp9:l2-medium=2 vp9:l3-medium=2 nonbase: vp9:fast=1 | screened, tuner x31 | 184 | B |
 | `vp9.inter_intra_tx_depth` | 3 | [0, 3] | nc-vp9/src/backend.rs:295 | vp9:faster=0 | screened, reference, cpu-measured, tuner x82 | 144 | B |
 | `vp9.inter_max_tx_log2` | 5 | [3, 5] | nc-vp9/src/backend.rs:275 | vp9:faster=4 vp9:veryfast=4 | tuner x11 | 122 | B |
@@ -1201,8 +1211,8 @@ class (section 1); rows marked `.` are dormant (default 0 and no preset sets it)
 | `vvc.coarse_intra_dense_share` | 0.3 | [0, 1] | nc-vvc/src/backend.rs:133 | - | tuner x8 | 8 | A |
 | `vvc.coarse_rd_candidates` | 0 | [0, 10] | nc-vvc/src/backend.rs:127 | vvc:DEF=2 | cpu-measured, tuner x181 | 195 | B |
 | `vvc.ctu_size` | 64 | [32, 64] | nc-vvc/src/backend.rs:227 | - | unknown | 0 | B |
-| `vvc.deblock_beta_offset` | 0 | [-6, 6] | nc-vvc/src/backend.rs:159 | - | unknown | 4 | C. |
-| `vvc.deblock_tc_offset` | 0 | [-6, 6] | nc-vvc/src/backend.rs:161 | - | unknown | 4 | C. |
+| ~~`vvc.deblock_beta_offset`~~ (deleted 2026-12-03) | 0 | [-6, 6] | nc-vvc/src/backend.rs:159 | - | unknown | 4 | C. |
+| ~~`vvc.deblock_tc_offset`~~ (deleted 2026-12-03) | 0 | [-6, 6] | nc-vvc/src/backend.rs:161 | - | unknown | 4 | C. |
 | `vvc.dep_quant` | 0 | [0, 1] | nc-vvc/src/backend.rs:68 | - | screened, cpu-measured | 11 | B. |
 | `vvc.dep_quant_chroma_scale` | 0.25 | [0, 2] | nc-vvc/src/backend.rs:72 | - | unknown | 0 | A |
 | `vvc.dep_quant_decide` | 0 | [0, 1] | nc-vvc/src/backend.rs:74 | - | reference | 0 | B. |

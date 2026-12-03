@@ -115,3 +115,49 @@ If the six selector screens pass, the pins and the `slowest`-rung exception go a
   backends (sharing work, not done here).
 - A defect seen and not fixed: with `planner.fine_floor_*` set, H.264 spends +1.54 %
   instructions for unchanged streams.
+
+## Dormant parameters (clean-up, 2026-12-03)
+
+Owner: "delete them if they seem to have no forward value". Source list: the 187 dormant rows
+of [the re-fit inventory](../analysis/offline-refit-inventory-2026-12-03.md) appendix A, each
+checked against every codec's `DEFAULT_PARAMS` (role prefixes included), every preset file
+(`key.` / `light.` / `nonbase.` folded), `eval/preset_candidates`, the still-camera set, tests,
+tune spaces, the ideas ledger by exact name, `refit_targets.py` and the analysis+skip design
+(`work/analysis-design`). Each deletion is exact (identical streams): one commit per area.
+
+**Not dormant after all** (inventory rows corrected): `h264.intra8x8_rd_candidates`
+(`key.` 3 on slow, 5 on slower), `hevc.inter_intra_dc_only` (`light.` 1 on hevc fast),
+`decision.noise_skip`, `rate.skip_budget` and `planner.noise_split` (the still-camera set),
+`h264.deblock_alpha_offset`, `h264.deblock_beta_offset`, `h264.trellis_i8x8` (K1's `key.`
+values) and `av2.dc_rounding_delta_q7` (`key.` 8 in AV2's `DEFAULT_PARAMS`).
+
+### Deleted: 61 registered parameters (57 dormant, 4 companions that only qualified them)
+
+| Area | Parameters | Code removed | Ledger |
+|---|---|---|---|
+| filter effort, final stage | `filter.deblock_skip_proxy`, `filter.cdef_reuse_proxy` (+ `filter.cdef_max_reuse`), `decision.final_price_min_lambdas` | the proxy test, CDEF-reuse counter, `Classifier::frame_proxy` | rejected: CBR L1 +3.01 %, +8.2 |
+| planner | `planner.rd_split_{deepen,merge}_shift_*` (11), `rd_split_merge_skipped`, `key_rd_merge_margin`, `intra_flat_stop`, `fine_floor_static` | `ContextShift`, node features, the leaf tally and its trial bookkeeping | never screened alone; held at +14 % CPU; flat stop VAL +0.2 % worse |
+| key interval | `effort.key_regular_fraction_ln_interval`, `planner.key_rd_margin_ln_interval`, `rate.key_boost_ln_interval`, `rate.key_level_finer_ln_interval` | `key_search_params`, `key_effort_params`, `KeyIntervalTerms` | tuner rows only |
+| rate control | `rate.first_key_full_motion`, `_fixed_camera`, `first_key_refine_cap_ref`, `key_repay_still_seconds` (+ `_full`), `startup_temporal_ref` | first-key ease-in, `first_key_cut_qp`, the still repay blend and first-key re-plan, the frame-1 temporal scale | held +0.06; rejected 12-02 (+0.17/+0.10); removed in the 11-29 wide re-check |
+| quantiser, references, filter usage | `quant.rd_trim_chroma`, `quant.rd_trim_csf`, `refs.second_hold_engage`, `filter.usage_off_runs` | AV1's inter chroma trim, the trim's CSF tilt, the hold's engage state, the off-run condition | held L1 -0.15 [-0.58,+0.22]; VP9 +0.64; superseded (audit) |
+| H.264 | `split_refine_mv16`, `inter_intra_dc_only`, `subpel_skip_lambda`, `skip_pred_sad`, `trellis_i16x16`, `deblock_beta_offset_qp_from` | `skip_pred.rs`, DC-only intra path, neighbour SAD table | rejected (+4.9 % CPU for 0.0; +0.34 %; +0.19 %); superseded (audit) |
+| HEVC, VVC | `hevc.deblock_beta_offset`, `hevc.deblock_tc_offset`, `vvc.deblock_beta_offset`, `vvc.deblock_tc_offset`, `hevc.inter_intra_smooth`, `hevc.inter_tu_split_min_cost` | smooth P intra and its scratch, the TU detail gate | rejected (+0.31 % J; +0.03 at k 0.6); tuner only |
+| VP9 | `high_precision_qindex`, `filter_sharpness`, `chroma_delta_q_coarse` (+ `_start`, `_end`) | the gates (1/8 vectors stay for random decisions) | rejected +1.4 / +1.7 %; superseded (audit) |
+| AV1 | `coeff_rate_linear`, `key_linear_rate_eob_share`, `inter_tx_split_concentration`, `keyframe_mode_tx_type`, `loop_filter_sharpness`, `cdef_local_strong_variance_min` | `cdef::picture_variance`, `CoeffCdfs::linear_bits`, `error_concentrated` | rejected (+1.04 % J; V1 +1.85..+2.37); held J +0.3; superseded (audit) |
+| AV2 | `estimate_adaptation`, `large_tx_rounding_delta_q7`, `deblock_delta`, `intra_layouts_per_candidate`, `key_plan_chroma` | `EstimateModels::Adapting`, `DeblockParams::with_delta` | rejected; +0.5 % at +21 %; superseded (audit) |
+
+Tune spaces that held only these were deleted (`context-shift*`, `spsa-pilot-hevc-slow*`);
+the others lost their lines. Dated analysis docs keep their mentions as history; the handoffs
+carry a "Removed 2026-12-03" note.
+
+### Kept dormant, with the reason
+
+| Reason | Parameters |
+|---|---|
+| Not tuning: product, debug, conformance (17) | `av1.frame_ids`, `debug.*` (4), `grain.enable`, `grain.chroma`, `h264.cavlc`, `hold.code_skip`, `ltr.interval`, `rate.constant_qp`, `rate.fixed_qp_key_ln_interval`, `rate.fixed_qp_profile`, `rate.loss_aware`, `rate.loss_rate`, `refresh.period`, `scene.detect` |
+| Product options and decoder coverage | `rate.first_key_lookahead`, `rate.first_key_lookahead_off` (benchmark conditions), `rate.key_hold_still` (owner: a buffer option), `psy.rd_strength` (`--psy-rd`), `rate.aq_strength`, `av1.segment_qp`, `av1.cdef_uv_search_primary` (delta-QP / segment / chroma-CDEF syntax in the decoder tests), `planner.key_shape_ratio` (landing conformance) |
+| Owner keep list (12-02) | VVC tools: `affine`, `cclm`, `mts`, `mts_predicted`, `mtt`, `intra_mtt`, `lfnst`, `mip`, `dep_quant`, `dep_quant_decide`, `isp_inter`, `sao_band`, `shape_inherited_modes`, `split_inherited_modes`, `trial_full_intra`; `av1.local_warp*` (3); `av2.ccso`, `av2.cfl`, `av2.interp_switchable`; `decision.bi_pair*` (3) and `hevc.b_slice_min_share`; `decision.psy_strength`; `planner.flip_tree`, `planner.flip_direction`; the learned terms `analysis.zero_gate_net_*` (9) and `planner.rd_split_stop_net_*` (9); the linear stop `planner.rd_split_stop_*` (11) |
+| In flight | `analysis.hme_level1_max_variance`, `analysis.window_exit_sad_per_pixel` (`motion.rs`; the analysis+skip design removes them); `layers.propagation_gate`, `layers.adaptive_min_quantizer`, `layers.adaptive_min_still`; `planner.leaf_bits`, `planner.fine_floor_residual`, `planner.inter_floor_motion_gate` (re-fit); `planner.rd_split_deepen_residual` (read by `labels.rs`), `planner.rd_split_margin` (`partition_plan.rs`, NN dataset); `rate.first_key_model` (owner) |
+| Being re-validated on whole-pool encodes | `planner.key_rd_leaf_first`, `decision.intra_gate_lambdas`, `planner.rd_split_tail_satd`, `vvc.pairwise_merge_sure_ratio`, `h264.trellis_intra_final`, `av2.tcq_prune_bits` |
+| Unsure (21; listed for the owner) | `decision.analysis_zero_prune`, `decision.noise_skip_still_translation`, `effort.key_regular_proxy`, `planner.key_rd_shape_min_cost`, `planner.split_selector_d_*` (10), `rate.noise_floor_scale`, `rate.quality_floor_cadence`, `rate.window_seconds`, `rate.window_keys`, `vvc.key_qp_offset_delta`, `vvc.chroma_rd_candidates`, `vvc.isp_residual_gate` |
+| Later pass (code in a file other agents were editing) | `refs.second_hold_min_share`: its usage count is saved and restored by the label dump (`rd_split/label_dump.rs`); the RD search's `merge_margin` field, now always `margin`, is set by the same file |
