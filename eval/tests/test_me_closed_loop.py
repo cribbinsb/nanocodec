@@ -55,10 +55,11 @@ def test_walk_policy_finds_motion_without_predictors():
     src, ref = shifted()
     frame = cl.Frame(cl.merge4(cl.surface(src, ref, torch), torch), torch)
     n = frame.rows * frame.cols
-    cands = torch.zeros((n, 8, 2), dtype=torch.long)
+    cands = torch.zeros((1, n, 8, 2), dtype=torch.long)
     today = torch.zeros((n, 2), dtype=torch.long)
     p = cl.Policy("t", 0, 1.0, 0.01, "walk", 8, False)
-    r = cl.replay(frame, p, cands, 1, today, torch.zeros(n), torch)
+    r = {k: v[0] for k, v in cl.replay(frame, [p], cands, 1, today, torch.zeros(n),
+                                       cl.Pricing(0.0, "cpu", torch), torch).items()}
     # The first block walks to the shift; the rest inherit it from their neighbours.
     inside = interior(frame)
     assert (r["mv"][inside] == torch.tensor([5, 2])).all()
@@ -69,10 +70,35 @@ def test_fallback_takes_today_when_better():
     src, ref = shifted()
     frame = cl.Frame(cl.merge4(cl.surface(src, ref, torch), torch), torch)
     n = frame.rows * frame.cols
-    cands = torch.zeros((n, 8, 2), dtype=torch.long)
+    cands = torch.zeros((1, n, 8, 2), dtype=torch.long)
     today = torch.tensor([[5, 2]]).repeat(n, 1)
     p = cl.Policy("t", 0, 1.0, 0.01, "none", 0, True)
-    r = cl.replay(frame, p, cands, 1, today, torch.full((n,), 20.0), torch)
+    r = {k: v[0] for k, v in cl.replay(frame, [p], cands, 1, today, torch.full((n,), 20.0),
+                                       cl.Pricing(0.0, "cpu", torch), torch).items()}
     inside = interior(frame)
     assert r["fell"][0] and (r["mv"][inside] == torch.tensor([5, 2])).all()
     assert r["sad"][inside].max() == 0
+
+
+def test_grid_places_macroblocks():
+    rec = {"leaf_frame": np.array([3, 3, 4]), "leaf_x": np.array([0, 16, 0]),
+           "leaf_y": np.array([0, 16, 0]), "leaf_v": np.array([7, 9, 1])}
+    g = cl.grid(rec, 3, 2, 2, "leaf_v")
+    assert g.tolist() == [[7, 0], [0, 9]]
+
+
+def test_batched_policies_match_single_runs():
+    src, ref = shifted()
+    frame = cl.Frame(cl.merge4(cl.surface(src, ref, torch), torch), torch)
+    n = frame.rows * frame.cols
+    today = torch.tensor([[5, 2]]).repeat(n, 1)
+    price = cl.Pricing(14.7, "cpu", torch)
+    pols = [cl.Policy("a", 0, 1.0, 0.01, "line", 5, True), cl.Policy("b", 1, 1.25, 1.0,
+            "square", 3, False), cl.Policy("c", 0, 1.0, 0.01, "walk", 4, True)]
+    cands = torch.zeros((3, n, 8, 2), dtype=torch.long)
+    both = cl.replay(frame, pols, cands, 1, today, torch.full((n,), 20.0), price, torch)
+    for k, p in enumerate(pols):
+        one = cl.replay(frame, [p], cands[k:k + 1], 1, today, torch.full((n,), 20.0), price,
+                        torch)
+        for key in ("mv", "sad", "cost", "fell"):
+            assert torch.equal(both[key][k], one[key][0]), (p.name, key)

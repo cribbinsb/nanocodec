@@ -5,11 +5,11 @@ vector predictor are the policy's OWN earlier results, and a block that fell bac
 search hands today's vector on to its neighbours. Evidence for the analysis + skip redesign
 (docs/analysis/analysis-skip-holistic-2026-12-03.md section 6); it changes nothing.
 
-    python3 tools/dev/me_closed_loop.py run ORACLE_DIR [--clip-dir DIR] [--json OUT]
-        [--device cuda] [--clips a,b]
+    python3 tools/dev/me_closed_loop.py run [ORACLE_DIR] [--records-dir D] [--recon-dir D]
+        [--clip-dir DIR] [--json OUT] [--device cuda] [--clips a,b]
 
-ORACLE_DIR holds `mv_range.py` outputs (`NAME.oracle.npz`, `NAME.recon.yuv.zst`); the
-sources are `--clip-dir/NAME.yuv.zst`. For every oracle frame the 8x8 whole-sample SAD of
+Inputs default to the dataset `DATASET` (`oracle/`, `records/`, `recon/`: `mv_range.py`
+outputs, README there); the sources are `--clip-dir/NAME.yuv.zst`. For every oracle frame the 8x8 whole-sample SAD of
 every position within +-`WINDOW_X` x +-`WINDOW_Y` (fixed, every distance) against the
 reference's reconstruction is computed once on the GPU; 16x16, 32x32 and 64x64 SADs are its
 sums. A position outside the window is clamped to its edge (the window is the replay's
@@ -17,9 +17,11 @@ limit: at distance 4 the oracle's best lies outside it for some blocks, counted 
 `outside`).
 
 Per block a policy (`Policy`):
-1. free stage: SADs at zero (pre-analysis', already paid), co-located (last frame's field,
-   today's: the replay is closed in space, open in time), camera, and the policy's own left,
-   top and top-right vectors; the best is p*;
+1. free stage: SADs at zero (pre-analysis', already paid), co-located, camera (last
+   frame's model), and the policy's own left, top and top-right vectors; the best is p*.
+   The co-located predictor is the policy's OWN field of the previous inter frame, scaled
+   to this frame's distance: every inter frame of the record is replayed, so the replay is
+   closed in space and in time; the oracle's classes exist on its frames only;
 2. dense refinement radius `refine` around p*;
 3. recovery where the SAD exceeds `trigger` x the median of the policy's own neighbours'
    SADs (at least `floor` per sample): `square` (window radius `steps`), `walk` (descent:
@@ -56,6 +58,8 @@ WINDOW_X, WINDOW_Y = 96, 48
 MB, CELL = 16, 8
 #: Rows of positions per GPU batch (memory: rows x width x (2 WINDOW_X + 1) int16).
 BATCH_ROWS = 4
+#: The 2026-12-03 dataset (`mv_range.py` records, oracle and reconstructions; README there).
+DATASET = Path("/mldata/nanocodec-datasets/mv-oracle-2026-12-03")
 #: Default clip directory (`fit_gate.DEV_CLIPS`).
 CLIP_DIR = Path.home() / "nanocodec-data" / "bench" / "devscreen" / "clips"
 GPU_MEMORY = 0.33
@@ -133,9 +137,10 @@ class Frame:
         self.flat = s16.reshape(self.rows * self.cols, -1)
 
     def sad(self, blocks, mv):
-        """SAD of `blocks` (flat indices) at vectors `mv` [n, 2] (clamped to the window)."""
-        x = mv[:, 0].clamp(-WINDOW_X, WINDOW_X) + WINDOW_X
-        y = mv[:, 1].clamp(-WINDOW_Y, WINDOW_Y) + WINDOW_Y
+        """SAD of `blocks` (flat indices, any shape) at vectors `mv` [..., 2] (clamped to the
+        window)."""
+        x = mv[..., 0].clamp(-WINDOW_X, WINDOW_X) + WINDOW_X
+        y = mv[..., 1].clamp(-WINDOW_Y, WINDOW_Y) + WINDOW_Y
         return self.flat[blocks, y * self.nx + x].long()
 
 
@@ -154,161 +159,204 @@ def waves(rows: int, cols: int) -> list[np.ndarray]:
 NEIGHBOURS_8 = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
 
 
-def best_of(frame, blocks, mvs, t):
-    """The lowest SAD among candidate vectors `mvs` [k, n, 2]: (mv, sad)."""
-    sads = t.stack([frame.sad(blocks, m) for m in mvs])
-    i = sads.argmin(dim=0)
-    idx = t.arange(blocks.numel(), device=blocks.device)
-    return t.stack(list(mvs))[i, idx], sads[i, idx]
+class Pricing:
+    """J of candidate vectors: SAD + sqrt(lambda) x H.264 mvd bins against a predictor. The
+    search itself prices vector bits (today's analysis is distortion only): without it a
+    closed loop drifts to noise vectors that cost bits and break the neighbours' predictor."""
+
+    def __init__(self, sl: float, device, t):
+        self.sl = sl
+        self.t = t
+        self.table = t.as_tensor(mp.mvd_bins(np.arange(4 * 2048 + 1)), device=device,
+                                 dtype=t.float32)
+
+    def bits(self, mv, pred):
+        top = self.table.numel() - 1
+        d = ((mv - pred) * mp.QUARTER).abs().clamp(max=top)
+        return self.table[d[..., 0]] + self.table[d[..., 1]]
+
+    def j(self, sad, mv, pred):
+        return sad.float() + self.sl * self.bits(mv, pred)
 
 
-def descent(frame, blocks, mv, sad, moves, t):
-    """Up to `moves` (tensor [n] or int) moves of the 3x3 descent; positions spent per block."""
-    n = blocks.numel()
-    moves = t.as_tensor(moves, device=blocks.device).expand(n)
+def best_of(frame, blocks, mvs, pred, price, t, allowed=None):
+    """Among candidate vectors `mvs` [k, P, n, 2] the lowest J against `pred` [P, n, 2]
+    (`allowed` [k, P, n] masks candidates out): (mv, sad, j)."""
+    sads = frame.sad(blocks[None, None].expand(mvs.shape[:-1]), mvs)
+    js = price.j(sads, mvs, pred[None])
+    if allowed is not None:
+        js = t.where(allowed, js, float("inf"))
+    i = js.argmin(dim=0, keepdim=True)
+    mv = mvs.gather(0, i[..., None].expand(1, *mvs.shape[1:]))[0]
+    return mv, sads.gather(0, i)[0], js.gather(0, i)[0]
+
+
+def descent(frame, blocks, mv, sad, j, moves, pred, price, t):
+    """Up to `moves` [P, n] moves of the 3x3 descent (in J); positions spent [P, n]."""
     active = moves > 0
-    cost = t.zeros(n, device=blocks.device)
-    first = True
-    for step in range(int(moves.max().item()) if n else 0):
+    cost = t.zeros(moves.shape, device=mv.device)
+    offs = t.tensor(NEIGHBOURS_8, device=mv.device)[:, None, None, :]
+    limit = int(moves.max().item()) if moves.numel() else 0
+    for step in range(limit):
         if not active.any():
             break
-        offs = t.tensor(NEIGHBOURS_8, device=blocks.device)
-        cand = mv[None] + offs[:, None, :]
-        new_mv, new_sad = best_of(frame, blocks, cand, t)
-        cost += active * (8.0 if first else 5.0)
-        first = False
-        better = active & (new_sad < sad)
-        mv = t.where(better[:, None], new_mv, mv)
+        new_mv, new_sad, new_j = best_of(frame, blocks, mv[None] + offs, pred, price, t)
+        cost += active * (8.0 if step == 0 else 5.0)
+        better = active & (new_j < j)
+        mv = t.where(better[..., None], new_mv, mv)
         sad = t.where(better, new_sad, sad)
+        j = t.where(better, new_j, j)
         active = better & (moves > step + 1)
-    return mv, sad, cost
+    return mv, sad, j, cost
 
 
-def line(frame, blocks, mv, sad, direction, steps, t):
-    """Doubling steps from `mv` along `direction` while the SAD improves, then a 2-move
-    descent: the owner's walk in the direction of motion."""
-    n = blocks.numel()
-    cost = t.zeros(n, device=blocks.device)
-    active = (direction != 0).any(dim=1)
-    step = t.ones(n, dtype=mv.dtype, device=blocks.device)
-    steps = t.as_tensor(steps, device=blocks.device).expand(n)
-    for k in range(int(steps.max().item()) if n else 0):
+def line(frame, blocks, mv, sad, j, direction, steps, pred, price, t):
+    """Doubling steps from `mv` along `direction` while J improves, then a 2-move descent:
+    the owner's walk in the direction of motion. `steps` [P, n] (0: not walking)."""
+    walking = steps > 0
+    active = walking & (direction != 0).any(dim=-1)
+    cost = t.zeros(steps.shape, device=mv.device)
+    step = t.ones(steps.shape, dtype=mv.dtype, device=mv.device)
+    limit = int(steps.max().item()) if steps.numel() else 0
+    for k in range(limit):
         if not active.any():
             break
-        cand = mv + direction * step[:, None]
-        s = frame.sad(blocks, cand)
+        cand = mv + direction * step[..., None]
+        s = frame.sad(blocks[None].expand(steps.shape), cand)
+        cj = price.j(s, cand, pred)
         cost += active
-        better = active & (s < sad)
-        mv = t.where(better[:, None], cand, mv)
+        better = active & (cj < j)
+        mv = t.where(better[..., None], cand, mv)
         sad = t.where(better, s, sad)
+        j = t.where(better, cj, j)
         step = step * 2
         active = better & (steps > k + 1)
-    mv, sad, c = descent(frame, blocks, mv, sad, 2, t)
-    return mv, sad, cost + c
+    mv, sad, j, c = descent(frame, blocks, mv, sad, j, walking * 2, pred, price, t)
+    return mv, sad, j, cost + c
 
 
-def replay(frame, p: Policy, cands, distance: int, today_mv, today_cost, t) -> dict:
-    """One frame under policy `p`: per block vector, SAD, positions, recovered, fell back."""
+RECOVERY = ("none", "square", "walk", "line")
+
+
+def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t) -> dict:
+    """One frame under every policy at once (leading dimension P): per block vector, SAD,
+    positions, recovered, fell back. `cands` [P, n, 8, 2] (each policy's own co-located)."""
     dev = cands.device
-    n = frame.rows * frame.cols
-    mv = t.zeros((n, 2), dtype=t.long, device=dev)
-    sad = t.zeros(n, dtype=t.long, device=dev)
-    cost = t.zeros(n, device=dev)
-    recovered = t.zeros(n, dtype=t.bool, device=dev)
-    fell = t.zeros(n, dtype=t.bool, device=dev)
-    present = t.zeros(n, dtype=t.bool, device=dev)
+    P, n = len(policies), frame.rows * frame.cols
+    par = lambda f, dtype=t.float32: t.tensor([f(p) for p in policies], device=dev, dtype=dtype)
+    refine = par(lambda p: p.refine, t.long)
+    trigger, floor = par(lambda p: p.trigger), par(lambda p: p.floor)
+    kind = par(lambda p: RECOVERY.index(p.recover), t.long)
+    steps = par(lambda p: p.steps * (distance if p.scaled else 1), t.long)
+    fallback = par(lambda p: p.fallback, t.bool)
+    mv = t.zeros((P, n, 2), dtype=t.long, device=dev)
+    sad = t.zeros((P, n), dtype=t.long, device=dev)
+    cost = t.zeros((P, n), device=dev)
+    recovered = t.zeros((P, n), dtype=t.bool, device=dev)
+    fell = t.zeros((P, n), dtype=t.bool, device=dev)
     cols = frame.cols
-    scale = distance if p.scaled else 1
+    r_max = int(refine.max().item())
+    ref_offs = t.tensor([(dx, dy) for dy in range(-r_max, r_max + 1)
+                         for dx in range(-r_max, r_max + 1)], device=dev)
+    ref_ok = ref_offs.abs().max(dim=1).values[:, None] <= refine[None]          # [k, P]
+    sq_max = int(min(16, steps[kind == 1].max().item())) if (kind == 1).any() else 0
+    sq_offs = t.tensor([(dx, dy) for dy in range(-sq_max, sq_max + 1)
+                        for dx in range(-sq_max, sq_max + 1)], device=dev)
+    sq_r = t.where(kind == 1, steps.clamp(max=16), -1)
+    sq_ok = sq_offs.abs().max(dim=1).values[:, None] <= sq_r[None]               # [k, P]
     for wave in waves(frame.rows, frame.cols):
         b = t.as_tensor(wave, device=dev)
+        nb = b.numel()
         x, y = b % cols, b // cols
-        nb = {"left": (x > 0, b - 1), "top": (y > 0, b - cols),
-              "top_right": ((y > 0) & (x < cols - 1), b - cols + 1)}
         spatial, nsad = [], []
-        for ok, i in nb.values():
+        for ok, i in ((x > 0, b - 1), (y > 0, b - cols),
+                      ((y > 0) & (x < cols - 1), b - cols + 1)):
             i = t.where(ok, i, b)
-            spatial.append(t.where(ok[:, None], mv[i], 0))
-            nsad.append(t.where(ok & present[i], sad[i], -1))
-        free = [t.zeros_like(spatial[0]), cands[b, mp.COLOCATED], cands[b, mp.CAMERA], *spatial]
-        stack = t.stack(free)
-        # Distinct non-zero positions beyond pre-analysis' zero.
-        c = t.zeros(b.numel(), device=dev)
-        for k in range(1, len(free)):
-            dup = (stack[k] == 0).all(-1)
-            for j in range(1, k):
-                dup |= (stack[k] == stack[j]).all(-1)
+            spatial.append(t.where(ok[None, :, None], mv[:, i], 0))
+            nsad.append(t.where(ok[None], sad[:, i], -1))
+        pred = median3(*spatial, t)
+        zero = t.zeros_like(spatial[0])
+        free = t.stack([zero, cands[:, b, mp.COLOCATED], cands[:, b, mp.CAMERA], *spatial])
+        c = t.zeros((P, nb), device=dev)
+        for k in range(1, free.shape[0]):
+            dup = (free[k] == 0).all(-1)
+            for j_ in range(1, k):
+                dup |= (free[k] == free[j_]).all(-1)
             c += ~dup
-        best_mv, best_sad = best_of(frame, b, stack, t)
-        if p.refine:
-            r = p.refine
-            offs = t.tensor([(dx, dy) for dy in range(-r, r + 1) for dx in range(-r, r + 1)],
-                            device=dev)
-            best_mv, best_sad = best_of(frame, b, best_mv[None] + offs[:, None], t)
-            c += (2 * r + 1) ** 2 - 1
-        known = t.stack(nsad)
+        best_mv, best_sad, best_j = best_of(frame, b, free, pred, price, t)
+        if r_max:
+            cand = best_mv[None] + ref_offs[:, None, None, :]
+            allowed = ref_ok[:, :, None].expand(-1, -1, nb)
+            best_mv, best_sad, best_j = best_of(frame, b, cand, pred, price, t, allowed)
+            c += ((2 * refine + 1) ** 2 - 1)[:, None]
+        known = t.stack(nsad).float()
         valid = known >= 0
-        med = t.where(valid, known, 0).float()
-        cnt = valid.sum(0).clamp(min=1)
-        # The median of the known neighbours (mean of two, the one alone, else the floor).
-        expected = t.where(valid.sum(0) == 3, median3(*med, t),
-                           med.sum(0) / cnt).clamp(min=p.floor * 256)
-        bad = best_sad > p.trigger * expected
-        if p.recover != "none" and bad.any():
-            i = bad.nonzero().squeeze(1)
-            bi, m0, s0 = b[i], best_mv[i], best_sad[i]
-            steps = p.steps * scale
-            if p.recover == "square":
-                r = min(steps, 16)
-                grid = t.stack(t.meshgrid(t.arange(-r, r + 1, device=dev),
-                                          t.arange(-r, r + 1, device=dev), indexing="xy"),
-                               -1).reshape(-1, 2)
-                m1, s1 = best_of(frame, bi, m0[None] + grid[:, None], t)
-                c1 = t.full((i.numel(),), float((2 * r + 1) ** 2 - (2 * p.refine + 1) ** 2),
-                            device=dev)
-            elif p.recover == "walk":
-                m1, s1, c1 = descent(frame, bi, m0, s0, steps, t)
-            else:
+        med = t.where(valid, known, 0)
+        cnt = valid.sum(0)
+        expected = t.where(cnt == 3, median3(*med, t), med.sum(0) / cnt.clamp(min=1))
+        expected = t.maximum(expected, (floor * 256)[:, None])
+        bad = best_sad > trigger[:, None] * expected
+        recovered[:, b] = bad & (kind != 0)[:, None]
+        if (bad & (kind != 0)[:, None]).any():
+            m0, s0, j0 = best_mv, best_sad, best_j
+            sq = bad & (kind == 1)[:, None]
+            if sq.any():
+                cand = m0[None] + sq_offs[:, None, None, :]
+                allowed = sq_ok[:, :, None].expand(-1, -1, nb)
+                m1, s1, j1 = best_of(frame, b, cand, pred, price, t, allowed)
+                gain = sq & (j1 < best_j)
+                best_mv = t.where(gain[..., None], m1, best_mv)
+                best_sad = t.where(gain, s1, best_sad)
+                best_j = t.where(gain, j1, best_j)
+                c += sq * ((2 * sq_r.clamp(min=0) + 1) ** 2 - (2 * refine + 1) ** 2)[:, None]
+            wk = bad & (kind == 2)[:, None]
+            if wk.any():
+                m1, s1, j1, c1 = descent(frame, b, m0, s0, j0, wk * steps[:, None], pred,
+                                          price, t)
+                best_mv = t.where(wk[..., None], m1, best_mv)
+                best_sad = t.where(wk, s1, best_sad)
+                best_j = t.where(wk, j1, best_j)
+                c += c1
+            ln = bad & (kind == 3)[:, None]
+            if ln.any():
                 direction = m0.sign()
-                none = (direction == 0).all(-1)
+                none = ln & (direction == 0).all(-1)
                 if none.any():
-                    offs = t.tensor(NEIGHBOURS_8, device=dev)
-                    nm, _ = best_of(frame, bi, m0[None] + offs[:, None], t)
-                    direction = t.where(none[:, None], (nm - m0).sign(), direction)
-                m1, s1, c1 = line(frame, bi, m0, s0, direction, steps, t)
-                c1 = c1 + none * 8.0
-            best_mv[i], best_sad[i] = m1, s1
-            c[i] += c1
-            recovered[b] = bad
-            bad = bad & (best_sad > p.trigger * expected)
-        if p.fallback and bad.any():
-            i = bad.nonzero().squeeze(1)
-            bi = b[i]
-            tm = today_mv[bi]
-            ts = frame.sad(bi, tm)
-            c[i] += today_cost[bi]
-            take = ts < best_sad[i]
-            best_mv[i] = t.where(take[:, None], tm, best_mv[i])
-            best_sad[i] = t.where(take, ts, best_sad[i])
-            fell[b] = bad
-        mv[b], sad[b], cost[b] = best_mv, best_sad, c
-        present[b] = True
+                    offs = t.tensor(NEIGHBOURS_8, device=dev)[:, None, None, :]
+                    nm, _, _ = best_of(frame, b, m0[None] + offs, pred, price, t)
+                    direction = t.where(none[..., None], (nm - m0).sign(), direction)
+                    c += none * 8.0
+                m1, s1, j1, c1 = line(frame, b, m0, s0, j0, direction, ln * steps[:, None],
+                                      pred, price, t)
+                best_mv = t.where(ln[..., None], m1, best_mv)
+                best_sad = t.where(ln, s1, best_sad)
+                best_j = t.where(ln, j1, best_j)
+                c += c1
+            bad = bad & (best_sad > trigger[:, None] * expected)
+        fb = bad & fallback[:, None]
+        if fb.any():
+            tm = today_mv[b][None].expand(P, -1, -1)
+            ts = frame.sad(b[None].expand(P, -1), tm)
+            tj = price.j(ts, tm, pred)
+            c += fb * today_cost[b][None]
+            take = fb & (tj < best_j)
+            best_mv = t.where(take[..., None], tm, best_mv)
+            best_sad = t.where(take, ts, best_sad)
+            fell[:, b] = fb
+        mv[:, b], sad[:, b], cost[:, b] = best_mv, best_sad, c
     return {"mv": mv, "sad": sad, "cost": cost, "recovered": recovered, "fell": fell}
 
 
 def mvp_of(mv, rows, cols, t):
-    """H.264's median predictor of each block from its left, top and top-right vectors."""
-    g = mv.reshape(rows, cols, 2)
+    """H.264's median predictor of each block from its left, top and top-right vectors
+    (`mv` [..., n, 2])."""
+    g = mv.reshape(*mv.shape[:-2], rows, cols, 2)
     z = t.zeros_like(g)
     left, top, right = z.clone(), z.clone(), z.clone()
-    left[:, 1:] = g[:, :-1]
-    top[1:] = g[:-1]
-    right[1:, :-1] = g[:-1, 1:]
-    return median3(left, top, right, t).reshape(-1, 2)
-
-
-def bits(mv, pred, t):
-    d = ((mv - pred) * mp.QUARTER).abs().cpu().numpy()
-    return t.as_tensor(mp.mvd_bins(d[:, 0]) + mp.mvd_bins(d[:, 1]), device=mv.device)
+    left[..., :, 1:, :] = g[..., :, :-1, :]
+    top[..., 1:, :, :] = g[..., :-1, :, :]
+    right[..., 1:, :-1, :] = g[..., :-1, 1:, :]
+    return median3(left, top, right, t).reshape(mv.shape)
 
 
 def j_oracle(frame, pred, sl, t):
@@ -351,85 +399,126 @@ def aggregate(s16, mv, rows, cols, size: int, t):
     return sads.min(dim=1).values, flat.min(dim=1).values
 
 
+def grid(rec: dict, frame: int, rows: int, cols: int, key: str, fill=0) -> np.ndarray:
+    """A per-macroblock column of the record (`leaf_*`, or `sb_*`: the record repeats its
+    superblock's values on each macroblock row) at `frame`, as [rows, cols, ...]."""
+    table = "sb" if key.startswith("sb_") else "leaf"
+    at = rec[f"{table}_frame"] == frame
+    values = rec[key][at]
+    out = np.full((rows, cols, *values.shape[1:]), fill, values.dtype)
+    x, y = rec[f"{table}_x"][at] // MB, rec[f"{table}_y"][at] // MB
+    keep = (x < cols) & (y < rows)
+    out[y[keep], x[keep]] = values[keep]
+    return out
+
+
 def run_clip(name: str, a, torch) -> dict:
+    """Every inter frame of the record in coding order; each policy's co-located predictor is
+    its own field of the previous inter frame, scaled to this frame's distance (closed in
+    space and time). Classes exist on the oracle's frames only."""
     t = torch
+    rec = dict(np.load(a.records_dir / f"{name}.npz", allow_pickle=True))
     o = mp.load_one(a.directory / f"{name}.oracle.npz")
-    w, h = int(o["width"]), int(o["height"])
-    frames = [int(f) for f in o["frame"][:, 0, 0]]
-    dists = [int(d) for d in o["distance"][:, 0, 0]]
+    w, h = int(rec["width"]), int(rec["height"])
+    index, key = rec["frame_index"], rec["frame_key"].astype(bool)
+    dist, layer = rec["frame_reference_distance"], rec["frame_temporal_layer"]
+    inter = [i for i in range(index.size) if not key[i] and dist[i] > 0]
+    frames = [int(index[i]) for i in inter]
     src = read_luma(a.clip_dir / f"{name}.yuv.zst", w, h, frames)
-    rec = read_luma(a.directory / f"{name}.recon.yuv.zst", w, h, [f - d for f, d in zip(frames, dists)])
+    recon = read_luma(a.recon_dir / f"{name}.recon.yuv.zst", w, h,
+                      sorted({int(index[i] - dist[i]) for i in inter}))
+    oracle_at = {int(f): n for n, f in enumerate(o["frame"][:, 0, 0])}
     cls = mp.classify(o)
     out: dict = {}
     sl = a.sqrt_lambda
-    for n, (f, d) in enumerate(zip(frames, dists)):
-        h16, w16 = h // MB * MB, w // MB * MB
+    h16, w16 = h // MB * MB, w // MB * MB
+    rows, cols = h16 // MB, w16 // MB
+    own_mv, own_d = None, 1
+    price = Pricing(sl, a.device, t)
+    previous = None
+    top_layer = int(layer.max())
+    for i in inter:
+        f, d = int(index[i]), int(dist[i])
         s_src = t.as_tensor(src[f][:h16, :w16].astype(np.int16), device=a.device)
-        s_ref = t.as_tensor(rec[f - d][:h16, :w16].astype(np.int16), device=a.device)
+        s_ref = t.as_tensor(recon[f - d][:h16, :w16].astype(np.int16), device=a.device)
         s8 = surface(s_src, s_ref, t)
         s16 = merge4(s8, t)
         del s8
         frame = Frame(s16, t)
-        rows, cols = frame.rows, frame.cols
-        cands = t.as_tensor(o["candidates"][n].reshape(rows * cols, -1, 2), device=a.device,
-                            dtype=t.long)
-        today_mv = cands[:, mp.TODAY]
-        path = o["analysis"][n]
-        tcost = mp.today_cost(path, mp.SEARCHES["medium"])
+        n = rows * cols
+        today = grid(rec, f, rows, cols, "leaf_static_analysis_mv").astype(np.int64) // mp.QUARTER
+        today_mv = t.as_tensor(today.reshape(n, 2), device=a.device)
+        sbs = grid(rec, f, rows, cols, "sb_analysis_search", -1)
+        gated = grid(rec, f, rows, cols, "sb_gated_per_pixel", np.nan)
+        cands = t.zeros((n, 8, 2), dtype=t.long, device=a.device)
+        if previous is not None:
+            camera = grid(rec, previous[0], rows, cols, "sb_analysis_search", -1)[..., [6, 7]]
+            cands[:, mp.CAMERA] = t.as_tensor(camera.reshape(n, 2).astype(np.int64),
+                                              device=a.device)
+        tcost = mp.today_cost(sbs[..., 0], mp.SEARCHES["medium"])
+        today_own = t.as_tensor(tcost.reshape(-1), device=a.device, dtype=t.float32)
+        # A fallback searches as today's hierarchical path does, also where today bypassed.
         tcost = np.where(tcost == 0, mp.SEARCHES["medium"].hierarchical(), tcost)
         today_cost = t.as_tensor(tcost.reshape(-1), device=a.device, dtype=t.float32)
-        all_b = t.arange(rows * cols, device=a.device)
-        valid = t.as_tensor(o["valid"][n].reshape(-1), device=a.device)
-        # Today: its vectors, J against its own predictor.
+        vf_cost = mp.today_cost(mp.today_path({"analysis": sbs, "gated": gated},
+                                              mp.SEARCHES["veryfast"]),
+                                mp.SEARCHES["veryfast"]).reshape(-1)
+        all_b = t.arange(n, device=a.device)
+        inside = (today_mv[:, 0].abs() <= WINDOW_X) & (today_mv[:, 1].abs() <= WINDOW_Y)
         t_pred = mvp_of(today_mv, rows, cols, t)
         t_sad = frame.sad(all_b, today_mv).float()
-        t_j = t_sad + sl * bits(today_mv, t_pred, t)
-        oj, os_ = j_oracle(frame, t_pred, sl, t)
+        t_j = price.j(t_sad, today_mv, t_pred)
+        oj, _ = j_oracle(frame, t_pred, sl, t)
         best = frame.flat.min(dim=1).values.float()
-        groups = {"all": valid}
-        c = t.as_tensor(cls[n].reshape(-1), device=a.device)
-        for i, cname in enumerate(mp.CLASSES):
-            groups[cname] = valid & (c == i)
-        top = o["layer"].max() > 0 and o["layer"][n, 0, 0] == o["layer"].max()
+        groups = {"all": inside}
+        on = oracle_at.get(f)
+        if on is not None:
+            groups["oracle_frames"] = inside
+            c = t.as_tensor(cls[on].reshape(-1), device=a.device)
+            for k, cname in enumerate(mp.CLASSES):
+                groups[cname] = inside & (c == k)
+        top = top_layer > 0 and int(layer[i]) == top_layer
         cad = f"d{d}" + ("/top" if top else "")
-        today_vf_cost = mp.today_cost(mp.today_path({k: o[k][n] for k in ("analysis", "gated")},
-                                                    mp.SEARCHES["veryfast"]),
-                                      mp.SEARCHES["veryfast"]).reshape(-1)
 
-        def add(key, mask, **vals):
-            keys = [key] + ([key.replace("|all", f"|cad:{cad}")] if key.endswith("|all") else [])
+        def add(key_, mask, **vals):
+            # Sums stay on the device until the clip ends (one transfer, not one a value).
+            keys = [key_] + ([key_.replace("|all", f"|cad:{cad}")] if key_.endswith("|all") else [])
             for g in keys:
                 line = out.setdefault(g, {})
-                line["blocks"] = line.get("blocks", 0) + int(mask.sum())
+                line["blocks"] = line.get("blocks", 0) + mask.sum()
                 for k, v in vals.items():
-                    line[k] = line.get(k, 0.0) + float((v.float() * mask).sum())
+                    line[k] = line.get(k, 0) + (v.float() * mask).sum()
 
+        sad_miss = t_sad > best + t.clamp(0.02 * best, min=16)
+        j_miss = t_j > oj + t.clamp(0.02 * oj, min=16)
         for gname, m in groups.items():
-            # Noise fitting vs real misses: SAD-oracle beats today but J-oracle does not.
-            sad_miss = t_sad > best + t.clamp(0.02 * best, min=16)
-            j_miss = t_j > oj + t.clamp(0.02 * oj, min=16)
-            add(f"today|{gname}", m, cost=today_cost, j=t_j, oj=oj,
-                sad=t_sad, best=best, sad_miss=sad_miss, j_miss=j_miss,
-                noise=sad_miss & ~j_miss,
-                vf_cost=t.as_tensor(today_vf_cost, device=a.device))
-        for p in POLICIES:
-            r = replay(frame, p, cands, d, today_mv, today_cost, t)
-            pred = mvp_of(r["mv"], rows, cols, t)
-            j = r["sad"].float() + sl * bits(r["mv"], pred, t)
+            add(f"today|{gname}", m, cost=today_own, j=t_j, oj=oj, sad=t_sad, best=best,
+                sad_miss=sad_miss, j_miss=j_miss, noise=sad_miss & ~j_miss,
+                vf_cost=t.as_tensor(vf_cost, device=a.device))
+        add("outside|all", ~inside)
+        pc = cands[None].repeat(len(POLICIES), 1, 1, 1)
+        if own_mv is not None:
+            pc[:, :, mp.COLOCATED] = t.round(own_mv.double() * d / max(own_d, 1)).long()
+        r = replay(frame, POLICIES, pc, d, today_mv, today_cost, price, t)
+        own_mv, own_d = r["mv"], d
+        pred = mvp_of(r["mv"], rows, cols, t)
+        j = price.j(r["sad"], r["mv"], pred)
+        for k, p in enumerate(POLICIES):
             for gname, m in groups.items():
-                add(f"{p.name}|{gname}", m, cost=r["cost"], j=j, oj=oj, tj=t_j,
-                    recovered=r["recovered"], fell=r["fell"])
+                add(f"{p.name}|{gname}", m, cost=r["cost"][k], j=j[k], oj=oj, tj=t_j,
+                    recovered=r["recovered"][k], fell=r["fell"][k])
             for size in (32, 64):
-                ps, ob = aggregate(s16, r["mv"], rows, cols, size, t)
+                ps, ob = aggregate(s16, r["mv"][k], rows, cols, size, t)
                 ts_, _ = aggregate(s16, today_mv, rows, cols, size, t)
-                for g in (f"{p.name}|size{size}",):
-                    line = out.setdefault(g, {})
-                    line["blocks"] = line.get("blocks", 0) + int(ps.numel())
-                    line["sad"] = line.get("sad", 0.0) + float(ps.float().sum())
-                    line["today_sad"] = line.get("today_sad", 0.0) + float(ts_.float().sum())
-                    line["oracle_sad"] = line.get("oracle_sad", 0.0) + float(ob.float().sum())
+                line = out.setdefault(f"{p.name}|size{size}", {})
+                line["blocks"] = line.get("blocks", 0) + ps.numel()
+                line["sad"] = line.get("sad", 0) + ps.float().sum()
+                line["today_sad"] = line.get("today_sad", 0) + ts_.float().sum()
+                line["oracle_sad"] = line.get("oracle_sad", 0) + ob.float().sum()
+        previous = (f, d)
         del frame, s16
-    return {"clip": name, "class": str(o["content_class"]), "lines": out}
+    lines = {g: {k: float(v) for k, v in line.items()} for g, line in out.items()}
+    return {"clip": name, "class": str(rec["content_class"]), "lines": lines}
 
 
 def timed_screen_running() -> bool:
@@ -509,7 +598,11 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run")
-    r.add_argument("directory", type=Path)
+    r.add_argument("directory", type=Path, nargs="?", default=DATASET / "oracle",
+                   help="NAME.oracle.npz")
+    r.add_argument("--records-dir", type=Path, default=DATASET / "records", help="NAME.npz")
+    r.add_argument("--recon-dir", type=Path, default=DATASET / "recon",
+                   help="NAME.recon.yuv.zst")
     r.add_argument("--clip-dir", type=Path, default=CLIP_DIR)
     r.add_argument("--json", type=Path)
     r.add_argument("--device", default="cuda")
