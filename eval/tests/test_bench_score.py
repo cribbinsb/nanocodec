@@ -67,3 +67,25 @@ def test_a_dropped_slot_counts_zero_bytes_over_the_whole_duration():
     assert score.bytes_per_slot([40, 10, 20], [0, 1, 3], 5) == [40, 10, 0, 20, 0]
     with pytest.raises(score.StreamRefusal):
         score.bytes_per_slot([40, 10], [0, 1, 3], 5)
+
+
+def test_the_scoring_decode_reports_each_frame_size_from_showinfo():
+    """AV1/VP9 frame sizes come from the scoring decode itself, not a second ffprobe decode
+    (2026-12-03); a graph re-initialised at a size switch restarts showinfo's count."""
+    log = "\n".join([
+        "[Parsed_showinfo_0 @ 0x1] config out time_base: 0/0, frame_rate: 0/0",
+        "[Parsed_showinfo_0 @ 0x1] n:   0 pts:      0 pts_time:0       duration:      1 "
+        "duration_time:0.0333333 fmt:yuv420p cl:unspecified sar:1/1 s:1280x720 i:P iskey:1 type:I ",
+        "[Parsed_showinfo_0 @ 0x1] color_range:tv color_space:unknown",
+        "[Parsed_showinfo_0 @ 0x2] n:   0 pts:     39 pts_time:1.3     duration:      1 "
+        "duration_time:0.0333333 fmt:yuv420p cl:unspecified sar:1/1 s:640x360 i:P iskey:0 type:P "])
+    assert score.showinfo_sizes(log) == [(1280, 720), (640, 360)]
+
+
+def test_the_pc_scores_directly_unless_opted_out(monkeypatch):
+    """2026-12-03: only the dev screens set NC_SCORE_DIRECT=1, so pool_ab, the history and a
+    standalone `fleet.py score` pumped every frame through Python; direct is now the default."""
+    monkeypatch.delenv(score.DIRECT_ENV, raising=False)
+    assert score.direct_metrics()
+    monkeypatch.setenv(score.DIRECT_ENV, "0")
+    assert not score.direct_metrics()
