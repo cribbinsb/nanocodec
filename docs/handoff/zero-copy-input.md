@@ -70,47 +70,90 @@ first key (see its section), and changed none of the 387.
   handed over whole); `source_scale.rs` tests (band-fed resampling equals the
   whole-plane scalar reference; NV12 equals I420 per method).
 
-## The types (nc-common `source.rs`)
+## The types (nc-common `source.rs`, `source/fetch.rs`)
 
-Owner design (2026-12-02, revised): **no per-frame edge strips and no edge code in
-the processing code.** The engine fetches the source of each area it processes once
-and hands the codec or analysis code a uniform `Source`; codecs read plain blocks.
+Owner design (2026-12-03): everything inside the input is a borrowed view of the
+caller's frame; **only the padding of the input to the block size is copied**, in
+common code, an edge block built the first time a fetch of the frame needs it and
+kept for the rest of that frame. No reader copies, and no area is copied whole.
 
 - `Source<'a>`: the three planes at the **coded** size, in frame coordinates.
   `Source::from(&picture)` is free (the whole picture in place).
-- `SourcePlane<'a>`: `block(x, y, w, h)` / `region(...)` (`usize` coordinates) read
-  inside the samples it holds (`area()`); `whole()` / `view()` give the whole coded
-  plane only when the samples cover it (a picture, or a caller's plane coded at its
-  own size).
-- `SourceFetch`: one `RawFrame` for one encode call. `fetch(x_range, y_range)` (luma
-  frame coordinates, clipped to the coded size) returns a `Source` holding at least
-  that area:
-  - a plane read in place (luma; I420/YV12 chroma) whose area lies inside the input:
-    the caller's **whole** plane, no copy (neighbour reads past the area just work);
-  - otherwise the area copied into a small per-plane buffer of its size: an edge
-    area (partial last superblock row or column when the coded size exceeds the
-    input), edge-extended there; NV12 chroma, deinterleaved for each fetch.
-- Margins (engine decision, 2026-12-02): the engine fetches each superblock with 1
-  line above and 1 column left, plus what VVC's key-planner neighbourhood reads
-  (`ChainArea::of_source`: up to twice a 64 transform unit right and below, inside
-  the coded picture). Only the copied cases cost anything for the margin.
-- Frame-level passes take `&mut SourceFetch` (`CodecBackend::filter_superblock_row`,
-  `filter_frame`) and fetch what they read: a band (`SourceFetch::bands`, 64 luma
-  rows, whole width) for row passes and sampled sums (AV1 CDEF sampled SSE and luma
-  gains, `picture_variance`, loop-restoration statistics, AV2 CDEF unit rows, SAO
-  rows with 2 lines each side, `PlaneErrorSums` block rows), a unit or CTB for block
-  passes (AV2 CCSO units, VVC ALF CTBs, grain 16x16 blocks with their 1-sample blur
-  margin). Until the engine reads the caller's frame (2b2.3) it passes
-  `SourceFetch::whole` of its own picture: every fetch is the whole picture, free.
-  Their sums are integers per band, so streams are identical.
-- **Known gap (coded width past the input).** A band is fetched across the whole
-  coded width. Inside the input that is in place (free) and NV12 chroma is converted
-  per band, but when the coded width exceeds the input's (widths not a multiple of
-  the codec's 8 or 16; not 1280 or 1920) every band a frame pass fetches is copied
-  whole, not only its edge superblock. A coded height past the input (1080 -> 1088 in
-  the 16-aligned codecs) copies only the last band. Fixing it would mean per-superblock
-  fetches in the row-wise passes (restoration statistics read row by row across the
-  width: about 14k fetches a frame), so it stays until such a width matters.
+- `SourcePlane<'a>`: the caller's plane (or the NV12 chroma rows held) and a
+  reference to the plane's edge blocks. `block(x, y, w, h)` / `region(...)` return
+  the block when it is one piece of memory: inside the input (the inline fast path:
+  one bounds decision, the same checks as a `PlaneView` window), else, out of line,
+  inside the built edge blocks. `parts(x, y)` returns a wider area in at most three
+  parts (in place, the right edge, the bottom edge), cut at the edge blocks' first
+  column and row, so sums and per-cell kernels run part by part with identical
+  results. `real_size()` is the input's size, for a reader that clamps there.
+- `SourceBuffers::frame(frame, SourcePadding, deinterleave) -> FrameSource` starts a
+  frame: the last frame's edge blocks and NV12 band are forgotten. It is the only way
+  to a `SourceFetch` of a caller's frame (`FrameSource::fetch(coded)`, one per pass:
+  hold's test, the analysis, the coding), so no fetch can read another frame's
+  blocks and a missing frame start does not compile. `Encoder::encode_frame` starts
+  the frame once for all its passes.
+- Edge blocks (`PlaneEdges`): per plane read in place, the partial last block column
+  down the padded height and the partial last block row across the padded width
+  (the corner block is in both), each with a lead-in of 2 luma / 1 chroma samples
+  before it (the row above and column left that a DC estimate, SAO's edge classes
+  or the grain blur read with a block). Luma blocks are 64 (the analysis' superblock
+  and a frame pass's band; 128 for VVC's CTU) and reach the frame's size in whole
+  blocks; chroma blocks are the codec's superblock in chroma (8 for H.264, 32 for the
+  64-superblock codecs) and reach the coded chroma size only. They are built in
+  pieces of at least 64 luma / 32 chroma samples along the edge, each once per frame
+  (`EdgeStrip::build`, the one place the source is copied), and a piece no fetch of
+  this frame has built is never handed out. Once a fetch lies wholly in the partial
+  block row, its planes are that row's edge itself, so the row's blocks cost what
+  blocks of the caller's plane cost.
+- `SourceBuffers::copies()` counts the samples copied into edge blocks (`padded`) and
+  the NV12 chroma samples split (`split`, a layout conversion, counted apart).
+  A size that is a multiple of the block size both ways copies nothing.
+- Readers that asked for an area across the edge, and what they do now:
+  whole-width luma sums (`block_error.rs` `luma_mse`, `row_filter.rs` `LumaError`,
+  `reuse.rs` cell rows), pre-analysis' block rows and row marks, AV1 CDEF
+  (`sampled_sse`, `picture_variance`) and AV2 CDEF luma runs read **in parts**; AV1
+  CDEF luma gains read a unit's row, not the plane's; the directional intra estimate
+  (`intra_estimate.rs`) **clamps** its reach right at the input width when its block
+  lies inside the input (the edges' clamp reads the same samples); VVC's key planner
+  (`intra.rs` `EdgeReferences::of_source`) reads its chain a run at a time
+  (`ChainSamples`); the AV1 key-planner DC window, SAO's edge statistics window and
+  film grain's blur window are served by the lead-in.
+- NV12 chroma has no plane to read in place: it is split a 32-row band at a time
+  across the coded width into two small buffers, reused by the fetches inside the
+  band (unchanged; once-per-band across passes is the next step).
+
+Bytes copied per frame, measured with `SourceBuffers::copies()` (I420 file input, 30
+frames, the benchmark's CBR command; NV12 copies the luma part only). "Before" is
+main 50091b696 (a per-fetch copy of every area that left the input), averaged over
+the 30 frames; "after" is every frame with a motion search (a key frame copies the
+codec's own part only: 0 at 1280x720). Each edge block is copied at most once per
+frame, its lead-in included; a size that is a multiple of 64 both ways copies 0.
+
+| Size | Codec | Before | After | What is copied after |
+| --- | --- | --- | --- | --- |
+| 1280x720 | H.264 veryfast, HEVC faster | 79,189 | 84,480 | the motion search's superblock row 704..768 with its lead-in: 1280 x 66 luma (no codec pads 720p) |
+| 960x540 | H.264 veryfast (codes 544) | 114,802 | 72,000 | luma row 510..576 (960 x 66) + chroma rows 263..272 (2 x 480 x 9) |
+| 960x540 | HEVC faster (codes 544) | 206,315 | 79,680 | luma row + chroma rows 255..272 (2 x 480 x 17) |
+| 404x720 | H.264 veryfast (codes 416) | 947,691 | 86,736 | luma column 382..448 (66 x 768) + row 702..768 (448 x 66) + chroma column (2 x 9 x 360) |
+| 404x720 | HEVC faster (codes 408) | 1,438,967 | 89,616 | the same luma + chroma column 191..204 (2 x 13 x 360) |
+
+1920x1080 by the same geometry (not measured): the motion search's row 1022..1088,
+1920 x 66 = 126,720 luma; H.264 (codes 1088) adds chroma rows 535..544, 2 x 960 x 9 =
+17,280.
+
+Follow-ups:
+
+- The motion search takes each 64x64 superblock as one view, so a frame whose height
+  is not a multiple of 64 pads its last superblock row (1280x720: 84,480 bytes a
+  frame, 48 of the 64 rows pure repetition; main's per-fetch copy of that row was
+  81,920, without the lead-in). A search that reads only the visible
+  part of that row would make 720p copy nothing (owner, 2026-12-03: not built here).
+- Spatial layers still start a frame per pass (`with_analysis_fetch`, then the
+  coding's own start in `code_spatial_layer`), so a layer picture's edge blocks are
+  built once per pass, not once per picture: the `FrameSource` has to be carried from
+  a layer's analysis to its coding (`spatial_encode.rs`, `base_layer.rs`,
+  `upper_layers.rs`).
 
 ## Per-codec recipe (step 2c)
 
@@ -243,7 +286,8 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
   `ESTIMATE_MAX_SIDE` right for the engine's directional intra estimate; VVC also 64
   below and right for its key-planner neighbourhood). Inside the input that is the
   caller's planes; an edge superblock (coded size past the input) and NV12 chroma
-  are copied into the encoder's small `SourceBuffers`.
+  are copied into the encoder's small `SourceBuffers` (since 2026-12-03: only the
+  edge blocks, once per frame; "The types" above).
 - Fetch cost (timed 2026-12-02, PC and Jetson): chroma is fetched only with the
   2-line `before` reach (luma alone takes `right`/`below`); the directional intra
   estimate's 64-column reach right is added only where it runs

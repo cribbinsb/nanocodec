@@ -282,13 +282,15 @@ fn sampled_sse(
         if first >= rows.end {
             continue;
         }
-        let (width, height) = (plane.width(), rows.end - first);
         let area = source.fetch_rows(band);
-        let reference = area.plane(index).block(0, first, width, height);
-        let ours = plane
-            .sub_view(0, first, width, height)
-            .expect("the band lies inside the plane");
-        sse += rows_sse(dsp, &ours, &reference, step);
+        // A band's rows lie in the input or in its edge blocks, so its
+        // parts are side by side, each with every sampled row.
+        for part in area.plane(index).parts(0..plane.width(), first..rows.end) {
+            let ours = plane
+                .sub_view(part.x, first, part.view.width(), rows.end - first)
+                .expect("the band lies inside the plane");
+            sse += rows_sse(dsp, &ours, &part.view, step);
+        }
     }
     sse
 }
@@ -787,19 +789,20 @@ fn add_luma_gains(
         let y_end = (y0 + FILTER_UNIT_SIZE).min(height);
         let area = source.fetch_rows(y0..y_end);
         let original = area.plane(PlaneIndex::Y);
-        let source_row = |y: usize| original.block(0, y, width, 1).row(0);
+        // A unit's row of the source: the unit lies in the input or in an
+        // edge block, a whole row of the plane need not be one piece.
+        let source_row =
+            |x: usize, right: usize, y: usize| original.block(x, y, right - x, 1).row(0);
         if row_step == 4 && y0 + 4 < y_end {
-            let s0 = source_row(y0);
             let u0 = unfiltered.row(y0 - first_row);
             let f0 = filtered.row(y0);
-            let s4 = source_row(y0 + 4);
             let u4 = unfiltered.row(y0 + 4 - first_row);
             let f4 = filtered.row(y0 + 4);
             for block in row_blocks {
                 let x = block.x;
                 let right = (x + FILTER_UNIT_SIZE).min(width);
-                let gain = row_gain(&s0[x..right], &u0[x..right], &f0[x..right])
-                    + row_gain(&s4[x..right], &u4[x..right], &f4[x..right]);
+                let gain = row_gain(source_row(x, right, y0), &u0[x..right], &f0[x..right])
+                    + row_gain(source_row(x, right, y0 + 4), &u4[x..right], &f4[x..right]);
                 gains[x / FILTER_BLOCK_SIZE] += i64::from(gain);
             }
             continue;
@@ -807,14 +810,13 @@ fn add_luma_gains(
         let phase = (y0 % FILTER_BLOCK_SIZE) % row_step;
         let mut y = y0 + (row_step - phase) % row_step;
         while y < y_end {
-            let src_row = source_row(y);
             let unf_row = unfiltered.row(y - first_row);
             let flt_row = filtered.row(y);
             for block in row_blocks {
                 let x = block.x;
                 let right = (x + FILTER_UNIT_SIZE).min(width);
                 gains[x / FILTER_BLOCK_SIZE] += i64::from(row_gain(
-                    &src_row[x..right],
+                    source_row(x, right, y),
                     &unf_row[x..right],
                     &flt_row[x..right],
                 ));
@@ -1134,25 +1136,39 @@ pub fn picture_variance(dsp: &Dsp, source: &mut SourceFetch<'_>) -> u32 {
     // is the picture's.
     for band in source.bands() {
         let area = source.fetch_rows(band.clone());
-        let luma = area
-            .plane(PlaneIndex::Y)
-            .block(0, band.start, width, band.len());
-        let even_rows = PlaneView::new(
-            luma.data(),
-            2 * luma.stride(),
-            width,
-            band.len().div_ceil(2),
-        )
-        .expect("even rows of a valid view");
+        let luma = area.plane(PlaneIndex::Y);
         let inner_row = band.len() == VARIANCE_BLOCK;
         if inner_row {
-            inner_row_sums(dsp, &even_rows, 0, &mut moments, &mut row_sums);
+            // The inner superblocks, in the parts the source lies in
+            // (whole superblocks each: the cuts are superblock columns).
+            for part in luma.parts(0..inner_columns, band.clone()) {
+                let columns = part.view.width();
+                let even_rows = PlaneView::new(
+                    part.view.data(),
+                    2 * part.view.stride(),
+                    columns,
+                    band.len().div_ceil(2),
+                )
+                .expect("even rows of a valid view");
+                let first = part.x / VARIANCE_BLOCK;
+                inner_row_sums(
+                    dsp,
+                    &even_rows,
+                    0,
+                    &mut moments[..columns / MOMENTS_BLOCK],
+                    &mut row_sums[first..first + columns / VARIANCE_BLOCK],
+                );
+            }
         }
         for left in (0..width).step_by(VARIANCE_BLOCK) {
             let quadrants = if inner_row && left + VARIANCE_BLOCK <= width {
                 row_sums[left / VARIANCE_BLOCK]
             } else {
-                std::array::from_fn(|q| edge_quadrant_sums(&luma, left, 0, q))
+                // The superblock as far as the coded picture goes: the
+                // sums repeat its last column and row past it.
+                let columns = VARIANCE_BLOCK.min(width - left);
+                let block = luma.block(left, band.start, columns, band.len());
+                std::array::from_fn(|q| edge_quadrant_sums(&block, 0, 0, q))
             };
             let mut mean = 0_u64;
             let mut square_sum = 0_u64;

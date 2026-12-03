@@ -8,7 +8,9 @@
 //! edge-replicated by the fetch), exactly as the encoder builds it over a
 //! caller's frame.
 
-use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, SourceBuffers, SourceFetch};
+use nc_common::{
+    Picture, PlaneView, PlaneViewMut, RawFrame, SourceBuffers, SourceFetch, SourcePadding,
+};
 use nc_dsp::Dsp;
 
 use crate::analyzer::{Analyzer, FrameAnalysis, ReferencePictures, StageTimer};
@@ -30,13 +32,9 @@ pub fn with_picture_input<T>(
     let deinterleave = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
         dsp.deinterleave_uv(uv, u, v);
     };
-    let mut fetch = SourceFetch::new(
-        RawFrame::from_picture(picture),
-        analysed,
-        &mut buffers,
-        &deinterleave,
-    );
-    read(&mut fetch)
+    let padding = SourcePadding::luma_only((picture.width(), picture.height()));
+    let mut frame = buffers.frame(RawFrame::from_picture(picture), padding, &deinterleave);
+    read(&mut frame.fetch(analysed))
 }
 
 /// Analyse `picture`, a new input, against the reference `link` names

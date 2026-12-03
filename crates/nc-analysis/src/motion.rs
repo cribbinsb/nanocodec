@@ -549,7 +549,7 @@ impl<'a> Level<'a> {
             )
             .expect("bordered plane covers its extended size");
         Self::new(
-            SourcePlane::from_area(view, (0, 0), cur.width(), cur.height()),
+            SourcePlane::from_rows(view, 0, cur.width(), cur.height()),
             prev,
         )
     }

@@ -7,7 +7,7 @@ use crate::{
     recon, transform_tree,
 };
 use nc_common::{
-    Picture, PlaneIndex, PlaneView, PlaneViewMut, Source,
+    Picture, PlaneIndex, PlaneView, PlaneViewMut, Source, SourcePlane,
     decode::{DecodeError, Result},
 };
 use nc_dsp::Dsp;
@@ -309,44 +309,68 @@ fn gather_chain<const CHAIN: usize>(
     tu: &Block,
     cu: &Block,
 ) -> ([i32; CHAIN], (usize, usize)) {
-    let view = picture.plane(plane).view();
-    let area = ChainArea {
-        origin: (0, 0),
-        size: (view.width(), view.height()),
-        view,
-    };
-    gather_chain_in(&area, grid, plane, tu, cu)
+    gather_chain_in(&picture.plane(plane).view(), grid, plane, tu, cu)
 }
 
-/// The samples a reference chain reads: `view`, whose top-left sample is
-/// at `origin` in a plane of `size` samples (the chain stops at the
-/// plane's edges).
-struct ChainArea<'a> {
-    view: PlaneView<'a>,
-    origin: (usize, usize),
-    size: (usize, usize),
+/// The samples a reference chain is gathered from, read a run at a time
+/// (a run is [`crate::motion::GRID_SIZE`] samples at a multiple of it, or
+/// the corner sample): a reconstructed plane, or the source's luma, where
+/// a run lies inside the input or inside its edge blocks (the neighbourhood
+/// as a whole, up to twice the unit's sides right and below, need not be
+/// one piece of the source).
+trait ChainSamples {
+    /// The plane's size: the chain stops at its edges.
+    fn size(&self) -> (usize, usize);
+    /// The samples of row `y` from column `x`, one per element of `out`.
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]);
+    /// The samples of column `x` from row `bottom` upwards, one per
+    /// element of `out`.
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]);
 }
 
-impl<'a> ChainArea<'a> {
-    /// The luma samples around source block `tu` that its chain reads
-    /// (one column left, one row above, twice its sides right and below,
-    /// within the coded picture).
-    fn of_source(source: &Source<'a>, tu: &Block) -> Self {
-        let plane = source.plane(PlaneIndex::Y);
-        let size = (plane.width(), plane.height());
-        let origin = (tu.x.saturating_sub(1), tu.y.saturating_sub(1));
-        let end = (
-            (tu.x + 2 * tu.width()).min(size.0),
-            (tu.y + 2 * tu.height()).min(size.1),
-        );
-        let view = plane.block(origin.0, origin.1, end.0 - origin.0, end.1 - origin.1);
-        Self { view, origin, size }
+impl ChainSamples for PlaneView<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+
+    #[inline]
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]) {
+        let row = &self.row(y)[x..x + out.len()];
+        for (sample, &value) in out.iter_mut().zip(row) {
+            *sample = i32::from(value);
+        }
+    }
+
+    #[inline]
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]) {
+        let (data, stride) = (self.data(), self.stride());
+        let mut idx = bottom * stride + x;
+        for sample in out {
+            *sample = i32::from(data[idx]);
+            idx = idx.wrapping_sub(stride);
+        }
+    }
+}
+
+impl ChainSamples for SourcePlane<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]) {
+        self.block(x, y, out.len(), 1).row_into(0, 0, out);
+    }
+
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]) {
+        let rows = out.len();
+        self.block(x, bottom + 1 - rows, 1, rows)
+            .column_into(0, rows - 1, out);
     }
 }
 
 /// [`gather_chain`] from the samples of `area`.
 fn gather_chain_in<const CHAIN: usize>(
-    area: &ChainArea<'_>,
+    area: &impl ChainSamples,
     grid: Option<&MotionGrid>,
     plane: PlaneIndex,
     tu: &Block,
@@ -355,11 +379,7 @@ fn gather_chain_in<const CHAIN: usize>(
     let shift = usize::from(plane != PlaneIndex::Y);
     let (x, y) = (tu.x >> shift, tu.y >> shift);
     let (block_w, block_h) = (tu.width() >> shift, tu.height() >> shift);
-    let view = &area.view;
-    let (width, height) = area.size;
-    let (origin_x, origin_y) = area.origin;
-    let data = view.data();
-    let stride = view.stride();
+    let (width, height) = area.size();
     let unit = crate::motion::GRID_SIZE >> shift;
     debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
     let mut chain = [0; CHAIN];
@@ -381,11 +401,7 @@ fn gather_chain_in<const CHAIN: usize>(
                         || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
                 });
             if avail {
-                let mut idx = (bottom - origin_y) * stride + col - origin_x;
-                for sample in &mut chain[start..start + unit] {
-                    *sample = i32::from(data[idx]);
-                    idx = idx.wrapping_sub(stride);
-                }
+                area.column_into(col, bottom, &mut chain[start..start + unit]);
                 known |= 1u128 << r;
             }
         }
@@ -396,14 +412,13 @@ fn gather_chain_in<const CHAIN: usize>(
                     || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
             });
             if avail {
-                chain[corner] = i32::from(data[(y - 1 - origin_y) * stride + col - origin_x]);
+                area.row_into(col, y - 1, &mut chain[corner..=corner]);
                 known |= 1u128 << left_runs;
             }
         }
     }
 
     if y > 0 {
-        let top_row = view.row(y - 1 - origin_y);
         let luma_y = (y - 1) << shift;
         for r in 0..top_runs {
             let left = x + r * unit;
@@ -415,12 +430,7 @@ fn gather_chain_in<const CHAIN: usize>(
                 });
             if avail {
                 let start = corner + 1 + r * unit;
-                for (sample, &value) in chain[start..start + unit]
-                    .iter_mut()
-                    .zip(&top_row[left - origin_x..left - origin_x + unit])
-                {
-                    *sample = i32::from(value);
-                }
+                area.row_into(left, y - 1, &mut chain[start..start + unit]);
                 known |= 1u128 << (left_runs + 1 + r);
             }
         }
@@ -479,8 +489,8 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
     /// estimates before any reconstruction exists.
     pub(crate) fn of_source(source: &Source<'_>, tu: &Block, cu: &Block) -> Self {
         Self::check_fits(PlaneIndex::Y, tu);
-        let area = ChainArea::of_source(source, tu);
-        let (chain, size) = gather_chain_in::<CHAIN>(&area, None, PlaneIndex::Y, tu, cu);
+        let luma = source.plane(PlaneIndex::Y);
+        let (chain, size) = gather_chain_in::<CHAIN>(luma, None, PlaneIndex::Y, tu, cu);
         Self::of_chain(&chain, size, PlaneIndex::Y)
     }
 

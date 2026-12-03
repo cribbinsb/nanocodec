@@ -449,7 +449,9 @@ mod tests {
                 let (mut planar, mut semi_planar) = (picture(), picture());
                 resampler.scale(&dsp, &mut SourceFetch::whole((&src).into()), &mut planar);
                 let mut buffers = SourceBuffers::new();
-                let mut fetch = SourceFetch::new(frame, src_size, &mut buffers, &deinterleave);
+                let padding = nc_common::SourcePadding::luma_only(src_size);
+                let mut source = buffers.frame(frame, padding, &deinterleave);
+                let mut fetch = source.fetch(src_size);
                 resampler.scale(&dsp, &mut fetch, &mut semi_planar);
                 assert_same(
                     &planar,

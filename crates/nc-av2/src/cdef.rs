@@ -1372,9 +1372,17 @@ fn add_luma_run_errors(
         let (x, y) = (run[0].x, run[0].y);
         let width = run.len() * UNIT;
         let inside = "CDEF units lie inside the plane";
-        let original = original.block(x, y, width, UNIT);
-        let measured = measured.sub_view(x, y, width, UNIT).expect(inside);
-        dsp.sse_8x8_row(&original, &measured, &mut scores[..run.len()]);
+        // The run in the parts the source lies in (whole units each).
+        for part in original.parts(x..x + width, y..y + UNIT) {
+            let columns = part.view.width();
+            let measured = measured.sub_view(part.x, y, columns, UNIT).expect(inside);
+            let first = (part.x - x) / UNIT;
+            dsp.sse_8x8_row(
+                &part.view,
+                &measured,
+                &mut scores[first..first + columns / UNIT],
+            );
+        }
         for (&score, &row) in scores.iter().zip(rows) {
             errors[row * stride + index] += u64::from(score);
         }

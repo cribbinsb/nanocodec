@@ -267,7 +267,7 @@ impl CodecBackend for VvcBackend {
     }
 
     /// The key-frame planner's neighbourhood of a transform unit reaches
-    /// twice its side right and below (`intra::ChainArea::of_source`): one
+    /// twice its side right and below (`intra::EdgeReferences::of_source`): one
     /// largest unit past the CTU.
     fn source_reach(&self) -> nc_encoder::SourceReach {
         nc_encoder::SourceReach {

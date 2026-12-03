@@ -7,7 +7,7 @@ use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
 use crate::encoder::block_plan::on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::{measured_against, slot_pictures};
-use crate::encoder::staging::{copy_visible, with_analysis_fetch};
+use crate::encoder::staging::{copy_visible, source_padding, with_analysis_fetch};
 use crate::encoder::{CodingPictures, Encoder, FrameInputs};
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, layer_temporal_slots};
@@ -262,7 +262,9 @@ impl<B: CodecBackend> Encoder<B> {
             move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
                 dsp.deinterleave_uv(uv, u, v);
             };
-        let mut coded_source = SourceFetch::new(frame, coded_size, &mut buffers, &deinterleave);
+        let edges = source_padding(&self.backend, coded_size);
+        let mut frame_source = buffers.frame(frame, edges, &deinterleave);
+        let mut coded_source = frame_source.fetch(coded_size);
         let inter = (layer_plan.frame_type == FrameType::Inter).then_some(FrameInputs {
             motion,
             pre,

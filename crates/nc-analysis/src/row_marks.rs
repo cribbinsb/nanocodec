@@ -22,7 +22,7 @@
 
 use core::ops::Range;
 
-use nc_common::PlaneView;
+use nc_common::SourcePart;
 
 /// Every this many block rows one is marked (module docs).
 pub const PERIOD: usize = 4;
@@ -55,10 +55,11 @@ impl RowMarks {
         row.is_multiple_of(PERIOD)
     }
 
-    /// Mark the next marked block row, whose luma is `luma` (its width a
-    /// whole number of 8-sample blocks).
-    pub(crate) fn push(&mut self, luma: &PlaneView<'_>) {
-        self.marks.push(mark(luma));
+    /// Mark the next marked block row, whose luma is `parts` side by side,
+    /// left to right (each a whole number of 8-sample blocks wide, all of
+    /// one height).
+    pub(crate) fn push(&mut self, parts: &[SourcePart<'_>]) {
+        self.marks.push(mark(parts));
     }
 
     /// Whether every marked row among block rows `rows` has the same mark
@@ -73,18 +74,20 @@ impl RowMarks {
     }
 }
 
-/// The mark of `luma`: its samples folded in raster order, a word of
-/// [`WORD`] at a time, each step an exclusive-or and a multiplication by an
-/// odd number (both bijections of the state, so one changed word always
-/// changes the mark).
-fn mark(luma: &PlaneView<'_>) -> u64 {
-    let width = luma.width();
+/// The mark of a block row held as `parts` side by side: its samples
+/// folded in raster order, a word of [`WORD`] at a time, each step an
+/// exclusive-or and a multiplication by an odd number (both bijections of
+/// the state, so one changed word always changes the mark).
+fn mark(parts: &[SourcePart<'_>]) -> u64 {
+    let height = parts.first().map_or(0, |part| part.view.height());
     let mut state = 0u64;
-    for y in 0..luma.height() {
-        // A block row is whole blocks wide: no samples are left over.
-        let (words, _) = luma.row(y)[..width].as_chunks::<WORD>();
-        for word in words {
-            state = (state ^ u64::from_le_bytes(*word)).wrapping_mul(MULTIPLIER);
+    for y in 0..height {
+        for SourcePart { view, .. } in parts {
+            // A part is whole blocks wide: no samples are left over.
+            let (words, _) = view.row(y)[..view.width()].as_chunks::<WORD>();
+            for word in words {
+                state = (state ^ u64::from_le_bytes(*word)).wrapping_mul(MULTIPLIER);
+            }
         }
     }
     state
@@ -93,14 +96,15 @@ fn mark(luma: &PlaneView<'_>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{PERIOD, RowMarks};
-    use nc_common::PlaneView;
+    use nc_common::{PlaneView, SourcePart};
 
     /// A 16x8 block row of `samples` repeated.
     fn marks_of(rows: &[[u8; 16]]) -> RowMarks {
         let mut marks = RowMarks::default();
         for samples in rows {
             let data: Vec<u8> = samples.iter().copied().cycle().take(16 * 8).collect();
-            marks.push(&PlaneView::new(&data, 16, 16, 8).unwrap());
+            let view = PlaneView::new(&data, 16, 16, 8).unwrap();
+            marks.push(&[SourcePart { x: 0, y: 0, view }]);
         }
         marks
     }

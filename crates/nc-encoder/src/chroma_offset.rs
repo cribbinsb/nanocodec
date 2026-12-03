@@ -208,7 +208,12 @@ mod tests {
             dsp.deinterleave_uv(uv, u, v);
         };
         let mut buffers = SourceBuffers::new();
-        let mut fetch = SourceFetch::new(frame, (width, height), &mut buffers, &split);
+        let mut frame = buffers.frame(
+            frame,
+            nc_common::SourcePadding::luma_only((width, height)),
+            &split,
+        );
+        let mut fetch = frame.fetch((width, height));
         let mut sums = PlaneErrorSums::default();
         for first in (0..height).step_by(37) {
             sums.add_rows(&dsp, &mut fetch, &recon, first..(first + 37).min(height));

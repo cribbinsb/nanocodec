@@ -1,10 +1,13 @@
 //! The caller's frame is coded in place (`Encoder::encode_raw`, zero-copy
 //! input, docs/handoff/zero-copy-input.md): every codec and rung codes the
-//! same stream from an NV12 frame (chroma split per fetched area) at a size
-//! no codec codes unpadded (edge superblocks padded per fetch) as from the
-//! same picture handed over whole. A read outside the area fetched for a
-//! superblock panics (NV12 chroma holds only that area), and any other
-//! difference in the samples read changes the stream.
+//! same stream from a caller's frame with padded strides, at sizes the
+//! codecs and the analysis pad (the edge blocks built per frame, the rest
+//! read in place), as from the same picture handed over whole. The frame
+//! is NV12 (chroma split a band at a time) or I420 (chroma planes in
+//! place, with edge blocks of their own). A read of a block that is not
+//! one piece of the source panics (a block across the input's edge from
+//! before the edge blocks, an edge block or NV12 chroma rows not fetched),
+//! and any other difference in the samples read changes the stream.
 //!
 //! A frame coded smaller than the stream (a source scaler) and the lower
 //! spatial layers are resampled from the caller's frame where it lies, NV12
@@ -25,12 +28,8 @@ const QUANTIZER: u32 = 30;
 /// Bytes past each row of the NV12 buffers (a caller's stride).
 const STRIDE_PAD: usize = 6;
 
-/// Frame `index`: a texture moving 2 samples a frame, chroma included.
-fn frame(index: usize) -> Picture {
-    frame_of((WIDTH, HEIGHT), index)
-}
-
-/// [`frame`] at any `(width, height)`.
+/// Frame `index` of `(width, height)`: a texture moving 2 samples a frame,
+/// chroma included.
 fn frame_of((width, height): (usize, usize), index: usize) -> Picture {
     let mut picture = Picture::new(width, height, 0).unwrap();
     for (k, plane) in PlaneIndex::ALL.into_iter().enumerate() {
@@ -137,44 +136,106 @@ fn resampled_nv12_codes_as_the_picture() {
     }
 }
 
-fn check<B: CodecBackend>(codec: Codec) {
-    for speed in nc_encoder::speeds(codec) {
-        let new = || {
-            Encoder::<B>::new(EncoderConfig {
-                codec,
-                width: WIDTH,
-                height: HEIGHT,
-                frame_rate: FrameRate { num: 30, den: 1 },
-                quantizer: QUANTIZER,
-                intra_period: 1000,
-                block_log2: match codec {
-                    Codec::Av2 => 3,
-                    Codec::Vvc => 5,
-                    _ => 4,
-                },
-                key_qp_offset: None,
-                temporal_layers: 1,
-                signal: StreamSignal::default(),
-                params: nc_encoder::preset_params(codec, 1, speed.name()).unwrap(),
+/// The layout of the caller's frame.
+#[derive(Debug, Clone, Copy)]
+enum Layout {
+    Nv12,
+    I420,
+}
+
+/// The cases: (layout, width, height).
+const CASES: [(Layout, usize, usize); 3] = [
+    // Not a multiple of 8 either way: every codec pads both edges.
+    (Layout::Nv12, WIDTH, HEIGHT),
+    (Layout::I420, WIDTH, HEIGHT),
+    // Whole blocks wide, more than one block row high: only the height is
+    // padded, and blocks above the partial block row are read in place.
+    (Layout::I420, 128, 90),
+];
+
+/// `rows` of `width` samples in a buffer with [`STRIDE_PAD`] bytes past
+/// each row, and its stride.
+fn padded_rows<'a>(rows: impl Iterator<Item = &'a [u8]>, width: usize) -> (Vec<u8>, usize) {
+    let stride = width + STRIDE_PAD;
+    let mut buffer = Vec::new();
+    for row in rows {
+        buffer.extend_from_slice(&row[..width]);
+        buffer.resize(buffer.len() + STRIDE_PAD, 0xEE);
+    }
+    (buffer, stride)
+}
+
+/// `picture` as a caller's buffers in `layout`, each with its stride.
+fn caller_buffers(picture: &Picture, layout: Layout) -> Vec<(Vec<u8>, usize)> {
+    match layout {
+        Layout::I420 => PlaneIndex::ALL
+            .map(|index| {
+                let view = picture.plane(index).view();
+                padded_rows(view.rows(), view.width())
             })
-            .unwrap()
-        };
-        let (mut whole, mut raw) = (new(), new());
-        for index in 0..FRAMES {
-            let picture = frame(index);
-            let (luma, y_stride, chroma, uv_stride) = nv12(&picture);
-            let frame = RawFrame::nv12(
-                PlaneView::new(&luma, y_stride, WIDTH, HEIGHT).unwrap(),
-                PlaneView::new(&chroma, uv_stride, WIDTH, HEIGHT.div_ceil(2)).unwrap(),
-            );
-            let expected = whole.encode(&picture);
-            let got = raw.encode_raw(&frame).unwrap();
-            assert_eq!(
-                got.data,
-                expected.data,
-                "{codec:?} {} frame {index}",
-                speed.name()
-            );
+            .into(),
+        Layout::Nv12 => {
+            let (luma, y_stride, chroma, uv_stride) = nv12(picture);
+            vec![(luma, y_stride), (chroma, uv_stride)]
+        }
+    }
+}
+
+/// The caller's frame of `size` over `buffers` ([`caller_buffers`]).
+fn raw_frame(
+    buffers: &[(Vec<u8>, usize)],
+    layout: Layout,
+    (width, height): (usize, usize),
+) -> RawFrame<'_> {
+    let chroma = (width.div_ceil(2), height.div_ceil(2));
+    let view = |index: usize, (w, h): (usize, usize)| {
+        let (data, stride) = &buffers[index];
+        PlaneView::new(data, *stride, w, h).unwrap()
+    };
+    let luma = view(0, (width, height));
+    match layout {
+        Layout::I420 => RawFrame::i420(luma, view(1, chroma), view(2, chroma)),
+        Layout::Nv12 => RawFrame::nv12(luma, view(1, (width, chroma.1))),
+    }
+}
+
+fn check<B: CodecBackend>(codec: Codec) {
+    for (layout, width, height) in CASES {
+        for speed in nc_encoder::speeds(codec) {
+            let new = || {
+                Encoder::<B>::new(EncoderConfig {
+                    codec,
+                    width,
+                    height,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: QUANTIZER,
+                    intra_period: 1000,
+                    block_log2: match codec {
+                        Codec::Av2 => 3,
+                        Codec::Vvc => 5,
+                        _ => 4,
+                    },
+                    key_qp_offset: None,
+                    temporal_layers: 1,
+                    signal: StreamSignal::default(),
+                    params: nc_encoder::preset_params(codec, 1, speed.name()).unwrap(),
+                })
+                .unwrap()
+            };
+            let (mut whole, mut raw) = (new(), new());
+            for index in 0..FRAMES {
+                let picture = frame_of((width, height), index);
+                let buffers = caller_buffers(&picture, layout);
+                let frame = raw_frame(&buffers, layout, (width, height));
+                let expected = whole.encode(&picture);
+                let got = raw.encode_raw(&frame).unwrap();
+                assert_eq!(
+                    got.data,
+                    expected.data,
+                    "{codec:?} {} {layout:?} {width}x{height} frame {index}",
+                    speed.name()
+                );
+            }
         }
     }
 }

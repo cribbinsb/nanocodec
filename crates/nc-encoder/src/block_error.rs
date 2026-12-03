@@ -4,7 +4,7 @@
 //! frame's luma mean squared error (the inheritance measure and key quality
 //! match read it).
 
-use nc_common::{Picture, PlaneIndex, PlaneView, SOURCE_BAND, Source, SourceFetch};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source, SourceFetch};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Square block over which [`luma_mse`] sums squared errors.
@@ -76,15 +76,16 @@ pub(crate) fn luma_mse(
         return 0.;
     }
     let recon = recon.plane(PlaneIndex::Y).view();
-    // Band by band: only a band past the input's edge is copied (integer
-    // sums, the whole area's).
+    // In the parts the source lies in (integer sums, the whole area's).
     let mut sse = 0;
-    for top in (0..height).step_by(SOURCE_BAND) {
-        let rows = top..(top + SOURCE_BAND).min(height);
+    for part in source
+        .fetch_luma(0..width, 0..height)
+        .parts(0..width, 0..height)
+    {
         let rec = recon
-            .sub_view(0, top, width, rows.len())
+            .sub_view(part.x, part.y, part.view.width(), part.view.height())
             .expect("inside the recon");
-        sse += dsp.sse(&source.fetch_luma(0..width, rows), &rec);
+        sse += dsp.sse(&part.view, &rec);
     }
     sse as f64 / (width * height) as f64
 }

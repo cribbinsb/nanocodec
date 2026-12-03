@@ -22,7 +22,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, SourceFetch};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, SourceFetch, SourcePart, SourcePlane};
 use nc_dsp::{Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
@@ -502,11 +502,13 @@ impl PrePass {
         self.strips_done = self.strips_done.max(last);
     }
 
-    /// Run the (up to two) luma block rows of `strip` from its 16-row `luma_strip`.
+    /// Run the (up to two) luma block rows of `strip` from its 16-row
+    /// `luma_strip`, each row in the parts the source lies in (whole
+    /// blocks: the kernels' outputs are per block).
     fn run_strip_rows(
         &mut self,
         dsp: &Dsp,
-        luma_strip: &PlaneView<'_>,
+        luma_strip: &SourcePlane<'_>,
         prev: Option<&Picture>,
         strip: usize,
         half_level: &mut Plane,
@@ -514,23 +516,25 @@ impl PrePass {
         let cols = self.analysis.blocks.cols();
         let block_rows = self.rows();
         let rows = (PAIR * strip..PAIR * (strip + 1)).take_while(|&r| r < block_rows);
-        for (half, row) in rows.enumerate() {
-            let luma = luma_strip
-                .sub_view(0, half * BLOCK, cols * BLOCK, BLOCK)
-                .expect("strip holds its block row");
-            dsp.moments_8x8_row(&luma, &mut self.moments);
-            downscale_block_row(dsp, &luma, row, half_level);
+        for row in rows {
+            let parts = luma_strip.parts(0..cols * BLOCK, row * BLOCK..(row + 1) * BLOCK);
+            for part in parts {
+                let blocks = part.x / BLOCK..(part.x + part.view.width()) / BLOCK;
+                dsp.moments_8x8_row(&part.view, &mut self.moments[blocks.clone()]);
+                downscale_block_row(dsp, &part, half_level);
+                // A frame without a reference measures no change: its
+                // blocks have no SAD and none is static.
+                if let Some(prev) = prev {
+                    let prev = luma_row(prev, row, blocks.clone());
+                    dsp.sad_quads_8x8_row(&part.view, &prev, &mut self.quads[blocks]);
+                }
+            }
             if let Some(marks) = self.analysis.row_marks.as_mut()
                 && RowMarks::marks_row(row)
             {
-                marks.push(&luma);
+                marks.push(parts.as_slice());
             }
-            // A frame without a reference measures no change: its blocks
-            // have no SAD and none is static.
-            let sads = prev.map(|prev| {
-                dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
-                &self.quads[..]
-            });
+            let sads = prev.map(|_| &self.quads[..]);
             let out = self.analysis.blocks.row_mut(row);
             dsp.analysis_stats_row(&self.moments, sads, out);
         }
@@ -621,27 +625,33 @@ fn whole_frame(
 const PAIR: usize = 2;
 
 /// The 8-row luma strip holding block row `row`.
-fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
+fn luma_row(picture: &Picture, row: usize, cols: Range<usize>) -> PlaneView<'_> {
     picture
         .plane(PlaneIndex::Y)
-        .region(0, (row * BLOCK) as isize, cols * BLOCK, BLOCK)
+        .region(
+            (cols.start * BLOCK) as isize,
+            (row * BLOCK) as isize,
+            cols.len() * BLOCK,
+            BLOCK,
+        )
         .expect("block row inside padded plane")
 }
 
-/// Downscale luma block row `row` (`luma`, its 8 rows) into its 4 rows of
-/// the half-resolution level `half` (fewer at the level's bottom edge).
-fn downscale_block_row(dsp: &Dsp, luma: &PlaneView<'_>, row: usize, half: &mut Plane) {
-    let top = row * BLOCK / 2;
+/// Downscale `luma`, a part of a luma block row (its 8 rows), into its
+/// samples of the half-resolution level `half` (fewer at the level's
+/// right and bottom edges).
+fn downscale_block_row(dsp: &Dsp, luma: &SourcePart<'_>, half: &mut Plane) {
+    let (left, top) = (luma.x / 2, luma.y / 2);
+    let width = (luma.view.width() / 2).min(half.width().saturating_sub(left));
     let rows = (BLOCK / 2).min(half.height().saturating_sub(top));
-    if rows == 0 {
+    if width == 0 || rows == 0 {
         return;
     }
-    let width = half.width();
     let mut view = half.view_mut();
     let mut out = view
-        .sub_view_mut(0, top, width, rows)
-        .expect("rows inside the half level");
-    fill_half(dsp, luma, &mut out);
+        .sub_view_mut(left, top, width, rows)
+        .expect("samples inside the half level");
+    fill_half(dsp, &luma.view, &mut out);
 }
 
 #[cfg(test)]

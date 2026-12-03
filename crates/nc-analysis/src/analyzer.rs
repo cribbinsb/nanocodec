@@ -582,7 +582,8 @@ impl Analyzer {
         let levels = &mut self.input_levels;
         if !levels.is_built() {
             timed(timer, Stage::Pyramid, || {
-                levels.build_view(&dsp, &cur.fetch_luma(0..width, 0..height));
+                let luma = cur.fetch_luma(0..width, 0..height);
+                levels.build_view(&dsp, &luma.block(0, 0, width, height));
             });
         }
         if self.search.hme_level1 {

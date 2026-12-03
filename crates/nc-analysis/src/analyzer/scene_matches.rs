@@ -41,7 +41,9 @@ impl Analyzer {
             return;
         };
         let (width, height) = self.size;
-        let luma = fetch.fetch_luma(0..width, 0..height);
+        let luma = fetch
+            .fetch_luma(0..width, 0..height)
+            .block(0, 0, width, height);
         let levels = SourceLevels {
             luma,
             reference: reference.view(),

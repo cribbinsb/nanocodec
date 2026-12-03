@@ -14,7 +14,8 @@ use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::Analyzer;
 use nc_analysis::motion::SB as ANALYSIS_BLOCK;
 use nc_common::{
-    Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, SourceBuffers, SourceFetch,
+    FrameSource, Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, SourceBuffers,
+    SourceFetch, SourcePadding,
 };
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
@@ -25,10 +26,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// dropped by rate control is finished here, returned as the error.
     pub(super) fn begin_frame(
         &mut self,
-        frame: RawFrame<'_>,
+        source: &mut FrameSource<'_>,
         timestamp_us: Option<i64>,
     ) -> Result<FrameStart, EncodedFrame> {
-        let held = self.hold_due(frame);
+        let held = self.hold_due(source);
         if held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats) {
             return Err(self.hold_frame(timestamp_us));
         }
@@ -238,11 +239,28 @@ pub(crate) fn with_analysis_fetch<T>(
     frame: RawFrame<'_>,
     read: impl FnOnce(&mut SourceFetch<'_>) -> T,
 ) -> T {
-    let analysed = (
+    with_fetch(dsp, buffers, frame, analysed_size(frame), read)
+}
+
+/// The size the analysis reads `frame` at: whole analysis blocks.
+pub(crate) fn analysed_size(frame: RawFrame<'_>) -> (usize, usize) {
+    (
         frame.width().next_multiple_of(ANALYSIS_BLOCK),
         frame.height().next_multiple_of(ANALYSIS_BLOCK),
-    );
-    with_fetch(dsp, buffers, frame, analysed, read)
+    )
+}
+
+/// How a frame `backend` codes at `coded` is padded
+/// (`nc_common::SourcePadding`): luma in the larger of the analysis' block
+/// and the codec's superblock, chroma in the codec's superblock, the
+/// largest blocks read as one piece.
+pub(crate) fn source_padding(backend: &impl CodecBackend, coded: (usize, usize)) -> SourcePadding {
+    let superblock = 1 << backend.superblock_log2();
+    SourcePadding {
+        luma: ANALYSIS_BLOCK.max(superblock),
+        chroma: superblock / 2,
+        coded,
+    }
 }
 
 /// Run `read` on the fetch of `frame` at its own size: how a resampler
@@ -268,7 +286,9 @@ fn with_fetch<T>(
     let deinterleave = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
         dsp.deinterleave_uv(uv, u, v);
     };
-    read(&mut SourceFetch::new(frame, coded, buffers, &deinterleave))
+    let padding = SourcePadding::luma_only((frame.width(), frame.height()));
+    let mut source = buffers.frame(frame, padding, &deinterleave);
+    read(&mut source.fetch(coded))
 }
 
 /// The padding buffers of pictures of `config`'s size coded at
@@ -301,7 +321,9 @@ pub(super) fn visible_source_luma<'a>(
     source: &'a mut SourceFetch<'_>,
     (width, height): (usize, usize),
 ) -> PlaneView<'a> {
-    source.fetch_luma(0..width, 0..height)
+    source
+        .fetch_luma(0..width, 0..height)
+        .block(0, 0, width, height)
 }
 
 /// The top-left `width` x `height` luma of `picture` (its visible area).

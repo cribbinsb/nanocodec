@@ -83,6 +83,7 @@ pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
 pub use source::{
-    DeinterleaveFn, SOURCE_BAND, Source, SourceBuffers, SourceFetch, SourcePlane, plane_rows,
+    DeinterleaveFn, EDGE_BLOCK, FrameSource, SOURCE_BAND, Source, SourceBuffers, SourceCopies,
+    SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, plane_rows,
 };
 pub use view::{PlaneView, PlaneViewMut, copy_row};

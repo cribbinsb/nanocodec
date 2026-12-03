@@ -758,12 +758,7 @@ impl ReuseTerm {
         let mut scratch = std::mem::take(&mut self.row_scratch);
         scratch.resize(cols, 0);
         for row in 0..rows {
-            let (y, width) = (row * CELL, cols * CELL);
-            dsp.sse_8x8_row(
-                &source.fetch_luma(0..width, y..y + CELL),
-                &cell_row(recon, (0, y), width),
-                &mut scratch,
-            );
+            cell_row_sse(dsp, (&mut *source, recon), (0, row * CELL), &mut scratch);
             for (col, &sse) in scratch.iter().enumerate() {
                 let cell = row * cols + col;
                 // The first frame has no history to follow.
@@ -870,11 +865,7 @@ impl ReuseTerm {
             let (first, row) = (run[0] % cols, run[0] / cols);
             let span = (first * CELL, row * CELL);
             scratch.resize(run.len(), 0);
-            dsp.sse_8x8_row(
-                &source.fetch_luma(span.0..span.0 + run.len() * CELL, span.1..span.1 + CELL),
-                &cell_row(recon, span, run.len() * CELL),
-                &mut scratch,
-            );
+            cell_row_sse(dsp, (&mut *source, recon), span, &mut scratch);
             for (&cell, &sse) in run.iter().zip(&scratch) {
                 self.track(cell, sse, (pre, static_runs[cell]), coded);
             }
@@ -971,11 +962,25 @@ impl ReuseTerm {
     }
 }
 
-/// The `width` samples by one cell of rows from (`x`, `y`) of a coded
-/// plane (the source's are fetched alike, `SourceFetch::fetch_luma`).
-fn cell_row<'a>(view: &PlaneView<'a>, (x, y): (usize, usize), width: usize) -> PlaneView<'a> {
-    view.sub_view(x, y, width, CELL)
-        .expect("the coded picture covers whole cells")
+/// The squared error of each cell of the row of `out.len()` cells from
+/// (`x`, `y`), between the source's luma and `recon`'s: measured in the
+/// parts the source lies in, which are whole cells.
+fn cell_row_sse(
+    dsp: &Dsp,
+    (source, recon): (&mut SourceFetch<'_>, &PlaneView<'_>),
+    (x, y): (usize, usize),
+    out: &mut [u32],
+) {
+    let (columns, rows) = (x..x + out.len() * CELL, y..y + CELL);
+    let luma = source.fetch_luma(columns.clone(), rows.clone());
+    for part in luma.parts(columns, rows) {
+        let width = part.view.width();
+        let recon = recon
+            .sub_view(part.x, y, width, CELL)
+            .expect("the coded picture covers whole cells");
+        let first = (part.x - x) / CELL;
+        dsp.sse_8x8_row(&part.view, &recon, &mut out[first..first + width / CELL]);
+    }
 }
 
 /// Offset of a block reused by `reuse` later frames, in QP units.

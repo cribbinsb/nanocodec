@@ -97,13 +97,16 @@ impl LumaError {
         if end <= self.measured || self.width == 0 {
             return;
         }
-        let (top, lines) = (self.measured, end - self.measured);
-        let source = source.fetch_luma(0..self.width, top..end);
-        let recon = recon
-            .plane(PlaneIndex::Y)
-            .region(0, top as isize, self.width, lines)
-            .expect("inside the reconstruction");
-        self.sse += dsp.sse(&source, &recon);
+        let recon = recon.plane(PlaneIndex::Y).view();
+        // In the parts the source lies in (integer sums, the lines').
+        let (columns, lines) = (0..self.width, self.measured..end);
+        let luma = source.fetch_luma(columns.clone(), lines.clone());
+        for part in luma.parts(columns, lines) {
+            let recon = recon
+                .sub_view(part.x, part.y, part.view.width(), part.view.height())
+                .expect("inside the reconstruction");
+            self.sse += dsp.sse(&part.view, &recon);
+        }
         self.measured = end;
     }
 

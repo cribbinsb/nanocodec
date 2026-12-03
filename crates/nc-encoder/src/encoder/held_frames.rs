@@ -3,7 +3,7 @@
 
 use super::picture_coding::superblock_source;
 use super::recon_analysis::slot_pictures;
-use super::staging::with_analysis_fetch;
+use super::staging::analysed_size;
 use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
@@ -15,12 +15,12 @@ use crate::row_filter::FilterPass;
 use crate::still_skip::AcceptedSkip;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
-use nc_common::{Picture, RawFrame, Source};
+use nc_common::{FrameSource, Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether the next input, `frame` read in place, is held (`hold.rs`). Never the first frame, a requested key frame or a loss
     /// recovery, which the receiver needs.
-    pub(super) fn hold_due(&mut self, frame: RawFrame<'_>) -> bool {
+    pub(super) fn hold_due(&mut self, source: &mut FrameSource<'_>) -> bool {
         let waiting = self.force_keyframe
             || self
                 .ltr
@@ -44,15 +44,11 @@ impl<B: CodecBackend> Encoder<B> {
             self.apply_search_role(a, self.next_index, &planned, false);
         }
         self.layer.analyzer = analyzer;
-        let dsp = self.dsp;
-        let mut buffers = std::mem::take(&mut self.source_buffers);
         let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.layer.analyzer.as_mut())
         else {
-            self.source_buffers = buffers;
             return false;
         };
         if analyzer.analysis().is_none() {
-            self.source_buffers = buffers;
             return false;
         }
         // The frame's analysis reuses this pre-analysis if it is coded,
@@ -61,12 +57,10 @@ impl<B: CodecBackend> Encoder<B> {
         // rows of a coded frame.
         let may_repeat = hold.may_repeat(steps);
         let refs = slot_pictures(self.layer.references.as_ref());
-        let repeat = with_analysis_fetch(&dsp, &mut buffers, frame, |fetch| {
-            analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
-                may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
-            })
+        let fetch = &mut source.fetch(analysed_size(source.frame()));
+        let repeat = analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
+            may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
         });
-        self.source_buffers = buffers;
         let fullness = self
             .layer
             .rate_control

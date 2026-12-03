@@ -4,7 +4,7 @@
 //! at the first changed block, and the frame's analysis measures the rest
 //! with its search behind it, while the rows they share are in cache.
 
-use nc_common::{Picture, SourceFetch, SourcePlane};
+use nc_common::{Picture, SourceFetch};
 use nc_dsp::Dsp;
 
 use super::{Analyzer, ReferencePictures, SeedView, frame_motion::motion_inputs};
@@ -134,8 +134,7 @@ impl RowMotion<'_> {
                 pyramid.half_to_fill(),
             );
             pyramid.build_band(dsp, (sb_rows * SB).min(height), config.hme_level1);
-            let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
-            let cur_plane = SourcePlane::from_area(luma, (0, y0), coded.0, coded.1);
+            let cur_plane = cur.fetch_luma(0..coded.0, y0..y0 + SB);
             let inputs = motion_inputs(
                 (size, pyramid),
                 reference,

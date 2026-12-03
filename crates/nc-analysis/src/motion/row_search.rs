@@ -122,8 +122,7 @@ pub fn search_fetch(
     let mut sb_row = 0;
     while !rows.is_done() {
         let y0 = sb_row * SB;
-        let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
-        let row = SourcePlane::from_area(luma, (0, y0), coded.0, coded.1);
+        let row = cur.fetch_luma(0..coded.0, y0..y0 + SB);
         rows.search_row(dsp, row, inputs);
         sb_row += 1;
     }

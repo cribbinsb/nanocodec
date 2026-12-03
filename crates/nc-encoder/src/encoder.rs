@@ -105,7 +105,7 @@ use frame_end::coded_frame;
 use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
 pub(crate) use search_seeds::{MAX_TILING_SQUARES, search_vector, search_vectors};
-use staging::{Padding, with_analysis_fetch};
+use staging::{Padding, analysed_size, source_padding};
 
 pub use construct::validate_params;
 use spatial_encode::SpatialSession;
@@ -541,9 +541,22 @@ impl<B: CodecBackend> Encoder<B> {
         let own_input = self.layer.input.take();
         // The frame coded: the layer's resampled picture, else the caller's.
         let frame = own_input.as_ref().map_or(given, RawFrame::from_picture);
-        let start = match self.begin_frame(frame, timestamp_us) {
+        // The frame is started on the source buffers once: every pass,
+        // from hold's test to the coding, reads it in place and shares the
+        // edge blocks built of it (a size the analysis or the codec pads).
+        let mut buffers = std::mem::take(&mut self.source_buffers);
+        let dsp = self.dsp;
+        let deinterleave =
+            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                dsp.deinterleave_uv(uv, u, v);
+            };
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        let edges = source_padding(&self.backend, coded_size);
+        let mut frame_source = buffers.frame(frame, edges, &deinterleave);
+        let start = match self.begin_frame(&mut frame_source, timestamp_us) {
             Ok(start) => start,
             Err(not_coded) => {
+                self.source_buffers = buffers;
                 self.layer.input = own_input;
                 return not_coded;
             }
@@ -553,15 +566,12 @@ impl<B: CodecBackend> Encoder<B> {
         // borrowed while the partition walk mutates the encoder.
         let schedule = self.schedule_frame(&start);
         let mut analyzer = self.layer.analyzer.take();
-        let mut buffers = std::mem::take(&mut self.source_buffers);
-        let dsp = self.dsp;
-        let deinterleave =
-            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
-                dsp.deinterleave_uv(uv, u, v);
-            };
-        with_analysis_fetch(&dsp, &mut buffers, frame, |fetch| {
-            self.pre_pass(analyzer.as_mut(), fetch, start.index, &schedule);
-        });
+        self.pre_pass(
+            analyzer.as_mut(),
+            &mut frame_source.fetch(analysed_size(frame)),
+            start.index,
+            &schedule,
+        );
         let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
         let analysed = analyzer.as_ref().and_then(Analyzer::analysis);
         self.observe_planned_motion(analysed, &schedule.planned);
@@ -579,10 +589,9 @@ impl<B: CodecBackend> Encoder<B> {
             blocks.key_reuse_offset,
         );
         let padding = self.layer.padding.take();
-        let coded_size = (self.layer.coded_width, self.layer.coded_height);
         // The frame is coded in place: an edge superblock (coded size past
         // the frame) is padded by the fetch, nothing copies the picture.
-        let mut coded_source = SourceFetch::new(frame, coded_size, &mut buffers, &deinterleave);
+        let mut coded_source = frame_source.fetch(coded_size);
         let inter = frame_inputs(analysis, &decision);
         let tools = self.configure_frame_tools(start.index, &decision, analysis);
         // Coding, with the row filter behind it (`row_filter.rs`).
