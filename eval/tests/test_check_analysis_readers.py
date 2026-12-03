@@ -29,11 +29,13 @@ def test_a_comment_out_of_reach_does_not_count():
 def test_raw_accessors_and_block_readers_are_recognised():
     assert readers.FORBIDDEN.search("let sad = block.sad_prev();")
     assert readers.FORBIDDEN.search("if block.is_static() {")
-    assert not readers.FORBIDDEN.search("let still = Scene::block_is_static(block);")
+    # The per-record view functions are gone (6960625bb): forbidden by name.
+    assert readers.FORBIDDEN.search("let still = Scene::block_is_static(block);")
     assert readers.FORBIDDEN.search("let grid = scene.change_grid();")
     assert readers.FORBIDDEN.search("total += stats.zz_sad;")
     assert not readers.FORBIDDEN.search("total += stats.zz_sad().luma();")
-    assert readers.ACQUISITION.search("Residual::zero_sad_of(b)")["type"] == "Residual"
+    assert readers.FORBIDDEN.search("let sad = Residual::zero_sad_of(b);")
+    assert readers.ACQUISITION.search("let sads = pre.residual().zero_sads();")["method"] == "residual"
     assert readers.ACQUISITION.search("motion.scene(frame.pre?)")["method"] == "scene"
 
 
