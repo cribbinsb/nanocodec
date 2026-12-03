@@ -174,7 +174,6 @@ def test_a_following_local_scorer_waits_for_a_busy_gpu_instead_of_ending(tmp_pat
             raise localscore.GpuBusy("the GPU scoring service is busy: queue full")
         return work / "scores.jsonl"
     todo = [[{"id": "a|clip"}]]
-    monkeypatch.setattr(localscore, "proven", lambda identity: True)
     monkeypatch.setattr(localscore, "scorer_tool", lambda: tmp_path / "vmaf")
     monkeypatch.setattr(localscore, "scorer_identity", lambda tool: "build")
     monkeypatch.setattr(localscore, "unscored", lambda *args: todo.pop(0) if todo else [])

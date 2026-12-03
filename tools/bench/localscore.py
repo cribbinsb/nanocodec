@@ -16,10 +16,12 @@ What this module adds is where and how that runs:
   - the clips a pass needs are decompressed into the pass's own directory, deleted after it;
   - `--follow MINUTES`: passes repeat while streams still arrive (scoring beside encoding),
     and stop once a pass finds nothing new for that long;
-  - Scoring is not verification (D18, D19): a benchmark pass only refuses a VMAFx build that
-    is not in PROVEN_SCORERS. Verifying a build (V27: a sample scored again by libvmaf 3.2.1
-    on a cloud CPU box, compared per frame) is the separate procedure
-    tools/bench/verify_scorer.py, run once per build.
+  - Scoring is not verification (D18, D19): verifying a VMAFx build (V27: a sample scored
+    again by libvmaf 3.2.1 on a cloud CPU box, compared per frame) is the separate procedure
+    tools/bench/verify_scorer.py, which records the build in PROVEN_SCORERS. A pass no longer
+    refuses an unrecorded build (owner, 2026-12-03: "just delete the fucking 'verified
+    scorer' bollocks check entirely if it takes more than 5 minutes to fix 'properly'"; a
+    rebuilt VMAFx had stopped every pool_ab scoring chunk).
 """
 
 from __future__ import annotations
@@ -273,7 +275,7 @@ def score_command(run: Path, out: Path, clips: Path, workers: int) -> list[str]:
 
 
 def local_env(tool: Path) -> dict[str, str]:
-    """The scoring processes' environment; `tool` pins the VMAFx build (the proven one the
+    """The scoring processes' environment; `tool` pins the VMAFx build (the one the
     pass checked), so a blue-green swap (nceval.gpuswap) never moves a pass mid-way."""
     env = dict(os.environ)
     env[VMAFX_ENV] = str(tool)
@@ -548,10 +550,6 @@ def scorer_identity(tool: Path) -> str:
     return hashlib.sha256(tool.read_bytes()).hexdigest()
 
 
-def proven(identity: str) -> bool:
-    return PROVEN_SCORERS.exists() and identity in json.loads(PROVEN_SCORERS.read_text())
-
-
 def record_proven(identity: str, proof: str) -> None:
     table = json.loads(PROVEN_SCORERS.read_text()) if PROVEN_SCORERS.exists() else {}
     table[identity] = proof
@@ -761,19 +759,11 @@ class GpuBusy(RuntimeError):
     """The shared GPU scoring service did not take this pass within its queue wait."""
 
 
-class UnverifiedScorer(RuntimeError):
-    """The GPU scorer build has not been verified against libvmaf (D19)."""
-
-
 def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 cloud_score: Callable[[argparse.Namespace], None]) -> None:
     """`fleet.py score` (the default, on the PC): passes until nothing is left (or, with --follow, until nothing
     new has arrived for that long); each pass is checked by V27, then merged."""
     tool = scorer_tool()  # one build for the whole run: passes are pinned to it (local_env)
-    if not a.verify_scorer and not proven(scorer_identity(tool)):
-        raise UnverifiedScorer("refused: this VMAFx build is not in "
-                               f"{PROVEN_SCORERS}; verify it once with tools/bench/verify_scorer.py "
-                               "(a separate procedure, D19)")
     run = a.run
     base = run / "series" / a.series
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}

@@ -2951,8 +2951,7 @@ def add_run_args(rn) -> None:
     rn.add_argument("--cloud", action="store_true",
                     help="(score) on spot cloud CPU boxes (libvmaf), an explicit choice only "
                          "(BP-4.0 D16's labelled fallback). Default: this PC's GPU scoring "
-                         "service, which refuses a scorer build not verified by "
-                         "tools/bench/verify_scorer.py (D19) and never falls back to the cloud")
+                         "service, which never falls back to the cloud")
     rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
                     help="(score on the PC) repeat passes while streams arrive; stop after this "
                          "many minutes with nothing new")

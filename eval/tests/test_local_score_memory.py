@@ -75,7 +75,6 @@ def test_a_killed_pass_is_scored_again_and_keeps_what_it_scored(tmp_path, monkey
         return len(ids)
 
     monkeypatch.setattr(localscore, "scorer_tool", lambda: Path("/vmafx"))
-    monkeypatch.setattr(localscore, "proven", lambda _identity: True)
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda _b, done, _ids, _r: [
         dict(r) for r in streams if r["id"] not in done])
@@ -101,7 +100,6 @@ def test_a_pass_killed_every_time_gives_up(tmp_path, monkeypatch):
         raise localscore.PassKilled("refused: local score.py killed [-9]")
 
     monkeypatch.setattr(localscore, "scorer_tool", lambda: Path("/vmafx"))
-    monkeypatch.setattr(localscore, "proven", lambda _identity: True)
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda *_a: [{"id": "s0"}])
     monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo: todo)
