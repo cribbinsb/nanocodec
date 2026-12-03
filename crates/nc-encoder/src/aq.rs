@@ -27,8 +27,8 @@
 //! ratio in every codec. Only backends with block-level QP syntax
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
-use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
-use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
+use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
+use nc_analysis::{MotionAnalysis, ResidualSad};
 
 use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
@@ -170,9 +170,9 @@ impl BlockAq {
     /// Measure the frame from its pre-analysis; `reuse` is the reuse
     /// term's offset of every cell (`reuse.rs`), if it is on.
     pub fn plan(&mut self, pre: &PreAnalysis, reuse: Option<&[f64]>) {
-        self.cols = pre.blocks.cols();
+        self.cols = pre.cols();
         let reuse = reuse.filter(|r| r.iter().any(|&offset| offset != 0.));
-        let cells = pre.blocks.cells().len();
+        let cells = pre.block_count();
         let layer = self
             .propagation
             .as_ref()
@@ -194,14 +194,14 @@ impl BlockAq {
         // vectorises (in one pass it cost ~20 instructions per cell). f32
         // is ample for a weight and halves the passes' memory.
         self.bit_weight
-            .extend(pre.blocks.cells().iter().copied().map(cell_activity));
+            .extend(cells_to_code(pre).map(|(moments, zero)| cell_activity(moments, zero)));
         for weight in &mut self.bit_weight {
             *weight = bits_weight(*weight);
         }
         self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
         self.offset.clear();
         if self.strength > 0. && !self.variance_rounds_away() {
-            self.offset.extend(pre.blocks.cells().iter().map(|b| {
+            self.offset.extend(pre.block_moments().map(|b| {
                 (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
                     .max(MIN_VARIANCE)
                     .log2()
@@ -212,7 +212,7 @@ impl BlockAq {
                 *offset = self.strength * (*offset - mean);
             }
         } else {
-            self.offset.resize(pre.blocks.cells().len(), 0.);
+            self.offset.resize(cells, 0.);
         }
         self.reuse_offset.clear();
         match reuse.filter(|r| r.len() == self.offset.len()) {
@@ -321,7 +321,7 @@ impl BlockAq {
         // largest block); the frame's total comes from rate control's
         // complexity pass ([`Self::set_total_weight`]).
         for &cell in &self.nonzero {
-            self.bit_weight[cell] = bit_weight(pre.blocks.cells()[cell]);
+            self.bit_weight[cell] = bit_weight_of(pre, cell);
         }
         self.active = !self.nonzero.is_empty();
     }
@@ -353,10 +353,10 @@ impl BlockAq {
             camera_motion,
             pass,
         } = *plan;
-        let pre_cells = pre.blocks.cells();
+        let n = pre.block_count();
         // Residual: is the motion field on the block grid (its size only)?
         let (field_cols, field_rows) = motion.residual().field_size()?;
-        if pre_cells.len() != field_cols * field_rows || pre_cells.is_empty() || refine_qp <= 0. {
+        if n != field_cols * field_rows || n == 0 || refine_qp <= 0. {
             return None;
         }
         // How well the scene predicts itself: against the reconstruction
@@ -364,7 +364,6 @@ impl BlockAq {
         // out of the matches, and vectors it alone explains are still.
         // Scene: how well does each block's own motion predict it?
         let fine_cells = motion.scene(pre).blocks()?;
-        let n = pre_cells.len();
         if pass == 1 {
             self.r1_refined.clear();
             self.r1_refined.resize(n, false);
@@ -381,7 +380,7 @@ impl BlockAq {
         if cam_decay * refine_qp < 0.1 {
             return None;
         }
-        self.cols = pre.blocks.cols();
+        self.cols = pre.cols();
         if !self.active || self.offset.len() != n {
             self.offset.clear();
             self.offset.resize(n, 0.);
@@ -390,7 +389,7 @@ impl BlockAq {
         let span = full - from;
         let mut refine = vec![0.0f64; n];
         let mut any = false;
-        for i in 0..n {
+        for (i, moments) in pre.block_moments().enumerate() {
             if pass == 2 && self.r1_refined.get(i).copied().unwrap_or(false) {
                 continue;
             }
@@ -399,7 +398,7 @@ impl BlockAq {
             if pass == 1 && mv_mag > 0.5 {
                 continue;
             }
-            let sigma = (f64::from(pre_cells[i].sum_sq_dev) / CELL_SAMPLES).sqrt();
+            let sigma = (f64::from(moments.sum_sq_dev) / CELL_SAMPLES).sqrt();
             let mc_mae = fine.sad().luma() as f64 / CELL_SAMPLES;
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }
@@ -447,8 +446,8 @@ impl BlockAq {
         // Rate control reads the realised offsets against the whole frame's weight, which a
         // frame planned without the heuristic terms did not compute (one or two frames a
         // stream).
-        self.total_weight = pre_cells.iter().map(|&b| f64::from(bit_weight(b))).sum();
-        self.finish_offsets(pre_cells);
+        self.total_weight = total_bit_weight(pre);
+        self.finish_offsets(pre);
         Some(-mean_delta)
     }
 
@@ -459,18 +458,23 @@ impl BlockAq {
     }
 
     /// The offsets of the frame are final: list the cells that carry one and give each its
-    /// expected bits weight from this frame's statistics `pre_cells` (a frame planned without
-    /// the heuristic terms holds no weights, or an earlier frame's).
-    fn finish_offsets(&mut self, pre_cells: &[BlockStats]) {
+    /// expected bits weight from this frame's statistics `pre` (a frame planned without
+    /// the heuristic terms holds no weights, or an earlier frame's). The offsets are on
+    /// `pre`'s grid: one pass over the frame's cells beside them.
+    fn finish_offsets(&mut self, pre: &PreAnalysis) {
         self.nonzero.clear();
-        self.nonzero
-            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
         if self.bit_weight.len() != self.offset.len() {
             self.bit_weight.clear();
             self.bit_weight.resize(self.offset.len(), 0.);
         }
-        for &cell in &self.nonzero {
-            self.bit_weight[cell] = bit_weight(pre_cells[cell]);
+        let cells = cells_to_code(pre)
+            .zip(&self.offset)
+            .zip(&mut self.bit_weight);
+        for (cell, (((moments, zero), &offset), weight)) in cells.enumerate() {
+            if offset != 0. {
+                self.nonzero.push(cell);
+                *weight = bit_weight(moments, zero);
+            }
         }
         self.active = !self.nonzero.is_empty();
     }
@@ -485,12 +489,12 @@ impl BlockAq {
         strength_qp: f64,
         camera_motion: f64,
     ) {
-        let pre_cells = pre.blocks.cells();
+        let n = pre.block_count();
         // Residual: is the motion field on the block grid (its size only)?
         let Some((field_cols, field_rows)) = motion.residual().field_size() else {
             return;
         };
-        if pre_cells.len() != field_cols * field_rows || pre_cells.is_empty() || strength_qp <= 0. {
+        if n != field_cols * field_rows || n == 0 || strength_qp <= 0. {
             return;
         }
         let cam_decay = (-(camera_motion - 1.0).max(0.) / 2.0).exp();
@@ -504,8 +508,7 @@ impl BlockAq {
         let Some(fine_cells) = motion.scene(pre).blocks() else {
             return;
         };
-        let n = pre_cells.len();
-        self.cols = pre.blocks.cols();
+        self.cols = pre.cols();
         if !self.active || self.offset.len() != n {
             self.offset.clear();
             self.offset.resize(n, 0.);
@@ -514,8 +517,7 @@ impl BlockAq {
         let mut w = vec![0.0_f64; n];
         let mut sum_w = 0.0_f64;
         let span = 0.35_f64; // 0.50 -> 0.85
-        for i in 0..n {
-            let b = &pre_cells[i];
+        for (i, b) in pre.block_moments().enumerate() {
             let m = fine_cells.get(i);
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
             let mc_mae = m.sad().luma() as f64 / 64.0;
@@ -556,7 +558,7 @@ impl BlockAq {
                 self.offset[i] += centered;
             }
         }
-        self.finish_offsets(pre_cells);
+        self.finish_offsets(pre);
     }
 
     /// Zero-centered per-block temporal-persistence QP concentration on
@@ -572,15 +574,15 @@ impl BlockAq {
         strength_qp: f64,
         last_camera_motion: f64,
     ) {
-        let pre_cells = pre.blocks.cells();
+        let n = pre.block_count();
         let runs = still.runs.cells();
-        if pre_cells.is_empty() || pre_cells.len() != runs.len() || strength_qp <= 0. {
+        if n == 0 || n != runs.len() || strength_qp <= 0. {
             return;
         }
         // Require the zero SAD to be present (not frame 0). Asked of the
         // residual, like the similarity below.
         // Residual: does the frame have a reference at all?
-        if Residual::zero_sad_of(&pre_cells[0]).is_none() {
+        if pre.residual().zero_sad(0).is_none() {
             return;
         }
         let cam_decay = (-(last_camera_motion - 1.0).max(0.) / 2.0).exp();
@@ -588,8 +590,7 @@ impl BlockAq {
         if eff_qp < 0.25 {
             return;
         }
-        let n = pre_cells.len();
-        self.cols = pre.blocks.cols();
+        self.cols = pre.cols();
         if !self.active || self.offset.len() != n {
             self.offset.clear();
             self.offset.resize(n, 0.);
@@ -598,15 +599,15 @@ impl BlockAq {
         let mut w = vec![0.0_f64; n];
         let mut sum_w = 0.0_f64;
         let span = 0.35_f64; // 0.50 -> 0.85
-        for i in 0..n {
-            let b = &pre_cells[i];
+        // The scene's change was tried in its place and ranked marginally
+        // worse on long windows (HEVC medium, key share 1/150: dJ +0.12 %,
+        // score +0.13 [-0.10, +0.40]; 1/300: +0.08 %; 2026-12-03), so the
+        // similarity stays what the key's reference leaves in place.
+        // Residual: how well does the reference predict each block in place?
+        let zeros = pre.residual().zero_sads();
+        for (i, (b, zero)) in pre.block_moments().zip(zeros).enumerate() {
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            // The scene's change was tried in its place and ranked marginally
-            // worse on long windows (HEVC medium, key share 1/150: dJ +0.12 %,
-            // score +0.13 [-0.10, +0.40]; 1/300: +0.08 %; 2026-12-03), so the
-            // similarity stays what the key's reference leaves in place.
-            // Residual: how well does the reference predict the block in place?
-            let zero = Residual::zero_sad_of(b).map_or(0, ResidualSad::luma);
+            let zero = zero.map_or(0, ResidualSad::luma);
             let mae = f64::from(zero) / 64.0;
             let good = if sigma < 4.0 {
                 if mae <= 1.0 { 1.0 } else { 0.0 }
@@ -647,7 +648,7 @@ impl BlockAq {
                 self.offset[i] += centered;
             }
         }
-        self.finish_offsets(pre_cells);
+        self.finish_offsets(pre);
     }
 
     /// Whether the planned frame has any non-zero offset.
@@ -757,12 +758,40 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
     }
 }
 
+/// Every cell's moments and its SAD at the zero vector (`None` without a
+/// reference), in raster order: what [`cell_activity`] and [`bit_weight`]
+/// read of a cell.
+pub(crate) fn cells_to_code(
+    pre: &PreAnalysis,
+) -> impl ExactSizeIterator<Item = (BlockMoments, Option<ResidualSad>)> + '_ {
+    // Residual: what is left to code of each block at the zero vector?
+    pre.block_moments().zip(pre.residual().zero_sads())
+}
+
 /// Expected share of the frame's bits of a cell: its residual activity,
-/// temporal where the pre-analysis has a previous frame, spatial otherwise.
-fn bit_weight(block: BlockStats) -> f32 {
+/// temporal (its zero-vector SAD `zero`) where the pre-analysis has a
+/// previous frame, spatial otherwise.
+fn bit_weight(moments: BlockMoments, zero: Option<ResidualSad>) -> f32 {
+    1. + (zero.map_or(moments.sum_sq_dev, ResidualSad::luma) as f32).sqrt()
+}
+
+/// The frame's total expected bits weight: every cell's [`bit_weight`],
+/// summed in raster order.
+fn total_bit_weight(pre: &PreAnalysis) -> f64 {
+    cells_to_code(pre)
+        .map(|(moments, zero)| f64::from(bit_weight(moments, zero)))
+        .sum()
+}
+
+/// [`bit_weight`] of cell `cell` (raster index) of `pre`.
+///
+/// # Panics
+///
+/// If `cell` is outside the grid.
+fn bit_weight_of(pre: &PreAnalysis, cell: usize) -> f32 {
+    let moments = pre.moments(cell).expect("an offset cell is on the grid");
     // Residual: what is left to code of the block at the zero vector?
-    let zero = Residual::zero_sad_of(&block).map(ResidualSad::luma);
-    1. + (zero.unwrap_or(block.sum_sq_dev) as f32).sqrt()
+    bit_weight(moments, pre.residual().zero_sad(cell))
 }
 
 /// `(width, height)` of `block` in cells (at least one each).
@@ -786,13 +815,12 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
     (per_side > 0).then(|| f64::from(max_offset) / per_side as f64)
 }
 
-/// A cell's activity: its motion error against the reference where the
-/// analysis has one, else its sum of squared deviations.
+/// A cell's activity: its motion error against the reference (its
+/// zero-vector SAD `zero`) where the analysis has one, else its sum of
+/// squared deviations.
 #[inline]
-pub(crate) fn cell_activity(b: BlockStats) -> f32 {
-    // Residual: what is left to code of the block at the zero vector?
-    let zero = Residual::zero_sad_of(&b).map(ResidualSad::luma);
-    zero.unwrap_or(b.sum_sq_dev) as f32
+pub(crate) fn cell_activity(moments: BlockMoments, zero: Option<ResidualSad>) -> f32 {
+    zero.map_or(moments.sum_sq_dev, ResidualSad::luma) as f32
 }
 
 /// The expected-bits weight of a cell of `activity` ([`cell_activity`]):
@@ -994,14 +1022,7 @@ mod tests {
             aq.apply_first_key_mc_refine(f1.pre(), motion, &plan)
                 .is_some()
         );
-        let total: f64 = f1
-            .pre()
-            .blocks
-            .cells()
-            .iter()
-            .map(|&b| f64::from(bit_weight(b)))
-            .sum();
-        assert_eq!(aq.total_weight(), total);
+        assert_eq!(aq.total_weight(), total_bit_weight(f1.pre()));
         assert!(aq.offset_cells().all(|(weight, _)| weight >= 1.));
     }
 

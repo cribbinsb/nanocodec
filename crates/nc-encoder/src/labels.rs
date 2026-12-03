@@ -22,7 +22,7 @@ pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_analysis::{MotionAnalysis, Residual, ResidualSad, Scene};
+use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
 use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
@@ -983,14 +983,15 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
     for row in row0..row0 + cells {
         for col in col0..col0 + cells {
             if let Some(pre) = inputs.pre
-                && let Some(b) = pre.blocks.try_get(col as isize, row as isize)
+                && let Some(b) = pre.moments_at(col as isize, row as isize)
             {
                 total += 1;
                 variances.push(b.sum_sq_dev as f32 / samples);
                 // Scene: is the block static (label dump)?
-                statics += usize::from(Scene::block_is_static(b));
+                statics += usize::from(pre.scene().is_static(col, row));
                 // Residual: the block's zero-vector SAD (label dump).
-                zero_sad += Residual::zero_sad_of(b).map_or(0, ResidualSad::luma) as f32 / samples;
+                let zero = pre.residual().zero_sad_at(col as isize, row as isize);
+                zero_sad += zero.map_or(0, ResidualSad::luma) as f32 / samples;
             }
             if let Some(still) = inputs.still
                 && let Some(&s) = still.blocks.try_get(col as isize, row as isize)
@@ -1085,14 +1086,17 @@ pub(crate) fn node_pre(
         (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
     for row in row0..row0 + cells {
         for col in col0..col0 + cells {
-            let Some(b) = pre.and_then(|p| p.blocks.try_get(col as isize, row as isize)) else {
+            let Some((pre, b)) =
+                pre.and_then(|p| Some((p, p.moments_at(col as isize, row as isize)?)))
+            else {
                 continue;
             };
             n += 1.0;
             // Scene: is the block static (label dump)?
-            statics += f32::from(u8::from(Scene::block_is_static(b)));
+            statics += f32::from(u8::from(pre.scene().is_static(col, row)));
             // Residual: the block's zero-vector SAD (label dump).
-            zero += Residual::zero_sad_of(b).map_or(0, ResidualSad::luma) as f32 / samples;
+            let zero_sad = pre.residual().zero_sad_at(col as isize, row as isize);
+            zero += zero_sad.map_or(0, ResidualSad::luma) as f32 / samples;
             let var = b.sum_sq_dev as f32 / samples;
             var_sum += var;
             var_max = var_max.max(var);

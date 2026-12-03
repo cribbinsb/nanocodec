@@ -30,7 +30,6 @@ use intra_choice::{
     InterChoice, Psy, dc_error, final_intra_gate, intra_or_inter, ranking_distortion,
 };
 use measurer::FORBIDDEN_STATS;
-use nc_analysis::Grid;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, Source};
@@ -124,7 +123,9 @@ pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// are never static.
 #[inline]
 pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
-    covers_all::<B, _>(&pre.blocks, block, nc_dsp::AnalysisBlock::is_static)
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
+    // Scene: did none of the block's cells change beyond the noise?
+    pre.scene().all_static(col, row, columns, rows)
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several
@@ -132,30 +133,31 @@ pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bo
 /// reaching outside the analysed picture are never still.
 #[inline]
 pub(crate) fn is_still<B: CodecBackend>(still: &StillMap, block: &Block) -> bool {
-    covers_all::<B, _>(&still.blocks, block, |&b| b)
-}
-
-/// Whether `test` holds for every cell of the 8x8 analysis `grid` that
-/// `block` covers (false if `block` reaches outside the grid).
-#[inline]
-fn covers_all<B: CodecBackend, T>(
-    grid: &Grid<T>,
-    block: &Block,
-    test: impl Fn(&T) -> bool,
-) -> bool {
-    let (width, height) = leaf_extent::<B>(block);
-    let columns = (width >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-    let rows = (height >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-    let (col0, row0) = (
-        block.x >> PRE_ANALYSIS_BLOCK_LOG2,
-        block.y >> PRE_ANALYSIS_BLOCK_LOG2,
-    );
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
     // Whole rows of the grid at a time (a per-cell `try_get` cost ~47
     // instructions); a row clipped by the grid edge fails.
     (0..rows).all(|r| {
-        let run = grid.row_run(col0, row0 + r, columns);
-        run.len() == columns && run.iter().all(&test)
+        let run = still.blocks.row_run(col, row + r, columns);
+        run.len() == columns && run.iter().all(|&still| still)
     })
+}
+
+/// The cells of the 8x8 analysis grid that `block` covers: its first
+/// cell's (column, row) and its extent in (columns, rows), at least one
+/// each.
+#[inline]
+fn analysis_cells<B: CodecBackend>(block: &Block) -> ((usize, usize), (usize, usize)) {
+    let (width, height) = leaf_extent::<B>(block);
+    (
+        (
+            block.x >> PRE_ANALYSIS_BLOCK_LOG2,
+            block.y >> PRE_ANALYSIS_BLOCK_LOG2,
+        ),
+        (
+            (width >> PRE_ANALYSIS_BLOCK_LOG2).max(1),
+            (height >> PRE_ANALYSIS_BLOCK_LOG2).max(1),
+        ),
+    )
 }
 
 /// The mode decision found for one block on an inter frame: the

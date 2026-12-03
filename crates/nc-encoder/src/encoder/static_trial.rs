@@ -164,7 +164,7 @@ fn analysis_zero_sad(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
         node.width() >> PRE_ANALYSIS_BLOCK_LOG2,
         node.height() >> PRE_ANALYSIS_BLOCK_LOG2,
     );
-    let grid_columns = pre.blocks.cols();
+    let grid_columns = pre.cols();
     if col0 + cols > grid_columns {
         return None;
     }

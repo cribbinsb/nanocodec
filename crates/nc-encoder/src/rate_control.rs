@@ -588,7 +588,10 @@ impl Complexity {
                 motion: None,
             },
             |pre| Self {
-                spatial: pre.frame_sum(|b| 1. + f64::from(b.sum_sq_dev).sqrt()),
+                spatial: pre
+                    .block_moments()
+                    .map(|b| 1. + f64::from(b.sum_sq_dev).sqrt())
+                    .sum(),
                 // Scene: how much did the picture change, and how much is static?
                 temporal: pre
                     .scene()

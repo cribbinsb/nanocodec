@@ -441,7 +441,7 @@ impl ReuseTerm {
     pub fn plan(&mut self, frame: &ReuseFrame<'_>) {
         let cols = frame.still.blocks.cols();
         let runs = frame.still.runs.cells();
-        let pre = frame.pre.blocks.cells();
+        let cells = frame.pre.block_count();
         if self.offsets.len() == runs.len() {
             for &cell in &self.offset_cells {
                 self.offsets[cell] = 0.;
@@ -456,7 +456,7 @@ impl ReuseTerm {
         self.offset_cells.clear();
         self.any_offset = false;
         let measured = self.cols == cols && self.error.len() == runs.len();
-        if !measured || pre.len() != runs.len() || cols == 0 || self.key_at_quantizer(frame) {
+        if !measured || cells != runs.len() || cols == 0 || self.key_at_quantizer(frame) {
             return;
         }
         // What coding the cell at the inter level would deliver.
@@ -706,7 +706,7 @@ impl ReuseTerm {
         let cells = cols * rows;
         let fresh = self.cols != cols || self.restore.len() != cells;
         self.cols = cols;
-        let pre = coded.pre.filter(|pre| pre.blocks.cells().len() == cells);
+        let pre = coded.pre.filter(|pre| pre.block_count() == cells);
         let runs = coded
             .still
             .map(|still| (still.static_runs.cells(), still.runs.cells()))
@@ -800,7 +800,7 @@ impl ReuseTerm {
         coded: CodedFrame<'_>,
     ) {
         let cols = self.cols;
-        let rows = pre.blocks.cells().len() / cols;
+        let rows = pre.block_count() / cols;
         let mut pending = std::mem::take(&mut self.pending);
         pending.clear();
         for row in (0..rows).filter(|&row| self.turn(row)) {

@@ -148,13 +148,6 @@ impl<'a> Scene<'a> {
             .map(|sad| SceneSad::new(u64::from(sad)))
     }
 
-    /// Whether `block` (one of the frame's block statistics, read in place
-    /// by a loop over them) did not change beyond the noise.
-    #[must_use]
-    pub fn block_is_static(block: &BlockStats) -> bool {
-        block.is_static()
-    }
-
     /// Whether block (`col`, `row`) did not change beyond the noise.
     #[must_use]
     pub fn is_static(self, col: usize, row: usize) -> bool {
@@ -162,6 +155,19 @@ impl<'a> Scene<'a> {
             .blocks
             .try_get(col as isize, row as isize)
             .is_some_and(BlockStats::is_static)
+    }
+
+    /// Whether none of the `cols` x `rows` blocks from block (`col`, `row`)
+    /// changed beyond the noise; false where they reach outside the grid.
+    /// Whole row runs at a time: mode decision asks it of every leaf (a
+    /// per-block `try_get` cost ~47 instructions).
+    #[inline]
+    #[must_use]
+    pub fn all_static(self, col: usize, row: usize, cols: usize, rows: usize) -> bool {
+        (0..rows).all(|r| {
+            let run = self.pre.blocks.row_run(col, row + r, cols);
+            run.len() == cols && run.iter().all(BlockStats::is_static)
+        })
     }
 
     /// The share of the picture's blocks that are static.
@@ -272,11 +278,15 @@ impl<'a> Residual<'a> {
         self.slot
     }
 
-    /// The zero-vector SAD of `block` (one of the frame's block statistics,
-    /// read in place by a loop over them); `None` without a reference.
-    #[must_use]
-    pub fn zero_sad_of(block: &BlockStats) -> Option<ResidualSad> {
-        block.sad_prev().map(|sad| ResidualSad::new(u32::from(sad)))
+    /// Every block's SAD at the zero vector (`None` without a reference),
+    /// in raster order: a reader's loop over the frame zips it with
+    /// [`PreAnalysis::block_moments`] (no index, no bounds check per block).
+    /// Empty on a view without block statistics.
+    pub fn zero_sads(self) -> impl ExactSizeIterator<Item = Option<ResidualSad>> + Clone + 'a {
+        let blocks = self.pre.map_or(&[][..], |pre| pre.blocks.cells());
+        blocks
+            .iter()
+            .map(|block| block.sad_prev().map(|sad| ResidualSad::new(u32::from(sad))))
     }
 
     /// Block (`col`, `row`)'s SAD at the zero vector; `None` without a

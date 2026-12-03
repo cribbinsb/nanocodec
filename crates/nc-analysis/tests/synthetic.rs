@@ -418,18 +418,16 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     analyzer.reconstruction_refreshed(SlotMask::ALL);
     refs[0] = Some(&poor_key);
     let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
-        let blocks = pre.blocks.cells();
-        assert!(
-            (0..blocks.len()).all(|cell| pre.scene().change(cell).map(SceneSad::luma) == Some(0))
-        );
-        assert!(
-            blocks
-                .iter()
-                .all(nc_analysis::preanalysis::BlockStats::is_static)
-        );
+        let cells = pre.block_count();
+        assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::luma) == Some(0)));
+        assert!(pre.scene().all_static(0, 0, pre.cols(), pre.rows()));
         assert_eq!(pre.scene().static_share(), 1.0);
         // The reconstruction itself is far from the input.
-        assert!(blocks.iter().any(|b| b.sad_prev() > Some(0)));
+        assert!(
+            pre.residual()
+                .zero_sads()
+                .any(|sad| sad.is_some_and(|sad| sad.luma() > 0))
+        );
     };
     for _ in 1..=6 {
         // An input held after its pre-analysis, then pre-analysed again.
@@ -642,7 +640,7 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                 let apart = u32::from(TAGS[i].abs_diff(TAGS[reference]));
                 let scale = LevelSad::new(static_block_limit(sigma));
                 let expected = scale.luma(16 * apart, 1) as u16;
-                let cells = pre.blocks.cells().len();
+                let cells = pre.block_count();
                 assert!(
                     (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::luma)
                         == Some(u64::from(expected))),
@@ -654,7 +652,11 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                 // whatever the reconstruction between the two looks like:
                 // against it every block would differ by 100 a sample.
                 let still = 16 * apart <= scale.static_limit();
-                let flagged = pre.blocks.cells().iter().filter(|b| b.is_static()).count();
+                let scene = pre.scene();
+                let flagged = (0..pre.rows())
+                    .flat_map(|row| (0..pre.cols()).map(move |col| (col, row)))
+                    .filter(|&(col, row)| scene.is_static(col, row))
+                    .count();
                 assert_eq!(
                     flagged,
                     if still { cells } else { 0 },

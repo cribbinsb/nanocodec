@@ -74,7 +74,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .filter(|_| reuse_frame)
                 .map(ReuseTerm::offsets);
-            let cells = analysis.pre().blocks.cells().len();
+            let cells = analysis.pre().block_count();
             let key_map = self.key_offsets.take().filter(|m| key && m.len() == cells);
             let keyed = key_map.as_deref().map(|map| with_key_map(offsets, map));
             let offsets = keyed.as_deref().or(offsets);

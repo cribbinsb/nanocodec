@@ -47,12 +47,11 @@ impl CellAnalysis {
     /// the same cell grid as the pre-analysis.
     #[must_use]
     pub fn of(analysis: &FrameAnalysis) -> Self {
-        let blocks = &analysis.pre().blocks;
+        let pre = analysis.pre();
         // Residual: each block's best match against the reference.
         let mut found = analysis.residual().block_rows().map(Iterator::flatten);
-        let cells = blocks
-            .cells()
-            .iter()
+        let cells = pre
+            .block_moments()
             .map(|b| {
                 let motion = found.as_mut().and_then(Iterator::next);
                 AnalysisCell {
@@ -63,8 +62,8 @@ impl CellAnalysis {
             })
             .collect();
         Self {
-            cols: blocks.cols(),
-            rows: blocks.rows(),
+            cols: pre.cols(),
+            rows: pre.rows(),
             cells,
         }
     }

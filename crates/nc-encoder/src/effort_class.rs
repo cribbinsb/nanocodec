@@ -307,13 +307,12 @@ impl KeyClassifier<'_> {
     /// The texture proxy of superblock `sb`: the root mean 8x8 variance per
     /// sample over its visible cells, in steps.
     fn proxy(&self, sb: &Block) -> f32 {
-        let grid = &self.pre.blocks;
         let cols = (sb.x / PRE_BLOCK)..((sb.x + sb.width()).min(self.width).div_ceil(PRE_BLOCK));
         let rows = (sb.y / PRE_BLOCK)..((sb.y + sb.height()).min(self.height).div_ceil(PRE_BLOCK));
         let (mut sum, mut cells) = (0u64, 0u32);
         for row in rows {
             for col in cols.clone() {
-                if let Some(stats) = grid.try_get(col as isize, row as isize) {
+                if let Some(stats) = self.pre.moments_at(col as isize, row as isize) {
                     sum += u64::from(stats.sum_sq_dev);
                     cells += 1;
                 }

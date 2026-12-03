@@ -40,11 +40,11 @@
 //! - Chroma has no temporal estimate of its own: its bound is the luma
 //!   variance times `decision.noise_skip_chroma_ratio` squared.
 
+use nc_analysis::Grid;
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{Grid, Residual};
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -162,13 +162,13 @@ impl NoiseMap {
         best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
         camera_still: bool,
     ) {
-        let blocks = &pre.blocks;
+        let (cols, rows) = (pre.cols(), pre.rows());
         if !camera_still {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+            self.cells = Grid::filled(cols, rows, Cell::default());
             return;
         }
-        if self.cells.cols() != blocks.cols() || self.cells.rows() != blocks.rows() {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+        if self.cells.cols() != cols || self.cells.rows() != rows {
+            self.cells = Grid::filled(cols, rows, Cell::default());
         }
         self.read(pre, best);
         let sigma = |sad: u32| sad as f32 / CELL_SAMPLES / MEAN_ABS_DIFF_PER_SIGMA;
@@ -179,14 +179,13 @@ impl NoiseMap {
                 _ => None,
             }));
         if self.samples.is_empty() {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+            self.cells = Grid::filled(cols, rows, Cell::default());
             return;
         }
         let middle = self.samples.len() / 2;
         let (_, &mut median, _) = self.samples.select_nth_unstable_by(middle, f32::total_cmp);
         let cap = CAP_TO_MEDIAN * median.max(MIN_SIGMA);
-        let cols = blocks.cols();
-        for row in 0..blocks.rows() {
+        for row in 0..rows {
             let still = &self.still[row * cols..(row + 1) * cols];
             for (cell, &reading) in self.cells.row_mut(row).iter_mut().zip(still) {
                 match reading {
@@ -214,18 +213,18 @@ impl NoiseMap {
         pre: &PreAnalysis,
         mut best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
     ) {
-        let blocks = &pre.blocks;
-        let cols = blocks.cols();
+        let cols = pre.cols();
         self.still.clear();
-        for row in 0..blocks.rows() {
-            let stats = blocks.row_run(0, row, cols);
+        // Stillness against the frame's reference, as the best match is
+        // measured; the reading is the source's own change.
+        // Residual: does the zero vector explain each block's best match?
+        let mut zeros = pre.residual().zero_sads();
+        for row in 0..pre.rows() {
             let mut found = best.next();
-            self.still.extend(stats.iter().enumerate().map(|(col, b)| {
+            let row_zeros = zeros.by_ref().take(cols).enumerate();
+            self.still.extend(row_zeros.map(|(col, zero)| {
                 let best = found.as_mut().and_then(Iterator::next);
-                // Stillness against the frame's reference, as the best
-                // match is measured; the reading is the source's own change.
-                // Residual: does the zero vector explain the block's best match?
-                let zero = Residual::zero_sad_of(b)?.luma();
+                let zero = zero?.luma();
                 if !zero_explains(zero, best?.sad().luma()) {
                     return Some(Reading::Moved);
                 }
@@ -384,12 +383,16 @@ fn row_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_analysis::Mv;
     use nc_analysis::preanalysis::BlockStats;
-    use nc_analysis::{Mv, Scene};
+
+    /// A block of mid grey whose zero-vector SAD is `zero`.
+    fn grey_block(zero: u16) -> BlockStats {
+        BlockStats::new(128 * 64, 0, Some(zero), false)
+    }
 
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
-        let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
-        let pre = PreAnalysis::from_blocks(Grid::filled(cols, rows, stats), 0.);
+        let pre = PreAnalysis::from_blocks(Grid::filled(cols, rows, grey_block(zero)), 0.);
         let mv = Mv { x: 1, y: 0 };
         (
             pre,
@@ -431,24 +434,13 @@ mod tests {
 
     #[test]
     fn one_cell_cannot_learn_more_than_the_cap_nor_less_than_rounding() {
-        let (mut pre, mut fine) = frame(4, 4, 64, 64);
-        let moving = pre.blocks.get_mut(2, 2);
-        *moving = BlockStats::new(
-            moving.sum,
-            moving.sum_sq_dev,
-            Some(64 * 64),
-            Scene::block_is_static(moving),
-        );
+        let (_, mut fine) = frame(4, 4, 64, 64);
+        let mut blocks = Grid::filled(4, 4, grey_block(64));
+        *blocks.get_mut(2, 2) = grey_block(64 * 64);
         *fine.get_mut(2, 2) = MotionBlock::matched(fine.get(2, 2).mv, 64 * 64);
-        let quiet = pre.blocks.get_mut(3, 3);
-        *quiet = BlockStats::new(
-            quiet.sum,
-            quiet.sum_sq_dev,
-            Some(0),
-            Scene::block_is_static(quiet),
-        );
+        *blocks.get_mut(3, 3) = grey_block(0);
         // The scene changed by the same amounts.
-        let pre = PreAnalysis::from_blocks(pre.blocks, 0.);
+        let pre = PreAnalysis::from_blocks(blocks, 0.);
         let mut map = NoiseMap::new();
         map.update(&pre, rows(&fine), true);
         let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;

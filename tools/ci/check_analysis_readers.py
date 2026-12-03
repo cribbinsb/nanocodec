@@ -8,10 +8,17 @@ reader that takes a scene answer from a SAD against the reconstruction, or
 the reverse, is the defect this keeps out. Outside `nc-analysis` and `nc-dsp`:
 
 - every place that takes a view (`.scene()`, `.scene(pre)`, `.residual()`,
-  `.residual_with(pre)`, `Scene::block_is_static(`, `Residual::zero_sad_of(`) has, within the lines
-  just above it, a comment `// Scene: <question>` or `// Residual: <question>`
-  naming that view (tests and examples are exempt);
+  `.residual_with(pre)`) has, within the lines just above it, a comment
+  `// Scene: <question>` or `// Residual: <question>` naming that view (tests
+  and examples are exempt);
 - none of the raw accessors the views replaced is called;
+- nothing reaches a pre-analysis' raw block grid (`pre.blocks`: a block's
+  record holds its SAD against the reconstruction and its static flag beside
+  its moments), calls `sad_prev` or `is_static` of a block record, or names
+  the record type (`BlockStats`, `AnalysisBlock`) outside its tests, whose
+  fixtures build frames from records. The input's own part is read through
+  `PreAnalysis`' moments accessors, and the grid's field stays private to
+  `nc-analysis` (checked here too: the compiler then refuses any reader);
 - the reader table in `docs/handoff/static-detect.md` (function, view,
   question) is the one this script generates.
 
@@ -35,10 +42,7 @@ PRODUCERS = ("nc-analysis", "nc-dsp")
 READER_CRATES = ("nc-encoder", "nc-cli")
 BEGIN, END = "<!-- reader-table:begin -->", "<!-- reader-table:end -->"
 
-ACQUISITION = re.compile(
-    r"\.(?P<method>scene|residual)(?:_with)?\([^()]*\)"
-    r"|(?P<type>Scene|Residual)::(?:block_is_static|zero_sad_of)\b"
-)
+ACQUISITION = re.compile(r"\.(?P<method>scene|residual)(?:_with)?\([^()]*\)")
 COMMENT = re.compile(r"^\s*// (?P<view>Scene|Residual): (?P<question>.+)$")
 CONTINUATION = re.compile(r"^\s*// (?P<text>.+)$")
 FUNCTION = re.compile(r"\bfn (\w+)")
@@ -49,7 +53,20 @@ FORBIDDEN = re.compile(
     r"|\.reconstruction_slot\b|\.scene_sads\b"
     # The motion structs' SADs are read through their typed accessors.
     r"|\.(?:zz_sad|me_dist|whole_sad|split_sad)\b(?!\()"
+    # A block record's SAD and static flag, by path or through the per-record
+    # view functions that are gone.
+    r"|\b(?:BlockStats|AnalysisBlock)::(?:sad_prev|is_static)\b"
+    r"|\b(?:block_is_static|zero_sad_of)\("
 )
+# A pre-analysis' raw block grid: the field, on one line or continuing a
+# chain from the line above.
+RAW_GRID = re.compile(r"\bpre(?:\(\))?\s*\.blocks\b")
+GRID_CHAIN = (re.compile(r"^\s*\.blocks\b"), re.compile(r"\bpre(?:\(\))?\s*$"))
+# The block record's type: named by a reader's test fixtures only.
+RECORD = re.compile(r"\b(?:BlockStats|AnalysisBlock)\b")
+# Where the grid's field is declared, and the visibility it must not have.
+GRID_OWNER = CRATES / "nc-analysis" / "src" / "preanalysis.rs"
+PUBLIC_GRID = re.compile(r"^\s*pub blocks:", re.MULTILINE)
 # How far above a view's use its comment may sit: the statement's first
 # lines (a builder chain, an `if let` condition).
 COMMENT_REACH = 8
@@ -94,15 +111,25 @@ def scan() -> tuple[list[tuple[str, str, str, str]], list[str]]:
                     continue
                 if FORBIDDEN.search(line):
                     errors.append(f"{where}:{index + 1}: raw analysis accessor; read it through a view")
+                chained = GRID_CHAIN[0].search(line) and index and GRID_CHAIN[1].search(lines[index - 1])
+                if RAW_GRID.search(line) or chained:
+                    errors.append(
+                        f"{where}:{index + 1}: a pre-analysis' raw block grid; read its moments "
+                        "through PreAnalysis' accessors, its SADs and static flags through a view"
+                    )
                 if in_tests:
                     continue
+                if RECORD.search(line):
+                    errors.append(f"{where}:{index + 1}: a block record outside a test fixture")
                 for match in ACQUISITION.finditer(line):
-                    view = match["type"] or match["method"].capitalize()
+                    view = match["method"].capitalize()
                     question = comment_above(lines, index, view)
                     if question is None:
                         errors.append(f"{where}:{index + 1}: no `// {view}: <question>` comment above this reader")
                     else:
                         rows.add((f"{where.relative_to('crates')}:{function}", view, question))
+    if PUBLIC_GRID.search(GRID_OWNER.read_text()):
+        errors.append(f"{GRID_OWNER.relative_to(REPO)}: the block grid is public; readers go through accessors and views")
     return sorted(rows), errors
 
 

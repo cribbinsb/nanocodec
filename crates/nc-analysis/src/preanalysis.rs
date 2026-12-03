@@ -51,11 +51,35 @@ const STATIC_NOISE_MARGIN: f32 = 1.5;
 /// texture does not inflate it. Provisional.
 const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
 
+/// One 8x8 luma block's moments: what the input alone says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockMoments {
+    /// Sum of the block's samples.
+    pub sum: u16,
+    /// Sum of squared deviations from the mean (64 x the variance).
+    pub sum_sq_dev: u32,
+}
+
+// From the record in place: a loop over the frame's blocks then loads only
+// the moments it reads (by value it loaded and split the whole record).
+impl From<&BlockStats> for BlockMoments {
+    fn from(block: &BlockStats) -> Self {
+        Self {
+            sum: block.sum,
+            sum_sq_dev: block.sum_sq_dev,
+        }
+    }
+}
+
 /// Frame-level results of pre-analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreAnalysis {
-    /// Per-block statistics, on the 8x8 grid.
-    pub blocks: Grid<BlockStats>,
+    /// Per-block statistics, on the 8x8 grid. Private to the crate: a
+    /// block's record also holds its SAD against the reconstruction and its
+    /// static flag, which a reader takes only through a view (`views.rs`).
+    /// The input's own part is read through [`PreAnalysis::block_moments`]
+    /// and its siblings.
+    pub(crate) blocks: Grid<BlockStats>,
     /// `n · variance` of each whole 16x16 luma block, from its four `blocks`
     /// cells ([`macroblock_energy_row`]), on the 16x16 grid (a partial block
     /// at the right or bottom edge has none): what every H.264 leaf decision
@@ -86,6 +110,58 @@ pub struct PreAnalysis {
 }
 
 impl PreAnalysis {
+    /// Columns of the 8x8 block grid.
+    #[must_use]
+    pub fn cols(&self) -> usize {
+        self.blocks.cols()
+    }
+
+    /// Rows of the 8x8 block grid.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.blocks.rows()
+    }
+
+    /// Blocks of the 8x8 grid.
+    #[must_use]
+    pub fn block_count(&self) -> usize {
+        self.blocks.cells().len()
+    }
+
+    /// Every block's moments, in raster order: a reader's loop over the
+    /// frame zips it with its own per-block grids (no index, no bounds
+    /// check per block).
+    pub fn block_moments(&self) -> impl ExactSizeIterator<Item = BlockMoments> + Clone + '_ {
+        self.blocks.cells().iter().map(BlockMoments::from)
+    }
+
+    /// The moments of the blocks of block rows `rows`, in raster order.
+    ///
+    /// # Panics
+    ///
+    /// If `rows` reaches past the grid.
+    pub fn row_moments(
+        &self,
+        rows: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = BlockMoments> + Clone + '_ {
+        let cols = self.blocks.cols();
+        self.blocks.cells()[rows.start * cols..rows.end * cols]
+            .iter()
+            .map(BlockMoments::from)
+    }
+
+    /// Block `cell`'s (raster index) moments; `None` outside the grid.
+    #[must_use]
+    pub fn moments(&self, cell: usize) -> Option<BlockMoments> {
+        self.blocks.cells().get(cell).map(BlockMoments::from)
+    }
+
+    /// Block (`col`, `row`)'s moments; `None` outside the grid.
+    #[must_use]
+    pub fn moments_at(&self, col: isize, row: isize) -> Option<BlockMoments> {
+        self.blocks.try_get(col, row).map(BlockMoments::from)
+    }
+
     /// Block `cell`'s (raster index) zero-vector change as the scene has
     /// it, a luma 8x8 SAD ([`PreAnalysis::scene_sads`]): the source's own
     /// change (sensor noise on still content), which the noise estimates
@@ -199,11 +275,6 @@ impl PreAnalysis {
         let cells = self.blocks.cells();
         let total: u64 = cells.iter().map(|b| u64::from(b.sum_sq_dev)).sum();
         (total as f64 / (cells.len().max(1) * BLOCK * BLOCK) as f64) as f32
-    }
-
-    /// `per_block` summed over the frame's blocks.
-    pub fn frame_sum(&self, per_block: impl Fn(&BlockStats) -> f64) -> f64 {
-        self.blocks.cells().iter().map(per_block).sum()
     }
 
     /// `per_sad` of each block's change against the reference's source

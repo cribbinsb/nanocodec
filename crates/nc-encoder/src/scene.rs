@@ -59,11 +59,9 @@ impl FrameCosts {
         // cost of a cut test)?
         let inter_per_pixel = f64::from(analysis.scene().noisy_still_residual()?);
         let pre = analysis.pre();
-        let samples = BLOCK_SAMPLES * pre.blocks.cells().len() as f64;
+        let samples = BLOCK_SAMPLES * pre.block_count() as f64;
         let intra: f64 = pre
-            .blocks
-            .cells()
-            .iter()
+            .block_moments()
             .map(|b| MEAN_ABS_PER_RMS * (BLOCK_SAMPLES * f64::from(b.sum_sq_dev)).sqrt())
             .sum();
         Some(Self {

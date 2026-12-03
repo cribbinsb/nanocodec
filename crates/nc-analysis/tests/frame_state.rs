@@ -115,8 +115,8 @@ fn the_frame_after_a_resize_measures_its_scene_change() {
         for index in 0..6 {
             let analysis = analyze_against(&mut analyzer, &frame, Some(&reconstruction));
             let pre = analysis.pre();
-            let cells = pre.blocks.cells().len();
-            assert_eq!(pre.blocks.cols(), wide.0 / 8, "frame {index}");
+            let cells = pre.block_count();
+            assert_eq!(pre.cols(), wide.0 / 8, "frame {index}");
             assert!(pre.scene().change(cells - 1).is_some(), "frame {index}");
             assert!(analysis.motion().is_some(), "frame {index}");
             if still || index > 0 {
@@ -149,18 +149,14 @@ fn row_marks_tell_a_repeat_from_a_permutation_within_blocks() {
         refresh: SlotMask::NONE,
     };
     let same_marks = |next: &PreAnalysis, last: &PreAnalysis| {
-        let rows = 0..last.blocks.rows();
+        let rows = 0..last.rows();
         next.row_marks
             .as_ref()
             .zip(last.row_marks.as_ref())
             .is_some_and(|(next, last)| next.equal_over(last, rows))
     };
-    let same_statistics = |next: &PreAnalysis, last: &PreAnalysis| {
-        let (next, last) = (next.blocks.cells(), last.blocks.cells());
-        next.iter()
-            .zip(last)
-            .all(|(a, b)| (a.sum, a.sum_sq_dev) == (b.sum, b.sum_sq_dev))
-    };
+    let same_statistics =
+        |next: &PreAnalysis, last: &PreAnalysis| next.block_moments().eq(last.block_moments());
     for enabled in [false, true] {
         let mut analyzer = Analyzer::new(width, height, Dsp::new()).unwrap();
         analyzer.set_row_marks(enabled);

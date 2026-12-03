@@ -1080,9 +1080,10 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/aq.rs:apply_first_key_mc_refine` | Residual | is the motion field on the block grid (its size only)? |
 | `nc-encoder/src/aq.rs:apply_first_key_mc_refine` | Scene | how well does each block's own motion predict it? |
 | `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | does the frame have a reference at all? |
-| `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | how well does the reference predict the block in place? |
-| `nc-encoder/src/aq.rs:bit_weight` | Residual | what is left to code of the block at the zero vector? |
-| `nc-encoder/src/aq.rs:cell_activity` | Residual | what is left to code of the block at the zero vector? |
+| `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | how well does the reference predict each block in place? |
+| `nc-encoder/src/aq.rs:bit_weight_of` | Residual | what is left to code of the block at the zero vector? |
+| `nc-encoder/src/aq.rs:cells_to_code` | Residual | what is left to code of each block at the zero vector? |
+| `nc-encoder/src/decision.rs:is_static` | Scene | did none of the block's cells change beyond the noise? |
 | `nc-encoder/src/encoder/block_plan.rs:cadence_depth` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/block_plan.rs:plan_blocks` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
@@ -1125,7 +1126,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/labels.rs:superblock_record` | Residual | how did the search treat this superblock? |
 | `nc-encoder/src/layer_propagation.rs:new` | Scene | each block's own motion and what it leaves. The raw field, searched against the reconstruction, reads its coding error as motion and residual, still textured cells drifting a few samples with inflated SADs, which scattered the propagated reuse and its forecast. |
 | `nc-encoder/src/layer_propagation.rs:plan` | Residual | is the motion field on the block grid (its size only)? |
-| `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain the block's best match? |
+| `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain each block's best match? |
 | `nc-encoder/src/noise_skip.rs:read` | Scene | how much did the still block's source change (its noise)? |
 | `nc-encoder/src/partition_plan.rs:depth_removal_margin` | Residual | the superblock's search statistics. |
 | `nc-encoder/src/partition_plan.rs:limits` | Residual | the superblock's search statistics. |

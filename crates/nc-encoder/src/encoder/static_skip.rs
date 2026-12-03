@@ -773,7 +773,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// picture, for every cell of the node.
     fn worst_analysis_cell(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
         let pre = frame.pre.filter(|_| frame.on_reference)?;
-        let grid_columns = pre.blocks.cols();
+        let grid_columns = pre.cols();
         let (col0, row0) = (
             node.x >> PRE_ANALYSIS_BLOCK_LOG2,
             node.y >> PRE_ANALYSIS_BLOCK_LOG2,

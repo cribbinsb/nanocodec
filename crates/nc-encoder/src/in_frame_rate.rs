@@ -35,11 +35,9 @@
 //! (H.264 `mb_qp_delta`, HEVC/VVC `cu_qp_delta`, AV1/AV2 `delta_q`; VP9 codes
 //! it only on frames with segmentation on), so λ follows it.
 
-use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
 
-use nc_analysis::preanalysis::BlockStats;
-
-use crate::aq::{bits_weight, cell_activity};
+use crate::aq::{bits_weight, cell_activity, cells_to_code};
 use crate::params::RateParams;
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 
@@ -451,41 +449,40 @@ pub(crate) fn superblock_weights(
     key: bool,
 ) -> Vec<f64> {
     let units = columns * rows;
-    let Some(pre) = pre.filter(|p| p.blocks.cols() > 0) else {
+    let Some(pre) = pre.filter(|p| p.cols() > 0) else {
         return vec![1.; units];
     };
     let mut weights = vec![0.; units];
     let shift = superblock_log2.saturating_sub(CELL_LOG2);
-    let cells_per_unit = if columns == 1 {
-        pre.blocks.cols()
-    } else {
-        1 << shift
-    };
-    let activity = |cell| {
-        if key {
-            cell_activity_spatial(cell)
+    let cells_per_unit = if columns == 1 { pre.cols() } else { 1 << shift };
+    let mut cell_weights = cells_to_code(pre).map(|(moments, zero)| {
+        bits_weight(if key {
+            cell_activity_spatial(moments)
         } else {
-            cell_activity(cell)
-        }
-    };
-    for (cell_row, cells) in pre.blocks.cells().chunks(pre.blocks.cols()).enumerate() {
+            cell_activity(moments, zero)
+        })
+    });
+    for cell_row in 0..pre.rows() {
         let row = (cell_row >> shift).min(rows - 1);
         let units = &mut weights[row * columns..(row + 1) * columns];
-        for (unit, chunk) in units.iter_mut().zip(cells.chunks(cells_per_unit)) {
-            let sum: f32 = chunk
-                .iter()
-                .copied()
-                .map(|cell| bits_weight(activity(cell)))
-                .sum();
+        let mut row_weights = cell_weights.by_ref().take(pre.cols());
+        for unit in units.iter_mut() {
+            if row_weights.len() == 0 {
+                break;
+            }
+            let sum: f32 = row_weights.by_ref().take(cells_per_unit).sum();
             *unit += f64::from(sum);
         }
+        // Cells past the last unit count nowhere; the next row starts at
+        // its own first cell.
+        row_weights.for_each(drop);
     }
     weights
 }
 
 /// A key's cell activity: its spatial detail (a key has no reference).
-fn cell_activity_spatial(cell: BlockStats) -> f32 {
-    cell.sum_sq_dev as f32
+fn cell_activity_spatial(moments: BlockMoments) -> f32 {
+    moments.sum_sq_dev as f32
 }
 
 /// `weights` scaled to sum to 1 (equal shares when they sum to nothing).

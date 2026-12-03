@@ -251,7 +251,7 @@ impl FrameHold {
     /// quantizer step and the last key or high-quality frame's (sample
     /// units).
     pub fn repeats(&self, next: &PreAnalysis, last: &PreAnalysis, steps: (f64, f64)) -> bool {
-        let rows = 0..next.blocks.rows();
+        let rows = 0..next.rows();
         self.may_repeat(steps) && Self::rows_repeat(next, last, rows)
     }
 
@@ -268,16 +268,14 @@ impl FrameHold {
     /// pre-analysis as it is measured and stops at the first changed block
     /// (`Analyzer::pre_analyze_next_while`).
     pub fn rows_repeat(next: &PreAnalysis, last: &PreAnalysis, rows: Range<usize>) -> bool {
-        let cols = next.blocks.cols();
-        let span = rows.start * cols..rows.end * cols;
         // A picture of another shape repeats nothing, even one of the same
         // area.
-        let shape = |pre: &PreAnalysis| (pre.blocks.cols(), pre.blocks.rows());
+        let shape = |pre: &PreAnalysis| (pre.cols(), pre.rows());
         shape(last) == shape(next)
-            && next.blocks.cells()[span.clone()]
-                .iter()
-                .zip(&last.blocks.cells()[span])
-                .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
+            && next
+                .row_moments(rows.clone())
+                .zip(last.row_moments(rows.clone()))
+                .all(|(ours, theirs)| ours == theirs)
             && next
                 .row_marks
                 .as_ref()

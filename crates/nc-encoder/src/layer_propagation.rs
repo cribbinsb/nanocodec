@@ -193,12 +193,10 @@ impl LayerPropagation {
     /// Fold in the frame being planned and plan its offsets.
     pub fn plan(&mut self, frame: &LayerFrame<'_>) {
         self.offsets.clear();
-        let cols = frame.pre.blocks.cols();
+        let cols = frame.pre.cols();
         let intra: Vec<f32> = frame
             .pre
-            .blocks
-            .cells()
-            .iter()
+            .block_moments()
             .map(|b| intra_cost(b.sum_sq_dev))
             .collect();
         let motion = frame
