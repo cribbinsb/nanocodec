@@ -280,18 +280,14 @@ impl Av1Backend {
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
         let levels = &self.scratch.levels[0][..tx.coded_area()];
         let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
-            if self.params.coeff_rate_linear >= 0.5 {
-                self.cdfs.coeff.eob_linear_bits(tx, ctx, luma.eob)
-            } else {
-                self.cdfs.coeff.cost(
-                    tx,
-                    PlaneType::Luma,
-                    TypeSyntax::Inter,
-                    ctx,
-                    levels,
-                    luma.eob,
-                ) - self.cdfs.coeff.uncoded_bits(tx, ctx)
-            }
+            self.cdfs.coeff.cost(
+                tx,
+                PlaneType::Luma,
+                TypeSyntax::Inter,
+                ctx,
+                levels,
+                luma.eob,
+            ) - self.cdfs.coeff.uncoded_bits(tx, ctx)
         });
         let lambda = self.lambda();
         let area = (block.size() * block.size()) as f32;

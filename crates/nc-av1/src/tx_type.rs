@@ -110,20 +110,14 @@ impl std::ops::Deref for IntraLumaTypes {
 }
 
 /// The luma types an intra block of mode `mode` (its `YMode` symbol) may
-/// code at `tx`, in the encoder's order: its own choice first (`DCT_DCT`,
-/// or with `mode_default` the type `mode` implies), then the type the mode
-/// implies, then the rest. A single `DCT_DCT` above 16x16.
-pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> IntraLumaTypes {
+/// code at `tx`, in the encoder's order: `DCT_DCT` first, then the type the
+/// mode implies, then the rest. A single `DCT_DCT` above 16x16.
+pub(crate) fn intra_luma_types(tx: TxSize, mode: usize) -> IntraLumaTypes {
     if tx.square_up_log2() > MAX_TYPED_LOG2 {
         return IntraLumaTypes::one(Av1TxType::DctDct);
     }
     let implied = intra_mode_tx_type(mode);
-    let first = if mode_default {
-        implied
-    } else {
-        Av1TxType::DctDct
-    };
-    let mut types = IntraLumaTypes::one(first);
+    let mut types = IntraLumaTypes::one(Av1TxType::DctDct);
     for kind in std::iter::once(implied).chain(CODED_INTRA_TYPES) {
         if !types.contains(&kind) {
             types.push(kind);
@@ -137,25 +131,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_mode_lists_each_coded_type_once_with_its_choice_first() {
+    fn every_mode_lists_each_coded_type_once_with_dct_first() {
         for tx in [TxSize::TX_8X8, TxSize::TX_16X16] {
             for mode in 0..13 {
-                for mode_default in [false, true] {
-                    let types = intra_luma_types(tx, mode, mode_default);
-                    assert_eq!(types.len(), CODED_INTRA_TYPES.len());
-                    assert!(CODED_INTRA_TYPES.iter().all(|kind| types.contains(kind)));
-                    let first = if mode_default {
-                        intra_mode_tx_type(mode)
-                    } else {
-                        Av1TxType::DctDct
-                    };
-                    assert_eq!(types[0], first);
-                }
+                let types = intra_luma_types(tx, mode);
+                assert_eq!(types.len(), CODED_INTRA_TYPES.len());
+                assert!(CODED_INTRA_TYPES.iter().all(|kind| types.contains(kind)));
+                assert_eq!(types[0], Av1TxType::DctDct);
             }
         }
-        assert_eq!(
-            *intra_luma_types(TxSize::TX_32X32, 4, true),
-            [Av1TxType::DctDct]
-        );
+        assert_eq!(*intra_luma_types(TxSize::TX_32X32, 4), [Av1TxType::DctDct]);
     }
 }

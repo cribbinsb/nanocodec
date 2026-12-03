@@ -17,7 +17,7 @@ use crate::transform::{
 };
 use crate::tx_partition::TxSplit;
 use crate::{mds3, tx_partition};
-use nc_common::{Picture, PlaneIndex, PlaneView, Source};
+use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, WorkGate};
 
@@ -129,15 +129,6 @@ impl Av1Backend {
     /// transforms beat the block transform on the estimated cost (current
     /// CDF coefficient bits plus the distortion left after quantisation, as
     /// [`Self::residual_rd_cost`] estimates it) plus the split flag's bits.
-    /// The largest quarter's prediction error exceeds
-    /// `inter_tx_split_concentration` times the quarters' mean.
-    fn error_concentrated(&self, n: usize, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> bool {
-        let quarters = nc_encoder::quadrant_sse(&self.dsp, src, pred, n);
-        let total: u64 = quarters.iter().sum();
-        let largest = quarters.into_iter().max().unwrap_or(0);
-        largest as f64 * 4.0 > f64::from(self.params.inter_tx_split_concentration) * total as f64
-    }
-
     /// Past qindex 255 (`lambda_scale` > 1) rate control wants a coarser
     /// step than AV1 has, and `TX_64X64` is the size that cannot follow:
     /// its dequantiser divides by 4 against `TX_32X32`'s 2 (§7.12.3), so at
@@ -237,16 +228,6 @@ impl Av1Backend {
         if let Prediction::Inter { mv, .. } = prediction
             && self.pre_tx_skip_enabled()
             && self.skip_luma_before_transform(block, *mv, (sse, Some(stats)), &src, &pred)
-        {
-            return (TxSplit::NONE, Some(sse));
-        }
-        // Splitting pays where the error is concentrated in part of the
-        // block: quarter transforms code that part and leave the rest
-        // empty. With `inter_tx_split_concentration` > 0 only blocks whose
-        // largest quarter error exceeds that multiple of the quarters' mean
-        // get the trial transforms.
-        if self.params.inter_tx_split_concentration > 0.0
-            && !self.error_concentrated(n, &src, &pred)
         {
             return (TxSplit::NONE, Some(sse));
         }

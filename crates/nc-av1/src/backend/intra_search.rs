@@ -278,8 +278,8 @@ impl Av1Backend {
     }
 
     /// The luma transform type of key-frame intra block `block` predicted
-    /// with `luma`: the first of [`intra_luma_types`] (its own choice,
-    /// `av1.keyframe_mode_tx_type`). `DCT_DCT` outside key frames. With
+    /// with `luma`: the first of [`intra_luma_types`] (`DCT_DCT` first).
+    /// `DCT_DCT` outside key frames. With
     /// `av1.keyframe_tx_type_search` the types are ranked by estimated cost
     /// ([`Self::rank_key_tx_types`]), so the first is the estimate's best.
     pub(super) fn key_luma_tx_type(
@@ -294,8 +294,7 @@ impl Av1Backend {
         }
         let tx =
             TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
-        let mode_default = self.params.keyframe_mode_tx_type >= 0.5;
-        let mut types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
+        let mut types = intra_luma_types(tx, luma.mode.symbol());
         // The estimate is written for square transforms.
         if types.len() > 1 && tx.is_square() && self.params.keyframe_tx_type_search >= 0.5 {
             types = match self.scratch.key_tx_ranking {

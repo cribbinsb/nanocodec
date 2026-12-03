@@ -929,17 +929,6 @@ impl CoeffCdfs {
             + self.skip_rate_delta(tx, ctx)
     }
 
-    /// [`Self::eob_linear_bits`] as a whole block's bits: the all-zero
-    /// skip flag's rate, plus the linear estimate where `eob` is not 0.
-    pub fn linear_bits(&self, tx: TxSize, ctx: TxbContext, eob: usize) -> f32 {
-        let none = self.txb_skip[tx.context()][ctx.skip].bits(1);
-        if eob == 0 {
-            none
-        } else {
-            none + self.eob_linear_bits(tx, ctx, eob)
-        }
-    }
-
     /// Exact Q9 cost of the skip flag for an empty transform block.
     pub(crate) fn uncoded_bits(&mut self, tx: TxSize, ctx: TxbContext) -> f32 {
         let q9 = self.txb_skip[tx.context()][ctx.skip].cost_q9(1);

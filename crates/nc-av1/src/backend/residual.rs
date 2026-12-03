@@ -214,7 +214,6 @@ impl Av1Backend {
             PlaneType::Chroma
         };
         let ctx = TxbContext::derive(plane_type, true, &[], &[]);
-        let linear_below = self.params.key_linear_rate_eob_share * coded_area as f32;
         let bits = if rate == CoefficientRate::Modelled {
             let stats = LevelStats {
                 level_sum: levels.iter().map(|&l| u32::from(l.unsigned_abs())).sum(),
@@ -222,8 +221,6 @@ impl Av1Backend {
                 eob: eob as u32,
             };
             KEY_LEVEL_RATE.bits(u32::from(tx.log2()), stats)
-        } else if self.kind == FrameKind::Key && (eob as f32) < linear_below {
-            self.cdfs.coeff.linear_bits(tx, ctx, eob)
         } else {
             self.cdfs.coeff.cost(
                 tx,

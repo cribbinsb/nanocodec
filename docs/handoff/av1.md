@@ -1,5 +1,11 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+> Removed 2026-12-03 (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+> `av1.coeff_rate_linear`, `av1.inter_tx_split_concentration`, `av1.key_linear_rate_eob_share`,
+> `av1.keyframe_mode_tx_type`, `av1.loop_filter_sharpness` and
+> `av1.cdef_local_strong_variance_min` (with `cdef::picture_variance`). Mentions below and in
+> the other AV1 handoffs are history.
+
 ## Switchable interpolation filters (2026-12-01, toolsearch): built, off
 
 `av1.interp_switchable` (0 off, the default; 1 regular+smooth, 2 regular+smooth+sharp, 3

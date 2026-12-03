@@ -504,10 +504,6 @@ nc_encoder::param_group! {
         /// high quality; 0 keeps the QP model.
         cdef_uv_search_primary: 0.0, [0.0, 15.0],
             "on searched per-superblock CDEF frames, choose chroma among off, the QP model and this primary by sampled U+V error: 0 keeps the QP model; rounded",
-        /// 0 by default: the former 350 gate excluded clean, low-variance
-        /// content (bodycam_airport), exactly where the drift is worst.
-        cdef_local_strong_variance_min: 0.0, [0.0, 16384.0],
-            "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         /// Off by default: docs/analysis/av1-key-intra-2026-11-28.md.
@@ -533,12 +529,6 @@ nc_encoder::param_group! {
             "key-frame filter intra: 1 enables the tool in the sequence header and adds its five modes as SATD-ranked candidates on blocks up to 32x32 (AV1 §7.11.2.3)",
         keyframe_directions: 8.0, [1.0, 8.0],
             "key-frame directions predicted for the SATD ranking: the likeliest this many by gradient orientation (8: all allowed); rounded, lower is faster",
-        /// Off by default. libaom's `use_intra_default_tx_only` measured +3.0 %
-        /// J against its full type search and DCT-only +2.3 % (one frame,
-        /// all-intra cpu 3; docs/analysis/key-frame-rdo-2026-11-21.md
-        /// section 2): this is the zero-search end of the type axis.
-        keyframe_mode_tx_type: 0.0, [0.0, 1.0],
-            "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16",
         /// Off by default: measured in docs/analysis/key-frame-rdo-2026-11-21.md
         /// section 10.
         /// Off by default: built 2026-11-22, docs/analysis/key-frame-rdo-2026-11-21.md
@@ -699,8 +689,6 @@ nc_encoder::param_group! {
             "code a 64x64 inter block as four 32x32 transforms where rate control plans at least this multiple of the λ at qindex 255 (0 = never): a 64x64 transform cannot quantise coarser; lower splits earlier past the ceiling, fewer stale skipped patches at starved rates",
         inter_tx_split_energy: 0.25, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
-        inter_tx_split_concentration: 0.0, [0.0, 4.0],
-            "try the transform split only where the largest quarter's prediction error exceeds this multiple of the quarters' mean (0 tries every block): higher is faster",
         // Default 1 (was 0, rejected on VMAF v1 alone): J_real staged TRAIN
         // (18 clips, real-use CBR, PSNR-YUV / VMAF NEG / MS-SSIM BD) -6.8% /
         // -1.2% / -6.9%, quality -5.1%, 0/18 clips worse, no guard; VMAF v1
@@ -714,33 +702,11 @@ nc_encoder::param_group! {
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
             "multiplier on the pick-from-Q deblocking level: lower smooths block edges less (keeps more texture)",
-        loop_filter_sharpness: 0.0, [0.0, 7.0],
-            "deblocking sharpness (rounded): higher lowers the inner-edge limit, filtering textured edges less",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
         /// SVT M11+ sets `disable_cdf_update` on 7 of 8 real-time frames
         /// (`enc_mode_config.c`, `rtc` CDF control); a Fast preset applies it
         /// to non-base frames with `nonbase.av1.cdf_update = 0`.
-        /// SVT M11+ prices coefficients in mode decision with a linear
-        /// end-of-block model (`coeff_rate_est_lvl` 0); here it replaces the
-        /// live-CDF walk of the residual-drop check
-        /// (`drop_unprofitable_luma_residual`), the one P-frame decision
-        /// that walks the coefficient CDFs in the Fast preset.
-        coeff_rate_linear: 0.0, [0.0, 1.0],
-            "1 prices the P-frame residual-drop check's coefficients with SVT's linear end-of-block estimate instead of the live CDFs: faster, coarser rate",
-        /// SVT M11+ real time prices coefficients with the linear model on
-        /// every frame, intra frames included (`rate_est_level` 0,
-        /// `enc_mode_config.c`); its `coeff_rate_est_lvl` 2 does so only
-        /// below an end-of-block threshold, walking the coefficients of
-        /// denser blocks. Here the key frame's intra mode and partition RD
-        /// (`residual_rd_cost`), most of a key frame's planning
-        /// instructions, prices a transform block linearly when its end of
-        /// block is under this share of its coefficients. The linear model
-        /// ignores level magnitudes; pricing every key block with it
-        /// (share 1) lost 0.23 dB on a static clip's key at equal bytes and
-        /// failed the periodic key pulse in CBR (zen5 goal record).
-        key_linear_rate_eob_share: 0.0, [0.0, 1.0],
-            "key-frame intra and partition trials price a transform block's coefficients with SVT's linear end-of-block estimate when its end of block is below this share of its coefficients, walking the live CDFs above it (0: never, 1: every block short of a full one): higher makes key frames faster, with coarser rates on dense blocks",
         cdf_update: 1.0, [0.0, 1.0],
             "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
         /// Frame ids (`obu.rs`): off by default, so streams without loss
@@ -870,7 +836,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.partial_forward16_min_q",
     "av1.inter_tx_split",
     "av1.inter_tx_split_energy",
-    "av1.inter_tx_split_concentration",
     "av1.transform_rd_skip",
     "av1.transform_rd_skip_chroma",
     "av1.transform_rd_gain_scale",
@@ -878,7 +843,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.transform_rd_uv_max_noise_sigma",
     "av1.residual_rd_max_mv",
     "av1.near_count",
-    "av1.coeff_rate_linear",
     "av1.skip_bias_pct",
     "av1.skip_bias_energy",
     "av1.pre_tx_skip",

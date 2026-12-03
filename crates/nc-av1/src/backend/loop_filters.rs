@@ -304,7 +304,8 @@ impl Av1Backend {
         let level = (f32::from(fitted) * self.frame_params().loop_filter_level_scale).round();
         LoopFilterParams {
             level: [level.clamp(0.0, f32::from(loopfilter::MAX_LOOP_FILTER)) as u8; 4],
-            sharpness: self.frame_params().loop_filter_sharpness.round() as u8,
+            // loop_filter_sharpness (§5.9.11): the standard 0.
+            sharpness: 0,
         }
     }
 
@@ -427,15 +428,9 @@ impl Av1Backend {
         }
         let strong_enabled = self.frame_params().cdef_local_strong_luma >= 0.5;
         let noise_limit = self.frame_params().cdef_local_noise_full_search_sigma;
-        // A variance minimum of 0 or less admits every frame, so the
-        // picture variance (a pass over the source luma) is only
-        // measured when it can decide.
-        let variance_min = self.frame_params().cdef_local_strong_variance_min;
         let strong = strong_enabled
             && self.kind == FrameKind::Inter
-            && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-            && (variance_min <= 0.0
-                || cdef::picture_variance(&self.dsp, source) as f32 >= variance_min);
+            && (noise_limit <= 0.0 || self.noise_sigma < noise_limit);
         let candidate = if strong {
             self.strong_luma_candidate(luma_model)
         } else {
