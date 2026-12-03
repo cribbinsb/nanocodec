@@ -130,3 +130,21 @@ def test_a_stream_link_survives_its_file_moving(tmp_path):
     localscore.link_stream(box / "a.ivf", tmp_path / "a.ivf")
     (box / "a.ivf").rename(tmp_path / "moved.ivf")  # the series' merge at the run's end
     assert (tmp_path / "a.ivf").read_bytes() == b"stream"
+
+
+def test_the_json_index_is_imported_once_and_its_entries_kept(tmp_path):
+    """2026-12-03: the JSON index became SQLite; its entries are imported, not re-read."""
+    bench = tmp_path / "bench"
+    series = bench / "bp4-x-ours-c8i" / "series" / "c8i"
+    series.mkdir(parents=True)
+    rec = {"id": "f|c|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [1.0]}}
+    line = json.dumps(rec) + "\n"
+    (series / "scores.jsonl").write_text(line)
+    index = tmp_path / "index"
+    index.mkdir()
+    (index / "index.json").write_text(json.dumps(
+        {"seen": {str(series / "scores.jsonl"): len(line)},
+         "sha": {"aa": [str(series / "scores.jsonl"), 0, len(line)]}}))
+    known = localscore.refresh_index(index, bench)
+    assert known["aa"] == [str(series / "scores.jsonl"), 0, len(line)]
+    assert not (index / "index.json").exists()

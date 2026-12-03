@@ -587,36 +587,103 @@ def score_files(bench: Path) -> list[Path]:
     return sorted({p for pat in pats for p in bench.glob(pat)})
 
 
-def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
-    """sha256 -> [file, offset, length] of a full score record, updated from the bytes each
-    score file gained since the last refresh (under a lock: passes run side by side)."""
-    import fcntl
+#: The index's tables: each score file's bytes read so far, and where each stream's full score
+#: record is. SQLite, updated incrementally: until 2026-12-03 a 55 MiB JSON of 310,321 hashes
+#: was parsed (0.46 s), rewritten (0.19 s) and held under an exclusive lock on every refresh.
+INDEX_DB = "index.sqlite"
+INDEX_SCHEMA = ("CREATE TABLE IF NOT EXISTS seen (file TEXT PRIMARY KEY, offset INTEGER)",
+                "CREATE TABLE IF NOT EXISTS sha (sha TEXT PRIMARY KEY, file TEXT, "
+                "offset INTEGER, length INTEGER)",
+                "CREATE INDEX IF NOT EXISTS sha_file ON sha (file)")
+#: Seconds a refresh waits for another pass's refresh (writers take turns; readers never wait).
+INDEX_BUSY_S = 600
+
+
+class ScoreIndex:
+    """sha256 -> [file, offset, length] of a full score record (`refresh_index`), read from
+    the database on lookup."""
+
+    def __init__(self, db) -> None:
+        self.db = db
+
+    def get(self, sha: str, default=None):
+        row = self.db.execute("SELECT file, offset, length FROM sha WHERE sha = ?",
+                              (sha,)).fetchone()
+        return list(row) if row else default
+
+    def __getitem__(self, sha: str) -> list:
+        hit = self.get(sha)
+        if hit is None:
+            raise KeyError(sha)
+        return hit
+
+    def __contains__(self, sha: str) -> bool:
+        return self.get(sha) is not None
+
+
+def open_index(index_dir: Path):
+    import sqlite3
     index_dir.mkdir(parents=True, exist_ok=True)
-    with open(index_dir / "lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        path = index_dir / "index.json"
-        state = json.loads(path.read_text()) if path.exists() else {"seen": {}, "sha": {}}
-        files = score_files(bench)
-        gone = set(state["seen"]) - {str(f) for f in files}
-        if gone:  # a merged pass's directory, removed: its entries point nowhere
-            state["seen"] = {k: v for k, v in state["seen"].items() if k not in gone}
-            state["sha"] = {k: v for k, v in state["sha"].items() if v[0] not in gone}
+    db = sqlite3.connect(index_dir / INDEX_DB, timeout=INDEX_BUSY_S, isolation_level=None)
+    db.execute("PRAGMA journal_mode=WAL")
+    for statement in INDEX_SCHEMA:
+        db.execute(statement)
+    import_json_index(db, index_dir / LEGACY_INDEX)
+    return db
+
+
+#: The index before INDEX_DB (a JSON of {"seen": {file: offset}, "sha": {sha: [file, offset,
+#: length]}}): imported once, so the first refresh reads only the bytes since, not every score
+#: file again; then removed.
+LEGACY_INDEX = "index.json"
+
+
+def import_json_index(db, legacy: Path) -> None:
+    if not legacy.exists():
+        return
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if legacy.exists() and not db.execute("SELECT 1 FROM seen LIMIT 1").fetchone():
+            state = json.loads(legacy.read_text())
+            db.executemany("INSERT OR REPLACE INTO seen VALUES (?, ?)", state["seen"].items())
+            db.executemany("INSERT OR REPLACE INTO sha VALUES (?, ?, ?, ?)",
+                           ((sha, *hit) for sha, hit in state["sha"].items()))
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    legacy.unlink(missing_ok=True)
+
+
+def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
+    """The index, updated from the bytes each score file gained since the last refresh (one
+    write transaction: passes run side by side)."""
+    db = open_index(index_dir)
+    files = score_files(bench)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        seen = dict(db.execute("SELECT file, offset FROM seen"))
+        gone = set(seen) - {str(f) for f in files}
+        for name in gone:  # a merged pass's directory, removed: its entries point nowhere
+            db.execute("DELETE FROM seen WHERE file = ?", (name,))
+            db.execute("DELETE FROM sha WHERE file = ?", (name,))
         for f in files:
             try:
                 size = f.stat().st_size
             except FileNotFoundError:
                 continue  # removed since the glob
-            start = state["seen"].get(str(f), 0)
+            start = seen.get(str(f), 0)
             if size < start:
                 # rewritten (a pass directory reused by a later pass): its entries are stale
                 start = 0
-                state["sha"] = {k: v for k, v in state["sha"].items() if v[0] != str(f)}
+                db.execute("DELETE FROM sha WHERE file = ?", (str(f),))
+            if size == start:
+                continue
             # a series' own scores.jsonl is append-only, so an entry there is preferred over one
             # in a pass directory (2026-11-26: pass directories are reused, and stale entries
             # sent 8,372 already-scored streams back to the GPU)
             stable = f.name == "scores.jsonl" and f.parent.parent.name == "series"
-            if size == start:
-                continue
+            verb = "INSERT OR REPLACE" if stable else "INSERT OR IGNORE"
             with open(f, "rb") as fh:
                 fh.seek(start)
                 offset = start
@@ -628,14 +695,16 @@ def refresh_index(index_dir: Path, bench: Path) -> dict[str, list]:
                             sha = json.loads(raw)["stream_sha256"]
                         except (ValueError, KeyError):
                             sha = None
-                        if sha and (sha not in state["sha"] or stable):
-                            state["sha"][sha] = [str(f), offset, len(raw)]
+                        if sha:
+                            db.execute(f"{verb} INTO sha VALUES (?, ?, ?, ?)",
+                                       (sha, str(f), offset, len(raw)))
                     offset += len(raw)
-            state["seen"][str(f)] = offset
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state))
-        tmp.rename(path)
-        return state["sha"]
+            db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?)", (str(f), offset))
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    return ScoreIndex(db)
 
 
 def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
