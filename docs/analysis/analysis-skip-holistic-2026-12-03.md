@@ -245,11 +245,78 @@ more there (6.5, pending).
 
 ### 6.4 The owner's coarse-space walk: does the first window point the right way?
 
-Tool: `tools/dev/coarse_walk.py` (pending table: COARSE_TABLE).
+The owner's walk is in the coarse space: start with a small coarse window around the centre;
+when the minimum is on its edge, add the adjacent coarse block on that side, search it,
+repeat; then refine as usual. The question first: does the first window point the right way?
+
+Tool: `tools/dev/coarse_walk.py run` (whole pool, 162 clips, 1,134 oracle frames), table
+`python3 tools/dev/coarse_walk.py report ~/nanocodec-data/scratch/analysis-design/coarse2.json`.
+Coarse level = source downscaled twice by 2x2 rounded means against the reference frame's
+source at the same level (as the HME). Wide answer = the minimum over +-128d x +-64d luma.
+Outside = the wide minimum beats the first window's by more than max(2 %, 1 per sample).
+Ties go to the position nearest the window centre: the raster-order first minimum (what the
+encoder's scans keep) put a flat block's minimum in the top-left corner and faked left and
+top edge minima (per-side likelihood ratios L 15 against R 61 before the fix). Superblock
+level (64x64 = a 16x16 coarse block):
+
+| first window | geometric edge share | edge given outside | edge given inside | right of 4 (best baseline) | LR left / right | LR top / bottom | outside |
+|---|---|---|---|---|---|---|---|
+| 3x3 ring | 89 % | 93 % | 29 % | 72 % (38) | 6.6 / 6.4 | 7.1 / 7.5 | 7.5 % |
+| 9x3 | 74 % | 88 % | 20 % | 69 % (39) | 40 / 36 | 7.1 / 7.2 | 5.1 % |
+| 9x5 | 53 % | 76 % | 7.0 % | 63 % (37) | 38 / 35 | 20 / 18 | 3.7 % |
+| 13x5 | 49 % | 73 % | 6.5 % | 61 % (37) | 48 / 45 | 20 / 18 | 3.2 % |
+| 17x5 | 47 % | 73 % | 6.4 % | 63 % (40) | 60 / 56 | 20 / 18 | 3.0 % |
+| 17x7 | 37 % | 63 % | 3.6 % | 53 % (33) | 56 / 57 | 32 / 28 | 2.4 % |
+| today 33x9 | 27 % | 53 % | 2.4 % | 51 % (41) | 108 / 82 | 40 / 34 | 1.7 % |
+
+Baselines for right-of-4: uniform 25 %; "always the most common true side" 29-41 %; "the side
+a uniformly placed minimum indicates" 31-37 %. Rules: a corner is on both edges; right-of-4
+compares the dominant axis of the true overshoot (normalised by the half-size); the minimum's
+side has a dead zone of a third of the half-size per axis. LR = P(minimum on edge s | best
+outside on side s) / P(minimum on edge s | best inside).
+
+- The signal is real at small windows: 26-35 points over the best baseline (9x3 69 against
+  39); 9 points at 33x9. By distance, d1 lifts 30-35 points (9x3 81 against 46), d4 only
+  15-23 (58 against 35). By class (9x3): bodycam 79 %, pan 73, videocall 73, crowd 65,
+  static 61, lowlight 52, texture 40 (geometry 33: no signal).
+- Left/right edge minima are strong evidence at every window (LR 35-60); top/bottom edge
+  minima of a 3-row window are weak (LR 7, as a 3x3 ring), moderate at 5 rows (about 20) and
+  7 rows (about 30). For 9x3 only horizontal decisions are meaningful (the owner's
+  suspicion).
+- Rule E (extend before refining whenever the minimum is on an edge): precision 19 % (9x3),
+  29 % (9x5), 26 % (17x5), 30 % (17x7): NOT "always". Taller windows cut false alarms
+  (20 -> 7 -> 3.6 %) but also miss more outside bests (88 -> 76 -> 63 %). Extensions are
+  cheap (27 coarse positions a 9x3 tile), so the order is decided on the front (6.5).
+- Extensions, coarse positions a superblock (all superblocks) / coverage of the wide answer
+  (inside, or reached when outside) / led away (outside, walk stopped short):
+
+| scheme | positions | coverage | reached when outside | led away |
+|---|---|---|---|---|
+| 9x3 + symmetric tile walk | 34.7 | 97.7 % | 55 % | 34 % |
+| 9x3 + the owner's grow (rows at top/bottom, a 9-wide block at left/right) | 32.9 | 97.9 % | 60 % (d1 75, d4 44) | 29 % |
+| 9x5 + grow | 49.4 | 98.1 % | 49 % | 27 % |
+| 17x5 + walk | 93.6 | 98.4 % | 47 % | 26 % |
+| today 33x9 window | 297 | 98.3 % | | |
+| today 33x9 + walk | 308 | 98.9 % | 34 % | 19 % |
+
+  Growing rows adaptively is cheaper than starting at 5 rows at about the same coverage
+  (32.9 against 49.4 positions). Texture stays the failure case (reached about 16 %, led away
+  about 60 %).
+- 16x16 (4x4 coarse blocks): direction is barely above chance (right of 4 about 41 %): the
+  walk belongs to the superblock level.
 
 ### 6.5 Hierarchical variants and the upward family in the closed loop
 
-(pending: HIER_TABLE)
+`me_hier.py` emulates the hierarchical search per superblock (coarse window + optional walk,
+full-pel 8x3 around the coarse vector, each 16x16 keeps its best; half level charged, not
+credited; neighbour-superblock predictors, quadrants and mixed motion not modelled: on
+pan_jaad_0117 the emulated 33x9 is +3.3 % analysis J against the recorded today, so the
+variants are compared with each other). Variants: today's 33x9 with raster ties and with
+centre ties; 9x3, 9x5, 17x5 + tile walk; 9x3 + grow; each alone and as the last rung of vf,
+med-walk and slow-walk; and an oracle selector (per block the variant with the lowest J, at
+its cost). Runtime about 6 s a frame (one GPU job, one host thread): it runs on the 44-clip
+stratified subset (22 fitted, 22 held out, every class; `subset.txt`), about 2 h.
+(pending: results)
 
 ### 6.6 Block sizes
 
@@ -262,3 +329,34 @@ children's vectors at the larger size against the oracle at that size (`report`,
 Of today's complex blocks 94.4 % miss the oracle in SAD but 76.8 % in bit-priced J: 21 % of
 complex blocks (12 % of all) are the exhaustive search fitting noise, not misses. Static
 blocks: 2.6 % SAD misses, 12.5 % J misses (today picks noise vectors that cost bits).
+
+## 7. Calibration: analysis J against the benchmark's dJ
+
+Pair: main against main with `analysis.hme_range_x=4 analysis.hme_range_y=1
+analysis.window_half_width=1 analysis.mixed_motion=0 analysis.quadrant_min_sad_per_pixel=0`,
+H.264 medium. Benchmark: whole-pool real encodes (171 clips, 150 frames), dJ +3.25 %
+[+2.51, +3.98]. Offline: `tools/dev/me_calibrate.py` on the dataset's `records/` (base) and
+`records-narrow/` (arm), each against its own reconstruction, 162 clips, 30 frames.
+
+| group | clips | analysis dJ | benchmark dJ | factor | Pearson r (per clip) |
+|---|---|---|---|---|---|
+| pooled | 162 | +3.17 % | +3.29 % | 1.04 | 0.79 |
+| bodycam | 11 | +23.69 | +14.50 | 0.61 | 0.89 |
+| crowd | 29 | +4.25 | +3.10 | 0.73 | 0.62 |
+| videocall | 30 | +1.87 | +1.88 | 1.01 | 0.67 |
+| pan | 29 | +1.53 | +2.94 | 1.92 | 0.59 |
+| texture | 7 | +3.59 | +2.28 | 0.64 | 0.35 |
+| drone | 5 | +1.79 | +7.40 | 4.13 | 0.60 |
+| lowlight | 19 | +0.82 | +2.43 | 2.95 | -0.11 |
+| static | 32 | -0.66 | +1.35 | n/a | -0.01 |
+
+- Pooled, one point of analysis J is about one point of benchmark dJ (factor 1.04, r 0.79):
+  the offline front reads roughly in benchmark terms. Per class it does not: bodycam and
+  crowd convert at 0.6-0.7, pan at 1.9; static and lowlight show a benchmark loss the
+  analysis J does not see.
+- Not clean: the base records are a5377117b while the pool_ab base is main 4607a5a09 (the
+  arm records are 4607a5a09), so the analysis dJ also carries main's own changes since
+  a5377117b; static and lowlight, where the narrowed search should change little, are where
+  that shows. Fix: one `mv_range.py record` of plain main 4607a5a09 (`records-main/`,
+  `recon-main/`). The 150-frame benchmark against 30-frame records is a second difference.
+- dCPU of the pair is owed; it checks the 38 Ir a position estimate.
