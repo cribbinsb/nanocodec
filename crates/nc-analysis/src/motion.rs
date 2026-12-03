@@ -78,8 +78,6 @@ const BLOCKS_PER_SB: usize = SB / BLOCK;
 /// Level samples of an 8x8 block: what a scene SAD sums over
 /// (`scene_change.rs`).
 const LEVEL_SAMPLES: usize = crate::scene_change::LEVEL_SAMPLES as usize;
-/// 8x8 blocks of a 16x16 cell.
-const BLOCKS_PER_16: usize = 4;
 /// `SB` as a power of two.
 pub(crate) const SB_LOG2: u8 = 6;
 const _: () = assert!(1 << SB_LOG2 == SB);
@@ -629,6 +627,29 @@ impl<'a> Level<'a> {
         inside.then_some((px, py))
     }
 
+    /// The picture's size at this level (the reference without its border).
+    fn visible_size(&self) -> (usize, usize) {
+        let (bx, by) = (self.border.0 as usize, self.border.1 as usize);
+        (
+            self.reference.width() - 2 * bx,
+            self.reference.height() - 2 * by,
+        )
+    }
+
+    /// [`Self::region_position`] of a region that lies inside the picture,
+    /// reading no border sample.
+    fn picture_position(
+        &self,
+        (x, y): (isize, isize),
+        width: usize,
+        height: usize,
+    ) -> Option<(usize, usize)> {
+        let (visible_width, visible_height) = self.visible_size();
+        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+        let inside = x + width <= visible_width && y + height <= visible_height;
+        inside.then(|| (x + self.border.0 as usize, y + self.border.1 as usize))
+    }
+
     /// [`Self::position`] of the SB-square block at visible (`x`, `y`)
     /// displaced by `mv`, if that block lies inside the padded reference.
     fn sb_position(&self, x: isize, y: isize, mv: Mv) -> Option<(usize, usize)> {
@@ -645,8 +666,8 @@ impl<'a> Level<'a> {
     /// rarely reach that far.
     fn gathered(&self, (x, y): (isize, isize), width: usize, out: &mut [u8]) {
         let (bx, by) = self.border;
-        let visible_width = self.reference.width() as isize - 2 * bx;
-        let visible_height = self.reference.height() as isize - 2 * by;
+        let (visible_width, visible_height) = self.visible_size();
+        let (visible_width, visible_height) = (visible_width as isize, visible_height as isize);
         // Every row clamps its columns alike: `left` copies of the first
         // visible sample, `middle` samples copied as they are, then copies of
         // the last one (a copy and two fills instead of a clamp per sample).
@@ -917,7 +938,28 @@ impl SbSearchContext<'_, '_> {
         let largest = |sads: &[u16]| u32::from(sads.iter().copied().max().unwrap_or(0));
         match cell {
             GateCell::Superblock => per_sample(grid.0.sad(AT_64), BLOCKS_PER_SB * BLOCKS_PER_SB),
-            GateCell::Block16 => per_sample(largest(&grid.0.small[AT_16..AT_32]), BLOCKS_PER_16),
+            GateCell::Block16 => {
+                // A 16x16 cell across the picture's edge (the last block
+                // row of 1080p) sums only its 8x8 blocks inside: per level
+                // sample of those, as the SB's average counts its blocks
+                // inside, not of all four (half the change per sample).
+                let visible = self.visible();
+                let cells = grid.0.small[AT_16..AT_32].iter().enumerate();
+                cells
+                    .map(|(i, &sad)| {
+                        let (c, r) = (2 * (i % 4), 2 * (i / 4));
+                        let inside = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
+                            .iter()
+                            .filter(|&&(c, r)| visible[r * BLOCKS_PER_SB + c] != 0)
+                            .count();
+                        if inside == 0 {
+                            0.0
+                        } else {
+                            per_sample(u32::from(sad), inside)
+                        }
+                    })
+                    .fold(0.0, f32::max)
+            }
             GateCell::Block8 => per_sample(largest(&grid.0.small[..AT_16]), 1),
             GateCell::Noise => {
                 let blocks = &self.inputs.pre.blocks;
@@ -1093,14 +1135,14 @@ impl SbSearchContext<'_, '_> {
         let centre_only = window_exit > 0.0 && {
             let start = centre.clamped(FINE_LIMIT);
             self.evaluate(src, start, &visible, &mut best);
-            let samples = visible.iter().filter(|&&v| v != 0).count() * LEVEL_SAMPLES;
             // The centre is judged by how well it matches the scene
-            // (`scene_match.rs`), a level SAD, never by the search's SAD,
-            // which also holds the reference's coding error. Where the
-            // scene has no match (an odd vector) the SB is not exempted:
-            // its window is searched.
+            // (`scene_match.rs`), a level SAD per level sample of the SB's
+            // part inside the picture, never by the search's SAD, which
+            // also holds the reference's coding error. Where the scene has
+            // no match (an odd vector) the SB is not exempted: its window
+            // is searched.
             let half = (self.sb_col * HALF_BLOCK, self.sb_row * HALF_BLOCK);
-            self.scene_match_under((half, HALF_BLOCK), start, window_exit, samples)
+            self.scene_match_under((half, HALF_BLOCK), start, window_exit)
         };
         if !centre_only {
             // The early exit's centre is already measured.

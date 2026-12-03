@@ -38,8 +38,6 @@ use crate::mv::Mv;
 const QUADRANT: usize = SB / 2;
 /// Quadrant edge at half resolution: the scan kernel's block.
 const HALF_QUADRANT: usize = QUADRANT / 2;
-/// Level samples of a quadrant: what its scene match sums over.
-const LEVEL_SAMPLES: usize = HALF_QUADRANT * HALF_QUADRANT;
 /// Half-resolution window: x in -8..=7, y in -4..=4 half samples around the
 /// SB's centre (±16 and ±8 luma): the vertical reach the full-pel window
 /// lacks, and the horizontal reach of its ±4 doubled.
@@ -88,7 +86,7 @@ impl SbSearchContext<'_, '_> {
             // SAD against the reconstruction.
             let found = best.block(AT_32 + q).mv;
             let level = ((x / 2, y / 2), HALF_QUADRANT);
-            if !inside || self.scene_match_under(level, found, min_per_sample, LEVEL_SAMPLES) {
+            if !inside || self.scene_match_under(level, found, min_per_sample) {
                 continue;
             }
             let mv = self

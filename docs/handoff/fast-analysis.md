@@ -1436,6 +1436,42 @@ search vector moved at most one sample is planned without smaller splits.
   class +4.2 %), all WORSE. AV1 Faster and AV2 Faster were not run (same
   mechanism, three of three worse). The code was removed (3ab85c355).
 
+## Picture-edge normalisation of the scene limits (fixed 2026-12-03)
+
+An external review found two defects at picture edges in the scene match
+(`motion/scene_match.rs`), both confirmed by unit tests that failed on
+f4eff38a2:
+
+- **The window exit overcounted a partial SB's error.** Its limit counted
+  the SB's level samples inside the picture, but the SAD summed the whole
+  32x32 half-level block, border copies included: the last SB row of 720p
+  (8 of 32 level rows inside) read 4x the residual per sample (uniform
+  residual 2: SAD 2048 over 256 samples), so it searched its full window
+  where an inside SB with the same residual exits. Now the SAD sums only
+  the samples inside and the limit counts the same samples.
+- **The match read the half level's border without HME level 1.** That
+  border is extended only with `analysis.hme_level1` on, but the exit
+  compared even vectors crossing the edge against it regardless (poisoned
+  borders 0 vs 255 at (-8, 0): 75538 vs 83378). Now the reference is read
+  from the picture only, gathered (clamped) where the block reaches past
+  it. No shipped preset sets `hme_level1` to 0, so this bit only `--param`
+  and tuning runs.
+
+Same pattern checked in the neighbours: the 16x16 zero-vector gate cell
+(`GateCell::Block16`, `analysis.zero_gate_cell` 32: AV1 and AV2 fast and
+faster) divided a cell across the edge (1080p's last block row) by all
+four 8x8 blocks, reading half its change; it now divides by its blocks
+inside. Sound already: the SB-average gates (visible blocks), the 8x8 and
+noise cells, the quadrant entry (whole quadrants only, and off without
+level 1), scene SADs (partial 4x4s scaled to 16), and the HME SADs (a ratio
+of two SADs over the same block, no per-sample limit).
+
+Streams: 387/387 identical in `preset_identity` (720p, 45 frames); the
+window exit is live only at H.264, HEVC and VVC medium (the other rungs pin
+its shifts to 0). Local stage-1 screens (draw 2026-12-03, 16 clips): H.264
+medium dJ +0.04 %, CPU +0.17 %, score +0.08 [-0.09, +0.26]; HEVC medium
+dJ +0.01 %, CPU +0.08 %, score +0.02 [-0.02, +0.06]. Neutral; landed as a correctness fix.
+
 ## Every codec and preset
 
 Jetson cycles (mean of four clips) / x86 instructions per lever and rung,

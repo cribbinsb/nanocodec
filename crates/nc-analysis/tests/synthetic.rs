@@ -325,6 +325,31 @@ fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
     }
 }
 
+#[test]
+fn a_16x16_cell_across_the_bottom_edge_is_judged_on_its_blocks_inside() {
+    // 360 rows: the last SB row holds 5 block rows, so its third row of
+    // 16x16 cells has one block row inside. Only that row (y 352..360)
+    // brightens by 6: its cells change 6 per level sample, and the cell
+    // gate must read 6 there, not 3 (on f4eff38a2 it divided the block
+    // row's change by all four blocks of the cell).
+    const CHANGE: f64 = 6.0;
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x, y) + if y >= 352.0 { CHANGE } else { 0.0 });
+    let mut analyzer = chain(1);
+    let mut search = SearchConfig::default();
+    search.gates.cell = GateCell::Block16;
+    // Every SB is judged by its cells (an SB's average past this is not).
+    search.gates.skip_hme_per_sample = 7.5;
+    analyzer.analyzer_mut().set_search_config(search);
+    analyzer.analyze(&first).unwrap();
+    let analysis = analyzer.analyze(&second).unwrap().clone();
+    let superblocks = analysis.motion().unwrap().residual().superblocks().unwrap();
+    for col in 0..WIDTH / 64 {
+        let gated = superblocks.get(col, HEIGHT / 64).gated_per_sample;
+        assert!((gated - CHANGE as f32).abs() < 0.01, "SB {col}: {gated}");
+    }
+}
+
 /// A key frame's refresh names every slot; later refreshes of one slot
 /// still find a free pyramid.
 #[test]
