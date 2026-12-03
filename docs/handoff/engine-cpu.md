@@ -571,7 +571,7 @@ do not add up to the frame.
 What exists only for later frames, or that a disposable frame should not pay:
 
 - **In-loop filters on AV1, AV2 (and VP9): the largest, 5-17 % of a T1 frame; stream-changing
-  as things stand.** The benchmark's timed encodes ask for no reconstruction (no `--recon`,
+  as things stand (the switch for it landed 2026-12-03, below).** The benchmark's timed encodes ask for no reconstruction (no `--recon`,
   `--display-recon`, `--layer-md5`, `--sse-log`: `nceval.fairness` command, read), so nothing
   displays the encoder's copy of a disposable frame, and H.264 already leaves its deblocking to
   decoders (`signals_unseen_filters`). AV1, AV2 and VP9 still filter, for one reason (found
@@ -584,7 +584,7 @@ What exists only for later frames, or that a disposable frame should not pay:
   Two more facts in the AV1 profile: its deblocking is already off on these frames
   (`nonbase.av1.loop_filter = 0`), and its T1 frames run the per-superblock CDEF luma search
   (`add_luma_gains` executes on them, by-line profile) although the preset searches every
-  fourth frame. Likely cause (read, not verified by a test): the search re-runs whenever the
+  fourth frame. Cause (measured 2026-12-03, "The switch and AV1's CDEF memory" below): the search re-runs whenever the
   luma candidate differs from the previous frame's (`previous_candidate`,
   `loop_filters.rs`), that memory is per stream, not per layer, and with layers the previous
   frame is the other layer at another quantizer.
@@ -620,39 +620,91 @@ What exists only for later frames, or that a disposable frame should not pay:
   Only H.264 forms skip runs. The copy (now inlined into `code_picture`, whose self cost
   rose by 0.61 M) is still about 0.6 M a frame on the static clip.
 
-### Built, exact, not landed: unseen pictures in AV1 (branch `disposable-unseen-filters`)
+### Landed 2026-12-03: one mechanism for pictures nothing reads (`PictureUse`, exact)
 
-92bc9a7fe: the engine tells the backend who reads the finished picture
-(`PictureUse`, `CodecBackend::set_picture_use`; `reads_finished_picture` split from
-`reads_frame_reconstruction`, since partition trials read blocks before any filter reaches
-them, so `NODE_TRIALS` no longer makes every non-H.264 picture "read"), and AV1 leaves an
-unseen picture's CDEF to decoders: no band where the strengths are reused, luma only where
-the luma search measures it. preset_identity 387/387 against main on its first version (it
-then never engages at a shipped preset); the final version's streams were identical in the
-four `frame_cost` runs and it has had no identity run with the path engaged. It saves nothing
-at any shipped preset (frame_cost AV1 veryfast T1 +0.05 % / -0.00 %), because the chroma error
-ratio above counts as a reader; it is the base of the first candidate below, and is dead
-code without it, so it is not landed. The same for VP9 (whole loop filter) and AV2 (CDEF
-application after the probe) was written and measured at 0.0 % for the same reason; that
-patch is not kept on the branch.
+ec9ead0da. The engine tells each backend who reads the frame once it is finished, and the
+backend answers what its in-loop filters do in the encoder
+(`CodecBackend::set_picture_use(PictureUse { read, feeds_later_frames }) -> FilterWork`,
+`row_filter.rs`, `encoder/unseen.rs`). It replaces H.264's `signals_unseen_filters`: one hook.
 
-### Candidates for the coordinator (fast loop, 12 DEV clips, CPU = instructions; ranking only)
+- **`read` false** (no slot keeps the frame, the caller reads no reconstruction, the engine
+  measures nothing of it): the backend keeps every filter syntax element and leaves the
+  sample work to decoders. H.264 and VP9 answer `SignalledOnly` and run no filter (their
+  levels are in the slice / frame header before a block is coded). AV1 leaves a CDEF whose
+  strengths are reused to decoders and never filters chroma (`frame_filter_work`,
+  `cdef_planes`); a frame that searches its luma strengths still filters luma, because the
+  search measures it. AV2 leaves out the CDEF application after its strength probe (the
+  probe reads trial filterings of the deblocked picture, never the filtered one), and the
+  deblocking too where neither CDEF nor CCSO chooses on deblocked samples.
+- **`feeds_later_frames` false** (a frame no later frame references, with
+  `chroma.feedback_disposable` 0): no backend measures the luma/chroma error ratio on it;
+  the next frame keeps the last kept frame's. One engine switch for AV1's policy feedback
+  and chroma trim, AV2's `chroma_weight_adapt` / `chroma_delta_gap_slope` and VP9's
+  `chroma_delta_gap_slope`. It follows from the frame's references alone, so the stream
+  never depends on who reads the reconstruction. Default 1: streams unchanged.
+- **Why the stream stays conformant:** a decoder filters from the syntax, and the syntax of
+  an unread frame is written exactly as on a read one; only the encoder's own copy of that
+  picture stops being what a decoder outputs, and nothing reads that copy. Proof:
+  `preset_identity` against main 387/387 at the defaults; with the switch at 0, streams
+  identical whether or not the caller reads the reconstruction (`--new-recon-read`,
+  387/387); `landing_conformance.py --param chroma.feedback_disposable=0` 605/605 streams
+  bit-exact in every decoder (av1, av2, vp9, h264).
+- **Which presets the switch changes** (`preset_identity --new-param`): AV1 veryfast and
+  faster, AV2 faster and fast, nothing else (VP9's layered files are the spatial ones, which
+  pin its ratio slope 0).
+- **HEVC and VVC** measure no ratio and take `PictureUse` no further: their SAO / ALF
+  choices measure deblocked samples. An unread HEVC T1 picture still deblocks (2.3 M of a
+  23.2 M static T1 frame, `set_piece` + `deblock_ctb_row` + `runs::luma` + SAO, about 10 %);
+  with SAO off on the frame the deblocking could be left to decoders through the same hook.
+  Not built: no layered HEVC or VVC preset ships.
+
+### The switch and AV1's CDEF memory, measured
+
+**AV1's CDEF luma search ran on nearly every frame of a layered stream** (the previous
+agent's reading, now measured). A change of luma candidate restarts the per-superblock
+search; the candidate follows the frame quantizer; the layers' quantizers differ by the
+ladder's offsets; the memory was one per stream. `frame_cost`, AV1 veryfast, forced L1T2,
+`quick:crowd_mot17_09` 40 frames 800 kbps, base against `av1.cdef_candidate_per_layer=1`
+(the memory per temporal layer; landed off, exact at 0): the search's `BandCdef::filter_band`
+self cost on T1 frames 184 K -> 17 K Ir a frame (searched on about 18 of 20 T1 frames, then
+2). While the chroma ratio is still measured the frame is filtered anyway (T1 -0.77 %, T0
+-0.81 %); with `chroma.feedback_disposable=0` beside it a T1 frame goes 28.40 -> 25.73 M
+(-9.4 %; `cdef::block::<8>` 1.68 -> 0.16 M, `find_dir` 0.39 -> 0.04 M), T0 -0.75 %. It
+changes streams (fewer searches). AV2 probes its CDEF strength on every frame with no such
+memory; HEVC and VVC keep their SAO / ALF statistics per frame (`sao_search`, `alf_search`
+commit per frame, usage gates per unit): the pattern "restart on a change against the
+previous frame of another layer" exists in AV1 only.
+
+Fast loop (12 DEV clips, CPU = instructions, ranking only):
 
 | rung | lever | dJ | instructions | score |
 |---|---|--:|--:|--:|
-| av1 veryfast | `chroma.feedback_disposable=0` (6915a328b on `disposable-unseen-filters`): disposable frames do not measure the error ratio, so their CDEF is left to decoders | +0.01 % | -2.03 % | -1.15 [-1.80, -0.55] BETTER |
-| av1 faster | the same | +0.07 % | -0.60 % | -0.18 [-0.41, +0.00] BETTER |
-| av1 veryfast | `nonbase.decision.subpel_half_only=1` | -0.02 % | -0.03 % | -0.04 [-0.12, +0.03] flat |
-| av1 veryfast | `nonbase.analysis.window_half_width=1` | +1.32 % | -2.16 % | +0.09 [-0.55, +0.67] worse |
-| av1 veryfast | `nonbase.decision.intra_gate_variance=1024` | +0.48 % | +0.08 % | +0.53 [+0.07, +1.01] worse |
-| av2 faster | `nonbase.analysis.window_half_width=1` | +1.18 % | -1.80 % | +0.88 [+0.44, +1.27] worse |
-| av2 faster | `nonbase.decision.intra_gate_variance=1024` | +1.20 % | -0.13 % | +1.18 [+0.34, +2.10] worse |
+| av1 veryfast | `chroma.feedback_disposable=0` | +0.01 % | -2.03 % | -1.15 [-1.80, -0.55] |
+| av1 veryfast | the switch and `av1.cdef_candidate_per_layer=1` | +0.40 % | -3.12 % | -1.39 [-2.41, -0.60] |
+| av1 veryfast | `av1.cdef_candidate_per_layer=1` alone | +0.33 % | -0.47 % | +0.06 [-0.07, +0.20] |
+| av1 faster | `chroma.feedback_disposable=0` | +0.07 % | -0.60 % | -0.18 [-0.41, +0.00] |
+| av1 faster | the switch and the per-layer memory | +0.28 % | -0.92 % | -0.11 [-0.32, +0.06] |
+| av1 faster | the per-layer memory alone | +0.24 % | -0.11 % | +0.19 [+0.03, +0.40] |
+| av2 faster | `chroma.feedback_disposable=0` | +0.06 % | -0.48 % | -0.02 [-0.22, +0.16] |
+| av2 fast | the same | +0.05 % | -0.45 % | -0.04 [-0.18, +0.12] |
 
-Next for the first row: the same switch for AV2's and VP9's own ratio parameters (their
-`chroma.policy` is 0, so the engine switch does not reach them yet; AV2 T1 filters are
-12-15 %, VP9's 21 % in the absolute profile), then a CDEF memory per layer in AV1 so that
-layered frames stop searching every frame. H.264's levers of this kind are already in its
-presets or rejected in the ledger (cheaper HME, parabola sub-pel, skip admission).
+AV2 is marginal (its presets gate layering, so few frames are disposable, and its probe and
+deblocking still run): left off, not screened (coordinator, 2026-12-03).
+
+Local screens (`nceval.quick --local`, draw 2026-12-03, 63 clips, on 534f8b0c9; the PC was
+at load 31 with other agents' fast loops and mine, and both CPU checks say so):
+
+| rung | lever | dJ | dCPU (time) | score | verdict |
+|---|---|--:|--:|--:|---|
+| av1 veryfast | the switch and `av1.cdef_candidate_per_layer=1` | +0.34 % | -1.79 % | -0.69 [-1.18, -0.18]; mean -0.66, upper bound -0.22 | NO VERDICT (paid screen required): the 6-pair check timed -0.34 % against instructions -2.99 %, a gap of 2.65 points over the 2 allowed. One clip to look at: `vc1k_android_indoor_slowmotion_darklight` dJ +8.8 % |
+| av1 faster | the switch | -0.01 % | -0.03 % | -0.02 [-0.47, +0.44]; mean +0.02, upper bound +0.42 | does not improve (and NO VERDICT: check timed +5.33 % against instructions -0.50 %, disturbed) |
+
+Nothing is switched on in a preset. AV1 veryfast meets the rule on the timed figures but has
+no verdict; it needs the same arm again on a quiet PC (or the paid screen), and a look at the
+flagged clip:
+`python3 -m nceval.quick --local --codec av1 --commit main --arm
+veryfast:chroma.feedback_disposable=0,av1.cdef_candidate_per_layer=1`. AV1 faster stays off
+(monotone: a CPU-saving lever on from the fast end to veryfast only).
 
 ### Should HEVC faster, VP9 veryfast and VVC faster run gated layers? No (measured)
 
@@ -782,3 +834,122 @@ Reviewed and left: the per-superblock set-up in `picture_coding.rs` is inside
 included); the per-leaf `[Mv::ZERO; MAX_SUB_BLOCKS]` in `inter_leaf.rs` is 256 bytes on H.264
 leaves with `partition_search` only; no function of `layer_propagation.rs` appears in
 these T1 profiles.
+The quality loss is the larger term in all three. Why: next section.
+
+### Why layers lose outside H.264 (measured 2026-12-03)
+
+Method: `tools/dev/frame_cost.py run --labels` (extended for this: per frame and per class
+the quantizer, bytes, luma error of the encoder's reconstruction and the skip / copy / intra
+shares; `report --frames`), one static clip (`pool:pool_vidyo1`) and one moving clip
+(`quick:crowd_mot17_09`), 800 kbps, 60 frames, the same binary, forced `layers.count=2
+layers.adaptive=0` against the flat arm without QP cadence (`layers.count=1
+rate.cadence_period=1 rate.cadence_startup_period=0`); and the fast loop (12 DEV clips) of
+the same pair and of forced L1T2 against the shipped flat arm.
+
+Per layer (flat = the flat arm's inter frames; Ir per frame; error = luma MSE, a diagnostic):
+
+| codec@preset, clip | flat QP / bytes / MSE / Ir | T0 QP / bytes / MSE / Ir (vs flat) | T1 QP / bytes / MSE / Ir (of a flat frame) | whole: MSE / bytes / Ir |
+|---|---|---|---|---|
+| h264@faster static | 28.5 / 3395 / 5.43 / 41.7 M | 27.3 / 6357 / 4.72 / 49.6 M (+19 %) | 33.8 / 720 / 5.98 / 19.8 M (0.47) | -1.3 % / +2.5 % / -16.2 % |
+| h264@faster moving | 44.0 / 3329 / 72.3 / 43.4 M | 42.6 / 5454 / 61.1 / 51.4 M (+19 %) | 47.9 / 1325 / 95.4 / 27.5 M (0.63) | +8.7 % / +0.7 % / -8.8 % |
+| hevc@faster static | 28.2 / 3389 / 4.75 / 43.6 M | 27.6 / 6114 / 4.37 / 58.4 M (+34 %) | 33.8 / 777 / 5.36 / 23.2 M (0.53) | +2.6 % / +0.3 % / -6.8 % |
+| hevc@faster moving | 42.6 / 3307 / 59.0 / 50.0 M | 41.7 / 5447 / 51.4 / 66.9 M (+34 %) | 47.3 / 1193 / 72.3 / 31.6 M (0.63) | +5.2 % / -0.6 % / -1.9 % |
+| vp9@veryfast static | 113.9 / 3121 / 6.60 / 44.0 M | 111.5 / 5563 / 5.81 / 51.5 M (+17 %) | 154.4 / 864 / 6.71 / 27.3 M (0.62) | -5.1 % / +1.3 % / -10.0 % |
+| vp9@veryfast moving | 208.1 / 2966 / 59.8 / 52.4 M | 209.0 / 4611 / 60.6 / 60.3 M (+15 %) | 241.0 / 1411 / 79.7 / 36.5 M (0.70) | +17.5 % / +0.5 % / -7.3 % |
+| vvc@faster static | 27.9 / 3425 / 4.28 / 93.7 M | 27.0 / 6531 / 3.76 / 127.7 M (+36 %) | 33.9 / 687 / 4.63 / 44.2 M (0.47) | -2.0 % / +3.5 % / -7.9 % |
+| vvc@faster moving | 42.1 / 3343 / 52.0 / 104.1 M | 40.6 / 5738 / 44.1 / 142.1 M (+36 %) | 47.0 / 1243 / 62.6 / 62.8 M (0.60) | +2.8 % / +2.8 % / -2.0 % |
+
+T1 decisions on the static clip (share of the coded area): no residual HEVC 87 %, VP9 85 %,
+VVC 82 %; H.264 static skip 69.5 % (its `P_Skip` outside static skips is not marked in the
+label dump) and 14.9 % more left an exact copy; intra 0.0-0.2 % in all four. Offered to the
+shared static test (every 8x8 cell of the leaf static): H.264 70.1 %, HEVC 24.7 %, VVC
+23.5 %, VP9 20.5 %, on the same analysis (75.6 % of superblocks searched as static in H.264
+and HEVC alike): the larger leaves of the other codecs are static in every cell less often.
+
+Fast loop, forced L1T2 (dJ / instructions / score):
+
+| rung | against flat without cadence | against the shipped flat arm (with its cadence) |
+|---|---|---|
+| h264 faster | -2.22 % / -17.35 % / -7.17 [-11.74, -3.93] | -0.66 % / -16.46 % / -5.36 [-9.29, -2.48] |
+| hevc faster | -4.86 % / -5.84 % / -6.66 [-11.90, -2.04] | -0.46 % / -4.03 % / -1.70 [-4.40, +0.77] |
+| vvc faster | -1.37 % / -10.27 % / -2.40 [-6.87, +1.86] | +2.52 % / -3.77 % / +2.14 [-0.07, +4.20] |
+| vp9 veryfast | +7.03 % / -9.05 % / +3.30 [-5.56, +10.99] | +11.34 % / -4.08 % / +9.66 [+4.50, +13.59] |
+
+The questions asked, with the measured answer:
+
+- **Is a T1 frame predicted from the nearest base frame?** Yes, in every codec: the
+  structure is the engine's (`structure.rs`, L1T2 position 1 references slot 0, the T0
+  before it, distance 1; read), and the T1 frames' cost and skip shares above are those of
+  distance-1 prediction.
+- **What quantizer offset do the leaves get?** The same ladder in all: T1 - T0 is +6.5
+  (H.264), +6.2 (HEVC), +6.9 (VVC) QP on the static clip, and 43 qindex in VP9 (the same 6
+  QP units on its scale); 5.3 to 6.4 on the moving clip (VP9 32, its T1 at 241 of 255).
+- **Do the base frames get the bits back?** Yes: T0 frames take 1.55 to 1.9 times a flat
+  frame's bytes, T1 frames 0.2 to 0.45, and the stream's bytes stay within -0.6 to +3.5 % of
+  the flat arm's.
+- **Is the shipped flat arm's QP cadence what layers were compared against?** Yes, and it is
+  most of the answer for HEVC and VVC. Against flat WITHOUT cadence layers gain in HEVC
+  (-4.86 %, more than H.264's -2.22 %) and VVC (-1.37 %). The cadence alone is worth about 4
+  points in HEVC, VVC and VP9 and 1.6 in H.264 (the difference of the two columns), and it
+  already runs its non-base frames cheaply, so against the shipped arm layers add little
+  quality (HEVC -0.46 %) or lose (VVC +2.52 %).
+- **Are T1 frames coded with merge / skip as cheaply as H.264's `P_Skip`?** In bits, yes:
+  687 to 864 bytes a static T1 frame in all four. In instructions a T1 frame is 0.47 to 0.62
+  of a flat frame in all four as well.
+
+Defects found:
+
+1. **VP9: every inter frame of a layered stream is error resilient, and that is the whole
+   loss.** `nc-vp9` sets `error_resilient_mode` on every inter frame once the stream has
+   layers (`begin_frame`: `position.layers > 1`), which resets all probabilities to their
+   defaults on every frame, T0 included, forbids backward adaptation and drops the previous
+   frame's vectors (VP9 §7.2). Measured by a probe build that makes the FLAT stream's inter
+   frames error resilient (branch `disposable2-vp9-probe`, never to land): VP9 veryfast dJ
+   +10.83 % [score +10.34], against +11.34 % for forced L1T2 over shipped flat. In the
+   table the moving clip's T0 frames take 1.55 times the bytes at the same qindex for no
+   quality (60.6 against 59.8). The standard gives a droppable top layer no cheaper form:
+   without the flag a T0 frame reads the vectors of the frame decoded before it, which a
+   base-layer receiver never decoded, and with the flag the contexts reset (libvpx's SVC
+   pays the same). A second probe drops the flag from layered streams, so their top layer
+   is no longer droppable (branch `disposable2-vp9-probe2`, never to land as it is): forced
+   L1T2 against shipped flat goes from +11.34 % to dJ +0.82 %, instructions -2.14 %, score
+   -0.06 [-2.62, +2.49]. So VP9 can have layers as a coding structure (efficiency about
+   neutral, a little compute) or as scalability (droppable, 11 % dearer), not both; which
+   the VP9 presets want is the owner's call. Nothing landed.
+2. **HEVC and VVC: the compute saving is a quarter of H.264's because the T0 frames cost a
+   third more, not because the leaves are dear.** Layering moves bytes into T0 frames (1.8
+   times a flat frame's), and these codecs pay about twice H.264's instructions per extra
+   coded byte: HEVC static T0 +14.8 M Ir for +2725 bytes (5.4 K Ir a byte; `write_residual`
+   to the writer +1.25 M and to the bit estimator +0.77 M, the 16x16 forward transforms
+   `staged16_bounded` +1.18 M, `hevc_rows::<16>` +1.03 M, `paired::forward::<16>` +0.71 M,
+   quantization +0.53 M, sign hiding +0.46 M, SAO statistics +0.40 M), H.264 +7.9 M for
+   +2962 bytes (2.7 K Ir a byte). With H.264's T0 growth HEVC's pair of frames would save
+   14 % instead of 6.5 %. The residual is transformed, quantized and bit-estimated in the
+   decision and again in the coding. For the HEVC / VVC owners: the trial transforms of a
+   leaf whose decision is not in doubt; this is not layer-specific (it prices every coarse
+   to fine change of rate).
+3. **The static skip does not carry the leaves outside H.264**, but it is not the missing
+   lever either: forced L1T2 with `decision.static_skip=1` against without, HEVC faster dJ
+   +0.15 %, instructions -1.15 %; VVC faster +0.25 % / -1.40 %. It is offered on a quarter
+   of the static area there (leaf granularity, above).
+4. **H.264's gate values are the wrong test for HEVC.** HEVC faster against shipped: H.264's
+   gate with `layers.count=3` +1.37 [+0.18, +2.83] (the section before); the same gate with
+   `layers.count=2` +0.13 [-0.67, +0.73] (dJ +0.56 %, instructions -1.40 %); FIXED L1T2 -1.70
+   [-4.40, +0.77] (dJ -0.46 %, -4.03 %), and with the static skip -0.87 [-3.17, +1.28]. Fixed
+   two layers ranks best but its interval spans 0: a candidate for a local screen at HEVC
+   faster, not a pass.
+
+### Leftover exact items for other owners (seen, not touched)
+
+- nc-analysis: `RowSearch::new` and `PrePass::new` zero freshly allocated buffers every frame
+  (0.16 M + 0.12 M Ir a frame, about 2 % of a static H.264 T1 frame).
+- nc-analysis: `noise::update` (0.25 M a frame) runs on every frame of a flat stream and on
+  T1 frames, but not on layered T0 frames (frame_cost H.264 and HEVC, `-247,950` in the T0
+  difference): whichever is intended, the two structures differ.
+- nc-hevc / nc-vvc: an unread T1 picture still deblocks (above); `HevcBackend::code_residual`
+  is 0.97 M a frame on a T1 frame that is 87 % no-residual.
+- nc-h264: `CodecBackend::last_cu_skipped` is not implemented, so the label dump marks no
+  `P_Skip` outside static skips (it would also feed the partition search, so it is not a
+  label-only change).
+- nc-av2: an unread picture still deblocks whole and probes CDEF (the probe reads sampled
+  rows only; deblocking only those rows would be exact).

@@ -1275,3 +1275,22 @@ caller's `timeout` is taken up with `nceval.quick --local --resume RUN`.
 - Rate-control frame dropping (`drop_next`) skips a flat mini-GOP frame
   without consuming its index, and a layered top-layer frame by keeping its
   place.
+
+### Why layers lose outside H.264 (2026-12-03)
+
+Measured per layer and per frame, H.264, HEVC, VP9 and VVC under one forced structure:
+`docs/handoff/engine-cpu.md`, "Why layers lose outside H.264". In short:
+
+- The structure, the leaf offset (about 6 QP units) and the bits returned to T0 are the same
+  in every codec, and T1 frames are as cheap in bytes as H.264's.
+- Against flat WITHOUT the QP cadence layers gain in HEVC (-4.86 % dJ, fast loop) and VVC
+  (-1.37 %) as in H.264 (-2.22 %); the shipped flat arm's cadence already holds about 4
+  points of that outside H.264, which is what the earlier "layers lose" runs compared with.
+- Compute: H.264 saves 16 % of instructions against its shipped flat arm, the others about
+  4 %, because HEVC and VVC T0 frames cost a third more under layering (their residual path
+  costs about twice H.264's instructions per coded byte).
+- VP9: every inter frame of a layered stream is error resilient (contexts reset each frame,
+  no previous-frame vectors), worth +10.8 % dJ by itself; without it (top layer no longer
+  droppable) layers are about neutral (+0.82 %).
+- HEVC faster: fixed L1T2 ranks -1.70 [-4.40, +0.77] against shipped, better than H.264's
+  gate values there (+0.13 with two layers, +1.37 with three): a screen candidate.
