@@ -1369,6 +1369,32 @@ dark clip:
 comparison). A residual test is called better only after real encodes: pool_ab, then a
 screen.
 
+### The zero-vector gates at the fast rungs: one setting (gate-candidates, 2026-12-03)
+
+Every fast rung of every codec now runs the engine's zero-vector gates (static 0.5, one
+position 5/6, skip-HME 1.5 level units): H.264 veryfast's skip-HME 3.5 and VP9 veryfast's 7.5
+went back to 1.5 (H.264 pins 1.5 explicitly, since its DEFAULT_PARAMS are 0 / 0 / 0 for
+medium). What still differs per rung is the gate cell (`analysis.zero_gate_cell`: 64, 32 or 0)
+and `adapt.motion` (AV1 and AV2 faster); the linear `zero_gate_shift_*` terms run at medium only.
+
+| rung | whole pool (pool_ab) dJ | instructions (16-clip loop) | c8i screen, 63 clips |
+|---|--:|--:|---|
+| H.264 veryfast | -0.61 % [-0.95, -0.28], 171 clips | +0.72 % | IMPROVES: mean -0.52, upper +0.01 (--unify); dJ -0.71 %, dCPU +0.44 % |
+| VP9 veryfast | -0.32 % [-0.75, +0.11], 123 clips | +0.63 % | IMPROVES: mean -0.59, upper -0.06; dJ -0.60 %, dCPU -0.09 % |
+
+- The lead came from the re-fit's MV-oracle proof, whose H.264 veryfast point was mislabelled
+  (0 / 0 / 3.5 for 0.5 / 0.833 / 3.5; fixed 6e42c519f). With the true point the oracle
+  could not decide H.264 (off the front under its pessimistic window bound, on it under the
+  optimistic one) and put VP9 clearly off; real encodes decided both for the uniform value.
+  The fitted alternatives (H.264 1.75 / 1.75 / 2.25, VP9 3 / 3 / 3.5) were not run: the
+  uniform value passed first.
+- Gains by class (pool): videocall -1.46 / -1.52 %, lowlight -1.87 / -0.33 %; crowd +0.05 /
+  +0.43 %. Worst clips: H.264 `pool_gmdcsa24_s1_adl05` +8.0 %, VP9 `external_uvg_traffic_720p`
+  +7.3 %. The dark slow-motion videocall clip (flat curve) moves +3.25 % on H.264 and -7.63 % on
+  VP9.
+- Not yet carried: H.264 faster and fast, HEVC faster, AV1 / AV2 / VVC fast rungs already run
+  these values; the open question is the gate cell (64 / 32 / 0), not the thresholds.
+
 ### Next steps (in order of expected value)
 
 0. The early test is landed and off; at SAD scale 2 it does not pass a screen (above). In
