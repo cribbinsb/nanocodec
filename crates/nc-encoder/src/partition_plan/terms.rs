@@ -90,7 +90,18 @@ impl<B: CodecBackend> Planner<'_, B> {
             let variance = n_variance::<B>(stats, &node);
             [variance as f32, (u64::from(stats.sse) - variance) as f32]
         };
-        let leaf_bits = self.backend.partition_bits(&node, false) + self.leaf_bits();
+        // Price only what the plan may code: a node across the picture's edge has no leaf
+        // symbol (the backend asserts its partition is a legal one there).
+        let leaf_bits = if may_be_leaf {
+            self.backend.partition_bits(&node, false) + self.leaf_bits()
+        } else {
+            f32::NAN
+        };
+        let split_bits = if can_split {
+            self.backend.partition_bits(&node, true)
+        } else {
+            f32::NAN
+        };
         let (search_mv, search, zero, leaf_cost) = leaf.map_or(
             ([0; 2], [f32::NAN; 2], [f32::NAN; 2], f32::NAN),
             |(distortion, stats)| {
@@ -113,7 +124,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             zero,
             lambda,
             leaf_bits,
-            split_bits: self.backend.partition_bits(&node, true),
+            split_bits,
             bias: limits.bias,
             selector,
             superblock_terms: walk.superblock_terms,

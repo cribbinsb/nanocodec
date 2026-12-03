@@ -600,9 +600,10 @@ pub struct PlanLabel {
     /// The backend's λ at the node (before `planner.lambda_scale`).
     pub lambda: f32,
     /// Bits of coding the node as a leaf: its `PARTITION_NONE` symbol and a
-    /// leaf's mode bits.
+    /// leaf's mode bits (NaN where it may not be a leaf).
     pub leaf_bits: f32,
-    /// Bits of its split symbol (before `planner.split_rate_factor`).
+    /// Bits of its split symbol (before `planner.split_rate_factor`; NaN
+    /// where it may not be split).
     pub split_bits: f32,
     /// The parent bias (‰) the node is weighed with, after the split
     /// selector's factor at it.

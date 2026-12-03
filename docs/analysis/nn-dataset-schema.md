@@ -239,7 +239,7 @@ costs; the leaf wins where `bias` x leaf <= 1000 x split.
 | search_mv | i2 [2] | the vector the leaf was measured at, quarter samples |
 | search, zero | f4 [2] | prediction variance and mean residual energy at the search and the zero vector (NaN where it may not be a leaf) |
 | lambda | f4 | the backend's λ at the node (before `planner.lambda_scale`) |
-| leaf_bits, split_bits | f4 | bits of the leaf's partition symbol and mode; of the split symbol (before `split_rate_factor`) |
+| leaf_bits, split_bits | f4 | bits of the leaf's partition symbol and mode; of the split symbol (before `split_rate_factor`); NaN where the node may not be a leaf or may not be split |
 | bias, selector | f4 | the parent bias (‰) after the split selector's factor at the node; that factor (1: off) |
 | superblock_terms | f4 [5] | the superblock's relative quantizer (continued past the largest), 8x8 search-cost spread, largest and smallest planned leaf (log2), bias before any selector factor |
 | leaf_cost | f4 | the leaf cost the planner computes at the shipped parameters (a check on a recomputation) |
