@@ -658,7 +658,7 @@ verify_part() {
     if [[ "$part" == tests ]]; then
         plan=(--expect-minutes 22 --justify "the landing's Rust and conformance tests: the required post-landing verify")
     fi
-    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" "${plan[@]}" \
+    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" --tree "verifier-$part" "${plan[@]}" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
         --require-data "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_CHECKASM_REQUIRE=avx2,avx512 \
         --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \

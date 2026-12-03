@@ -340,8 +340,8 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   worktree's directory name) and runs the command there. Files go up by
   content, and a changed file gets the box's current time, not its own
   mtime, so cargo rebuilds it even when it was edited during an earlier build. `target/` is a link
-  to the agent's own `CARGO_TARGET_DIR` kept on the box, so rebuilds are
-  incremental; `CARGO_BUILD_JOBS=8`, and `NC_BUILD_COMMIT` carries the
+  to the worktree's one `CARGO_TARGET_DIR` on the box (`~/ncbox/trees/KEY`), shared by
+  every `--name` from that worktree (fast builds, below); `CARGO_BUILD_JOBS=8`, and `NC_BUILD_COMMIT` carries the
   worktree's HEAD (the box copy has no `.git`), `NC_BUILD_DIRTY` a hash of its
   uncommitted build inputs (`tools/dev/build_stamp.py`): a build of local changes
   says `<commit>-dirty.<hash>`, so its cached points are its own (before

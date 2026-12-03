@@ -12,8 +12,9 @@ fuzzing) on one shared AWS build box instead of the PC.
 `run` starts the box if it is not up, rsyncs the worktree (tracked and
 untracked sources, not target/, .git, ignored files or raw video) into
 ~/ncbox/jobs/NAME/src on the box, runs COMMAND there with bash in a job slot
-(tools/dev/nc_remote_job.py: CARGO_TARGET_DIR is the agent's own directory
-on the box, reachable as `target/`, so rebuilds are incremental), streams its
+(tools/dev/nc_remote_job.py: CARGO_TARGET_DIR is the worktree's one target
+on the box, shared by all its job names and reachable as `target/`, so rebuilds
+are incremental), streams its
 output, rsyncs each `--fetch` path back (relative to the worktree, `target/...`
 included, or `~/...` for the same path under both homes) and exits with the
 command's status. One argument is a shell command line; several are quoted
@@ -77,6 +78,7 @@ import base64
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -869,6 +871,8 @@ def ssh(box: Box, command: str, **kwargs) -> subprocess.CompletedProcess:
 #: build. Preserving mtimes left a file edited during a remote build older than
 #: that build's outputs, and the next run reused the stale binary (2026-11-16).
 FETCH_MODE = ("-a",)
+#: A fetch of `target` itself copies the directory its link points to.
+TARGET_MODE = ("-a", "--copy-dirlinks")
 UPLOAD_MODE = ("-rlpD", "--checksum")
 #: `--sync` paths (anchor tool directories, builds) go up as real files: a link is
 #: copied as its target (`-L`). Kept as links, the PC's absolute links (anchors/x86_64/bin
@@ -1373,17 +1377,17 @@ def box_links(box: Box, directory: str) -> list[str]:
 def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
     for path in paths:
         if path.startswith("~/"):
-            source, local = path[2:], Path.home() / path[2:]
+            source, local, mode = path[2:], Path.home() / path[2:], FETCH_MODE
         elif path == "target" or path.startswith("target/"):
-            source = f"ncbox/jobs/{name}/{path}"
-            local = fetch_to / path
+            # src/target links to the worktree's target (nc_remote_job.py): its directory
+            source, local, mode = f"ncbox/jobs/{name}/src/{path}", fetch_to / path, TARGET_MODE
         else:
-            source, local = f"ncbox/jobs/{name}/src/{path}", fetch_to / path
+            source, local, mode = f"ncbox/jobs/{name}/src/{path}", fetch_to / path, FETCH_MODE
         if ssh(box, f"test -e {shlex.quote(source.rstrip('/'))}", capture_output=True).returncode:
             say(f"not fetched: {path} does not exist on the box (the job did not make it)")
             continue
         local.parent.mkdir(parents=True, exist_ok=True)
-        rsync(box, FETCH_MODE, remote(box, source.rstrip("/")), f"{local.parent}/")
+        rsync(box, mode, remote(box, source.rstrip("/")), f"{local.parent}/")
         say(f"fetched {path} -> {local}")
 
 
@@ -1392,21 +1396,30 @@ def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
 JOB_TREES = WORK_DIR / "nc-remote-jobs.json"
 
 
-def note_job(name: str, worktree: Path) -> list[str]:
-    """Record `name`'s worktree; return (and forget) the recorded jobs whose worktree
-    no longer exists."""
+def note_job(name: str, worktree: Path) -> tuple[list[str], list[str]]:
+    """Record `name`'s worktree; return (and forget) the recorded jobs whose worktree no
+    longer exists, and those worktrees' targets (tree_key) that no remaining job uses.
+    (A `--tree` given by name is left alone: its users, aws_cpu_ab and land.sh's verify,
+    keep it warm on purpose and the box protects it.)"""
     JOB_TREES.parent.mkdir(parents=True, exist_ok=True)
     with open(JOB_TREES.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         trees = json.loads(JOB_TREES.read_text()) if JOB_TREES.exists() else {}
         trees[name] = str(worktree)
         gone = sorted(n for n, tree in trees.items() if not Path(tree).is_dir())
-        for n in gone:
-            del trees[n]
+        targets = {tree_key(Path(trees.pop(n))) for n in gone}
+        targets -= {tree_key(Path(tree)) for tree in trees.values()}
         partial = JOB_TREES.with_suffix(".partial")
         partial.write_text(json.dumps(trees, indent=1, sort_keys=True) + "\n")
         partial.rename(JOB_TREES)
-    return gone
+    return gone, sorted(targets)
+
+
+def tree_key(worktree: Path) -> str:
+    """The box directory of `worktree`'s target (nc_remote_job.py TREES): its name and a
+    hash of its path, so every job name from one worktree shares one target."""
+    label = re.sub(r"[^A-Za-z0-9_.-]+", "-", worktree.name).strip("-")[:40] or "tree"
+    return f"{label}-{hashlib.sha256(str(worktree).encode()).hexdigest()[:8]}"
 
 
 def job_command(command: list[str]) -> str:
@@ -1423,9 +1436,12 @@ def run_once(aws: Aws, args, worktree: Path, name: str, commit: str,
 
 def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
     job = (HERE / "nc_remote_job.py").read_text()
-    gone = note_job(name, worktree)
+    tree = args.tree or tree_key(worktree)
+    gone, gone_trees = note_job(name, worktree)
     if gone:  # their directories on the box go too (targets: GBs each)
         ssh(box, shlex.join(["python3", "-c", job, "--drop", *gone]))
+    if gone_trees:
+        ssh(box, shlex.join(["python3", "-c", job, "--drop-trees", *gone_trees]))
     # A finished job of this name whose caller went away: its outputs come back before this
     # job's sync and run can overwrite them.
     fetch_unfetched(box, name)
@@ -1436,7 +1452,8 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
          tuple(checked_clip_path(p) for p in getattr(args, "clip", [])), data)
     # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
     # always set, so an empty value marks a clean tree.
-    argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),
+    argv = ["python3", "-c", job, "--tree", tree, name, commit, str(args.jobs),
+            job_command(args.command),
             f"NC_BUILD_DIRTY={dirty}", *args.env]
     claim = None
     if args.fetch:
@@ -1578,7 +1595,9 @@ def cmd_status(_args) -> int:
             f"hard end {box.expected_end}{ROLE_NOTES[role(box, current)]}")
         ssh(box, shlex.join(["python3", "-c", job, "--status"]))
         ssh(box, "echo \"  idle for $(( $(date +%s) - $(stat -c %Y ncbox/activity) )) s\"; "
-                 "df -h --output=avail,size / | tail -1 | sed 's/^/  disk free, size: /'")
+                 "df -h --output=avail,size / | tail -1 | sed 's/^/  disk free, size: /'; "
+                 "timeout 60 du -sh ncbox/jobs ncbox/trees 2>/dev/null "
+                 "| sed 's/^/  held: /'")
     if not POOL:
         say("overflow box:")
         subprocess.call([sys.executable, __file__, "status"], env={**os.environ, POOL_ENV: OVERFLOW})
@@ -1803,7 +1822,12 @@ def main() -> int:
                           f"{launch.OVERRUN_FACTOR:g}x it")
     launch.add_arguments(run)
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
-    run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
+    run.add_argument("--name", help="the job's name on the box: its slot record, log and source "
+                                    "copy (default: the worktree's name); every name from one "
+                                    "worktree shares the worktree's target")
+    run.add_argument("--tree", help="the box target to share (default: one per worktree); for "
+                                    "tools that build from throwaway worktrees into one warm "
+                                    "target (aws_cpu_ab, land.sh's verify parts)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")
     run.add_argument("--data", action="append", default=[],
                      help="a file or directory to upload as it is, whatever its size "

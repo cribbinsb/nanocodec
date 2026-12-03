@@ -221,3 +221,39 @@ def test_an_undeclared_home_write_is_reported(tmp_path, monkeypatch, capsys):
     nc_remote_job.warn_undeclared(groups)
     err = capsys.readouterr().err
     assert "UNDECLARED WRITES: 2 files" in err and "~/hist-build/abc: 1 files" in err
+
+
+# --- one target per worktree ---------------------------------------------------------------
+
+def test_job_names_of_one_worktree_share_its_tree_and_gone_trees_are_dropped(tmp_path,
+                                                                            monkeypatch):
+    monkeypatch.setattr(nc_remote, "JOB_TREES", tmp_path / "jobs.json")
+    a, b = tmp_path / "wt-a", tmp_path / "wt-b"
+    a.mkdir()
+    b.mkdir()
+    key = nc_remote.tree_key(a)
+    assert key == nc_remote.tree_key(a) != nc_remote.tree_key(b) and key.startswith("wt-a-")
+    assert nc_remote.note_job("x", a) == ([], [])
+    assert nc_remote.note_job("x-gate", a) == ([], [])
+    nc_remote.note_job("y", b)
+    b.rmdir()
+    assert nc_remote.note_job("x-test", a) == (["y"], [nc_remote.tree_key(b)])
+    # the record stays name -> worktree, as the nc-remote before 2026-12-03 reads it
+    assert json.loads(nc_remote.JOB_TREES.read_text())["x"] == str(a)
+    a.rename(tmp_path / "moved")
+    # all three names go, their worktree's target once
+    assert nc_remote.note_job("z", tmp_path / "moved") == (["x", "x-gate", "x-test"], [key])
+
+
+def test_a_target_fetch_follows_the_link_to_the_worktrees_target(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(nc_remote, "ssh", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(nc_remote, "rsync", lambda box, mode, *args, **k: calls.append(
+        (mode, args)))
+    monkeypatch.setattr(nc_remote, "remote", lambda box, path: path)
+    nc_remote.fetch(None, "x", ["target/gate/nanocodec", "remote-out/r"], tmp_path)
+    assert calls == [(nc_remote.TARGET_MODE, ("ncbox/jobs/x/src/target/gate/nanocodec",
+                                              f"{tmp_path}/target/gate/")),
+                     (nc_remote.FETCH_MODE, ("ncbox/jobs/x/src/remote-out/r",
+                                             f"{tmp_path}/remote-out/"))]
+

@@ -484,7 +484,8 @@ def built(home: Path, commit: str) -> bool:
 
 @contextmanager
 def build_dir(machine: str):
-    """One of the BUILD_DIRS build-box job names (each its own target directory there)
+    """One of the BUILD_DIRS build-box job names (each its own target directory there,
+    `--tree`)
     for `machine`, held while its build runs; waits, saying so, when all are busy."""
     locks = [(BUILD_CACHE / f"{machine}-dir{k}.lock").open("a+") for k in range(BUILD_DIRS)]
     try:
@@ -537,7 +538,8 @@ def build_on_box(commit: str, machine: str, name: str, binary: Path,
         what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
         heartbeat.current().waiting(what, BUILD_EXPECTED_S)
-        run_watched([str(NC_REMOTE), "run", "--name", name,
+        # --tree: each build is a fresh worktree; the warm target is the name's
+        run_watched([str(NC_REMOTE), "run", "--name", name, "--tree", name,
                      "--expect-minutes", str(BUILD_EXPECTED_S / 60), "--fetch", path,
                      "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
