@@ -738,19 +738,10 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
             .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
     );
 
-    // No reader asked for the matches: the field as it is.
+    // No reader asked for the matches: no scene answer, never the field.
     let analysis = analysed(&still, &poor_key, false);
-    let motion = analysis.motion().expect("searched");
-    let scene = analysis.scene().blocks().unwrap();
-    assert!(
-        scene.iter().map(|b| (b.mv, b.sad().luma())).eq(motion
-            .residual()
-            .fine()
-            .unwrap()
-            .cells()
-            .iter()
-            .map(|b| (b.mv, u64::from(b.sad().luma()))))
-    );
+    assert!(analysis.motion().is_some(), "searched");
+    assert!(analysis.scene().blocks().is_none());
 
     // A pan of 3 against an exact key: every block the search matched
     // exactly keeps its odd vector and reads no residual on the levels.

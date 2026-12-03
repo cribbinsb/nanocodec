@@ -905,6 +905,8 @@ mod tests {
             nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap(),
         );
         let pic = nc_common::Picture::new(16, 8, 128).unwrap();
+        // As the encoder asks on a frame whose blocks a reader reads.
+        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&pic).unwrap();
         let f2 = analyzer.analyze(&pic).unwrap();
         let motion = f2.motion().expect("second frame has motion");
@@ -919,7 +921,8 @@ mod tests {
             camera_motion: 0.0,
             pass: 0,
         };
-        let mean_qp = aq.apply_first_key_mc_refine(&pre, motion, &plan);
+        // The frame's own pre-analysis: the scene's blocks are read from it.
+        let mean_qp = aq.apply_first_key_mc_refine(f2.pre(), motion, &plan);
         assert!(mean_qp.is_some());
         // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
         assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
@@ -944,6 +947,8 @@ mod tests {
                 };
             }
         }
+        // As the encoder asks on a frame whose blocks a reader reads.
+        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&p0).unwrap();
         let f1 = analyzer.analyze(&p1).unwrap().clone();
         (analyzer, f1)
@@ -1036,6 +1041,8 @@ mod tests {
                 };
             }
         }
+        // As the encoder asks on a frame whose blocks a reader reads.
+        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&p0).unwrap();
         let f1 = analyzer.analyze(&p1).unwrap();
         let motion = f1.motion().unwrap();

@@ -56,9 +56,8 @@ impl MotionAnalysis {
     /// accepted removes nothing. Near 0 for a still scene (even a noisy
     /// one: noise is not compensable), towards 1 for moving content.
     ///
-    /// `None` where the frame holds no evidence: no scene grid (the frame
-    /// after a resize), or superblocks that searched from seeds without a
-    /// quarter-level search of their own.
+    /// `None` where the frame holds no evidence: superblocks that searched
+    /// from seeds without a quarter-level search of their own.
     #[must_use]
     pub(crate) fn compensable_share(&self, pre: &PreAnalysis) -> Option<f32> {
         let cells = SB / BLOCK;
@@ -114,20 +113,21 @@ impl MotionAnalysis {
     ///
     /// The matches are measured only on a frame a reader asked for
     /// ([`crate::Analyzer::set_scene_matches`]: a pass over every moving
-    /// block). On any other frame the view hands out the field as it is,
-    /// coding error and all: the encoder asks for every frame a reader of
-    /// this view may read (`Encoder::reads_scene_blocks`).
+    /// block). On any other frame there is no scene answer and the view is
+    /// `None`, never the field against the reconstruction: the encoder
+    /// asks for every frame a reader of this view reads
+    /// (`Encoder::reads_scene_blocks`).
     ///
     /// A view: each block is resolved as it is read, nothing is copied.
     #[must_use]
-    pub(crate) fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> SceneBlocks<'a> {
+    pub(crate) fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> Option<SceneBlocks<'a>> {
         let fine = self.fine.cells();
-        let scene = pre
-            .scene_sads
-            .as_deref()
-            .zip(self.scene_matches.as_deref())
-            .filter(|(zero, matched)| zero.len() == fine.len() && matched.len() == fine.len());
-        SceneBlocks { fine, scene }
+        let (zero, matched) = (pre.scene_sads.as_deref()?, self.scene_matches.as_deref()?);
+        (zero.len() == fine.len() && matched.len() == fine.len()).then_some(SceneBlocks {
+            fine,
+            zero,
+            matched,
+        })
     }
 
     /// The scene's zero-vector change of every block in a superblock whose
@@ -190,12 +190,14 @@ impl SceneBlock {
 /// the frames that asked for it.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneBlocks<'a> {
+    /// The search's blocks: only their vectors are read.
     fine: &'a [MotionBlock],
-    /// Each block's SAD at the zero vector and at its own, source against
-    /// source (`PreAnalysis::scene_sads`, `MotionAnalysis::scene_matches`),
-    /// both as long as `fine`; `None` on a frame whose matches no reader
-    /// asked for.
-    scene: Option<(&'a [u16], &'a [u16])>,
+    /// Each block's SAD at the zero vector, source against source
+    /// (`PreAnalysis::scene_sads`), as long as `fine`.
+    zero: &'a [u16],
+    /// Each block's SAD at its own vector, source against source
+    /// (`MotionAnalysis::scene_matches`), as long as `fine`.
+    matched: &'a [u16],
 }
 
 impl SceneBlocks<'_> {
@@ -218,14 +220,10 @@ impl SceneBlocks<'_> {
     /// If `cell` is outside the field.
     #[must_use]
     pub fn get(&self, cell: usize) -> SceneBlock {
-        let MotionBlock { mv, sad } = self.fine[cell];
-        let Some((zero, matched)) = self.scene else {
-            return SceneBlock { mv, sad };
-        };
-        let (zero, matched) = (zero[cell], matched[cell]);
+        let (zero, matched) = (self.zero[cell], self.matched[cell]);
         if matched < zero {
             SceneBlock {
-                mv,
+                mv: self.fine[cell].mv,
                 sad: u32::from(matched),
             }
         } else {
@@ -261,7 +259,8 @@ mod tests {
         let (zero, matched) = ([300u16, 12, 0], [40u16, 12, 0]);
         let scene = SceneBlocks {
             fine: &FINE,
-            scene: Some((&zero, &matched)),
+            zero: &zero,
+            matched: &matched,
         };
         let still = |sad| SceneBlock { mv: Mv::ZERO, sad };
         let moved = SceneBlock {
@@ -273,18 +272,5 @@ mod tests {
             [moved, still(12), still(0)]
         );
         assert_eq!((scene.len(), scene.is_empty()), (3, false));
-    }
-
-    #[test]
-    fn a_frame_whose_matches_were_not_asked_for_hands_out_the_field() {
-        let scene = SceneBlocks {
-            fine: &FINE,
-            scene: None,
-        };
-        let as_it_is = SceneBlock {
-            mv: FINE[0].mv,
-            sad: FINE[0].sad,
-        };
-        assert_eq!(scene.iter().collect::<Vec<_>>(), [as_it_is; 3]);
     }
 }

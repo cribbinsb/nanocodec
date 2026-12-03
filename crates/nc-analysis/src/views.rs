@@ -230,10 +230,11 @@ impl<'a> Scene<'a> {
     }
 
     /// Each 8x8 block's motion as the scene has it (its vector judged
-    /// source against source).
+    /// source against source); `None` on a frame whose matches no reader
+    /// asked for.
     #[must_use]
     pub fn blocks(self) -> Option<SceneBlocks<'a>> {
-        self.motion.map(|motion| motion.scene_blocks(self.pre))
+        self.motion.and_then(|motion| motion.scene_blocks(self.pre))
     }
 }
 

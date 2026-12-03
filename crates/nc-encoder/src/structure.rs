@@ -274,8 +274,8 @@ pub struct MotionSignal {
     pub static_fraction: Option<f32>,
     /// The scene's motion-compensated residual per luma sample of a frame
     /// analysed against its immediate predecessor
-    /// (`MotionAnalysis::scene_residual_per_sample`; `None`
-    /// over longer distances, where it is not comparable).
+    /// (`Scene::noisy_still_residual`; `None` over longer distances,
+    /// where it is not comparable).
     pub residual: Option<f32>,
 }
 
