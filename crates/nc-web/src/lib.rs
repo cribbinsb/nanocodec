@@ -1460,9 +1460,18 @@ mod preset_tests {
     use nc_av1::Av1Backend;
     use nc_encoder::CodecBackend;
 
+    /// `params` as a non-base frame codes with them (`nonbase.<name>` on
+    /// top): AV1 Fast runs the pre-transform skip on those frames only
+    /// (`presets/av1/fast.toml`, 2026-12-03).
+    fn on_non_base_frames(params: &ParamOverrides) -> ParamOverrides {
+        let (nonbase, rest) = params.split_prefix("nonbase.");
+        rest.overlaid_with(&nonbase)
+    }
+
     #[test]
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
+        let fast = on_non_base_frames(&fast);
         for (name, expected) in [("av1.transform_rd_skip", 2.0), ("av1.pre_tx_skip", 1.0)] {
             let spec = Av1Backend::PARAM_SPECS
                 .iter()
@@ -1515,7 +1524,7 @@ mod preset_tests {
         .unwrap();
         assert_eq!(params.value(spec("av1.pre_tx_skip_score")), 60.0);
         assert_eq!(
-            params.value(spec("av1.pre_tx_skip")),
+            on_non_base_frames(&params).value(spec("av1.pre_tx_skip")),
             1.0,
             "the rest of Fast stays"
         );
