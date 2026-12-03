@@ -382,29 +382,8 @@ No site holds input samples at full resolution.
    AV2 CDEF searches, AV1 LR statistics, the chroma offset in AV1, AV2 and VP9) run as
    whole-frame passes after coding: once per band needs them run band by band behind
    coding (a pass reorder) or a frame of chroma.
-3. **Pass order and the cost of in-place input.** Same binary, file against stdin:
-   instructions equal (within 0.01 %), user cycles +3.8..+8.0 % for the file (HEVC faster,
-   H.264 veryfast; 960x540, 404x720): in place every cache line of the frame arrives from
-   DRAM once in user code (L1D fills from DRAM per frame 16,284 against 2,264, HEVC 960x540).
-   The owner's design is passes in block-chunk bands; today (read, `7d145e80b`, unchanged
-   since):
-
-   | Pass | Source read | Unit | When |
-   | --- | --- | --- | --- |
-   | hold's repeat test (`held_frames.rs`) | luma to the first changed block | 16-row strips | first touch when it runs |
-   | pre-analysis (`preanalysis.rs` `run_to`) | luma once, no chroma | 16-row strips | first touch otherwise |
-   | quarter level, HME | none (levels) | 64 rows | |
-   | full-pel search (`analyzer/pre_rows.rs`) | luma once | 64-row band | behind pre-analysis of the same band, unless hold finished the pre-analysis, the search reads frame-level values (`SearchConfig::reads_frame_preanalysis`) or the frame is seeded: then a whole frame later |
-   | scene matches; first-key features | whole luma | frame | after the analysis (when asked; first key) |
-   | coding (`picture_coding.rs`) | luma and chroma per superblock | raster | a whole frame of analysis after the band's first touch |
-   | row filter, luma error (`row_filter.rs`) | luma, codec row filters | rows, a lag behind coding | with coding |
-   | `filter_frame` | codec bands | 64 rows | after coding |
-   | frame-end readers (reuse term, HQ error, resolution evidence, chroma offset) | whole or partial | rows, cells | last |
-
-   Analysis, rate plan and coding are three whole-frame stages (`encoder.rs` `encode_frame`).
-   Not read: which presets take the separate-search case; bytes per codec filter; the
-   spatial-layer order. Restructuring is the owner's decision. Not tested: `madvise` /
-   `MAP_POPULATE` choices in `nc-cli/src/input/mapped.rs`, alignment of the mapped frame.
+3. **Pass order and the cost of in-place input:** measured and closed for the PC, see
+   "Pass order" below (pass reordering is not the lever there). Open: c8i and c8g.
 4. **Spatial layers start a frame on `SourceBuffers` per pass** (`with_analysis_fetch`, then
    `code_spatial_layer`), so a layer picture's edge blocks can be built once for its
    analysis and again for its coding; at 720p coding requests none, so nothing is copied
@@ -424,6 +403,93 @@ No site holds input samples at full resolution.
    held in both the column and the row edge (copied twice only when both edges are padded).
 7. Record the series in the ideas ledger (`python3 -m nceval.levers ideas add`): exact,
    streams identical.
+
+## Pass order (in-place input, 2026-12-03)
+
+The question: the same binary reading its input in place (a mapped file, the product
+path) costs more user cycles than when the same file is piped into a buffer, with
+instructions equal and streams identical. Is that the order in which passes touch the
+source, and does a block-chunk order fix it? Measured on the PC (5950X: 512 KiB L2 per
+core), main `28eeeae26` and `94e3beb46`, CBR benchmark command, 150 frames of
+`crowd_mot17_09` (960x540 scaled from the 720p file), `perf stat` on timing core 14 under
+`tools/dev/host-timed.sh`, min of 5 to 10 runs per arm; file and stdin from tmpfs.
+
+**The gap, file in place against stdin** (total CPU is user + sys: the stdin arm's sys
+time holds the kernel's copy of every frame into the CLI's buffer):
+
+| Case | User cycles | Total CPU |
+| --- | --- | --- |
+| H.264 veryfast 960x540 | +5.2..+6.9 % | +3.0..+4.0 % |
+| HEVC faster 960x540 | +3.6..+5.1 % | +1.6..+4.8 % |
+| H.264 veryfast 1280x720 | +3.6..+4.6 % | -1.4..-2.6 % |
+| HEVC faster 1280x720 | +2.9..+5.7 % | -0.1..-2.0 % |
+
+At 720p in place already costs less in total than streamed; at 540p it costs more.
+
+**What the extra is.** The frame comes from DRAM once, in user code instead of in the
+kernel's copy: the file arm adds about one frame of L1D fills from local DRAM per frame
+(960x540: 11.1-11.7 k lines against the frame's 12,150; 720p: about 19.5 k against
+21,600), about a third of them demand fills and two thirds hardware prefetches; the stdin
+arm has 0.1-1 k at 540p. Per function (`perf record`, 960x540) the extra cycles sit in the
+first reader of each byte: luma in pre-analysis' strip (`moments_row` +34..37 % of the
+gap; its prefetched fills with `sad_quads_8x8_row`, `ScenePass::strip`, `RowMarks::push`),
+chroma in coding (H.264 `chroma_skip` +24 %, `sad::<8>` +19 %; HEVC the static test's
+`row_peaks_avx2` +20 %), whose demand fills (about 3.8 k a frame, close to the 4,050 chroma
+lines) are spread over coding.
+
+**What it is not.**
+- Not re-touches: no line comes from DRAM twice (the fill count above).
+- Not alignment: an LD_PRELOAD shim serving the frames from anonymous memory 0, 16 or 32
+  bytes past a page gives the file arm's cycles within noise (H.264 540p +5.3..+5.9 %,
+  HEVC +3.0..+3.7 % against stdin); at these sizes mapped frames and rows are 64-byte
+  aligned anyway, and the streamed buffer is not.
+- Not page faults (`MAP_POPULATE` no change) and not dTLB (huge pages no change), measured
+  2026-12-02.
+
+**The floor.** A diagnostic build (not landed) read every cache line of the frame once,
+in address order, before any pass: 960x540, min of 10, against stdin, user cycles / total
+CPU: H.264 +2.4 % / +0.9 %, HEVC +3.4 % / +2.4 % (today +5.2 % / +3.1 % and +5.1 % /
++4.4 %). Reading the frame from DRAM with plain user loads, sequentially and once, costs
+more than the kernel's copy in the streamed arm, so at 540p no pass order brings in place
+to or below streamed on this PC. What order can recover is at most the difference (H.264
+2.8, HEVC 1.7 points of cycles), mostly chroma (chroma alone read first: H.264 +2.9 %
+cycles); luma read first gained nothing (pre-analysis' 16-row strips are already at the
+floor).
+
+**Source-touch order of a frame today** (read from the code; distances estimated, not
+measured per pass):
+
+| Pass | Source read | Unit | When |
+| --- | --- | --- | --- |
+| hold's repeat test (`held_frames.rs`) | luma to the first changed block | 16-row strips | first touch when it runs |
+| pre-analysis (`preanalysis.rs` `run_to`): moments (first reader), downscale, zero-vector SAD, row marks | luma; no chroma | 16-row strip, full width | first touch; its re-reads hit L1 |
+| quarter level, HME | none (levels) | 64 rows | |
+| full-pel search (`analyzer/pre_rows.rs`) | luma | 64-row band | one band behind pre-analysis (an L2 hit), unless hold finished the pre-analysis, the search reads frame-level values or the frame is seeded: then a whole frame later |
+| scene matches; first-key features | whole luma | frame | after the analysis (when asked; first key) |
+| coding (`picture_coding.rs`): planner, static test, ranking, residual | luma and chroma per superblock | raster | luma a whole frame of analysis later (out of the PC's L2, an L3 hit); chroma's first touch, in short row streams |
+| row filter, luma error, HEVC/VVC SAO statistics | luma and chroma | rows, a lag behind coding | with coding |
+| `filter_frame`, frame-end readers | codec bands, whole or partial | 64 rows, cells | after coding |
+
+**P1, tried and dropped** (owner: "if it is simple and helps"): pre-analysis measured each
+16x16 unit's chroma 4x4 zero-vector SADs beside the luma strip (chroma first read in band
+order) and the static test's SAD form and H.264's residual skip read them instead of
+measuring. Exact (`preset_identity` 387/387); runs only where a reader exists (H.264;
+HEVC faster has none). Min of 10 on core 14, file arm, before (`94e3beb46`) -> after:
+
+| Case | Total CPU, file vs stdin | File arm total CPU | User cycles, file vs stdin | Instructions | Demand / prefetch DRAM fills a frame (file) |
+| --- | --- | --- | --- | --- | --- |
+| H.264 veryfast 540p | +3.89 % -> +3.50 % | +0.10 % | +5.50 % -> +3.62 % | +1.26 % | 3,706 / 5,281 -> 2,638 / 6,367 |
+| H.264 veryfast 720p | -2.59 % -> -1.40 % | +1.98 % | +3.61 % -> +3.84 % | +1.38 % | 8,161 / 11,188 -> 6,437 / 13,656 |
+
+Chroma arrived prefetched as intended, but the pass (about 0.5 M instructions a 720p frame,
+callgrind) costs what the readers save, and cycles did not follow. Ledger:
+`chroma-zero-sads-in-the-pre-analysis-strip` (rejected).
+
+**Conclusion.** Pass reordering is not the lever on the PC: the extra is the one DRAM
+fetch of the frame moving from the kernel's copy into our first readers; it is a cost at
+540p and a saving at 720p, and even a perfect sequential first touch leaves 540p above
+streamed. Open: c8i and c8g (2 MiB L2) are not measured; tonight's history point will show
+whether a gap to the day before 0.12.0 remains.
 
 ## Proof
 
