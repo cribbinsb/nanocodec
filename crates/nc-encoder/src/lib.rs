@@ -229,6 +229,7 @@ pub use rate_trim::{
 };
 pub use rd_refine::{RdWalk, rd_refine_vector};
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use resolution_evidence::PROBE_BAND_ROWS;
 pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};

@@ -4,8 +4,7 @@
 //! stream, a resampled input: each category equals its formula
 //! (`retained/model.rs`, sizes from real planes of the same geometry), the
 //! category of full-resolution input is 0, and no buffer derived from the
-//! input has the stream's size except the adaptive-resolution probe's
-//! displayed plane (AV1; flagged in its own category until it is removed).
+//! input has the stream's size.
 //!
 //! The account covers the engine and the analysis; a codec backend's own
 //! buffers are outside it (docs/handoff/zero-copy-input.md, "Proof").
@@ -160,7 +159,7 @@ fn accounts<B: CodecBackend>(case: &Case) -> (RetainedSamples, RetainedSamples, 
     }
     let buffers = model::buffers(&encoder, &probe, case.state);
     // Nothing derived from the input is as large as a plane of the
-    // stream's size, but the flagged probe plane.
+    // stream's size.
     let stream_luma = Plane::<u8>::new(WIDTH, HEIGHT, 0)
         .unwrap()
         .allocated_bytes();
@@ -198,14 +197,13 @@ fn bytes_of(account: &RetainedSamples, category: Category) -> usize {
         Category::InputLevels => account.input_levels,
         Category::ResampledInput => account.resampled_input,
         Category::ResolutionProbe => account.resolution_probe,
-        Category::DerivedStreamSize => account.derived_stream_size,
     }
 }
 
 fn check<B: CodecBackend>(case: &Case) {
     let (kept, always, at_most) = accounts::<B>(case);
     println!("{}: {kept:?} total {}", case.label(), kept.total());
-    let categories: [(&str, Category); 6] = [
+    let categories: [(&str, Category); 5] = [
         (
             "reference reconstructions",
             Category::ReferenceReconstructions,
@@ -214,7 +212,6 @@ fn check<B: CodecBackend>(case: &Case) {
         ("input levels", Category::InputLevels),
         ("resampled input", Category::ResampledInput),
         ("resolution probe", Category::ResolutionProbe),
-        ("derived stream-size plane", Category::DerivedStreamSize),
     ];
     for (name, category) in categories {
         let held = bytes_of(&kept, category);

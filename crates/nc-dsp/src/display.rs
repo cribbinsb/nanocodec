@@ -77,16 +77,32 @@ pub struct DisplayScaler {
 impl DisplayScaler {
     /// Scale all of `src` into all of `dst`.
     pub fn scale(&mut self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
+        let height = dst.height();
+        self.scale_rows(src, height, 0, dst);
+    }
+
+    /// Rows `first..first + dst.height()` of `src` scaled to a picture
+    /// `dst.width()` wide and `height` high, into `dst`: a band of what
+    /// [`scale`](Self::scale) writes, sample for sample, so a caller can
+    /// measure a scaled picture a band at a time without holding it whole.
+    pub fn scale_rows(
+        &mut self,
+        src: &PlaneView<'_>,
+        height: usize,
+        first: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
         let (in_w, in_h) = (src.width(), src.height());
-        let (out_w, out_h) = (dst.width(), dst.height());
-        if self.sizes != [in_w, in_h, out_w, out_h] {
-            self.sizes = [in_w, in_h, out_w, out_h];
+        let out_w = dst.width();
+        if self.sizes != [in_w, in_h, out_w, height] {
+            self.sizes = [in_w, in_h, out_w, height];
             self.columns = taps(in_w, out_w);
-            self.rows = taps(in_h, out_h);
+            self.rows = taps(in_h, height);
         }
         self.blended.resize(in_w, 0);
         let round = 1u32 << (2 * WEIGHT_BITS - 1);
-        for (y, t) in self.rows.iter().enumerate() {
+        let band = &self.rows[first..first + dst.height()];
+        for (y, t) in band.iter().enumerate() {
             let (top, bottom) = (&src.row(t.first)[..in_w], &src.row(t.second)[..in_w]);
             let (upper, lower) = (WEIGHT_ONE - t.weight, t.weight);
             for ((o, &a), &b) in self.blended.iter_mut().zip(top).zip(bottom) {
@@ -174,6 +190,24 @@ mod tests {
             scaler.scale(&src.view(), &mut dst.view_mut());
             let rows: Vec<Vec<u8>> = dst.view().rows().map(<[u8]>::to_vec).collect();
             assert_eq!(rows, scaled(&src, w, h), "{w}x{h}");
+        }
+    }
+
+    /// Bands of any height, in any order, give the rows of the whole.
+    #[test]
+    fn bands_equal_the_whole() {
+        let src = plane(41, 29, |x, y| ((x * 13) ^ (y * 7)) as u8);
+        let whole = scaled(&src, 83, 61);
+        let mut scaler = DisplayScaler::default();
+        for rows in [1, 5, 16, 61] {
+            for first in (0..61).step_by(rows).rev() {
+                let n = rows.min(61 - first);
+                let mut band = Plane::new(83, n, 0).unwrap();
+                scaler.scale_rows(&src.view(), 61, first, &mut band.view_mut());
+                for (y, row) in band.view().rows().enumerate() {
+                    assert_eq!(row, whole[first + y].as_slice(), "rows {rows} at {first}");
+                }
+            }
         }
     }
 

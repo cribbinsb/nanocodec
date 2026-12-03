@@ -50,7 +50,6 @@ pub enum Category {
     InputLevels,
     ResampledInput,
     ResolutionProbe,
-    DerivedStreamSize,
 }
 
 /// Buffers of one size.
@@ -433,9 +432,8 @@ pub fn buffers<B: CodecBackend>(encoder: &Encoder<B>, probe: &B, state: State) -
     }
     if has_resolution_probe(encoder, probe) {
         // `resolution_evidence.rs` `HalfSizeProbe`: the halved source, and
-        // the stream-size luma plane a half-size picture is displayed into
-        // (derived from the input at full size, so its own category in the
-        // account until it is removed).
+        // the band of rows a half-size picture is displayed into while it is
+        // measured (no stream-size plane).
         buffers.push(Buffers::planes(
             "probe halved source",
             half_size(stream),
@@ -444,11 +442,11 @@ pub fn buffers<B: CodecBackend>(encoder: &Encoder<B>, probe: &B, state: State) -
             (Kept::Always, Category::ResolutionProbe),
         ));
         buffers.push(Buffers::planes(
-            "probe displayed plane",
-            stream,
+            "probe displayed band",
+            (stream.0, nc_encoder::PROBE_BAND_ROWS.min(stream.1)),
             0,
             1,
-            (Kept::Always, Category::DerivedStreamSize),
+            (Kept::Always, Category::ResolutionProbe),
         ));
     }
     buffers
@@ -469,7 +467,6 @@ pub fn account(buffers: &[Buffers]) -> (RetainedSamples, RetainedSamples) {
             Category::InputLevels => &mut account.input_levels,
             Category::ResampledInput => &mut account.resampled_input,
             Category::ResolutionProbe => &mut account.resolution_probe,
-            Category::DerivedStreamSize => &mut account.derived_stream_size,
         };
         *category += held.bytes * held.count;
     }

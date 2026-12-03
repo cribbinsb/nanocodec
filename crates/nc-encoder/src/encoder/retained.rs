@@ -48,13 +48,11 @@ pub struct RetainedSamples {
     /// edge blocks of a padded coded size).
     pub fetch_buffers: usize,
     /// The adaptive-resolution probe's halved source (a half-size luma
-    /// plane, rewritten every frame).
+    /// plane, rewritten every frame) and the band of rows a half-size
+    /// picture is displayed into while it is measured
+    /// ([`PROBE_BAND_ROWS`](crate::PROBE_BAND_ROWS) rows of the stream's
+    /// width; no stream-size plane).
     pub resolution_probe: usize,
-    /// The adaptive-resolution probe's stream-size luma plane: a half-size
-    /// source or reconstruction as a player displays it (upscaled), so
-    /// derived from the input but not a copy of it. The one plane of the
-    /// stream's size here that is not a reconstruction.
-    pub derived_stream_size: usize,
     /// A picture of the caller's frame at the stream's size. Nothing
     /// allocates one: this is where a layer's own input picture is counted
     /// when it is not smaller than the stream, so it must always be 0.
@@ -71,7 +69,6 @@ impl RetainedSamples {
             + self.resampled_input
             + self.fetch_buffers
             + self.resolution_probe
-            + self.derived_stream_size
             + self.full_resolution_input
     }
 }
@@ -84,7 +81,6 @@ impl AddAssign for RetainedSamples {
         self.resampled_input += other.resampled_input;
         self.fetch_buffers += other.fetch_buffers;
         self.resolution_probe += other.resolution_probe;
-        self.derived_stream_size += other.derived_stream_size;
         self.full_resolution_input += other.full_resolution_input;
     }
 }
@@ -134,9 +130,7 @@ impl<B: CodecBackend> Encoder<B> {
         kept.input_levels += self.lookahead.allocated_bytes();
         kept.fetch_buffers += self.source_buffers.allocated_bytes();
         if let Some(probe) = self.resolution_probe.as_ref() {
-            let (half, shown) = probe.allocated_bytes();
-            kept.resolution_probe += half;
-            kept.derived_stream_size += shown;
+            kept.resolution_probe += probe.allocated_bytes();
         }
         kept
     }
