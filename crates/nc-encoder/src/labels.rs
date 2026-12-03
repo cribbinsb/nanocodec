@@ -246,7 +246,8 @@ pub struct SuperblockFeatures {
     pub analysis_search: [i16; 8],
     /// The codec's skip vector for the whole superblock before its plan
     /// (`CodecBackend::skip_vector`, quarter samples; [`NO_SKIP_VECTOR`]
-    /// where the codec has none or the frame is intra).
+    /// where the codec has none, the frame is intra or the superblock
+    /// overhangs the picture).
     pub skip_vector: [i16; 2],
     /// The zero-vector SAD per pixel its gates judged
     /// (`SbStats::gated_per_sample`; NaN with no motion field).

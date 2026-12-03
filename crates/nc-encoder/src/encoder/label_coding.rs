@@ -165,8 +165,12 @@ impl<B: CodecBackend> Encoder<B> {
             motion: inter.and_then(|frame| frame.motion),
         };
         // The codec's skip vector for the whole superblock, as the skip test asks it before
-        // any plan (`static_skip.rs`); not asked on a frame without inter inputs.
-        let skip = inter.and_then(|_| self.backend.skip_vector(sb, 0));
+        // any plan (`static_skip.rs`): only for a superblock inside the picture (a codec's
+        // predictor grid holds no cells past its edge: HEVC panicked on an overhanging one),
+        // and not on a frame without inter inputs.
+        let skip = inter
+            .filter(|_| inside)
+            .and_then(|_| self.backend.skip_vector(sb, 0));
         let labeller = self.labels.as_mut()?;
         let tools = labeller.config.tools.len();
         let mut record = crate::labels::superblock_record(&inputs, sb, inside, tools);
