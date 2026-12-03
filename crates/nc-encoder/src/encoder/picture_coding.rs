@@ -286,8 +286,8 @@ impl<B: CodecBackend> Encoder<B> {
         let mut run = SkipRun::default();
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
-        // The fine-floor gate's frame feature (`fine_floor.rs`). Scene: how
-        // far did the camera move?
+        // The fine-floor gate's frame feature (`fine_floor.rs`).
+        // Scene: how far did the camera move?
         let fine_floor_frame = inter.map_or(0.0, |frame| {
             frame
                 .motion

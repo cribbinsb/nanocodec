@@ -339,6 +339,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) {
         // Only frames with a motion search are judged (key frames keep the
         // full filters).
+        // Residual: did this frame run a motion search?
         let searched = motion.is_some_and(|m| m.residual().superblocks().is_some());
         let mut effort = if searched {
             let activity = FrameActivity {

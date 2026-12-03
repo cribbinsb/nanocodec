@@ -1095,7 +1095,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/frame_schedule.rs:decide_structure` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/frame_schedule.rs:motion_signal` | Scene | how did the camera and the picture move, and how much of the picture is static, still, or noise that no motion removes? |
 | `nc-encoder/src/encoder/frame_tools.rs:adjusted_for_frame` | Scene | the sensor noise level. |
-| `nc-encoder/src/encoder/frame_tools.rs:apply_filter_effort` | Residual | each superblock's search statistics. |
+| `nc-encoder/src/encoder/frame_tools.rs:apply_filter_effort` | Residual | did this frame run a motion search? |
 | `nc-encoder/src/encoder/frame_tools.rs:apply_light_role` | Residual | each superblock's search statistics. |
 | `nc-encoder/src/encoder/frame_tools.rs:configure_frame_tools` | Residual | each block's best match against the reference, which the noise map's still test compares with the zero-vector SAD (its noise reading is the scene's change, `noise_skip.rs`). |
 | `nc-encoder/src/encoder/frame_tools.rs:configure_frame_tools` | Scene | is the camera still? |
@@ -1104,7 +1104,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Residual | which superblocks did the search leave at the zero vector? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Scene | is the camera still? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how far did the camera move? |
-| `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how much of the picture is static? |
 | `nc-encoder/src/encoder/picture_coding.rs:frame_inputs` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Residual | does the frame have a reference at all? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how does the picture move (the QP cadence's motion gate)? |
@@ -1132,10 +1131,9 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/layer_propagation.rs:plan` | Residual | is the motion field on the block grid (its size only)? |
 | `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain each block's best match? |
 | `nc-encoder/src/noise_skip.rs:read` | Scene | how much did the still block's source change (its noise)? |
-| `nc-encoder/src/partition_plan.rs:depth_removal_margin` | Residual | the superblock's search statistics. |
-| `nc-encoder/src/partition_plan.rs:limits` | Residual | the superblock's search statistics. |
 | `nc-encoder/src/partition_plan.rs:quadrants_predicted_apart` | Residual | the search's match SADs at the node's size. |
 | `nc-encoder/src/partition_plan.rs:split_evidence` | Residual | the search's whole and split match SADs of the node. |
+| `nc-encoder/src/partition_plan.rs:superblock_stats` | Residual | the superblock's search statistics. |
 | `nc-encoder/src/rate_control.rs:from_preanalysis` | Scene | how much did the picture change, and how much is static? The change is weighed against the spatial hint, from the input's full-resolution moments (`input_moments.rs`). |
 | `nc-encoder/src/reuse.rs:observe_all` | Scene | how much did the block's source change? |
 | `nc-encoder/src/reuse.rs:plan` | Scene | how much did each candidate block's source change? |
