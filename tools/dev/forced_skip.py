@@ -103,6 +103,8 @@ RECORD_GB_PER_MEGAPIXEL = 4.0
 RECORD_GB_FIXED = 1.2
 #: Draws of a mask's level subsets before one holding the mask's count is taken anyway.
 SUBSET_TRIES = 20
+#: Listings of the box's clip store before an empty one is believed.
+STORE_TRIES = 3
 #: The real test-on arm's parameter (`decision.early_skip`, the skip test; static_skip.rs).
 ON_PARAM = "decision.early_skip=1"
 #: The stratifying properties: name and bin edges (a value v falls in bin searchsorted(v)).
@@ -332,6 +334,39 @@ def histograms(features: dict) -> dict[str, np.ndarray]:
 
 # --- the box's record step ---------------------------------------------------------------------
 
+def dumped(run: Path, job: dict, work: Path, params: list[str], static_trials: bool) -> tuple[
+        Path | None, str]:
+    """Code `job` (with `params` on top) with the label dump into `work`: the dump's directory
+    and the stream's SHA-256, or None and why it failed."""
+    clip = run / "stage" / "clips" / f"{job['input']}.yuv.zst"
+    yuv = work / "clip.yuv"
+    if not yuv.exists():
+        # The store holds each clip's first frames only: the whole file is the window.
+        with open(yuv, "wb") as raw:
+            subprocess.run(["zstd", "-dcq", str(clip.resolve())], stdout=raw, check=True)
+    binary = run / "bin" / Path(job["argv"][0]).name
+    name = "dump-on" if params else "dump"
+    argv = [str(binary), *[a.replace("{INPUT}", str(yuv)).replace(
+        "{OUTPUT}", str(work / "out.bin")) for a in job["argv"][1:]]]
+    argv = devscreen.with_params(argv, params)
+    argv += ["--label-dump", str(work / name), "--label-tables", "frame,leaf"]
+    if static_trials:
+        argv.append("--label-static-trials")
+    done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        return None, f"FAILED (exit {done.returncode}): {done.stderr[-300:]}"
+    return work / name, hashlib.sha256((work / "out.bin").read_bytes()).hexdigest()
+
+
+def base_features(dump: Path, preset: str) -> dict:
+    """The block properties of a base dump (`block_features`)."""
+    rows = fit_gate.load_rows(dump, RECORD_DECISION)
+    leaf = dump / "leaf"
+    present = np.load(leaf / "has_static_trial.npy").astype(bool)
+    rows["reuse_offset"] = np.load(leaf / "reuse_offset.npy")[present]
+    return block_features(rows, preset)
+
+
 def record_job(run: Path, job: dict, masks: int, density: float, seed: int,
                union: bool) -> str:
     """One base job coded with the label dump: its properties, histograms and masks."""
@@ -339,29 +374,13 @@ def record_job(run: Path, job: dict, masks: int, density: float, seed: int,
     target = run / "features" / f"{key}.npz"
     if target.exists():
         return f"{key}: kept"
-    clip = run / "stage" / "clips" / f"{job['input']}.yuv.zst"
     # On the run's disk, not the box's shared tmpfs: a 1080p clip and its dump are about 1 GB
     # (46 at once filled /tmp and every record failed, 2026-12-03).
     with tempfile.TemporaryDirectory(prefix="record-", dir=run) as scratch:
-        work = Path(scratch)
-        yuv = work / "clip.yuv"
-        # The store holds each clip's first frames only: the whole file is the window.
-        with open(yuv, "wb") as raw:
-            subprocess.run(["zstd", "-dcq", str(clip.resolve())], stdout=raw, check=True)
-        binary = run / "bin" / Path(job["argv"][0]).name
-        argv = [str(binary), *[a.replace("{INPUT}", str(yuv)).replace(
-            "{OUTPUT}", str(work / "out.bin")) for a in job["argv"][1:]]]
-        argv += ["--label-dump", str(work / "dump"), "--label-tables", "frame,leaf",
-                 "--label-static-trials"]
-        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if done.returncode:
-            return f"{key}: FAILED (exit {done.returncode}): {done.stderr[-300:]}"
-        stream_sha = hashlib.sha256((work / "out.bin").read_bytes()).hexdigest()
-        rows = fit_gate.load_rows(work / "dump", RECORD_DECISION)
-        leaf = work / "dump" / "leaf"
-        present = np.load(leaf / "has_static_trial.npy").astype(bool)
-        rows["reuse_offset"] = np.load(leaf / "reuse_offset.npy")[present]
-    features = block_features(rows, job["preset"])
+        dump, stream_sha = dumped(run, job, Path(scratch), [], True)
+        if dump is None:
+            return f"{key}: {stream_sha}"
+        features = base_features(dump, job["preset"])
     chosen = make_masks(features, masks, density, seed ^ zlib.crc32(key.encode()))
     if not union:
         chosen.pop("u12")
@@ -378,6 +397,84 @@ def record_job(run: Path, job: dict, masks: int, density: float, seed: int,
         base_stream_sha256=stream_sha, clip=job["input"], rung=job["rung"],
         preset=job["preset"], width=job["w"], height=job["h"], frames=job["frames"])
     return f"{key}: {forced.size} forced rows over {len(arms)} arms"
+
+
+def block_keys(frame: np.ndarray, mbx: np.ndarray, mby: np.ndarray) -> np.ndarray:
+    return frame.astype(np.int64) * 1_000_000 + mby.astype(np.int64) * 1000 + mbx
+
+
+def accepts_job(run: Path, job: dict) -> str:
+    """The skip test's real accepts: the base job and its test-on twin coded with the label
+    dump, joined by position; per stratum cell, the blocks the on encode coded as the test's
+    skip that the base coded otherwise (`hist_real_*`), priced with the base's properties."""
+    key = safe(job["id"])
+    target = run / "accepts" / f"{key}.npz"
+    if target.exists():
+        return f"{key}: kept"
+    with tempfile.TemporaryDirectory(prefix="accepts-", dir=run) as scratch:
+        work = Path(scratch)
+        dump, why = dumped(run, job, work, [], True)
+        if dump is None:
+            return f"{key}: base {why}"
+        features = base_features(dump, job["preset"])
+        shutil.rmtree(dump)
+        on, why = dumped(run, job, work, [ON_PARAM], False)
+        if on is None:
+            return f"{key}: on {why}"
+        leaf = {c: np.load(on / "leaf" / f"{c}.npy") for c in ("frame", "x", "y", "mode")}
+    coded_skip = leaf["mode"] == static.MODE_STATIC
+    on_keys = block_keys(leaf["frame"][coded_skip], leaf["x"][coded_skip] // MB,
+                         leaf["y"][coded_skip] // MB)
+    base_keys = block_keys(features["frame"], features["mbx"], features["mby"])
+    taken = np.isin(base_keys, on_keys)
+    new = taken & ~features["skipped"]
+    cells = cell_index(strata(features))
+    d_error = (features["cand_error"] - features["error"]).astype(np.float64)
+    count = lambda mask, w=None: np.bincount(cells[mask], weights=None if w is None else w[mask],
+                                             minlength=histogram_cells())
+    (run / "accepts").mkdir(exist_ok=True)
+    np.savez_compressed(target, hist_real_new=count(new),
+                        hist_real_new_derror=count(new, d_error),
+                        hist_real_skipped=count(taken & features["skipped"]),
+                        on_static=int(coded_skip.sum()), matched=int(taken.sum()))
+    return f"{key}: {int(new.sum())} real new accepts"
+
+
+def record_one(run: Path, plan: dict, union_clips: set[str], job: dict) -> str:
+    """`record_job` of one base job under the run's plan (a picklable call for a worker)."""
+    return record_job(run, job, plan["masks"], plan["density"], plan["seed"],
+                      job["input"] in union_clips)
+
+
+def box_accepts(a) -> None:
+    """On the build box: every base job's real accepts (`accepts_job`)."""
+    jobs = json.loads((a.run / "base-jobs.json").read_text())
+    failed = within_memory(jobs, functools.partial(accepts_job, a.run), a.workers)
+    print(f"{len(failed)} failed", flush=True)
+
+
+def accepts(a) -> None:
+    """The real accepts of a run's base jobs, on the build box: a small run directory (the
+    base jobs, the binary, the clips' links) beside the run, sent, coded, fetched."""
+    source = ROOT / a.name
+    run = ROOT / f"{a.name}-accepts"
+    if not (run / "base-jobs.json").exists():
+        (run / "stage").mkdir(parents=True)
+        for name in ("base-jobs.json", "plan.json"):
+            shutil.copy2(source / name, run / name)
+        shutil.copytree(source / "bin", run / "bin")
+        shutil.copytree(source / "stage" / "clips", run / "stage" / "clips", symlinks=True)
+    relative = run.relative_to(Path.home())
+    store = pool_ab.BOX_STORE.format(frames=a.frames)
+    rebase = ("import os,sys; p,s=sys.argv[1],sys.argv[2]; c=p+'/stage/clips'; "
+              "[(os.remove(c+'/'+n), os.symlink(s+'/'+n, c+'/'+n)) for n in os.listdir(c)]")
+    script = (f"set -e; R=$HOME/{relative}; S=$HOME/{store}; python3 -c \"{rebase}\" $R $S; "
+              f"python3 tools/dev/forced_skip.py box-accepts $R --workers {pool_ab.BOX_WORKERS}")
+    command = [str(pool_ab.REMOTE), "run", "--expect-minutes", str(a.expect_minutes),
+               "--data", str(run), "--fetch", f"~/{relative}/accepts",
+               "--", "bash", "-c", script]
+    if subprocess.run(command, cwd=REPO).returncode:
+        raise SystemExit("the box's job failed")
 
 
 def arm_jobs(run: Path, base_jobs: list[dict], arms: dict[str, list[str]]) -> list[dict]:
@@ -403,20 +500,15 @@ def arm_jobs(run: Path, base_jobs: list[dict], arms: dict[str, list[str]]) -> li
     return jobs
 
 
-def box(a) -> None:
-    """On the build box: record every base job, then write every arm's jobs."""
-    run = a.run
-    plan = json.loads((run / "plan.json").read_text())
-    base_jobs = json.loads((run / "base-jobs.json").read_text())
-    (run / "features").mkdir(exist_ok=True)
-    (run / "logs").mkdir(exist_ok=True)
-    union_clips = set(plan["union_clips"])
-    workers = min(a.workers, RECORD_WORKERS)
-    print(f"recording {len(base_jobs)} base jobs, up to {workers} at once within "
+def within_memory(jobs: list[dict], call, workers: int) -> list[str]:
+    """`call(job)` of every job in worker processes, each started while the running ones'
+    estimated memory stays within RECORD_MEMORY_GB (largest first); the failures' lines."""
+    workers = min(workers, RECORD_WORKERS)
+    print(f"{len(jobs)} label-dump jobs, up to {workers} at once within "
           f"{RECORD_MEMORY_GB:g} GB", flush=True)
     failed = []
     memory = lambda job: RECORD_GB_FIXED + RECORD_GB_PER_MEGAPIXEL * job["w"] * job["h"] / 1e6
-    waiting = sorted(base_jobs, key=memory, reverse=True)
+    waiting = sorted(jobs, key=memory, reverse=True)
     running: dict = {}
     finished = 0
     with ProcessPoolExecutor(workers) as pool:
@@ -424,9 +516,7 @@ def box(a) -> None:
             while waiting and len(running) < workers and (
                     not running or sum(running.values()) + memory(waiting[0]) <= RECORD_MEMORY_GB):
                 job = waiting.pop(0)
-                future = pool.submit(record_job, run, job, plan["masks"], plan["density"],
-                                     plan["seed"], job["input"] in union_clips)
-                running[future] = memory(job)
+                running[pool.submit(call, job)] = memory(job)
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in done:
                 running.pop(future)
@@ -435,7 +525,20 @@ def box(a) -> None:
                 if "FAILED" in line:
                     failed.append(line)
                 if finished % 50 == 0 or "FAILED" in line:
-                    print(f"{finished}/{len(base_jobs)} {line}", flush=True)
+                    print(f"{finished}/{len(jobs)} {line}", flush=True)
+    return failed
+
+
+def box(a) -> None:
+    """On the build box: record every base job, then write every arm's jobs."""
+    run = a.run
+    plan = json.loads((run / "plan.json").read_text())
+    base_jobs = json.loads((run / "base-jobs.json").read_text())
+    (run / "features").mkdir(exist_ok=True)
+    (run / "logs").mkdir(exist_ok=True)
+    union_clips = set(plan["union_clips"])
+    call = functools.partial(record_one, run, plan, union_clips)
+    failed = within_memory(base_jobs, call, a.workers)
     if failed:
         print(f"{len(failed)} records failed; their clips have no forced arms", flush=True)
     arms = {"base": [], "null": [], "on": ["--param", ON_PARAM],
@@ -518,7 +621,11 @@ def run(a) -> None:
           f"about {encodes} encodes on the build box, scored on this PC's GPU", flush=True)
     if not (run_dir / "series" / localscreen.SERIES / "encodes.jsonl").exists():
         relative = run_dir.relative_to(Path.home())
-        have = pool_ab.box_store_has(a.frames)
+        have: set[str] = set()
+        for _ in range(STORE_TRIES):  # an empty answer is a refused or failed listing
+            have = pool_ab.box_store_has(a.frames)
+            if have:
+                break
         lacking = [c for c in json.loads((run_dir / "base-jobs.json").read_text())
                    if f"{c['input']}.yuv.zst" not in have]
         if lacking:
@@ -555,6 +662,18 @@ def frame_logs(run: Path, job: dict) -> tuple[np.ndarray, np.ndarray]:
     return sse[:, 1:4].astype(np.float64), np.array([frame, bytes_]).T
 
 
+def padded(arrays: list[np.ndarray]) -> np.ndarray:
+    """The arms' per-frame logs as one array, NaN past an arm's last row (arms code different
+    numbers of frames where held frames are not coded)."""
+    if not arrays:
+        return np.zeros(0)
+    rows = max(x.shape[0] for x in arrays)
+    out = np.full((len(arrays), rows, arrays[0].shape[1]), np.nan)
+    for i, x in enumerate(arrays):
+        out[i, :x.shape[0]] = x
+    return out
+
+
 def collect(a) -> None:
     """The dataset of a run: per encode `encodes/<clip>-<rung>.npz` (forced rows, arms, the
     applied flags, the base's histograms, every arm's per-frame logs) and `quality.json` (per
@@ -583,18 +702,24 @@ def collect(a) -> None:
         for arm in names:
             try:
                 s, r = frame_logs(run, arms[arm])
-            except OSError:
+            except (OSError, IndexError, ValueError):
+                continue  # a failed encode: no logs, or empty ones
+            if not s.size or not r.size:
                 continue
             sse[arm], rate[arm] = s, r
             log = read_log(run / "logs" / f"{safe(arms[arm]['id'])}.forced.csv")
             if log is not None:
                 done = {(int(f), int(x) // MB, int(y) // MB) for f, x, y, *_ in log}
                 applied[arm] = np.array([tuple(r) in done for r in forced_rows], bool)
+        real = run.parent / f"{run.name}-accepts" / "accepts" / f"{key}.npz"
+        if real.exists():
+            with np.load(real) as z:
+                data.update({k: z[k] for k in z.files})
         np.savez_compressed(
             out / "encodes" / f"{plan['codec']}-{plan['preset']}-{clip}-{rung}.npz", **data,
             log_arms=np.array(sorted(sse)),
-            frame_sse=np.stack([sse[k] for k in sorted(sse)]) if sse else np.zeros(0),
-            frame_bytes=np.stack([rate[k] for k in sorted(rate)]) if rate else np.zeros(0),
+            frame_sse=padded([sse[k] for k in sorted(sse)]),
+            frame_bytes=padded([rate[k] for k in sorted(rate)]),
             applied_arms=np.array(sorted(applied)),
             applied=np.stack([applied[k] for k in sorted(applied)], axis=1) if applied
             else np.zeros(0))
@@ -641,11 +766,19 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("box", help="(on the build box) record the base jobs, write the arms")
     b.add_argument("run", type=Path)
     b.add_argument("--workers", type=int, default=pool_ab.BOX_WORKERS)
+    ac = sub.add_parser("accepts", help="the skip test's real accepts of a run's base jobs")
+    ac.add_argument("--name", required=True)
+    ac.add_argument("--frames", type=int, default=devscreen.SHORT)
+    ac.add_argument("--expect-minutes", type=int, default=30)
+    ba = sub.add_parser("box-accepts", help="(on the build box) the real accepts")
+    ba.add_argument("run", type=Path)
+    ba.add_argument("--workers", type=int, default=pool_ab.BOX_WORKERS)
     c = sub.add_parser("collect", help="reduce a scored run into the dataset")
     c.add_argument("run", type=Path)
     c.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
-    {"run": run, "box": box, "collect": collect}[a.command](a)
+    {"run": run, "box": box, "collect": collect, "accepts": accepts,
+     "box-accepts": box_accepts}[a.command](a)
 
 
 if __name__ == "__main__":

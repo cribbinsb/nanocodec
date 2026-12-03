@@ -26,6 +26,9 @@ grace_hours = 24
 #     plus ~1.5 h of the PC's GPU.
 #   skip-records-h264-2026-12-03 (2.6 GB): skip-test records with the test off, plus
 #     per-encode totals; read by tools/dev/fit_gate.py model; regen ~3 min build box.
+#   forced-skip-h264-2026-12-03 (81 MB): the forced-skip experiment (H.264 veryfast);
+#     read by tools/dev/forced_skip_fit.py and nceval.refit_forced_skip; regen ~1 h build box
+#     plus ~40 min GPU scoring.
 
 # --- offline re-fit ---------------------------------------------------------------------
 

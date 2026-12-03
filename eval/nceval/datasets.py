@@ -20,9 +20,10 @@ MV_ORACLE = ROOT / "mv-oracle-2026-12-03"
 #: H.264 veryfast and medium skip-test records with the test off, 162 clips, 2 rates, 30
 #: frames, and the test-on / shipped per-encode totals (`tools/dev/fit_gate.py model`).
 SKIP_RECORDS_H264 = ROOT / "skip-records-h264-2026-12-03"
-#: H.264 forced-skip experiment, 162+ clips at 150 frames on the screens' ladder, veryfast and
-#: medium: forced blocks' properties, every arm's per-frame logs, per-clip BD-J of each arm
-#: against its base (`tools/dev/forced_skip.py`, `tools/dev/forced_skip_fit.py`).
+#: H.264 veryfast forced-skip experiment (persist.reuse=1), 171 clips at 150 frames on the
+#: screens' ladder: forced blocks' properties, every arm's per-frame logs, the replay's and the
+#: real accepts by stratum, per-clip BD-J of each arm (`tools/dev/forced_skip.py`,
+#: `tools/dev/forced_skip_fit.py`).
 FORCED_SKIP_H264 = ROOT / "forced-skip-h264-2026-12-03"
 #: Per 16x16 block what the shipped encode coded (copy, vector, residual, bits) and the static
 #: gate's normalisers (step, lambda, noise, reference coded error, zero SAD, reuse state): H.264

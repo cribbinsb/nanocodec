@@ -116,8 +116,8 @@ def own_quality(rungs: dict) -> dict[str, float]:
         if not d["frame_sse"].size:
             continue
         for i, arm in enumerate(str(a) for a in d["log_arms"]):
-            totals.setdefault(arm, {})[rung] = (float(d["frame_sse"][i].sum()),
-                                                float(d["frame_bytes"][i][:, 1].sum()) * 8)
+            totals.setdefault(arm, {})[rung] = (float(np.nansum(d["frame_sse"][i])),
+                                                float(np.nansum(d["frame_bytes"][i][:, 1])) * 8)
     out = {}
     pairs = [(arm, "base", arm) for arm in totals if arm != "base"] + [("on~null", "null",
                                                                          "onnull")]
@@ -153,8 +153,18 @@ def load(dataset: Path, codec: str, preset: str, metric: str = "j") -> dict:
     return clips
 
 
-def forced_shares(data: dict, model: str) -> dict[str, np.ndarray]:
-    """{arm: the share (%) of the encode's area forced per model column}, applied blocks only."""
+def base_error(data: dict) -> float:
+    """The base encode's squared error over every frame and plane (NaN without its log)."""
+    arms = [str(a) for a in data["log_arms"]]
+    if "base" not in arms or not data["frame_sse"].size:
+        return math.nan
+    return float(np.nansum(data["frame_sse"][arms.index("base")]))
+
+
+def forced_shares(data: dict, model: str, unit: str = "area") -> dict[str, np.ndarray]:
+    """{arm: per model column, the forced blocks' share (%) of the encode's area (`unit`
+    area), or their first-order error (the skip's error less the base's coding of the block)
+    as a share (%) of the base encode's error (`unit` error)}, applied blocks only."""
     features = {k[len("forced_"):]: v for k, v in data.items() if k.startswith("forced_")}
     if not features or not features["frame"].size:
         return {}
@@ -162,25 +172,32 @@ def forced_shares(data: dict, model: str) -> dict[str, np.ndarray]:
     design = row_design(bins, model)
     arms = [str(a) for a in data["arms"]]
     applied_arms = [str(a) for a in data["applied_arms"]] if data["applied"].size else []
-    blocks = float(data["blocks"])
+    if unit == "error":
+        weight = (features["cand_error"].astype(np.float64)
+                  - features["error"].astype(np.float64)) / base_error(data) * 100
+    else:
+        weight = np.full(features["frame"].size, 100 / float(data["blocks"]))
     out = {}
     for i, arm in enumerate(arms):
         member = data["forced_arms"][:, i].astype(bool)
         if arm in applied_arms:
             member &= data["applied"][:, applied_arms.index(arm)].astype(bool)
-        out[arm] = design[member].sum(axis=0) / blocks * 100
+        out[arm] = (design[member] * weight[member, None]).sum(axis=0)
     return out
 
 
-def clip_regressors(clips: dict, model: str) -> list[tuple[str, str, np.ndarray, float]]:
+def clip_regressors(clips: dict, model: str, unit: str = "area"
+                    ) -> list[tuple[str, str, np.ndarray, float]]:
     """(clip, arm, the rungs' mean forced shares per column, real dJ %) of every forced arm."""
     rows = []
     for clip, line in clips.items():
-        per_rung = [forced_shares(d, model) for d in line["rungs"].values()]
+        per_rung = [forced_shares(d, model, unit) for d in line["rungs"].values()]
         for arm in FORCED_ARMS:
             shares = [s[arm] for s in per_rung if arm in s]
             dj = line["dj"].get(arm, math.nan)
-            if shares and math.isfinite(dj):
+            # The dark clip is set apart (its flat RD curve turns small changes into BD
+            # offsets of 40-80 %, 2026-12-03): it would fit the model alone.
+            if shares and math.isfinite(dj) and skip_model.DARK_CLIP not in clip:
                 rows.append((clip, arm, np.mean(shares, axis=0), dj))
     return rows
 
@@ -237,27 +254,37 @@ def cell_costs(beta: np.ndarray, model: str) -> np.ndarray:
     return row_design(cell_bins(), model) @ beta
 
 
-def predicted_on(clips: dict, model: str, beta: np.ndarray) -> dict[str, dict]:
+def predicted_on(clips: dict, model: str, beta: np.ndarray, unit: str = "area"
+                 ) -> dict[str, dict]:
     """Per clip, the test's change predicted three ways: the fitted cost of its new accepts;
     the open-loop first order (their error and bits change, `skip_model.bd_offset`); the same
     weighted by each accept's realised persistence."""
     cost = cell_costs(beta, model)
     out = {}
     for clip, line in clips.items():
-        measured, first, carried = [], {}, {}
+        measured, real, first, carried = [], [], {}, {}
         for rung, d in line["rungs"].items():
-            measured.append(float(d["hist_new"] @ cost) / float(d["blocks"]) * 100)
+            if unit == "error":
+                measured.append(float(d["hist_new_derror"] @ cost) / base_error(d) * 100)
+            else:
+                measured.append(float(d["hist_new"] @ cost) / float(d["blocks"]) * 100)
+            if "hist_real_new" in d:
+                real.append(float(d["hist_real_new_derror"] @ cost) / base_error(d) * 100
+                            if unit == "error" else
+                            float(d["hist_real_new"] @ cost) / float(d["blocks"]) * 100)
             sse, rate = d["frame_sse"], d["frame_bytes"]
             arms = [str(a) for a in d["log_arms"]]
             if "base" not in arms:
                 continue
-            error = float(sse[arms.index("base")].sum())
-            bits = float(rate[arms.index("base")][:, 1].sum()) * 8
+            error = float(np.nansum(sse[arms.index("base")]))
+            bits = float(np.nansum(rate[arms.index("base")][:, 1])) * 8
             d_bits = float(d["hist_new_dbits"].sum())
             first[rung] = {"error": error, "bits": bits, "d_error":
                            float(d["hist_new_derror"].sum()), "d_bits": d_bits}
             carried[rung] = {**first[rung], "d_error": float(d["hist_new_derror_refresh"].sum())}
         out[clip] = {"measured_cost": float(np.mean(measured)),
+                     "real_accepts": float(np.mean(real))
+                     if len(real) == len(measured) else math.nan,
                      "first_order": skip_model.bd_offset(first),
                      "first_order_refresh": skip_model.bd_offset(carried)}
     return out
@@ -275,7 +302,7 @@ def correlations(pairs: list[tuple[str, float, float]]) -> dict:
 
 def report(a) -> dict:
     clips = load(a.dataset, a.codec, a.preset, a.metric)
-    out: dict = {"preset": a.preset, "clips": len(clips), "metric": a.metric}
+    out: dict = {"preset": a.preset, "clips": len(clips), "metric": a.metric, "unit": a.unit}
     dj = lambda arm: {c: line["dj"].get(arm, math.nan) for c, line in clips.items()}
     null = [v for v in dj("null").values() if math.isfinite(v)]
     out["noise"] = {"null_clips": len(null), "null_mean": float(np.mean(null)),
@@ -310,7 +337,7 @@ def report(a) -> dict:
               f"{line['d_error_pct']:+.3f} % (mean over encodes, the encodes' own logs)")
     out["models"] = {}
     for model in MODELS:
-        rows = clip_regressors(clips, model)
+        rows = clip_regressors(clips, model, a.unit)
         line = model_report(rows, clips, model, a.seed)
         boots = line.pop("boots")
         out["models"][model] = line
@@ -324,7 +351,7 @@ def report(a) -> dict:
         if model == "hypothesis":
             out["hypothesis"] = hypothesis(line, boots)
         beta = np.array(line["fit_half"])
-        predicted = predicted_on(clips, model, beta)
+        predicted = predicted_on(clips, model, beta, a.unit)
         out["models"][model]["validation"] = validation(clips, predicted, a.seed, on)
     return out
 
@@ -342,13 +369,13 @@ def rate_and_error(clips: dict) -> dict[str, dict]:
             if "base" not in arms:
                 continue
             b = arms.index("base")
-            error_b = d["frame_sse"][b].sum()
-            bytes_b = d["frame_bytes"][b][:, 1].sum()
+            error_b = np.nansum(d["frame_sse"][b])
+            bytes_b = np.nansum(d["frame_bytes"][b][:, 1])
             for i, arm in enumerate(arms):
                 if arm != "base":
                     changes.setdefault(arm, []).append(
-                        (100 * (d["frame_bytes"][i][:, 1].sum() / bytes_b - 1),
-                         100 * (d["frame_sse"][i].sum() / error_b - 1)))
+                        (100 * (np.nansum(d["frame_bytes"][i][:, 1]) / bytes_b - 1),
+                         100 * (np.nansum(d["frame_sse"][i]) / error_b - 1)))
     return {arm: {"encodes": len(v), "d_bytes_pct": float(np.mean([x[0] for x in v])),
                   "d_error_pct": float(np.mean([x[1] for x in v]))}
             for arm, v in sorted(changes.items())}
@@ -379,7 +406,7 @@ def hypothesis(line: dict, boots: np.ndarray) -> dict:
 def validation(clips: dict, predicted: dict, seed: str, on: dict) -> dict:
     """Each prediction of the test-on change against the real one, per half and class."""
     out = {}
-    for form in ("measured_cost", "first_order", "first_order_refresh"):
+    for form in ("measured_cost", "real_accepts", "first_order", "first_order_refresh"):
         pairs = [(c, on[c], predicted[c][form]) for c in clips
                  if math.isfinite(on[c]) and math.isfinite(predicted[c][form])]
         line = correlations(pairs)
@@ -425,6 +452,10 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--metric", choices=("j", "own"), default="j",
                    help="j: the screens' BD-J (GPU scores); own: the encodes' own squared "
                         "error and bytes (PSNR over every plane), no scoring needed")
+    r.add_argument("--unit", choices=("area", "error"), default="area",
+                   help="the regressors: forced share of the area, or the forced blocks' "
+                        "first-order error as a share of the encode's (a closed-loop "
+                        "multiplier on the open-loop error)")
     r.add_argument("--json", type=Path)
     a = p.parse_args(argv)
     out = report(a)

@@ -1397,6 +1397,88 @@ screen.
    run's own skip) and one `MbInfo` store per member.
 4. The Hadamard middle (`static_low` is recorded; no replay form yet).
 
+### The true cost of a skip: the forced-skip experiment (forced-skip agent, 2026-12-03)
+
+**Why.** The per-block skip model (`skip_model.py`) predicted the test's CPU well but not its
+quality. Hypotheses were an open-loop replay and rate control's re-spend. This experiment
+measures the closed-loop cost directly: random, sparse, separated blocks are forced to the skip
+in the whole pool's screen encodes.
+
+**Built (main 01e72a1c2, e81d7371e).** `--forced-skips FILE` / `--forced-skips-log FILE`
+(`nc-encoder/src/forced_skip.rs`, Diagnostic, exact: identity 387/387) goes through the
+engine's skip path (`try_static_skip`: `skip_vector`, `predict_at`, `arm_skip`), and blocks the
+reuse term refines can be forced too. The label dump gained `leaf/reuse_offset` (the reuse
+term's planned offset: negative = it would spend bits on the block at this QP; the owner's
+"fully refined" predicate). Tools: `tools/dev/forced_skip.py` (`run`, `accepts`, `collect`),
+`forced_skip_fit.py report`, and refit target `skip-cost-forced`. Dataset:
+`/mldata/nanocodec-datasets/forced-skip-h264-2026-12-03` (README). Possible per codec: H.264
+everywhere, since every macroblock is a 16x16 leaf. The 64x64 codecs reach a forced 16x16 only
+where the partition plan splits to it. Forcing their plan to split there is not built.
+
+**Measured (H.264 veryfast, persist.reuse=1, 171 clips x 4 rungs, 150 frames; the encodes' own
+BD over squared error, all planes; the screens' BD-J was still queued at research priority):**
+
+| quantity | value |
+|---|---|
+| noise floor: null arm (4 near-free blocks) per-clip dJ | mean -0.02 %, sd 0.11 |
+| ceiling: real on-change against its repeat on the null encode | r 0.989 without the dark clip (0.998 with), rank 0.93, sd of the difference 0.16 |
+| additivity: union(m1, m2) against m1 + m2, 58 clips | slope 0.987, r 0.992 |
+| forced 1 % of eligible blocks: stream bytes / squared error | -0.06 to +0.00 % / +1.6 to +1.9 % |
+| test on (main's form): bytes / error / BD | -0.01 % / +0.39 % / +0.685 % |
+
+- **Mechanism (measured):** CBR re-spends every bit a skip saves. The skip's whole cost is
+  error, so a model that credits the bits a skip saves is wrong in sign. The open-loop first
+  order gives r -0.03 (without the dark clip) against the real on-change; with the refresh
+  carry weight it gives r +0.21.
+- **Marginal cost:** each forced arm's dJ against the forced blocks' first-order error (the
+  candidate copy's error less the base's coded error, as % of the encode's error). One
+  multiplier, 1.07 [0.97, 1.20], predicts the check half's arms at r 0.89 (fit half 0.83).
+  Per-property levels (SAD ratio, Hadamard, moving, age, horizon, refines) do not improve the
+  check half (0.77). With area as the unit instead of error, the check r is 0.54.
+- **Owner's hypothesis** (a static skip is free on fully refined background). At the lowest SAD
+  ratio, cost per 1 % of error share: static and not refined now +3.4 [+0.9, +5.6]; static and
+  refines +4.0 [-18, +24]; moving and not refined +3.4 [+1.1, +5.8]. Measured: a static skip on
+  a block the reuse term would not refine now is not free per unit of its own error. The
+  refines cells are too rare among eligible blocks (2-10 % of forced) to decide that side. A
+  capture with masks restricted to them would.
+- **Validation of the skip test's quality side** (per clip against the real on-change, r without
+  the dark clip / rank / check half):
+
+  | prediction | r | rank | check r | mean (real +0.685) |
+  |---|--:|--:|--:|--:|
+  | open-loop first order (skip_model) | -0.03 | -0.04 | -0.37 | -0.93 |
+  | first order, refresh carry | +0.21 | +0.14 | +0.07 | +0.71 |
+  | measured cost (error unit, flat) x replay's new accepts | +0.47 | +0.47 | +0.55 | +0.26 |
+  | measured cost (area unit, flat) x replay's new accepts | +0.52 | +0.39 | +0.66 | +4.65 |
+  | measured cost x real accepts (position join) | -0.05 | +0.42 | +0.38 | +1.57 |
+
+  Per class (error unit, flat): crowd 0.70, texture 0.56, videocall 0.55, static 0.47, bodycam
+  0.45, pan 0.42, lowlight 0.19, drone -0.32 (5 clips).
+- **What limits it (residual):** the cost model validates out of sample on forced arms, so the
+  gap to the ceiling is in which blocks the test accepts and what the full path would have
+  coded there:
+  - The replay (form `main` on base records) finds 0.56 % of MBs newly accepted. A position
+    join of real on-encode accepts finds 1.68 %.
+  - On moving content the join is wrong. fit_pan_bdd_ce82 shows 20 % "new" accepts for a
+    -0.94 % real change. A position in the on encode is not the base's block once the vector
+    or the frame's decisions differ.
+- **Next, in order:**
+  1. A shadow decision for test-accepted blocks: the label dump prices the full path on a
+     block the test accepted (labels only, stream unchanged). The on encode then carries its
+     own counterfactual error, and the closed-loop accepted set is priced by the measured
+     multiplier.
+  2. The screens' BD-J (GPU, queued) in place of the own metric. Rerun `collect` and `report`
+     without `--metric own`.
+  3. Masks restricted to the refines strata, for the owner's hypothesis.
+  4. Medium only if 1 validates.
+- **What it cannot resolve:** properties are the base's. A forced block's state at forcing time
+  differs after earlier forced blocks, though additivity says the interaction is small at 1-2 %.
+  The dark clip's flat RD curve turns tiny changes into 40-80 % offsets, so it is excluded from
+  the fits.
+- **Earlier validation's own ceiling:** the skip records' 30-frame PSNR on-vs-ship change
+  against the 150-frame pool_ab J (a5377117b's form, 162 clips) is r 0.45 without the dark
+  clip. The old r 0.47 was at that target's own limit.
+
 ### The label dump under re-codes (fixed 2026-12-02)
 
 `--label-dump` decided every re-coded frame afresh while a plain encode replays the first
