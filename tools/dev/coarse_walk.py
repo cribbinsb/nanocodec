@@ -303,15 +303,20 @@ def run(a) -> None:
     names = sorted(p.name[:-len(".oracle.npz")] for p in a.oracle_dir.glob("*.oracle.npz"))
     if a.clips:
         names = [n for n in names if n in a.clips]
-    out: dict = {}
+    state = json.loads(a.json.read_text()) if a.json and a.json.exists() else {}
+    out, done = state.get("tables", {}), set(state.get("clips", []))
     with torch.no_grad():
         for name in names:
+            if name in done:
+                continue
             frame_tables(name, a, torch, out)
+            done.add(name)
             print(f"{name}: done", flush=True)
+            if a.json:
+                # Saved after every clip: a partial run reports, a restart resumes.
+                a.json.write_text(json.dumps({"tables": out, "clips": sorted(done)}))
             if a.device.startswith("cuda"):
                 torch.cuda.empty_cache()
-    if a.json:
-        a.json.write_text(json.dumps(out, indent=1))
     for g in ("all", "d1", "d2", "d4"):
         print_table(out, g)
     print_table(out, "*")
@@ -333,7 +338,9 @@ def main(argv: list[str] | None = None) -> None:
     if a.command == "run":
         run(a)
     else:
-        out = json.loads(a.json.read_text())
+        state = json.loads(a.json.read_text())
+        out = state["tables"]
+        print(f"{len(state['clips'])} clips")
         for g in ("all", "d1", "d2", "d4"):
             print_table(out, g)
         print_table(out, "*")
