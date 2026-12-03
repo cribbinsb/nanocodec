@@ -45,7 +45,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import subprocess
 import sys
 import threading
@@ -82,8 +81,7 @@ CROSS_DECODERS = {
 #: its own size; ffmpeg would rescale).
 SIZED_DECODERS = {Codec.AV1: "aomdec", Codec.VP9: "vpxdec"}
 PROGRESS_EVERY = 10
-#: "1": decode into memory (memfd) instead of a file under the clips directory; the default
-#: of the vmafx backend (the PC, whose scoring scope caps the decodes: MEMORY_BUDGET_ENV).
+#: "1": decode into memory (memfd) instead of a file under the clips directory (the PC).
 DECODE_IN_MEMORY_ENV = "NC_SCORE_DECODE_IN_MEMORY"
 #: Bytes the pass's decodes may hold at once (workers are capped to fit it).
 MEMORY_BUDGET_ENV = "NC_SCORE_MEMORY_BUDGET"
@@ -151,40 +149,9 @@ def frame_sizes(stream: Path) -> list[tuple[int, int]]:
     return [tuple(int(v) for v in line.split(",")[:2]) for line in out.stdout.split()]
 
 
-#: ffmpeg's showinfo line of one decoded frame: its size (`s:WxH`).
-SHOWINFO_SIZE = re.compile(r"Parsed_showinfo.* n:\s*\d+ .* s:(\d+)x(\d+) ")
-
-
-def decode_with_sizes(stream: Path, raw: Path) -> list[tuple[int, int]]:
-    """The standard decoder (ffmpeg) for scoring, reporting each output frame's coded size
-    from the same decode (showinfo, before ffmpeg's own scaler; no checksums), so a
-    fixed-size stream is decoded once. Until 2026-12-03 an `ffprobe -show_entries
-    frame=width,height` decoded every AV1 and VP9 stream a second time first (0.82 s probe
-    against 0.68 s decode, 600 frames 772x540)."""
-    argv = decode_argv(["ffmpeg"], stream, raw)
-    output = argv.index("-fps_mode")
-    argv = [*argv[:output], "-vf", "showinfo=checksum=0", *argv[output:]]
-    argv[argv.index("-v") + 1] = "info"
-    proc = subprocess.run([*argv[:1], "-hide_banner", "-nostats", *argv[1:]],
-                          capture_output=True, text=True)
-    if proc.returncode:
-        raise StreamRefusal(f"ffmpeg exit {proc.returncode}: {proc.stderr[-300:]}")
-    return showinfo_sizes(proc.stderr)
-
-
-def showinfo_sizes(log: str) -> list[tuple[int, int]]:
-    """The frame sizes in ffmpeg's showinfo log, in output order."""
-    return [(int(m[1]), int(m[2])) for m in map(SHOWINFO_SIZE.search, log.splitlines()) if m]
-
-
 def decode(stream: Path, codec: Codec, shown: YuvFormat, raw: Path) -> list[tuple[int, int]]:
     """Decode for scoring at the shown size; returns the coded frame sizes."""
-    if codec in SIZED_DECODERS and not os.environ.get(OURS_DECODER_ENV):
-        sizes = decode_with_sizes(stream, raw)
-        if all(size == (shown.width, shown.height) for size in sizes):
-            return sizes
-    else:
-        sizes = frame_sizes(stream) if codec in SIZED_DECODERS else []
+    sizes = frame_sizes(stream) if codec in SIZED_DECODERS else []
     if any(size != (shown.width, shown.height) for size in sizes):
         run(decode_argv([f"{{BIN}}/{SIZED_DECODERS[codec]}"], stream, raw))
         data, pos, frames = raw.read_bytes(), 0, []
@@ -327,19 +294,11 @@ def gpu_metrics(source: Path, raw: Path, shown: YuvFormat, fps: float) -> dict:
     return {"pooled": pooled, "per_frame": per_frame, "metrics_backend": VMAFX_BACKEND}
 
 
-#: The vmafx backend runs VMAFx once per stream on the decoded file itself, PSNR included
+#: "1": the vmafx backend runs VMAFx once per stream on the decoded file itself, PSNR included
 #: (libvmaf's psnr: per-plane SSE, capped at 60 dB for 8 bits, the same values as ours to the
 #: last digit), so no frame passes through Python (2026-11-26: the frame pumping and the Python
-#: PSNR held local scoring to ~260 frames/s on 16 cores). The default since 2026-12-03 (only
-#: the dev screens set it before; pool_ab, the history and standalone `fleet.py score` pumped
-#: frames): every per-frame metric identical on fixed-size and size-switching AV1 and VP9
-#: streams, 20-25 % less wall a stream. "0" selects the frame pipe (`gpu_metrics`).
+#: PSNR held local scoring to ~260 frames/s on 16 cores).
 DIRECT_ENV = "NC_SCORE_DIRECT"
-def direct_metrics() -> bool:
-    """Whether the vmafx backend scores the decoded file directly (DIRECT_ENV)."""
-    return os.environ.get(DIRECT_ENV, "1") != "0"
-
-
 #: libvmaf's psnr feature names, as the records name the planes.
 VMAFX_PSNR_FEATURES = {"psnr_y": "psnr_y", "psnr_cb": "psnr_u", "psnr_cr": "psnr_v"}
 
@@ -430,7 +389,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
         source = clips / f"{job['input']}.yuv"
         if backend == VMAFX_BACKEND:
             num, den = (int(x) for x in job["fps"].split("/"))
-            if direct_metrics():
+            if os.environ.get(DIRECT_ENV) == "1":
                 rec.update(gpu_metrics_direct(source, raw, shown, job["frames"], work))
             else:
                 rec.update(gpu_metrics(source, raw, shown, num / den))
@@ -553,7 +512,6 @@ def main() -> int:
     BIN = a.bin
     if a.metrics_backend == VMAFX_BACKEND:
         os.environ["NC_METRICS_BACKEND"] = "vmafx-cuda"  # nceval.metrics: never the CPU
-        os.environ.setdefault(DECODE_IN_MEMORY_ENV, "1")  # the PC (DECODE_IN_MEMORY_ENV)
     heartbeat(a.out)
     jobs = {j["id"]: j for j in json.loads(a.jobs.read_text())}
     # one per id (a re-coded job's two records name the same stream; scoring both at once would
