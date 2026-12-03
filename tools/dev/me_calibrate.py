@@ -78,6 +78,26 @@ def clip_j(name: str, records: Path, recon: Path, clip_dir: Path, sl: float) -> 
     return total
 
 
+def fit(x: np.ndarray, y: np.ndarray) -> dict:
+    """Per-clip agreement of analysis dJ `x` with benchmark dJ `y`: the ratio of means (the
+    first table's "factor", which hides scatter), the OLS line, Pearson and Spearman
+    correlation, and the share of clips where both agree in sign."""
+    n = len(x)
+    out = {"clips": n, "analysis": float(x.mean()), "bench": float(y.mean()),
+           "ratio": float(y.mean() / x.mean()) if x.mean() else float("nan")}
+    if n > 2:
+        slope, intercept = np.polyfit(x, y, 1)
+        rank = lambda v: np.argsort(np.argsort(v))
+        out.update(slope=float(slope), intercept=float(intercept),
+                   r=float(np.corrcoef(x, y)[0, 1]),
+                   spearman=float(np.corrcoef(rank(x), rank(y))[0, 1]))
+    else:
+        out.update(slope=float("nan"), intercept=float("nan"), r=float("nan"),
+                   spearman=float("nan"))
+    out["sign_agree"] = float(np.mean(np.sign(x) == np.sign(y)))
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("base_records", type=Path)
@@ -108,15 +128,22 @@ def main(argv: list[str] | None = None) -> None:
     for r in both.values():
         groups.setdefault(r["klass"], []).append(r)
     summary = {}
-    print("group: clips, mean analysis dJ, mean benchmark dJ, factor, Pearson r")
+    print("group: clips, mean analysis dJ, mean benchmark dJ, ratio of means, OLS slope, "
+          "intercept, Pearson r, Spearman, sign agreement")
     for g, rs in groups.items():
-        x = np.array([r["analysis_dj"] for r in rs])
-        y = np.array([r["bench_dj"] for r in rs])
-        r_ = float(np.corrcoef(x, y)[0, 1]) if len(rs) > 2 else float("nan")
-        factor = float(y.mean() / x.mean()) if x.mean() else float("nan")
-        summary[g] = {"clips": len(rs), "analysis": float(x.mean()), "bench": float(y.mean()),
-                      "factor": factor, "r": r_}
-        print(f"  {g:10s} {len(rs):4d} {x.mean():+7.2f} {y.mean():+7.2f} {factor:7.2f} {r_:6.2f}")
+        summary[g] = fit(np.array([r["analysis_dj"] for r in rs]),
+                         np.array([r["bench_dj"] for r in rs]))
+        f = summary[g]
+        print(f"  {g:10s} {f['clips']:4d} {f['analysis']:+7.2f} {f['bench']:+7.2f} "
+              f"{f['ratio']:6.2f} {f['slope']:6.2f} {f['intercept']:+6.2f} {f['r']:6.2f} "
+              f"{f['spearman']:6.2f} {100 * f['sign_agree']:5.1f} %")
+    small = [r for r in both.values() if abs(r["analysis_dj"]) < 5]
+    if small:
+        f = fit(np.array([r["analysis_dj"] for r in small]),
+                np.array([r["bench_dj"] for r in small]))
+        summary["|analysis| < 5 %"] = f
+        print(f"  |analysis|<5% {f['clips']:4d}: slope {f['slope']:.2f} r {f['r']:.2f} "
+              f"Spearman {f['spearman']:.2f}")
     if a.json:
         a.json.write_text(json.dumps({"clips": rows, "summary": summary}, indent=1))
 

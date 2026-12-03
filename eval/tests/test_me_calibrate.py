@@ -25,3 +25,11 @@ def test_median_predictor():
     mv[0, 1] = (2, 0)
     mv[0, 2] = (6, 0)
     assert mc.median_predictor(mv)[1, 1].tolist() == [2, 0]   # left 0, top 2, top-right 6
+
+
+def test_fit_reports_slope_and_sign_agreement():
+    x = np.array([1.0, 2.0, 3.0, -1.0])
+    y = 2 * x + 1
+    f = mc.fit(x, y)
+    assert abs(f["slope"] - 2) < 1e-9 and abs(f["intercept"] - 1) < 1e-9
+    assert f["sign_agree"] == 1.0 and abs(f["r"] - 1) < 1e-9
