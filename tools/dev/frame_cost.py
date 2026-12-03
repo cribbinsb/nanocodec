@@ -5,7 +5,7 @@
         --frames 30 --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
         [--rung 500 | --kbps N] [--cache-sim] [--decode] [--remote --expect-minutes M] --out DIR
     python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line] [--top 40]
-        [--match REGEX]
+        [--match REGEX] [--frames]
 
 THE way to get per-frame, per-layer or per-function instruction counts of our encoder (owner,
 2026-12-02: no private measurement scripts). It replaces the agents' N-frame-minus-(N-1)-frame
@@ -28,6 +28,12 @@ What it measures (every figure is labelled with it):
     the decode of the k-th coded frame (frames that coded no access unit, dropped ones, are
     left out), classed as its encode was. The report then adds each class's decode cost and
     the encode/decode ratio.
+  - **Decisions and error** (`--labels`): a second, native run of each arm with the
+    encoder's own `--label-dump` and `--sse-log` (the stream is the arm's own): per class the
+    share of the coded area in each decision, and per frame (`report --frames`) the
+    quantizer, bytes, luma mean squared error against the source, and the area coded as a
+    skip, left a copy of the reference, and intra. The error is the encoder's reconstruction's, a diagnostic for reading
+    a structure (which frames get the bits and what they buy), never a quality score.
   - **Attribution** (`report --by`): exclusive (self) cost per function (`fn`, inlined code
     counted in the function it was inlined into), per source file (`file`, inlined code
     counted in its own file) or per source line (`line`), as a mean per frame of a class.
@@ -395,13 +401,47 @@ def label_shares(leaves: dict, rows: list[dict]) -> dict[str, dict[str, float]]:
             for cls in area}
 
 
-def arm_labels(argv: list[str], work: Path, rows: list[dict]) -> dict:
+def frame_shares(leaves: dict, frames: int) -> list[dict[str, float]]:
+    """Per frame, the share of its coded leaf area coded as a skip (the backend's skip CU
+    or the engine's static skip; H.264 reports only the latter: its `P_Skip` macroblocks
+    outside static skips are not marked in the label dump), left an exact copy of the
+    reference, and intra."""
+    area = [0.0] * frames
+    sums = [{"no-residual": 0.0, "copied": 0.0, "intra": 0.0} for _ in range(frames)]
+    for frame, log2, mode, skip, copied in zip(leaves["frame"], leaves["log2"],
+                                               leaves["mode"], leaves["skip"],
+                                               leaves["copied"]):
+        frame = int(frame)
+        if frame >= frames:
+            continue
+        size = float(1 << (int(log2[0]) + int(log2[1])))
+        area[frame] += size
+        sums[frame]["no-residual"] += size * (bool(skip) or mode == MODE_STATIC_SKIP)
+        sums[frame]["copied"] += size * bool(copied)
+        sums[frame]["intra"] += size * (mode == MODE_INTRA)
+    return [{name: total / area[f] if area[f] else 0.0 for name, total in sums[f].items()}
+            for f in range(frames)]
+
+
+def luma_mse(sse_log: Path, rows: list[dict]) -> dict[int, float]:
+    """{frame: luma mean squared error} of the pictures `--sse-log` logged (a dropped frame
+    shows the picture before it), over the coded size the rate log gives each frame."""
+    import csv
+    with sse_log.open(newline="") as log:
+        return {int(r["frame"]): int(r["sse_y"]) / (int(rows[int(r["frame"])]["width"])
+                                                    * int(rows[int(r["frame"])]["height"]))
+                for r in csv.DictReader(log) if int(r["frame"]) < len(rows)}
+
+
+def arm_labels(argv: list[str], reference: Path, work: Path, rows: list[dict]) -> dict:
     """`--labels`: `argv` (the arm's encode, with an input of its own: a served clip's FIFO
     feeds one encode) run natively with `--label-dump` (the labelled stream is the preset's
-    own, labels.rs), and its leaf table summarised."""
+    own, labels.rs) and `--sse-log` against `reference` (the source again, a reader of its
+    own): the leaf table summarised per class and per frame, and each frame's luma error."""
     import numpy as np
-    shard = work / "labels"
-    done = subprocess.run([*argv, "--label-dump", str(shard)], stdout=subprocess.DEVNULL,
+    shard, sse = work / "labels", work / "sse.csv"
+    done = subprocess.run([*argv, "--label-dump", str(shard), "--sse-log", str(sse),
+                           "--sse-reference", str(reference)], stdout=subprocess.DEVNULL,
                           stderr=subprocess.PIPE, text=True)
     if done.returncode:
         raise SystemExit(f"{work.name}: label dump failed:\n{done.stderr[-1500:]}")
@@ -409,14 +449,20 @@ def arm_labels(argv: list[str], work: Path, rows: list[dict]) -> dict:
     leaves = {name: np.load(shard / "leaf" / f"{name}.npy") for name in names}
     shutil.rmtree(shard)
     (work / "labels.bin").unlink(missing_ok=True)
-    return label_shares(leaves, rows)
+    mse = luma_mse(sse, rows)
+    sse.unlink()
+    per_frame = [{**shares, "luma_mse": mse.get(index)}
+                 for index, shares in enumerate(frame_shares(leaves, len(rows)))]
+    return {"classes": label_shares(leaves, rows), "frames": per_frame}
 
 
 def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
-            decode: str | None = None, labels_argv: list[str] | None = None) -> dict:
+            decode: str | None = None,
+            labels_argv: tuple[list[str], Path] | None = None) -> dict:
     """Run one arm under callgrind, cutting a dump after every frame; summarise it, and with
     `decode` (the codec) our decoder's cost on its stream the same way; with `labels_argv`
-    (the same encode reading its own input) its decision shares (`arm_labels`). An arm that logged other than `frames` frames is an
+    (the same encode reading its own input, and the source again for its error) its
+    decisions and luma error (`arm_labels`). An arm that logged other than `frames` frames is an
     error, never a partial result."""
     work = out / arm.name
     work.mkdir(parents=True, exist_ok=True)
@@ -433,7 +479,7 @@ def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
         result["decode"] = per_frame(arm, shown, decode_dumps, "decode")
         dumps += decode_dumps
     if labels_argv:
-        result["labels"] = arm_labels(labels_argv, work, rows)
+        result["labels"] = arm_labels(*labels_argv, work, rows)
     result["stream_sha256"] = hashlib.sha256(stream.read_bytes()).hexdigest()
     result["stream_bytes"] = stream.stat().st_size
     result["argv"] = argv
@@ -468,6 +514,7 @@ def summarise(arm: Arm, rows: list[dict], profiles: list[Profile]) -> dict:
     for index, (row, profile) in enumerate(zip(rows, profiles)):
         cls = frame_class(row)
         frames.append({"index": index, "class": cls, "bytes": int(row["bytes"]),
+                       "qp": int(row.get("qp") or 0),
                        "totals": dict(zip(events, profile.totals))})
         if index == 0:
             continue  # start-up is in frame 0's dump: its totals only, no attribution
@@ -507,7 +554,7 @@ def attribution(result: dict, cls: str, by: str) -> dict[str, float]:
 
 
 def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
-           skip: int) -> str:
+           skip: int, frames: bool = False) -> str:
     arms = data["arms"]
     lines = [f"measured: {MEASURE_LABEL}" + (f"; {CACHE_LABEL}" if data["cache_sim"] else ""),
              f"encode: {data['codec']}@{data['preset']} {data['clip']} {data['frames']} frames "
@@ -534,6 +581,9 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
                          f"{delta}" + (f"  [{extra}]" if extra else ""))
     lines += decode_lines(arms, classes, skip)
     lines += label_lines(arms, classes)
+    lines += class_frame_lines(arms, classes, skip)
+    if frames:
+        lines += frame_lines(arms)
     total = {a["arm"]: sum(f["totals"]["Ir"] for f in a["frames"]) for a in arms}
     for a in arms:
         lines.append(f"  whole    {a['arm']:10s} Ir {total[a['arm']]:15,} bytes "
@@ -601,13 +651,75 @@ def label_lines(arms: list[dict], classes: list[str]) -> list[str]:
         return []
     lines = ["\ndecisions, share of the coded leaf area (label dump; frame 0 left out):"]
     for c in classes:
-        names = sorted({n for a in labelled for n in a["labels"].get(c, {})})
+        names = sorted({n for a in labelled for n in a["labels"]["classes"].get(c, {})})
         if not names:
             continue
         lines.append(f"  {c:7s} {'':24s}" + "".join(f"{a['arm']:>10s}" for a in labelled))
         for name in names:
             lines.append(f"  {'':7s} {name:24s}" + "".join(
-                f"{100 * a['labels'].get(c, {}).get(name, 0.0):9.1f}%" for a in labelled))
+                f"{100 * a['labels']['classes'].get(c, {}).get(name, 0.0):9.1f}%"
+                for a in labelled))
+    return lines
+
+
+def class_frame_lines(arms: list[dict], classes: list[str], skip: int) -> list[str]:
+    """Per class and arm, the means of what `frame_lines` lists per frame (inter frames
+    before `skip` left out), the class's share of the stream's bytes, and the mean luma
+    error as PSNR."""
+    import math
+    labelled = [a for a in arms if "labels" in a]
+    if not labelled:
+        return []
+    lines = ["\nper class, mean per frame (qp: the codec's own units; mse: luma, the encoder's "
+             "reconstruction against the source, a diagnostic; shares of the coded area):",
+             f"  {'':7s} {'':10s} {'n':>3s} {'qp':>5s} {'bytes':>8s} {'of stream':>9s} "
+             f"{'mse':>7s} {'psnr-y':>6s} {'skip':>5s} {'copy':>5s} {'intra':>5s}"]
+    for c in classes:
+        for a in labelled:
+            rows = [(f, a["labels"]["frames"][f["index"]]) for f in a["frames"]
+                    if f["class"] == c and not (c.startswith("T") and f["index"] < skip)]
+            rows = [(f, e) for f, e in rows if e["luma_mse"] is not None]
+            if not rows:
+                continue
+            n = len(rows)
+            mean = lambda values: sum(values) / n  # noqa: E731
+            mse = mean([e["luma_mse"] for _, e in rows])
+            total = sum(f["bytes"] for f in a["frames"])
+            lines.append(
+                f"  {c:7s} {a['arm'][:10]:10s} {n:3d} {mean([f.get('qp', 0) for f, _ in rows]):5.1f}"
+                f" {mean([f['bytes'] for f, _ in rows]):8.0f}"
+                f" {100 * sum(f['bytes'] for f, _ in rows) / max(total, 1):8.1f}%"
+                f" {mse:7.2f} {10 * math.log10(255 * 255 / mse) if mse else 99:6.2f}"
+                f" {100 * mean([e['no-residual'] for _, e in rows]):4.0f}%"
+                f" {100 * mean([e.get('copied', 0.0) for _, e in rows]):4.0f}%"
+                f" {100 * mean([e['intra'] for _, e in rows]):4.0f}%")
+    return lines
+
+
+def frame_lines(arms: list[dict]) -> list[str]:
+    """`report --frames`: per frame its class and, per arm, quantizer, bytes and (arms run
+    with `--labels`) luma mean squared error and the area coded as a skip, left a copy of
+    the reference, and intra (`frame_shares`)."""
+    lines = ["\nper frame (qp: the codec's own quantizer units; mse: luma, the encoder's "
+             "reconstruction against the source, a diagnostic; skip / copy / intra: share of "
+             "the coded area coded as a skip CU or static skip (H.264: static skips only) / "
+             "left an exact copy of the reference / intra):",
+             f"  {'frame':>5s} " + " | ".join(
+                 f"{a['arm'][:10]:<10s} {'qp':>3s} {'bytes':>7s} {'mse':>7s} {'skip':>5s} "
+                 f"{'copy':>5s} {'intra':>5s}" for a in arms)]
+    for index in range(len(arms[0]["frames"])):
+        cells = []
+        for a in arms:
+            f = a["frames"][index]
+            extra = a["labels"]["frames"][index] if "labels" in a else None
+            mse = extra and extra["luma_mse"]
+            cells.append(f"{f['class']:<10s} {f.get('qp', 0):3d} {f['bytes']:7d} "
+                         + (f"{mse:7.2f}" if mse is not None else f"{'-':>7s}")
+                         + (f" {100 * extra['no-residual']:4.0f}% "
+                            f"{100 * extra.get('copied', 0.0):4.0f}% "
+                            f"{100 * extra['intra']:4.0f}%"
+                            if extra else f" {'-':>5s} {'-':>5s} {'-':>5s}"))
+        lines.append(f"  {index:5d} " + " | ".join(cells))
     return lines
 
 
@@ -697,8 +809,9 @@ def run(a) -> None:
             argv_arm = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
                                    a.param, out / arm.name / "stream.bin",
                                    out / arm.name / "rate.csv")
-            labels_argv = encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
-                                      a.param, out / arm.name / "labels.bin") if a.labels else None
+            labels_argv = (encode_argv(arm, a.codec, a.preset, encode_input(), a.frames, kbps,
+                                       a.param, out / arm.name / "labels.bin"),
+                           encode_input().yuv) if a.labels else None
             jobs.append((arm, argv_arm, labels_argv))
         with ThreadPoolExecutor(len(jobs)) as pool:
             # map re-raises an arm's error here (after the other arm ends): never a partial run.
@@ -743,6 +856,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--top", type=int, default=40)
     s.add_argument("--match", help="only names matching this regex")
     s.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")
+    s.add_argument("--frames", action="store_true",
+                   help="list every frame: class, quantizer, bytes; with a --labels run its "
+                        "luma error and no-residual and intra shares")
     a = p.parse_args(argv)
     if a.command == "run":
         if len(a.arm) > 2:
@@ -752,7 +868,7 @@ def main(argv: list[str] | None = None) -> None:
         run(a)
     else:
         data = json.loads((Path(a.dir) / RESULT).read_text())
-        print(report(data, a.cls, a.by, a.top, a.match, a.skip))
+        print(report(data, a.cls, a.by, a.top, a.match, a.skip, a.frames))
 
 
 if __name__ == "__main__":

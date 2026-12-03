@@ -268,9 +268,20 @@ def test_label_shares_are_area_weighted_per_class_and_reported():
     assert shares["T0"]["no-residual"] == 0.625
     assert shares["T1"] == {"search one-position": 1.0, "static-offered": 1.0}
     base, cand = result("base", 90, "s"), result("cand", 80, "t")
-    base["labels"], cand["labels"] = shares, {"T0": {"static-offered": 0.25}}
+    frames = len(base["frames"])
+    per_frame = frame_cost.frame_shares(leaves, frames)
+    assert len(per_frame) == frames
+    assert all(0.0 <= f["no-residual"] <= 1.0 and 0.0 <= f["intra"] <= 1.0 for f in per_frame)
+    for f in per_frame:
+        f["luma_mse"] = 2.5
+    base["labels"] = {"classes": shares, "frames": per_frame}
+    cand["labels"] = {"classes": {"T0": {"static-offered": 0.25}}, "frames": per_frame}
     text = frame_cost.report(data([base, cand]), "T0", "fn", 5, None, 0)
     line = next(l for l in text.splitlines() if "static-offered" in l)
     assert "50.0%" in line and "25.0%" in line
+    assert "\nper frame (qp" not in text
+    assert "per class, mean per frame" in text and "psnr-y" in text
+    listed = frame_cost.report(data([base, cand]), "T0", "fn", 5, None, 0, frames=True)
+    assert "\nper frame (qp" in listed and "2.50" in listed
     assert "decisions, share" not in frame_cost.report(data([result("b", 90, "s")]), "T0",
                                                        "fn", 5, None, 0)
