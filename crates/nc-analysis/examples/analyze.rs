@@ -152,7 +152,7 @@ fn run(args: &Args) -> Result<(), String> {
                 .unwrap()
                 .cells()
                 .iter()
-                .map(|b| f64::from(b.sad))
+                .map(|b| f64::from(b.sad().luma()))
                 .sum::<f64>();
         }
         if args.verbose {

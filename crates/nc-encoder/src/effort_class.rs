@@ -264,7 +264,7 @@ impl Classifier<'_> {
         let (x, y) = (col * size, row * size);
         // The search's sums cover the visible blocks only.
         let samples = (size.min(self.width - x) * size.min(self.height - y)).max(1) as f32;
-        let sad = stats.me_dist[ME_DIST_16X16] as f32 / samples;
+        let sad = stats.me_dist()[ME_DIST_16X16].luma() as f32 / samples;
         let spread = stats.cost_variance_8x8.sqrt() / ME_8X8_SAMPLES;
         (sad + self.effort.spread_weight * spread) / self.step.max(f32::MIN_POSITIVE)
     }

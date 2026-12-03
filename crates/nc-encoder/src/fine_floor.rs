@@ -115,8 +115,9 @@ impl FineFloorGate {
                 let Some(stats) = sb.and_then(|sb| sb.try_get(col as isize, row as isize)) else {
                     return true;
                 };
-                fine += stats.me_dist[ME_DIST_8X8] as f32;
-                whole += stats.me_dist[ME_DIST_16X16] as f32;
+                let me_dist = stats.me_dist();
+                fine += me_dist[ME_DIST_8X8].luma() as f32;
+                whole += me_dist[ME_DIST_16X16].luma() as f32;
                 // The search's sums cover the visible samples only.
                 let (x, y) = (col * size, row * size);
                 samples += size.min(width - x) * size.min(height - y);

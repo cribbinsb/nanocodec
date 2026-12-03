@@ -400,7 +400,7 @@ impl BlockAq {
                 continue;
             }
             let sigma = (f64::from(pre_cells[i].sum_sq_dev) / CELL_SAMPLES).sqrt();
-            let mc_mae = f64::from(fine.sad) / CELL_SAMPLES;
+            let mc_mae = fine.sad().luma() as f64 / CELL_SAMPLES;
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }
             } else {
@@ -518,7 +518,7 @@ impl BlockAq {
             let b = &pre_cells[i];
             let m = fine_cells.get(i);
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mc_mae = f64::from(m.sad) / 64.0;
+            let mc_mae = m.sad().luma() as f64 / 64.0;
             let mv_mag = (f64::from(m.mv.x).powi(2) + f64::from(m.mv.y).powi(2)).sqrt();
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }

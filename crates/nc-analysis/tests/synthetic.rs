@@ -84,7 +84,7 @@ fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
         }
         interior += 1;
         let b = fine.get(col, row);
-        if b.mv == expected && b.sad == 0 {
+        if b.mv == expected && b.sad().luma() == 0 {
             exact += 1;
         }
     }
@@ -188,7 +188,7 @@ fn static_sequence_is_static_with_zero_motion() {
                 .unwrap()
                 .cells()
                 .iter()
-                .all(|b| b.mv == Mv::ZERO && b.sad == 0)
+                .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
         );
     }
 }
@@ -330,7 +330,7 @@ fn a_small_mover_on_a_still_background_is_searched() {
         for (col, row) in patch {
             let block = fine.get(col, row);
             assert_eq!(
-                (block.mv, block.sad),
+                (block.mv, block.sad().luma()),
                 (Mv::new(-3, 0), 0),
                 "{cell:?} block ({col}, {row})"
             );
@@ -694,7 +694,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     let analysis = analysed(&still, &poor_key, true);
     let motion = analysis.motion().expect("searched");
     let cells = motion.residual().fine().unwrap().cells().len();
-    let wrong = |b: &&nc_analysis::motion::MotionBlock| b.mv != Mv::ZERO || b.sad > 0;
+    let wrong = |b: &&nc_analysis::motion::MotionBlock| b.mv != Mv::ZERO || b.sad().luma() > 0;
     assert!(
         motion
             .residual()
@@ -709,16 +709,24 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     );
     let scene = analysis.scene().blocks().unwrap();
     assert_eq!(scene.len(), cells);
-    assert!(scene.iter().all(|b| b.mv == Mv::ZERO && b.sad == 0));
+    assert!(
+        scene
+            .iter()
+            .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
+    );
 
     // No reader asked for the matches: the field as it is.
     let analysis = analysed(&still, &poor_key, false);
     let motion = analysis.motion().expect("searched");
     let scene = analysis.scene().blocks().unwrap();
     assert!(
-        scene
+        scene.iter().map(|b| (b.mv, b.sad().luma())).eq(motion
+            .residual()
+            .fine()
+            .unwrap()
+            .cells()
             .iter()
-            .eq(motion.residual().fine().unwrap().cells().iter().copied())
+            .map(|b| (b.mv, u64::from(b.sad().luma()))))
     );
 
     // A pan of 3 against an exact key: every block the search matched
@@ -726,7 +734,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     let analysis = analysed(&pan, &exact_key, true);
     let motion = analysis.motion().expect("searched");
     let scene = analysis.scene().blocks().unwrap();
-    let exact = |b: &nc_analysis::motion::MotionBlock| b.sad == 0 && b.mv.x % 2 != 0;
+    let exact = |b: &nc_analysis::motion::MotionBlock| b.sad().luma() == 0 && b.mv.x % 2 != 0;
     let matched = motion
         .residual()
         .fine()
@@ -745,7 +753,10 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
         .zip(scene.iter())
     {
         if exact(block) {
-            assert_eq!(read, *block);
+            assert_eq!(
+                (read.mv, read.sad().luma()),
+                (block.mv, u64::from(block.sad().luma()))
+            );
         }
     }
 }

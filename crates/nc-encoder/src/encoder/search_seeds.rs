@@ -89,11 +89,11 @@ pub(super) fn square_search_sad(
     let found = motion?.residual();
     let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
     match log2 {
-        3 => found.fine()?.try_get(col, row).map(|b| b.sad),
+        3 => found.fine()?.try_get(col, row).map(|b| b.sad().luma()),
         4..=6 => found.aggregated()?[usize::from(log2 - 4)]
             .blocks
             .try_get(col, row)
-            .map(|b| b.whole_sad),
+            .map(|b| b.whole_sad().luma()),
         _ => None,
     }
 }

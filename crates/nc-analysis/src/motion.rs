@@ -334,13 +334,20 @@ pub struct SeedCandidates {
     pub global: bool,
 }
 
-/// Best vector and SAD of one block.
+/// Best vector and SAD of one block, against the reconstruction the frame
+/// is predicted from.
+///
+/// The SADs of this struct, [`AggregatedBlock`] and [`SbStats`] are stored
+/// as plain integers, which the search computes with, and are private to
+/// the crate: a reader outside it takes them typed, as
+/// [`ResidualSad`](crate::views::ResidualSad), from the accessor of the
+/// field's name (`views.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MotionBlock {
     /// Vector, in luma samples.
     pub mv: Mv,
     /// SAD at `mv`.
-    pub sad: u32,
+    pub(crate) sad: u32,
 }
 
 /// One block of a 16x16, 32x32 or 64x64 field.
@@ -349,10 +356,10 @@ pub struct AggregatedBlock {
     /// Best single vector for the whole block.
     pub mv: Mv,
     /// SAD of the whole block at `mv`.
-    pub whole_sad: u32,
+    pub(crate) whole_sad: u32,
     /// Sum of the four children's best SADs: the cost if each child keeps
     /// its own vector. `whole_sad` close to it means the area moves as one.
-    pub split_sad: u32,
+    pub(crate) split_sad: u32,
 }
 
 /// A 16x16, 32x32 or 64x64 field.
@@ -396,9 +403,16 @@ pub struct HmeSads {
 pub struct SbStats {
     /// The quarter-level search's SADs; `None` where the superblock ran
     /// none (a zero-vector gate accepted it, or its centre was a seed).
-    pub hme_sads: Option<HmeSads>,
+    ///
+    /// Private to the crate, with no accessor: they are source against
+    /// source, so not a [`ResidualSad`](crate::views::ResidualSad), and sums over the even rows of a
+    /// quarter-level block, so not the luma SAD a
+    /// [`SceneSad`](crate::views::SceneSad) is. Their one reader is the
+    /// ratio in `MotionAnalysis::compensable_share`, which the `Scene` view
+    /// hands out as a share.
+    pub(crate) hme_sads: Option<HmeSads>,
     /// Zero-vector SAD of the SB (every other row, doubled).
-    pub zz_sad: u32,
+    pub(crate) zz_sad: u32,
     /// Which search path the SB took.
     pub search: SbSearch,
     /// The zz SAD per pixel the gates judged: the SB average, or its worst
@@ -411,7 +425,7 @@ pub struct SbStats {
     pub one_position_gate: f32,
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
     /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
-    pub me_dist: [u32; 4],
+    pub(crate) me_dist: [u32; 4],
     /// Variance of the SB's 64 best 8x8 SADs (SVT's `me_8x8_cost_variance`):
     /// high means the SB mixes well- and badly-predicted areas.
     pub cost_variance_8x8: f32,

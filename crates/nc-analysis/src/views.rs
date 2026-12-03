@@ -22,12 +22,14 @@
 use crate::analyzer::{FrameAnalysis, MotionAnalysis, SceneBlocks};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
-use crate::motion::{AggregatedField, MotionBlock, SbSearch, SbStats};
+use crate::motion::{AggregatedBlock, AggregatedField, MotionBlock, SbSearch, SbStats};
+use crate::mv::Mv;
 use crate::preanalysis::{BlockStats, PreAnalysis};
 use crate::scene_change::LevelSad;
 use crate::still::StillMap;
 
 /// A luma SAD of the input against its reference's source.
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct SceneSad(u64);
 
@@ -45,6 +47,9 @@ impl SceneSad {
 }
 
 /// A luma SAD of the input against the reconstruction it is predicted from.
+/// The motion structs store theirs as plain `u32`s (`motion.rs`); the
+/// wrapper is the same 32 bits, made only as a reader takes one.
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct ResidualSad(u32);
 
@@ -57,6 +62,54 @@ impl ResidualSad {
     #[must_use]
     pub const fn luma(self) -> u32 {
         self.0
+    }
+}
+
+// The motion structs' SADs, typed for the readers outside the crate.
+
+impl MotionBlock {
+    /// A block matched at `mv` with luma SAD `sad` against the
+    /// reconstruction. For readers' unit tests, which need no search.
+    #[must_use]
+    pub const fn matched(mv: Mv, sad: u32) -> Self {
+        Self { mv, sad }
+    }
+
+    /// SAD at `mv`.
+    #[must_use]
+    pub const fn sad(&self) -> ResidualSad {
+        ResidualSad::new(self.sad)
+    }
+}
+
+impl AggregatedBlock {
+    /// SAD of the whole block at `mv`.
+    #[must_use]
+    pub const fn whole_sad(&self) -> ResidualSad {
+        ResidualSad::new(self.whole_sad)
+    }
+
+    /// Sum of the four children's best SADs: the cost if each child keeps
+    /// its own vector. [`Self::whole_sad`] close to it means the area moves
+    /// as one.
+    #[must_use]
+    pub const fn split_sad(&self) -> ResidualSad {
+        ResidualSad::new(self.split_sad)
+    }
+}
+
+impl SbStats {
+    /// Zero-vector SAD of the SB (every other row, doubled).
+    #[must_use]
+    pub const fn zz_sad(&self) -> ResidualSad {
+        ResidualSad::new(self.zz_sad)
+    }
+
+    /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
+    /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
+    #[must_use]
+    pub fn me_dist(&self) -> [ResidualSad; 4] {
+        self.me_dist.map(ResidualSad::new)
     }
 }
 

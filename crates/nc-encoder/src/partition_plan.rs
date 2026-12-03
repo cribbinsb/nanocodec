@@ -128,8 +128,8 @@
 
 use std::cell::{LazyCell, OnceCell, RefCell};
 
-use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{MotionAnalysis, ResidualSad};
 use nc_common::{Picture, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -717,8 +717,8 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// Whether `node`'s quadrants, each at its own motion-search vector,
     /// have a summed SAD of at most `planner.inter_floor_sad_ratio` of the
-    /// block's SAD at its one vector (the aggregated field's `split_sad`
-    /// against `whole_sad`).
+    /// block's SAD at its one vector (the aggregated field's `split_sad()`
+    /// against `whole_sad()`).
     fn quadrants_predicted_apart(&self, node: &Block) -> bool {
         let ratio = self.params.inter_floor_sad_ratio;
         if ratio >= 1.0 {
@@ -736,7 +736,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         field
             .blocks
             .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)
-            .is_some_and(|b| b.split_sad as f32 <= ratio * b.whole_sad as f32)
+            .is_some_and(|b| b.split_sad().luma() as f32 <= ratio * b.whole_sad().luma() as f32)
     }
 
     /// The noise split: whether `node` is a still node (every cell trusted
@@ -824,7 +824,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             let block = field
                 .blocks
                 .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)?;
-            Some((block.whole_sad, block.split_sad))
+            Some((block.whole_sad().luma(), block.split_sad().luma()))
         });
         SplitEvidence {
             log2,
@@ -1185,7 +1185,15 @@ impl<B: CodecBackend> Planner<'_, B> {
         // luma BD at fixed QP, yet J_real TRAIN lost 0.4% at low rates.
         let removable = q >= self.params.depth_removal_min_quantizer;
         let min_log2 = match stats {
-            Some(s) if removable && remove_below_32(s.me_dist, spread, qp, self.params) => {
+            Some(s)
+                if removable
+                    && remove_below_32(
+                        s.me_dist().map(ResidualSad::luma),
+                        spread,
+                        qp,
+                        self.params,
+                    ) =>
+            {
                 CAPPED_MAX_LOG2.max(floor)
             }
             _ => floor,
@@ -1228,8 +1236,13 @@ impl<B: CodecBackend> Planner<'_, B> {
             .superblocks()?
             .try_get((sb.x / s) as isize, (sb.y / s) as isize)
             .copied()?;
-        removal_margin(stats.me_dist, stats.cost_variance_8x8, qp, self.params)
-            .filter(|&margin| margin >= 1.0)
+        removal_margin(
+            stats.me_dist().map(ResidualSad::luma),
+            stats.cost_variance_8x8,
+            qp,
+            self.params,
+        )
+        .filter(|&margin| margin >= 1.0)
     }
 }
 

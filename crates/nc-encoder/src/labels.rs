@@ -844,8 +844,8 @@ pub(crate) fn superblock_record(
             .and_then(|stats| stats.gate_inputs)
             .map(|inputs| inputs.0),
         gate_sads: gate.map_or([0; 5], |stats| {
-            let [d8, d16, d32, d64] = stats.me_dist;
-            [stats.zz_sad, d8, d16, d32, d64]
+            let [d8, d16, d32, d64] = stats.me_dist().map(ResidualSad::luma);
+            [stats.zz_sad().luma(), d8, d16, d32, d64]
         }),
     }
 }
@@ -1003,7 +1003,7 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
             if let Some(fine) = inputs.motion.and_then(|m| m.residual().fine())
                 && let Some(m) = fine.try_get(col as isize, row as isize)
             {
-                best_sad += m.sad as f32 / samples;
+                best_sad += m.sad().luma() as f32 / samples;
                 mvx.push(f32::from(m.mv.x));
                 mvy.push(f32::from(m.mv.y));
             }
@@ -1057,7 +1057,7 @@ fn pool_motion(
             for r in r0..r0 + per {
                 for c in c0..c0 + per {
                     if let Some(m) = fine.try_get(c as isize, r as isize) {
-                        sad += m.sad as f32 / samples;
+                        sad += m.sad().luma() as f32 / samples;
                         mv[0] += f32::from(m.mv.x);
                         mv[1] += f32::from(m.mv.y);
                         n += 1.0;
@@ -1128,7 +1128,7 @@ pub(crate) fn node_search(motion: Option<&MotionAnalysis>, node: &Block) -> [f32
     [
         f32::from(b.mv.x),
         f32::from(b.mv.y),
-        b.whole_sad as f32 / area,
-        b.split_sad as f32 / area,
+        b.whole_sad().luma() as f32 / area,
+        b.split_sad().luma() as f32 / area,
     ]
 }

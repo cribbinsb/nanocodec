@@ -56,6 +56,7 @@ pub use analyzer::{
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
+pub use motion_analysis::SceneBlock;
 pub use mv::Mv;
 pub use source_chain::SourceChain;
 pub use views::{Residual, ResidualSad, Scene, SceneSad};

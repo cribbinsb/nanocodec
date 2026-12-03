@@ -61,7 +61,7 @@ impl CellAnalysis {
                 let motion = fine.map(|f| f.cells()[i]);
                 AnalysisCell {
                     sum_sq_dev: b.sum_sq_dev,
-                    motion_sad: motion.map(|m| m.sad),
+                    motion_sad: motion.map(|m| m.sad().luma()),
                     mv: motion.map_or((0, 0), |m| (m.mv.x, m.mv.y)),
                 }
             })

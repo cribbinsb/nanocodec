@@ -93,13 +93,12 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
     let log2 = leaf_log2_min_side::<B>(block);
     let (col, row) = ((block.x >> log2) as isize, (block.y >> log2) as isize);
     let search = match log2 {
-        3 => field.fine()?.try_get(col, row)?.sad,
-        4..=6 => {
-            field.aggregated()?[usize::from(log2 - 4)]
-                .blocks
-                .try_get(col, row)?
-                .whole_sad
-        }
+        3 => field.fine()?.try_get(col, row)?.sad().luma(),
+        4..=6 => field.aggregated()?[usize::from(log2 - 4)]
+            .blocks
+            .try_get(col, row)?
+            .whole_sad()
+            .luma(),
         _ => return None,
     };
     let cells = 1isize << (log2 - PRE_ANALYSIS_BLOCK_LOG2);

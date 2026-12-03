@@ -220,7 +220,7 @@ impl NoiseMap {
                 // Residual: does the zero vector explain the block's best match?
                 let zero = Residual::zero_sad_of(b)?.luma();
                 let best = fine.try_get(col as isize, row as isize)?;
-                if !zero_explains(zero, best.sad) {
+                if !zero_explains(zero, best.sad().luma()) {
                     return Some(Reading::Moved);
                 }
                 // Scene: how much did the still block's source change (its noise)?
@@ -385,7 +385,10 @@ mod tests {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis::from_blocks(Grid::filled(cols, rows, stats), 0.);
         let mv = Mv { x: 1, y: 0 };
-        (pre, Grid::filled(cols, rows, MotionBlock { mv, sad: best }))
+        (
+            pre,
+            Grid::filled(cols, rows, MotionBlock::matched(mv, best)),
+        )
     }
 
     #[test]
@@ -425,7 +428,7 @@ mod tests {
             Some(64 * 64),
             Scene::block_is_static(moving),
         );
-        fine.get_mut(2, 2).sad = 64 * 64;
+        *fine.get_mut(2, 2) = MotionBlock::matched(fine.get(2, 2).mv, 64 * 64);
         let quiet = pre.blocks.get_mut(3, 3);
         *quiet = BlockStats::new(
             quiet.sum,

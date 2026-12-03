@@ -21,6 +21,7 @@ use crate::grid::Grid;
 use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
+use crate::views::SceneSad;
 
 /// Motion results for a frame that has a predecessor.
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +165,25 @@ impl MotionAnalysis {
     }
 }
 
+/// One block of [`SceneBlocks`]: its vector and its SAD as the scene has
+/// them. Its own type, so that a scene SAD is never read as the search's
+/// SAD against the reconstruction ([`MotionBlock`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SceneBlock {
+    /// Vector, in luma samples; zero where it does not beat the zero term.
+    pub mv: Mv,
+    /// Luma SAD at `mv` (32 bits: an 8x8 block's SAD).
+    sad: u32,
+}
+
+impl SceneBlock {
+    /// SAD at `mv`.
+    #[must_use]
+    pub fn sad(&self) -> SceneSad {
+        SceneSad::new(u64::from(self.sad))
+    }
+}
+
 /// The 8x8 field as the scene has it ([`MotionAnalysis::scene_blocks`]),
 /// read block by block: for the readers of each block's vector and SAD
 /// (module docs), which need the match itself source against source, on
@@ -197,19 +217,19 @@ impl SceneBlocks<'_> {
     ///
     /// If `cell` is outside the field.
     #[must_use]
-    pub fn get(&self, cell: usize) -> MotionBlock {
-        let block = self.fine[cell];
+    pub fn get(&self, cell: usize) -> SceneBlock {
+        let MotionBlock { mv, sad } = self.fine[cell];
         let Some((zero, matched)) = self.scene else {
-            return block;
+            return SceneBlock { mv, sad };
         };
         let (zero, matched) = (zero[cell], matched[cell]);
         if matched < zero {
-            MotionBlock {
-                mv: block.mv,
+            SceneBlock {
+                mv,
                 sad: u32::from(matched),
             }
         } else {
-            MotionBlock {
+            SceneBlock {
                 mv: Mv::ZERO,
                 sad: u32::from(zero),
             }
@@ -217,7 +237,7 @@ impl SceneBlocks<'_> {
     }
 
     /// Every block, in raster order.
-    pub fn iter(&self) -> impl Iterator<Item = MotionBlock> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = SceneBlock> + '_ {
         (0..self.fine.len()).map(|cell| self.get(cell))
     }
 }
@@ -243,8 +263,8 @@ mod tests {
             fine: &FINE,
             scene: Some((&zero, &matched)),
         };
-        let still = |sad| MotionBlock { mv: Mv::ZERO, sad };
-        let moved = MotionBlock {
+        let still = |sad| SceneBlock { mv: Mv::ZERO, sad };
+        let moved = SceneBlock {
             mv: FINE[0].mv,
             sad: 40,
         };
@@ -261,6 +281,10 @@ mod tests {
             fine: &FINE,
             scene: None,
         };
-        assert_eq!(scene.iter().collect::<Vec<_>>(), FINE);
+        let as_it_is = SceneBlock {
+            mv: FINE[0].mv,
+            sad: FINE[0].sad,
+        };
+        assert_eq!(scene.iter().collect::<Vec<_>>(), [as_it_is; 3]);
     }
 }

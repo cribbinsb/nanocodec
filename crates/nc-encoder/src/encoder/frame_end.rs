@@ -292,8 +292,8 @@ pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut Fra
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
             continue;
         }
-        let zero = stats.zz_sad as f32;
-        let best = stats.me_dist[ME_DIST_64X64] as f32;
+        let zero = stats.zz_sad().luma() as f32;
+        let best = stats.me_dist()[ME_DIST_64X64].luma() as f32;
         evidence.record_above(
             Tool::Motion,
             stats.gated_per_pixel,

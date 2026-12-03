@@ -54,8 +54,8 @@
 //!
 //! Analysis-only: no pixel pass; a few passes over the 8x8 cells per frame.
 
-use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{MotionAnalysis, SceneBlock};
 
 use crate::params::LayerParams;
 
@@ -356,7 +356,9 @@ impl PeriodFrame {
         // and its forecast.
         let blocks = motion.and_then(|(m, pre)| m.scene(pre).blocks());
         let motion = blocks.map_or_else(Vec::new, |blocks| {
-            blocks.iter().map(|b| (b.mv.x, b.mv.y, b.sad)).collect()
+            // An 8x8 block's SAD: 32 bits hold it.
+            let block = |b: SceneBlock| (b.mv.x, b.mv.y, b.sad().luma() as u32);
+            blocks.iter().map(block).collect()
         });
         let mut sads: Vec<u32> = motion.iter().map(|&(_, _, sad)| sad).collect();
         let noise = if sads.is_empty() {
