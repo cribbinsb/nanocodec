@@ -50,8 +50,10 @@ TRUTH_TRIAL = 1
 FRAME = ("index", "key", "temporal_layer", "quantizer", "step", "lambda", "noise_sigma")
 PLAN = ("frame", "x", "y", "log2", "flags", "area", "search_mv", "search", "zero", "lambda",
         "leaf_bits", "split_bits", "bias", "selector", "superblock_terms", "leaf_cost")
-NODE = ("trial", "frame", "x", "y", "log2", "planned", "chosen", "cost", "distortion", "bits",
-        "cand_work", "ns", "nonzero", "max_tx")
+#: `abandoned`: the slots the trial's search gave up at its bound (the leaf's cost so far):
+#: their cost is NaN and the bound a lower bound of it, so the leaf won there.
+NODE = ("trial", "frame", "x", "y", "log2", "planned", "chosen", "abandoned", "cost",
+        "distortion", "bits", "cand_work", "ns", "nonzero", "max_tx")
 LEAF = ("frame", "x", "y", "log2", "mode", "skip")
 
 
