@@ -713,6 +713,27 @@ or within HI bounds where every 8x8 cell's 2:1 downscaled 4x4 Walsh-Hadamard has
   codec's first skip / merge predictor is the zero vector (experiment for HEVC on the band
   branch, fb7fdce1e: `zero_skip_vector` answers from `first_merge_vector`).
 
+- **The band and the rule in a loop** (the targeted set, HEVC faster; dJ only: the
+  instruction column is the slow form's): SAD 2 +4.00 %; band 3 +1.31 % (volleyball +2.5
+  from +9.9, vidyo1_pristine +0.4 from +5.0, crowd_pp22 +6.5 from +18.0, fit_pan +2.6 from
+  +5.2; the six CCTV clips within +0.9); band 2 +1.35 %; band 3 on non-base frames only
+  +0.62 %; band 3 with the skip-predictor rule +0.71 % (crowd_pp22 +3.0, fit_pan +0.6); band 3
+  with the rule on non-base frames only +0.23 % (crowd_pp22 +1.1, every other clip within
+  +1.0). The rule is one engine default on the band branch (d836d25ca:
+  `CodecBackend::zero_skip_vector` answers from `skip_vector`, which every zero-vector codec
+  implements; landing conformance with band and rule forced on: 732/732).
+  H.264 veryfast (`P_Skip` has the rule by syntax): band 3 +0.21 % against SAD 2's +2.49 %
+  (volleyball +4.0 from +10.1, vidyo1_pristine 0.0 from +6.9, caucafall -0.1 from +5.2,
+  crowd_pp22 +0.6 from +5.2); band 2 +0.20 %.
+- **The cheap form of the band** (not built): the source's half level exists (the frame's
+  pyramid; `Downsample::Filtered` is the rounded 2x2 mean; VP9 veryfast decimates,
+  `analysis.pyramid_downsample = 2`, so not there). The reference's does not: since 174319cec
+  a slot's half level is made from that frame's INPUT, on both analysis paths. So: one
+  `downscale_2x` of the reconstruction per reference picture (0.20 M Ir a 720p frame) or
+  per offered superblock, then a 4x4 Hadamard with max |coefficient| per tile of the two
+  half levels' difference, 64 tiles a 64x64. The labels' `LowFrequencies` are already that
+  difference of rounded means, so the offline table stands for it.
+
 **VP9 and VVC get no bypass** (for the nc-analysis owner): `analysis.zero_gate_cell` is 64
 (the superblock's average zero-vector SAD) at H.264 veryfast, AV1 veryfast and HEVC faster and
 32 at AV2 faster; VP9 veryfast and VVC faster do not set it and take the engine default 0
