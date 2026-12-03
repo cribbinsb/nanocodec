@@ -119,9 +119,11 @@ vp9.filter_level_scale = 1
 rate.period_ceiling = 0
 rate.key_still_boost = 0
 rate.prekey_quiet = 0
-# Pinned before VP9 Default's unified reference plan (2026-11-15).
+# The unified reference plan is on from fast to medium (faster's file has the screen).
 structure.unified = 0
-# Pinned before VP9 Default's inherited cadence depth (2026-11-15).
+# The inherited cadence depth (engine default 1) is not taken at the VP9 fast rungs: fast loop
+# 2026-12-02 (12 DEV clips, instructions) fast dJ -0.06 %, score -0.06 [-0.55, +0.43]; veryfast
+# dJ +0.40 %, instructions -0.64 %, score +0.13 [-0.68, +0.80]. Adoption screen of fast pending.
 structure.inherited_depth = 0
 persist.reuse_level_price = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's

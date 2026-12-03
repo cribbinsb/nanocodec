@@ -89,9 +89,12 @@ av1.keyframe_flat_gate = 150
 # modes at gate 300 +18 %, at one gate 150 +28 %), bytes -1.1..-1.9 %
 # (-0.5..-1.4 %, -1.0..-1.9 %), PSNR-Y -0.01..+0.05 dB.
 av1.keyframe_flat_gate_size_scale = 3
-# Pinned before AV1 Default's unified reference plan (2026-11-14).
+# The unified reference plan stays off at the AV1 fast rungs: fast loop 2026-12-02 (12 DEV
+# clips, instructions) fast dJ -0.07 %, instructions +3.82 %, score +0.51 [+0.20, +0.83].
 structure.unified = 0
-# Pinned before AV1 Default's inherited cadence depth (2026-11-15).
+# The inherited cadence depth (engine default 1) stays off at the AV1 fast rungs: fast loop
+# 2026-12-02 (12 DEV clips, instructions) fast dJ +0.56 %, instructions -1.40 %, score +0.34
+# [-0.01, +0.90]; veryfast +0.00.
 structure.inherited_depth = 0
 # Fixed-QP re-point (2026-11-16, docs/analysis/zen5-fixed-qp-goal.md): the
 # Default's depth (no removal) and the full forward transform. The pinned

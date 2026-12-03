@@ -202,7 +202,8 @@ rate.first_key_bits_per_pixel = 0.0738
 # rung's -0.77 / -0.76 on both chips. The rungs differ in their intra RD: faster and fast code
 # with h264.intra_rd 1 (medium 2, this rung 0), and there the same switches bought no J in the
 # stream; why the level-1 RD alone loses the gain was not measured.
-# (key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes, key.h264.intra8x8_all_modes: inherited since 2026-12-03, no pin.)
+# (key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes, key.h264.intra8x8_all_modes:
+# inherited since 2026-12-03, no pin.)
 decision.intra_split_key_scale = 0.7
 # Frame-level scalars from every 4th superblock row (analysis.frame_sample_rows; the up-front
 # pass of a row-pipelined analysis). Local screen 2026-12-01 (draw 2026-12-01, 60 clips, PC):

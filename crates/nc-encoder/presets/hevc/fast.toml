@@ -124,7 +124,13 @@ light.decision.refine_cheap_min_lambdas = 0.05
 # trellis stay off on every frame (with them on keys and base frames the
 # candidate cost x1.24 instructions for no gain over the Fast -> Default line),
 # and frame-level settings (rounding, SAO) stay Fast's.
-# (decision.codec_fullpel_probe, decision.codec_subpel_seed_lambdas, decision.exact_rank_margin, decision.intra_directional, decision.refine_cheap_min_lambdas, decision.refine_cheap_vector, decision.skip_no_refine_lambdas, hevc.early_merge_lambdas, hevc.inter_intra_dc_only, hevc.merge_candidates, hevc.partial_forward, planner.depth_removal_min_quantizer, planner.lambda_scale, planner.split_rate_factor: inherited since 2026-12-03, no pin.)
+# (decision.codec_fullpel_probe, decision.codec_subpel_seed_lambdas, decision.exact_rank_margin,
+# decision.intra_directional, decision.refine_cheap_min_lambdas, decision.refine_cheap_vector,
+# decision.skip_no_refine_lambdas, hevc.early_merge_lambdas, hevc.inter_intra_dc_only,
+# hevc.merge_candidates, hevc.partial_forward, planner.depth_removal_min_quantizer,
+# planner.lambda_scale, planner.split_rate_factor: inherited since 2026-12-03, no pin.)
+# Without the light overlay (effort.regular_fraction 1): fast loop 2026-12-02 (12 DEV clips,
+# instructions) dJ -0.96 %, instructions +9.10 %, score +1.33 [+0.82, +1.65]: the overlay stays.
 effort.regular_fraction = 0.174
 effort.light_nonbase_only = 1
 

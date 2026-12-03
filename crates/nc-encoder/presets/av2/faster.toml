@@ -24,6 +24,9 @@ nonbase.av2.lambda_per_step_squared = 0.135
 rate.cadence_scale = 0.7
 light.planner.lambda_scale = 2
 rate.fixed_qp_profile = 0
+# The inherited cadence depth (engine default 1) is pinned off here: fast loop 2026-12-02 dJ
+# -0.08 %, score -0.08 [-0.35, +0.12]; local screen stage 1 (16 clips) dJ +0.00 %, time +2.18 %
+# against instructions -0.00 %: no verdict.
 structure.inherited_depth = 0
 nonbase.av2.parity_hiding = 0
 light.planner.depth_removal_th_32_16 = 25
@@ -33,6 +36,7 @@ light.planner.depth_removal_th_16_8 = 50
 # at every quantizer it capped high-rate quality. Timed front gate 2026-11-29, c8i / c8g, on the
 # accepted state with the key cap below: dJ -0.57 %, dCPU +1.35 / +0.62 %, score -0.35 / -0.47.
 light.planner.depth_removal_min_quantizer = 0.5
+# Inert at this rung (fast loop 2026-12-02: streams unchanged with 1); pinned as screened.
 structure.unified = 0
 effort.regular_fraction = 0
 effort.light_nonbase_only = 1

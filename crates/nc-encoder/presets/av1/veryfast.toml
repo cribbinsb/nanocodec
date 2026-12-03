@@ -86,6 +86,8 @@ layers.count = 3
 av1.inter_rounding_q7 = 32
 light.av1.skip_bias_energy = 0.25
 decision.seed_refine_ratio = 0
+# The unified reference plan and the inherited cadence depth stay off at the AV1 fast rungs
+# (fast's file has the 2026-12-02 figures; depth here: fast loop +0.00).
 structure.unified = 0
 structure.inherited_depth = 0
 planner.depth_removal_th_32_16 = 25

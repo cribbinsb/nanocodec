@@ -118,7 +118,9 @@ decision.subpel_walk_max_noise_sigma = 82
 # Default's per-block tools (below); non-base frames keep Fast's, the
 # `light.*` / `nonbase.*` values above (same values as before). Frame-level
 # settings (rounding, chroma offsets, loop filter, key step) stay Fast's.
-# (av2.lambda_per_step_squared, av2.parity_hiding, av2.pre_tx_skip, av2.skip_estimate, decision.exact_rank_margin, planner.depth_removal_th_16_8, planner.depth_removal_th_32_16, planner.lambda_scale, effort.regular_fraction: inherited since 2026-12-03, no pin.)
+# (av2.lambda_per_step_squared, av2.parity_hiding, av2.pre_tx_skip, av2.skip_estimate,
+# decision.exact_rank_margin, planner.depth_removal_th_16_8, planner.depth_removal_th_32_16,
+# planner.lambda_scale, effort.regular_fraction: inherited since 2026-12-03, no pin.)
 effort.light_nonbase_only = 1
 
 # Mode-decision trials price coefficient levels with the fitted model
