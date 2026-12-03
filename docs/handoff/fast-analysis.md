@@ -625,6 +625,94 @@ instructions, ranking only; f531cfc5a, the landed code):
 - Moving-camera clips are untouched (android, ios, handheld, ducks: |dJ| and |dCPU| under
   0.3 %).
 
+**Adoption screens (2026-12-03): not adopted at scale 2; the fast-loop set was kind.**
+Local screens, 63 clips, timed (instruction checks agree):
+
+| rung | dJ | dCPU | score, upper bound | verdict |
+|---|--:|--:|--:|---|
+| HEVC faster, early 2 | +1.15 % | -3.34 % | +0.19, +0.82 | DOES NOT IMPROVE |
+| H.264 veryfast, early 2 | +1.37 % | -6.36 % | -0.65, +0.08 | DOES NOT IMPROVE |
+
+No preset is pinned. AV1, AV2, VVC and VP9 were not screened in this form.
+
+- *Where it loses:* still-camera clips with people, sport or clean video-call content
+  (HEVC: pool_crowd_pp22_027 +18.0 % J for -5.5 % CPU, uvg_volleyball +9.9 / -8.0,
+  vidyo1_pristine +5.0 / -7.9; H.264: volleyball +10.1 / -16.1, vidyo1_pristine +6.9 / -15.7,
+  caucafall +5.2 / -19.4). *Where it wins:* noisy CCTV with few movers (H.264: chad -29 %
+  CPU, drones -24 / -26 %, chirla -22 %, wildtrack -20 %, each within +1.6 % J). The 12-clip
+  DEV loop set holds the second kind and none of the first.
+- *By metric* (the screen's points, BD-rate): MS-SSIM carries most (crowd_pp22 +34 %,
+  volleyball +21 %), then PSNR-YUV (+11 / +12 %) and VMAF (+14 / +6 %). *By plane* at the same
+  target rate: luma -0.21 to -0.48 dB (largest at the lowest rung: the bounds grow with the
+  dead zone), chroma about 0 above rung 300. Exception: H.264 on vc1k android dark light
+  loses in chroma only (U -0.10 to -0.58 dB): H.264 veryfast's
+  `decision.static_skip_chroma_scale` 1.56 puts the early chroma bound at 3.1.
+- *Not long-run decay:* squared error of the coded leaves, early 2 over off, per 50 frames of
+  600 (`fit_gate.py fit --frames` on two records): crowd_pp22 1.11, 1.09, 1.10, 1.09, 1.08,
+  1.09, 1.05, 1.04, 1.02, 1.03, 1.04, 1.05; volleyball 1.05 ... 1.03. Up from the first
+  frames and level; the 150-frame window loses more than the 600-frame one.
+- *No form of the free level separates the two kinds* (targeted loop: that screen's six
+  worst and six best clips, HEVC faster, instructions; dJ / dCPU): scale 2 +4.00 / -12.5;
+  scale 1.4 +2.04 / -6.6; the bypass and 75 % of the cells flagged static +3.70 / -10.7; and
+  90 % flagged +2.49 / -8.2; 90 % flagged without the bypass +2.52 / -8.1. All on one line,
+  dJ about -0.31 dCPU, the rung's front slope: superblocks that are static by the best
+  scene evidence still lose when skipped between one and two bounds. A SAD scale cannot tell
+  a block the full path leaves uncoded from one where it codes a small luma residual.
+- *Roles* (same loop): HEVC faster, early 2 on the cadence's non-base frames only
+  (`nonbase.decision.static_skip_early=2`): +1.03 % / -8.82 %, score -1.68 [-3.43, 0.00];
+  on base frames only: +2.03 / -3.30, score +1.01. So in HEVC the non-base frames hold 70 %
+  of the saving and a quarter of the loss. H.264 veryfast (its adaptive layers rarely run
+  on these clips): non-base only 0.0 / -0.6; scale 1.4 everywhere +0.71 / -8.22, score -2.15
+  [-3.28, -1.30]; scale 2 +2.49 / -18.2.
+- *Next:* the band test and the skip-predictor rule (below).
+
+**The band test (offline, 2026-12-03; engine form on branch `work/early-static-band`, not
+landed).** Owner's hierarchy: total SAD, sub-block SAD, then a very small transform of the
+downscaled difference. Replayed with `fit_gate.py fit --decision static --unit superblock
+--offer bypassed --band HI,T,low|ac` (13 clips: that screen's worst and best and the android
+dark clip; rungs 300 and 800; 90 frames; every leaf): a superblock is accepted at SAD scale 1,
+or within HI bounds where every 8x8 cell's 2:1 downscaled 4x4 Walsh-Hadamard has |DC| and
+|AC| within T dead zones of its plane (the labels' `LowFrequencies`: twice an orthonormal
+8x8 coefficient). Accepted % of all the area / falsely accepted % of all the area / J lost
+% of the frames (one-frame loss: relative only), HEVC faster:
+
+| clip | SAD 1 | SAD 1.4 | SAD 2 | 1 + band(3, T 1, DC + every AC) | 1 + band(3, 1, DC + 2 lowest) |
+|---|--:|--:|--:|--:|--:|
+| chirla | 22.9 / 0.0 / 0.001 | 42.4 / 0.1 / 0.003 | 61.8 / 0.4 / 0.034 | 52.3 / 0.1 / 0.004 | 59.4 / 0.2 / 0.014 |
+| chad_4 | 14.2 / 0.0 / 0.000 | 37.5 / 0.1 / 0.001 | 60.5 / 0.2 / 0.005 | 52.2 / 0.1 / 0.001 | 64.3 / 0.2 / 0.003 |
+| drone c004 | 22.0 / 0.1 / 0.005 | 43.6 / 0.3 / 0.017 | 64.9 / 1.1 / 0.058 | 54.6 / 0.2 / 0.009 | 63.4 / 0.3 / 0.012 |
+| meva_school | 7.2 / 0.0 / 0.000 | 25.5 / 0.0 / 0.001 | 51.1 / 0.2 / 0.003 | 51.9 / 0.1 / 0.001 | 61.6 / 0.3 / 0.010 |
+| caucafall | 35.0 / 0.3 / 0.008 | 53.5 / 0.8 / 0.022 | 65.3 / 1.5 / 0.052 | 57.1 / 0.3 / 0.009 | 60.4 / 0.3 / 0.009 |
+| crowd_pp22_027 | 34.1 / 9.6 / 0.385 | 39.7 / 12.6 / 0.707 | 43.5 / 15.0 / 1.225 | 37.0 / 10.9 / 0.506 | 38.0 / 11.4 / 0.587 |
+| volleyball | 62.7 / 1.0 / 0.035 | 74.2 / 2.4 / 0.126 | 79.5 / 4.1 / 0.305 | 75.4 / 2.4 / 0.116 | 77.2 / 3.0 / 0.173 |
+| vidyo1_pristine | 46.0 / 1.4 / 0.066 | 56.9 / 2.6 / 0.191 | 63.3 / 4.5 / 0.485 | 53.2 / 1.7 / 0.098 | 54.3 / 1.8 / 0.116 |
+| fit_pan_pp22_068 | 13.3 / 4.5 / 0.158 | 15.1 / 5.3 / 0.245 | 16.1 / 6.0 / 0.341 | 13.9 / 4.7 / 0.175 | 14.1 / 4.8 / 0.189 |
+| android dark light | 19.4 / 0.7 / 0.016 | 27.2 / 1.5 / 0.043 | 31.6 / 2.8 / 0.098 | 21.2 / 0.8 / 0.020 | 21.2 / 0.8 / 0.020 |
+
+- Band(3, 1, DC + every AC) keeps 85-100 % of SAD-2's area on the CCTV clips at a third to a
+  tenth of its loss and puts the losers at about the SAD 1 to 1.4 level. T 0.5 accepts
+  nothing over SAD 1; T 2 loses as SAD 2 does. H.264 veryfast: the same pattern (chirla
+  80.8 / 0.1 / 0.020 against SAD 2's 82.2 / 0.4 / 0.049; vidyo1_pristine 69.8 / 0.5 / 0.073
+  against 75.1 / 1.8 / 0.323; volleyball barely helped: 88.4 / 0.4 / 0.102 against 89.3 /
+  0.7 / 0.151).
+- **Its cost with the existing kernels rules that form out** (`frame_cost.py`, pool_vidyo1,
+  band 3 against off, `downscale_2x` + `h264_hadamard_4x4` per cell through per-unit views):
+  HEVC faster +30.1 % a frame, AV1 veryfast T0 +46.1 % / T1 +41.2 %, H.264 veryfast T0
+  +54.3 % / T1 -6.1 %: about 150,000 Ir per superblock in the band against the 25,000-42,000
+  of its full decision. It needs one fused row kernel (2x2 sums of the difference, 4x4 WHT,
+  max |DC| and |AC| per cell, ending at the first failing cell) in every ISA tier; by a count
+  of its operations (not measured) about 8,000 Ir per 64x64, which would leave an accepted
+  in-band superblock at about 20,000 Ir. Not written.
+- **What the false accepts at SAD 1 are** (`fit --coded-as`, HEVC faster): on crowd_pp22_027
+  the accepted area is 67 % zero-vector skips and 31 % residual-free skips at ANOTHER vector
+  (the merge candidate), which carry 97 % of the loss (0.373 of 0.385); fit_pan 37 % / 98 %;
+  no intra, 1-2 % coded. Offering flagged superblocks only cuts that loss 26-30 times and
+  the area 2.5-4.5 times. H.264's `P_Skip` already has the condition by syntax
+  (`zero_skip_vector`): its false accepts on the same clips are 1.5 % and 1.4 % of the area
+  against HEVC's 9.6 % and 4.5 %. Next level, one engine rule: an early skip only where the
+  codec's first skip / merge predictor is the zero vector (experiment for HEVC on the band
+  branch, fb7fdce1e: `zero_skip_vector` answers from `first_merge_vector`).
+
 **VP9 and VVC get no bypass** (for the nc-analysis owner): `analysis.zero_gate_cell` is 64
 (the superblock's average zero-vector SAD) at H.264 veryfast, AV1 veryfast and HEVC faster and
 32 at AV2 faster; VP9 veryfast and VVC faster do not set it and take the engine default 0
@@ -654,9 +742,17 @@ it needs its own loop.
 
 ### Next steps (in order of expected value)
 
-0. Screen `decision.static_skip_early = 2` per rung (local screens queued 2026-12-03, results
-   in the ledger), find each codec's switch rung, then fold `decision.static_zero_vector`
-   into it where the numbers allow.
+0. The early test is landed and off; at SAD scale 2 it does not pass a screen (above). In
+   order: (a) the targeted loop's dJ for the band and for the skip-predictor rule (free; the
+   band branch); (b) if the six losing clips come back to about the SAD-1 level, the fused
+   band kernel in nc-dsp, then `zero_skip_vector` answered by every codec from its first
+   skip / merge predictor; (c) screens, looser on non-base frames than on base frames through
+   the role prefix (HEVC: non-base frames hold 70 % of the saving and a quarter of the loss);
+   (d) under analysis on the reconstruction, re-measure the test's cost: the exact gate
+   accepts from `PreAnalysis::reference_sad` without reading luma; (e) AV2's forced skip
+   (`block_coder/inter_search.rs`: it predicts and measures before `skip_next` is read);
+   (f) `analysis.zero_gate_cell = 64` at VP9 veryfast and VVC faster; (g) fold
+   `decision.static_zero_vector` in (not looped: the early test is not on anywhere).
 1. Make the static flag mean scene stillness under analysis on the reconstruction (the
    explained gap above), then repeat the switch-on loops and loop H.264's presets.
 2. One verdict per 16x16 unit kept for the superblock (exact): removes the repeated tests
