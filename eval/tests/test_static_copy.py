@@ -39,3 +39,21 @@ def test_border_copies_look_outside_the_superblock_only():
     copy[:, 3] = True  # the column just left of the second superblock column
     border = static_copy.border_copies(copy)
     assert border[0, 4] == 1 and border[5, 7] == 1 and border[0, 3] == 0 and border[0, 0] == 0
+
+
+def test_rule_sums_price_the_mistakes_against_the_coding():
+    r = record(frames=3, rows=2, cols=4)
+    r["mb_coded_min_log2"] = np.full((3, 2, 4), 4, np.uint8)
+    r["leaf_frame"] = np.repeat(np.arange(3), 8)
+    r["leaf_x"] = np.tile(np.tile(np.arange(4) * 16, 2), 3)
+    r["leaf_y"] = np.tile(np.repeat(np.arange(2) * 16, 4), 3)
+    r["leaf_has_static_trial"] = np.ones(24, bool)
+    r["leaf_static_analysis_mv"] = np.zeros((24, 2), int)
+    r["frame_lambda"] = np.ones(3)
+    source = np.full((3, 32, 64), 100, np.uint8)
+    recon = source.copy()
+    sums = static_copy.rule_sums(r, source, recon)
+    s = sums["static 0.1|referenced"]
+    assert s["selected"] == s["hits"] == 4 * 2  # the still half, frames 1 and 2
+    assert s["loss"] == 0.0 and s["blocks"] == 16
+    assert "rung" in static_copy.rule_table({(300, "static 0.1|referenced"): s})[0]

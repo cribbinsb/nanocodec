@@ -290,3 +290,127 @@ def report(blocks: list[Blocks], seed: str, neighbour_feature: str = "neighbours
                          f"  recall {(sel & truth_all & m).sum() / max((truth_all & m).sum(), 1):.3f}"
                          f"  selected {100 * n / max(m.sum(), 1):5.1f} %")
     return lines
+
+
+# --- a fixed rule's mistakes, priced (`mv_range.py rule`) ----------------------------------
+
+#: The static rule's thresholds on the zero SAD per sample, in steps (referenced frames, and
+#: the looser one the static-rule agent uses on unreferenced frames).
+RULE_STEPS = (0.1, 0.15)
+#: The smooth path's limit: SAD per sample at the predicted (left neighbour's) vector, in steps.
+SMOOTH_STEP = 0.05
+
+
+def block_sse(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Per 16x16 block the squared error of luma planes `a` against `b` ([h, w])."""
+    rows, cols = a.shape[0] // 16, a.shape[1] // 16
+    d = a[:rows * 16, :cols * 16].astype(np.int64) - b[:rows * 16, :cols * 16].astype(np.int64)
+    return (d * d).reshape(rows, 16, cols, 16).sum(axis=(1, 3))
+
+
+def shifted(plane: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    """`plane` read per 16x16 block at that block's whole-sample vector ([rows, cols, 2]),
+    edges replicated."""
+    h, w = plane.shape
+    rows, cols = vectors.shape[:2]
+    out = np.empty((rows * 16, cols * 16), plane.dtype)
+    ys, xs = np.arange(16), np.arange(16)
+    for r in range(rows):
+        for c in range(cols):
+            dx, dy = int(vectors[r, c, 0]), int(vectors[r, c, 1])
+            yy = np.clip(r * 16 + ys + dy, 0, h - 1)
+            xx = np.clip(c * 16 + xs + dx, 0, w - 1)
+            out[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = plane[np.ix_(yy, xx)]
+    return out
+
+
+def analysis_zero(record: dict, frames: int, rows: int, cols: int) -> np.ndarray:
+    """Per 16x16 block whether the analysis field's vector of the leaf covering it is zero
+    (the leaf at the block's own leaf origin; False where the static trial recorded none)."""
+    at = {(int(f), int(x), int(y)): (bool(t), not np.any(v)) for f, x, y, t, v in zip(
+        record["leaf_frame"], record["leaf_x"], record["leaf_y"],
+        record["leaf_has_static_trial"], record["leaf_static_analysis_mv"])}
+    log2 = record["mb_coded_min_log2"]
+    out = np.zeros((frames, rows, cols), bool)
+    for f in range(frames):
+        for r in range(rows):
+            for c in range(cols):
+                side = 1 << max(int(log2[f, r, c]), 4) if log2[f, r, c] != 255 else 16
+                x, y = (c * 16) // side * side, (r * 16) // side * side
+                trial, zero = at.get((f, x, y), (False, False))
+                out[f, r, c] = trial and zero
+    return out
+
+
+def rule_sums(record: dict, source: np.ndarray, recon: np.ndarray) -> dict[str, dict]:
+    """For one clip: per rule (each threshold of `RULE_STEPS`, and the smooth path) and frame
+    kind (referenced / not), the sums the table reports: blocks, blocks selected, copies
+    selected, copies, the mistakes' J change if copied (distortion change minus λ x the bits
+    the coding spent, where recorded), and the frames' total J (coded SSE + λ x bits)."""
+    copy = record["mb_coded_copy"].astype(bool)
+    frames, rows, cols = copy.shape
+    index = record["frame_index"].astype(int)
+    meta = {k: np.zeros(frames) for k in ("key", "distance", "step", "lambda", "layer")}
+    for k, col in (("key", "frame_key"), ("distance", "frame_reference_distance"),
+                   ("step", "frame_step"), ("lambda", "frame_lambda"),
+                   ("layer", "frame_temporal_layer")):
+        meta[k][index] = record[col]
+    top_layer = meta["layer"].max()
+    zero_ok = analysis_zero(record, frames, rows, cols)
+    bits = np.nan_to_num(record["mb_coded_bits"])
+    out: dict[str, dict] = {}
+    def add(name, kind, sel, cost, total, f, spent):
+        s = out.setdefault(f"{name}|{kind}", {"blocks": 0, "selected": 0, "hits": 0,
+                                              "copies": 0, "loss": 0.0, "distortion": 0.0,
+                                              "total": 0.0, "no_residual": 0})
+        # The distortion part alone (the bits the coding spent not credited): an upper bound.
+        s["distortion"] += float((cost + spent)[sel & ~copy[f]].sum())
+        s["blocks"] += sel.size
+        s["selected"] += int(sel.sum())
+        s["hits"] += int((sel & copy[f]).sum())
+        s["copies"] += int(copy[f].sum())
+        s["loss"] += float(cost[sel & ~copy[f]].sum())
+        s["total"] += total
+        s["no_residual"] += int((sel & ~record["mb_coded_residual"][f]).sum())
+    for f in range(1, frames):
+        if meta["key"][f] or meta["distance"][f] <= 0:
+            continue
+        ref = f - int(meta["distance"][f])
+        step, lam = meta["step"][f], meta["lambda"][f]
+        kind = "unreferenced" if top_layer > 0 and meta["layer"][f] == top_layer else "referenced"
+        coded = record["mb_coded_sse"][f].astype(np.float64)
+        spent = lam * bits[f]
+        total = float(coded.sum() + spent.sum())
+        z = record["mb_zero_sad"][f] / 256.0
+        left = np.ones((rows, cols), bool)
+        left[:, 1:] = copy[f][:, :-1]
+        top = np.ones((rows, cols), bool)
+        top[1:, :] = copy[f][:-1, :]
+        copy_cost = block_sse(source[f], recon[ref]) - coded - spent
+        for t in RULE_STEPS:
+            add(f"static {t:g}", kind, (z <= t * step) & zero_ok[f] & left & top, copy_cost,
+                total, f, spent)
+        # The smooth path: the left neighbour's coded vector (whole samples), not zero.
+        vec = np.zeros((rows, cols, 2), np.int64)
+        vec[:, 1:] = np.round(record["mb_coded_mv"][f][:, :-1] / 4.0).astype(np.int64)
+        moving = vec.any(axis=-1)
+        at = shifted(recon[ref], vec)
+        sad = np.abs(source[f][:rows * 16, :cols * 16].astype(np.int64) - at.astype(np.int64))
+        sad = sad.reshape(rows, 16, cols, 16).sum(axis=(1, 3)) / 256.0
+        smooth_cost = block_sse(source[f], at) - coded - spent
+        add("smooth", kind, moving & (sad <= SMOOTH_STEP * step), smooth_cost, total, f, spent)
+    return out
+
+
+def rule_table(sums: dict[tuple, dict]) -> list[str]:
+    """`sums` keyed (rung, rule|kind): one line each."""
+    lines = ["rung  rule          frames        area sel  recall  precision  no-resid  "
+             "mistakes' dJ / dD (% of total J)"]
+    for (rung, key), s in sorted(sums.items()):
+        name, kind = key.split("|")
+        sel = max(s["selected"], 1)
+        lines.append(f"{rung:<5} {name:<13} {kind:<13} {100 * s['selected'] / s['blocks']:6.1f} %"
+                     f"  {s['hits'] / max(s['copies'], 1):6.3f}  {s['hits'] / sel:9.4f}"
+                     f"  {100 * s['no_residual'] / sel:6.1f} %  {100 * s['loss'] / s['total']:+.4f} / "
+                     f"{100 * s['distortion'] / s['total']:+.4f}")
+    return lines

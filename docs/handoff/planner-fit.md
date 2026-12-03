@@ -121,3 +121,26 @@ bias x0.9-1.1, the static rule on/off.
   units), and no CPU figure beyond leaf counts and the trial's wall clock. Nothing is proposed
   for a screen before one whole-pool `tools/dev/pool_ab.py` run of the fitted AV1 point with
   its prediction stated in advance.
+
+## 5. The static-rule predicate on AV1 medium (`mv_range.py rule`, 2026-12-03)
+
+The static-rule agent's predicate (work/static-rule 7a0041467: zero SAD vs recon <= t x step,
+zero the analysis' best, left/top coded as zero-vector copies), on gate-records-2026-12-03 and
+the same encodes' reconstructions, 162 clips per rate. Analysis zero is approximated per leaf
+(the records keep the analysis vector of each leaf, not of each cell); AV1 medium is one layer.
+dJ = the mistakes' (zero-copy SSE - coded SSE - lambda x coded bits) over the frames' J; dD the
+distortion part only (an upper bound).
+
+| rate | t | area | recall | precision | dJ % / dD % |
+|---|---|---|---|---|---|
+| 300 | 0.10 | 24.6 % | 0.670 | 0.9967 | -0.005 / +0.005 |
+| 300 | 0.15 | 26.8 % | 0.730 | 0.9954 | -0.003 / +0.015 |
+| 800 | 0.10 | 18.9 % | 0.604 | 0.9932 | -0.005 / +0.006 |
+| 800 | 0.15 | 22.5 % | 0.716 | 0.9891 | +0.003 / +0.030 |
+| 1500 | 0.10 | 15.5 % | 0.549 | 0.9912 | -0.004 / +0.006 |
+| 1500 | 0.15 | 19.7 % | 0.692 | 0.9848 | +0.004 / +0.031 |
+
+Smooth path (the left 16x16's coded vector, whole samples, non-zero, SAD <= 0.05 x step): area
+24.8 / 15.0 / 9.6 %, residual-free in main 62 / 57 / 57 %, dD +0.48 / +0.28 / +0.16 % (r300 /
+800 / 1500). Its dJ is negative (-0.5..-1.4 %), which needs the frame table's lambda checked
+against the trial's J units before it is believed.

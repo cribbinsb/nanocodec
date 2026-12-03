@@ -663,6 +663,27 @@ def copy(a) -> None:
                                         a.neighbours)))
 
 
+def rule(a) -> None:
+    from nceval import static_copy
+    sums: dict[tuple, dict] = {}
+    for directory in a.directories:
+        for path in sorted((directory / RECORDS).glob("*.npz")):
+            with np.load(path, allow_pickle=True) as r:
+                record = dict(r)
+            name = str(record["clip"])
+            recon_path = a.recon_dir / directory.name / RECON / f"{name}.recon.yuv.zst"
+            if not recon_path.exists():
+                continue
+            w, h, frames = int(record["width"]), int(record["height"]), int(record["frames"])
+            source = read_frames(a.clip_dir / f"{name}.yuv.zst", w, h, frames)
+            recon = read_frames(recon_path, w, h, frames)
+            for key, s in static_copy.rule_sums(record, source, recon).items():
+                total = sums.setdefault((int(record["rung"]), key), dict.fromkeys(s, 0))
+                for k, v in s.items():
+                    total[k] += v
+    print("\n".join(static_copy.rule_table(sums)))
+
+
 def gate(a) -> None:
     from nceval import devclips, gate_forms
     families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
@@ -718,6 +739,11 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--neighbours", choices=("neighbours", "border"), default="neighbours",
                    help="this frame's left/top blocks (a per-block test) or only those outside "
                         "the superblock (a per-superblock test before the plan)")
+    u = sub.add_parser("rule", help="a fixed static rule's area, recall and mistakes' J")
+    u.add_argument("directories", type=Path, nargs="+")
+    u.add_argument("--recon-dir", type=Path, required=True,
+                   help="a directory holding <set>/recon/<clip>.recon.yuv.zst of the same encodes")
+    u.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
     b = sub.add_parser("backfill", help="the normaliser columns for an older dataset")
     b.add_argument("directory", type=Path)
     b.add_argument("--skip-records", type=Path, required=True)
@@ -725,7 +751,7 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     {"record": record, "oracle": oracle, "report": report, "gate": gate,
-     "backfill": backfill, "copy": copy}[a.command](a)
+     "backfill": backfill, "copy": copy, "rule": rule}[a.command](a)
 
 
 if __name__ == "__main__":
