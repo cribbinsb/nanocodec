@@ -60,7 +60,7 @@ mod quadrant;
 mod row_search;
 mod scene_match;
 mod zero_sads;
-pub use row_search::{RowSearch, search, search_fetch};
+pub use row_search::{RowSearch, search_fetch};
 use zero_sads::JudgedSads;
 
 /// Superblock edge, luma samples.
@@ -447,14 +447,13 @@ pub struct MotionFields {
     pub aggregated: [AggregatedField; 3],
 }
 
-/// Everything the search reads.
+/// Everything the search reads but the current frame's luma, which is
+/// handed over one SB row at a time ([`RowSearch::search_row`]): it is read
+/// in place from the caller's frame, never held whole.
 #[derive(Debug)]
 pub struct MotionInputs<'a> {
     /// Visible luma `(width, height)` of the frame being searched.
     pub size: (usize, usize),
-    /// Full-resolution luma of the current frame (at least the SB row being
-    /// searched, extended to `SB`-aligned edges).
-    pub cur: SourcePlane<'a>,
     /// Full-resolution luma of the previous frame (borders of at least `SB - 1`).
     pub prev: &'a Plane,
     /// Quarter-resolution luma of the current frame.

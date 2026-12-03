@@ -48,12 +48,13 @@ impl RowSearch {
         self.next_row == self.sb_stats.rows()
     }
 
-    /// Search the next SB row. `inputs` must hold this frame's pre-analysis
-    /// and current levels for the rows up to it.
-    pub fn search_row(&mut self, dsp: &Dsp, inputs: &MotionInputs<'_>) {
+    /// Search the next SB row, whose current luma `cur` holds (at least
+    /// that row, extended to `SB`-aligned edges). `inputs` must hold this
+    /// frame's pre-analysis and current levels for the rows up to it.
+    pub fn search_row(&mut self, dsp: &Dsp, cur: SourcePlane<'_>, inputs: &MotionInputs<'_>) {
         let sb_row = self.next_row;
         let sb_cols = self.sb_stats.cols();
-        let full = Level::new(inputs.cur, inputs.prev);
+        let full = Level::new(cur, inputs.prev);
         let quarter = Level::from_plane(inputs.cur_quarter, inputs.prev_quarter);
         let half = Level::from_plane(inputs.cur_half, inputs.prev_half);
         for sb_col in 0..sb_cols {
@@ -105,17 +106,8 @@ impl RowSearch {
     }
 }
 
-/// Search every SB of the frame.
-#[must_use]
-pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>) -> MotionFields {
-    let mut rows = RowSearch::new(inputs.size.0, inputs.size.1, level1_enabled(inputs));
-    while !rows.is_done() {
-        rows.search_row(dsp, inputs);
-    }
-    rows.finish()
-}
-
-/// [`search`] fetching each SB row's current luma from `cur`.
+/// Search every SB of the frame, fetching each SB row's current luma
+/// from `cur`.
 #[must_use]
 pub fn search_fetch(
     dsp: &Dsp,
@@ -129,11 +121,8 @@ pub fn search_fetch(
     while !rows.is_done() {
         let y0 = sb_row * SB;
         let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
-        let row_inputs = MotionInputs {
-            cur: SourcePlane::from_area(luma, (0, y0), coded.0, coded.1),
-            ..*inputs
-        };
-        rows.search_row(dsp, &row_inputs);
+        let row = SourcePlane::from_area(luma, (0, y0), coded.0, coded.1);
+        rows.search_row(dsp, row, inputs);
         sb_row += 1;
     }
     rows.finish()

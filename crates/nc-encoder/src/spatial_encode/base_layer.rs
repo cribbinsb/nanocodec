@@ -1,34 +1,44 @@
 //! Coding the base spatial layer (`S0`): downscaled sources, its analysis and
 //! commit, the planned second reference, and its start-up look-ahead.
 
-use super::{LayerFrameMetadata, next_source_mut, operating_point_mask};
+use super::{LayerFrameMetadata, lower_source_mut, operating_point_mask};
 use crate::backend::CodecBackend;
 use crate::encoder::Encoder;
 use crate::encoder::frame_schedule::motion_signal;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::slot_pictures;
+use crate::encoder::staging::with_analysis_fetch;
 use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};
 use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::{Analyzer, NoTimer};
-use nc_common::Picture;
+use nc_common::{Picture, RawFrame};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Downscale `full_src` through each spatial step, top down (`S2 -> S1
-    /// -> S0`), into every lower layer's next source picture, leaving `S0`
-    /// active.
+    /// -> S0`), into every lower layer's source picture, leaving `S0`
+    /// active; every layer's analysis starts a new input.
     pub(super) fn downscale_lower_sources(&mut self, full_src: &Picture) {
         let dsp = &self.dsp;
         let spatial = self.spatial.as_mut().expect("spatial mode");
         let top = usize::from(spatial.config.layers) - 1;
+        for sid in 0..=top {
+            if let Some(analyzer) = spatial
+                .layer_mut(&mut self.layer, sid as u8)
+                .analyzer
+                .as_mut()
+            {
+                analyzer.begin_input();
+            }
+        }
         for s in (0..top).rev() {
             spatial.activate(&mut self.layer, s as u8);
-            let dst = next_source_mut(&mut self.layer);
+            let dst = lower_source_mut(&mut self.layer);
             let src: &Picture = if s + 1 == top {
                 full_src
             } else {
-                next_source_mut(
+                lower_source_mut(
                     spatial.parked[s + 1]
                         .as_mut()
                         .expect("upper layer is parked"),
@@ -58,7 +68,15 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(a) = s0_analyzer.as_mut() {
             self.apply_search_role(a, base_coded_idx, &planned_base, scheduled_key);
             let refs = slot_pictures(self.layer.references.as_ref());
-            a.analyze_written_against(planned_base.link(), &refs, &mut NoTimer);
+            let source = self
+                .layer
+                .input
+                .as_ref()
+                .expect("a lower layer owns its source picture");
+            let frame = RawFrame::from_picture(source);
+            with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
+                a.analyze_source_against(fetch, planned_base.link(), &refs, &mut NoTimer);
+            });
         }
         let cut = !scheduled_key
             && self.is_scene_cut(base_coded_idx, &planned_base, s0_analyzer.as_ref());
@@ -187,11 +205,11 @@ impl<B: CodecBackend> Encoder<B> {
         tu_plan: &mut TemporalUnitPlan,
         s0_analyzer: Option<Analyzer>,
         mut s0_recon_buf: Picture,
-        full_lookahead: Option<&Picture>,
+        (full_src, full_lookahead): (&Picture, Option<&Picture>),
         interval: Option<f64>,
     ) -> (Vec<u8>, u32, LayerFrameMetadata) {
         if let Some(next_full) = full_lookahead {
-            self.observe_s0_startup_lookahead(s0_analyzer.as_ref(), next_full);
+            self.observe_s0_startup_lookahead(next_full);
         }
         self.apply_planned_spatial_second(
             tu_plan.key_unit,
@@ -220,7 +238,7 @@ impl<B: CodecBackend> Encoder<B> {
             tu_plan.key_unit,
             &tu_plan.base,
             s0_analyzer,
-            &mut s0_recon_buf,
+            (full_src, &mut s0_recon_buf),
         );
         let s0_bits = bit_count(&s0_bytes);
         self.backend.commit_spatial_reference(
@@ -273,11 +291,7 @@ impl<B: CodecBackend> Encoder<B> {
         (s0_bytes, s0_quantizer, meta)
     }
 
-    fn observe_s0_startup_lookahead(
-        &mut self,
-        s0_analyzer: Option<&Analyzer>,
-        next_full: &Picture,
-    ) {
+    fn observe_s0_startup_lookahead(&mut self, next_full: &Picture) {
         if self.layer.rate_control.is_none() {
             return;
         }
@@ -298,11 +312,11 @@ impl<B: CodecBackend> Encoder<B> {
                 spatial.config.full_size.0 as f64 / spatial.config.base_size.0.max(1) as f64,
             )
         };
-        let s0_src = match (s0_analyzer, self.layer.input.as_ref()) {
-            (Some(a), _) => a.frame(),
-            (None, Some(buf)) => buf,
-            (None, None) => unreachable!("S0 owns analyzer or input"),
-        };
+        let s0_src = self
+            .layer
+            .input
+            .as_ref()
+            .expect("a lower layer owns its source picture");
         if let Some((peak, static_fraction)) = startup_scene_profile(
             &self.config,
             (self.layer.width, self.layer.height),

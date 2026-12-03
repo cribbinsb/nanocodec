@@ -25,7 +25,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, MotionAnalysis};
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
+use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
@@ -105,7 +105,7 @@ use frame_end::coded_frame;
 use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
 pub(crate) use search_seeds::{MAX_TILING_SQUARES, search_vector, search_vectors};
-use staging::{CodedSource, Padding, analyzed_frame, coded_source};
+use staging::{Padding, with_analysis_fetch};
 
 pub use construct::validate_params;
 use spatial_encode::SpatialSession;
@@ -193,7 +193,10 @@ pub(super) struct LayerState {
     /// the picture is too small for the analysis pyramid (motion search then
     /// falls back to the zero vector).
     pub(super) analyzer: Option<Analyzer>,
-    /// Without an analyzer: the buffer [`Encoder::source_mut`] hands out.
+    /// The layer's own source picture, when its frames are not the
+    /// caller's read in place: a frame resampled to this layer's size (a
+    /// source scaler, a lower spatial layer), or the buffer
+    /// [`Encoder::source_mut`] hands out once a caller asks for it.
     pub(super) input: Option<Picture>,
     /// Rate control, when enabled ([`Encoder::set_rate_control`]).
     pub(super) rate_control: Option<RateController>,
@@ -530,73 +533,67 @@ impl<B: CodecBackend> Encoder<B> {
         if self.spatial.is_some() {
             return self.encode_spatial_tu(input, timestamp_us);
         }
-        // Input and staging: the input goes into the analyzer's buffer first
-        // (resampled when frames are coded smaller than the stream): frame
-        // hold decides from its pre-analysis.
+        // Input and staging: the caller's frame is read in place, in
+        // whichever form it came; only a frame coded smaller than the stream
+        // is resampled into the layer's own picture first. Frame hold
+        // decides from the frame's pre-analysis.
         let stream_input = input;
-        let raw_direct = raw.filter(|_| self.scaler.is_none());
-        let input = self.stage_input(input);
-        let start = match self.begin_frame(raw_direct, timestamp_us) {
+        let given = raw.or_else(|| input.map(RawFrame::from_picture));
+        if self.scaler.is_some() {
+            self.scale_source(input);
+        }
+        if let Some(analyzer) = self.layer.analyzer.as_mut() {
+            analyzer.begin_input();
+        }
+        let own_input = self.layer.input.take();
+        // The frame, and the picture it is when it is one.
+        let (frame, picture) = if let Some(frame) = given.filter(|_| self.scaler.is_none()) {
+            (frame, input)
+        } else {
+            let staged = own_input
+                .as_ref()
+                .expect("a frame was resampled or written into the source buffer");
+            (RawFrame::from_picture(staged), Some(staged))
+        };
+        let start = match self.begin_frame(frame, timestamp_us) {
             Ok(start) => start,
-            Err(not_coded) => return not_coded,
+            Err(not_coded) => {
+                self.layer.input = own_input;
+                return not_coded;
+            }
         };
         // Frame decisions on structure, around the frame-level pre-pass. The
         // analyzer is moved out of `self` for the frame so its results can be
         // borrowed while the partition walk mutates the encoder.
         let schedule = self.schedule_frame(&start);
         let mut analyzer = self.layer.analyzer.take();
-        let own_input = self.layer.input.take();
         let mut buffers = std::mem::take(&mut self.source_buffers);
         let dsp = self.dsp;
         let deinterleave =
             move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
                 dsp.deinterleave_uv(uv, u, v);
             };
-        {
-            let analysis_size = (
-                self.layer.width.next_multiple_of(64),
-                self.layer.height.next_multiple_of(64),
-            );
-            let mut raw_fetch = raw_direct
-                .map(|frame| SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave));
-            self.pre_pass(
-                analyzer.as_mut(),
-                raw_fetch.as_mut(),
-                start.index,
-                &schedule,
-            );
-        }
+        with_analysis_fetch(&dsp, &mut buffers, frame, |fetch| {
+            self.pre_pass(analyzer.as_mut(), fetch, start.index, &schedule);
+        });
         let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
-        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
+        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         self.observe_planned_motion(analysis, &schedule.planned);
-        let input = input.or(own_input.as_ref());
-        self.observe_startup_scene(analyzed.as_deref().or(input), raw_direct);
+        self.observe_startup_scene(frame, picture);
         // Per-block analysis, then the frame's quantizer and rate plan.
         let blocks = self.plan_blocks(start.index, &decision, analysis);
-        let plan_luma = match raw_direct {
-            Some(frame) => frame.luma(),
-            None => analyzed
-                .as_deref()
-                .or(input)
-                .expect("the encoder has an input buffer")
-                .plane(PlaneIndex::Y)
-                .view(),
-        };
         let plan = self.plan_rate(
             start.index,
             &decision,
             analysis,
-            plan_luma,
+            frame.luma(),
             blocks.key_reuse_offset,
         );
         let padding = self.layer.padding.take();
         let coded_size = (self.layer.coded_width, self.layer.coded_height);
-        // The caller's frame is coded in place, unless resampled.
-        let source_for_coding = match raw_direct {
-            Some(frame) => CodedSource::Raw(frame),
-            None => coded_source(analyzed, input, coded_size),
-        };
-        let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
+        // The frame is coded in place: an edge superblock (coded size past
+        // the frame) is padded by the fetch, nothing copies the picture.
+        let mut coded_source = SourceFetch::new(frame, coded_size, &mut buffers, &deinterleave);
         let inter = frame_inputs(analysis, &decision);
         let tools = self.configure_frame_tools(start.index, &decision, analysis);
         // Coding, with the row filter behind it (`row_filter.rs`).
@@ -626,7 +623,6 @@ impl<B: CodecBackend> Encoder<B> {
             analysis,
             (stream_input, &mut coded_source, &*recon),
         );
-        drop(source_for_coding);
         self.source_buffers = buffers;
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;

@@ -28,7 +28,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn pre_pass(
         &self,
         analyzer: Option<&mut Analyzer>,
-        raw_fetch: Option<&mut nc_common::SourceFetch<'_>>,
+        source: &mut nc_common::SourceFetch<'_>,
         index: u64,
         schedule: &FrameSchedule,
     ) {
@@ -40,14 +40,7 @@ impl<B: CodecBackend> Encoder<B> {
                 schedule.scheduled == FrameType::Key,
             );
             let refs = slot_pictures(self.layer.references.as_ref());
-            match raw_fetch {
-                Some(fetch) => {
-                    a.analyze_source_against(fetch, schedule.planned.link(), &refs, &mut NoTimer);
-                }
-                None => {
-                    a.analyze_written_against(schedule.planned.link(), &refs, &mut NoTimer);
-                }
-            }
+            a.analyze_source_against(source, schedule.planned.link(), &refs, &mut NoTimer);
         }
     }
 

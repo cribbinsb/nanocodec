@@ -3,6 +3,7 @@
 
 use crate::backend::{CodecBackend, FrameType};
 use crate::encoder::recon_analysis::slot_pictures;
+use crate::encoder::staging::with_analysis_fetch;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
 use crate::rate_control::RateController;
@@ -10,7 +11,7 @@ use crate::spatial::{
     EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
 };
 use crate::timeline::FrameTime;
-use nc_common::Picture;
+use nc_common::{Picture, RawFrame};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether temporal unit `tu_index` is a key unit: scheduled, requested,
@@ -42,7 +43,6 @@ impl<B: CodecBackend> Encoder<B> {
         tu_index: u64,
         scheduled_key: bool,
         full_src: &Picture,
-        top_written: &mut bool,
     ) -> bool {
         let enh_repair = self
             .spatial
@@ -101,11 +101,15 @@ impl<B: CodecBackend> Encoder<B> {
         if analyzer.analysis().is_none() {
             return false;
         }
-        if top_due {
-            analyzer.write_next(full_src);
-            *top_written = true;
-        }
-        analyzer.pre_analyze_next_against(link, &slot_pictures(layer.references.as_ref()));
+        // The top layer reads the stream-size frame in place.
+        let source = layer.input.as_ref().unwrap_or(full_src);
+        let refs = slot_pictures(layer.references.as_ref());
+        with_analysis_fetch(
+            &self.dsp,
+            &mut self.source_buffers,
+            RawFrame::from_picture(source),
+            |fetch| analyzer.pre_analyze_source_against(fetch, link, &refs),
+        );
         let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => hold.repeats(next, last.pre(), steps),

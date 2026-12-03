@@ -234,8 +234,9 @@ fn spatial_layer_state<B: CodecBackend>(
         .supports_inter()
         .then(|| frame_analyzer(&layer_cfg, pool_slots, reads_repeats))
         .flatten();
-    let input = analyzer
-        .is_none()
+    // A lower layer codes the frame resampled to its size, a new picture;
+    // the top layer reads the stream-size frame in place.
+    let input = ((w, h) != (config.width, config.height))
         .then(|| Picture::new(w, h, 0))
         .transpose()
         .map_err(bad_dims)?;
@@ -789,8 +790,7 @@ impl<B: CodecBackend> Encoder<B> {
             .structure
             .next_tu_index();
         let scheduled_key = self.spatial_key_due(tu_index);
-        let mut top_written = false;
-        if self.spatial_hold_due(tu_index, scheduled_key, full_src, &mut top_written) {
+        if self.spatial_hold_due(tu_index, scheduled_key, full_src) {
             if let Some(full) = own_full {
                 self.spatial.as_mut().expect("spatial mode").full_source = Some(full);
             }
@@ -829,22 +829,18 @@ impl<B: CodecBackend> Encoder<B> {
             &mut tu_plan,
             s0_analyzer,
             s0_recon_buf,
-            full_lookahead.as_ref(),
+            (full_src, full_lookahead.as_ref()),
             time.interval,
         );
         let mut layers = vec![s0_meta];
         let mut output_spatial_id = 0u8;
-        let top_sid = self.spatial.as_ref().expect("spatial mode").config.layers - 1;
         for s in 0..tu_plan.upper.len() {
             let next_upper = tu_plan.upper.get(s + 1).copied().flatten();
             let Some(plan) = tu_plan.upper[s].as_mut() else {
                 break;
             };
             let sid = plan.spatial_id;
-            // Lower layers' sources were downscaled into their analyzers up
-            // front; the top layer's is written here unless the hold check
-            // already wrote it. `S1` keeps its own clock (decimated cadence).
-            let source_written = if sid == top_sid { top_written } else { true };
+            // `S1` keeps its own clock (decimated cadence).
             let interval = if sid == 1 {
                 s1_interval_for_code
             } else {
@@ -856,7 +852,6 @@ impl<B: CodecBackend> Encoder<B> {
                 next_upper.as_ref(),
                 prev_layer_hme.as_ref(),
                 full_src,
-                source_written,
                 interval,
                 data.len(),
             );
@@ -961,14 +956,12 @@ fn union_tu_references(layers: &[LayerFrameMetadata]) -> ReferencedFrames {
     ReferencedFrames::from_pair(deps[0], deps[1])
 }
 
-/// The picture a layer's next source is written into: its analyzer's next
-/// frame, or its plain input buffer when the backend has no analysis.
-fn next_source_mut(layer: &mut LayerState) -> &mut Picture {
-    match (&mut layer.analyzer, &mut layer.input) {
-        (Some(a), _) => a.next_frame_mut(),
-        (None, Some(buf)) => buf,
-        (None, None) => unreachable!("layer owns analyzer or input"),
-    }
+/// The picture a lower layer's resampled source is written into.
+fn lower_source_mut(layer: &mut LayerState) -> &mut Picture {
+    layer
+        .input
+        .as_mut()
+        .expect("a lower layer owns its source picture")
 }
 
 /// The only layer step whose lower layer's motion seeds the upper layer's HME

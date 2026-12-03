@@ -7,7 +7,7 @@
 //! picture stands for its own reconstruction: a [`SourceChain`] plays the
 //! encoder's reference pool, keeping a bordered copy of the picture in each
 //! slot it refreshes, and drives the analyzer exactly as the encoder does
-//! (`analyze_written_against`, then `reconstruction_refreshed`). It is not
+//! (`analyze_source_against`, then `reconstruction_refreshed`). It is not
 //! a second analysis path: the analyzer cannot tell it from an encoder
 //! that codes without loss.
 //!
@@ -26,6 +26,7 @@ use nc_common::{Picture, PlaneIndex, Result};
 use crate::analyzer::{Analyzer, FrameAnalysis, NO_REFERENCE_PICTURES, StageTimer};
 use crate::link::{FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::SB;
+use crate::picture_input::analyze_picture;
 
 /// An [`Analyzer`] and the pictures standing for the reconstructions in
 /// its reference slots (module docs).
@@ -82,12 +83,11 @@ impl SourceChain {
         link: FrameLink,
         timer: &mut impl StageTimer,
     ) -> Result<&FrameAnalysis> {
-        self.analyzer.write_next(input);
         let mut refs = NO_REFERENCE_PICTURES;
         for (picture, slot) in refs.iter_mut().zip(&self.slots) {
             *picture = slot.as_ref();
         }
-        self.analyzer.analyze_written_against(link, &refs, timer);
+        analyze_picture(&mut self.analyzer, input, link, &refs, timer);
         self.refresh(link.refresh, input)?;
         Ok(self
             .analyzer

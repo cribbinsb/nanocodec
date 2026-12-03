@@ -163,7 +163,9 @@ impl<B: CodecBackend> Encoder<B> {
         let scaler =
             SourceScaler::between((self.config.width, self.config.height), (width, height))
                 .map_err(bad_dims)?;
-        let input = match self.layer.input {
+        // The resampled frame's picture; a buffer handed out by
+        // `source_mut` is made again at the new size when next asked for.
+        let input = match scaler {
             Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
             None => None,
         };

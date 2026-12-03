@@ -4,13 +4,10 @@
 //! at the first changed block, and the frame's analysis measures the rest
 //! with its search behind it, while the rows they share are in cache.
 
-use nc_common::{Picture, Source, SourceFetch, SourcePlane};
+use nc_common::{Picture, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
-use super::{
-    Analyzer, InputFrame, ReferencePictures, SeedView, Stage, StageTimer,
-    frame_motion::motion_inputs, replicate_edges, timed,
-};
+use super::{Analyzer, ReferencePictures, SeedView, frame_motion::motion_inputs};
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};
 use crate::preanalysis::{self, PreAnalysis, PreReference};
 use crate::pyramid::Pyramid;
@@ -18,7 +15,7 @@ use crate::scene_change::SceneReference;
 
 /// A next frame's pre-analysis, against the reference in `reference_slot`:
 /// measured, or measured as far as frame hold needed
-/// ([`Analyzer::pre_analyze_next_while`]).
+/// ([`Analyzer::pre_analyze_source_while`]).
 #[derive(Debug)]
 pub(super) struct PendingPre {
     pub(super) reference_slot: usize,
@@ -40,36 +37,25 @@ pub(super) struct PreRun {
 }
 
 impl Analyzer {
-    /// Begin the next frame's pre-analysis: its border extended when reading
-    /// from the analyzer's own buffer (`from_fetch == false`), the static
-    /// limits from `source_noise`. The pass fills the frame's half level
+    /// Begin the input's pre-analysis: the static limits from
+    /// `source_noise`. The pass fills the frame's half level
     /// from the input whether or not its search reads it: the scene's
     /// change is measured on it, and a coded frame leaves it in its
     /// reference slots for the frames predicted from them.
-    pub(super) fn start_pre(
-        &mut self,
-        source_noise: f32,
-        from_fetch: bool,
-        timer: &mut impl StageTimer,
-    ) -> PreRun {
-        let next = &mut self.frames[self.next];
-        if !from_fetch {
-            timed(timer, Stage::Ingest, || replicate_edges(&mut next.picture));
-        }
-        let size = (next.picture.width(), next.picture.height());
+    pub(super) fn start_pre(&self, source_noise: f32) -> PreRun {
         PreRun {
-            pass: preanalysis::PrePass::new(size, self.row_marks),
+            pass: preanalysis::PrePass::new(self.size, self.row_marks),
             source_noise,
         }
     }
 
     /// Measure `run`'s rows up to block row `end` against the reference in
-    /// `slot`, reading the current frame from `cur` (or from `self.frames[self.next]`
-    /// when `cur` is `None`), with `motion` the whole frame's search behind them
+    /// `slot`, reading the input in place from `cur`, with `motion` the
+    /// whole frame's search behind them
     /// ([`Analyzer::next_frame_pre`]).
     pub(super) fn measure_pre(
         &mut self,
-        cur: Option<&mut SourceFetch<'_>>,
+        cur: &mut SourceFetch<'_>,
         run: &mut PreRun,
         (slot, refs): (usize, &ReferencePictures<'_>),
         end: usize,
@@ -92,28 +78,18 @@ impl Analyzer {
                     },
                 }
             });
-        let InputFrame { picture, pyramid } = &mut self.frames[self.next];
-        let size = (picture.width(), picture.height());
-        let run_step = |fetch: &mut SourceFetch<'_>| {
-            if let (Some(motion), Some(reference)) = (motion, prev.picture().zip(prev_levels)) {
-                motion.search_by_rows(
-                    dsp,
-                    (size, pyramid),
-                    reference,
-                    (&mut run.pass, fetch, prev),
-                    search,
-                );
-            } else {
-                run.pass
-                    .run_to(dsp, (fetch, prev), end, pyramid.half_to_fill());
-            }
-        };
-        if let Some(fetch) = cur {
-            run_step(fetch);
+        let pyramid = &mut self.input_levels;
+        if let (Some(motion), Some(reference)) = (motion, prev.picture().zip(prev_levels)) {
+            motion.search_by_rows(
+                dsp,
+                (self.size, pyramid),
+                reference,
+                (&mut run.pass, cur, prev),
+                search,
+            );
         } else {
-            let coded = (size.0.next_multiple_of(SB), size.1.next_multiple_of(SB));
-            let mut whole = SourceFetch::whole(Source::from_bordered_picture(picture, coded));
-            run_step(&mut whole);
+            run.pass
+                .run_to(dsp, (cur, prev), end, pyramid.half_to_fill());
         }
     }
 }
@@ -161,13 +137,13 @@ impl RowMotion<'_> {
             let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
             let cur_plane = SourcePlane::from_area(luma, (0, y0), coded.0, coded.1);
             let inputs = motion_inputs(
-                (size, cur_plane, pyramid),
+                (size, pyramid),
                 reference,
                 pass.so_far(),
                 (self.seeds, None),
                 (config, self.noise_sigma),
             );
-            search.search_row(dsp, &inputs);
+            search.search_row(dsp, cur_plane, &inputs);
         }
         self.fields = Some(search.finish());
     }

@@ -31,6 +31,7 @@ encoder buffer and no hidden copy anywhere.
 | 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | landed `933e775e6` |
 | 2b2.3 | engine codes each superblock from a fetch of the caller's frame (`encode_raw`); padded-source copy and bridge deleted | landed |
 | 2b2.4 | analyzer reads the caller's frame (since 2026-12-03 no input is kept: one path, against the reconstruction and source-built levels) | landed `f800f7825`, `eb193ee0e`, `4a8ed26ef` |
+| 3.1 | the analyzer keeps no input picture: its two bordered input pictures and one level pair are gone, every pass reads a `SourceFetch`; `encode(&Picture)` reads the picture in place; the top spatial layer reads the stream-size frame in place (2026-12-03) | landed |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
 

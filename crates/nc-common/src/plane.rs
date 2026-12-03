@@ -127,22 +127,6 @@ impl<T: Sample> Plane<T> {
         self.pad_y.min(self.rows - self.pad_y - self.height)
     }
 
-    /// Whether the requested visible size lies inside the current samples
-    /// and their right and bottom borders.
-    pub(crate) fn can_extend_to(&self, width: usize, height: usize) -> bool {
-        width >= self.width
-            && height >= self.height
-            && width <= self.stride - self.pad_x
-            && height <= self.rows - self.pad_y
-    }
-
-    /// Change the visible size without changing the origin or storage.
-    pub(crate) fn set_size_in_storage(&mut self, width: usize, height: usize) {
-        debug_assert!(width <= self.stride - self.pad_x && height <= self.rows - self.pad_y);
-        self.width = width;
-        self.height = height;
-    }
-
     /// The visible area.
     // Backends take this view per transform block; out of line it measured
     // ~66 instructions per call (callgrind, HEVC code_residual).

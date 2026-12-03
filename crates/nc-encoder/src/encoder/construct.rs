@@ -125,7 +125,7 @@ impl<B: CodecBackend> Encoder<B> {
             f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den),
             spatial_cfg.is_none() && use_aq && reuse.is_some(),
         );
-        let (spatial, layer) = if let Some(scfg) = spatial_cfg {
+        let (spatial, mut layer) = if let Some(scfg) = spatial_cfg {
             let (session, enhancement) =
                 SpatialSession::new(&config, &backend, scfg, (use_aq, reuse.is_some()))?;
             (Some(Box::new(session)), enhancement)
@@ -137,11 +137,6 @@ impl<B: CodecBackend> Encoder<B> {
                 .supports_inter()
                 .then(|| frame_analyzer(&picture, slots, structure.reads_repeats()))
                 .flatten();
-            let input = analyzer
-                .is_none()
-                .then(|| Picture::new(width, height, 0))
-                .transpose()
-                .map_err(bad_dims)?;
             let layer_params = LayerParams::from_overrides(&config.params);
             let layer = LayerState {
                 width,
@@ -151,7 +146,7 @@ impl<B: CodecBackend> Encoder<B> {
                 references: Some(references),
                 padding,
                 analyzer,
-                input,
+                input: None,
                 rate_control: None,
                 second,
                 inheritance: Inheritance::new(
@@ -183,6 +178,10 @@ impl<B: CodecBackend> Encoder<B> {
             let resolution = adaptive_resolution(&config, &backend, (width, height))?;
             (scaler, resolution)
         };
+        if scaler.is_some() {
+            // The resampled frame: a new picture at the coded size.
+            layer.input = Some(Picture::new(width, height, 0).map_err(bad_dims)?);
+        }
         let resolution_probe = match resolution {
             Some(_) => Some(
                 HalfSizeProbe::new(

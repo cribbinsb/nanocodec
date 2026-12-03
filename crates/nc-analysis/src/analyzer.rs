@@ -20,7 +20,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, PlaneIndex, Result, SourceFetch};
+use nc_common::{Picture, Result, SourceFetch};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 
@@ -44,22 +44,6 @@ mod tests;
 use frame_motion::search_frame_motion;
 use pre_rows::{PendingPre, PreState, RowMotion};
 
-/// Luma border of the internal frame copies: one SB, which an SB overhanging
-/// the picture's right or bottom edge reads. Search candidates reaching
-/// further out (up to `FINE_LIMIT`) are gathered (`motion::Level::gathered`).
-const LUMA_BORDER: usize = SB;
-
-/// Chroma border of the analysed pictures: only pre-analysis reads chroma,
-/// in 8x8 chroma blocks covering the plane, whose last row and column reach
-/// at most 7 samples past it. (Half the luma border, the [`Picture::new`]
-/// default, made the border extension write ~0.5 MB more per 720p frame.)
-const CHROMA_BORDER: usize = 8;
-
-/// Input buffers: the one the next input is written into and the last
-/// analysed frame's, which the encoder reads while it codes
-/// ([`Analyzer::frame`]).
-const INPUT_FRAMES: usize = 2;
-
 /// The encoder's picture in each reference slot (`None` past the slots in
 /// use), which every frame is matched against. A picture may be larger
 /// than the analysed size (coded at a padded size); its borders must be
@@ -73,9 +57,6 @@ pub const NO_REFERENCE_PICTURES: ReferencePictures<'static> = [None; MAX_REFEREN
 /// A stage of the pipeline, for optional timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Copying the input into padded internal buffers (unless it was
-    /// written there directly) and filling their borders.
-    Ingest,
     /// Building the half/quarter resolution levels.
     Pyramid,
     /// Per-block statistics and static detection.
@@ -88,8 +69,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in pipeline order.
-    pub const ALL: [Stage; 5] = [
-        Stage::Ingest,
+    pub const ALL: [Stage; 4] = [
         Stage::Pyramid,
         Stage::PreAnalysis,
         Stage::Motion,
@@ -137,24 +117,6 @@ pub struct FrameAnalysis {
     /// reusing them as measurements of its own prediction checks that it
     /// predicts from this slot's picture.
     pub(crate) reconstruction_slot: Option<usize>,
-}
-
-/// One input frame: full-resolution picture and its levels.
-#[derive(Debug)]
-struct InputFrame {
-    picture: Picture,
-    /// `picture`'s levels: the half level filled by pre-analysis, the
-    /// quarter level built where a search or a later frame needs it.
-    pyramid: Pyramid,
-}
-
-impl InputFrame {
-    fn new(width: usize, height: usize) -> Result<Self> {
-        Ok(Self {
-            picture: Picture::with_borders(width, height, LUMA_BORDER, CHROMA_BORDER)?,
-            pyramid: Pyramid::new(width, height)?,
-        })
-    }
 }
 
 /// The half/quarter levels of the SOURCE of the frame each reference slot
@@ -258,18 +220,20 @@ impl SlotLevels {
 #[derive(Debug)]
 pub struct Analyzer {
     dsp: Dsp,
-    /// The frame being analysed and the one before ([`INPUT_FRAMES`]).
-    frames: Vec<InputFrame>,
+    /// The frame size analysed (luma samples).
+    size: (usize, usize),
+    /// The levels of the input being analysed, all that is kept of it: the
+    /// half level filled by pre-analysis, the quarter level built where a
+    /// search or a later frame needs it. They move to the reference slots
+    /// the frame's reconstruction refreshes
+    /// ([`Analyzer::reconstruction_refreshed`]).
+    input_levels: Pyramid,
     /// The source-built levels of the frame each reference slot holds.
     levels: SlotLevels,
     /// Reference slots served (1 to [`MAX_REFERENCE_SLOTS`]).
     slots_kept: usize,
     /// Frames analysed so far: the serial of the most recent one.
     serial: u64,
-    /// The frame the next input is written into; no slot holds it.
-    next: usize,
-    /// The most recently analysed frame.
-    current: usize,
     last: Option<FrameAnalysis>,
     /// Reference distance the last frame's motion was measured over.
     last_distance: u32,
@@ -324,19 +288,15 @@ impl Analyzer {
             (1..=MAX_REFERENCE_SLOTS).contains(&slots),
             "unsupported reference slot count {slots}"
         );
-        let frames = (0..INPUT_FRAMES)
-            .map(|_| InputFrame::new(width, height))
-            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             dsp,
-            frames,
+            size: (width, height),
+            input_levels: Pyramid::new(width, height)?,
             levels: SlotLevels::new(width, height, slots)?,
             slots_kept: slots,
             serial: 0,
             scene_matches: SceneMatching::Off,
             phase_levels: PhaseLevels::default(),
-            next: 0,
-            current: 0,
             last: None,
             last_distance: 1,
             search: SearchConfig::default(),
@@ -354,9 +314,9 @@ impl Analyzer {
 
     /// Continue at `width` x `height`, for an encoder that changes its
     /// coded picture size without a key frame: the source half level of
-    /// every reference slot and the most recent input are resampled to the
-    /// new size (`nc_dsp::resample`, once per switch), so the next frame is
-    /// matched against them as usual. The previous frame's vectors no
+    /// every reference slot is resampled to the new size
+    /// (`nc_dsp::resample`, once per switch), so the next frame is matched
+    /// against them as usual. The previous frame's vectors no
     /// longer seed the search, and the stillness history restarts; the
     /// noise estimate carries over.
     ///
@@ -364,20 +324,10 @@ impl Analyzer {
     ///
     /// As [`Analyzer::new`].
     pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
-        let mut frames = (0..self.frames.len())
-            .map(|_| InputFrame::new(width, height))
-            .collect::<Result<Vec<_>>>()?;
+        let input_levels = Pyramid::new(width, height)?;
         self.levels = self.levels.resized(width, height)?;
-        // The encoder still reads the last analysed input ([`Analyzer::frame`]).
-        let (old, new) = (&self.frames[self.current], &mut frames[self.current]);
-        for plane in PlaneIndex::ALL {
-            resample_plane(
-                &old.picture.plane(plane).view(),
-                &mut new.picture.plane_mut(plane).view_mut(),
-            );
-        }
-        new.picture.extend_borders();
-        self.frames = frames;
+        self.input_levels = input_levels;
+        self.size = (width, height);
         self.pending = None;
         if let Some(last) = self.last.as_mut() {
             last.motion = None;
@@ -395,8 +345,8 @@ impl Analyzer {
     /// become those slots', and the frames predicted from them measure the
     /// scene's change and search their levels against them.
     pub fn reconstruction_refreshed(&mut self, refresh: SlotMask) {
-        let levels = &mut self.frames[self.current].pyramid;
-        self.levels.refresh(refresh, self.serial, levels);
+        self.levels
+            .refresh(refresh, self.serial, &mut self.input_levels);
     }
 
     /// Set how much the motion search does (default: SVT M12's search).
@@ -438,88 +388,44 @@ impl Analyzer {
             .then(|| last.is_some_and(|l| preanalysis::repeats(pre, &l.pre)))
     }
 
-    /// Copy `input` into the next frame's buffer ([`Analyzer::next_frame_mut`]).
-    ///
-    /// # Panics
-    ///
-    /// If `input` is not the size this analyzer was created for.
-    pub fn write_next(&mut self, input: &Picture) {
-        let dsp = self.dsp;
-        let next = self.next_frame_mut();
-        assert_eq!(
-            (input.width(), input.height()),
-            (next.width(), next.height()),
-            "frame size changed"
-        );
-        for plane in PlaneIndex::ALL {
-            dsp.copy_plane(
-                &input.plane(plane).view(),
-                &mut next.plane_mut(plane).view_mut(),
-            );
-        }
-    }
-
-    /// The buffer the next frame can be written into directly (its visible
-    /// area), saving [`Analyzer::write_next`]'s copy; then call
-    /// [`Analyzer::analyze_written_against`]. Its border is the analyzer's
-    /// business.
-    pub fn next_frame_mut(&mut self) -> &mut Picture {
-        self.begin_input();
-        &mut self.frames[self.next].picture
-    }
-
-    /// A new input: any pre-analysis or levels of the one before are stale.
-    /// [`Analyzer::next_frame_mut`] begins one; an input read from the
-    /// caller's frame ([`Analyzer::analyze_source_against`]) is begun by
-    /// this call instead.
+    /// A new input: any pre-analysis or levels of the one before are
+    /// stale. Call it once per input, before the first pass over it
+    /// ([`Analyzer::pre_analyze_source_while`] or
+    /// [`Analyzer::analyze_source_against`]): the input itself is never
+    /// kept, every pass reads it in place from the caller's frame.
     pub fn begin_input(&mut self) {
         self.pending = None;
-        self.frames[self.next].pyramid.invalidate();
+        self.input_levels.invalidate();
     }
 
-    /// Pre-analyse the written next frame against the reference `link`
-    /// names, before the rest of its analysis (frame hold decides from it
-    /// whether to analyse and code the frame at all; [`Analyzer::next_pre`]).
-    /// The frame's analysis against the same reference reuses it, so this
-    /// costs nothing extra. It also fills the frame's half-resolution level
-    /// (the scene's change is measured on it). `refs` are the encoder's
-    /// reference pictures, the ones the frame's analysis will be given.
-    pub fn pre_analyze_next_against(&mut self, link: FrameLink, refs: &ReferencePictures<'_>) {
-        self.pre_analyze_next_while(link, refs, |_, _, _| true);
+    /// Pre-analyse the input (begun by [`Analyzer::begin_input`], read in
+    /// place from `cur`) against the reference `link` names, before the
+    /// rest of its analysis (frame hold decides from it whether to analyse
+    /// and code the frame at all; [`Analyzer::next_pre`]). The frame's
+    /// analysis against the same reference reuses it, so this costs nothing
+    /// extra. It also fills the frame's half-resolution level (the scene's
+    /// change is measured on it). `refs` are the encoder's reference
+    /// pictures, the ones the frame's analysis will be given.
+    pub fn pre_analyze_source_against(
+        &mut self,
+        cur: &mut SourceFetch<'_>,
+        link: FrameLink,
+        refs: &ReferencePictures<'_>,
+    ) {
+        self.pre_analyze_source_while(cur, link, refs, |_, _, _| true);
     }
 
-    /// [`Analyzer::pre_analyze_next_against`] for a reader that may know its
-    /// answer before every row is measured (frame hold, whose repeat test
-    /// fails at the first changed block): after each strip of rows,
+    /// [`Analyzer::pre_analyze_source_against`] for a reader that may know
+    /// its answer before every row is measured (frame hold, whose repeat
+    /// test fails at the first changed block): after each strip of rows,
     /// `keep_going` sees the analysis so far, the last frame's, and the rows
     /// just measured, and the pass stops where it returns `false`. The
     /// frame's analysis then measures the rest (its search right behind it).
     /// Returns whether every row was measured with `keep_going` true; only
     /// then is [`Analyzer::next_pre`] the frame's.
-    pub fn pre_analyze_next_while(
-        &mut self,
-        link: FrameLink,
-        refs: &ReferencePictures<'_>,
-        keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
-    ) -> bool {
-        self.pre_analyze_inner(None, link, refs, keep_going)
-    }
-
-    /// [`Analyzer::pre_analyze_next_while`] reading the current frame from
-    /// `cur` instead of the analyzer's own buffer (zero-copy input).
     pub fn pre_analyze_source_while(
         &mut self,
         cur: &mut SourceFetch<'_>,
-        link: FrameLink,
-        refs: &ReferencePictures<'_>,
-        keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
-    ) -> bool {
-        self.pre_analyze_inner(Some(cur), link, refs, keep_going)
-    }
-
-    fn pre_analyze_inner(
-        &mut self,
-        mut cur: Option<&mut SourceFetch<'_>>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         mut keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
@@ -527,12 +433,12 @@ impl Analyzer {
         self.pending = None;
         let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let slot = link.reference.slot;
-        let mut run = self.start_pre(source_noise, cur.is_some(), &mut NoTimer);
+        let mut run = self.start_pre(source_noise);
         let rows = run.pass.rows();
         let mut kept = true;
         while run.pass.done() < rows {
             let before = run.pass.done();
-            self.measure_pre(cur.as_deref_mut(), &mut run, (slot, refs), before + 1, None);
+            self.measure_pre(cur, &mut run, (slot, refs), before + 1, None);
             kept = kept
                 && keep_going(
                     run.pass.so_far(),
@@ -555,9 +461,8 @@ impl Analyzer {
         kept
     }
 
-    /// The written next frame's pre-analysis against the reference `link`
-    /// names, its border extended: the one
-    /// [`Analyzer::pre_analyze_next_against`] left (continued where frame
+    /// The input's pre-analysis against the reference `link` names: the one
+    /// [`Analyzer::pre_analyze_source_against`] left (continued where frame
     /// hold stopped it), or measured now.
     ///
     /// With `motion` (`source_noise` is the last frame's noise estimate),
@@ -571,7 +476,7 @@ impl Analyzer {
     /// the separate passes' (each row reads only rows above it).
     fn next_frame_pre(
         &mut self,
-        cur: Option<&mut SourceFetch<'_>>,
+        cur: &mut SourceFetch<'_>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         (source_noise, motion): (f32, Option<&mut RowMotion<'_>>),
@@ -587,7 +492,7 @@ impl Analyzer {
                 PreState::Done(pre) => return *pre,
                 PreState::Measuring(run) => *run,
             },
-            _ => self.start_pre(source_noise, cur.is_some(), timer),
+            _ => self.start_pre(source_noise),
         };
         let rows = run.pass.rows();
         timed(timer, Stage::PreAnalysis, || {
@@ -611,8 +516,8 @@ impl Analyzer {
             && self.last.as_ref().is_some_and(|l| l.motion.is_some())
     }
 
-    /// The written next frame's pre-analysis, after
-    /// [`Analyzer::pre_analyze_next_against`].
+    /// The begun input's pre-analysis, after
+    /// [`Analyzer::pre_analyze_source_against`].
     #[must_use]
     pub fn next_pre(&self) -> Option<&PreAnalysis> {
         match &self.pending.as_ref()?.state {
@@ -621,45 +526,21 @@ impl Analyzer {
         }
     }
 
-    /// The most recently analysed frame (its border extended).
-    #[must_use]
-    pub fn frame(&self) -> &Picture {
-        &self.frames[self.current].picture
-    }
-
-    /// Borrow the last analysed source and its independent analysis. The
-    /// encoder may expose the source's existing border as coding samples
-    /// while consuming the analysis of its original visible area.
-    pub fn frame_and_analysis(&mut self) -> (&mut Picture, Option<&FrameAnalysis>) {
-        (&mut self.frames[self.current].picture, self.last.as_ref())
-    }
-
     /// The analysis of the most recently analysed frame, if any.
     #[must_use]
     pub fn analysis(&self) -> Option<&FrameAnalysis> {
         self.last.as_ref()
     }
 
-    /// Analyse the frame written into [`Analyzer::next_frame_mut`] against
-    /// the reference `link` names: `refs` are the encoder's reference
-    /// pictures, which the frame is matched against (a frame whose slot
-    /// holds no picture, or no levels yet, is analysed without a
-    /// reference). Stage boundaries are reported to `timer`.
+    /// Analyse the input (begun by [`Analyzer::begin_input`], read in place
+    /// from `cur`) against the reference `link` names: `refs` are the
+    /// encoder's reference pictures, which the frame is matched against (a
+    /// frame whose slot holds no picture, or no levels yet, is analysed
+    /// without a reference). Stage boundaries are reported to `timer`.
     ///
     /// # Panics
     ///
     /// If `link` names a slot this analyzer does not keep.
-    pub fn analyze_written_against(
-        &mut self,
-        link: FrameLink,
-        refs: &ReferencePictures<'_>,
-        timer: &mut impl StageTimer,
-    ) -> &FrameAnalysis {
-        self.analyze_with(None, link, refs, None, true, timer)
-    }
-
-    /// [`Analyzer::analyze_written_against`] reading the current frame from
-    /// `cur` instead of the analyzer's own buffer (zero-copy input).
     pub fn analyze_source_against(
         &mut self,
         cur: &mut SourceFetch<'_>,
@@ -667,20 +548,19 @@ impl Analyzer {
         refs: &ReferencePictures<'_>,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
-        self.analyze_with(Some(cur), link, refs, None, true, timer)
+        self.analyze_source_spatial(cur, link, refs, None, true, timer)
     }
 
     /// Build missing HME pyramids (and half-resolution borders when level 1 is
-    /// active) for `index` and its reference `slot`.
+    /// active) for the input and its reference `slot`.
     fn ensure_hme_pyramids(
         &mut self,
-        cur: Option<&mut SourceFetch<'_>>,
-        index: usize,
+        cur: &mut SourceFetch<'_>,
         slot: usize,
         timer: &mut impl StageTimer,
     ) {
         self.ensure_reference_levels(slot, timer);
-        self.ensure_frame_levels(cur, index, timer);
+        self.ensure_input_levels(cur, timer);
     }
 
     /// The source levels of the reference in `slot`, built and bordered for
@@ -693,68 +573,19 @@ impl Analyzer {
         });
     }
 
-    /// The levels of input frame `index`, built and bordered for the
-    /// search.
-    fn ensure_frame_levels(
-        &mut self,
-        cur: Option<&mut SourceFetch<'_>>,
-        index: usize,
-        timer: &mut impl StageTimer,
-    ) {
+    /// The input's levels, built and bordered for the search.
+    fn ensure_input_levels(&mut self, cur: &mut SourceFetch<'_>, timer: &mut impl StageTimer) {
         let dsp = self.dsp;
-        let frame = &mut self.frames[index];
-        if !frame.pyramid.is_built() {
+        let (width, height) = self.size;
+        let levels = &mut self.input_levels;
+        if !levels.is_built() {
             timed(timer, Stage::Pyramid, || {
-                let (w, h) = (frame.picture.width(), frame.picture.height());
-                if let Some(fetch) = cur {
-                    frame
-                        .pyramid
-                        .build_view(&dsp, &fetch.fetch_luma(0..w, 0..h));
-                } else {
-                    let luma = frame.picture.plane(PlaneIndex::Y).view();
-                    frame.pyramid.build_view(&dsp, &luma);
-                }
+                levels.build_view(&dsp, &cur.fetch_luma(0..width, 0..height));
             });
         }
         if self.search.hme_level1 {
-            frame.pyramid.ensure_half_border();
+            levels.ensure_half_border();
         }
-    }
-
-    /// [`Analyzer::analyze_written_against`] with optional external per-SB HME
-    /// centres (`external_hme`) and optional motion-search skip (`run_motion`).
-    ///
-    /// In exact 2:1 spatial SVC (`S_{k-1} -> S_k`), `S_{k-1}`'s 32x32 motion
-    /// field (scaled by 2) is already a full-pel search at `S_k`'s half
-    /// resolution, so `S_k` skips building its half/quarter pyramid levels and
-    /// skips `hme` + `hme_level1`. When `run_motion` is `false` (key/repair
-    /// enhancement frames coded solely from the upscaled lower layer), only
-    /// pre-analysis and stillness run. If an unseeded motion search ever runs
-    /// later (e.g. non-2:1 scaling or after a dropped/intra-only lower layer),
-    /// any missing current or reference pyramid is built lazily on demand.
-    ///
-    /// Measured (svc-next merge review, 2026-11-14, with the SVC presets'
-    /// inherited Default levers in the same change): `L3T1_KEY` encode
-    /// instructions -6.9% AV1 / -10.0% VP9 (callgrind, the SVC chart's three
-    /// timing clips), Jetson cycles -6.4% / -8.1%; the 720p view's BD-J moved
-    /// +0.6 pp AV1 / +1.0 pp VP9 (`svc_chart`, 11 clips). Single-layer streams
-    /// take neither shortcut (identical streams).
-    pub fn analyze_written_spatial(
-        &mut self,
-        link: FrameLink,
-        refs: &ReferencePictures<'_>,
-        external_hme: Option<&Grid<Mv>>,
-        run_motion: bool,
-        timer: &mut impl StageTimer,
-    ) -> &FrameAnalysis {
-        self.analyze_with(None, link, refs, external_hme, run_motion, timer)
-    }
-
-    /// Frame `index` has been analysed: it becomes the current frame.
-    fn advance(&mut self, index: usize) {
-        self.serial += 1;
-        self.current = index;
-        self.next = (index + 1) % INPUT_FRAMES;
     }
 
     /// The search of a frame against `slot` run right behind its
@@ -779,10 +610,27 @@ impl Analyzer {
         })
     }
 
-    /// The analysis behind every `analyze_*` entry point.
-    fn analyze_with(
+    /// [`Analyzer::analyze_source_against`] with optional external per-SB HME
+    /// centres (`external_hme`) and optional motion-search skip (`run_motion`).
+    ///
+    /// In exact 2:1 spatial SVC (`S_{k-1} -> S_k`), `S_{k-1}`'s 32x32 motion
+    /// field (scaled by 2) is already a full-pel search at `S_k`'s half
+    /// resolution, so `S_k` skips building its half/quarter pyramid levels and
+    /// skips `hme` + `hme_level1`. When `run_motion` is `false` (key/repair
+    /// enhancement frames coded solely from the upscaled lower layer), only
+    /// pre-analysis and stillness run. If an unseeded motion search ever runs
+    /// later (e.g. non-2:1 scaling or after a dropped/intra-only lower layer),
+    /// any missing current or reference pyramid is built lazily on demand.
+    ///
+    /// Measured (svc-next merge review, 2026-11-14, with the SVC presets'
+    /// inherited Default levers in the same change): `L3T1_KEY` encode
+    /// instructions -6.9% AV1 / -10.0% VP9 (callgrind, the SVC chart's three
+    /// timing clips), Jetson cycles -6.4% / -8.1%; the 720p view's BD-J moved
+    /// +0.6 pp AV1 / +1.0 pp VP9 (`svc_chart`, 11 clips). Single-layer streams
+    /// take neither shortcut (identical streams).
+    pub fn analyze_source_spatial(
         &mut self,
-        mut cur_fetch: Option<&mut SourceFetch<'_>>,
+        cur: &mut SourceFetch<'_>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         external_hme: Option<&Grid<Mv>>,
@@ -795,8 +643,7 @@ impl Analyzer {
             "reference slot {} not kept",
             link.reference.slot
         );
-        let next = &self.frames[self.next].picture;
-        let size = (next.width(), next.height());
+        let size = self.size;
         let (sb_cols, sb_rows) = (size.0.div_ceil(SB), size.1.div_ceil(SB));
         let external_hme = external_hme.filter(|g| g.cols() >= sb_cols && g.rows() >= sb_rows);
         let seeded = self.reuses_hme_seeds(link) || external_hme.is_some();
@@ -813,18 +660,10 @@ impl Analyzer {
         if row_motion.is_some() {
             self.ensure_reference_levels(slot, timer);
         }
-        let pre = self.next_frame_pre(
-            cur_fetch.as_deref_mut(),
-            link,
-            refs,
-            (noise_hint, row_motion.as_mut()),
-            timer,
-        );
-        let index = self.next;
+        let pre = self.next_frame_pre(cur, link, refs, (noise_hint, row_motion.as_mut()), timer);
         if builds_levels && row_motion.as_ref().is_none_or(|r| r.fields.is_none()) {
-            self.ensure_hme_pyramids(cur_fetch.as_deref_mut(), index, slot, timer);
+            self.ensure_hme_pyramids(cur, slot, timer);
         }
-        let cur = &self.frames[index];
         // A frame is searched only where its pre-analysis measured the
         // scene's change against this reference: the search's gates and
         // every frame-level reader of the motion read it.
@@ -838,8 +677,8 @@ impl Analyzer {
             let fields = searched.unwrap_or_else(|| {
                 search_frame_motion(
                     &self.dsp,
-                    cur_fetch.as_deref_mut(),
-                    (size, cur),
+                    cur,
+                    (size, &self.input_levels),
                     (prev, prev_levels),
                     &pre,
                     (seeds.as_ref().map(TemporalSeeds::view), external_hme),
@@ -859,7 +698,7 @@ impl Analyzer {
                 scene_matches: None,
             }
         });
-        self.measure_scene_matches(motion.as_mut(), &pre, (index, slot), cur_fetch, timer);
+        self.measure_scene_matches(motion.as_mut(), &pre, slot, cur, timer);
         let noise_sigma = frame_noise(
             noise_hint,
             &pre,
@@ -868,7 +707,7 @@ impl Analyzer {
         );
         let still = self.still.update(&pre, self.still_config);
         let reconstruction_slot = has_reference.then_some(slot);
-        self.advance(index);
+        self.serial += 1;
         self.last_distance = link.reference.distance;
         self.last.insert(FrameAnalysis {
             pre,
@@ -878,44 +717,6 @@ impl Analyzer {
             repeat,
             reconstruction_slot,
         })
-    }
-}
-
-/// Replicate the right and bottom edges of `picture` out to whole
-/// superblocks (luma) and whole 8x8 blocks (chroma): the only samples past
-/// the picture that the analysis of the current frame reads (an SB or a
-/// block overhanging its edge; searches read past the *reference's* edge,
-/// never the current frame's), and the coded area of every codec (coded
-/// sizes round up to at most an SB). Against the reconstruction this
-/// replaces the full border extension, about half a frame of stores at 720p.
-fn replicate_edges(picture: &mut Picture) {
-    for plane in PlaneIndex::ALL {
-        let block = if plane == PlaneIndex::Y {
-            SB
-        } else {
-            CHROMA_BORDER
-        };
-        let plane = picture.plane_mut(plane);
-        let (width, height) = (plane.width(), plane.height());
-        let (to_width, to_height) = (
-            width.next_multiple_of(block),
-            height.next_multiple_of(block),
-        );
-        if (to_width, to_height) == (width, height) {
-            continue;
-        }
-        let mut view = plane
-            .region_mut(0, 0, to_width, to_height)
-            .expect("the border holds a whole block");
-        for y in 0..height {
-            let row = view.row_mut(y);
-            let edge = row[width - 1];
-            row[width..].fill(edge);
-        }
-        let last = view.row_mut(height - 1).to_vec();
-        for y in height..to_height {
-            view.row_mut(y).copy_from_slice(&last);
-        }
     }
 }
 

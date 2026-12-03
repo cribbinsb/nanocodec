@@ -48,10 +48,9 @@ fn analyze_against(
 ) -> FrameAnalysis {
     let mut refs = NO_REFERENCE_PICTURES;
     refs[0] = reference;
-    analyzer.write_next(frame);
-    let analysis = analyzer
-        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-        .clone();
+    let analysis =
+        nc_analysis::analyze_picture(analyzer, frame, FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .clone();
     analyzer.reconstruction_refreshed(SlotMask::ALL);
     analysis
 }
@@ -171,19 +170,21 @@ fn row_marks_tell_a_repeat_from_a_permutation_within_blocks() {
         let mut refs = NO_REFERENCE_PICTURES;
         refs[0] = Some(&reconstruction);
         // A top-layer frame: it refreshes nothing.
-        analyzer.write_next(&stripes(true));
-        let last = analyzer
-            .analyze_written_against(top_layer, &refs, &mut NoTimer)
-            .pre()
-            .clone();
+        let last = nc_analysis::analyze_picture(
+            &mut analyzer,
+            &stripes(true),
+            top_layer,
+            &refs,
+            &mut NoTimer,
+        )
+        .pre()
+        .clone();
         assert_eq!(last.row_marks.is_some(), enabled);
-        analyzer.write_next(&stripes(true));
-        analyzer.pre_analyze_next_against(top_layer, &refs);
+        nc_analysis::pre_analyze_picture(&mut analyzer, &stripes(true), top_layer, &refs);
         let repeat = analyzer.next_pre().unwrap();
         assert!(same_statistics(repeat, &last));
         assert_eq!(same_marks(repeat, &last), enabled, "{enabled}");
-        analyzer.write_next(&stripes(false));
-        analyzer.pre_analyze_next_against(top_layer, &refs);
+        nc_analysis::pre_analyze_picture(&mut analyzer, &stripes(false), top_layer, &refs);
         let permuted = analyzer.next_pre().unwrap();
         assert!(same_statistics(permuted, &last));
         assert!(!same_marks(permuted, &last), "{enabled}");

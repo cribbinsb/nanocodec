@@ -7,7 +7,7 @@ use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
 use crate::encoder::block_plan::on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::{measured_against, slot_pictures};
-use crate::encoder::staging::{analyzed_frame, coded_source, copy_visible};
+use crate::encoder::staging::{copy_visible, with_analysis_fetch};
 use crate::encoder::{CodingPictures, Encoder, FrameInputs};
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, layer_temporal_slots};
@@ -15,7 +15,7 @@ use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
 use nc_analysis::{Analyzer, FrameAnalysis, NoTimer};
-use nc_common::{Picture, PlaneView, PlaneViewMut, SourceFetch};
+use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Make enhancement layer `layer_plan.spatial_id` (`1` or `2`) the active
@@ -28,7 +28,6 @@ impl<B: CodecBackend> Encoder<B> {
         next_upper: Option<&SpatialLayerPlan>,
         external_hme: Option<&Grid<Mv>>,
         full_src: &Picture,
-        source_already_written: bool,
         layer_interval: Option<f64>,
         byte_offset: usize,
     ) -> (Vec<u8>, u32, LayerFrameMetadata, Option<Grid<Mv>>) {
@@ -37,13 +36,7 @@ impl<B: CodecBackend> Encoder<B> {
         let layer_reset = key_unit || layer_plan.enhancement_repair;
         let has_coded_upper = next_upper.is_some();
         let mut recon_buf = self.prepare_upper_layer_state(layer_plan, layer_interval);
-        let analyzer = self.analyze_upper_layer(
-            layer_plan,
-            layer_reset,
-            external_hme,
-            full_src,
-            source_already_written,
-        );
+        let analyzer = self.analyze_upper_layer(layer_plan, layer_reset, external_hme, full_src);
         self.apply_planned_spatial_second(layer_reset, layer_plan, analyzer.as_ref());
         let next_hme = next_upper.and_then(|upper| {
             let scfg = &self.spatial.as_ref().expect("spatial mode").config;
@@ -66,7 +59,7 @@ impl<B: CodecBackend> Encoder<B> {
             );
 
         let (layer_bytes, layer_quantizer) =
-            self.code_spatial_layer(key_unit, layer_plan, analyzer, &mut recon_buf);
+            self.code_spatial_layer(key_unit, layer_plan, analyzer, (full_src, &mut recon_buf));
         let layer_bits = bit_count(&layer_bytes);
         self.backend.commit_spatial_reference(
             sid,
@@ -113,15 +106,11 @@ impl<B: CodecBackend> Encoder<B> {
         layer_reset: bool,
         external_hme: Option<&Grid<Mv>>,
         full_src: &Picture,
-        source_already_written: bool,
     ) -> Option<Analyzer> {
         let sid = layer_plan.spatial_id;
         let run_motion = layer_plan.uses_temporal_motion(layer_reset);
         let mut analyzer = self.layer.analyzer.take();
         if let Some(a) = analyzer.as_mut() {
-            if !source_already_written {
-                a.write_next(full_src);
-            }
             let link = if layer_plan.intra_only {
                 FrameLink {
                     reference: nc_analysis::link::ReferenceLink {
@@ -151,13 +140,23 @@ impl<B: CodecBackend> Encoder<B> {
                 layer_reset,
             );
             let refs = slot_pictures(self.layer.references.as_ref());
-            a.analyze_written_spatial(link, &refs, external_hme, run_motion, &mut NoTimer);
-        } else if !source_already_written && let Some(buf) = self.layer.input.as_mut() {
-            for plane in nc_common::PlaneIndex::ALL {
-                buf.plane_mut(plane)
-                    .view_mut()
-                    .copy_from(&full_src.plane(plane).view());
-            }
+            // The top layer reads the stream-size frame in place.
+            let source = self.layer.input.as_ref().unwrap_or(full_src);
+            with_analysis_fetch(
+                &self.dsp,
+                &mut self.source_buffers,
+                RawFrame::from_picture(source),
+                |fetch| {
+                    a.analyze_source_spatial(
+                        fetch,
+                        link,
+                        &refs,
+                        external_hme,
+                        run_motion,
+                        &mut NoTimer,
+                    );
+                },
+            );
         }
         if layer_plan.layer_frame_index == 0
             && let (Some((full_peak, still)), Some(rc)) = (
@@ -211,14 +210,15 @@ impl<B: CodecBackend> Encoder<B> {
         recon_buf
     }
 
-    /// Code one picture of the active spatial layer, writing its visible
-    /// reconstruction into `visible_out`.
+    /// Code one picture of the active spatial layer (its own resampled
+    /// source, or `full_src` read in place at the top layer), writing its
+    /// visible reconstruction into `visible_out`.
     pub(super) fn code_spatial_layer(
         &mut self,
         key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         mut analyzer: Option<Analyzer>,
-        visible_out: &mut Picture,
+        (full_src, visible_out): (&Picture, &mut Picture),
     ) -> (Vec<u8>, u32) {
         let own_input = self.layer.input.take();
         let index = layer_plan.layer_frame_index;
@@ -228,7 +228,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.last_key_index = index;
         }
         let from_lower_key = rc_key && layer_plan.predicts_from_lower;
-        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
+        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         // On an inter-layer key/repair TU, enhancement layers (`S1`, `S2`) predict
         // from the same instant's lower layer: no motion is searched against their
         // own previous picture (`uses_temporal_motion`), only the stillness run is
@@ -260,14 +260,14 @@ impl<B: CodecBackend> Encoder<B> {
 
         let padding = self.layer.padding.take();
         let coded_size = (self.layer.coded_width, self.layer.coded_height);
-        let source_for_coding = coded_source(analyzed, own_input.as_ref(), coded_size);
+        let frame = RawFrame::from_picture(own_input.as_ref().unwrap_or(full_src));
         let mut buffers = std::mem::take(&mut self.source_buffers);
         let dsp = self.dsp;
         let deinterleave =
             move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
                 dsp.deinterleave_uv(uv, u, v);
             };
-        let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
+        let mut coded_source = SourceFetch::new(frame, coded_size, &mut buffers, &deinterleave);
         let inter = (layer_plan.frame_type == FrameType::Inter).then_some(FrameInputs {
             motion,
             pre,
@@ -320,7 +320,6 @@ impl<B: CodecBackend> Encoder<B> {
             (&mut coded_source, recon),
             &data,
         );
-        drop(source_for_coding);
         self.source_buffers = buffers;
         // As for a single layer (`Encoder::update_references`): the
         // layer's reconstruction fills its slots, and its source's levels

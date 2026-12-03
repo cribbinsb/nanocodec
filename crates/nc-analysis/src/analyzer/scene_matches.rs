@@ -2,7 +2,7 @@
 //! frame's blocks are matched source against source (`source_match.rs`),
 //! and the two pictures that match reads.
 
-use nc_common::{PlaneIndex, SourceFetch};
+use nc_common::SourceFetch;
 
 use super::{Analyzer, MotionAnalysis, Stage, StageTimer, timed};
 use crate::preanalysis::PreAnalysis;
@@ -25,14 +25,14 @@ impl Analyzer {
     }
 
     /// Fill the [`MotionAnalysis::scene_matches`] of `motion`, frame
-    /// `index` searched against `slot`, when asked for. The input's luma comes from `fetch`
-    /// (the caller's frame, read in place) or the analyzer's own buffer.
+    /// searched against `slot`, when asked for. The input's luma comes
+    /// from `fetch` (the caller's frame, read in place).
     pub(super) fn measure_scene_matches(
         &mut self,
         motion: Option<&mut MotionAnalysis>,
         pre: &PreAnalysis,
-        (index, slot): (usize, usize),
-        fetch: Option<&mut SourceFetch<'_>>,
+        slot: usize,
+        fetch: &mut SourceFetch<'_>,
         timer: &mut impl StageTimer,
     ) {
         let asked = self.scene_matches == SceneMatching::Measured;
@@ -40,16 +40,8 @@ impl Analyzer {
         let (Some(motion), Some(reference)) = (motion, reference) else {
             return;
         };
-        let frame = &self.frames[index];
-        let (width, height) = (frame.picture.width(), frame.picture.height());
-        let luma = match fetch {
-            Some(fetch) => fetch.fetch_luma(0..width, 0..height),
-            None => frame
-                .picture
-                .plane(PlaneIndex::Y)
-                .region(0, 0, width, height)
-                .expect("the picture's own area"),
-        };
+        let (width, height) = self.size;
+        let luma = fetch.fetch_luma(0..width, 0..height);
         let levels = SourceLevels {
             luma,
             reference: reference.view(),

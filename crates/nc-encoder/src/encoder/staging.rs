@@ -1,6 +1,6 @@
-//! Input and staging: the public `encode*` entry points, the source buffer
-//! callers write into (resampled when pictures are coded smaller than the
-//! stream), the look-ahead frame, and the padded source and cropped
+//! Input and staging: the public `encode*` entry points (the caller's
+//! frame is read in place; one coded smaller than the stream is resampled
+//! into the layer's own picture), the look-ahead frame, and the cropped
 //! reconstruction of a codec that codes a larger picture than it shows.
 
 use super::FrameStart;
@@ -12,40 +12,23 @@ use crate::input::write_raw;
 use crate::rate_control::RateController;
 use crate::source_scale::scale_source_picture;
 use crate::startup_lookahead::startup_scene_profile;
-use nc_analysis::{Analyzer, FrameAnalysis};
+use nc_analysis::motion::SB as ANALYSIS_BLOCK;
 use nc_common::{
-    DeinterleaveFn, ExtendedPicture, Picture, PlaneIndex, PlaneView, RawFrame, Source,
-    SourceBuffers, SourceFetch,
+    Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, SourceBuffers, SourceFetch,
 };
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Stage the frame's input: resampled when pictures are coded smaller
-    /// than the stream, and written into the analyzer's buffer. Returns the
-    /// input still to code from (`None` once it was resampled).
-    pub(super) fn stage_input<'i>(&mut self, input: Option<&'i Picture>) -> Option<&'i Picture> {
-        let input = if self.scaler.is_some() {
-            self.scale_source(input);
-            None
-        } else {
-            input
-        };
-        if let (Some(source), Some(a)) = (input, self.layer.analyzer.as_mut()) {
-            a.write_next(source);
-        }
-        input
-    }
-
     /// Start the staged frame: its time, and its index unless it is not
     /// coded. A frame held (`hold.rs`, unless it is coded as a repeat) or
     /// dropped by rate control is finished here, returned as the error.
     pub(super) fn begin_frame(
         &mut self,
-        raw: Option<RawFrame<'_>>,
+        frame: RawFrame<'_>,
         timestamp_us: Option<i64>,
     ) -> Result<FrameStart, EncodedFrame> {
-        let held = self.hold_due(raw);
+        let held = self.hold_due(frame);
         if held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats) {
             return Err(self.hold_frame(timestamp_us));
         }
@@ -65,26 +48,22 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(FrameStart { index, time, held })
     }
 
-    /// The startup look-ahead: the first frame's `source` and the second
-    /// frame, handed over before it, profile the opening scene for the
-    /// moving-camera structure and rate control.
-    pub(super) fn observe_startup_scene(
-        &mut self,
-        source: Option<&Picture>,
-        raw: Option<RawFrame<'_>>,
-    ) {
+    /// The startup look-ahead: the first frame (`frame`; `picture` when it
+    /// is one) and the second frame, handed over before it, profile the
+    /// opening scene for the moving-camera structure and rate control.
+    pub(super) fn observe_startup_scene(&mut self, frame: RawFrame<'_>, picture: Option<&Picture>) {
         let Some(next) = self.lookahead.take() else {
             return;
         };
         let mut owned = None;
-        let first = if let Some(frame) = raw {
+        let first = if let Some(picture) = picture {
+            picture
+        } else {
             let Ok(mut pic) = Picture::new(self.layer.width, self.layer.height, 0) else {
                 return;
             };
             write_raw(&self.dsp, &frame, &mut pic);
             owned.insert(pic)
-        } else {
-            source.expect("the encoder has an input buffer")
         };
         if let Some((peak, still)) = startup_scene_profile(
             &self.config,
@@ -100,7 +79,8 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Encode one frame, timed one nominal frame after the previous one.
-    /// `source` must match the configured dimensions.
+    /// `source` must match the configured dimensions; it is read in place,
+    /// as [`Encoder::encode_raw`] reads a camera frame.
     pub fn encode(&mut self, source: &Picture) -> EncodedFrame {
         self.encode_picture(source, None)
     }
@@ -127,9 +107,8 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The picture the next source frame can be written into (its visible
-    /// area) before [`Encoder::encode_written`]. This saves the copy that
-    /// [`Encoder::encode`] makes into the analyzer's bordered buffer (about
-    /// 1% of HEVC encode time on the Jetson).
+    /// area) before [`Encoder::encode_written`], for a caller with no frame
+    /// of its own to lend (a pipe).
     pub fn source_mut(&mut self) -> &mut Picture {
         if let Some(spatial) = self.spatial.as_mut() {
             return spatial.source_mut();
@@ -137,16 +116,16 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(scaler) = self.scaler.as_mut() {
             return scaler.input_mut();
         }
-        match (&mut self.layer.analyzer, &mut self.layer.input) {
-            (Some(analyzer), _) => analyzer.next_frame_mut(),
-            (None, Some(input)) => input,
-            (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
-        }
+        let (width, height) = (self.layer.width, self.layer.height);
+        self.layer.input.get_or_insert_with(|| {
+            Picture::new(width, height, 0).expect("the configured size was checked at construction")
+        })
     }
 
     /// Encode a borrowed camera frame (I420, YV12 or NV12, any strides; see
-    /// [`RawFrame`]). It is converted straight into the source buffer of
-    /// [`Encoder::source_mut`], so this costs no more than [`Encoder::encode`].
+    /// [`RawFrame`]). It is read in place for the duration of the call and
+    /// nothing of it is kept, unless it is resampled first (a stream coded
+    /// at another size, spatial layers).
     ///
     /// # Errors
     ///
@@ -179,9 +158,6 @@ impl<B: CodecBackend> Encoder<B> {
         if self.scaler.is_some() || self.spatial.is_some() {
             let dsp = self.dsp;
             write_raw(&dsp, frame, self.source_mut());
-        } else if let Some(analyzer) = self.layer.analyzer.as_mut() {
-            // Read in place: the analyzer reads the frame by fetch.
-            analyzer.begin_input();
         }
         Ok(self.encode_frame((None, Some(*frame)), timestamp_us))
     }
@@ -250,17 +226,17 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn scale_source(&mut self, input: Option<&Picture>) {
         let scaler = self.scaler.as_ref().expect("only with a source scaler");
         let full = input.unwrap_or_else(|| scaler.input());
-        let target = match (&mut self.layer.analyzer, &mut self.layer.input) {
-            (Some(analyzer), _) => analyzer.next_frame_mut(),
-            (None, Some(input)) => input,
-            (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
-        };
+        let target = self
+            .layer
+            .input
+            .as_mut()
+            .expect("a scaled layer owns its source picture");
         scale_source_picture(&self.dsp, full, target);
     }
 }
 
 /// The cropped reconstruction of a codec that codes a padded picture (its
-/// source is padded per superblock by the fetch, `SourceFetch`).
+/// source is padded by the fetch, `SourceFetch`).
 #[derive(Debug)]
 pub(crate) struct Padding {
     visible_recon: OnceCell<Picture>,
@@ -288,75 +264,28 @@ impl Padding {
     }
 }
 
-/// The frame's source for coding. The analysis has already replicated its
-/// source's edges into its borders: where they cover the coded size, those
-/// samples are coded in place (the picture's dimensions are restored before
-/// it serves as an analysis reference). Otherwise the visible picture is
-/// fetched superblock by superblock, an edge superblock padded into a small
-/// buffer ([`SourceFetch`]); nothing copies the whole picture.
-pub(super) enum CodedSource<'a> {
-    Visible(&'a Picture),
-    Extended(ExtendedPicture<'a, u8>),
-    /// The caller's frame, read in place (`Encoder::encode_raw`).
-    Raw(RawFrame<'a>),
-}
-
-impl CodedSource<'_> {
-    /// The fetch of this source at the `coded` luma size, copying edge
-    /// areas into `buffers`.
-    pub(super) fn fetch<'s>(
-        &'s self,
-        coded: (usize, usize),
-        buffers: &'s mut SourceBuffers,
-        deinterleave: DeinterleaveFn<'s>,
-    ) -> SourceFetch<'s> {
-        match self {
-            Self::Extended(picture) => SourceFetch::whole(Source::from(&**picture)),
-            Self::Visible(picture) if (picture.width(), picture.height()) == coded => {
-                SourceFetch::whole(Source::from(*picture))
-            }
-            Self::Raw(frame) => SourceFetch::new(*frame, coded, buffers, deinterleave),
-            Self::Visible(picture) => SourceFetch::new(
-                RawFrame::from_picture(picture),
-                coded,
-                buffers,
-                deinterleave,
-            ),
-        }
-    }
-}
-
-pub(super) fn coded_source<'a>(
-    analyzed: Option<&'a mut Picture>,
-    input: Option<&'a Picture>,
-    (width, height): (usize, usize),
-) -> CodedSource<'a> {
-    match analyzed {
-        Some(source)
-            if (source.width(), source.height()) != (width, height)
-                && source.can_extend_to(width, height) =>
-        {
-            CodedSource::Extended(source.extended(width, height))
-        }
-        analyzed => CodedSource::Visible(
-            analyzed
-                .map(|picture| &*picture)
-                .or(input)
-                .expect("the encoder owns a source buffer"),
-        ),
-    }
-}
-
-pub(super) fn analyzed_frame(
-    analyzer: Option<&mut Analyzer>,
-) -> (Option<&mut Picture>, Option<&FrameAnalysis>) {
-    match analyzer {
-        Some(analyzer) => {
-            let (source, analysis) = analyzer.frame_and_analysis();
-            (Some(source), analysis)
-        }
-        None => (None, None),
-    }
+/// Run `read` on the fetch of `frame` at the analysis size (whole
+/// superblocks; the overhang past the frame is padded by the fetch into
+/// `buffers`): how every analysis pass reads its input, in place.
+pub(crate) fn with_analysis_fetch<T>(
+    dsp: &Dsp,
+    buffers: &mut SourceBuffers,
+    frame: RawFrame<'_>,
+    read: impl FnOnce(&mut SourceFetch<'_>) -> T,
+) -> T {
+    let deinterleave = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+        dsp.deinterleave_uv(uv, u, v);
+    };
+    let analysed = (
+        frame.width().next_multiple_of(ANALYSIS_BLOCK),
+        frame.height().next_multiple_of(ANALYSIS_BLOCK),
+    );
+    read(&mut SourceFetch::new(
+        frame,
+        analysed,
+        buffers,
+        &deinterleave,
+    ))
 }
 
 /// The padding buffers of pictures of `config`'s size coded at

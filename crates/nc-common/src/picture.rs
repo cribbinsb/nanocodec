@@ -128,29 +128,6 @@ pub struct Picture<T: Sample = u8> {
     format: ChromaFormat,
 }
 
-/// Read-only access to a picture with more of its replicated border visible.
-/// Dropping the guard restores the dimensions without moving any samples.
-#[derive(Debug)]
-pub struct ExtendedPicture<'a, T: Sample> {
-    picture: &'a mut Picture<T>,
-    original: (usize, usize),
-}
-
-impl<T: Sample> core::ops::Deref for ExtendedPicture<'_, T> {
-    type Target = Picture<T>;
-
-    fn deref(&self) -> &Self::Target {
-        self.picture
-    }
-}
-
-impl<T: Sample> Drop for ExtendedPicture<'_, T> {
-    fn drop(&mut self) {
-        self.picture
-            .set_size_in_storage(self.original.0, self.original.1);
-    }
-}
-
 impl<T: Sample> Picture<T> {
     /// A zeroed `width` x `height` I420 picture with at least `luma_border`
     /// samples of luma padding (and half that for chroma).
@@ -300,48 +277,6 @@ impl<T: Sample> Picture<T> {
         }
     }
 
-    /// Whether all three planes can expose the requested area in their right
-    /// and bottom borders.
-    #[must_use]
-    pub fn can_extend_to(&self, width: usize, height: usize) -> bool {
-        let (x, y) = self.format.subsampling();
-        width.is_multiple_of(1 << x)
-            && height.is_multiple_of(1 << y)
-            && self.planes[0].can_extend_to(width, height)
-            && self.planes[1..]
-                .iter()
-                .all(|p| p.can_extend_to(width >> x, height >> y))
-    }
-
-    /// Expose the right and bottom edges already written by
-    /// [`Self::extend_borders`] as coding samples. Use this only after extending
-    /// the borders of the current visible picture.
-    ///
-    /// # Panics
-    ///
-    /// If the requested size does not fit ([`Self::can_extend_to`]).
-    pub fn extended(&mut self, width: usize, height: usize) -> ExtendedPicture<'_, T> {
-        assert!(
-            self.can_extend_to(width, height),
-            "the coding area fits in the border"
-        );
-        let original = (self.width(), self.height());
-        self.set_size_in_storage(width, height);
-        ExtendedPicture {
-            picture: self,
-            original,
-        }
-    }
-
-    fn set_size_in_storage(&mut self, width: usize, height: usize) {
-        // Chroma of an odd size rounds up, as allocated.
-        let (chroma_width, chroma_height) = self.format.chroma_size((width, height));
-        self.planes[0].set_size_in_storage(width, height);
-        for chroma in &mut self.planes[1..] {
-            chroma.set_size_in_storage(chroma_width, chroma_height);
-        }
-    }
-
     /// Overwrite everything right of and below the top-left `width` x
     /// `height` luma area (4:2:0: half that in chroma) with copies of its
     /// last column and row. Codecs whose motion compensation clamps to the
@@ -379,24 +314,6 @@ impl<T: Sample> Picture<T> {
 #[cfg(test)]
 mod tests {
     use super::{ChromaFormat, Picture, PlaneIndex};
-
-    /// Extending an odd-sized picture and dropping the extension restores
-    /// its chroma as allocated (rounded up); it used to round down,
-    /// shrinking the chroma planes by a sample for good.
-    #[test]
-    fn extension_restores_odd_chroma_sizes() {
-        let mut pic = Picture::<u8>::new(17, 9, 16).unwrap();
-        let before = [PlaneIndex::U, PlaneIndex::V].map(|p| {
-            let view = pic.plane(p).view();
-            (view.width(), view.height())
-        });
-        assert_eq!(before, [(9, 5); 2]);
-        drop(pic.extended(32, 16));
-        for (plane, size) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(before) {
-            let view = pic.plane(plane).view();
-            assert_eq!((view.width(), view.height()), size);
-        }
-    }
 
     /// Luma bands at odd boundaries, in order, extend every chroma row once
     /// and give the whole-picture extension (an odd height included).

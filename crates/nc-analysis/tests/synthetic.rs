@@ -380,8 +380,13 @@ fn reconstruction_slots_follow_key_and_inter_refreshes() {
         SlotMask::only(0),
         SlotMask::ALL,
     ] {
-        analyzer.write_next(&frame);
-        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
         analyzer.reconstruction_refreshed(refresh);
     }
 }
@@ -398,8 +403,13 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 16);
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
     let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-    analyzer.write_next(&frame);
-    analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+    nc_analysis::analyze_picture(
+        &mut analyzer,
+        &frame,
+        FrameLink::PREVIOUS,
+        &refs,
+        &mut NoTimer,
+    );
     analyzer.reconstruction_refreshed(SlotMask::ALL);
     refs[0] = Some(&poor_key);
     let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
@@ -417,14 +427,18 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
         assert!(blocks.iter().any(|b| b.sad_prev() > Some(0)));
     };
     for _ in 1..=6 {
-        analyzer.write_next(&frame);
         // An input held after its pre-analysis, then pre-analysed again.
-        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        nc_analysis::pre_analyze_picture(&mut analyzer, &frame, FrameLink::PREVIOUS, &refs);
         still(analyzer.next_pre().unwrap());
-        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
+        nc_analysis::pre_analyze_picture(&mut analyzer, &frame, FrameLink::PREVIOUS, &refs);
         still(analyzer.next_pre().unwrap());
-        analyzer.write_next(&frame);
-        let analysis = analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        let analysis = nc_analysis::analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
         still(analysis.pre());
         analyzer.reconstruction_refreshed(SlotMask::NONE);
     }
@@ -493,8 +507,8 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
     let mut far = 0;
     for (i, &(link, reference, _)) in layered.iter().enumerate() {
         let adjacent = link.reference.distance == 1;
-        analyzer.write_next(&sources[i]);
-        let analysis = analyzer.analyze_written_against(link, &refs, &mut NoTimer);
+        let analysis =
+            nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
         let got = analysis
             .pre()
             .scene()
@@ -615,8 +629,8 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                 hme_from_seed: without_levels,
                 ..SearchConfig::default()
             });
-            analyzer.write_next(&sources[i]);
-            let analysis = analyzer.analyze_written_against(link, &refs, &mut NoTimer);
+            let analysis =
+                nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
             let pre = analysis.pre();
             if i >= 1 {
                 // 16 level samples a block, on the luma scale.
@@ -678,15 +692,24 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     let analysed = |second: &Picture, key: &Picture, matches: bool| {
         let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
         let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-        analyzer.write_next(&still);
-        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            &still,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
         analyzer.reconstruction_refreshed(SlotMask::ALL);
         refs[0] = Some(key);
         analyzer.set_scene_matches(matches);
-        analyzer.write_next(second);
-        analyzer
-            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-            .clone()
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            second,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        )
+        .clone()
     };
 
     // Still, against a key that lost its place: the field holds the key's
