@@ -647,6 +647,23 @@ def run_hier(v: dict, t) -> None:
             fb_mv.append(mv)
             fb_cost.append(cost)
             labels.append((p, hv.name))
+    # The oracle selector's last rung: per block the variant whose vector has the lowest J
+    # (against today's predictor), at that variant's cost: the bound on what choosing a
+    # recovery per block can buy over the best single one.
+    cand_mv = t.stack(fb_mv[::len(pols)])
+    cand_cost = t.stack(fb_cost[::len(pols)])
+    cj = price.j(frame.sad(all_b[None].expand(cand_mv.shape[0], -1), cand_mv), cand_mv,
+                 v["t_pred"][None])
+    pick = cj.argmin(0)
+    sel_mv = cand_mv.gather(0, pick[None, :, None].expand(1, -1, 2))[0]
+    sel_cost = cand_cost.gather(0, pick[None])[0]
+    for p in pols:
+        fb_mv.append(sel_mv)
+        fb_cost.append(sel_cost)
+        labels.append((p, "select-oracle"))
+    for k_, hv in enumerate(me_hier.VARIANTS):
+        for gname, m in groups.items():
+            add(f"picked:{hv.name}|{gname}", m, n=(pick == k_))
     # Every (variant, policy) pair in one batched replay; each keeps its own co-located field.
     batch = [p for p, _ in labels]
     pc = v["cands"][None].repeat(len(batch), 1, 1, 1)
@@ -723,7 +740,13 @@ def report(done: dict) -> None:
               f"  J-miss {100 * L['j_miss'] / n:.1f} %  noise {100 * L['noise'] / n:.1f} %")
     print("policies, closed loop: positions / J over J-oracle / J against today / recovered / fell back")
     ran = [Policy(k[:-4], 0, 0, 0, "none", 0, False) for k in sorted(t)
-           if k.endswith("|all") and k.split("|")[0] not in ("today", "outside")]
+           if k.endswith("|all") and "cost" in t[k] and k.split("|")[0] != "today"]
+    picked = {k: L for k, L in t.items() if k.startswith("picked:") and k.endswith("|all")}
+    if picked:
+        total = sum(L["n"] for L in picked.values())
+        print("oracle selector: share of blocks each recovery wins")
+        for k, L in sorted(picked.items()):
+            print(f"  {k[7:-4]:20s} {100 * L['n'] / max(total, 1):5.1f} %")
     for p in ran:
         for g in groups:
             L = t[f"{p.name}|{g}"]

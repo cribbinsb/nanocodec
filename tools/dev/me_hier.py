@@ -42,10 +42,14 @@ class Hier:
     wy: int
     walk: str = ""        # "" (none) | "tile" | "step" | "grow" (the owner's rows / side blocks)
     max_tiles: int = 0
+    #: Ties toward the window centre (True; every walk variant) or the raster-order first
+    #: minimum (False), which today's SIMD scans keep.
+    centre_ties: bool = False
 
 
 VARIANTS = (
     Hier("hier-33x9", 16, 4),
+    Hier("hier-33x9-centre", 16, 4, centre_ties=True),
     Hier("hier-9x3-E", 4, 1, "tile", 4),
     Hier("hier-9x5-E", 4, 2, "tile", 4),
     Hier("hier-17x5-E", 8, 2, "tile", 2),
@@ -79,7 +83,7 @@ def search(variant: Hier, cmap, s16, centres, t, window=(96, 48)):
     k = centres.shape[1]
     coarse_pos = t.full((sr * sc,), float((2 * variant.wx + 1) * (2 * variant.wy + 1) + k),
                         device=dev)
-    if variant.walk:
+    if variant.walk or variant.centre_ties:
         # The proposal's searches break ties toward the centre (`coarse_walk.tie_broken`);
         # today's window keeps the raster-order first minimum, as the encoder's scan does.
         m = cw.tie_broken(m, cy, cx, t)
