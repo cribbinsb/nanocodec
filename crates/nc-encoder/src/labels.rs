@@ -244,6 +244,10 @@ pub struct SuperblockFeatures {
     /// vector at the superblock's centre (luma samples); -1 and zeros on a
     /// frame with no motion field.
     pub analysis_search: [i16; 8],
+    /// The codec's skip vector for the whole superblock before its plan
+    /// (`CodecBackend::skip_vector`, quarter samples; [`NO_SKIP_VECTOR`]
+    /// where the codec has none or the frame is intra).
+    pub skip_vector: [i16; 2],
     /// The zero-vector SAD per pixel its gates judged
     /// (`SbStats::gated_per_sample`; NaN with no motion field).
     pub gated_per_sample: f32,

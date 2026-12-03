@@ -162,6 +162,7 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("best_sad", "<f4", [], |r, _| r.features.best_sad),
     col!("motion", "<f4", [4], |r, _| r.features.motion),
     col!("search_vector", "<i2", [2], |r, _| r.features.search_vector),
+    col!("skip_vector", "<i2", [2], |r, _| r.features.skip_vector),
     col!("analysis_search", "<i2", [8], |r, _| r
         .features
         .analysis_search),

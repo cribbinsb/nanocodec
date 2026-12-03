@@ -53,3 +53,11 @@ def test_landing_callers_score_before_research(tmp_path, monkeypatch):
     with landing:
         assert landing.ticket.exists()
     assert not landing.ticket.exists()
+
+
+def test_a_shorter_window_rewrites_the_job():
+    job = {"frames": 150, "windows": [150], "argv": ["{BIN}/x", "--frames", "150", "--y", "1"]}
+    short = pool_ab.window(job, 30)
+    assert short["frames"] == 30 and short["windows"] == [30]
+    assert short["argv"][short["argv"].index("--frames") + 1] == "30"
+    assert pool_ab.window(job, 150) is job

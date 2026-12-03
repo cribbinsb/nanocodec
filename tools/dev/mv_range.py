@@ -62,6 +62,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -112,7 +113,10 @@ NO_SAD = np.iinfo(np.uint32).max
 # --- record ---------------------------------------------------------------------------------
 
 def table(dump: Path, name: str, columns: tuple[str, ...]) -> dict[str, np.ndarray]:
-    return {c: np.load(dump / name / f"{c}.npy") for c in columns}
+    """`columns` of a dump's table; a column the build does not write (an older binary:
+    `sb/skip_vector` before 2026-12-03 18:30) is left out."""
+    return {c: np.load(dump / name / f"{c}.npy") for c in columns
+            if (dump / name / f"{c}.npy").exists()}
 
 
 def block_stats(source: np.ndarray, recon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -153,6 +157,8 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         "W": w, "H": h, "FPS_NUM": num, "FPS_DEN": den, "N": frames, "KEYINT": KEY_INTERVAL,
         "KBPS": kbps, "CFG": ""})
     argv[0] = str(a.binary)
+    for p in a.param:
+        argv += ["--param", p]
     dump = work / "dump"
     argv += ["--recon", str(work / "recon.yuv"), "--label-dump", str(dump),
              "--label-tables", "frame,sb,leaf", "--label-static-trials"]
@@ -162,9 +168,11 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         return f"{name}: FAILED: {done.stderr[-300:]}"
     frame = table(dump, "frame", ("index", "key", "temporal_layer", "reference_distance",
                                   "quantizer", "step", "lambda", "noise_sigma"))
-    sb = table(dump, "sb", ("frame", "x", "y", "analysis_search", "gated_per_sample", "zero_sad"))
-    leaf = table(dump, "leaf", ("frame", "x", "y", "mode", "mv", "has_static_trial",
-                                "static_analysis_mv", "static_analysis_best_sad"))
+    sb = table(dump, "sb", ("frame", "x", "y", "analysis_search", "gated_per_sample", "zero_sad",
+                            "skip_vector"))
+    leaf = table(dump, "leaf", ("frame", "x", "y", "log2", "mode", "mv", "skip",
+                                "has_static_trial", "static_analysis_mv",
+                                "static_analysis_best_sad", "static_skip_mv"))
     # One row a macroblock: the leaf at its top-left sample.
     at_mb = (leaf["x"] % MB == 0) & (leaf["y"] % MB == 0)
     leaf = {k: v[at_mb] for k, v in leaf.items()}
@@ -176,7 +184,7 @@ def record_one(a, clip: dict, scratch: Path) -> str:
     np.savez_compressed(
         target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
         frames=frames, kbps=kbps, preset=a.preset, codec=a.codec, rung=a.rung,
-        mb_coded_sse=coded_sse, mb_variance=variance,
+        params=" ".join(a.param), mb_coded_sse=coded_sse, mb_variance=variance,
         **{f"frame_{k}": v for k, v in frame.items()},
         **{f"sb_{k}": v for k, v in sb.items()},
         **{f"leaf_{k}": v for k, v in leaf.items()})
@@ -318,6 +326,78 @@ def search(src, ref, cands, distance: int, torch) -> dict[str, np.ndarray]:
             "sb_mv": sb_mv.cpu().numpy()}
 
 
+#: R4's block sizes (luma side) and the 16x16 candidates each takes (`CANDIDATES` indices):
+#: 8x8 and 32x32 take zero, co-located and the median of the 16x16 holding (or starting) them;
+#: 64x64 every free candidate of its top-left 16x16.
+SIZE_CANDIDATES = {8: (0, 1, 6), 32: (0, 1, 6), 64: (0, 1, 2, 3, 4, 5, 6)}
+
+
+def size_candidates(cands16: np.ndarray, size: int) -> np.ndarray:
+    """[rows, cols, k, 2] candidates of the `size` grid from the 16x16 grid's."""
+    picked = cands16[:, :, list(SIZE_CANDIDATES[size])]
+    if size < MB:
+        return np.repeat(np.repeat(picked, MB // size, axis=0), MB // size, axis=1)
+    step = size // MB
+    return picked[::step, ::step]
+
+
+def search_sizes(src, ref, cands: dict[int, np.ndarray], distance: int,
+                 torch) -> dict[int, dict[str, np.ndarray]]:
+    """`search` at several block sizes in one sweep of the window: per size its best vector
+    and SAD and each candidate's best SAD within each radius (`cands[size]`)."""
+    dev = src.device
+    h, w = src.shape
+    rx, ry = ORACLE_X * distance, ORACLE_Y * distance
+    pad = torch.nn.functional.pad(ref[None, None].float(), (rx, rx, ry, ry), mode="replicate")
+    pad = pad[0, 0].to(torch.int16)
+    big = torch.iinfo(torch.int64).max
+    radii = torch.tensor(RADII, device=dev)
+    state = {}
+    for size, c in cands.items():
+        rows, cols = h // size, w // size
+        k = c.shape[2]
+        state[size] = {"best": torch.full((rows, cols), big, dtype=torch.int64, device=dev),
+                       "best_mv": torch.zeros((rows, cols, 2), dtype=torch.int32, device=dev),
+                       "within": torch.full((rows, cols, k, len(RADII)), big,
+                                            dtype=torch.int64, device=dev),
+                       "cand": torch.as_tensor(c[:rows, :cols], device=dev)}
+    all_dxs = torch.arange(-rx, rx + 1, device=dev)
+    chunk = max(1, BATCH_SAMPLES // (h * w))
+    fine = min(cands)
+    for dy, first in ((dy, first) for dy in range(-ry, ry + 1)
+                      for first in range(0, all_dxs.numel(), chunk)):
+        dxs = all_dxs[first:first + chunk]
+        band = pad[ry + dy:ry + dy + h]
+        windows = band.unfold(1, w, 1)[:, first:first + chunk]
+        diff = (src[:, None, :] - windows).abs().to(torch.int32)
+        base = diff.reshape(h // fine, fine, -1, w // fine, fine).sum(dim=(1, 4),
+                                                                      dtype=torch.int64)
+        del diff
+        base = base.permute(0, 2, 1)                            # [rows, cols, n]
+        for size, st in state.items():
+            f = size // fine
+            rows, cols = h // size, w // size
+            sads = base[:rows * f, :cols * f].reshape(rows, f, cols, f, -1).sum(dim=(1, 3))
+            low, at = sads.min(dim=2)
+            better = low < st["best"]
+            st["best"] = torch.where(better, low, st["best"])
+            st["best_mv"][..., 0] = torch.where(better, dxs[at].to(torch.int32),
+                                                st["best_mv"][..., 0])
+            st["best_mv"][..., 1] = torch.where(better, torch.full_like(at, dy, dtype=torch.int32),
+                                                st["best_mv"][..., 1])
+            cand = st["cand"]
+            far = torch.maximum((dxs[None, None, None, :] - cand[..., 0:1]).abs(),
+                                (dy - cand[..., 1:2]).abs())
+            bucket = torch.searchsorted(radii, far.contiguous())
+            for b in range(len(RADII)):
+                values = torch.where(bucket == b, sads[:, :, None, :], big).amin(dim=3)
+                st["within"][..., b] = torch.minimum(st["within"][..., b], values)
+    return {size: {"best": st["best"].cpu().numpy(), "best_mv": st["best_mv"].cpu().numpy(),
+                   "within": torch.cummin(st["within"], dim=3).values.cpu().numpy(),
+                   "candidates": st["cand"].cpu().numpy()}
+            for size, st in state.items()}
+
+
 def sad_at(src: np.ndarray, ref: np.ndarray, x: int, y: int, side: int, mv) -> int:
     """SAD of the `side` block at (x, y) against `ref` displaced by `mv` (edges replicated)."""
     h, w = ref.shape
@@ -330,7 +410,7 @@ def sad_at(src: np.ndarray, ref: np.ndarray, x: int, y: int, side: int, mv) -> i
 def oracle_one(path: Path, a, torch) -> str:
     rec = dict(np.load(path, allow_pickle=True))
     name = str(rec["clip"])
-    target = path.parent.parent / ORACLE / f"{name}.oracle.npz"
+    target = path.parent.parent / (f"{ORACLE}-sizes" if a.sizes else ORACLE) / f"{name}.oracle.npz"
     if target.exists():
         return f"{name}: kept"
     w, h, frames = int(rec["width"]), int(rec["height"]), int(rec["frames"])
@@ -350,6 +430,16 @@ def oracle_one(path: Path, a, torch) -> str:
                                previous[1] if previous else 1, cols, rows)
             src = torch.as_tensor(source[frame, :h16, :w16].astype(np.int16), device=a.device)
             ref = torch.as_tensor(recon[frame - d, :h16, :w16].astype(np.int16), device=a.device)
+            if a.sizes:
+                sized = search_sizes(src, ref, {size: size_candidates(cands, size)
+                                                for size in a.sizes}, d, torch)
+                line = {"frame": frame, "distance": d}
+                for size, got in sized.items():
+                    line.update({f"s{size}_{k}": v for k, v in got.items()})
+                for k, v in line.items():
+                    out.setdefault(k, []).append(v)
+                previous = (frame, d)
+                continue
             found = search(src, ref, cands, d, torch)
             sbs = sb_grid(rec, frame, cols, rows)
             today_sad = field(rec, frame, cols, rows, "leaf_static_analysis_best_sad")
@@ -385,15 +475,26 @@ def field_sb_gated(rec: dict, frame: int, cols: int, rows: int) -> np.ndarray:
     return out
 
 
+def yield_to_landing() -> None:
+    """Wait between clips while a landing candidate waits for the shared GPU scorer
+    (`pool_ab.py --priority landing`): research yields the GPU to landing checks."""
+    import pool_ab
+    while any(t.name.startswith(pool_ab.PRIORITIES["landing"] + "-")
+              and pool_ab.pid_alive(int(t.name.rsplit("-", 1)[1]))
+              for t in (pool_ab.QUEUE.iterdir() if pool_ab.QUEUE.exists() else [])):
+        time.sleep(10)
+
+
 def oracle(a) -> None:
     import torch
-    (a.directory / ORACLE).mkdir(exist_ok=True)
+    (a.directory / (f"{ORACLE}-sizes" if a.sizes else ORACLE)).mkdir(exist_ok=True)
     paths = sorted((a.directory / RECORDS).glob("*.npz"))
     print(f"plan: {len(paths)} clips, every {a.every}th inter frame, on {a.device}", flush=True)
     if a.device.startswith("cuda"):
         torch.cuda.set_per_process_memory_fraction(GPU_MEMORY)
     with torch.no_grad():
         for path in paths:
+            yield_to_landing()
             print(oracle_one(path, a, torch), flush=True)
             if a.device.startswith("cuda"):
                 torch.cuda.empty_cache()
@@ -475,6 +576,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
     r.add_argument("--codec", default="h264", help="the codec whose reconstruction is recorded")
     r.add_argument("--preset", default="medium")
+    r.add_argument("--param", action="append", default=[], help="name=value, every encode")
     r.add_argument("--rung", type=int, default=800)
     r.add_argument("--frames", type=int, default=30)
     r.add_argument("--workers", type=int, default=8)
@@ -484,6 +586,9 @@ def main(argv: list[str] | None = None) -> None:
     o.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
     o.add_argument("--every", type=int, default=4, help="every Nth inter frame")
     o.add_argument("--device", default="cuda")
+    o.add_argument("--sizes", type=lambda v: [int(x) for x in v.split(",")],
+                   help="R4: the oracle at these block sizes (8, 32, 64) into oracle-sizes/, "
+                        "each with its candidates (SIZE_CANDIDATES)")
     t = sub.add_parser("report", help="the tables")
     t.add_argument("directory", type=Path)
     t.add_argument("--json", type=Path)

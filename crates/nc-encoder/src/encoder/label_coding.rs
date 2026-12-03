@@ -164,9 +164,13 @@ impl<B: CodecBackend> Encoder<B> {
             still: inter.and_then(|frame| frame.still),
             motion: inter.and_then(|frame| frame.motion),
         };
+        // The codec's skip vector for the whole superblock, as the skip test asks it before
+        // any plan (`static_skip.rs`); not asked on a frame without inter inputs.
+        let skip = inter.and_then(|_| self.backend.skip_vector(sb, 0));
         let labeller = self.labels.as_mut()?;
         let tools = labeller.config.tools.len();
-        let record = crate::labels::superblock_record(&inputs, sb, inside, tools);
+        let mut record = crate::labels::superblock_record(&inputs, sb, inside, tools);
+        record.features.skip_vector = skip.map_or(crate::labels::NO_SKIP_VECTOR, |mv| [mv.x, mv.y]);
         labeller.current.superblocks.push(record);
         Some(inside && self.rd_split_applies())
     }

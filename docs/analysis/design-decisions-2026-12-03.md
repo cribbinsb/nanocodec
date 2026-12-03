@@ -23,19 +23,29 @@ Where a figure is a fast loop it only ranks; screens are named as screens.
 
 ### The rule (v1), cheapest level first
 
-`decision.early_skip = k` (lambdas per 16x16; 0 = off):
+`decision.early_skip = m`, the multiple of the codec's dead zone (0 = off; HEVC's pins at 1 keep
+their meaning). Built on branch `work/skip-analysis` (a5377117b, not on main: its screens are in
+docs/handoff/fast-analysis.md "The skip test measured offline on the whole pool"). Corrected
+2026-12-03 afternoon: the error-in-lambdas form first written here
+was tried in real encodes and withdrawn (below).
 
-1. **Free reject**, before the skip vector is computed: no analysis match, or the analysis
-   search's own SAD already implies an error over `k` lambda.
+1. **Free reject**, before the skip vector is computed: no analysis match against the picture
+   the block predicts from, or the search's own SAD already over 2 of the codec's 4x4 bounds a
+   4x4 block (it cannot pass).
 2. **The free comparison** (owner: "the skip should only be chosen if the 'already known'
    0-residue RD cost of the best integer pixel is not less ... this is a 'free test'"): the
-   skip against the analysis's best whole-sample vector coded with zero residual, each as
-   SAD + sqrt(lambda) x the codec's mode bits.
-3. **One squared-error pass** of the skip's prediction: accepted when it is within
-   `k` lambda x area / 256.
+   candidate's luma SAD must not exceed the analysis search's best whole-sample SAD. **SAD
+   only**: a rate term credited to the skip (SAD + sqrt(lambda) x mode bits) was measured in
+   real encodes to lose 3-6 % on moving and dark clips, and is withdrawn. Nothing is read where
+   the candidate is the search's vector; a candidate further than a sample from it is not
+   offered.
+3. **The residual quantises to zero at the candidate**: 4x4 SADs within the codec's dead-zone
+   bounds accept (H.264's shipped static test keeps what it already accepts); the
+   half-resolution Hadamard (`Dsp::half_hadamard_row_peaks`), DC and AC within `m` dead zones,
+   decides only what the SADs do not.
 
-No dead zones and no Hadamard in the early path. Faster rungs take a larger `k`; that is how
-"for very fast just accept the error" is expressed, on one ladder.
+The block's views of source and reference are fetched once for every level (exact; it halved
+the cost of a declined moving macroblock, which was mostly wrappers re-fetching plane views).
 
 ### Evidence (offline replay, 5 clips x 2 rates, every block asked at its skip vector)
 
@@ -47,7 +57,7 @@ Accepted share of area / same-frame J lost:
 | ... with the SAD comparison | 59.7 / 0.497 | 50.7 / 0.441 | 45.1 / 0.362 |
 | Error <= 16 lambda, no comparison | 50.5 / 0.147 | 38.6 / 0.693 | 47.2 / 1.680 |
 | Error <= 16 lambda, SAD comparison | 36.4 / 0.002 | 29.7 / 0.022 | 35.2 / 0.087 |
-| Error <= 16 lambda, comparison with the rate term (v1) | 49.0 / 0.041 | 33.9 / 0.044 | 40.5 / 0.151 |
+| Error <= 16 lambda, comparison with the rate term (withdrawn) | 49.0 / 0.041 | 33.9 / 0.044 | 40.5 / 0.151 |
 | No residual test, comparison only | 68.5 / 2.58 | 72.1 / 4.04 | 70.5 / 3.49 |
 
 - The comparison is the largest lever and is free; it does not replace a residual test.
@@ -55,9 +65,9 @@ Accepted share of area / same-frame J lost:
   path at **another vector**, residual-free or nearly, for a median 7 bits. "Quantises to zero
   at the skip vector" says the residual is not worth coding there, not that no other vector
   is better.
-- With the error bound in place the Hadamard lies on the same trade curve as a smaller `k`
-  (HEVC bound at 16: 29.7 / 0.022; bound + Hadamard at 24: 31.1 / 0.040), so it is not used.
-  `Dsp::half_hadamard_row_peaks` stays in nc-dsp, unused by the early path.
+- (Offline only, superseded by real encodes: with the error bound in place the Hadamard lay on
+  the same trade curve as a smaller `k`. The error bound is withdrawn; the Hadamard is v1's
+  last level.)
 - A SAD screen cannot confine a Hadamard to a small band: the absolute SAD rejects decide
   0.2-1.4 % of area, SAD accepts 6-22 %, and 42-64 % would reach it.
 - Block size: in every 64x64 codec 29-54 % of the skip ceiling sits in 32x32 and 16x16 leaves
@@ -69,11 +79,22 @@ Accepted share of area / same-frame J lost:
 
 ### What was tried and withdrawn
 
+- **The error bound in lambdas** (the skip's squared error within `k` lambda a 16x16, behind
+  the comparison; the first v1 above). The offline replay ranked it far ahead of the dead-zone
+  test; real encodes (H.264 veryfast fast loops, 12 clips, instructions) said the opposite:
+  score k = 4 +0.92, k = 8 +0.26, k = 16 +0.21, k = 32 +0.61, against -1.90 for the dead-zone
+  form. 16 lambda a 16x16 accepts residuals that do not quantise to zero.
+- **A rate term in the comparison** (SAD + sqrt(lambda) x the codec's mode bits): lost 3-6 %
+  J on moving and dark clips in real encodes (H.264 veryfast fast loop dJ +1.86 % against
+  +0.12 % SAD-only).
+- **Ranking residual tests offline**: the replay's J is in the encoder's own lambda on one
+  frame and misranks residual tests. An offline choice needs one real-encode table before it
+  is called better.
 - **Zero-vector test at a SAD scale of 2** (64x64 unit): failed its screens (HEVC faster dJ
   +1.15 %, dCPU -3.34 %; H.264 veryfast +1.37 / -6.36). Every SAD scale traded on the front's
   own slope.
-- **Hadamard band on the 2x2-downscaled residual**: cut the loss 3-10x against a SAD scale of
-  2 offline; superseded by the error bound above.
+- **Hadamard band on the 2x2-downscaled residual as the only residual test**: cut the loss
+  3-10x against a SAD scale of 2 offline; it is now v1's last level, behind the 4x4 SADs.
 - **Offer only at the largest block**: the measured reason the test saved little outside
   HEVC; replaced by the 16x16 grid.
 - **Non-base frames only** (AV1 veryfast): screened worse (+0.36) and withdrawn. Owner:
@@ -89,11 +110,12 @@ Accepted share of area / same-frame J lost:
   `d6fd07695` H.264 fix. Switched on by screen at HEVC faster (`bca073540`: dJ +0.09 %, dCPU
   -2.34 %, score -0.63 [-1.00, -0.31]) and HEVC fast (`0e4b866a7`: +0.15 / -3.20 / -0.65
   [-1.06, -0.29]); HEVC medium, AV1 veryfast, VVC faster, AV2 faster, VP9 veryfast and H.264
-  veryfast did not pass in that form. The v1 rule above replaces that form.
+  veryfast did not pass in that form. The v1 rule above replaces that form; its H.264 screens
+  and pins: docs/handoff/fast-analysis.md, "The skip test on H.264".
 
 ### The ladder after v1 (owner's direction; not built)
 
-1. **Accept** (v1): fast rungs; H.264 first ("the easy win should be h264"; "I'm fine if it
+1. **Accept** (v1): H.264 first ("the easy win should be h264"; "I'm fine if it
    comes out neutral for AV1 at this point").
 2. **Sub-sample refinement after acceptance**: "for higher quality modes we can use skip
    decision to bypass all mode decision EXCEPT small refinement around the skip vector".
@@ -168,18 +190,6 @@ motion and cutting the wide search."
   noisy-still compensable limit 0.2 -> 0.03; the camera-motion limits unchanged at 2.0 and 16.
 - Static rule (3.8 M cells): `4 L <= T` false static 14.0 % / missed 0.04 %; `6 L` 4.15 /
   3.95 (unbiased); not changed until the noise estimate is fixed.
-- The level is the unit (owner: "why not just accept that is what we are measuring"). The
-  `Scene` view hands out what it measures: level SADs (16 half-level samples a block) and a
-  level-sample noise sigma, with no conversion to luma units and no noise or motion
-  assumption. Reason: the conversion `4 L + 4 min(L, T / 8)` took `T` from the noise
-  estimate, which was measured from the converted SADs (the ducks loop above), and at the
-  half level a change cannot be told correlated from uncorrelated. Every scene limit is
-  restated at the level, exactly at the noise floor (X / 2 up to 1 per luma pixel, X - 1/2
-  above; a sigma limit halves); a reader that meets a coded luma quantity states
-  `sigma_luma = 2 sigma_L` once (one constant); readers of the input's full-resolution
-  moments share one stated factor, 4 (the triangle bound; no re-fit), until those moments move to the level; where a scene
-  match does not exist the block is not exempted and no SAD against the reconstruction
-  stands in. Detail: docs/handoff/static-detect.md "The level is the unit".
 
 ## 4. Working rules restated by the owner today
 

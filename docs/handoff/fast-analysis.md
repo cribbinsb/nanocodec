@@ -1316,6 +1316,54 @@ lacks a field, add it to the standard tool (tested), not a private script.
   block armed at a whole-sample candidate still predicted twice, AV2's instructions per armed
   skip (not measured).
 
+### The skip test measured offline on the whole pool (skip-analysis agent, 2026-12-03 afternoon)
+
+The owner's form was built on branch `work/skip-analysis` as a5377117b. Its order: free
+reject, the whole-sample SAD comparison, 4x4 SADs, then the half-resolution Hadamard. It is
+not landed: the owner asked for one setting on at every rung.
+
+**Its local screens against shipped (on vs off):**
+
+| rung | dJ | dCPU | score | verdict |
+|---|--:|--:|---|---|
+| veryfast | +1.21 | -1.03 | +0.85 | does not improve (16 clips) |
+| fast | +0.57 | -1.92 | +0.04 | does not improve |
+| medium | +0.17 | -5.81 | -1.10 [-1.87, -0.48] | improves |
+| slow | +0.05 | -7.91 | -0.69 [-1.20, -0.30] | improves |
+
+The new form loses at the cheap rungs.
+
+**Tools (on main, 257d5a0ba and 4607a5a09):**
+- `tools/dev/pool_ab.py`: real encodes, the screens' scorer, the whole graded pool, in
+  minutes. Against the 16-clip veryfast screen it gives rank r +0.99 (dJ +1.29 vs +1.22). It
+  is the quality evaluator.
+- `tools/dev/skip_model.py` (`fit_gate.py model`): any form replayed on test-off records. It
+  predicts CPU (per-clip r 0.82-0.93 against the screens). Its quality accounting is first
+  order plus a propagation weight (`--propagation first|reuse|refresh|realised`).
+- `tools/dev/reuse_calibration.py`: realised reuse per 8x8 cell, the encoder's reuse-term and
+  propagation state beside it.
+- `tools/dev/mv_range.py`: the MV-range oracle.
+- Datasets: `/mldata/nanocodec-datasets/` (`eval/nceval/datasets.py`).
+
+**How well the replay predicts quality.** H.264 veryfast; Pearson r, all clips / without the
+dark clip:
+- Against the records' own 30-frame PSNR change (a target whose split-half ceiling is 0.80 /
+  0.64):
+  - first order: +0.59 / +0.20;
+  - refresh: +0.63 / +0.35;
+  - realised reuse, a = 1: +0.70 / +0.54.
+- Against pool_ab's whole-pool J (ceiling near 1):
+  - first order: -0.27 / +0.19;
+  - realised: -0.21 / +0.37.
+- The residual is largest on the dark clip (+41 points: PSNR sees a gain, J a loss) and on
+  static clips (real worse than modelled).
+- The replay's quality term is PSNR only. The next step is a measured perceptual cost per
+  skipped block (the forced-skip agent's capture), plugged in as `--cost measured`.
+
+**Rule.** An offline table may rank the cheap levels in front (offer, free reject,
+comparison). A residual test is called better only after real encodes: pool_ab, then a
+screen.
+
 ### Next steps (in order of expected value)
 
 0. The early test is landed and off; at SAD scale 2 it does not pass a screen (above). In

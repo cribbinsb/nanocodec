@@ -78,3 +78,18 @@ def test_block_stats_are_each_16x16_blocks_error_and_spread():
     ramp = np.arange(16)
     assert variance[0, 0, 0] == 16 * ((ramp - ramp.mean()) ** 2).sum()
     assert variance[:, 1:, :].sum() == 0
+
+
+def test_every_block_size_finds_the_translation():
+    src, ref = frames()
+    rows, cols = H // mv_range.MB, W // mv_range.MB
+    cands = np.zeros((rows, cols, len(mv_range.CANDIDATES), 2), np.int32)
+    sized = mv_range.search_sizes(
+        torch.as_tensor(src), torch.as_tensor(ref),
+        {s: mv_range.size_candidates(cands, s) for s in (8, 32, 64)}, 1, torch)
+    for size, got in sized.items():
+        r, c = got["best"].shape
+        assert (got["best_mv"][1:r - 1, 1:c - 1] == (-SHIFT[0], -SHIFT[1])).all() or r <= 2
+        assert got["within"].shape[2] == len(mv_range.SIZE_CANDIDATES[size])
+    # 8x8 blocks away from the wrapped edges match exactly
+    assert (sized[8]["best"][2:-2, 2:-2] == 0).all()

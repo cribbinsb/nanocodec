@@ -114,6 +114,16 @@ def pool_clips(frames: int) -> list[dict]:
             for c in fit_gate.clip_entries(None)]
 
 
+def window(job: dict, frames: int) -> dict:
+    """`job` coded at `frames` frames when its clip is coded shorter than the screens' window
+    (`--frames` under it): the plan always codes the short window."""
+    if job["frames"] <= frames:
+        return job
+    argv = list(job["argv"])
+    argv[argv.index("--frames") + 1] = str(frames)
+    return {**job, "frames": frames, "windows": [frames], "argv": argv}
+
+
 def make_run(a, clips: list[dict]) -> Path:
     """The run directory: jobs (the screen's, its binaries inside the run), the clips (links to
     the dev screen's raw clips, which the scorer reads here; the box links its own store) and
@@ -128,7 +138,9 @@ def make_run(a, clips: list[dict]) -> Path:
         if not (run / "bin" / names[side]).exists():
             shutil.copy2(binary, run / "bin" / names[side])
     jobs = []
+    coded = {c["name"]: c["frames_available"] for c in clips}
     for job in devscreen.screen_jobs(a.codec, a.preset, a.param, a.base_param, clips):
+        job = window(job, coded[job["input"]])
         side = "cand" if job["family"].endswith(devscreen.CAND_SUFFIX) else "base"
         binary = run / "bin" / names[side]
         jobs.append({**job, "id": f"{a.name}/{job['id']}",
