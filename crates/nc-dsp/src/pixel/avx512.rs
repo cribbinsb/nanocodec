@@ -15,11 +15,10 @@ use core::arch::x86_64::{
     _mm_mask_storeu_epi32, _mm_min_epu32, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi32,
     _mm_storeu_si128, _mm_unpacklo_epi64, _mm256_and_si256, _mm256_castsi256_si128,
     _mm256_cmplt_epu16_mask, _mm256_cvtepu16_epi32, _mm256_extracti128_si256, _mm256_loadu_si256,
-    _mm256_mask_storeu_epi16, _mm256_min_epu16, _mm256_set_m128i, _mm256_slli_epi16,
-    _mm512_add_epi64, _mm512_broadcast_i32x4, _mm512_cvtepi64_epi16, _mm512_inserti32x4,
-    _mm512_loadu_si512, _mm512_mask_mov_epi32, _mm512_mask_storeu_epi32, _mm512_reduce_add_epi64,
-    _mm512_sad_epu8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512,
-    _mm512_zextsi128_si512,
+    _mm256_min_epu16, _mm256_set_m128i, _mm256_slli_epi16, _mm256_storeu_si256, _mm512_add_epi64,
+    _mm512_broadcast_i32x4, _mm512_cvtepi64_epi16, _mm512_inserti32x4, _mm512_loadu_si512,
+    _mm512_mask_mov_epi32, _mm512_mask_storeu_epi32, _mm512_reduce_add_epi64, _mm512_sad_epu8,
+    _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_zextsi128_si512,
 };
 
 /// Override only implemented kernels, retaining AVX2 for narrower shapes.
@@ -226,14 +225,16 @@ fn keep_min_large_x4(best: &mut GridBest, bands: [[__m128i; 4]; 2], tags: [u32; 
             }
         }
         let lower = _mm_cmplt_epu32_mask(values, old);
-        _mm_mask_storeu_epi32(cost_ptr.cast(), lower, values);
-        _mm_mask_storeu_epi32(tag_ptr.cast(), lower, winners);
+        _mm_storeu_si128(cost_ptr.cast(), values);
+        if lower != 0 {
+            _mm_mask_storeu_epi32(tag_ptr.cast(), lower, winners);
+        }
         best.large[4] = total;
         best.tag[GRID_SMALL_BLOCKS + 4] = total_tag;
     }
 }
 
-/// Fold four candidates into one masked write. Ties keep the earlier minimum.
+/// Store consecutive minima in full so the next evaluation can forward the store. Ties keep the earlier minimum.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn keep_min_small_x4(
@@ -254,13 +255,15 @@ unsafe fn keep_min_small_x4(
             winners = _mm512_mask_mov_epi32(winners, lower, tag);
         }
         let lower = _mm256_cmplt_epu16_mask(values, old);
-        _mm256_mask_storeu_epi16(dst.cast(), lower, values);
-        _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(start).cast(), lower, winners);
+        _mm256_storeu_si256(dst.cast(), values);
+        if lower != 0 {
+            _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(start).cast(), lower, winners);
+        }
     }
 }
 
-/// Keep-minimum over a grid update: masked strict-less stores of the u16
-/// SADs and their u32 tags, sixteen blocks per step, then the five large
+/// Keep-minimum over a grid update: full stores of the u16 SADs and strict-less
+/// masked stores of their u32 tags, sixteen blocks per step, then the five large
 /// blocks.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
@@ -273,8 +276,13 @@ fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
             let old = _mm256_loadu_si256(best.small.as_ptr().add(i).cast());
             let new = _mm256_loadu_si256(cost.small.as_ptr().add(i).cast());
             let better = _mm256_cmplt_epu16_mask(new, old);
-            _mm256_mask_storeu_epi16(best.small.as_mut_ptr().add(i).cast(), better, new);
-            _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(i).cast(), better, fresh);
+            _mm256_storeu_si256(
+                best.small.as_mut_ptr().add(i).cast(),
+                _mm256_min_epu16(old, new),
+            );
+            if better != 0 {
+                _mm512_mask_storeu_epi32(best.tag.as_mut_ptr().add(i).cast(), better, fresh);
+            }
         }
     }
     super::scalar::keep_min_large(best, cost, tag);
