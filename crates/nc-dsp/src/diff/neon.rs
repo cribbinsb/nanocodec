@@ -57,6 +57,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             block_sums_w32,
             block_sums_w64,
         ],
+        batch: Some([batch8, batch16]),
         halfpel_cross: None,
         sub_pixel_variance: [
             sub_pixel_variance_w4,
@@ -338,3 +339,5 @@ unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) 
         }
     }
 }
+
+super::batch::kernels!("neon", I16x8, I16x8);

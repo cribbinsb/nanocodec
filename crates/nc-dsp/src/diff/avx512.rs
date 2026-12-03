@@ -48,6 +48,7 @@ const LANES: usize = 32;
 pub(crate) fn install(table: &mut DiffFns) {
     table.variance_8x8_row = Some(super::x86_variance_row::icl);
     table.plane_sse = plane_sse;
+    table.batch = Some([batch8, batch16]);
     table.halfpel_cross = Some([halfpel_cross16, halfpel_cross::<32>, halfpel_cross::<64>]);
     table.variance[2..].copy_from_slice(&[variance16, variance_wide::<32>, variance_wide::<64>]);
     table.variance_energy[2..].copy_from_slice(&[energy16, energy::<32>, energy::<64>]);
@@ -680,3 +681,5 @@ unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) 
         }
     }
 }
+
+super::batch::kernels!("avx2,avx512f,avx512bw,avx512vl,avx512vnni", I16x8, I16x16);

@@ -531,7 +531,10 @@ impl<'a> Measurer<'a> {
             && let Some(stats) = self
                 .dsp
                 .halfpel_cross_variance(self.size, &self.padded, &self.src, [a, b, c, d])
-                .or_else(|| self.windows.at_four([a, b, c, d]))
+                .or_else(|| {
+                    self.dsp
+                        .candidate_variances(self.size, &self.padded, &self.src, [a, b, c, d])
+                })
         {
             self.count_positions(4);
             stats

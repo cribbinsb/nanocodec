@@ -38,6 +38,8 @@
 //! validated extents; its raw SIMD loads rely on the dispatch boundary.
 
 #[allow(unsafe_code)]
+mod batch;
+#[allow(unsafe_code)]
 pub(crate) mod generic;
 #[allow(unsafe_code)]
 mod packed_sse;
@@ -233,6 +235,7 @@ pub(crate) struct DiffFns {
     pub variance_energy: [VarianceEnergyFn; 5],
     pub block_sums: [BlockSumsFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
+    pub batch: Option<[batch::Kernel; 2]>,
     pub halfpel_cross: Option<[HalfpelCrossFn; 3]>,
     pub sse_4x4_packed: PackedSse4x4Fn,
     pub sse_8x8_row: Sse8x8RowFn,

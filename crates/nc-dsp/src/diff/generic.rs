@@ -580,7 +580,7 @@ fn q15_weight<V: I16Lanes>(f1: i16) -> V {
 /// `|b - a| <= 255` and `w <= 28672`, so no lane saturates. Three
 /// instructions instead of five.
 #[inline(always)]
-fn bilinear_blend<V: I16Lanes>(a: V, b: V, w: V) -> V {
+pub(super) fn bilinear_blend<V: I16Lanes>(a: V, b: V, w: V) -> V {
     a.add(b.sub(a).mul_q15_round(w))
 }
 

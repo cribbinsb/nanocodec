@@ -333,6 +333,10 @@ fn check_residuals(
         )
     });
 
+    if matches!(w, 8 | 16) {
+        check_batch(candidate, reference, size, &s, &p, pattern, report);
+    }
+
     for centre in [1, 2] {
         let cross = [
             (centre - 1, centre, 4, 0),
@@ -348,6 +352,78 @@ fn check_residuals(
             format!("half-pel cross {w}x{h} {pattern:?} at {centre}: got {got:?}, want {want:?}")
         });
     }
+}
+
+fn check_batch(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: BlockSize,
+    s: &PlaneView<'_>,
+    p: &PlaneView<'_>,
+    pattern: crate::check::Pattern,
+    report: &mut CheckReport,
+) {
+    let (w, h, isa) = (size.width(), size.height(), candidate.isa());
+
+    let scalar = reference.window_variance(size, p, s);
+    for phase in 1..VARIANCE_POSITIONS {
+        let positions = [
+            (0, 1, 8 - phase, 0),
+            (1, 1, phase, 0),
+            (1, 0, 0, 8 - phase),
+            (1, 1, 0, phase),
+            (2, 2, 0, 0),
+            (0, 1, phase, phase),
+            (2, 0, phase, 0),
+            (1, 1, 0, phase),
+            (0, 0, phase, 8 - phase),
+        ];
+        let expected = positions.map(|(x, y, fx, fy)| scalar.at(x, y, fx, fy).unwrap());
+        record(
+            report,
+            isa,
+            candidate.candidate_variances(size, p, s, positions) == Some(expected),
+            || format!("batched variance {w}x{h} {pattern:?} phase {phase}"),
+        );
+    }
+    for (name, group) in [
+        (
+            "horizontal half step",
+            [(1, 1, 0, 0), (2, 1, 0, 0), (1, 0, 4, 4), (1, 1, 4, 4)],
+        ),
+        (
+            "vertical half step",
+            [(0, 1, 4, 4), (1, 1, 4, 4), (1, 1, 0, 0), (1, 2, 0, 0)],
+        ),
+        (
+            "whole samples",
+            [(0, 0, 0, 0), (2, 1, 0, 0), (1, 2, 0, 0), (1, 2, 0, 0)],
+        ),
+        (
+            "horizontal",
+            [(1, 1, 2, 0), (1, 1, 6, 0), (1, 0, 4, 6), (1, 1, 4, 2)],
+        ),
+        (
+            "vertical",
+            [(0, 1, 6, 4), (1, 1, 2, 4), (1, 1, 0, 2), (1, 1, 0, 6)],
+        ),
+    ] {
+        let expected = group.map(|(x, y, fx, fy)| scalar.at(x, y, fx, fy).unwrap());
+        record(
+            report,
+            isa,
+            candidate.candidate_variances(size, p, s, group) == Some(expected),
+            || format!("quarter cross around {name} half-pel {w}x{h} {pattern:?}"),
+        );
+    }
+    record(
+        report,
+        isa,
+        candidate
+            .candidate_variances(size, p, s, [(p.width(), 0, 0, 0); 4])
+            .is_none(),
+        || format!("batched variance border {w}x{h}"),
+    );
 }
 
 fn check_transforms(

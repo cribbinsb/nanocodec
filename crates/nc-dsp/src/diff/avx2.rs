@@ -66,6 +66,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             block_sums_w32,
             block_sums_w64,
         ],
+        batch: Some([batch8, batch16]),
         halfpel_cross: Some([
             halfpel_cross::<16>,
             halfpel_cross::<32>,
@@ -449,3 +450,5 @@ unsafe fn plane_sse(a: &nc_common::PlaneView<'_>, b: &nc_common::PlaneView<'_>) 
         }
     }
 }
+
+super::batch::kernels!("avx2", I16x8, I16x16);

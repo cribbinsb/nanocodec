@@ -813,6 +813,69 @@ impl Dsp {
         }
     }
 
+    /// Measure an ordered group of candidate positions. Groups of four share
+    /// source loads. A trailing group and wider blocks use individual kernels.
+    /// Returns `None` if any reference window crosses the border.
+    ///
+    /// # Panics
+    /// If the source is smaller than the block or a phase exceeds seven eighths.
+    #[must_use]
+    pub fn candidate_variances<const N: usize>(
+        &self,
+        size: BlockSize,
+        reference: &PlaneView<'_>,
+        src: &PlaneView<'_>,
+        positions: [(usize, usize, usize, usize); N],
+    ) -> Option<[Variance; N]> {
+        let windows = self.window_variance(size, reference, src);
+        let kernel = match size.width() {
+            8 => self.diff.batch.map(|k| k[0]),
+            16 => self.diff.batch.map(|k| k[1]),
+            _ => None,
+        };
+        if positions
+            .iter()
+            .any(|&(x, y, _, _)| x >= windows.x_end || y >= windows.y_end)
+        {
+            return None;
+        }
+        assert!(
+            positions.iter().all(|&(_, _, x, y)| {
+                x < SUBPEL_VARIANCE_POSITIONS && y < SUBPEL_VARIANCE_POSITIONS
+            }),
+            "bilinear phase exceeds seven eighths"
+        );
+        let mut out = [Variance::default(); N];
+        let mut done = 0;
+        if let Some(kernel) = kernel {
+            for (group, dst) in positions
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                let taps = group.map(|(x, y, fx, fy)| (y * windows.stride + x, fx, fy));
+                // SAFETY: every source block and reference window is covered;
+                // the table selects the block width and supported ISA.
+                *dst = unsafe {
+                    kernel(
+                        windows.src,
+                        windows.src_stride,
+                        windows.reference,
+                        windows.stride,
+                        windows.height,
+                        taps,
+                    )
+                };
+                done += 4;
+            }
+        }
+        for (&(x, y, fx, fy), dst) in positions[done..].iter().zip(&mut out[done..]) {
+            *dst = windows.at(x, y, fx, fy)?;
+        }
+        Some(out)
+    }
+
     /// Four bilinear variances at half-pel offsets from one whole-pel
     /// centre, in left, right, above, below order. Returns `None` for
     /// other positions, windows outside the reference or a tier without a
