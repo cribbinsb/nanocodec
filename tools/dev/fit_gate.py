@@ -41,6 +41,18 @@ as its regression record:
     python3 tools/dev/fit_gate.py fit --decision static DIR [--offer all] [--by layer] \
         [--level-ir GATE,TEST,FULL] [--summary OUT | --check KEPT]
 
+The `scene` decision (the static rule on the half level, analysis on the reconstruction) is
+a classifier fit, not a trial gate: `record` codes each condition twice, with source analysis
+(whose static flag is the label) and against the reconstruction, both with
+`--label-scene-cells`, and keeps their blocks joined; tools/dev/fit_gate_scene.py weighs the
+candidate rules by false and missed static area per clip class, and fits the rate hint's
+scale:
+
+    python3 tools/dev/fit_gate.py record --decision scene --binary BIN --codec hevc \
+        --preset medium --layers shipped --rung 800 --param layers.count=3 \
+        --param layers.adaptive=0 --clips NAME,... --sample 0.25 --out DIR
+    python3 tools/dev/fit_gate.py fit --decision scene DIR [--false-weight 4] [--json OUT]
+
 Decisions are entries of DECISIONS: a label-dump table, the column saying a row holds the
 decision, its outcome column (the loss) and the full decision's cost column, its features, and
 its candidate forms. A new early exit adds its label-dump fields and one entry here.
@@ -65,6 +77,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 from nceval import fairness, rate_ladder, tempdirs  # noqa: E402
+import fit_gate_scene  # noqa: E402
 import fit_gate_static  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
@@ -151,7 +164,14 @@ DECISIONS = {
         columns=fit_gate_static.COLUMNS, loss="loss",
         full_cost=lambda r: r["coded_j"], recorded_gate="", forms=(),
         derive=fit_gate_static.derive),
+    # The static rule on the half level: two dumps joined per block by
+    # tools/dev/fit_gate_scene.py, not a trial gate.
+    "scene": Decision(
+        flag="--label-scene-cells", table="cell", present="", columns={}, loss="",
+        full_cost=lambda r: r["weight"], recorded_gate="", forms=()),
 }
+#: The analysis path of each of the scene decision's two dumps.
+SCENE_PATHS = {"source": "analysis.recon_reference=0", "recon": "analysis.recon_reference=1"}
 
 
 # --- record ---------------------------------------------------------------------------------
@@ -226,25 +246,40 @@ def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung
     num, den = rate_ladder.frame_rate(clip["fps"])
     work = scratch / name
     work.mkdir()
-    yuv, dump = work / "clip.yuv", work / "dump"
+    yuv = work / "clip.yuv"
     write_frames(raw, yuv, clip["width"] * clip["height"] * 3 // 2 * frames)
-    argv = fairness.command(f"nanocodec-{a.codec}@{preset}", "cbr", {
-        "BIN": str(a.binary.parent), "INPUT": str(yuv), "OUTPUT": str(work / "out.bin"),
-        "W": clip["width"], "H": clip["height"], "FPS_NUM": num, "FPS_DEN": den, "N": frames,
-        "KEYINT": KEY_INTERVAL, "KBPS": kbps, "CFG": ""})
-    argv[0] = str(a.binary)
-    for p in [*LAYER_MODES[layers], *a.param]:
-        argv += ["--param", p]
-    argv += ["--label-dump", str(dump), "--label-tables", "frame,leaf", decision.flag]
-    done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    if done.returncode != 0:
-        shutil.rmtree(work)
-        raise SystemExit(f"{name}: encode failed: {done.stderr[-400:]}")
-    rows = sampled(load_rows(dump, decision), decision, a.sample, zlib.crc32(name.encode()))
+
+    def dumped(dump: Path, extra: list[str]) -> Path:
+        """Code the condition with `extra` parameters and the decision's dump into `dump`."""
+        argv = fairness.command(f"nanocodec-{a.codec}@{preset}", "cbr", {
+            "BIN": str(a.binary.parent), "INPUT": str(yuv), "OUTPUT": str(work / "out.bin"),
+            "W": clip["width"], "H": clip["height"], "FPS_NUM": num, "FPS_DEN": den,
+            "N": frames, "KEYINT": KEY_INTERVAL, "KBPS": kbps, "CFG": ""})
+        argv[0] = str(a.binary)
+        for p in [*LAYER_MODES[layers], *a.param, *extra]:
+            argv += ["--param", p]
+        argv += ["--label-dump", str(dump), "--label-tables", f"frame,{decision.table}",
+                 decision.flag]
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              text=True)
+        if done.returncode != 0:
+            shutil.rmtree(work)
+            raise SystemExit(f"{name}: encode failed: {done.stderr[-400:]}")
+        return dump
+
+    seed = zlib.crc32(name.encode())
+    if a.decision == "scene":
+        dumps = {path: dumped(work / path, [param]) for path, param in SCENE_PATHS.items()}
+        rows = fit_gate_scene.joined(dumps["source"], dumps["recon"], a.sample, seed)
+        said = f"{rows['weight'].sum():.0f} blocks, {rows['label'].mean():.3f} static"
+    else:
+        rows = sampled(load_rows(dumped(work / "dump", []), decision), decision, a.sample,
+                       seed)
+        said = f"{rows['weight'].sum():.0f} trials, {int((rows['loss'] > 0).sum())} wins"
     np.savez_compressed(target, **rows, clip=clip["name"], preset=preset, layers=layers,
                         rung=rung, kbps=kbps, codec=a.codec)
     shutil.rmtree(work)
-    return f"{name}: {rows['weight'].sum():.0f} trials, {int((rows['loss'] > 0).sum())} wins"
+    return f"{name}: {said}"
 
 
 def record(a) -> None:
@@ -311,8 +346,9 @@ def fit(a) -> dict:
     for key, value in (item.split("=", 1) for item in a.select):
         keep = rows[key].astype(str) == value
         rows = {k: v[keep] for k, v in rows.items()}
-    if a.decision == "static":
-        report = fit_gate_static.fit(rows, a)
+    if a.decision in ("static", "scene"):
+        module = fit_gate_static if a.decision == "static" else fit_gate_scene
+        report = module.fit(rows, a)
         if a.json:
             a.json.write_text(json.dumps(report, indent=1))
         return report
@@ -406,6 +442,8 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--check", type=Path, help="static: fail unless the replay reproduces it")
     f.add_argument("--select", action="append", default=[],
                    help="KEY=VALUE: only these rows (preset, layers, clip, layer)")
+    f.add_argument("--false-weight", type=float, default=4.0,
+                   help="scene: a false static block's weight against a missed one")
     f.add_argument("--show", type=int, default=3, help="lines shown per form, best first")
     f.add_argument("--json", type=Path)
     a = p.parse_args(argv)
@@ -415,7 +453,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"--layers: no mode {', '.join(bad)} (of {', '.join(LAYER_MODES)})")
         record(a)
     else:
-        if a.k is None and a.decision != "static":
+        if a.k is None and a.decision not in ("static", "scene"):
             if not (a.codec and a.preset):
                 raise SystemExit("give --k, or --codec and --preset for the rung's front slope")
             a.k = front_k(a.codec, a.preset)

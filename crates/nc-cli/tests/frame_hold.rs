@@ -185,12 +185,12 @@ fn permuted_input(index: usize, alternating: bool) -> Picture {
 /// A textured picture (it varies along both axes, as camera content does)
 /// with a band of `BAND_ROWS` rows brighter than the rest, moved
 /// `BAND_ROWS` rows down each input (wrapping): every input changes a few
-/// rows only, across every phase of the kept rows
-/// (`Analyzer::next_repeats_last`). (On a texture that is the same on every
+/// rows only, on marked and unmarked block rows alike
+/// (`nc_analysis::row_marks`). (On a texture that is the same on every
 /// row, a band moving inside one 8-line block row keeps every block's sum
-/// and spread, and the kept rows see it only when they cover that block
-/// row: AV1 Medium held 5 of 16 such inputs. Content constant down a block
-/// is the pathological case the repeat test accepts.)
+/// and spread, and the row marks see it only where that block row is a
+/// marked one. Content constant down a block is the pathological case the
+/// repeat test accepts.)
 fn banded_input(index: usize) -> Picture {
     const BAND_ROWS: usize = 4;
     const BRIGHTER: u8 = 16;
@@ -220,12 +220,26 @@ fn banded_input(index: usize) -> Picture {
 /// analysis reads the frame by fetch rather than from its own copy).
 fn held_of<B: CodecBackend>(
     codec: Codec,
+    setup: (u8, bool),
+    input: impl Fn(usize) -> Picture,
+    raw: bool,
+) -> usize {
+    held_with::<B>(codec, setup, &[], input, raw)
+}
+
+/// [`held_of`] with the parameter overrides `extra` as well.
+fn held_with<B: CodecBackend>(
+    codec: Codec,
     (layers, recon_reference): (u8, bool),
+    extra: &[(&str, f32)],
     input: impl Fn(usize) -> Picture,
     raw: bool,
 ) -> usize {
     const INPUTS: usize = 16;
     let mut params = ParamOverrides::default();
+    for &(name, value) in extra {
+        params.set(name, value);
+    }
     params.set("layers.count", f32::from(layers));
     params.set("layers.adaptive", 0.0);
     params.set(
@@ -278,7 +292,14 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
     let alternating = |index| permuted_input(index, true);
     let repeated = |index| permuted_input(index, false);
     for raw in [false, true] {
-        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+        for setup in [
+            (1, true),
+            (2, true),
+            (3, true),
+            (1, false),
+            (2, false),
+            (3, false),
+        ] {
             assert_eq!(
                 held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, alternating, raw),
                 0,
@@ -306,11 +327,18 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
 }
 
 /// Inputs that change only in a band a few rows tall are never held,
-/// wherever the band lies against the kept rows the repeat test reads.
+/// wherever the band lies against the marked rows the repeat test reads.
 #[test]
 fn a_few_changed_rows_are_never_held() {
     for raw in [false, true] {
-        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+        for setup in [
+            (1, true),
+            (2, true),
+            (3, true),
+            (1, false),
+            (2, false),
+            (3, false),
+        ] {
             assert_eq!(
                 held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, banded_input, raw),
                 0,
@@ -323,6 +351,30 @@ fn a_few_changed_rows_are_never_held() {
                 0,
                 "H.264 {setup:?} raw {raw}"
             );
+        }
+    }
+}
+
+/// Frames analysed without search levels (their HME seeds reused: the
+/// upper-layer frames, or every frame nothing references) are held and
+/// refused like any other, against the reconstruction and the source: the
+/// repeat test reads block statistics and row marks, which every
+/// pre-analysis measures, never a level or a kept input.
+#[test]
+fn frames_reusing_hme_seeds_hold_repeats_and_refuse_permutations() {
+    const HELD_REPEATS: usize = 14;
+    let seeded = [
+        ("analysis.hme_from_seed", 1.0),
+        ("nonbase.analysis.hme_from_seed", 1.0),
+    ];
+    for raw in [false, true] {
+        for setup in [(2, true), (3, true), (2, false), (3, false)] {
+            let held = |alternating| {
+                let input = |index| permuted_input(index, alternating);
+                held_with::<nc_av1::Av1Backend>(Codec::Av1, setup, &seeded, input, raw)
+            };
+            assert_eq!(held(true), 0, "{setup:?} raw {raw}");
+            assert_eq!(held(false), HELD_REPEATS, "{setup:?} raw {raw} repeats");
         }
     }
 }

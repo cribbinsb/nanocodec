@@ -4,7 +4,6 @@
 use crate::backend::{CodecBackend, FrameType};
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
-use crate::hold::LastCoded;
 use crate::rate_control::RateController;
 use crate::spatial::{
     EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
@@ -112,15 +111,7 @@ impl<B: CodecBackend> Encoder<B> {
         let referenced = analyzer.references_last(link);
         let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
-            (Some(next), Some(last)) => hold.repeats(
-                next,
-                LastCoded {
-                    pre: &last.pre,
-                    referenced,
-                    same_source: &|| analyzer.next_repeats_last(),
-                },
-                steps,
-            ),
+            (Some(next), Some(last)) => hold.repeats(next, (&last.pre, referenced), steps),
             _ => false,
         };
         // A held repeat may be coded as a refinement (`hold.rs`,

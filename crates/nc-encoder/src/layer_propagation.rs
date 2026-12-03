@@ -175,6 +175,16 @@ impl LayerPropagation {
         })
     }
 
+    /// Whether a frame of `period` belongs to a period: only such an inter
+    /// frame's motion is read ([`Self::plan`]).
+    pub fn reads_motion(&self, period: Period) -> bool {
+        match period {
+            Period::Layered => true,
+            Period::Cadence => self.flat,
+            Period::None => false,
+        }
+    }
+
     /// The current frame's offsets, if it has any.
     pub fn offsets(&self) -> Option<&[f64]> {
         (!self.offsets.is_empty()).then_some(self.offsets.as_slice())
@@ -195,11 +205,7 @@ impl LayerPropagation {
             .motion
             .filter(|m| m.fine.cols() == cols && m.fine.cells().len() == intra.len())
             .filter(|_| !frame.key);
-        let periodic = match frame.period {
-            Period::Layered => true,
-            Period::Cadence => self.flat,
-            Period::None => false,
-        };
+        let periodic = self.reads_motion(frame.period);
         let restart = frame.key || !periodic || motion.is_none() || cols != self.cols;
         if restart {
             // A key, a flat frame or a new geometry: this frame starts a

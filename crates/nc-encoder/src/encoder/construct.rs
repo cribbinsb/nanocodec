@@ -230,13 +230,10 @@ impl<B: CodecBackend> Encoder<B> {
             repeating: false,
             early_static: super::static_skip::EarlyStatic::default(),
             packet_loss_rate: None,
-            recon: super::recon_analysis::ReconSettings::new(&AnalysisParams::from_overrides(
-                &config.params,
-            )),
+            analysis_rows: AnalysisParams::from_overrides(&config.params).stat_rows(),
             disposable_feed_statistics: ChromaParams::from_overrides(&config.params)
                 .feedback_disposable
                 >= 0.5,
-            reference_errors: super::recon_analysis::ReferenceErrors::new(layer.analyzer.as_ref()),
             config,
             backend,
             layer,
@@ -728,9 +725,9 @@ pub(super) fn source_analyzer(
             .set_reference_source(analysis.reference_source())
             .ok()?;
     }
-    // Frame hold confirms a repeat on the kept rows of the input before
-    // (`hold.rs`, "Decision"; `Analyzer::next_repeats_last`).
-    analyzer.set_repeat_test(crate::hold::holds_frames(config));
+    // Frame hold confirms a repeat on the marks of the luma rows
+    // (`hold.rs`, "Decision").
+    analyzer.set_row_marks(crate::hold::holds_frames(config));
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_frame_sample(analysis.frame_sample());

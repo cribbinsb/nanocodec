@@ -12,15 +12,17 @@
 //! source frame in pre-analysis and motion search, so every SAD and vector
 //! is measured on what the encoder predicts from (a low-delay, single
 //! threaded encoder has it before the next frame is analysed). The analyzer
-//! then keeps no source ring: only the input being analysed and the one
-//! before it, whose luma gives the source's own frame-to-frame change
-//! ([`PreAnalysis::source_change`]), which the sensor-noise estimates need
-//! (a reconstruction's difference also holds the coding error). The
-//! reconstruction's pyramid is built once per refreshed slot.
+//! then keeps no source ring and no input pixels: of each coded frame's
+//! source only the half level stays, in the frame's reference slots
+//! (`ReconLevels`). Every frame's pre-analysis fills that level from its
+//! input, and measures the scene's own change against the level in its
+//! reference's slot ([`PreAnalysis::scene_sads`], `scene_change.rs`): the
+//! static flags, the noise estimates and the frame-level readers need a
+//! change without the coding error a reconstruction's difference holds.
 
 use core::ops::Range;
 
-use nc_common::{Picture, PlaneIndex, Result, SourceFetch};
+use nc_common::{Picture, Plane, PlaneIndex, Result, SourceFetch};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 
@@ -28,18 +30,19 @@ use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{AggregatedField, BLOCK, SB, SearchConfig, SeedField};
-pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
+pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks, SceneRow};
 use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::{Downsample, Pyramid};
-use crate::reference_error::ReferenceError;
 use crate::row_sample::RowSample;
-use crate::source_change::SourceChangeRows;
+use crate::scene_probe::{self, Probing, SceneProbe};
+use crate::source_match::{PhaseLevels, SceneMatching};
 use crate::still::{StillConfig, StillMap, StillTracker};
 
 mod frame_motion;
 mod pre_rows;
+mod scene_matches;
 #[cfg(test)]
 mod tests;
 use frame_motion::search_frame_motion;
@@ -56,9 +59,9 @@ const LUMA_BORDER: usize = SB;
 /// default, made the border extension write ~0.5 MB more per 720p frame.)
 const CHROMA_BORDER: usize = 8;
 
-/// Source frames kept when matching against the reconstruction: the input
-/// being analysed and the one before (its source change,
-/// [`PreAnalysis::source_change`]).
+/// Frame buffers kept when matching against the reconstruction: the one the
+/// next input is written into and the last analysed frame's, which the
+/// encoder reads while it codes ([`Analyzer::frame`]).
 const INPUT_FRAMES: usize = 2;
 
 /// What each frame is matched against.
@@ -150,6 +153,10 @@ pub struct FrameAnalysis {
     /// without a reference). A consumer reusing them as measurements of its
     /// own prediction checks that it predicts from this slot's picture.
     pub reconstruction_slot: Option<usize>,
+    /// The scene's change at the half level with its quarters, for the
+    /// label dump ([`Analyzer::set_scene_probe`]); `None` otherwise, and
+    /// where either level is missing.
+    pub scene_probe: Option<SceneProbe>,
 }
 
 /// One retained source frame: full-resolution picture and its pyramid.
@@ -188,9 +195,13 @@ struct ReconLevels {
     /// The analysed frame (its serial) whose reconstruction each pyramid
     /// stands for.
     frames: Vec<u64>,
-    /// That reconstruction's measured coding error, where the encoder
-    /// gave one ([`Analyzer::reconstruction_refreshed_with`]).
-    errors: Vec<Option<ReferenceError>>,
+    /// Whether each pyramid's half level was made from the INPUT of the
+    /// frame it stands for (the coded frame's own level, swapped in at its
+    /// refresh), not from its reconstruction (after a resize, whose slots
+    /// are built again from the resampled reconstructions,
+    /// [`ReconLevels::ensure_built`]): only then may a reader take it for
+    /// the reference's source ([`ReconLevels::source_half_of`]).
+    source_half: Vec<bool>,
 }
 
 impl ReconLevels {
@@ -204,7 +215,7 @@ impl ReconLevels {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             frames: vec![0; pyramids.len()],
-            errors: vec![None; pyramids.len()],
+            source_half: vec![false; pyramids.len()],
             pyramids,
             slots: [None; MAX_REFERENCE_SLOTS],
         })
@@ -220,6 +231,7 @@ impl ReconLevels {
             .find(|i| !self.slots.contains(&Some(*i)))
             .expect("one pyramid more than slots, so one is always free");
         self.pyramids[index].invalidate();
+        self.source_half[index] = false;
         self.frames[index] = frame;
         // Slots past the ones in use are never read (a key's mask names
         // them all).
@@ -237,9 +249,11 @@ impl ReconLevels {
         self.slots[slot].map(|i| self.frames[i])
     }
 
-    /// The measured coding error of `slot`'s reconstruction, if any.
-    fn error_of(&self, slot: usize) -> Option<&ReferenceError> {
-        self.slots[slot].and_then(|i| self.errors[i].as_ref())
+    /// The half level of the source of the frame `slot` holds, where the
+    /// slot's level was made from that frame's input.
+    fn source_half_of(&self, slot: usize) -> Option<&Plane> {
+        let index = self.slots[slot]?;
+        self.source_half[index].then(|| self.pyramids[index].half())
     }
 
     /// Build the levels of `slot`'s reconstruction `picture` (its visible
@@ -288,17 +302,6 @@ pub struct Analyzer {
     slots_kept: usize,
     /// Frames analysed so far: the serial of the most recent one.
     serial: u64,
-    /// Against the reconstruction: the source's own change between inputs.
-    source_change: Option<SourceChangeRows>,
-    /// Inputs written so far ([`Analyzer::next_frame_mut`]): the number of
-    /// the one being analysed.
-    inputs: u64,
-    /// Against the reconstruction: the reference's expected coding error,
-    /// SAD per pixel ([`Analyzer::set_reference_error`]).
-    reference_error: f32,
-    /// Against the reconstruction: the least static limit, as SAD per pixel
-    /// ([`Analyzer::set_static_floor`]).
-    static_floor: f32,
     /// The frame the next input is written into; no slot holds it.
     next: usize,
     /// The most recently analysed frame.
@@ -315,9 +318,14 @@ pub struct Analyzer {
     frame_sample: RowSample,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
-    /// Frame hold's repeat test ([`Analyzer::set_repeat_test`]): the source
-    /// change's kept rows are kept on the source path too.
-    repeat_test: bool,
+    /// Whether to measure [`FrameAnalysis::scene_probe`] (label dumps only).
+    scene_probe: Probing,
+    /// [`Analyzer::set_scene_matches`].
+    scene_matches: SceneMatching,
+    /// The scene matches' scratch (`source_match.rs`).
+    phase_levels: PhaseLevels,
+    /// Whether pre-analysis marks its luma rows ([`Analyzer::set_row_marks`]).
+    row_marks: bool,
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
@@ -368,10 +376,8 @@ impl Analyzer {
             recon: None,
             slots_kept: slots,
             serial: 0,
-            static_floor: 0.0,
-            source_change: None,
-            inputs: 0,
-            reference_error: 0.0,
+            scene_matches: SceneMatching::Off,
+            phase_levels: PhaseLevels::default(),
             next: 0,
             current: 0,
             last: None,
@@ -385,7 +391,8 @@ impl Analyzer {
             stat_rows: preanalysis::StatRows::All,
             frame_sample: RowSample::ALL,
             detect_repeats: false,
-            repeat_test: false,
+            scene_probe: Probing::Off,
+            row_marks: false,
             external_hme_seeded: false,
             pending: None,
         })
@@ -396,9 +403,12 @@ impl Analyzer {
     /// reference slot (and the most recent frame) is resampled to the new
     /// size (`nc_dsp::resample`, once per switch) and its levels rebuilt, so
     /// the next frame searches against it as usual. The previous frame's
-    /// vectors no longer seed the search, and the stillness history and
-    /// the source-change measurement restart; the noise estimate carries
-    /// over.
+    /// vectors no longer seed the search, and the stillness history
+    /// restarts; the noise estimate carries over. Against the
+    /// reconstruction no slot holds its source's half level at the new size,
+    /// so the next frame measures no scene change
+    /// ([`PreAnalysis::scene_sads`]: none of its blocks is static); its own
+    /// level, filled from its input, serves the frames after it.
     ///
     /// # Errors
     ///
@@ -437,11 +447,6 @@ impl Analyzer {
         if let Some(last) = self.last.as_mut() {
             last.motion = None;
         }
-        // The source-change rows and SADs are laid out on the old grid:
-        // another shape of the same area (128x256 and 256x128) would read
-        // them at the wrong places, and the kept rows have the old width.
-        // Measuring restarts, warm-up included.
-        self.source_change = None;
         self.still = StillTracker::new(
             width.div_ceil(preanalysis::BLOCK),
             height.div_ceil(preanalysis::BLOCK),
@@ -451,7 +456,7 @@ impl Analyzer {
 
     /// Match against `source` from the next frame on (default
     /// [`ReferenceSource::Source`]). Against the reconstruction the source
-    /// ring shrinks to the input being analysed and the one before; the
+    /// ring shrinks to the input being analysed and the last analysed one; the
     /// encoder then passes its reference pictures with each frame
     /// ([`Analyzer::analyze_written_against`]) and reports each coded
     /// frame's refreshes ([`Analyzer::reconstruction_refreshed`]).
@@ -489,33 +494,6 @@ impl Analyzer {
         Ok(())
     }
 
-    /// Against the reconstruction, count a block static while its change
-    /// is under `per_pixel` SAD per pixel even where the noise estimate
-    /// asks for less (`preanalysis::noise_with_static_floor`); the encoder
-    /// sets it from its quantizer step. Ignored against the source.
-    pub fn set_static_floor(&mut self, per_pixel: f32) {
-        self.static_floor = per_pixel;
-    }
-
-    /// Against the reconstruction, the coding error a reference is expected
-    /// to carry, SAD per pixel: the per-block readers that were fitted on
-    /// source matches (first-key refinement, base MC concentration,
-    /// persistence) read the motion against the reconstruction with this
-    /// taken out ([`MotionAnalysis::scene_blocks`]). The
-    /// encoder sets it from its quantizer step. Ignored against the source.
-    pub fn set_reference_error(&mut self, per_pixel: f32) {
-        self.reference_error = per_pixel;
-    }
-
-    /// [`MotionAnalysis::reference_error`] of the next frame's motion.
-    fn motion_reference_error(&self) -> f32 {
-        if self.recon.is_some() {
-            self.reference_error
-        } else {
-            0.0
-        }
-    }
-
     /// Which rows pre-analysis' statistics read ([`Analyzer::set_sampling`]).
     #[must_use]
     pub fn stat_rows(&self) -> preanalysis::StatRows {
@@ -537,60 +515,24 @@ impl Analyzer {
     /// scene cut's included). Nothing to do against the source, whose slots
     /// follow each frame's [`FrameLink`].
     pub fn reconstruction_refreshed(&mut self, refresh: SlotMask) {
-        self.reconstruction_refreshed_with(refresh, None);
-    }
-
-    /// [`Analyzer::reconstruction_refreshed`] with the reconstruction's
-    /// measured coding error (`reference_error.rs`), which follows it into
-    /// the slots. Returns a grid no slot's reconstruction needs any more
-    /// (the one replaced, or `error` itself where nothing was refreshed or
-    /// it does not fit the picture), for the encoder to measure the next
-    /// into.
-    pub fn reconstruction_refreshed_with(
-        &mut self,
-        refresh: SlotMask,
-        error: Option<ReferenceError>,
-    ) -> Option<ReferenceError> {
         let serial = self.serial;
-        let picture = &self.frames[self.current].picture;
-        let size = (picture.width(), picture.height());
         let Some(recon) = self.recon.as_mut() else {
-            return error;
+            return;
         };
-        // The coded frame's own levels, built from its input in its
-        // pre-analysis pass, become the slot's coarse levels: no pass reads
-        // the reconstruction to build them. Levels the frame did not build
-        // are built from the reconstruction if a search needs them.
+        // The coded frame's own half level, filled from its input in its
+        // pre-analysis pass, becomes the slot's: no pass reads the
+        // reconstruction to build it, and the frames predicted from the
+        // slot measure the scene's change against it. A quarter level the
+        // frame did not build is made from that half level if a search
+        // needs it.
         let Some(index) = recon.refresh(refresh, serial) else {
-            return error;
+            return;
         };
         std::mem::swap(
             &mut recon.pyramids[index],
             &mut self.frames[self.current].pyramid,
         );
-        let (fitting, spare) = match error {
-            Some(error) if error.fits(size.0, size.1) => (Some(error), None),
-            other => (None, other),
-        };
-        recon.errors[index] = fitting;
-        // The reconstructions no slot holds any more give up their grids.
-        let slots = recon.slots;
-        let freed = recon
-            .errors
-            .iter_mut()
-            .enumerate()
-            .filter(|(i, _)| !slots.contains(&Some(*i)))
-            .filter_map(|(_, error)| error.take())
-            .last();
-        freed.or(spare)
-    }
-
-    /// The measured coding error of the reconstruction in `slot`
-    /// (`reference_error.rs`): `None` against the source, before the slot is
-    /// refreshed, and where the encoder measured none.
-    #[must_use]
-    pub fn reference_error(&self, slot: usize) -> Option<&ReferenceError> {
-        self.recon.as_ref().and_then(|recon| recon.error_of(slot))
+        recon.source_half[index] = recon.pyramids[index].holds_half();
     }
 
     /// Set how much the motion search does (default: SVT M12's search).
@@ -626,53 +568,33 @@ impl Analyzer {
         self.still_config = config;
     }
 
+    /// Whether to measure [`FrameAnalysis::scene_probe`] (off by default:
+    /// only a label dump reads it, and it is a scalar pass over two levels).
+    pub fn set_scene_probe(&mut self, measure: bool) {
+        self.scene_probe = if measure {
+            Probing::Measured
+        } else {
+            Probing::Off
+        };
+    }
+
     /// Whether to detect repeated input frames ([`FrameAnalysis::repeat`];
     /// off by default: only the temporal-layer gate reads it).
     pub fn set_repeat_detection(&mut self, detect: bool) {
         self.detect_repeats = detect;
     }
 
-    /// Enable [`Analyzer::next_repeats_last`] (frame hold's exact repeat
-    /// test). Against the reconstruction the kept rows it reads exist
-    /// anyway (the source change); against the source they are kept for it
-    /// alone, and read by nothing else.
-    pub fn set_repeat_test(&mut self, enabled: bool) {
-        self.repeat_test = enabled;
+    /// Whether pre-analysis marks the luma of its marked block rows
+    /// ([`PreAnalysis::row_marks`]; off by default: only frame hold's exact
+    /// repeat test reads them, on either analysis path).
+    pub fn set_row_marks(&mut self, enabled: bool) {
+        self.row_marks = enabled;
     }
 
     /// Source frames kept when matching against the source: one per slot
     /// and the one being written.
     fn source_ring_len(&self) -> usize {
         self.slots_kept + 1
-    }
-
-    /// Whether the pre-analysed next input repeats the input before it on
-    /// the kept rows: frame hold's exact test behind its block statistics,
-    /// which a permutation within a block keeps.
-    ///
-    /// The test reads the source change's kept rows ([`SourceChangeRows`]):
-    /// one 8-line block row in every four, its phase stepping by one each
-    /// input, compared with the same rows of the input before (like for
-    /// like: the rows the previous input kept are the rows this one
-    /// measures). A repeat needs every block of those rows equal (SAD 0),
-    /// luma only. It cannot see a change confined to the 24 lines between
-    /// kept rows that also keeps every 8x8 block's sum and spread (the
-    /// statistics test against the last coded frame sees any other change):
-    /// such content is taken as pathological (owner, 2026-12-02). Stepping
-    /// the phase does not bound that to one held frame: each input is
-    /// compared with the input before it, so a change that stays is never
-    /// seen by the later inputs either; one that keeps changing (an
-    /// alternating pattern) is seen within `PERIOD` inputs. False without a
-    /// measurement of this input (its first frame, a new grid) and unless
-    /// [`Analyzer::set_repeat_test`] enabled it.
-    #[must_use]
-    pub fn next_repeats_last(&self) -> bool {
-        self.repeat_test
-            && self.last.is_some()
-            && self
-                .source_change
-                .as_ref()
-                .is_some_and(|rows| rows.repeats_input(self.inputs))
     }
 
     /// Whether normal inter frames receive external HME centres
@@ -749,7 +671,6 @@ impl Analyzer {
     /// this call instead.
     pub fn begin_input(&mut self) {
         self.pending = None;
-        self.inputs += 1;
         self.frames[self.next].pyramid.invalidate();
     }
 
@@ -757,9 +678,10 @@ impl Analyzer {
     /// names, before the rest of its analysis (frame hold decides from it
     /// whether to analyse and code the frame at all; [`Analyzer::next_pre`]).
     /// The frame's analysis against the same reference reuses it, so this
-    /// costs nothing extra. It also fills the frame's half-resolution level
-    /// unless the current search settings reuse HME seeds for `link`, so
-    /// set the frame's search settings first.
+    /// costs nothing extra. It also fills the frame's half-resolution level:
+    /// always against the reconstruction (the scene's change is measured on
+    /// it), against the source unless the current search settings reuse HME
+    /// seeds for `link`, so set the frame's search settings first.
     pub fn pre_analyze_next(&mut self, link: FrameLink) {
         self.pre_analyze_next_against(link, &NO_REFERENCE_PICTURES);
     }
@@ -777,9 +699,7 @@ impl Analyzer {
     /// just measured, and the pass stops where it returns `false`. The
     /// frame's analysis then measures the rest (its search right behind it).
     /// Returns whether every row was measured with `keep_going` true; only
-    /// then is [`Analyzer::next_pre`] the frame's. Against the
-    /// reconstruction every row is measured (the pass keeps rows of the
-    /// input for the next frame), though the answer is the same.
+    /// then is [`Analyzer::next_pre`] the frame's.
     pub fn pre_analyze_next_while(
         &mut self,
         link: FrameLink,
@@ -812,14 +732,8 @@ impl Analyzer {
         let builds_pyramid = !(self.reuses_hme_seeds(link) || self.external_hme_seeded);
         let source_noise = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let slot = link.reference.slot;
-        let mut run = self.start_pre(
-            builds_pyramid,
-            (source_noise, link.reference.distance),
-            cur.is_some(),
-            &mut NoTimer,
-        );
+        let mut run = self.start_pre(builds_pyramid, source_noise, cur.is_some(), &mut NoTimer);
         let rows = run.pass.rows();
-        let stops = self.recon.is_none();
         let mut kept = true;
         let retain_copy = self.retains_input(link);
         while run.pass.done() < rows {
@@ -838,7 +752,7 @@ impl Analyzer {
                     self.last.as_ref().map(|l| &l.pre),
                     before..run.pass.done(),
                 );
-            if !kept && stops {
+            if !kept {
                 self.pending = Some(PendingPre {
                     reference_slot: slot,
                     state: PreState::Measuring(Box::new(run)),
@@ -846,10 +760,10 @@ impl Analyzer {
                 return false;
             }
         }
-        let pre = self.finish_pre(cur, run, self.retains_input(link));
+        let pre = self.finish_pre(run, self.retains_input(link));
         self.pending = Some(PendingPre {
             reference_slot: slot,
-            state: PreState::Done(pre),
+            state: PreState::Done(Box::new(pre)),
         });
         kept
     }
@@ -871,7 +785,7 @@ impl Analyzer {
     /// it) the search is left to the caller (`motion` holds no fields).
     fn next_frame_pre(
         &mut self,
-        mut cur: Option<&mut SourceFetch<'_>>,
+        cur: Option<&mut SourceFetch<'_>>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
         skip_pyramid: bool,
@@ -885,37 +799,24 @@ impl Analyzer {
                 reference_slot,
                 state,
             }) if reference_slot == slot => match state {
-                PreState::Done(pre) => return pre,
+                PreState::Done(pre) => return *pre,
                 PreState::Measuring(run) => *run,
             },
-            _ => self.start_pre(
-                !skip_pyramid,
-                (source_noise, link.reference.distance),
-                cur.is_some(),
-                timer,
-            ),
+            _ => self.start_pre(!skip_pyramid, source_noise, cur.is_some(), timer),
         };
         let retain_copy = self.retains_input(link);
         let rows = run.pass.rows();
         let motion = motion.filter(|_| run.half);
         timed(timer, Stage::PreAnalysis, || {
-            self.measure_pre(
-                cur.as_deref_mut(),
-                retain_copy,
-                &mut run,
-                (slot, refs),
-                rows,
-                motion,
-            );
+            self.measure_pre(cur, retain_copy, &mut run, (slot, refs), rows, motion);
         });
-        self.finish_pre(cur, run, self.retains_input(link))
+        self.finish_pre(run, self.retains_input(link))
     }
 
     /// Whether the input of a frame analysed for `link` and read from the
     /// caller's frame is copied into the analyzer's own buffer (with its
     /// border): when later frames search against it (a reference, matching
-    /// against the source). Otherwise only the source change's kept rows are
-    /// kept.
+    /// against the source). Otherwise nothing of its pixels is kept.
     #[must_use]
     pub fn retains_input(&self, link: FrameLink) -> bool {
         self.recon.is_none() && !link.refresh.is_empty()
@@ -989,7 +890,7 @@ impl Analyzer {
 
     /// Against the source, the frame the next input is written into: one no
     /// slot holds, other than the most recently analysed one while a free
-    /// frame is left ([`Analyzer::set_last_input_kept`] keeps one).
+    /// frame is left.
     fn free_frame(&self) -> usize {
         let free = |i: &usize| !self.slots.contains(&Some(*i));
         (0..self.frames.len())
@@ -1215,10 +1116,8 @@ impl Analyzer {
             "reference slot {} not kept",
             link.reference.slot
         );
-        let size = {
-            let pic = &self.frames[self.next].picture;
-            (pic.width(), pic.height())
-        };
+        let next = &self.frames[self.next].picture;
+        let size = (next.width(), next.height());
         let (sb_cols, sb_rows) = (size.0.div_ceil(SB), size.1.div_ceil(SB));
         let external_hme = external_hme.filter(|g| g.cols() >= sb_cols && g.rows() >= sb_rows);
         let seeded = self.reuses_hme_seeds(link) || external_hme.is_some();
@@ -1255,14 +1154,15 @@ impl Analyzer {
                 .map(|(i, picture)| (picture, &recon.pyramids[i])),
             None => self.slots[slot].map(|i| (&self.frames[i].picture, &self.frames[i].pyramid)),
         };
+        let has_reference = prev.is_some();
         let repeat = self.repeat_of(&pre, last.as_ref());
+        let scene_probe = self.probe_scene(index, link.reference, &pre, noise_hint);
         let searched = row_motion.and_then(|r| r.fields);
-        let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
-            let dsp = &self.dsp;
+        let mut motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
             let fields = searched.unwrap_or_else(|| {
                 search_frame_motion(
-                    dsp,
-                    cur_fetch,
+                    &self.dsp,
+                    cur_fetch.as_deref_mut(),
                     (size, cur),
                     (prev, prev_levels),
                     &pre,
@@ -1287,17 +1187,18 @@ impl Analyzer {
                 aggregated: fields.aggregated,
                 global,
                 sample: self.frame_sample,
-                reference_error: self.motion_reference_error(),
+                scene_matches: None,
             }
         });
+        self.measure_scene_matches(motion.as_mut(), &pre, (index, slot), cur_fetch, timer);
         let noise_sigma = frame_noise(
             noise_hint,
             &pre,
             motion.as_ref().filter(|_| link.reference.distance == 1),
-            (prev.is_some(), self.recon.is_some()),
+            (has_reference, self.recon.is_some()),
         );
-        let still = self.still.update(&pre, self.still_config, noise_sigma);
-        let reconstruction_slot = (self.recon.is_some() && prev.is_some()).then_some(slot);
+        let still = self.still.update(&pre, self.still_config);
+        let reconstruction_slot = (self.recon.is_some() && has_reference).then_some(slot);
         self.advance(index, link.refresh);
         self.last_distance = link.reference.distance;
         self.last.insert(FrameAnalysis {
@@ -1307,6 +1208,41 @@ impl Analyzer {
             still,
             repeat,
             reconstruction_slot,
+            scene_probe,
+        })
+    }
+
+    /// [`FrameAnalysis::scene_probe`] of frame `index` against the source
+    /// of the frame `link` names, at source noise `noise_sigma`:
+    /// `None` unless asked for and both hold a half level made from their
+    /// input.
+    fn probe_scene(
+        &self,
+        index: usize,
+        link: link::ReferenceLink,
+        pre: &PreAnalysis,
+        noise_sigma: f32,
+    ) -> Option<SceneProbe> {
+        if self.scene_probe == Probing::Off {
+            return None;
+        }
+        let slot = link.slot;
+        let current = &self.frames[index].pyramid;
+        let reference = if let Some(recon) = self.recon.as_ref() {
+            recon.source_half_of(slot)?
+        } else {
+            let levels = &self.frames[self.slots[slot]?].pyramid;
+            levels.holds_half().then(|| levels.half())?
+        };
+        current.holds_half().then(|| SceneProbe {
+            cells: scene_probe::measure(
+                current.half(),
+                reference,
+                pre.blocks.cols(),
+                pre.blocks.rows(),
+            ),
+            block_limit: preanalysis::static_block_limit(noise_sigma),
+            reference_distance: link.distance,
         })
     }
 }
@@ -1426,56 +1362,42 @@ impl<'a> TemporalSeeds<'a> {
 /// updates it; a first frame (no reference) starts it.
 ///
 /// Against the reconstruction (`against_recon`) a best match also holds
-/// the reference's coding error, and the source's change at the zero vector
+/// the reference's coding error, and the scene's change at the zero vector
 /// also holds the scene's motion, so the measurement is the smaller of the
-/// two over this frame's freshly measured source-change rows
-/// ([`MotionAnalysis::frame_sample_blocks`]): on a still block the source
-/// change is the noise alone, on a moving one the match takes the motion
-/// out. The zero-vector change alone read a moving camera's motion as noise
-/// (HEVC medium, 2026-12-02, mean sigma against the source and with it:
+/// two ([`MotionAnalysis::scene_rows`]): on a still block the scene change
+/// is the noise alone, on a moving one the match takes the motion out. The
+/// zero-vector change alone read a moving camera's motion as noise (HEVC
+/// medium, 2026-12-02, mean sigma against the source and with it:
 /// `pool_lowlight_bdd100` 0.30 and 0.56, `pool_ducks_take_off` 2.51 and
 /// 3.99), which widened every noise-relative limit (the static share those
-/// clips' QP cadence scales with read 0.40 as 0.44 and 0.07 as 0.17). A
-/// picture too small for its sampled rows to hold the flat blocks the model
-/// needs, or a reference further back, reads every block's last measured
-/// source change, once every row has been measured.
+/// clips' QP cadence scales with read 0.40 as 0.44 and 0.07 as 0.17). Where
+/// the scene's change was not measured (the frame after a resize) the
+/// estimate stays: the best matches alone would read the coding error as
+/// noise.
 fn frame_noise(
     noise_hint: f32,
     pre: &PreAnalysis,
     adjacent_motion: Option<&MotionAnalysis>,
     (has_reference, against_recon): (bool, bool),
 ) -> f32 {
-    let fresh_blocks = pre.sampled.as_ref().map_or(0, |rows| rows.sads.len());
     let scene = adjacent_motion
-        .filter(|_| against_recon && noise::measurable(fresh_blocks))
-        .and_then(|m| m.frame_sample_blocks(pre));
-    if let Some(sample) = scene {
-        let cells = pre.blocks.cells();
-        let (stats, sads): (Vec<_>, Vec<_>) = sample
-            .filter_map(|(cell, block)| Some((*cells.get(cell)?, block.sad)))
-            .unzip();
-        return noise::update_from(noise_hint, &stats, sads);
+        .filter(|_| against_recon)
+        .and_then(|m| m.scene_rows(pre));
+    if let Some(rows) = scene {
+        let flat = rows.map(|row| {
+            let matches = row.matches().map(|block| block.sad);
+            row.stats.iter().map(|b| b.sum_sq_dev).zip(matches)
+        });
+        return noise::update_rows(noise_hint, flat);
     }
-    let complete = pre
-        .source_sads
-        .as_ref()
-        .filter(|_| pre.source_change_complete());
-    match (complete, adjacent_motion, has_reference) {
-        (Some(sads), _, _) => noise::update_from(
-            noise_hint,
-            pre.blocks.cells(),
-            sads.iter().map(|&sad| u32::from(sad)),
-        ),
-        // Against the reconstruction best matches also hold the coding
-        // error: until every row's source change is measured the estimate
-        // stays.
-        (None, Some(m), _) if !against_recon => noise::update(
+    match (adjacent_motion, has_reference) {
+        (Some(m), _) if !against_recon => noise::update(
             noise_hint,
             &pre.sample.slice(&pre.blocks, BLOCK),
             &pre.sample.slice(&m.fine, BLOCK),
         ),
-        (None, _, true) => noise_hint,
-        (None, _, false) => noise::first_frame(&pre.sample.slice(&pre.blocks, BLOCK)),
+        (_, true) => noise_hint,
+        (_, false) => noise::first_frame(&pre.sample.slice(&pre.blocks, BLOCK)),
     }
 }
 

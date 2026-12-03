@@ -404,9 +404,36 @@ fn a_lossless_reconstruction_matches_like_the_source() {
                 &mut nc_analysis::NoTimer,
             )
             .clone();
-        assert_eq!(got.pre.blocks, expected.pre.blocks);
-        assert_eq!(got.still, expected.still);
-        assert_eq!(got.motion, expected.motion);
+        // The same statistics and changes; the static flags are the scene
+        // test's (the level's 4x4 and quarters, no chroma), which agrees
+        // with the full-resolution test on nearly every block.
+        let (ours, theirs) = (got.pre.blocks.cells(), expected.pre.blocks.cells());
+        assert!(ours.iter().zip(theirs).all(|(a, b)| {
+            (a.sum, a.sum_sq_dev, a.sad_prev()) == (b.sum, b.sum_sq_dev, b.sad_prev())
+        }));
+        let agreeing = ours
+            .iter()
+            .zip(theirs)
+            .filter(|(a, b)| a.is_static() == b.is_static());
+        assert!(agreeing.count() * 100 >= ours.len() * 95);
+        // The same search, vectors and reported SADs. The SAD the gates
+        // judged is the scene's own, measured at the half level
+        // (`motion/zero_sads.rs`): near the full-resolution one.
+        assert_eq!(got.motion.is_some(), expected.motion.is_some());
+        if let (Some(ours), Some(theirs)) = (&got.motion, &expected.motion) {
+            assert_eq!(
+                (&ours.fine, &ours.aggregated),
+                (&theirs.fine, &theirs.aggregated)
+            );
+            for (a, b) in ours.sb.cells().iter().zip(theirs.sb.cells()) {
+                assert_eq!(
+                    (a.zz_sad, a.search, a.me_dist),
+                    (b.zz_sad, b.search, b.me_dist)
+                );
+                let ratio = a.gated_per_pixel / b.gated_per_pixel.max(f32::MIN_POSITIVE);
+                assert!((0.5..2.0).contains(&ratio), "{ratio}");
+            }
+        }
         assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
         recon.reconstruction_refreshed(SlotMask::ALL);
         // The encoder's reconstruction: coded 16 samples larger.
@@ -441,11 +468,11 @@ fn reconstruction_slots_follow_key_and_inter_refreshes() {
 }
 
 /// Against the reconstruction, a still source reads no change from its
-/// first measured frame on, though the reference (a poor key) differs: the
-/// rows not yet measured are unknown rather than the coding error, and a
-/// held input or a second pre-analysis of one input keeps its rows fresh.
+/// first frame with a reference on, though that reference (a poor key)
+/// differs: every block's scene change is 0 and every block static, also
+/// for an input held after its pre-analysis and for one pre-analysed twice.
 #[test]
-fn source_change_against_the_reconstruction_is_the_sources_own() {
+fn scene_change_against_the_reconstruction_is_the_sources_own() {
     use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
     let frame = picture(detailed);
     let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
@@ -458,34 +485,28 @@ fn source_change_against_the_reconstruction_is_the_sources_own() {
     analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
     analyzer.reconstruction_refreshed(SlotMask::ALL);
     refs[0] = Some(&poor_key);
-    let fresh = |pre: &nc_analysis::preanalysis::PreAnalysis| {
-        let sampled = pre.sampled.as_ref().expect("rows measured");
-        assert!(sampled.sads.iter().all(|&sad| sad == 0));
-        sampled.phase
+    let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
+        let blocks = pre.blocks.cells();
+        assert!((0..blocks.len()).all(|cell| pre.scene_change(cell) == Some(0)));
+        assert!(
+            blocks
+                .iter()
+                .all(nc_analysis::preanalysis::BlockStats::is_static)
+        );
+        assert_eq!(pre.static_fraction, 1.0);
+        // The reconstruction itself is far from the input.
+        assert!(blocks.iter().any(|b| b.sad_prev() > Some(0)));
     };
-    for frame_number in 1..=6 {
+    for _ in 1..=6 {
         analyzer.write_next(&frame);
         // An input held after its pre-analysis, then pre-analysed again.
         analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
-        let held_phase = fresh(analyzer.next_pre().unwrap());
+        still(analyzer.next_pre().unwrap());
         analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
-        assert_eq!(fresh(analyzer.next_pre().unwrap()), held_phase);
+        still(analyzer.next_pre().unwrap());
         analyzer.write_next(&frame);
-        let pre = analyzer
-            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-            .pre
-            .clone();
-        fresh(&pre);
-        let blocks = pre.blocks.cells().len();
-        let known = (0..blocks).filter(|&c| pre.source_change(c).is_some());
-        assert!(known.clone().all(|c| pre.source_change(c) == Some(0)));
-        // Two inputs a frame: every row is measured from the second frame.
-        if frame_number == 1 {
-            assert!(known.count() < blocks);
-            assert!(pre.blocks.cells().iter().any(|b| b.sad_prev() > Some(0)));
-        } else if frame_number >= 2 {
-            assert_eq!(known.count(), blocks);
-        }
+        let analysis = analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        still(&analysis.pre);
         analyzer.reconstruction_refreshed(SlotMask::NONE);
     }
 }
@@ -532,84 +553,269 @@ fn a_pans_noise_estimate_against_the_reconstruction_is_the_sources() {
     );
 }
 
-/// With its reference's measured coding error, a still source's
-/// zero-vector change against a poor reconstruction reads 0 on every block,
-/// while the SAD against the reference itself is that error; the grid
-/// follows the reconstruction into its slot, and a refresh without one
-/// leaves the SADs as measured.
+/// Rate control's temporal hint (`PreAnalysis::scene_change_sum`) on a
+/// layered stream reads the change against each frame's own reference,
+/// two and four inputs back on the base frames, as against the source: not
+/// one input's change, and not the reconstruction's error.
 #[test]
-fn the_measured_reference_error_is_taken_out_of_a_still_blocks_change() {
-    use nc_analysis::reference_error::ReferenceError;
-    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
-    let frame = picture(detailed);
-    let poor = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
-    let dsp = Dsp::new();
-    let (cols, rows) = (WIDTH.div_ceil(8), HEIGHT.div_ceil(8));
-    let mut error = ReferenceError::new(WIDTH, HEIGHT);
-    for row in 0..HEIGHT / 8 {
-        error.measure(
-            &dsp,
-            nc_analysis::preanalysis::StatRows::All,
-            (&block_row(&frame, row), &block_row(&poor, row)),
-            row,
-        );
-    }
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer
+fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
+    use nc_analysis::{NoTimer, ReferenceSource};
+    let grain = |i: u32, x: f64, y: f64| noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i));
+    let scene = |i: u32, x: f64, y: f64| {
+        smooth(x + 3.0 * f64::from(i), y - 2.0 * f64::from(i)) + grain(i, x, y) % 5.0 - 2.0
+    };
+    let sources: Vec<Picture> = (0..9).map(|i| picture(|x, y| scene(i, x, y))).collect();
+    let coded: Vec<Picture> = (0..9)
+        .map(|i| {
+            let poor = picture(|x, y| scene(i, x, y) + grain(i + 100, x, y) % 13.0 - 6.0);
+            as_reconstruction(&poor, 0)
+        })
+        .collect();
+    let hint = |pre: &nc_analysis::preanalysis::PreAnalysis| {
+        pre.scene_change_sum(|sad| 1.0 + f64::from(sad).sqrt())
+    };
+    let layered = &tagged_structures()[1].1;
+    let mut on_source = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+    let mut on_recon = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+    on_recon
         .set_reference_source(ReferenceSource::Reconstruction)
         .unwrap();
     let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-    analyzer.write_next(&frame);
-    let first = analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
-    assert_eq!(first.pre.corrected_sad(0), None);
-    assert!(analyzer.reference_error(0).is_none());
-    // A grid of another picture size is handed back, not kept.
-    let other = ReferenceError::new(WIDTH + 8, HEIGHT);
-    assert!(
-        analyzer
-            .reconstruction_refreshed_with(SlotMask::NONE, Some(other))
-            .is_some()
-    );
-    assert!(
-        analyzer
-            .reconstruction_refreshed_with(SlotMask::ALL, Some(error.clone()))
-            .is_none()
-    );
-    assert_eq!(analyzer.reference_error(0), Some(&error));
-    refs[0] = Some(&poor);
-    analyzer.write_next(&frame);
-    let pre = analyzer
-        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-        .pre
-        .clone();
-    let whole = |cell: usize| cell % cols < WIDTH / 8 && cell / cols < HEIGHT / 8;
-    assert!((0..cols * rows).any(|cell| pre.reference_sad(cell) > Some(0)));
-    for cell in (0..cols * rows).filter(|&cell| whole(cell)) {
-        assert_eq!(
-            pre.reference_sad(cell).map(u32::from),
-            Some(error.block(cell))
+    let mut far = 0;
+    for (i, &(link, _, _)) in layered.iter().enumerate() {
+        let adjacent = link.reference.distance == 1;
+        let expected = hint(&on_source.analyze_linked(&sources[i], link).pre);
+        on_recon.write_next(&sources[i]);
+        let got = hint(
+            &on_recon
+                .analyze_written_against(link, &refs, &mut NoTimer)
+                .pre,
         );
-        assert_eq!(pre.corrected_sad(cell), Some(0));
+        on_recon.reconstruction_refreshed(link.refresh);
+        for (slot, held) in refs.iter_mut().enumerate().take(2) {
+            if link.refresh.contains(slot) {
+                *held = Some(&coded[i]);
+            }
+        }
+        if i >= 2 {
+            let ratio = got / expected;
+            assert!(
+                (0.85..1.2).contains(&ratio),
+                "frame {i} (distance {}): {got:.0} against the source's {expected:.0}",
+                link.reference.distance
+            );
+            far += usize::from(!adjacent);
+        }
     }
-    // The slot's next reconstruction comes without a grid: the replaced one
-    // is handed back and the change reads as measured.
-    assert_eq!(
-        analyzer.reconstruction_refreshed_with(SlotMask::ALL, None),
-        Some(error)
-    );
-    analyzer.write_next(&frame);
-    let pre = &analyzer
-        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-        .pre;
-    assert!((0..cols * rows).all(|cell| pre.corrected_sad(cell) == pre.reference_sad(cell)));
+    assert!(far >= 3, "base frames checked: {far}");
 }
 
-/// The 8 luma lines of block row `row` of `picture`, over its whole blocks.
-fn block_row(picture: &Picture, row: usize) -> nc_common::PlaneView<'_> {
-    picture
-        .plane(nc_common::PlaneIndex::Y)
-        .region(0, (row * 8) as isize, WIDTH / 8 * 8, 8)
-        .unwrap()
+/// A flat picture of luma `value`.
+fn flat(value: u8) -> Picture {
+    picture(|_, _| f64::from(value))
+}
+
+/// One frame of a tagged structure: its link, the input its reference
+/// slot holds, and whether it is analysed without building its search
+/// levels (its HME seeds reused).
+type TaggedFrame = (nc_analysis::FrameLink, usize, bool);
+
+/// The temporal structures of
+/// [`scene_readers_measure_against_the_source_in_the_reference_slot`], nine
+/// frames each.
+fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
+    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
+    let link = |slot, distance, refresh| FrameLink {
+        reference: ReferenceLink { slot, distance },
+        refresh,
+    };
+    let (none, both) = (SlotMask::NONE, SlotMask::ALL);
+    // (link, the input its reference slot holds, analysed without levels).
+    let flat_chain: Vec<_> = (0..9)
+        .map(|i: usize| (FrameLink::PREVIOUS, i.saturating_sub(1), false))
+        .collect();
+    // L1T3 over two slots, twice, then a base frame two inputs on.
+    let layered = vec![
+        (link(0, 1, both), 0, false),
+        (link(0, 1, none), 0, false),
+        (link(0, 2, SlotMask::only(1)), 0, false),
+        (link(1, 1, none), 2, false),
+        (link(0, 4, SlotMask::only(0)), 0, false),
+        (link(0, 1, none), 4, false),
+        (link(0, 2, SlotMask::only(1)), 4, false),
+        (link(1, 1, none), 6, false),
+        (link(0, 4, SlotMask::only(0)), 4, false),
+    ];
+    // A chain switching to layers and back, with a second slot read late.
+    let switching = vec![
+        (FrameLink::PREVIOUS, 0, false),
+        (FrameLink::PREVIOUS, 0, false),
+        (link(0, 1, SlotMask::only(1)), 1, false),
+        (link(0, 2, none), 1, false),
+        (link(1, 2, SlotMask::only(0)), 2, false),
+        (FrameLink::PREVIOUS, 4, false),
+        (link(1, 4, none), 2, false),
+        (FrameLink::PREVIOUS, 5, false),
+        (FrameLink::PREVIOUS, 7, false),
+    ];
+    // A chain where input 4 is analysed as a disposable frame, its HME
+    // seeds reused (no search levels), and is then coded into the slot
+    // after all (a scene cut coded as a key): its pre-analysis filled its
+    // half level from the input all the same, so it measures its own scene
+    // change and input 5 measures against it.
+    let unbuilt: Vec<_> = (0..9)
+        .map(|i: usize| match i {
+            4 => (link(0, 1, none), 3, true),
+            _ => (FrameLink::PREVIOUS, i.saturating_sub(1), false),
+        })
+        .collect();
+    vec![
+        ("flat", flat_chain),
+        ("layered", layered),
+        ("switching", switching),
+        ("unbuilt", unbuilt),
+    ]
+}
+
+/// The scene readers of every temporal structure measure against the
+/// SOURCE of the frame their reference slot was coded from, never against
+/// a reconstruction or another frame's source. Each input is a flat picture
+/// with its own level (a tag) and each reconstruction is 100 brighter than
+/// its source, so each block's change names the two pictures it was
+/// measured between: `|tag - reference tag|` a level sample; two inputs
+/// share a tag, and only they are still. A frame analysed without building
+/// its search levels is no exception, nor is the frame predicted from it:
+/// every frame's pre-analysis fills its half level from its input.
+#[test]
+fn scene_readers_measure_against_the_source_in_the_reference_slot() {
+    use nc_analysis::preanalysis::static_block_limit;
+    use nc_analysis::pyramid::Downsample;
+    use nc_analysis::scene_change::LevelSad;
+    use nc_analysis::{NoTimer, ReferenceSource, SlotMask};
+    const TAGS: [u8; 9] = [20, 23, 28, 28, 50, 70, 29, 60, 95];
+    let sources: Vec<Picture> = TAGS.iter().map(|&tag| flat(tag)).collect();
+    let coded: Vec<Picture> = TAGS
+        .iter()
+        .map(|&tag| as_reconstruction(&flat(tag + 100), 0))
+        .collect();
+    for (name, structure) in tagged_structures() {
+        let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+        analyzer
+            .set_reference_source(ReferenceSource::Reconstruction)
+            .unwrap();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        let (mut sigma, mut stills) = (0.0, 0);
+        for (i, &(link, reference, without_levels)) in structure.iter().enumerate() {
+            analyzer.set_search_config(SearchConfig {
+                hme_from_seed: without_levels,
+                ..SearchConfig::default()
+            });
+            analyzer.write_next(&sources[i]);
+            let analysis = analyzer.analyze_written_against(link, &refs, &mut NoTimer);
+            let pre = &analysis.pre;
+            if i >= 1 {
+                // 16 level samples a block, on the luma scale.
+                let apart = u32::from(TAGS[i].abs_diff(TAGS[reference]));
+                let scale = LevelSad::new(Downsample::Filtered, static_block_limit(sigma));
+                let expected = scale.luma(16 * apart, 1) as u16;
+                let cells = pre.blocks.cells().len();
+                assert!(
+                    (0..cells).all(|cell| pre.scene_sad(cell) == Some(expected)),
+                    "{name} frame {i}: not against input {reference} ({expected}): {:?}",
+                    pre.scene_sad(0)
+                );
+                // Still exactly when that change is within the limit of the
+                // source's noise (the tags' jumps read as noise here),
+                // whatever the reconstruction between the two looks like:
+                // against it every block would differ by 100 a sample.
+                let still = 16 * apart <= scale.static_limit();
+                let flagged = pre.blocks.cells().iter().filter(|b| b.is_static()).count();
+                assert_eq!(
+                    flagged,
+                    if still { cells } else { 0 },
+                    "{name} frame {i}: static flags not the source's ({expected} at noise {sigma})"
+                );
+                assert_eq!(pre.static_fraction, f32::from(u8::from(still)));
+                stills += usize::from(still);
+            }
+            sigma = analysis.noise_sigma;
+            let refresh = if without_levels {
+                SlotMask::ALL
+            } else {
+                link.refresh
+            };
+            analyzer.reconstruction_refreshed(refresh);
+            for (slot, held) in refs.iter_mut().enumerate().take(2) {
+                if refresh.contains(slot) {
+                    *held = Some(&coded[i]);
+                }
+            }
+        }
+        assert!(stills > 0, "{name}: no still frame checked");
+    }
+}
+
+/// The scene's blocks against the reconstruction
+/// (`MotionAnalysis::scene_blocks`) are the source's own. A still textured
+/// scene whose reference is a poor reconstruction (here displaced, so the
+/// field holds a vector or a residual on every block) reads still with no change; a
+/// scene that moved by an odd vector keeps its vectors, matched exactly.
+/// Without the matches (no reader asked) the field is read as it is.
+#[test]
+fn scene_blocks_against_the_reconstruction_are_the_sources_own() {
+    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    let still = picture(detailed);
+    let pan = picture(|x, y| detailed(x - 3.0, y));
+    let poor_key = as_reconstruction(&pan, 0);
+    let exact_key = as_reconstruction(&still, 0);
+    let analysed = |second: &Picture, key: &Picture, matches: bool| {
+        let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+        analyzer
+            .set_reference_source(ReferenceSource::Reconstruction)
+            .unwrap();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        analyzer.write_next(&still);
+        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        analyzer.reconstruction_refreshed(SlotMask::ALL);
+        refs[0] = Some(key);
+        analyzer.set_scene_matches(matches);
+        analyzer.write_next(second);
+        analyzer
+            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
+            .clone()
+    };
+
+    // Still, against a key that lost its place: the field holds the key's
+    // error, as a vector or as residual.
+    let analysis = analysed(&still, &poor_key, true);
+    let motion = analysis.motion.as_ref().expect("searched");
+    let cells = motion.fine.cells().len();
+    let wrong = |b: &&nc_analysis::motion::MotionBlock| b.mv != Mv::ZERO || b.sad > 0;
+    assert!(motion.fine.cells().iter().filter(wrong).count() * 2 > cells);
+    let scene = motion.scene_blocks(&analysis.pre);
+    assert_eq!(scene.len(), cells);
+    assert!(scene.iter().all(|b| b.mv == Mv::ZERO && b.sad == 0));
+
+    // The fallback: no matches, the field as it is.
+    let analysis = analysed(&still, &poor_key, false);
+    let motion = analysis.motion.as_ref().expect("searched");
+    assert_eq!(motion.scene_matches, None);
+    let scene = motion.scene_blocks(&analysis.pre);
+    assert!(scene.iter().eq(motion.fine.cells().iter().copied()));
+
+    // A pan of 3 against an exact key: every block the search matched
+    // exactly keeps its odd vector and reads no residual on the levels.
+    let analysis = analysed(&pan, &exact_key, true);
+    let motion = analysis.motion.as_ref().expect("searched");
+    let scene = motion.scene_blocks(&analysis.pre);
+    let exact = |b: &nc_analysis::motion::MotionBlock| b.sad == 0 && b.mv.x % 2 != 0;
+    let matched = motion.fine.cells().iter().filter(|b| exact(b)).count();
+    assert!(matched * 2 > cells, "{matched} of {cells} matched exactly");
+    for (block, read) in motion.fine.cells().iter().zip(scene.iter()) {
+        if exact(block) {
+            assert_eq!(read, *block);
+        }
+    }
 }
 
 /// `frame` as the encoder keeps a reconstruction: coded `pad` samples

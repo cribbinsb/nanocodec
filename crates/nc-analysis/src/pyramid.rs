@@ -128,6 +128,13 @@ impl Pyramid {
         self.built == Levels::Both
     }
 
+    /// Whether the half level holds the current frame (the quarter level
+    /// may not yet).
+    #[must_use]
+    pub fn holds_half(&self) -> bool {
+        self.built != Levels::None
+    }
+
     /// The half level, for the caller to fill now from this frame's luma as
     /// [`Self::downsample`] says (pre-analysis does, a strip at a time),
     /// after which it counts as built.

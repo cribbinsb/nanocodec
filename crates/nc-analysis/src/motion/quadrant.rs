@@ -79,7 +79,13 @@ impl SbSearchContext<'_, '_> {
             );
             let inside = x + QUADRANT <= width && y + QUADRANT <= height;
             // Grid SADs are full scale (an even-row grid doubles its sums).
-            let per_pixel = best.0.sad(AT_32 + q) as f32 / (QUADRANT * QUADRANT) as f32;
+            // Against a reconstruction, the quadrant's match as the scene
+            // has it (`scene_match.rs`), where its vector allows.
+            let found = best.block(AT_32 + q);
+            let sad = self
+                .scene_sad_at((x / 2, y / 2), HALF_QUADRANT, found.mv)
+                .unwrap_or(found.sad);
+            let per_pixel = sad as f32 / (QUADRANT * QUADRANT) as f32;
             if !inside || per_pixel < min_sad_per_pixel {
                 continue;
             }

@@ -1,6 +1,7 @@
 //! `--label-dump DIR`: the encoder's decision labels (`nc_encoder::labels`)
 //! as one shard of the nn dataset, a directory of numpy `.npy` columns in
-//! four tables (`frame/`, `sb/`, `node/`, `leaf/`), declared in
+//! four tables (`frame/`, `sb/`, `node/`, `leaf/`; with
+//! `--label-scene-cells` a fifth, `cell/`), declared in
 //! `label_columns.rs` and listed with their types and shapes in
 //! `labels.json`. The layout is `docs/analysis/nn-dataset-schema.md`;
 //! `eval/nceval/nndata` is the only reader, and it checks [`FORMAT_VERSION`].
@@ -38,8 +39,11 @@ pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
     parse_tools(&specs)
 }
 
-/// The tables of the dump (`--label-tables`).
-const TABLES: [&str; 4] = ["frame", "sb", "node", "leaf"];
+/// The tables of the dump (`--label-tables`); `cell` is written only with
+/// `--label-scene-cells`.
+const TABLES: [&str; 5] = ["frame", "sb", "node", "leaf", CELL_TABLE];
+/// The scene cells' table.
+const CELL_TABLE: &str = "cell";
 
 /// `--label-tables LIST`: comma-separated names of [`TABLES`].
 pub fn parse_tables(list: &str) -> Result<Vec<String>, String> {
@@ -172,6 +176,19 @@ fn write_npy(
     fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The dump's optional records, each leaving the stream the preset's own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extras {
+    /// `--label-intra-trials`: price every leaf's intra trial.
+    pub intra_trials: bool,
+    /// `--label-static-trials`: record every inter leaf's static-test
+    /// evidence.
+    pub static_trials: bool,
+    /// `--label-scene-cells`: record every analysis block's scene change at
+    /// the half level, in the `cell` table.
+    pub scene_cells: bool,
+}
+
 /// A shard being gathered, written by [`LabelDump::finish`].
 pub struct LabelDump {
     dir: PathBuf,
@@ -179,17 +196,18 @@ pub struct LabelDump {
     tools: Vec<String>,
     /// `--label-tables`: the tables written (`None`: all).
     tables: Option<Vec<String>>,
+    /// `--label-scene-cells`: the `cell` table is written.
+    scene_cells: bool,
 }
 
 impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
-    /// timed by `clock`, with `--label-intra-trials` every leaf's intra
-    /// trial priced, and with `--label-static-trials` every inter leaf's
-    /// static-test evidence recorded) and gather a shard for `DIR`.
+    /// timed by `clock`, and the `extras` asked for) and gather a shard for
+    /// `DIR`.
     pub fn start<B: CodecBackend>(
         dir: Option<&Path>,
         tools: &[LabelTool],
-        (intra_trials, static_trials, tables): (bool, bool, Option<Vec<String>>),
+        (extras, tables): (Extras, Option<Vec<String>>),
         encoder: &mut Encoder<B>,
     ) -> Result<Option<Self>, String> {
         let Some(dir) = dir else {
@@ -198,14 +216,16 @@ impl LabelDump {
         encoder.enable_labels(LabelConfig {
             clock: clock_ns,
             tools: tools.to_vec(),
-            intra_trials,
-            static_trials,
+            intra_trials: extras.intra_trials,
+            static_trials: extras.static_trials,
+            scene_cells: extras.scene_cells,
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
         Ok(Some(Self {
             dir: dir.to_path_buf(),
             tools: names,
             tables,
+            scene_cells: extras.scene_cells,
         }))
     }
 
@@ -220,8 +240,8 @@ impl LabelDump {
         let codec = format!("{codec:?}").to_lowercase();
         let frames = encoder.take_labels();
         let tools = self.tools.len() + 1;
-        let (mut contexts, mut sb, mut nodes, mut leaves) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut contexts, mut sb, mut nodes, mut leaves, mut cells) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for frame in &frames {
             let place = Place {
                 frame: u32::try_from(frame.context.index).unwrap_or(u32::MAX),
@@ -232,6 +252,7 @@ impl LabelDump {
             sb.extend(frame.superblocks.iter().map(|s| (s, place)));
             nodes.extend(frame.nodes.iter().map(|n| (n, place)));
             leaves.extend(frame.leaves.iter().map(|l| (l, place)));
+            cells.extend(frame.cells.iter().map(|c| (c, place)));
         }
         let wanted = |name: &str| {
             self.tables
@@ -261,6 +282,11 @@ impl LabelDump {
         if wanted("leaf") {
             let columns = write_table(&self.dir.join("leaf"), label_columns::LEAF, &leaves, tools)?;
             tables.push(("leaf", columns));
+        }
+        if self.scene_cells && wanted(CELL_TABLE) {
+            let dir = self.dir.join(CELL_TABLE);
+            let columns = write_table(&dir, label_columns::CELL, &cells, tools)?;
+            tables.push((CELL_TABLE, columns));
         }
         let tables: Vec<String> = tables
             .iter()

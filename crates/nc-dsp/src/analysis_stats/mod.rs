@@ -71,6 +71,14 @@ impl AnalysisBlock {
         self.sad_and_flags & STATIC != 0
     }
 
+    /// This block with its static flag as `is_static` (a later, better
+    /// measurement of its change decides it), everything else unchanged.
+    #[must_use]
+    pub const fn with_static(mut self, is_static: bool) -> Self {
+        self.sad_and_flags = (self.sad_and_flags & !STATIC) | if is_static { STATIC } else { 0 };
+        self
+    }
+
     /// Sum of the block's squared samples. `sum_sq_dev` is
     /// `floor((64 * sum_sq - sum^2) / 64)`, which is `sum_sq - ceil(sum^2 / 64)`
     /// since `64 * sum_sq` is a multiple of 64, so this inverts it exactly.

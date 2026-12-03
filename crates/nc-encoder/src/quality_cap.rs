@@ -180,7 +180,9 @@ impl NoiseFloor {
 /// compressed sources leave clean), it also sees the grain and coding
 /// flicker of textured areas (`static_otw_homes390` 1.7, `lowlight_pp22_004`
 /// 0.9, `static_cam22` 0.1). `None` when too few blocks are still to tell.
-/// `fine` is the 8x8 field's blocks: the whole frame or its sampled rows.
+/// `fine` is the 8x8 field's blocks: the whole frame or its sampled rows,
+/// read by internal iteration (rows of slices chained by `flat_map` then
+/// run as a loop per row).
 pub(crate) fn residual_sigma(fine: impl Iterator<Item = MotionBlock>) -> Option<f64> {
     // The median by counting, in the one pass that reads the blocks: SADs
     // below `COUNTED_SADS` (4 per sample, far above any still block's

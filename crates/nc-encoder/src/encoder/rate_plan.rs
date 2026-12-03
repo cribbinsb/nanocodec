@@ -20,6 +20,10 @@ use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::PlaneView;
 
+/// The last frame without base MC concentration (`rate.base_mc_aq_qp`):
+/// the key and the two frames after it, which refine it.
+pub(super) const BASE_MC_FIRST_FRAME: u64 = 2;
+
 impl<B: CodecBackend> Encoder<B> {
     /// The decided frame's quantizer and rate plan (a repeat frame's own
     /// plan), with the first key's picture shown to rate control and the
@@ -118,15 +122,14 @@ impl<B: CodecBackend> Encoder<B> {
         let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_cadence_depth(depth);
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
-            let adjacent = references.reference.distance == 1;
-            let mut hint = Complexity::from_preanalysis(pre, adjacent);
+            let mut hint = Complexity::from_preanalysis(pre);
             if controller.wants_temporal_noise() {
                 hint.residual_sigma = temporal_noise(motion, pre);
             }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
             if !rc_key
-                && index > 2
+                && index > BASE_MC_FIRST_FRAME
                 && self.forced_quantizer.is_none()
                 && self.layer.base_mc_aq_qp > 0.
                 && cadence_base

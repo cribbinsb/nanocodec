@@ -574,13 +574,9 @@ pub(crate) struct Complexity {
     pub motion: Option<MotionHint>,
 }
 impl Complexity {
-    /// The hints of a frame from its pre-analysis; `adjacent`: it is
-    /// matched against the input before it (the temporal hint then reads
-    /// the fresh source-change rows, `PreAnalysis::scene_change_sum`).
-    pub fn from_preanalysis(
-        pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
-        adjacent: bool,
-    ) -> Self {
+    /// The hints of a frame from its pre-analysis (the temporal hint is the
+    /// scene's own change, `PreAnalysis::scene_change_sum`).
+    pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
         pre.map_or(
             Self {
                 spatial: 1.,
@@ -593,7 +589,7 @@ impl Complexity {
             },
             |pre| Self {
                 spatial: pre.frame_sum(|b| 1. + f64::from(b.sum_sq_dev).sqrt()),
-                temporal: pre.scene_change_sum(adjacent, |sad| 1. + f64::from(sad).sqrt()),
+                temporal: pre.scene_change_sum(|sad| 1. + f64::from(sad).sqrt()),
                 static_fraction: f64::from(pre.static_fraction),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,

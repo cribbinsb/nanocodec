@@ -6,9 +6,8 @@
 //! the intra readers (`skip_run.rs`).
 
 use super::Encoder;
-use crate::backend::{CodecBackend, FramePlan, FrameType, PictureUse};
+use crate::backend::{CodecBackend, FrameType, PictureUse};
 use crate::rate_control::RateController;
-use crate::reference_error::ErrorPass;
 use crate::resolution::ResolutionPolicy;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -46,19 +45,6 @@ impl<B: CodecBackend> Encoder<B> {
             read: measured || !(disposable && self.unseen_frames()),
             feeds_later_frames: !disposable || self.disposable_feed_statistics,
         }
-    }
-
-    /// The measurement of the coded frame's error for an analyzer matching
-    /// against reconstructions (`recon_analysis::ReferenceErrors`): `None`
-    /// for a frame no slot takes, and against the source.
-    pub(super) fn reference_error_pass(&mut self, plan: &FramePlan) -> Option<ErrorPass> {
-        self.reference_errors.begin(
-            plan.references.refresh,
-            (
-                (self.layer.width, self.layer.height),
-                (self.layer.coded_width, self.layer.coded_height),
-            ),
-        )
     }
 
     /// Whether the luma distortion of the frame being coded feeds

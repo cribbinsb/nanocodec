@@ -121,6 +121,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         if let Some(labeller) = self.labels.as_mut() {
             labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
+            if labeller.config.scene_cells {
+                labeller.scene = crate::labels::scene_cells(analysis);
+            }
         }
         // The sweep assumes each frame with a window references the
         // previous one: only base-layer frames code one. Upper-layer frames
@@ -197,12 +200,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
         }
-        let at = (
-            planned.position.layer,
-            planned.reference.slot,
-            self.layer.last_quantizer,
-        );
-        self.recon.apply(analyzer, at, |q| self.sample_step(q));
+        analyzer.set_scene_matches(self.reads_scene_blocks(index, planned, key));
     }
 
     /// The motion search settings of frames of `role` when they differ from

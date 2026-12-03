@@ -172,7 +172,417 @@ to confirm). Not adopted; the params stay registered for the preset search.
    with little margin (0.5 vs up to 0.49); MEVA hospital (noisy source)
    reads 0.05-0.11 because the noise estimate is low there.
 
-## Against the reconstruction at HEVC (parked 2026-12-02)
+## Against the reconstruction at HEVC (2026-12-02, reopened: readers fixed one by one)
+
+`analysis.recon_reference=1` is on for AV1 fast and medium only. The owner's ruling
+(2026-12-02): a loss with it on is a defect in a reader, never a reason to stay on source
+analysis. The first diagnosis here ("HEVC leaves 1.2-1.4x AV1's error per step", a
+threshold question) was wrong: no static floor or error share moves the loss (meva stays at
++7.6..+8.9 % J for `recon_error_step` 0.1..1.0 and `recon_static_step` 0.6..1.5 on main
+425afc54c). The losses are readers that took SADs against the reconstruction, coding error
+included, for the scene's own change. All figures below: `nceval.quick --fast-loop`, 12 DEV
+clips, CPU = instructions (ranking only), HEVC with recon on against off, unless said.
+
+**The HEVC backend reads no analysis result of its own** except the still flag in its skip
+test (`nc-hevc` `codec_backend.rs`): every reader below is engine code that HEVC's
+parameters switch on (QP cadence and its motion gate, inherited depth, layer propagation at
+slow), which AV1 fast and medium mostly do not. There is no codec-local threshold to fit.
+
+| reader | what it read | evidence | state |
+|---|---|---|---|
+| rate control's temporal hint (`Complexity::from_preanalysis`) | `1 + sqrt(SAD)` against the reconstruction | meva 360p 424 kbps: 55,000 on every frame, 10,000 on the source, 36,000 where the scene moves; PSNR-Y 35.86 -> 35.24 dB at equal bytes | fixed, 4a7f4222d (`PreAnalysis::scene_change_sum`: the fresh source rows at distance 1, the corrected SADs further back) |
+| sensor-noise estimate (`frame_noise`) | flat blocks' zero-vector source change, which holds camera motion | mean sigma lowlight_bdd 0.30 -> 0.56, ducks 2.51 -> 3.99; static share 0.40 read as 0.44, 0.07 as 0.17, so the cadence ran stronger | fixed, 0993a835e (min of best match and source change over the fresh rows) |
+| static flag (planner never-split, skip offers) | SAD against the reconstruction under 0.15 x step | meva: static leaf area 0.74 on the source, 0.13 with recon, leaves +78 %; faster +17..+19 % instructions on still-camera clips | recon-others: flag from the corrected SAD |
+| compensable share (`MotionAnalysis::compensable_share`; cadence motion gate, adaptive structure) | zero and best SADs both with the error | drone_c001 0.39 on the source, 0.18 with recon; lowlight 0.63 / 0.52 | recon-others: each SAD without the measured error |
+| rate control's temporal noise (`frame_sample_blocks`) | min(best match, source change) | lowlight 0.34 on the source, 0.61 with recon | pending on `work/recon-hevc` (still blocks read the source change, moving ones the match without the error at the matched position, `ReferenceError::at`) |
+| layer propagation (slow; `scene_blocks`) | match SAD less a frame-level 0.10 x step | slow, propagation off on both sides: drone_c001 +6.85 % J -> -0.66 %, chad +3.19 -> +0.62, drone_c004 +2.92 -> -0.71 | recon-others: `SceneBlocks` on the measured error |
+
+Where HEVC stands (recon on against source analysis; 12 DEV clips, instructions, ranking only):
+
+| rung | main 0993a835e | branch `work/recon-hevc` 1d2b51801 (scene grid, flag, hint) | what is left |
+|---|---|---|---|
+| faster | dJ -0.56 %, dInstr +7.85 %, score +1.86 | dJ +0.09 %, dInstr +7.59 %, score +2.43 [+0.57, +4.14] | the motion-search gates (below) |
+| medium | dJ -0.03 %, +0.78 %, score +0.02 | dJ +0.27 %, +2.54 %, score +0.54 [-0.28, +1.41] | gates, `SceneBlocks` readers, the flag's scale |
+| slow | dJ +0.87 %, +0.43 %, score +0.90 | dJ +1.26 %, +1.36 %, score +1.35 [-0.09, +2.96] | layer propagation (below) |
+
+### The scene grid (first on branch `work/recon-hevc`; its scale and flag rule are superseded by the next section)
+
+The owner's direction (2026-12-02): each reference slot already holds the half level of its
+frame's SOURCE (the coded frame's own pyramid is swapped in at its refresh), so the scene's
+change is measured source against source there, with no coding error and no correction.
+
+- `ReconLevels::source_half` says whether a slot's half level was made from its frame's input
+  (not from the reconstruction: a frame analysed without levels, or after a resize);
+  `source_half_of(slot)` returns the level only then.
+- `PreAnalysis::scene_sads`: per 8x8 cell, the zero-vector change between the input and the
+  source of the frame in its reference slot, as a luma SAD, filled strip by strip in the pass
+  (one `sad_quads_8x8_row` call on the two half levels gives a strip's cells). Accessors
+  `scene_sad(cell)`, `scene_sad_sum(col, row, cells)`. One scale function,
+  `luma_sad_of_level` (level SAD x 4 x the fourth root of the samples a level sample averages:
+  5.66 for the 2x2 mean).
+- The static flag and the static share are read from it (block limit from the source noise, no
+  quantizer floor, no quarter and no chroma test), at any reference distance; rate control's
+  hint reads it when the reference is not the previous input. Where it is `None` everything
+  falls back to main's readers.
+- Tests: `nc-analysis/tests/synthetic.rs` (tagged flat inputs, reconstructions 100 brighter:
+  flat, L1T3 over two slots, a chain switching to layers and back, a frame coded into a slot
+  without levels; every cell, flag and the share exact; the layered hint within 0.85-1.2 of
+  source analysis) and `nc-cli/tests/scene_change.rs` through `Encoder::encode` for H.264, HEVC,
+  VVC, AV1, VP9 and AV2 (flat, re-coded, keys every 4, L1T2, L1T3, the Default structure, held
+  repeats: each frame's grid equals, cell for cell, the change against exactly one earlier
+  input, the one the structure says). 6 of 6 pass.
+
+Measured with it:
+
+- **The flag against source analysis' own** (probe, 148 frames, static share by source flag /
+  by the level at 5.66, blocks agreeing): lowlight_bdd 0.256 / 0.181, 0.918; ducks 0.065 /
+  0.049, 0.977; drone_c001 0.884 / 0.877, 0.949; meva 0.885 / 0.927, 0.945; chad 0.722 /
+  0.784, 0.911. **No single scale fits:** still noisy clips match at 8 (meva 0.886, chad
+  0.740), moving-camera clips between 4 and 5: the level halves noise but not a smooth
+  change. 4 x level SAD <= full SAD always; for pure noise the ratio is 8. Open: a rule
+  fitted offline from recorded cells (the coordinator's plan A).
+- **H.264 (the lead, on 464505e95 with its gates on `scene_sads`):** meva static search path
+  94.4 % (91.2 % on source analysis), static-skip offers 78.9 % (76.9 %; 8-20 % before).
+- **HEVC faster's still-clip CPU is the motion-search gates, not the flag** (frame_cost, meva
+  360p rung 800, recon on vs off, d49f20a35): T0 frames +804,000 Ir of 13.35 M (+6.0 %), of
+  which `sad_grid_best_64x64` +355,000, `SbSearchContext::run` +150,000, `scan_short` +89,000,
+  `sad_scan_bounded` +81,000 and their wrappers +90,000: the zero-vector gates still read SADs
+  against the reconstruction. The scene measurement itself is about +245,000 (1.8 % of that
+  frame).
+- **HEVC slow's loss is layer propagation, and the source levels recover it** (four clips,
+  dJ / dInstr; main with recon -> flag only -> flag + `SceneBlocks` reading each block's zero
+  term from `scene_sads` and its match at its vector on the source levels): drone_c001 +6.85 /
+  +10.7 -> +7.63 / +9.2 -> +1.33 / +12.8; drone_c004 +2.92 / +14.9 -> +3.60 / +5.7 -> -0.97 /
+  +10.2; chad +3.19 / +2.2 -> +2.72 / -3.5 -> +1.35 / +6.6; meva -8.29 / +7.2 -> -2.98 / -6.4
+  -> +1.68 / +6.8. The match was a scalar loop over every block on every frame (about +8 %
+  instructions): tag `recon-hevc-propagation-experiment`. To land: only where its readers run,
+  then a row kernel if it still costs.
+- **The displaced match must be exact in phase** (owner): read the reference's half level at
+  whole positions only and make the input side from the luma at the matched phase; a mean of
+  two level samples read a 3-sample pan of a detailed picture as 0.59 compensable where
+  source analysis reads above 0.8.
+- **AV1 against main with the grid** (1d2b51801; the base build may differ in kind, so the
+  instruction figures are soft): fast dJ +0.48 %, dInstr +0.93 %, score +0.62 [+0.15, +1.20];
+  medium dJ -0.15 %, +1.45 %, score +0.05 [-0.31, +0.45]. Fast loses on the still clips
+  (chirla +1.25 % J at -7.6 % instructions, meva +1.31 % at -7.5 %, drones +1.3 / +2.5 %).
+
+Tried and dropped: the compensable share from the source levels (within 0.05 of source
+analysis on two of five clips single-evaluated, four of five with a small search; +4.7 %
+instructions at HEVC medium as a scalar loop; tag `recon-hevc-share-wip`); a temporal-noise
+sample at the half level (lowlight 0.730 against the source's 0.343, worse than main's 0.609);
+the measured reference error for the static flag and the share (the least of many matches
+lies below its own block's error, so `best - E` collapses and the share goes to 1 on still
+scenes; and `SAD - E` splits still blocks where the error dominates).
+
+Not the cause, checked: the quarter limit on the sampled static share (lowlight 0.445 ->
+0.443 with it: the noise estimate was the cause); the step shares (above).
+
+Tools: `--rate-log` columns `temporal_hint`, `static_fraction`, `compensable`,
+`residual_sigma` and `cadence_offset` compared between recon off and on show each of these
+directly, clip by clip; that is how they were found. (`--label-dump` changed the stream
+slightly on 2026-12-02, meva frame 2: use it for shares, not for byte comparisons, until
+fixed.)
+
+### The scene rule, fitted offline, and the fixed costs (branch `work/recon-only`, 2026-12-02 late)
+
+Branch `work/recon-only` (worktree `recon-hevc`, on main e4410100f) holds the scene grid, the
+H.264 lead's gates and thresholds (`recon-h264` c22aee187) and what follows.
+
+**The record and the fit.** `--label-scene-cells` adds a `cell` table to the label dump (one
+row per 8x8 analysis block of every frame with a reference: the level SAD and its four 2x2
+quarters between the two SOURCE half levels, measured on either analysis path by
+`nc_analysis::scene_probe`; pre-analysis' `sad_prev`, static flag and variance; `frame/scene`
+holds the frame's static limit and reference distance). `tools/dev/fit_gate.py record
+--decision scene` codes each condition twice (source analysis: its flag is the label; recon:
+the features and the flag the encoder itself set) and joins them block by block
+(`fit_gate_scene.py`; frames at different reference distances on the two paths are dropped,
+and the level SADs of the two dumps must agree). `fit --decision scene` reports each rule's
+false and missed static area per clip class, the hint scales, and the encoder's own flag
+against the label.
+
+Recorded: HEVC medium, rung 800, `layers.count=3 layers.adaptive=0` (reference distances 1, 2
+and 4), 150 frames each of meva_school, chad_4_109 (still noisy), drone_c001, handheld_mot17_11,
+lowlight_bdd100 (moving camera), vc1k android fast motion, ducks (fast motion): 10.9 M blocks.
+
+| rule (static where) | fast motion false / missed | moving camera | still noisy | score (4 x false + missed, class mean) |
+|---|---|---|---|---|
+| 8 L <= T (chosen) | 0.16 / 4.98 % | 0.65 / 9.23 % | 4.58 / 3.58 % | 13.1 |
+| 6.5 L <= T | 0.72 / 3.66 | 1.16 / 6.73 | 5.68 / 2.75 | 14.5 |
+| 5.66 L <= T (the earlier scale) | 1.63 / 2.41 | 2.62 / 3.58 | 8.09 / 1.54 | 19.0 |
+| 6.5 L <= T and 6.5 x largest quarter <= 0.4 T | 0.57 / 4.63 | 0.64 / 10.90 | 2.09 / 6.67 | 11.8 |
+| 8 L <= T, or 5.66 L <= T and SAD against the reconstruction <= T | 0.70 / 3.09 | 0.73 / 8.18 | 4.59 / 3.55 | 13.0 |
+| 4 L + 4 min(L, noise's level SAD) <= T (sigma model) | 0.52 / 3.51 | 5.16 / 3.84 | 12.95 / 0.64 | 27.5 |
+
+- **Why nothing reproduces the flag closely.** On six of the seven clips the noise estimate
+  reads about 0 (0.05-0.6; ducks 3.6), so the limit is the floor of 1 SAD per sample (T 64-75):
+  a block's level SAD is then 0..16 in whole steps, and the 2x2 mean's rounding decides. The
+  still clips' change is uncorrelated (luma SAD / level SAD about 6-7, pure noise 8), the
+  moving clips' is smooth (4.1-4.4); the estimated sigma does not tell them apart (meva and
+  chad read 0.05-0.09: their change is coding flicker in texture, not flat-block noise).
+- **One rule, one conversion (`scene_change::LevelSad`).** luma SAD = 4 L + 4 min(L, T / 8)
+  for the 2x2 mean (in general 4 L + 4 (k - 1) min(L, T / (4 k)), k the level's shrink of
+  uncorrelated change): the part of the level SAD up to the static limit counts double. Its
+  "<= T" is exactly 8 L <= T, and as the temporal hint (sum of 1 + sqrt) it reads 0.94-1.06 of
+  source analysis' on all seven clips (per clip: chad 0.94, drone 1.06, ducks 0.93-1.01,
+  handheld 1.01, lowlight 1.04, meva 0.99, android 1.04), where one scale reads 0.86-1.17
+  (the scale that equalises the hint is 4.1-4.4 on moving clips, 6.3-6.8 on still ones; 5.66
+  read ducks' layered hints 11-13 % high). The flag, the share, the hint and the lead's
+  gates and thresholds (`motion/zero_sads.rs`, `motion/scene_match.rs`) all read it.
+- **The encoder's flag against source analysis' at HEVC faster** (rung 800, shipped layering,
+  150 frames; static % of area by the flag / by source analysis, false, missed): vc1k android
+  16.8 / 28.5, 0.06, 11.73 (main with recon read 57.1 against 30.2); handheld 10.8 / 20.4,
+  0.10, 9.73; ducks 4.3 / 6.7, 0.21, 2.61; meva 88.6 / 88.6, 2.62, 2.58. So the flag no
+  longer passes moving blocks; it now misses a third of the static blocks of moving-camera
+  clips (blocks whose whole change is a smooth step of under one level: the level reads them
+  at 4 L, the rule at 8 L). A texture-dependent scale (8 on blocks of variance over 256, 5 on
+  flat ones) measured 0.70 / 2.31, 1.01 / 6.69, 4.60 / 3.47 (score 12.6): a candidate if the
+  missed blocks' CPU matters; not built.
+- **`--label-dump` and the stream:** not reproduced at this head. meva 60 frames, HEVC medium,
+  H.264 veryfast and AV1 fast, recon off and on, plain against a dump with the leaf, scene
+  cell, static-trial and intra-trial tables: identical md5 in all 18 pairs (the re-code replay
+  fix f06954437 is in the base).
+
+**Fixed costs** (`frame_cost.py`, which now has `report --by call`: each caller's calls of
+each callee, e.g. `--match memset`). H.264 veryfast, ducks 720p, recon on against off, per
+frame class T0 / T1 / T2 (65 / 38 / 25 M Ir):
+
+- the per-frame `memset` (+115,000 and a 29,000 `calloc`) was `ReferenceErrors::begin`, the
+  reference-error grid: the grid is removed (no reader was left; 970 lines);
+- `FrameCosts::of` (+104,000, of which 72,000 `realloc` growth): scene detection is off in
+  every preset, so the costs are no longer summed without a detector;
+- the scene measurement itself: `sad_quads_8x8_row` +62,000 and the per-cell finish in
+  `PrePass::run_to` +189,000 (13 Ir a cell): 0.38 % of a T0 frame, 0.66 % of T1, 0.98 % of T2;
+- still paid, all from the kept quarter rows (to go with them): the noise reader over
+  `frame_sample_blocks` (+270,000 to +420,000; the nested iterator is slower than the
+  gathered vectors it replaced: read row slices instead), `SourceChangeRows::publish` (a
+  29,500 copy), the second still tracker (+55,000 to +88,000).
+
+### State of `work/recon-only` at 401484d27 (2026-12-03 00:50): what is in, what the loops say, what is next
+
+In, on main e4410100f (NOT landed; check, clippy, analysis 81, encoder 458, CLI integration
+76 tests pass; `preset_identity` against main: 369 of 387 streams identical, the 18 that
+differ are AV1 fast and medium, which ship `analysis.recon_reference=1`):
+
+- the scene grid, one conversion and static rule (`scene_change.rs`), the lead's gates and
+  thresholds, the label dump's cell table and `fit_gate --decision scene`;
+- **the reference-error grid removed** (986b24860);
+- **`SceneBlocks` source against source** (0ee8f9f90, `source_match.rs`): zero term from the
+  scene grid, match term on the reference's SOURCE half level at the block's vector (phase
+  exact; an odd vector at the right or bottom edge reads the level position before the
+  corner), asked per frame through `Analyzer::set_scene_matches` only when a reader is on
+  (persistence, layer propagation, base MC concentration, first-key refinement); zero
+  vectors and zero terms are not measured. 0.82 M Ir per HEVC slow inter frame (0.33 %),
+  0.41 M at medium: no kernel. Without both grids the reader gets the raw field.
+  `analysis.recon_error_step` and the allowance are deleted (36d7e9e83);
+- **the kept quarter rows removed** (19bb682d0): every reader of `source_sads` / `sampled`
+  reads the scene grid (`scene_match`: the smaller of a block's best match and its scene
+  SAD, for the frame-level scalars; `PreAnalysis::scene_change(cell)` for the reuse term and
+  the noise skip); the second still tracker, `analysis.recon_static_step`, the static floor
+  and `ReconSettings` are gone. On the recon path every pre-analysis fills the half level
+  from the input, so a frame that builds no search levels (`hme_from_seed`) still measures
+  its grid and leaves its source level in its slot. The one frame after a resize has no
+  grid: its static flags are cleared, the share is 0, the hint reads the blocks' own SADs.
+  **Frame hold's exact repeat** needs no kept pixels on either path: equal block statistics
+  and equal 64-bit hash marks of every fourth block row (`row_marks.rs`) against the last
+  coded frame; a change confined to the unmarked rows that keeps every 8x8 sum and spread
+  could pass;
+- `analysis.scene_static_slack` (default 1: the fitted strict rule; 1.41 is the earlier 5.66
+  scale, 2 is 4 L <= T).
+
+Fixed cost now (H.264 veryfast, ducks 720p, recon on against off, T0 / T1 / T2): +1.39 /
++1.47 / +2.06 % (+2.07 / +3.08 / +5.81 % before the kept rows went). Left: the scene pass's
+per-cell finish in `PrePass::run_to` (+186,000 Ir, 13 a cell) and its kernel (+63,000). On
+the source path the row marks cost +45,600 Ir a frame and the kept rows' copies are gone:
+net -51,000 to -62,000 a frame (exact for the streams, by `preset_identity`).
+
+Instruction fast loops (12 DEV clips, ranking only), recon on against source analysis on the
+same build unless said:
+
+| rung | before B and G (38fe7ae39) | with B (36d7e9e83) | with B and G (401484d27) | same, slack 1.41 |
+|---|---|---|---|---|
+| H.264 veryfast | dJ +0.33 %, dCPU +1.96 % | | +0.10 / +3.32, score +1.26 [+0.03, +2.64] | -0.25 / +2.10, +0.48 [-0.42, +1.64] |
+| H.264 medium | +0.59 / +1.66 | | not run | |
+| HEVC faster | +0.24 / +3.79 | | not run | -0.11 / +6.38, +1.85 [+0.10, +3.59] |
+| HEVC medium | +0.54 / +2.68 | +0.10 / +4.24 | not run | |
+| HEVC slow | | +0.09 / +7.61, +0.58 [-0.11, +1.32] | +0.39 / +9.41, +0.99 [+0.09, +1.99] | +0.29 / +7.14, +0.75 [-0.15, +1.75] |
+| AV1 slow | | +0.42 / +7.36, +1.03 [+0.16, +1.98] | not run | |
+| AV1 fast against main's recon path | +0.73 / +0.49, +0.80 [+0.15, +1.54] | +0.37 / +0.17, +0.39 [-0.50, +1.38] | +0.53 / +2.03, +0.84 [-0.20, +1.97] | no result (the run printed none) |
+| AV1 medium against main's recon path | +0.13 / +1.46, +0.33 | +0.03 / +1.49, +0.24 [-0.57, +1.00] | not run | |
+
+The static test switched on with recon on both sides (38fe7ae39): HEVC faster 0.5 dJ -0.02 %,
+dCPU +0.06 %; AV1 veryfast 0.7 +0.01 / +0.10; VVC faster 0.5 -0.01 / +0.01 (on main: +0.85 /
+-0.32, +0.71 / -0.78, +0.56 / -0.55). Neutral: the loss went with the flag's over-read, and
+so did the gain. No case for switching it on outside H.264.
+
+What these say, and what is not known:
+
+- **Quality is level at HEVC and H.264 (within +-0.4 % dJ); instructions are not.** The
+  target (within about +1 % of source analysis at H.264) is not met in the loops: +2.1 to
+  +3.3 % at veryfast, +7 to +9 % at HEVC slow and AV1 slow.
+- **The kept-rows removal made the loops' CPU worse** (H.264 veryfast +1.96 -> +3.32 %, AV1
+  fast against main +0.17 -> +2.03 %, HEVC slow +7.61 -> +9.41 %) although the fixed cost on
+  ducks fell. Which of its behaviour changes does it is NOT KNOWN (candidates read in the
+  code, unmeasured: the noise estimate now from every sampled row's smaller of match and
+  scene SAD; the reuse term and the still runs now on the scene flags at the reference's
+  distance instead of the previous input's; the always-built half level). First step: the
+  per-clip table of the veryfast loop against the 38fe7ae39 one, then `--rate-log` columns
+  (`residual_sigma`, `static_fraction`, `cadence_offset`) on the clip that moved most.
+- **The slack helps where measured** (veryfast score +1.26 -> +0.48, HEVC slow +0.99 ->
+  +0.75): the offline weight of four false blocks to a missed one was too strict for cost.
+  The default is still 1 (the tests and the module doc state the strict rule); switching it
+  to 1.41 needs the synthetic test's still check and the doc updated, and one more loop at
+  HEVC faster and AV1 fast.
+- **HEVC slow's +18 % instructions on drone_c001** (frame_cost, 36d7e9e83) is deeper
+  partitions (64x64 kernels fall, 16 and 32 rise, `code_residual` +6.3 M Ir a frame). I
+  first put it on the flag's missed static blocks; the slack loop does not bear that out
+  (+9.41 -> +7.14 % only). NOT KNOWN. The planner's readers that still take SADs against the
+  reconstruction, fitted on source matches: `MotionAnalysis.sb` (`me_dist`, the depth
+  limits, `partition_plan.rs`), `aggregated`, and the fine field's vectors.
+- meva loses 2.8-3.7 % dJ at H.264 and HEVC (38fe7ae39) with every frame-level reader equal
+  to source analysis' (H.264 medium: hint 11,050 against 10,972, static share 0.887 / 0.886,
+  residual sigma and cadence equal; compensable share 0.034 / 0.096). Block-level: the
+  static search path takes 22.2 % of the area against 31.7 %, trellis work is +25 %. Not
+  traced further.
+
+Next, in order: (1) find what in 19bb682d0 moved the loops (above); (2) the planner's SAD
+readers at the slow rungs (frame_cost `--labels` on drone_c001, HEVC slow, then the depth
+limits' inputs with and without recon); (3) slack 1.41 as the default if (1) and (2) leave
+it better; (4) the scene pass's finish as one vectorised row pass if it still matters after
+that; (5) only then the local screens (AV1 fast and medium against main must not get worse;
+H.264 veryfast / medium / slower; HEVC faster / medium / slow) and the landing: the
+mechanism cannot land before AV1 fast and medium are at least level with main, because their
+streams change. Known small defects left: `noise_skip` reads one frame of coding error after
+a resize; `scene_sad_at` can read an unextended half-level border when `hme_level1` is off
+(on in every shipped recon preset).
+
+### Blocker (1) found: the interleaved search read no scene grid (2026-12-03 01:15, successor agent)
+
+Measured (`frame_cost`, H.264 veryfast, chad, 60 frames, recon on both arms, 36d7e9e83 against
+401484d27; `remote-out/a-chad`): bytes equal to within 1 % frame by frame, +2.06 M Ir a T0
+frame (+5.4 %), all of it the motion search: `SbSearchContext::run -> zero_grid` 22.2 M ->
+0.69 M Ir over the 59 frames (the static and one-position paths, 31 times fewer),
+`JudgedSads::of` 3.5 M -> 0.3 M (it returned `None`), `evaluate_x4` +1.45 M and the window
+scans +1.1 M a frame. The label dump still read 83.3 % static search on both arms.
+
+Cause, read in the code and then confirmed by the loop below: the search that runs
+interleaved with the pre-analysis pass (`RowMotion`, taken when the pass fills the half
+level) reads `PrePass::so_far()`, and the scene grid was attached to the `PreAnalysis` only
+in `PrePass::finish`. So on those frames `JudgedSads::of` and `scene_match` saw no grid and
+the gates judged SADs holding the coding error. Before 19bb682d0 H.264 veryfast's base
+frames reuse HME seeds, built no half level and searched after the pass (grid present);
+19bb682d0 builds the half level on every recon frame, so every frame took the interleaved
+search. Frames that built their pyramid were wrong before it too (every HEVC frame).
+
+Fix (5ce5ca9ea, WIP commit): the grid lives in the analysis so far
+(`PrePass::analysis.scene_sads`, filled strip by strip; `ScenePass::strip` writes into it).
+H.264 veryfast fast loop, recon on against source analysis: dJ +0.02 %, dCPU +0.45 %
+(was +0.10 / +3.32). Other rungs: see the table in the next successor section.
+
+### Blocker (2) and the static rule (2026-12-03 02:00, successor agent)
+
+**Branch now: `work/recon-main`** (worktree `recon-hevc`): `work/recon-only` squashed onto main
+aaf8776c0 as one WIP commit (f77f1a83b; ten conflict files resolved: main's `PictureUse`,
+the `luma_sum` removal, `SbBest::block` restored for `quadrant.rs`, AQ persistence gone).
+`work/recon-only` (ec9e4f50a) keeps the step-by-step history. Side worktrees `recon-grid-rm`
+and `recon-prop` are removed.
+
+Blocker (2), HEVC slow, measured with `frame_cost` (`remote-out/b-drone`, `b-ducks`, recon on
+against off at 5ce5ca9ea):
+
+- **A uniform +6.6 % on every moving clip was the scene match itself**, not the planner:
+  `SourceLevels::matched_under` 8.3 M + `luma_span` 4.5 M Ir a frame on `ducks` (about 890 Ir a
+  moving block; the 0.82 M quoted earlier was a mostly still clip). Now the input's level is
+  built once a frame at each phase a vector's parity needs (`PhaseLevels`, the level's own
+  kernel) and a block's match reads two planes: 12.8 M -> 6.3 M Ir a frame, streams
+  identical (`remote-out/c-ducks`). Still about 430 Ir a block (`matched_under` self 3.1 M,
+  `level_block` 2.0 M, the level builds 1.2 M of which 0.63 M is the downscale kernel's
+  scalar tail on the 639-wide odd-phase planes): a candidate for more.
+- **The rest was the static flag**: on `drone_c001` 43.9 % of the area was offered a whole
+  static block against 70.2 % on source analysis (static share of cells 0.87 against 0.94),
+  so 64x64 blocks split (the w64 kernels fall, w16 and w32 rise, +18.5 % Ir). The rule is now
+  **static unless the level shows a change: 4 L <= T** (`scene_change.rs`; the earlier strict
+  rule read all of L as hidden noise, 8 L <= T). `analysis.scene_static_slack` is removed.
+- Not the planner's `sb` / `me_dist` readers: not needed to explain the cost; not measured
+  further.
+
+Fast loops, recon on against source analysis, 12 DEV clips, instructions (ranking only):
+
+| rung | strict rule, 5ce5ca9ea | 4 L <= T, b3b773871 (before the rebase) |
+|---|---|---|
+| H.264 veryfast | dJ +0.02 %, dCPU +0.45 % | -0.27 / -3.23 (at 5ce5ca9ea with slack 2) |
+| H.264 medium | +0.24 / +1.68 | +0.06 / -0.85 |
+| HEVC faster | -0.04 / +2.74 | -0.31 / +1.81 (5ce5ca9ea, slack 2) |
+| HEVC medium | -0.02 / +3.48 | -0.36 / +0.09 |
+| HEVC slow | +0.34 / +7.25 | +0.16 / -0.17 |
+| AV1 slow | +0.24 / +6.89 | -0.33 / -0.67 |
+| AV1 fast against main's recon path | +0.36 / -0.25 | see the rebased table |
+| AV1 medium against main's recon path | -0.14 / +1.49 | see the rebased table |
+
+Readers against source analysis with the 4 L rule (HEVC medium, 60 frames, mean over inter
+frames, source analysis / recon; `--rate-log`): the temporal hint is within 6 % except
+drone +9 %; **the static share now reads high** (drone 0.915 / 0.961, ducks 0.083 / 0.32,
+meva 0.904 / 0.965, chad 0.698 / 0.848, lowlight 0.24 / 0.281, handheld 0.171 / 0.204,
+aboda 0.844 / 0.886), where the strict rule read low (drone 0.94 -> 0.87, ducks' first
+frames 0.46 -> 0.16); the noise sigma reads 30-35 % high on drone and chad; **the
+compensable share is still read with the coding error** (drone 0.377 / 0.131, chad 0.365 /
+0.128, handheld 0.776 / 0.649): `MotionAnalysis::compensable_share` sums `sb` SADs against
+the reconstruction. Not fixed: no loop shows a loss from it (the cadence offsets agree to
+0.03), and a scene version needs each block's match without the error (the scene matches,
+paid only on frames that ask).
+
+Coordinator's notes for after the mechanism (2026-12-03 01:52): fast loops with at most 6
+workers, one at a time; `docs/handoff/engine-cpu.md` "Per-frame constants 2026-12-03" has
+patches meant for these files (reuse grids in `RowSearch::new` / `PrePass::new`,
+`frame_noise` without the unzip, `StillTracker` lending its grids, the pre-pass summing the
+spatial hint); loop recon on with `decision.static_skip_early=2` at H.264 veryfast and HEVC
+faster (the early test may accept from `PreAnalysis::reference_sad` without reading luma).
+
+### Rebased state and checks (2026-12-03 02:20)
+
+`work/recon-main`: f77f1a83b is the squashed mechanism on main aaf8776c0 (the screened and
+checked build); on top, two exact commits to the scene match (phase levels built before the
+blocks are read, matches gathered a row at a time: `ducks` HEVC slow another -0.42 % Ir a
+frame, streams identical, `remote-out/c-ducks4`; the match is now about 5.4 M Ir a frame
+there, 2.6 %) and the handoff.
+
+Checks on f77f1a83b (build box): clippy `--workspace --all-targets -D warnings` clean;
+tests analysis 59 + 3 + 19, encoder 432, CLI 53 + 76 integration (frame_hold, scene_change,
+static_recovery among them) pass; `check_encode_paths` passes; `preset_identity` against main
+aaf8776c0 369 / 387 identical, the 18 that differ are AV1 fast and medium;
+`landing_conformance.py` 732 / 732 bit-exact in every decoder, and 732 / 732 again with
+`--param analysis.recon_reference=1` on every codec and preset.
+
+Fast loops on the rebased build against MAIN (its recon path), 12 DEV clips, instructions:
+AV1 fast dJ +0.09 %, dCPU -4.56 %, score -0.60 [-1.40, +0.05]; AV1 medium -0.39 / -0.48,
+score -0.45 [-1.32, +0.36]. The recon-against-source loops were not repeated on the rebased
+build (the coordinator asked for no loops beside the timed screens).
+
+**The AV1 screen against main** (local adoption screen, 63 clips, timed;
+`scratch/recon-hevc/screen-av1b.json`; a first run ended NO VERDICT on a page-cache
+refusal, V5, while another agent's fits held 45 GB): fast dJ -0.62 %, dCPU -1.06 %, score
+-0.78 [-1.29, -0.25], upper bound below 0 but "NO VERDICT (paid screen required)" because
+the CPU check split (6 pairs: time -5.11 %, instructions -2.93 %, gap 2.18 points; both
+faster); medium dJ -0.47 %, dCPU +0.95 %, score -0.33 [-0.86, +0.25], DOES NOT IMPROVE by
+the gate (mean better than main), CPU check agrees. Clips to look at: fast
+`pool_lowlight_cevo_inof_md_indoor_night_ohcam_0` dJ +8.5 %, medium
+`external_otw_portrait_crowd_1080p` +9.5 %: not looked at yet.
+
+The branch is one commit on main aaf8776c0 (`work/recon-main`; `work/recon-main-steps`
+keeps the WIP steps, `work/recon-only` the pre-rebase history); the two scene-match
+follow-ups are in it (`preset_identity` 387 / 387 against f77f1a83b with recon on).
+Landing waits on the coordinator's word (not-worse rule against the split CPU check).
+
+Next: the switch, codec by codec. The H.264 screen (veryfast / medium / slower,
+`analysis.recon_reference=1` against source analysis, build f77f1a83b) started 02:44:
+`scratch/recon-hevc/screen-h264.{log,json}`. Then HEVC faster / medium / slow, AV1 veryfast
+/ slow, VVC, VP9, AV2; then delete `ReferenceSource::Source`, the source-frame copies and
+`analysis.recon_reference` (spatial SVC, scaler and skip-pyramid tests on the single path).
+Side arm after H.264: recon on with `decision.static_skip_early=2` at H.264 veryfast and
+HEVC faster. Queued exact trims: `docs/handoff/engine-cpu.md` "Per-frame constants"; the
+scene match (5.4 M Ir a frame on ducks at HEVC slow) and the scene pass's per-cell finish
+(13 Ir a cell).
+
+### The parked attempt (earlier on 2026-12-02), for the record
 
 `analysis.recon_reference=1` is on for AV1 fast and medium only. At HEVC medium every
 variant tried lost on the 12-clip fast loop (`nceval.quick --local --fast-loop`; score =
@@ -334,3 +744,69 @@ noise of the rate log.
 
 Tools used: `nceval.quick --fast-loop` / `--local`, the encoder's `--rate-log` and
 `--sse-log`, `perf stat` instructions. Looks at single clips are looks, not verdicts.
+
+## Against the reconstruction at H.264 (2026-12-02; branch `recon-h264`)
+
+Hand-over to the scene-grid work (`work/recon-hevc`): two commits on its aa2d73c4f, to be
+merged with it. Not landed; static_recovery and the local screen not run.
+
+**What was wrong** (main 425afc54c, `frame_cost.py run --labels`, fast loop of 12 DEV clips,
+score = dJ + k dInstr; candidate `analysis.recon_reference=1` with the then static step 0.15
+and error step 0.10): veryfast +2.10 % dJ / +0.05 % instructions, medium +0.57 / -2.82;
+forced `layers.count=2 layers.adaptive=0` +5.26 / -0.25 and +4.43 / -2.11.
+
+- A step-relative static floor cannot work on already-compressed sources. MEVA school
+  (veryfast, 283 kbps): the source's own change is 0.33 SAD per pixel (90 % of blocks static);
+  the zero-vector SAD against the reconstruction is 4.5-5.0. Static search path 92.8 % ->
+  2.6 %, static-skip offers 75.9 % -> 10.0 %; T1 +61 % instructions with two layers.
+- The same floor over-offered the static skip on moving content (bodycam offers 36.8 % ->
+  57.8 %; videocall +8.4 % dJ for -9.5 % instructions).
+- The frame static share collapsed on layered base frames (0.04-0.13 for 0.83-0.87), and rate
+  control's temporal hint read 60-67k for 5-16k. Both are fixed by the scene grid's readers.
+- H.264 medium's three zero-vector gates are 0: its static superblock path comes only from the
+  blocks' static flags. Layer propagation is not an H.264 mechanism.
+- Tried and dropped: taking the reference's measured error out of the SAD (linear or in
+  quadrature). Where the error dominates it is not a usable estimate of a still block's change.
+
+**The two commits** (nc-analysis, shared by every codec; nothing changes without a scene grid):
+
+1. *Gates* (`motion/zero_sads.rs`): the static, one-position and skip-HME gates, and the gate
+   network's zero SAD, judge `PreAnalysis::scene_sads` (the input against the reference's
+   source at the half level) instead of the zero-vector SAD against the reconstruction. The
+   SADs the search reports (`SbStats::zz_sad` included) stay the measured ones. Judged only
+   where a gate or the network reads it (medium's gates are 0: no cost there).
+2. *Thresholds* (`motion/scene_match.rs`): the full-pel window's early exit and the quadrant
+   search's entry judge the match at the half level against the reference's source
+   (`luma_sad_of_level`), for even vectors; an odd vector keeps the measured SAD (its input
+   side would have to be made again from the luma at the matched phase; not built, since the
+   scalar version cost +4.7 % instructions in the HEVC work).
+
+**Fast loops on aa2d73c4f** (source analysis on main b0b956205 against recon on; instructions):
+
+| rung | gates only: dJ / dInstr / score | with thresholds: dJ / dInstr / score |
+|---|---|---|
+| veryfast | -0.02 / +2.24 / +0.76 | -0.02 / +2.22 / +0.76 [-0.61, +2.29] |
+| medium | +0.54 / +2.43 / +1.07 | +0.48 / +1.12 / +0.72 [+0.28, +1.20] |
+| slower | -0.04 / +1.50 / -0.03 | -0.00 / +1.47 / +0.02 [-0.55, +0.56] |
+| veryfast, forced two layers | not run | -1.04 / +3.04 / +0.02 [-1.22, +0.92] |
+| medium, forced two layers | not run | +0.48 / +1.28 / +0.76 [-0.46, +1.90] |
+
+Decision shares on MEVA veryfast with the gates (464505e95 base): static search path 94.4 %
+(source analysis 91.2 %), offers 78.9 % (76.9 %).
+
+**Open items**
+
+- Veryfast is still +2.2 % instructions, on moving clips (ducks +9.4 %, lowlight +6.4 %,
+  videocall +3.8 / +4.1 %). Ducks profile (20 frames): fixed per-frame analysis costs of about
+  3 % of a T2 frame (`PrePass::run_to` +187k, `memcpy` +160k, `frame_noise` +135k,
+  `FrameCosts::of` +103k, `StillTracker::update` +89k, `run_strip_rows` +84k) and static-skip
+  offers 7.7 % -> 3.5 % (the flag's level scale reads low on moving content). None is in the
+  gates.
+- The temporal hint at longer reference distances reads about 11-13 % high on ducks (T1
+  577-589k for 517-529k): the level scale again.
+- MEVA medium with forced two layers: +4.8 % dJ at -2.1 % instructions, not looked at.
+- Not run: static_recovery, `preset_identity` for the source-analysis presets (they should be
+  identical: no scene grid, nothing judged), the local screen (veryfast, medium, slower), the
+  Jetson counters.
+- The tool for all of the above: `tools/dev/frame_cost.py run --labels` (decision shares per
+  frame class), with both arms built the same way.

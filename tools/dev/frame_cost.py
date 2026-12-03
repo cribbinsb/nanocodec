@@ -4,7 +4,7 @@
     python3 tools/dev/frame_cost.py run --codec h264 --preset veryfast --clip quick:crowd_mot17_09 \\
         --frames 30 --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
         [--rung 500 | --kbps N] [--cache-sim] [--decode] [--remote --expect-minutes M] --out DIR
-    python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line] [--top 40]
+    python3 tools/dev/frame_cost.py report DIR [--class T1] [--by fn|file|line|call] [--top 40]
         [--match REGEX] [--frames]
 
 THE way to get per-frame, per-layer or per-function instruction counts of our encoder (owner,
@@ -36,7 +36,9 @@ What it measures (every figure is labelled with it):
     a structure (which frames get the bits and what they buy), never a quality score.
   - **Attribution** (`report --by`): exclusive (self) cost per function (`fn`, inlined code
     counted in the function it was inlined into), per source file (`file`, inlined code
-    counted in its own file) or per source line (`line`), as a mean per frame of a class.
+    counted in its own file) or per source line (`line`), as a mean per frame of a class;
+    or who calls what (`call`: the inclusive cost of each caller's calls of each callee, so
+    `--by call --match memset` lists a library routine's callers).
 
 Conditions: the benchmark's CBR command for the rung's family (nceval.fairness.command, the
 one definition the benchmark and the dev screens use) at the clip's ladder rate
@@ -111,9 +113,15 @@ class Profile:
     events: list[str]
     totals: list[int]
     self_cost: dict[tuple[str, int, str], list[int]] = field(default_factory=dict)
+    #: Inclusive cost of the calls of each (caller, callee) pair of functions.
+    call_cost: dict[tuple[str, str], list[int]] = field(default_factory=dict)
 
     def by(self, key: str) -> dict[str, list[int]]:
-        """Self cost per function (`fn`), source file (`file`) or `file:line` (`line`)."""
+        """Self cost per function (`fn`), source file (`file`) or `file:line` (`line`), or
+        the inclusive cost of each caller's calls of each callee (`call`)."""
+        if key == "call":
+            return {f"{caller} -> {callee}": cost
+                    for (caller, callee), cost in self.call_cost.items()}
         out: dict[str, list[int]] = {}
         for (path, line, function), cost in self.self_cost.items():
             name = {"fn": function, "file": path, "line": f"{path}:{line}"}[key]
@@ -127,13 +135,15 @@ def parse_callgrind(text: str) -> Profile:
     """Parse a callgrind output file (positions: line) into self costs.
 
     Call costs (the line after `calls=`) are inclusive costs of the callee and are not
-    self cost; they still move the position for subposition compression. The parsed self
+    self cost (they are kept per caller and callee, `Profile.call_cost`); they still move
+    the position for subposition compression. The parsed self
     costs must add up to the file's own `totals:`/`summary:` line, else it raises."""
     names: dict[str, dict[str, str]] = {"file": {}, "fn": {}, "ob": {}}
     events: list[str] = []
     totals: list[int] | None = None
     cost: dict[tuple[str, int, str], list[int]] = {}
-    current_file = source = function = "???"
+    calls: dict[tuple[str, str], list[int]] = {}
+    current_file = source = function = callee = "???"
     last_line = 0
     call_cost_next = False
     for raw in text.splitlines():
@@ -164,6 +174,8 @@ def parse_callgrind(text: str) -> Profile:
                 source = value
             elif key == "fn":
                 function, source = value, current_file
+            elif key == "cfn":
+                callee = value
             continue
         if line.startswith("calls="):
             call_cost_next = True
@@ -179,14 +191,17 @@ def parse_callgrind(text: str) -> Profile:
         else:
             number = int(position)
         last_line = number
+        values = [int(v) for v in fields[1:]]
         if call_cost_next:
             call_cost_next = False
+            acc = calls.setdefault((function, callee), [0] * len(events))
+            for i, value in enumerate(values):
+                acc[i] += value
             continue
-        values = [int(v) for v in fields[1:]]
         acc = cost.setdefault((source, number, function), [0] * len(events))
         for i, value in enumerate(values):
             acc[i] += value
-    profile = Profile(events, totals or [], cost)
+    profile = Profile(events, totals or [], cost, calls)
     summed = [sum(c[i] for c in cost.values()) for i in range(len(events))]
     if totals is not None and summed[:len(totals)] != totals[:len(summed)]:
         raise ValueError(f"self costs add up to {summed}, the file says {totals}")
@@ -518,7 +533,7 @@ def summarise(arm: Arm, rows: list[dict], profiles: list[Profile]) -> dict:
                        "totals": dict(zip(events, profile.totals))})
         if index == 0:
             continue  # start-up is in frame 0's dump: its totals only, no attribution
-        acc = by_class.setdefault(cls, {"fn": {}, "file": {}, "line": {}})
+        acc = by_class.setdefault(cls, {"fn": {}, "file": {}, "line": {}, "call": {}})
         for key in acc:
             for name, cost in profile.by(key).items():
                 slot = acc[key].setdefault(name, [0] * len(events))
@@ -598,7 +613,9 @@ def report(data: dict, cls: str | None, by: str, top: int, match: str | None,
         lines.append("\nnote: most cost has no source line: the binary has no debug info; "
                      "build `--profile profiling` for --by file or line")
     names = {n for t in tables.values() for n in t if not pattern or pattern.search(n)}
-    lines.append(f"\n{cls} frames: self Ir per frame by {by}"
+    what = "inclusive Ir per frame of each caller's calls" if by == "call" else \
+        f"self Ir per frame by {by}"
+    lines.append(f"\n{cls} frames: {what}"
                  + (f" matching {match!r}" if match else ""))
     if len(arms) == 1:
         rows = sorted(names, key=lambda n: -tables[base][n])[:top]
@@ -852,7 +869,7 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("report", help="the per-class table and attribution of a run")
     s.add_argument("dir")
     s.add_argument("--class", dest="cls", help="frame class to attribute (default: T0)")
-    s.add_argument("--by", choices=("fn", "file", "line"), default="fn")
+    s.add_argument("--by", choices=("fn", "file", "line", "call"), default="fn")
     s.add_argument("--top", type=int, default=40)
     s.add_argument("--match", help="only names matching this regex")
     s.add_argument("--skip", type=int, default=0, help="leave out inter frames before this")

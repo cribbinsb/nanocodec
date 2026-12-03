@@ -19,9 +19,6 @@
 //! VP9; cycles -0.9 / -1.1 % H.264 veryfast, -1.0 / +0.1 % medium, -0.5 /
 //! -0.2 % VP9 medium; streams identical.
 //!
-//! A reference of a stream analysed against its reconstructions has its
-//! coding error measured the same way ([`ErrorPass`], `reference_error.rs`).
-//!
 //! The lag replaces line buffers: coding row `r` reads only unfiltered
 //! samples of rows `r - lag..=r` (intra prediction's neighbours), so a
 //! filter whose lag covers what its prediction reads needs no copy of
@@ -32,8 +29,6 @@ use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::backend::{CodecBackend, FilterWork, FramePlan, PictureUse};
-use crate::reference_error::ErrorPass;
-use nc_analysis::reference_error::ReferenceError;
 
 /// How a backend filters its reconstruction during coding
 /// ([`CodecBackend::row_filter`]).
@@ -62,17 +57,6 @@ pub(crate) struct FilterPass {
     signalled_only: bool,
     /// The luma error being measured, if asked for.
     error: Option<LumaError>,
-    /// The reference error being measured, if asked for.
-    reference_error: Option<ErrorPass>,
-}
-
-/// What a finished [`FilterPass`] measured.
-#[derive(Default)]
-pub(crate) struct Measured {
-    /// The luma mean squared error, where the row filter measured it.
-    pub(crate) luma_mse: Option<f64>,
-    /// The reconstruction's error grid (`reference_error.rs`), if asked for.
-    pub(crate) reference_error: Option<ReferenceError>,
 }
 
 /// The luma squared error between the reconstruction and the coded source
@@ -157,15 +141,11 @@ impl FilterPass {
     /// the unfiltered lines it would depend on whether the caller reads the
     /// reconstruction, and feed that into the stream (rate control,
     /// inheritance).
-    /// `reference_error`: the error grid of a picture some slot takes, to
-    /// measure as lines settle (unlike `error`, also where they settle
-    /// further behind: its lines are read once either way, and a pass after
-    /// coding would read them all cold).
     pub(crate) fn new<B: CodecBackend>(
         backend: &mut B,
         plan: &FramePlan,
         coded_height: usize,
-        (picture, error, reference_error): (PictureUse, Option<LumaError>, Option<ErrorPass>),
+        (picture, error): (PictureUse, Option<LumaError>),
     ) -> Self {
         debug_assert!(
             picture.read || error.is_none(),
@@ -181,7 +161,6 @@ impl FilterPass {
                 rows: None,
                 signalled_only: true,
                 error: None,
-                reference_error: None,
             };
         }
         let sb_log2 = backend.superblock_log2();
@@ -207,7 +186,6 @@ impl FilterPass {
             rows,
             signalled_only: false,
             error,
-            reference_error,
         }
     }
 
@@ -227,27 +205,23 @@ impl FilterPass {
             if let Some(error) = self.error.as_mut() {
                 error.measure_to(dsp, (source, recon), pass.settled(recon));
             }
-            if let Some(error) = self.reference_error.as_mut() {
-                error.measure_to(dsp, (&mut *source, &*recon), pass.settled(recon));
-            }
         }
     }
 
     /// The last block is coded: filter what is left (or the whole picture,
     /// for a backend without a row filter) and finish its borders. Returns
-    /// what the pass measured: the luma mean squared error (with a row
-    /// filter) and the reference error, each if asked for.
+    /// the luma mean squared error, where it was asked for and the row
+    /// filter measured it.
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
         source: &mut SourceFetch<'_>,
         recon: &mut Picture,
-    ) -> Measured {
+    ) -> Option<f64> {
         let Self {
             rows,
             signalled_only,
             mut error,
-            reference_error,
         } = self;
         match rows {
             None if signalled_only => {}
@@ -261,14 +235,10 @@ impl FilterPass {
                 }
             }
         }
-        let luma_mse = error.as_mut().map(|error| {
+        error.as_mut().map(|error| {
             error.measure_to(dsp, (&mut *source, &*recon), usize::MAX);
             error.mean()
-        });
-        Measured {
-            luma_mse,
-            reference_error: reference_error.map(|pass| pass.finish(dsp, (source, recon))),
-        }
+        })
     }
 }
 

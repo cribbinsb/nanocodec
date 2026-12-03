@@ -30,7 +30,7 @@
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
 
-use crate::layer_propagation::{LayerFrame, LayerPropagation};
+use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
@@ -149,6 +149,14 @@ impl BlockAq {
     /// Whether the layer propagation term is on.
     pub fn propagates(&self) -> bool {
         self.propagation.is_some()
+    }
+
+    /// Whether planning an inter frame of `period` reads its motion block
+    /// by block (`MotionAnalysis::scene_blocks`): layer propagation inside
+    /// a period.
+    pub fn reads_scene_blocks(&self, period: Period) -> bool {
+        let propagation = self.propagation.as_ref();
+        propagation.is_some_and(|p| p.reads_motion(period))
     }
 
     /// Fold the frame being planned into the layer propagation term, if on
@@ -803,9 +811,9 @@ mod tests {
         aq.plan(
             &PreAnalysis {
                 macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
+                row_marks: None,
+                scene_sads: None,
+                scene_scale: None,
                 blocks: Grid::from_cells(2, 2, cells),
                 static_fraction: 0.,
                 sample: nc_analysis::RowSample::ALL,
@@ -836,9 +844,9 @@ mod tests {
         aq.plan(
             &PreAnalysis {
                 macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
+                row_marks: None,
+                scene_sads: None,
+                scene_scale: None,
                 blocks: Grid::from_cells(16, 1, cells),
                 static_fraction: 0.,
                 sample: nc_analysis::RowSample::ALL,
@@ -869,9 +877,9 @@ mod tests {
         aq.plan(
             &PreAnalysis {
                 macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
+                row_marks: None,
+                scene_sads: None,
+                scene_scale: None,
                 blocks: Grid::from_cells(4, 2, cells),
                 static_fraction: 0.,
                 sample: nc_analysis::RowSample::ALL,
@@ -894,9 +902,9 @@ mod tests {
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let pre = PreAnalysis {
             macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
+            row_marks: None,
+            scene_sads: None,
+            scene_scale: None,
             blocks: Grid::from_cells(
                 2,
                 1,
@@ -1015,9 +1023,9 @@ mod tests {
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         let pre = PreAnalysis {
             macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
+            row_marks: None,
+            scene_sads: None,
+            scene_scale: None,
             blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
             static_fraction: 1.,
             sample: nc_analysis::RowSample::ALL,

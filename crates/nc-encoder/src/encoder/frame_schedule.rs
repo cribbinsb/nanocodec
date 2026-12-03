@@ -235,17 +235,22 @@ impl<B: CodecBackend> Encoder<B> {
         planned: &FrameReferences,
         analyzer: Option<&Analyzer>,
     ) -> bool {
+        // The costs are summed over the frame's blocks: only for a detector
+        // that reads them (`scene.detect`; +104,000 instructions a 720p frame
+        // against the reconstruction with it off, H.264 veryfast, 2026-12-02).
+        let Some(scene) = self.scene.as_mut() else {
+            return false;
+        };
         let costs = analyzer
             .and_then(Analyzer::analysis)
             .and_then(FrameCosts::of);
-        match (self.scene.as_mut(), costs) {
-            (Some(scene), Some(costs)) => scene.is_cut(
+        costs.is_some_and(|costs| {
+            scene.is_cut(
                 costs,
                 planned.reference.distance,
                 index - self.layer.last_key_index,
-            ),
-            _ => false,
-        }
+            )
+        })
     }
 
     /// Frame `index`'s scheduled type and what the long-term reference

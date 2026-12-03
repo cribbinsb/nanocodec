@@ -45,10 +45,7 @@
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
 use nc_common::{Plane, PlaneView, SourcePlane};
-use nc_dsp::{
-    BlockSize, Dsp, GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows,
-    prefetch_block,
-};
+use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, prefetch_block};
 
 use crate::gate_net::{GateEvidence, GateInputs, GateNetConfig};
 use crate::global::GlobalMotion;
@@ -60,7 +57,10 @@ use crate::preanalysis::PreAnalysis;
 
 mod quadrant;
 mod row_search;
+mod scene_match;
+mod zero_sads;
 pub use row_search::{RowSearch, search, search_fetch};
+use zero_sads::JudgedSads;
 
 /// Superblock edge, luma samples.
 pub const SB: usize = 64;
@@ -621,6 +621,14 @@ const AT_32: usize = 80;
 const AT_64: usize = 84;
 
 impl SbBest {
+    /// Block `i`'s best vector and SAD.
+    fn block(&self, i: usize) -> MotionBlock {
+        MotionBlock {
+            mv: unpack(self.0.tag[i]),
+            sad: self.0.sad(i),
+        }
+    }
+
     /// [8x8, 16x16, 32x32, 64x64] sums of the blocks' best SADs.
     fn me_dist(&self) -> [u32; 4] {
         let (small, large) = (&self.0.small, &self.0.large);
@@ -743,26 +751,35 @@ impl SbSearchContext<'_, '_> {
         let src = self.full.source(x, y, SB);
         let size = BlockSize::new(SB, SB).expect("64x64 is valid");
         let from_pre = self.inputs.config.zero_sads == ZeroSads::PreAnalysis;
+        let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         let zz_sad = if from_pre {
-            self.zero_sad_from_pre()
+            zero_sads::sad_from_pre(self.inputs.pre, first)
         } else {
             let zero = self.full.position(x, y, Mv::ZERO);
             2 * self
                 .dsp
                 .sad_even_rows_at(size, &src, &self.full.reference, zero)
         };
+        // Against the reconstruction the gates judge the scene's own change
+        // (`zero_sads.rs`), not the SADs that hold the reference's error.
+        // Nothing reads them where every gate is off (a scale keeps 0 at 0)
+        // and no gate network takes the zero SAD.
+        let config = self.inputs.config;
+        let wants_inputs = config.gate_net.record_inputs || config.gate_net.network.is_some();
+        let judged = (config.gates.skip_hme_per_pixel > 0.0 || wants_inputs)
+            .then(|| JudgedSads::of(self.inputs.pre, first))
+            .flatten();
+        let judged_sad = judged.map_or(zz_sad, |judged| judged.sad());
         // Pre-analysis sums only the blocks inside the picture (a measured SAD
         // also reads the replicated border): per pixel of those.
-        let pixels = if from_pre {
+        let pixels = if from_pre || judged.is_some() {
             self.visible_blocks() * BLOCK * BLOCK
         } else {
             SB * SB
         };
-        let per_pixel = zz_sad as f32 / pixels.max(1) as f32;
+        let per_pixel = judged_sad as f32 / pixels.max(1) as f32;
 
-        let config = self.inputs.config;
-        let gate_inputs = (config.gate_net.record_inputs || config.gate_net.network.is_some())
-            .then(|| GateInputs::new(&self.gate_evidence(per_pixel)));
+        let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_pixel)));
         let mut gates = config.gates;
         if config.zero_gate_shift.is_some() || config.gate_net.network.is_some() {
             let features = [
@@ -789,7 +806,8 @@ impl SbSearchContext<'_, '_> {
                 // An SB whose blocks pre-analysis finds all static is still
                 // whatever its SADs (with `GateCell::Noise` its worst cell is
                 // then 0, so this decides only at a gate scaled to 0).
-                let worst = self.worst_cell_per_pixel(grid, gates.cell);
+                let judged = judged.map_or(*grid, |judged| judged.grid());
+                let worst = self.worst_cell_per_pixel(&judged, gates.cell);
                 (worst, worst < gates.static_per_pixel || self.all_static())
             }
             None => (
@@ -829,7 +847,8 @@ impl SbSearchContext<'_, '_> {
     /// The SB's zero-vector grid: from pre-analysis' 8x8 SADs, or measured.
     fn zero_grid(&self, src: &PlaneView<'_>, from_pre: bool) -> SbBest {
         if from_pre {
-            self.zero_grid_from_pre()
+            let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+            zero_sads::grid_from_pre(self.inputs.pre, first)
         } else {
             let mut grid = SbBest::default();
             self.evaluate(src, Mv::ZERO, &self.visible(), &mut grid);
@@ -965,17 +984,6 @@ impl SbSearchContext<'_, '_> {
         );
     }
 
-    /// The SB's zero-vector SAD from pre-analysis' 8x8 SADs (blocks
-    /// outside the grid count as zero, as in [`Self::evaluate`]).
-    fn zero_sad_from_pre(&self) -> u32 {
-        let blocks = &self.inputs.pre.blocks;
-        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-        (r0..r0 + BLOCKS_PER_SB)
-            .flat_map(|r| blocks.row_run(c0, r, BLOCKS_PER_SB))
-            .map(|block| u32::from(block.sad_prev().unwrap_or(0)))
-            .sum()
-    }
-
     /// The SB's 8x8 blocks inside the picture.
     fn visible_blocks(&self) -> usize {
         let blocks = &self.inputs.pre.blocks;
@@ -983,50 +991,6 @@ impl SbSearchContext<'_, '_> {
         let cols = blocks.cols().saturating_sub(c0).min(BLOCKS_PER_SB);
         let rows = blocks.rows().saturating_sub(r0).min(BLOCKS_PER_SB);
         cols * rows
-    }
-
-    /// The SB's zero-vector grid from pre-analysis' 8x8 SADs (blocks outside
-    /// the grid count as zero, as in [`Self::evaluate`]); larger blocks sum
-    /// their 8x8 blocks.
-    fn zero_grid_from_pre(&self) -> SbBest {
-        let blocks = &self.inputs.pre.blocks;
-        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-        let mut grid = GridBest {
-            small: [0; GRID_SMALL_BLOCKS],
-            large: [0; GRID_LARGE_BLOCKS],
-            tag: [pack(Mv::ZERO); GRID_BLOCKS],
-        };
-        for (r, out) in grid.small[..AT_16]
-            .as_chunks_mut::<BLOCKS_PER_SB>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            for (sad, block) in out
-                .iter_mut()
-                .zip(blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
-            {
-                *sad = block.sad_prev().unwrap_or(0);
-            }
-        }
-        // 16x16 (at most four 8x8 SADs: u16), 32x32 and 64x64 blocks,
-        // row-major within each size.
-        for i in 0..AT_32 - AT_16 {
-            let (c, r) = (2 * (i % 4), 2 * (i / 4));
-            grid.small[AT_16 + i] = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
-                .iter()
-                .map(|&(c, r)| grid.small[r * BLOCKS_PER_SB + c])
-                .sum();
-        }
-        for i in 0..AT_64 - AT_32 {
-            let (c, r) = (2 * (i % 2), 2 * (i / 2));
-            grid.large[i] = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
-                .iter()
-                .map(|&(c, r)| u32::from(grid.small[AT_16 + r * 4 + c]))
-                .sum();
-        }
-        grid.large[AT_64 - AT_32] = grid.large[..AT_64 - AT_32].iter().sum();
-        SbBest(grid)
     }
 
     /// Whether pre-analysis found every 8x8 block of the SB (inside the
@@ -1242,7 +1206,14 @@ impl SbSearchContext<'_, '_> {
             let start = centre.clamped(FINE_LIMIT);
             self.evaluate(src, start, &visible, &mut best);
             let pixels = visible.iter().filter(|&&v| v != 0).count() * BLOCK * BLOCK;
-            (best.0.sad(AT_64) as f32) < window_exit * pixels as f32
+            // Against a reconstruction the centre is judged by how well it
+            // matches the scene (`scene_match.rs`), not by a SAD that also
+            // holds the reference's coding error.
+            let half = (self.sb_col * HALF_BLOCK, self.sb_row * HALF_BLOCK);
+            let centre_sad = self
+                .scene_sad_at(half, HALF_BLOCK, start)
+                .unwrap_or_else(|| best.0.sad(AT_64));
+            (centre_sad as f32) < window_exit * pixels as f32
         };
         if !centre_only {
             // The early exit's centre is already measured.

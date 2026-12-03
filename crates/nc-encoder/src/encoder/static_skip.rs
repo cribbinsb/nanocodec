@@ -44,6 +44,7 @@ use crate::static_test;
 use crate::still_skip::{StaticSkipTest, copy_zero_vector_prediction};
 use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::{SB, SbSearch, SbStats};
+use nc_analysis::preanalysis::StatRows;
 use nc_common::{Picture, Source};
 
 /// The early static test's state over one coding: the free level of the
@@ -411,7 +412,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn worst_analysis_cell(&self, frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
         let pre = frame
             .pre
-            .filter(|_| frame.on_reference && self.recon.exact_sads())?;
+            .filter(|_| frame.on_reference && self.analysis_rows == StatRows::All)?;
         let grid_columns = pre.blocks.cols();
         let (col0, row0) = (
             node.x >> PRE_ANALYSIS_BLOCK_LOG2,

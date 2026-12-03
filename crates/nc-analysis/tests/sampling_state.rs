@@ -1,7 +1,8 @@
-//! The analyzer's state between frames: the source-change sample against
-//! the reconstruction (its period on short pictures, its layout across a
-//! resize) and the kept rows frame hold's exact repeat test reads.
+//! The analyzer's state between frames against the reconstruction: the
+//! scene's change on short pictures and across a resize, and the row marks
+//! frame hold's exact repeat test reads, on either path.
 
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{
     Analyzer, FrameAnalysis, FrameLink, NO_REFERENCE_PICTURES, NoTimer, ReferenceLink,
     ReferenceSource, SlotMask,
@@ -65,10 +66,11 @@ fn analyze_against(
 }
 
 /// A still picture of one, two or three block rows reads as still on every
-/// frame of the source-change cycle: no phase samples past the last row
-/// (128x16 read static shares 1, 0, 0, 1, ...; review 2026-12-02).
+/// frame: its half level holds fewer lines than a strip of the scene pass
+/// (the kept rows this replaced read 128x16 static shares 1, 0, 0, 1, ...;
+/// review 2026-12-02).
 #[test]
-fn short_still_pictures_read_still_on_every_phase() {
+fn short_still_pictures_read_still_on_every_frame() {
     for rows in 1..=3 {
         let (width, height) = (128, 8 * rows);
         let grey = picture(width, height, |_, _| 128);
@@ -82,13 +84,11 @@ fn short_still_pictures_read_still_on_every_phase() {
             .set_reference_source(ReferenceSource::Reconstruction)
             .unwrap();
         analyze_against(&mut analyzer, &grey, None);
-        // Two full cycles of the longest period.
         for frame in 1..=8 {
             let analysis = analyze_against(&mut analyzer, &grey, Some(&reconstruction));
-            let sampled = analysis.pre.sampled.as_ref();
             assert!(
-                sampled.is_none_or(|s| !s.sads.is_empty()),
-                "{rows} rows, frame {frame}: an empty sample"
+                analysis.pre.scene_sads.is_some(),
+                "{rows} rows, frame {frame}"
             );
             assert_eq!(
                 analysis.pre.static_fraction, 1.0,
@@ -99,10 +99,13 @@ fn short_still_pictures_read_still_on_every_phase() {
 }
 
 /// A coded-size switch between two shapes of the same area (128x256 and
-/// 256x128 blocks: 512 cells each) restarts the source-change measurement
-/// on the new grid instead of reading the old rows at the new width.
+/// 256x128 blocks: 512 cells each): no slot holds its source's half level
+/// at the new size, so the first frame after it measures no scene change
+/// and none of its blocks is static, though it equals its reference (a
+/// change not measured counts as a change); the frames after it read the
+/// level that frame left, on the new grid.
 #[test]
-fn a_resize_to_another_shape_restarts_source_change() {
+fn the_frame_after_a_resize_has_no_scene_grid_and_no_static_block() {
     let texture = |x: usize, y: usize| ((x * 7 + y * 13) % 251) as u8;
     let (tall, wide) = ((128, 256), (256, 128));
     let mut analyzer = recon_analyzer(tall.0, tall.1);
@@ -110,30 +113,40 @@ fn a_resize_to_another_shape_restarts_source_change() {
     let reconstruction = as_reconstruction(&frame);
     analyze_against(&mut analyzer, &frame, None);
     for _ in 0..6 {
-        analyze_against(&mut analyzer, &frame, Some(&reconstruction));
+        let analysis = analyze_against(&mut analyzer, &frame, Some(&reconstruction));
+        assert_eq!(analysis.pre.static_fraction, 1.0);
     }
     analyzer.resize(wide.0, wide.1).unwrap();
     let frame = picture(wide.0, wide.1, texture);
     let reconstruction = as_reconstruction(&frame);
     for index in 0..6 {
         let analysis = analyze_against(&mut analyzer, &frame, Some(&reconstruction));
-        if let Some(sampled) = analysis.pre.sampled.as_ref() {
-            assert_eq!(sampled.cols, wide.0 / 8, "frame {index} after the switch");
-            assert_eq!(analysis.pre.static_fraction, 1.0, "frame {index}");
-        }
-        // The warm-up restarts: the new grid's rows are not all measured
-        // in the switch's first frames.
-        if index < 2 {
-            assert!(!analysis.pre.source_change_complete(), "frame {index}");
+        let pre = &analysis.pre;
+        let statics = pre.blocks.cells().iter().filter(|b| b.is_static()).count();
+        if index == 0 {
+            assert!(pre.scene_sads.is_none(), "a level of the old size was read");
+            assert_eq!((statics, pre.static_fraction), (0, 0.0));
+            assert!(pre.blocks.cells().iter().all(|b| b.sad_prev() == Some(0)));
+            assert_eq!(analysis.still.static_runs.cells().iter().max(), Some(&0));
+        } else {
+            let cells = pre.blocks.cells().len();
+            assert_eq!(pre.blocks.cols(), wide.0 / 8, "frame {index}");
+            assert!((0..cells).all(|cell| pre.scene_sad(cell) == Some(0)));
+            assert_eq!(
+                (statics, pre.static_fraction),
+                (cells, 1.0),
+                "frame {index}"
+            );
         }
     }
 }
 
-/// Frame hold's repeat test reads the kept rows of the input before, on
-/// either path: an input equal to the one before repeats it; one whose
-/// blocks only permute does not; without the test enabled nothing repeats.
+/// Frame hold's exact repeat test reads the row marks, on either path: an
+/// input equal to the last analysed frame has its marks; one whose blocks
+/// only permute (equal sums and spreads) has not; without the marks asked
+/// for there are none.
 #[test]
-fn the_repeat_test_reads_the_kept_rows_of_the_input_before() {
+fn row_marks_tell_a_repeat_from_a_permutation_within_blocks() {
     let (width, height) = (128, 64);
     let stripes = |swap: bool| {
         picture(width, height, move |x, _| {
@@ -147,23 +160,40 @@ fn the_repeat_test_reads_the_kept_rows_of_the_input_before() {
         },
         refresh: SlotMask::NONE,
     };
+    let same_marks = |next: &PreAnalysis, last: &PreAnalysis| {
+        let rows = 0..last.blocks.rows();
+        next.row_marks
+            .as_ref()
+            .zip(last.row_marks.as_ref())
+            .is_some_and(|(next, last)| next.equal_over(last, rows))
+    };
+    let same_statistics = |next: &PreAnalysis, last: &PreAnalysis| {
+        let (next, last) = (next.blocks.cells(), last.blocks.cells());
+        next.iter()
+            .zip(last)
+            .all(|(a, b)| (a.sum, a.sum_sq_dev) == (b.sum, b.sum_sq_dev))
+    };
     for source in [ReferenceSource::Source, ReferenceSource::Reconstruction] {
         for enabled in [false, true] {
             let mut analyzer = Analyzer::new(width, height, Dsp::new()).unwrap();
             analyzer.set_reference_source(source).unwrap();
-            analyzer.set_repeat_test(enabled);
+            analyzer.set_row_marks(enabled);
             analyzer.analyze(&stripes(false));
-            analyzer.analyze_linked(&stripes(true), top_layer);
+            let last = analyzer
+                .analyze_linked(&stripes(true), top_layer)
+                .pre
+                .clone();
+            assert_eq!(last.row_marks.is_some(), enabled, "{source:?}");
             analyzer.write_next(&stripes(true));
             analyzer.pre_analyze_next(top_layer);
-            assert_eq!(
-                analyzer.next_repeats_last(),
-                enabled,
-                "{source:?} {enabled}"
-            );
+            let repeat = analyzer.next_pre().unwrap();
+            assert!(same_statistics(repeat, &last));
+            assert_eq!(same_marks(repeat, &last), enabled, "{source:?} {enabled}");
             analyzer.write_next(&stripes(false));
             analyzer.pre_analyze_next(top_layer);
-            assert!(!analyzer.next_repeats_last(), "{source:?} {enabled}");
+            let permuted = analyzer.next_pre().unwrap();
+            assert!(same_statistics(permuted, &last));
+            assert!(!same_marks(permuted, &last), "{source:?} {enabled}");
         }
     }
 }

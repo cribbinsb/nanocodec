@@ -82,19 +82,30 @@ pub fn measurable(blocks: usize) -> bool {
 /// frame or its sampled rows (`RowSample::slice`).
 #[must_use]
 pub fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f32 {
-    update_from(previous, stats, matches.iter().map(|m| m.sad))
+    let blocks = stats
+        .iter()
+        .zip(matches)
+        .map(|(s, m)| (s.sum_sq_dev, m.sad));
+    update_rows(previous, core::iter::once(blocks))
 }
 
-/// [`update`] from any per-block SADs against the previous source frame for
-/// the same blocks (`sads`, in `stats`' order): the flat blocks' zero-vector
-/// SADs serve as well as their best matches, since on a flat block motion
-/// cannot explain a difference (module docs).
+/// [`update`] from any blocks' sums of squared deviations and SADs against
+/// the reference's source, a pair per block, handed over a row at a time
+/// (`rows`, each row its blocks; one row may hold them all): the flat
+/// blocks' zero-vector SADs serve as well as their best matches, since on a
+/// flat block motion cannot explain a difference (module docs). The blocks
+/// are read twice and never gathered (gathering the sampled blocks of a
+/// 720p frame into vectors first cost about 110,000 instructions a frame),
+/// and each row runs as its own loop: a row of zipped slices then costs a
+/// few instructions a block, where one chain flattened over the rows
+/// re-tests its state at every block (150-310 thousand instructions a 720p
+/// frame, 2026-12-02).
 #[must_use]
-pub fn update_from(
-    previous: f32,
-    stats: &[BlockStats],
-    sads: impl IntoIterator<Item = u32>,
-) -> f32 {
+pub fn update_rows<R>(previous: f32, rows: R) -> f32
+where
+    R: Iterator + Clone,
+    R::Item: ExactSizeIterator<Item = (u32, u32)>,
+{
     // The flattest blocks are those with the smallest (variance, SAD)
     // pairs among the flat ones. Count the blocks per variance bucket
     // (textured blocks into one bucket of their own, no branch), then gather
@@ -104,22 +115,22 @@ pub fn update_from(
     // Every block's bucket is found once, in a branch-free pass that
     // vectorises, and read again by the gathering pass below (evaluated in
     // both passes, the test was a third of the estimate's instructions).
-    let buckets: Vec<u8> = stats
-        .iter()
-        .map(|s| {
-            if s.sum_sq_dev <= FLAT_MAX_SUM_SQ_DEV {
-                (s.sum_sq_dev >> VARIANCE_BUCKET_SHIFT) as u8
+    let mut buckets: Vec<u8> = Vec::new();
+    for row in rows.clone() {
+        buckets.extend(row.map(|(sum_sq_dev, _)| {
+            if sum_sq_dev <= FLAT_MAX_SUM_SQ_DEV {
+                (sum_sq_dev >> VARIANCE_BUCKET_SHIFT) as u8
             } else {
                 TEXTURED_BUCKET as u8
             }
-        })
-        .collect();
+        }));
+    }
     let mut counts = [0u32; VARIANCE_BUCKETS];
     for &bucket in &buckets {
         counts[usize::from(bucket)] += 1;
     }
-    let flat_count = stats.len() - counts[TEXTURED_BUCKET] as usize;
-    let wanted = (stats.len() as f32 * FLAT_FRACTION) as usize;
+    let flat_count = buckets.len() - counts[TEXTURED_BUCKET] as usize;
+    let wanted = (buckets.len() as f32 * FLAT_FRACTION) as usize;
     let count = wanted.min(flat_count);
     if count < MIN_FLAT_BLOCKS {
         return previous;
@@ -129,11 +140,17 @@ pub fn update_from(
     // (variance, SAD) packed into one integer that orders exactly as the
     // pair does.
     let mut edge_keys: Vec<u64> = Vec::with_capacity(counts[edge] as usize);
-    for ((s, sad), &bucket) in stats.iter().zip(sads).zip(&buckets) {
-        match usize::from(bucket).cmp(&edge) {
-            Ordering::Less => flat_sads.push(sad),
-            Ordering::Equal => edge_keys.push((u64::from(s.sum_sq_dev) << 32) | u64::from(sad)),
-            Ordering::Greater => {}
+    // Each row's buckets follow those of the row before.
+    let mut rest = buckets.as_slice();
+    for row in rows {
+        let (row_buckets, after) = rest.split_at(row.len());
+        rest = after;
+        for ((sum_sq_dev, sad), &bucket) in row.zip(row_buckets) {
+            match usize::from(bucket).cmp(&edge) {
+                Ordering::Less => flat_sads.push(sad),
+                Ordering::Equal => edge_keys.push((u64::from(sum_sq_dev) << 32) | u64::from(sad)),
+                Ordering::Greater => {}
+            }
         }
     }
     edge_keys.select_nth_unstable(rank);

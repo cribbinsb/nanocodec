@@ -140,11 +140,8 @@ struct EncodeArgs {
     label_dump: Option<PathBuf>,
     /// `--label-tool NAME:PARAM=VALUE[,...]`: the tools labelled per superblock.
     label_tools: Vec<nc_encoder::labels::LabelTool>,
-    /// `--label-intra-trials`: price every leaf's intra trial in the dump.
-    label_intra_trials: bool,
-    /// `--label-static-trials`: record every inter leaf's static-test
-    /// evidence in the dump.
-    label_static_trials: bool,
+    /// The dump's optional records.
+    label_extras: label_dump::Extras,
     /// `--label-tables`: the dump's tables to write (`None`: all).
     label_tables: Option<Vec<String>>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
@@ -387,8 +384,11 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         filter_stats: get("--filter-stats").map(PathBuf::from),
         label_dump: get("--label-dump").map(PathBuf::from),
         label_tools: label_dump::tools_from_args(args)?,
-        label_intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
-        label_static_trials: args.iter().any(|a| a == "--label-static-trials"),
+        label_extras: label_dump::Extras {
+            intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
+            static_trials: args.iter().any(|a| a == "--label-static-trials"),
+            scene_cells: args.iter().any(|a| a == "--label-scene-cells"),
+        },
         label_tables: get("--label-tables")
             .map(|list| label_dump::parse_tables(&list))
             .transpose()?,
@@ -1108,11 +1108,7 @@ fn start_encoder<B: CodecBackend>(
     let labels = LabelDump::start(
         args.label_dump.as_deref(),
         &args.label_tools,
-        (
-            args.label_intra_trials,
-            args.label_static_trials,
-            args.label_tables.clone(),
-        ),
+        (args.label_extras, args.label_tables.clone()),
         &mut encoder,
     )?;
     Ok((encoder, labels))

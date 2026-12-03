@@ -37,6 +37,8 @@ frame/*.npy      one row per coded frame
 sb/*.npy         one row per superblock (CTU), coding order
 node/*.npy       one row per node the RD partition search decided
 leaf/*.npy       one row per leaf of the final coding
+cell/*.npy       only with --label-scene-cells: one row per 8x8 analysis block of every
+                 frame analysed against a reference (not a dataset table; see below)
 ```
 
 Each column is a plain `.npy` array whose first axis is the row. The columns
@@ -228,6 +230,23 @@ Frame-level only, so not labelled per superblock: the second reference
 (`refs.second`), the loop filters' searches (SAO, CDEF), `quant.trellis_states`
 and `quant.trellis_key`. AV1's intra_rd tools are not labelled yet: their
 trials leave state behind (the dump's stream then differs).
+
+### cell/ (with `--label-scene-cells`; read by `tools/dev/fit_gate.py --decision scene`)
+
+Not part of the dataset (the reader ignores it): the record a static rule on the half level
+is fitted on. With it, `frame/scene` (u4 x 2) holds the frame's static limit of a luma 8x8
+SAD from the source noise, and the inputs between the frame and its reference (0, 0 where
+nothing was measured: keys, frames without levels).
+
+| column | dtype | meaning |
+|---|---|---|
+| frame | u4 | input frame index |
+| position | u2 x 2 | the block's column and row on the 8x8 analysis grid |
+| level_sad | u2 | SAD of the block's 4x4 half-level samples against the same 4x4 of its reference's SOURCE at the half level |
+| level_quarters | u2 x 4 | the same for its four 2x2 quarters, raster order |
+| sad_prev | u2 | pre-analysis' zero-vector luma SAD against what the analysis matched (the reference's source, or its reconstruction with `analysis.recon_reference`); 65535: none |
+| is_static | u1 | pre-analysis' static flag |
+| sum_sq_dev | u4 | the block's sum of squared deviations |
 
 ## Reading the costs and times
 

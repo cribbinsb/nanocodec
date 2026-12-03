@@ -39,14 +39,16 @@ pub mod net_inputs;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
-pub mod reference_error;
+pub mod row_marks;
 pub mod row_sample;
-mod source_change;
+pub mod scene_change;
+pub mod scene_probe;
+mod source_match;
 pub mod still;
 
 pub use analyzer::{
     Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
-    ReferenceSource, SceneBlocks, Stage, StageTimer,
+    ReferenceSource, SceneBlocks, SceneRow, Stage, StageTimer,
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};

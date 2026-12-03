@@ -19,7 +19,7 @@ use crate::rate_control::{
 };
 use crate::transplant::{PartitionLog, Transplant};
 use nc_analysis::Analyzer;
-use nc_analysis::reference_error::ReferenceError;
+use nc_analysis::scene_change::LevelSad;
 use nc_common::Picture;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -46,13 +46,21 @@ impl<B: CodecBackend> Encoder<B> {
         !self.reconstruction_read && self.spatial.is_none()
     }
 
-    /// The measured coding error of the reconstruction in reference slot
-    /// `slot` (`nc_analysis::reference_error`), on a stream analysed against
-    /// its reconstructions (`analysis.recon_reference`) once a coded frame
-    /// has refreshed the slot; `None` otherwise.
+    /// The last analysed frame's change against the SOURCE of the frame in
+    /// its reference slot, per 8x8 luma cell as a luma SAD
+    /// (`nc_analysis` `PreAnalysis::scene_sads`), on a stream analysed
+    /// against its reconstructions: what its static flags and static share
+    /// were read from. `None` otherwise, for a frame without a reference,
+    /// and where the slot's level was not made from its frame's input.
+    /// With it, how that frame read a level SAD as a luma SAD.
     #[must_use]
-    pub fn reference_error(&self, slot: usize) -> Option<&ReferenceError> {
-        self.layer.analyzer.as_ref()?.reference_error(slot)
+    pub fn last_scene_sads(&self) -> Option<(&[u16], LevelSad)> {
+        let analysis = self.layer.analyzer.as_ref().and_then(Analyzer::analysis)?;
+        analysis
+            .pre
+            .scene_sads
+            .as_deref()
+            .zip(analysis.pre.scene_scale)
     }
 
     /// The reconstruction of the most recently encoded frame: exactly what a
@@ -319,6 +327,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.decision_scratch
             .record_intra_trials(config.intra_trials);
+        if let Some(analyzer) = self.layer.analyzer.as_mut() {
+            analyzer.set_scene_probe(config.scene_cells);
+        }
         self.labels = Some(Box::new(Labeller::new(config)));
         Ok(())
     }

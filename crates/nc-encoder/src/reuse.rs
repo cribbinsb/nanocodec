@@ -439,7 +439,7 @@ impl ReuseTerm {
     /// operations per still cell after a branch-free prefilter.
     pub fn plan(&mut self, frame: &ReuseFrame<'_>) {
         let cols = frame.still.blocks.cols();
-        let runs = frame.still.persistence().0.cells();
+        let runs = frame.still.runs.cells();
         let pre = frame.pre.blocks.cells();
         if self.offsets.len() == runs.len() {
             for &cell in &self.offset_cells {
@@ -512,7 +512,7 @@ impl ReuseTerm {
             cells: std::mem::take(&mut self.offset_cells),
         };
         for &cell in &candidates {
-            let change = source_change(frame.pre.source_change(cell));
+            let change = source_change(frame.pre.scene_change(cell));
             if frame.key {
                 let Some(price) = price(cell, change) else {
                     continue;
@@ -568,7 +568,7 @@ impl ReuseTerm {
     /// `chirla` 93 kbps with the cadence flat: 10-14-budget frames at the
     /// level). A cell whose source moved forgets its held step.
     pub fn hold_still(&mut self, frame: &ReuseFrame<'_>, min_run: u8) {
-        let runs = frame.still.persistence().0.cells();
+        let runs = frame.still.runs.cells();
         if frame.key || self.held.len() != runs.len() {
             return;
         }
@@ -706,10 +706,7 @@ impl ReuseTerm {
         let pre = coded.pre.filter(|pre| pre.blocks.cells().len() == cells);
         let runs = coded
             .still
-            .map(|still| {
-                let (runs, static_runs) = still.persistence();
-                (static_runs.cells(), runs.cells())
-            })
+            .map(|still| (still.static_runs.cells(), still.runs.cells()))
             .filter(|(runs, _)| runs.len() == cells);
         if let Some((pre, runs)) = pre.zip(runs).filter(|_| !fresh && !coded.key) {
             self.observe_inter(dsp, (source, &recon), (pre, runs), coded);
@@ -775,8 +772,7 @@ impl ReuseTerm {
                 self.error[cell] = f64::from(sse) / CELL_SAMPLES;
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
-                let change =
-                    pre.map_or(f64::INFINITY, |pre| source_change(pre.source_change(cell)));
+                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre.scene_change(cell)));
                 self.follow(cell, before, change);
                 self.refresh(cell);
             }
@@ -910,7 +906,7 @@ impl ReuseTerm {
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
-        self.follow(cell, before, source_change(pre.source_change(cell)));
+        self.follow(cell, before, source_change(pre.scene_change(cell)));
         self.refresh(cell);
     }
 
@@ -1035,7 +1031,6 @@ mod tests {
             static_runs: Grid::from_cells(cols, 1, runs.clone()),
             runs: Grid::from_cells(cols, 1, runs),
             fraction: 0.,
-            source: None,
         }
     }
 
@@ -1048,9 +1043,9 @@ mod tests {
             .collect();
         PreAnalysis {
             macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
+            row_marks: None,
+            scene_sads: None,
+            scene_scale: None,
             blocks: Grid::from_cells(sad_prev.len(), 1, cells),
             static_fraction: 0.,
             sample: nc_analysis::RowSample::ALL,

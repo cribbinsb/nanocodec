@@ -90,9 +90,9 @@ impl<B: CodecBackend> Encoder<B> {
         decision: &FrameDecision,
     ) {
         pool.finish(decision.references.refresh, self.backend.row_filter());
-        self.reference_errors
-            .refreshed(self.layer.analyzer.as_mut(), decision.references.refresh);
-        self.recon.refreshed(decision.references.refresh);
+        if let Some(analyzer) = self.layer.analyzer.as_mut() {
+            analyzer.reconstruction_refreshed(decision.references.refresh);
+        }
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }
@@ -156,7 +156,6 @@ impl<B: CodecBackend> Encoder<B> {
         if (key || high_quality) && !self.repeating {
             self.layer.last_quantizer = quantizer;
         }
-        self.recon.coded(key, position.layer, quantizer);
         // Measured during coding where the row filter settled its lines
         // (`row_filter.rs`), else here.
         let measured = self.coded_luma_mse.take();

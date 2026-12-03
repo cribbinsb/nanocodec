@@ -7,6 +7,10 @@ use crate::aq::FirstKeyRefine;
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
 use crate::skip_budget;
 
+/// The `rate.first_key_refine_frame` value that splits the refinement over
+/// the two frames after the key.
+const SPLIT_REFINE: u64 = 3;
+
 impl RateController {
     /// Whether the controller wants the frame-0 luma plane to predict the
     /// first key's size (`rate.first_key_model`).
@@ -309,26 +313,31 @@ impl RateController {
         self.stats
     }
 
+    /// The first-key refinement pass ([`FirstKeyRefine::pass`]) of the next
+    /// frame if it is an inter frame, from the frames coded so far; `None`
+    /// where it does not refine (`rate.first_key_refine_*`). Known before
+    /// the frame's analysis, which the refinement reads.
+    pub(crate) fn first_key_refine_pass(&self) -> Option<u8> {
+        if self.first_key_refine_qp <= 0. {
+            return None;
+        }
+        if self.first_key_refine_frame == SPLIT_REFINE {
+            return match self.stats.frames {
+                1 => Some(1),
+                2 => Some(2),
+                _ => None,
+            };
+        }
+        (self.stats.frames == self.first_key_refine_frame).then_some(0)
+    }
+
     /// The first-key refinement of the inter frame being planned at
     /// `quantizer` (`rate.first_key_refine_*`), or `None` when this frame
     /// does not refine. Its target is `rate.first_key_refine_qp` finer than
     /// the key, and deeper by what the first-key cap took from the key
     /// (`rate.first_key_refine_cap_ref`).
     pub(crate) fn first_key_mc_block_refine(&self, quantizer: u32) -> Option<FirstKeyRefine> {
-        if self.last_key || self.first_key_refine_qp <= 0. {
-            return None;
-        }
-        let pass = if self.first_key_refine_frame == 3 {
-            match self.stats.frames {
-                1 => 1,
-                2 => 2,
-                _ => return None,
-            }
-        } else if self.stats.frames == self.first_key_refine_frame {
-            0
-        } else {
-            return None;
-        };
+        let pass = self.first_key_refine_pass().filter(|_| !self.last_key)?;
         if quantizer <= self.frame_min_quantizer {
             return None;
         }

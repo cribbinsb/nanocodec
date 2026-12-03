@@ -120,10 +120,8 @@ struct Cell {
 enum Reading {
     /// The zero vector does not explain the cell: it moved.
     Moved,
-    /// Still, with a fresh measurement of its source's own change (its SAD).
+    /// Still, with its source's own change (its SAD).
     Still(u32),
-    /// Still, its source change not measured this frame.
-    StillUnmeasured,
 }
 
 /// Per-8x8-cell temporal noise variance of the still parts of the picture.
@@ -149,16 +147,14 @@ impl NoiseMap {
     /// zero vector predicts about as well as the best match
     /// ([`zero_explains`], both against the frame's reference) are still and
     /// update their variance from their source's own change
-    /// ([`PreAnalysis::source_change`]), other cells forget theirs. A frame
+    /// ([`PreAnalysis::scene_change`]), other cells forget theirs. A frame
     /// whose camera moves (`camera_still` false, [`camera_is_still`])
     /// forgets the whole map.
     ///
     /// Against the reconstruction the stillness test reads the zero-vector
     /// SAD against the reconstruction (as the best match is), and the
-    /// variance only the rows whose source change this frame measured
-    /// (`pre.sampled`): the other rows' source change is a few frames old,
-    /// and folding it in again each frame weighted one measurement four
-    /// times.
+    /// variance the change against the reference's source (the scene grid),
+    /// which holds no coding error.
     pub(crate) fn update(
         &mut self,
         pre: &PreAnalysis,
@@ -204,9 +200,6 @@ impl NoiseMap {
                         cell.learned = true;
                         cell.run = cell.run.saturating_add(1).min(MIN_RUN);
                     }
-                    Some(Reading::StillUnmeasured) => {
-                        cell.run = cell.run.saturating_add(1).min(MIN_RUN);
-                    }
                     Some(Reading::Moved) | None => *cell = Cell::default(),
                 }
             }
@@ -219,42 +212,19 @@ impl NoiseMap {
         let blocks = &pre.blocks;
         let cols = blocks.cols();
         self.still.clear();
-        match &pre.sampled {
-            // Against the reconstruction: stillness against the reference,
-            // the measurement from the rows measured this frame.
-            Some(sampled) => {
-                for (row, stats) in blocks.cells().chunks_exact(cols).enumerate() {
-                    self.still.extend(stats.iter().enumerate().map(|(col, b)| {
-                        let zero = u32::from(b.sad_prev()?);
-                        let best = fine.try_get(col as isize, row as isize)?;
-                        Some(if zero_explains(zero, best.sad) {
-                            Reading::StillUnmeasured
-                        } else {
-                            Reading::Moved
-                        })
-                    }));
+        for row in 0..blocks.rows() {
+            let stats = blocks.row_run(0, row, cols);
+            self.still.extend(stats.iter().enumerate().map(|(col, b)| {
+                // Stillness against the frame's reference, as the best
+                // match is measured; the reading is the source's own change.
+                let zero = u32::from(b.sad_prev()?);
+                let best = fine.try_get(col as isize, row as isize)?;
+                if !zero_explains(zero, best.sad) {
+                    return Some(Reading::Moved);
                 }
-                for (cell, sad) in sampled.cells() {
-                    if let Some(Some(reading @ Reading::StillUnmeasured)) = self.still.get_mut(cell)
-                    {
-                        *reading = Reading::Still(u32::from(sad));
-                    }
-                }
-            }
-            // Against the source the zero-vector SAD is the source's change.
-            None => {
-                for row in 0..blocks.rows() {
-                    self.still.extend((0..cols).map(|col| {
-                        let zero = u32::from(pre.source_change(row * cols + col)?);
-                        let best = fine.try_get(col as isize, row as isize)?;
-                        Some(if zero_explains(zero, best.sad) {
-                            Reading::Still(zero)
-                        } else {
-                            Reading::Moved
-                        })
-                    }));
-                }
-            }
+                let change = pre.scene_change(row * cols + col)?;
+                Some(Reading::Still(u32::from(change)))
+            }));
         }
     }
 
@@ -414,9 +384,9 @@ mod tests {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
         let pre = PreAnalysis {
             macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
+            row_marks: None,
+            scene_sads: None,
+            scene_scale: None,
             blocks: Grid::filled(cols, rows, stats),
             static_fraction: 0.,
             sample: nc_analysis::RowSample::ALL,

@@ -6,6 +6,7 @@ use super::frame_schedule::cadence_motion_hint;
 use super::{BlockPlan, FrameDecision};
 use crate::backend::CodecBackend;
 use crate::key_oracle::with_key_map;
+use crate::layer::LayerPosition;
 use crate::layer_propagation::{LayerFrame, Period};
 use crate::qp_cadence::MotionHint;
 use crate::rate_control::{Complexity, LayerShare, RateController};
@@ -80,6 +81,7 @@ impl<B: CodecBackend> Encoder<B> {
                     .frames_to_next_key(index)
                     .is_some_and(|frames| frames as f64 <= window);
             let (layer, top_offset) = self.propagation_role(index, &references, depth);
+            let period = self.propagation_period(references.position);
             if self.decision_params.ssim_rd_strength > 0.0 {
                 self.activity_map
                     .plan(&analysis.pre, self.decision_params.ssim_rd_strength);
@@ -89,13 +91,7 @@ impl<B: CodecBackend> Encoder<B> {
                     index,
                     reference: index.saturating_sub(u64::from(references.reference.distance)),
                     key,
-                    period: if !references.position.is_flat() {
-                        Period::Layered
-                    } else if self.layer.cadence.is_flat() {
-                        Period::None
-                    } else {
-                        Period::Cadence
-                    },
+                    period,
                     layer,
                     top_offset,
                     before_key,
@@ -159,7 +155,7 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         // A key reads the spatial hint alone.
-        let hint = Complexity::from_preanalysis(Some(pre), true);
+        let hint = Complexity::from_preanalysis(Some(pre));
         self.layer
             .rate_control
             .as_mut()
@@ -226,6 +222,19 @@ impl<B: CodecBackend> Encoder<B> {
             .inheritance
             .as_ref()?
             .depth_for(self.key_period(), motion.map(|m| m.camera_motion))
+    }
+
+    /// The period structure a frame at `position` belongs to, for the layer
+    /// propagation term: a layered mini-GOP, else the QP cadence's cycle
+    /// where the cadence is on.
+    pub(super) fn propagation_period(&self, position: LayerPosition) -> Period {
+        if !position.is_flat() {
+            Period::Layered
+        } else if self.layer.cadence.is_flat() {
+            Period::None
+        } else {
+            Period::Cadence
+        }
     }
 
     /// The layer propagation term's view of frame `index`

@@ -84,7 +84,7 @@ impl<B: CodecBackend> Encoder<B> {
                     && last
                         .is_some_and(|pre| hold.rows_repeat(next, (pre, referenced), steps.0, rows))
             }),
-        } && (referenced || analyzer.next_repeats_last());
+        };
         self.source_buffers = buffers;
         let fullness = self
             .layer
@@ -206,14 +206,13 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
-        let reference_error = self.reference_error_pass(plan);
         // The engine measures nothing of a held frame's picture.
         let picture = self.picture_use(plan.references.refresh.is_empty(), false);
         let mut filter = FilterPass::new(
             &mut self.backend,
             plan,
             self.layer.coded_height,
-            (picture, None, reference_error),
+            (picture, None),
         );
         let reach = self.superblock_reach();
         // As `code_picture`: the whole input once where every fetch is it.
@@ -239,9 +238,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             filter.row_coded((&mut self.backend, &self.dsp), (source, recon), y);
         }
-        let measured = filter.finish((&mut self.backend, &self.dsp), source, recon);
-        self.coded_luma_mse = measured.luma_mse;
-        self.reference_errors.coded(measured.reference_error);
+        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), source, recon);
         self.backend.end_frame()
     }
 

@@ -8,7 +8,8 @@
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
     CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
-    NodeLabel, PATCH_SIDE, STOP_INPUTS, StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
+    NodeLabel, PATCH_SIDE, STOP_INPUTS, SceneCellLabel, StaticTrialLabel, SuperblockLabel,
+    TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -137,6 +138,18 @@ pub const FRAME: &[Spec<FrameContext>] = &[
     col!("height", "<u4", [], |r, _| r.height),
     col!("superblock_log2", "|u1", [], |r, _| r.superblock_log2),
     col!("min_block_log2", "|u1", [], |r, _| r.min_block_log2),
+    col!("scene", "<u4", [2], |r, _| r.scene),
+];
+
+/// The scene cells (`--label-scene-cells`).
+pub const CELL: &[Spec<SceneCellLabel>] = &[
+    col!("frame", "<u4", [], |_, p| p.frame),
+    col!("position", "<u2", [2], |r, _| r.position),
+    col!("level_sad", "<u2", [], |r, _| r.level_sad),
+    col!("level_quarters", "<u2", [4], |r, _| r.level_quarters),
+    col!("sad_prev", "<u2", [], |r, _| r.sad_prev),
+    col!("is_static", "|u1", [], |r, _| r.is_static),
+    col!("sum_sq_dev", "<u4", [], |r, _| r.sum_sq_dev),
 ];
 
 pub const SB: &[Spec<SuperblockLabel>] = &[

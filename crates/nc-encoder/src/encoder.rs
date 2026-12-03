@@ -457,11 +457,10 @@ pub struct Encoder<B: CodecBackend> {
     /// Multi-layer spatial scalability session (`spatial.layers == 2`);
     /// `None` on every single-layer stream.
     spatial: Option<Box<SpatialSession>>,
-    /// The analysis settings against the reconstruction.
-    recon: recon_analysis::ReconSettings,
-    /// The coded frame's measured error, for an analyzer matching against
-    /// reconstructions.
-    reference_errors: recon_analysis::ReferenceErrors,
+    /// Which rows pre-analysis' statistics read (`analysis.preanalysis_rows`):
+    /// on every row its 8x8 SADs are the samples' own, not an even-row
+    /// estimate, and the static skip may judge by them.
+    analysis_rows: nc_analysis::preanalysis::StatRows,
 }
 
 /// A frame past staging that will be coded: neither held nor dropped

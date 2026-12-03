@@ -51,6 +51,8 @@ def test_parse_self_costs_by_function_file_and_line():
     assert lines["src/kernel.rs:40"] == [50] and lines["src/enc.rs:20"] == [100]
     assert lines["src/main.rs:12"] == [5]          # '*' and -28 resolved against the last line
     assert profile.totals == [160]
+    # who calls what: the call line's inclusive cost, per caller and callee
+    assert profile.by("call") == {"main -> encode": [100]}
 
 
 def test_parse_refuses_costs_that_do_not_add_up():
