@@ -18,13 +18,10 @@ hevc.inter_rounding int
 hevc.chroma_inter_rounding int
 hevc.lambda_scale
 hevc.sao_luma_lambda_scale
-hevc.deblock_beta_offset int
-hevc.deblock_tc_offset int
 hevc.early_merge_lambdas
 hevc.pre_transform_zero_scale
 hevc.tu16_chroma_concentration
 decision.intra_split_lambdas
-hevc.inter_tu_split_min_cost
 hevc.column_zero_scale
 hevc.shave_gap int
 rate.cadence_scale

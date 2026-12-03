@@ -539,7 +539,7 @@ try. Not screened further.
 ## 64-point transforms in the Default, deblocking offsets, CU trials (2026-11-19, `port-hevc-wins`)
 
 `vvc.tx64` 1 with `vvc.tx64_min_qp` 34 in the Default (pool L3 -0.86 %, final-check -0.75 %, fewer
-instructions); `vvc.deblock_beta_offset` / `vvc.deblock_tc_offset` (rejected at +2 / +2, left 0);
+instructions); `vvc.deblock_beta_offset` / `vvc.deblock_tc_offset` (rejected at +2 / +2; removed 2026-12-03);
 whole-CU pricing trials (`backend/cu_trial.rs`, `vvc.trial_full_intra`; off, small on VC-1K).
 Numbers and judgement: [port-hevc-wins-2026-11-19.md](../analysis/port-hevc-wins-2026-11-19.md).
 

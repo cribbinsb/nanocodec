@@ -156,10 +156,6 @@ nc_encoder::param_group! {
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
         trial_full_intra: 0.0, [0.0, 1.0],
             "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
-        deblock_beta_offset: 0.0, [-6.0, 6.0],
-            "pps_luma_beta_offset_div2 (HEVC's hevc.deblock_beta_offset; chroma inferred equal): higher treats more edges as blocking (more filtering)",
-        deblock_tc_offset: 0.0, [-6.0, 6.0],
-            "pps_luma_tc_offset_div2 (HEVC's hevc.deblock_tc_offset; chroma inferred equal): higher allows larger deblocking corrections",
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
@@ -512,14 +508,6 @@ impl VvcParams {
             Ok(ctu_log2)
         } else {
             Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"))
-        }
-    }
-
-    /// The PPS deblocking offsets.
-    fn deblock_offsets(&self) -> crate::filter::Offsets {
-        crate::filter::Offsets {
-            beta_div2: self.deblock_beta_offset.round() as i8,
-            tc_div2: self.deblock_tc_offset.round() as i8,
         }
     }
 

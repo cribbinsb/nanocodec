@@ -75,8 +75,6 @@ impl CodecBackend for HevcBackend {
         "hevc.scaling_list",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
-        "hevc.deblock_beta_offset",
-        "hevc.deblock_tc_offset",
         "hevc.key_intra_coarse",
         "hevc.intra_rd_candidates",
         "hevc.intra_leaf_cost",
@@ -85,7 +83,6 @@ impl CodecBackend for HevcBackend {
         "hevc.intra_tu_split_spread",
         "hevc.intra_tu_split_min_cost",
         "hevc.inter_tu_split",
-        "hevc.inter_tu_split_min_cost",
         "hevc.inter_tu_split_spread",
         "hevc.trial_full_intra",
     ];

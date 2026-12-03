@@ -1099,7 +1099,7 @@ J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level i
   at gate 150). The gain sits on CUs DC already predicts fairly well, where planar wins: the gate removes
   exactly those. The P-frame gates were removed; `FlatGate` stays for keys.
 - **Planar and DC is the P-frame set.** HEVC Fast: planar/DC J -1.8 [-2.4, -1.3] against -1.6 for planar,
-  DC, H, V and the MPMs, at +2.2 % CBR P instructions (`hevc.inter_intra_smooth`, the DC-only path with planar
+  DC, H, V and the MPMs, at +2.2 % CBR P instructions (`hevc.inter_intra_smooth`, removed 2026-12-03; the DC-only path with planar
   ranked in: no trials, unconditional inter fallback) against +3.6 %. The engine's `IntraModeSet::Smooth`.
   Pool (k 0.6, dCPU 2.5): quality -1.31 % (L1) / -0.67 % (L2) but J +0.19 % / **+0.83 % [+0.52, +1.10]
   WORSE**: held for the owner's call. VVC Fast, the same (planar or DC by the proxy, no RD): J -0.3 [-0.6, +0.1] at +2.5 %, pool L1 **+1.31 % [+0.90, +1.76] WORSE**: removed.

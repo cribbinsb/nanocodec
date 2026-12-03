@@ -25,8 +25,6 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_dsp::intra_prediction::IntraMode;
-use nc_encoder::IntraModeSet;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
@@ -419,9 +417,7 @@ impl HevcBackend {
     }
 
     /// The intra prediction (mode `mode`) of the `n`-square block of `plane`
-    /// at `(x, y)` into `pred`: the one the smooth choice handed over
-    /// ([`Self::smooth_intra_mode`]) when it is that luma block's, else
-    /// predicted from the gathered references.
+    /// at `(x, y)` into `pred`, from the gathered references.
     fn intra_prediction(
         &self,
         plane: PlaneIndex,
@@ -431,15 +427,6 @@ impl HevcBackend {
         pred: &mut [u8; MAX_COEFFS],
     ) {
         let luma = plane == PlaneIndex::Y;
-        {
-            let mut scratch = self.scratch.borrow_mut();
-            let handed = luma && scratch.smooth_prediction == Some(((x, y, n), mode));
-            scratch.smooth_prediction = None;
-            if handed {
-                pred[..n * n].copy_from_slice(&scratch.smooth_samples[..n * n]);
-                return;
-            }
-        }
         let refs = self.intra_refs(recon, plane, x, y, n);
         predict::predict(&self.dsp, &refs, mode, luma, pred);
     }
@@ -471,46 +458,6 @@ impl HevcBackend {
         choice.trial = false;
     }
 
-    /// Planar or DC for P-frame intra CU `block` (`hevc.inter_intra_smooth`),
-    /// the cheaper by SATD + √λ · mode bits on its first transform block,
-    /// as [`Self::choose_intra_mode`] ranks them; the winner's prediction is
-    /// handed to that block's coding ([`Self::code_intra_block`]), so the
-    /// choice costs one reference gather and two predictions in all.
-    /// Measured in docs/analysis/rd-mode-audit-2026-11-19.md.
-    fn smooth_intra_mode(
-        &self,
-        block: &Block,
-        source: &Source<'_>,
-        recon: &Picture,
-        mpm: [u8; 3],
-    ) -> u8 {
-        let n = block.size().min(1 << self.info.max_transform_log2);
-        let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
-        let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
-        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
-        let sqrt_lambda = self.frame_quantization.sqrt_lambda;
-        let mut predictions = [[0u8; MAX_COEFFS]; 2];
-        let mut costs = [0f32; 2];
-        // The engine's smooth set, planar for its smooth mode.
-        let set = IntraModeSet::Smooth.modes();
-        let modes: [u8; 2] = std::array::from_fn(|i| match set[i] {
-            IntraMode::Smooth => predict::PLANAR,
-            _ => predict::DC,
-        });
-        for ((&mode, pred), cost) in modes.iter().zip(&mut predictions).zip(&mut costs) {
-            predict::predict(&self.dsp, &refs, mode, true, pred);
-            let view = PlaneView::new(&pred[..], n, n, n).expect("prediction covers the block");
-            *cost = self.dsp.satd(size, &src, &view) as f32
-                + sqrt_lambda * ModeCode::of(mode, mpm).bits();
-        }
-        // Ties keep DC, the smooth set's first mode.
-        let best = usize::from(costs[1] < costs[0]);
-        let mut scratch = self.scratch.borrow_mut();
-        scratch.smooth_prediction = Some(((block.x, block.y, n), modes[best]));
-        scratch.smooth_samples[..n * n].copy_from_slice(&predictions[best][..n * n]);
-        modes[best]
-    }
-
     /// Decide and reconstruct the luma of intra `block`.
     fn choose_intra_luma(
         &mut self,
@@ -539,14 +486,8 @@ impl HevcBackend {
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let smooth_only = matches!(
-            self.inter_intra,
-            InterIntraSearch::DcOnly { smooth: true, .. }
-        );
-        let mode = if dirty_edge || (self.inter_intra_dc_only(block) && !smooth_only) {
+        let mode = if dirty_edge || self.inter_intra_dc_only(block) {
             predict::DC
-        } else if smooth_only && searched.is_none() && self.inter_intra_dc_only(block) {
-            self.smooth_intra_mode(block, source, recon, mpm)
         } else if let Some(mode) = searched {
             mode
         } else {

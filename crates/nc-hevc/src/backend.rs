@@ -464,7 +464,6 @@ impl BlockSettings {
             tools: CodingTools {
                 inter_tu_split: light.inter_tu_split && regular.inter_tu_split,
                 inter_tu_split_spread: light.inter_tu_split_spread,
-                inter_tu_split_min_cost: light.inter_tu_split_min_cost,
                 intra_nxn: light.intra_nxn.open_if(regular.intra_nxn.is_open()),
                 ..*regular
             },
@@ -528,9 +527,7 @@ enum InterIntraSearch {
     Coarse,
     /// DC (the mode the engine's intra test priced), no search or trials,
     /// for CUs up to `2^max_log2`; larger CUs search as [`Self::Coarse`].
-    /// With `smooth` (`hevc.inter_intra_smooth`) the CUs up to that size
-    /// take planar or DC, the cheaper by SATD, otherwise as DC.
-    DcOnly { max_log2: u8, smooth: bool },
+    DcOnly { max_log2: u8 },
 }
 
 impl InterIntraSearch {
@@ -547,7 +544,6 @@ impl InterIntraSearch {
         if params.inter_intra_dc_only >= 0.5 {
             Self::DcOnly {
                 max_log2: params.inter_intra_dc_only_max_log2.round() as u8,
-                smooth: params.inter_intra_smooth >= 0.5,
             }
         } else if params.coarse_inter_intra >= 0.5 {
             Self::Coarse
@@ -575,7 +571,6 @@ struct CodingTools {
     /// `hevc.inter_tu_split` and its spread gate.
     inter_tu_split: bool,
     inter_tu_split_spread: f32,
-    inter_tu_split_min_cost: f32,
 }
 
 impl CodingTools {
@@ -592,7 +587,6 @@ impl CodingTools {
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
             inter_tu_split_spread: params.inter_tu_split_spread,
-            inter_tu_split_min_cost: params.inter_tu_split_min_cost,
         }
     }
 }
@@ -600,12 +594,6 @@ impl CodingTools {
 /// Working buffers of [`HevcBackend::code_residual`].
 #[derive(Debug)]
 struct Scratch {
-    /// The luma prediction the smooth P-frame intra choice
-    /// (`hevc.inter_intra_smooth`) built for the first transform block of
-    /// its CU, at `(x, y, n)` with `mode`: that block's coding takes it
-    /// instead of gathering the references and predicting again.
-    smooth_prediction: Option<((usize, usize, usize), u8)>,
-    smooth_samples: Box<[u8; MAX_COEFFS]>,
     residual: Box<[i16; MAX_COEFFS]>,
     levels: Box<[i16; MAX_COEFFS]>,
     coeffs: Box<[i16; MAX_COEFFS]>,
@@ -616,8 +604,6 @@ struct Scratch {
 impl Default for Scratch {
     fn default() -> Self {
         Self {
-            smooth_prediction: None,
-            smooth_samples: Box::new([0; MAX_COEFFS]),
             residual: Box::new([0; MAX_COEFFS]),
             levels: Box::new([0; MAX_COEFFS]),
             coeffs: Box::new([0; MAX_COEFFS]),
@@ -689,10 +675,6 @@ nc_encoder::param_group! {
             "SAO types are searched on key pictures and every Nth picture (by POC), reused with re-derived offsets in between: higher is faster, coarser SAO",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
-        deblock_beta_offset: 0.0, [-6.0, 6.0],
-            "pps_beta_offset_div2: higher treats more edges as blocking (more filtering)",
-        deblock_tc_offset: 0.0, [-6.0, 6.0],
-            "pps_tc_offset_div2: higher allows larger deblocking corrections",
         /// A speed lever for the Pareto search: the deblocking filter is
         /// about 6% of HEVC P-frame instructions (crowd09, QP 42). Off, P
         /// slices override the PPS (`deblocking_filter_override_flag`,
@@ -762,11 +744,6 @@ nc_encoder::param_group! {
         // 1 by default (SATD decides alone).
         intra_rd_candidates: 1.0, [1.0, 8.0],
             "luma modes of the full intra search (key frames) whose first transform block is transformed, plainly quantised and priced by CABAC bits plus coefficient-domain error before one is chosen; 1 takes the SATD-best: higher is slower, better intra",
-        // The engine's smooth set for P-frame intra
-        // (`IntraModeSet::Smooth`): most P-frame intra CUs repair brightness
-        // changes and occlusions, where planar does most of the work.
-        inter_intra_smooth: 0.0, [0.0, 1.0],
-            "with hevc.inter_intra_dc_only, 1 codes those P-frame intra CUs with planar or DC, the cheaper by SATD + sqrt(lambda) mode bits, otherwise as DC only (no trials, inter fallback unconditional): finer than DC alone at about its cost",
         key_intra_coarse: 0.0, [0.0, 1.0],
             "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -812,10 +789,6 @@ nc_encoder::param_group! {
         // (crowd09 / bc1, QP 42); homes390 -0.6% / -0.1%. HEVC Fast keeps 0.
         inter_tu_split: 1.0, [0.0, 1.0],
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
-        // A gate at 1 λ/sample removes most of the gain (crowd09 QP 37: P
-        // +0.018 dB vs +0.150 dB ungated) for P instructions +4.5% vs +12%.
-        inter_tu_split_min_cost: 0.0, [0.0, 64.0],
-            "an inter transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster",
         inter_tu_split_spread: 2.0, [1.0, 4.0],
             "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
     }
@@ -1128,7 +1101,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
 const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.inter_tu_split",
     "hevc.inter_tu_split_spread",
-    "hevc.inter_tu_split_min_cost",
     "hevc.intra_nxn",
     "hevc.fast_forward16",
     "hevc.fast_forward32",
@@ -1141,7 +1113,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.coarse_inter_intra",
     "hevc.inter_intra_dc_only",
     "hevc.inter_intra_dc_only_max_log2",
-    "hevc.inter_intra_smooth",
     "quant.trellis",
     "quant.trellis_lambda_scale",
 ];
@@ -1239,10 +1210,9 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
             params.chroma_qp_offset.round() as i32
         },
         chroma_policy: policy,
-        deblock_offsets_div2: (
-            params.deblock_beta_offset.round() as i32,
-            params.deblock_tc_offset.round() as i32,
-        ),
+        // pps_beta_offset_div2 and pps_tc_offset_div2 (§7.4.3.3): the
+        // encoder codes the standard filter strength.
+        deblock_offsets_div2: (0, 0),
         // Only `hevc.deblock_inter` 0, on every frame or on non-base frames
         // alone, needs per-slice overrides (one more bit per slice), so the
         // default PPS stays as it was.

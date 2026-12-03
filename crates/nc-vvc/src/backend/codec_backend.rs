@@ -256,7 +256,9 @@ impl CodecBackend for VvcBackend {
             )
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
-            deblock_offsets: params.deblock_offsets(),
+            // pps_luma_beta_offset_div2 and pps_luma_tc_offset_div2
+            // (§7.4.3.5): the encoder codes the standard filter strength.
+            deblock_offsets: crate::filter::Offsets::default(),
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
             node_trials: NodeTrials::default(),
         })
