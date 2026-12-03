@@ -732,23 +732,65 @@ drone and chad. Exact trims waiting: `docs/handoff/engine-cpu.md` "Per-frame con
 the scene pass's per-cell finish (13 Ir a cell). Side arm waiting: the early static test
 (`decision.static_skip_early=2`) accepting from the zero-vector residual SAD.
 
-### The bundle in progress (state at 04:50, 2026-12-03; successor: resume here)
+### The bundle in progress (landed; state at 09:10, 2026-12-03: successor, resume here)
 
 > Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 **Landed (2026-12-03 07:37): the bundle is 81c79b7a3 on main**, one commit (landing
 conformance 732 / 732; `preset_identity` against 6f86ef877 15 of 387 streams identical).
 The branches, merge order and open lists below are the record of how it was built, not
-work to resume. What is open now is the auditor's Phase 2 list:
+work to resume.
 
-1. full-resolution input retention in the analyzer (`INPUT_FRAMES`) and `SourceChain`;
-2. `SceneBlocks`' raw-field arm;
-3. the second static rule in pre-analysis (the full-resolution rule the scene pass
-   overwrites);
-4. raw SAD access through `PreAnalysis.blocks` and the grids;
-5. SAD newtypes on the motion structs;
-6. the fast-loop table against v0.12.0;
-7. the static-share over-read.
+**State at 09:10, 2026-12-03 (successor: resume here).** Landed on main after the bundle,
+each its own commit: eced9f588 (two nc-web preset tests re-pinned to AV1 Fast's non-base
+pre-transform skip), ba56d08d1 (docs: one path as current state), c599bc74b (motion SADs
+typed: `MotionBlock`, `AggregatedBlock`, `SbStats` SADs crate-private with `ResidualSad`
+accessors, `SceneBlock` with `SceneSad`; 387 / 387 identical), 29c7fa1a0 (one static rule:
+pre-analysis' full-resolution flag, chroma SADs and `StaticLimits` deleted in every ISA
+tier; 387 / 387 identical), 2fa6227f3 (`scene_change.rs`: the frame scalars on a pan, a
+noisy still and a cut in six codecs; `Encoder::last_scene` typed), 7d145e80b (another
+agent: the analyzer keeps no input picture). On branch `work/recon-follow` (worktree
+`recon-hevc`), gating: `PreAnalysis::from_blocks` test-only (feature `test-fixtures`),
+`SceneBlocks` scene answers or `None` (never the raw field), no raw scene SAD out of the
+views (`temporal_change`, `still_changes` typed, `change_grid` gone) with the reader check
+extended.
+
+**The whole against the released build** (`nceval.quick --local --fast-loop`, base
+v0.12.0 = bc39d6fb2, candidate 81c79b7a3, 12 DEV clips, CPU = instructions, ranking only;
+`~/nanocodec-data/scratch/recon-hevc/fastloop/*.json`): 13 of 18 arms better, 5 worse.
+
+| codec | fastest | medium | slowest |
+|---|---|---|---|
+| H.264 | dJ -0.08 %, dCPU -1.78 %, score -0.70 [-2.64, +1.15] | +0.19, -1.75, -0.19 [-1.06, +0.56] | -0.53, -1.55, -0.55 [-1.51, +0.26] |
+| HEVC | -2.00, +1.77, -1.45 [-2.62, -0.43] | -0.42, +1.37, -0.28 [-1.17, +0.66] | +0.15, -3.17, -0.30 [-1.30, +0.69] |
+| AV1 | -0.79, -1.94, -1.90 [-3.26, -0.66] | -1.45, +4.13, -0.87 [-1.92, +0.14] | +0.69, -1.49, +0.57 [-0.21, +1.66] worse |
+| VP9 | -0.15, -0.95, -0.54 [-1.35, +0.55] | -0.09, -0.39, -0.15 [-0.92, +0.72] | -0.23, -1.95, -0.40 [-1.11, +0.29] |
+| AV2 | +0.37, +0.07, +0.38 [-0.38, +1.20] worse | -0.24, +2.83, +0.11 [-1.07, +1.24] worse | +0.44, -1.85, +0.33 [-1.27, +2.14] worse |
+| VVC | -0.37, +2.60, -0.11 [-1.14, +0.92] | -0.15, +3.50, +0.50 [-0.32, +1.29] worse | +0.02, -1.29, -0.09 [-1.13, +0.81] |
+
+(Rungs: H.264 veryfast / medium / slower; HEVC and VVC faster / medium / veryslow; AV1 and
+VP9 veryfast / medium / slower; AV2 faster / medium / slower.) The same four clips carry
+the losses in every codec (dJ at fastest / medium / slowest): `pool_meva_school_g336` (AV1
+-5.1 / +0.9 / +6.0, AV2 +2.2 / +2.6 / +6.6 with CPU +9.3 at slower, VP9 +4.2 / +0.2 /
+-0.6, VVC +3.1 / +1.6 / +0.4), `pool_ducks_take_off_pristine` (HEVC -0.4 / +3.2 / +4.4,
+AV2 +0.9 / +4.1 / +6.0, VVC +0.6 / +2.2 / +3.4, VP9 +0.8 / +2.1 / +2.4),
+`pool_drone_rounda_roundabouthd_c004` (H.264 +6.4 / +2.7 / +0.2, in every codec's worst
+three but AV2's), `pool_chad_4_109` (H.264 +4.2 / +0.8 / +0.4, AV2 +3.2 / +1.4 / +1.5).
+Their causes are not measured.
+
+Open, in order: (1) the static-share over-read (per-cell numbers first; lowlight 0.40 ->
+0.63, otw399 0.54 -> 0.68, crowd 0.32 -> 0.41 against v0.12.0; the scene probe that dumped
+cells is deleted, so the numbers need a reader of `Scene::change` in the label dump or a
+temporary print); (2) the four worst clips above; (3) the auditor's item (2): the three
+producers of the match at the analysis vector (`motion.rs` against the reconstruction,
+`scene_match.rs` half level, `source_match.rs` phase-exact scalar with up to four phase
+levels a frame) and the four noise producers (`noise.rs`, `noise_skip.rs`,
+`quality_cap.rs`, `layer_propagation.rs`): which readers still need `source_match.rs` is
+not read yet; (4) the four readers taking a scene answer from the residual zero SAD
+(`aq.rs` periodic-key AQ's "has a reference" and similarity, `rate_plan.rs` "has a
+reference"; `bit_weight` and `cell_activity` are bit forecasts, a residual question, and
+stay unless ruled otherwise); (5) `Fields::store` on static-bypassed superblocks; (6)
+`scene_change.rs` on spatial layers and seeded frames.
 
 **Branches** (none landed; main is untouched):
 
