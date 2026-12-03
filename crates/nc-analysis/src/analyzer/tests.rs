@@ -4,7 +4,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
-use crate::{Analyzer, FrameLink, Grid, Mv, NoTimer};
+use crate::{Analyzer, FrameLink, Grid, Mv, NO_REFERENCE_PICTURES, NoTimer};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 360;
@@ -45,11 +45,30 @@ fn an_hme_seed_past_the_search_reach_is_held_within_it() {
     // A seed rescaled past the HME's reach (a larger layer, a longer distance) centres the
     // window at the reach, not past the full-pel limit where every position clamps to one.
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer.analyze(&picture(0.0, 0.0));
+    analyzer.write_next(&picture(0.0, 0.0));
+    analyzer.analyze_written_against(FrameLink::PREVIOUS, &NO_REFERENCE_PICTURES, &mut NoTimer);
+    analyzer.reconstruction_refreshed(FrameLink::PREVIOUS.refresh);
+    // The first frame's own picture stands for its reconstruction.
+    let first = picture(0.0, 0.0);
+    let mut reference = Picture::new(WIDTH, HEIGHT, 64).unwrap();
+    for plane in PlaneIndex::ALL {
+        reference
+            .plane_mut(plane)
+            .view_mut()
+            .copy_from(&first.plane(plane).view());
+    }
+    reference.extend_borders();
+    let mut refs = NO_REFERENCE_PICTURES;
+    refs[0] = Some(&reference);
     analyzer.write_next(&picture(12.0, 4.0));
     let seeds = Grid::filled(WIDTH.div_ceil(64), HEIGHT.div_ceil(64), Mv::new(400, -400));
-    let analysis =
-        analyzer.analyze_written_spatial(FrameLink::PREVIOUS, Some(&seeds), true, &mut NoTimer);
+    let analysis = analyzer.analyze_written_spatial(
+        FrameLink::PREVIOUS,
+        &refs,
+        Some(&seeds),
+        true,
+        &mut NoTimer,
+    );
     let motion = analysis.motion.as_ref().expect("an inter frame");
     for centre in motion.hme.cells() {
         assert!(centre.x.abs() <= 128 && centre.y.abs() <= 128, "{centre:?}");

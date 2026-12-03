@@ -6,7 +6,7 @@
 //! 1. input and staging (`staging.rs`): the source buffer, frame hold and
 //!    rate control's drops (`held_frames.rs`);
 //! 2. frame decisions on structure (`frame_schedule.rs`) around the
-//!    frame-level pre-pass, the source analysis at the frame role's search
+//!    frame-level pre-pass, the frame analysis at the frame role's search
 //!    settings (`frame_tools.rs`): the frame type, its place in the temporal
 //!    structure (`structure.rs`: which slots it predicts from and refreshes),
 //!    long-term and second references;
@@ -457,10 +457,6 @@ pub struct Encoder<B: CodecBackend> {
     /// Multi-layer spatial scalability session (`spatial.layers == 2`);
     /// `None` on every single-layer stream.
     spatial: Option<Box<SpatialSession>>,
-    /// Which rows pre-analysis' statistics read (`analysis.preanalysis_rows`):
-    /// on every row its 8x8 SADs are the samples' own, not an even-row
-    /// estimate, and the static skip may judge by them.
-    analysis_rows: nc_analysis::preanalysis::StatRows,
 }
 
 /// A frame past staging that will be coded: neither held nor dropped
@@ -570,7 +566,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &schedule,
             );
         }
-        let decision = self.decide_structure(&start, &schedule, analyzer.as_mut(), raw_direct);
+        let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
         let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
         self.observe_planned_motion(analysis, &schedule.planned);
         let input = input.or(own_input.as_ref());
@@ -714,9 +710,7 @@ struct FrameInputs<'a> {
     pre: Option<&'a PreAnalysis>,
     /// Reliably static blocks (`nc_analysis::still`); `None` as `pre`.
     still: Option<&'a StillMap>,
-    /// The secondary reference's distance over the primary's, when the
-    /// frame has one: motion measured against the primary is scaled by it
-    /// to seed the secondary's search.
+    /// `FrameReferences::secondary_ratio`.
     secondary_ratio: Option<f32>,
     /// Whether `pre` and `motion` measured the primary reference's
     /// reconstruction, so decisions may reuse their SADs (`analysis_sads`).

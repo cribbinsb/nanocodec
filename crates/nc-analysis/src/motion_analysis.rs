@@ -1,91 +1,101 @@
-//! One frame's motion results ([`MotionAnalysis`]) and the readers that
-//! turn them into the scene's own change: against the reconstruction a match
-//! also holds the reference's coding error, so two readers take it out,
-//! each for its own need:
+//! One frame's motion results ([`MotionAnalysis`]) and what the scene
+//! readers take from them (through `views.rs`), source against source:
 //!
-//! - [`SceneRow`] (`scene_match`), for the frame-level scalars (noise
-//!   estimate, scene-cut cost, structure residual, temporal noise): the
-//!   smaller of a block's best match against the reconstruction and its
-//!   scene change at the zero vector. Two loads a block from grids every
-//!   frame has, so it is read on every frame; it keeps the best match's
-//!   vector and bounds its SAD, which is all a frame sum or median needs.
+//! - the frame scalars (compensable share, noisy-still residual), from the
+//!   two SADs the quarter-level search measures on each superblock it
+//!   searches ([`HmeSads`](crate::motion::HmeSads)) and the scene grid;
+//! - the still part of the picture ([`MotionAnalysis::still_changes`]), for
+//!   the noise estimates: the scene grid on the superblocks whose zero
+//!   vector the search accepted;
 //! - [`SceneBlocks`], for the per-block readers of the vector field (layer
 //!   propagation, first-key refinement, base MC concentration): each
-//!   block source against source, its match measured at its vector on the
-//!   reference's source half level (`source_match.rs`), so the vector
-//!   itself is judged (still unless it beats the zero term). A match per
-//!   moving block, so only on frames whose reader asked
-//!   ([`crate::Analyzer::set_scene_matches`]).
+//!   block's match measured at its vector on the reference's source half
+//!   level (`source_match.rs`), so the vector itself is judged (still
+//!   unless it beats the zero term). A match per moving block, so only on
+//!   frames whose reader asked ([`crate::Analyzer::set_scene_matches`]).
 //!
 //! Split from `analyzer.rs`, which produces them.
 
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
-use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbStats};
+use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
-use crate::preanalysis::{BlockStats, PreAnalysis};
-use crate::row_sample::RowSample;
+use crate::preanalysis::PreAnalysis;
 
 /// Motion results for a frame that has a predecessor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionAnalysis {
     /// Per-superblock statistics (zz SAD, search path, `me_dist`, 8x8 cost
     /// variance).
-    pub sb: Grid<SbStats>,
+    pub(crate) sb: Grid<SbStats>,
     /// Per-superblock HME vector (luma samples): the next frame's search seed,
     /// read only inside this crate.
     pub(crate) hme: Grid<Mv>,
     /// 8x8 field (vectors in luma samples).
-    pub fine: Grid<MotionBlock>,
+    pub(crate) fine: Grid<MotionBlock>,
     /// 16x16, 32x32 and 64x64 fields.
-    pub aggregated: [AggregatedField; 3],
+    pub(crate) aggregated: [AggregatedField; 3],
     /// Camera motion model.
-    pub global: GlobalMotion,
-    /// The superblock rows the frame-level values below read.
-    pub sample: RowSample,
+    pub(crate) global: GlobalMotion,
     /// Each 8x8 block's match at its vector measured source against source
     /// (`source_match.rs`), as a luma SAD in `fine`'s order: the match where
     /// it is under the block's zero term (`PreAnalysis::scene_sads`), else
-    /// that term. Only against a reconstruction whose slot keeps the half
-    /// level of its own source, on a frame a reader asked for
+    /// that term. Only on a frame a reader asked for
     /// ([`crate::Analyzer::set_scene_matches`]); `None` otherwise.
-    pub scene_matches: Option<Vec<u16>>,
+    pub(crate) scene_matches: Option<Vec<u16>>,
 }
 
 impl MotionAnalysis {
-    /// The share of the zero-vector difference that motion compensation
-    /// removes: `Σ (zz SAD − best 8x8 SAD) / Σ zz SAD` over superblocks.
-    /// Near 0 for a still scene (even a noisy one: noise is not
-    /// compensable), towards 1 for moving content. Hierarchical-P structure
-    /// choice reads it: compensable motion grows with reference distance,
-    /// noise does not.
+    /// The share of the scene's change that motion compensation removes,
+    /// source against source, from statistics the search already has: over
+    /// the superblocks the quarter-level search ran on, the share of their
+    /// zero-vector SAD its best vector removed ([`HmeSads`]), times those
+    /// superblocks' share of the frame's change on the scene grid
+    /// (`PreAnalysis::scene_sads`). A superblock whose zero vector a gate
+    /// accepted removes nothing. Near 0 for a still scene (even a noisy
+    /// one: noise is not compensable), towards 1 for moving content.
+    ///
+    /// `None` where the frame holds no evidence: no scene grid (the frame
+    /// after a resize), or superblocks that searched from seeds without a
+    /// quarter-level search of their own.
     #[must_use]
-    pub fn compensable_share(&self) -> f32 {
+    pub(crate) fn compensable_share(&self, pre: &PreAnalysis) -> Option<f32> {
+        let cells = SB / BLOCK;
         let (mut zero, mut best) = (0u64, 0u64);
-        for stats in self.sample.cells(&self.sb, SB) {
-            zero += u64::from(stats.zz_sad);
-            best += u64::from(stats.me_dist[0].min(stats.zz_sad));
+        let (mut searched, mut frame) = (0u64, 0u64);
+        for (col, row) in self.sb.positions() {
+            let stats = self.sb.get(col, row);
+            let change = u64::from(pre.scene_sad_sum(col * cells, row * cells, cells)?);
+            frame += change;
+            match (stats.search, stats.hme_sads) {
+                (SbSearch::Hierarchical, Some(sads)) => {
+                    zero += u64::from(sads.zero);
+                    best += u64::from(sads.best.min(sads.zero));
+                    searched += change;
+                }
+                (SbSearch::Hierarchical, None) => return None,
+                _ => {}
+            }
         }
-        if zero == 0 {
-            0.0
-        } else {
-            (zero - best) as f32 / zero as f32
+        if zero == 0 || frame == 0 {
+            return Some(0.0);
         }
+        let removed = (zero - best) as f32 / zero as f32;
+        Some(removed * (searched as f32 / frame as f32))
     }
 
-    /// Mean best-match SAD per luma sample over the 8x8 field: the frame
-    /// difference that motion compensation leaves (temporal noise in a
-    /// still scene). Hierarchical-P structure choice reads it.
+    /// The scene's change per luma sample that motion compensation leaves
+    /// (temporal noise in a still scene): the scene grid's change per
+    /// sample less its compensable share
+    /// ([`MotionAnalysis::compensable_share`]; `None` where that is). The
+    /// structure's noisy-still gate reads it.
     #[must_use]
-    pub fn residual_per_sample(&self) -> f32 {
-        let total: u64 = self.sampled_fine().map(|block| u64::from(block.sad)).sum();
-        let count = self.sample.count(&self.fine, BLOCK);
-        total as f32 / (count.max(1) * BLOCK * BLOCK) as f32
-    }
-
-    /// The 8x8 field's blocks in the sampled rows, in raster order.
-    pub fn sampled_fine(&self) -> impl Iterator<Item = &MotionBlock> {
-        self.sample.cells(&self.fine, BLOCK)
+    pub(crate) fn noisy_still_residual(&self, pre: &PreAnalysis) -> Option<f32> {
+        let share = self.compensable_share(pre)?;
+        let scene = pre.scene_sads.as_deref()?;
+        let change: u64 = scene.iter().map(|&sad| u64::from(sad)).sum();
+        let samples = (scene.len().max(1) * BLOCK * BLOCK) as f32;
+        Some(change as f32 / samples * (1.0 - share))
     }
 
     /// Each 8x8 block's motion as the scene has it, on the `fine` grid.
@@ -101,16 +111,15 @@ impl MotionAnalysis {
     /// matches (layer propagation, first-key refinement, base MC
     /// concentration) read these.
     ///
-    /// Without both grids the field as it is. Against a source frame that
-    /// is the scene's own match. Against a reconstruction it still holds
-    /// the coding error (no model of that error is assumed): the reference
-    /// slot's level was not made from its frame's input, the frame built no
-    /// half level, or no reader asked for the matches
-    /// ([`crate::Analyzer::set_scene_matches`]).
+    /// The matches are measured only on a frame a reader asked for
+    /// ([`crate::Analyzer::set_scene_matches`]: a pass over every moving
+    /// block). On any other frame the view hands out the field as it is,
+    /// coding error and all: the encoder asks for every frame a reader of
+    /// this view may read (`Encoder::reads_scene_blocks`).
     ///
     /// A view: each block is resolved as it is read, nothing is copied.
     #[must_use]
-    pub fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> SceneBlocks<'a> {
+    pub(crate) fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> SceneBlocks<'a> {
         let fine = self.fine.cells();
         let scene = pre
             .scene_sads
@@ -120,127 +129,52 @@ impl MotionAnalysis {
         SceneBlocks { fine, scene }
     }
 
-    /// The frame-level sample of the scene's own matches against a
-    /// reconstruction: the sampled block rows (`pre.sample`), each as plain
-    /// slices ([`SceneRow`]). `None` where pre-analysis measured no scene
-    /// change (`pre.scene_sads`: against a source frame, or the frame after
-    /// a resize): the frame-level scalars that mean the scene's change
-    /// (noise estimate, structure residual, scene-cut cost, temporal noise)
-    /// then read the field's sampled rows as they are.
+    /// The scene's zero-vector change of every block in a superblock whose
+    /// zero vector the search accepted, with the block's `n · variance`,
+    /// as runs of blocks (a superblock's part of a block row): the still
+    /// part of the picture, whose change is temporal noise. `None` where
+    /// the scene's change was not measured.
     #[must_use]
-    pub fn scene_rows<'a>(
+    pub fn still_changes<'a>(
         &'a self,
         pre: &'a PreAnalysis,
-    ) -> Option<impl Iterator<Item = SceneRow<'a>> + Clone> {
+    ) -> Option<impl Iterator<Item = impl ExactSizeIterator<Item = (u32, u32)> + 'a> + Clone + 'a>
+    {
         let scene = pre.scene_sads.as_deref()?;
-        let (stats, matches) = (pre.blocks.cells(), self.fine.cells());
-        let same_grid = self.fine.cols() == pre.blocks.cols()
-            && matches.len() == stats.len()
-            && scene.len() == stats.len();
-        same_grid.then(|| {
-            pre.sampled_rows().map(move |row| SceneRow {
-                stats: &stats[row.clone()],
-                matches: &matches[row.clone()],
-                scene: &scene[row],
-            })
-        })
-    }
-
-    /// The summed motion-compensated residual of the sampled rows as the
-    /// scene has it: over [`MotionAnalysis::scene_rows`] against a
-    /// reconstruction, else the field's best-match SADs. Summed as integers:
-    /// 8x8 SADs are 16-bit, so the sum stays far below 2^53 over any
-    /// picture and converts exactly, and the integer loop vectorises.
-    #[must_use]
-    pub fn scene_residual_sum(&self, pre: &PreAnalysis) -> u64 {
-        match self.scene_rows(pre) {
-            Some(rows) => rows.map(SceneRow::sad).sum(),
-            None => self.sampled_fine().map(|block| u64::from(block.sad)).sum(),
-        }
-    }
-
-    /// The motion-compensated residual per sample of the scene
-    /// ([`MotionAnalysis::scene_residual_sum`];
-    /// [`MotionAnalysis::residual_per_sample`] against a source frame). The
-    /// structure's noisy-still gate reads it.
-    #[must_use]
-    pub fn scene_residual_per_sample(&self, pre: &PreAnalysis) -> f32 {
-        let count = self.sample.count(&self.fine, BLOCK);
-        self.scene_residual_sum(pre) as f32 / (count.max(1) * BLOCK * BLOCK) as f32
-    }
-
-    /// Mean over superblocks of the summed best 8x8 SADs (SVT's
-    /// `norm_me_dist`, `initial_rc_process.c`): how well motion search
-    /// predicts the frame.
-    #[must_use]
-    pub fn mean_me_dist(&self) -> f32 {
-        let total: u64 = self
-            .sample
-            .cells(&self.sb, SB)
-            .map(|stats| u64::from(stats.me_dist[0]))
-            .sum();
-        total as f32 / self.sample.count(&self.sb, SB).max(1) as f32
-    }
-}
-
-/// The scene's match of a block against a reconstruction: its best match's
-/// vector, and the smaller of that match's SAD and the block's scene change
-/// at the zero vector (`scene`, [`PreAnalysis::scene_sads`]). The best
-/// match also holds the reference's coding error; the scene change holds
-/// none, but the scene's motion: on a still block it is the temporal noise
-/// alone, on a moving one the match takes the motion out. The one
-/// definition every frame-level reader of the scene's matches shares
-/// (module docs): it reads grids every frame has, and a frame sum or median
-/// needs no more. It does not judge the vector; the per-block readers of
-/// the field read [`SceneBlocks`] for that.
-#[inline]
-fn scene_match(best: MotionBlock, scene: u16) -> MotionBlock {
-    MotionBlock {
-        mv: best.mv,
-        sad: best.sad.min(u32::from(scene)),
-    }
-}
-
-/// One sampled block row of a frame matched against a reconstruction
-/// ([`MotionAnalysis::scene_rows`]): equally long slices of the row's
-/// blocks.
-#[derive(Debug, Clone, Copy)]
-pub struct SceneRow<'a> {
-    /// The blocks' statistics.
-    pub stats: &'a [BlockStats],
-    /// Their best matches against the reconstruction.
-    matches: &'a [MotionBlock],
-    /// Their scene changes at the zero vector.
-    scene: &'a [u16],
-}
-
-impl<'a> SceneRow<'a> {
-    /// Each block's match as the scene has it (`scene_match`), in order.
-    pub fn matches(self) -> impl ExactSizeIterator<Item = MotionBlock> + Clone + 'a {
-        self.matches
-            .iter()
-            .zip(self.scene)
-            .map(|(&best, &scene)| scene_match(best, scene))
-    }
-
-    /// The row's summed SAD as the scene has it.
-    #[must_use]
-    pub fn sad(self) -> u64 {
-        self.matches().map(|block| u64::from(block.sad)).sum()
+        let cells = SB / BLOCK;
+        let cols = pre.blocks.cols();
+        let stats = pre.blocks.cells();
+        Some((0..pre.blocks.rows()).flat_map(move |row| {
+            let blocks = row * cols..(row + 1) * cols;
+            let sb_row = row / cells;
+            stats[blocks.clone()]
+                .chunks(cells)
+                .zip(scene[blocks].chunks(cells))
+                .enumerate()
+                .filter(move |&(sb_col, _)| {
+                    self.sb.get(sb_col, sb_row).search != SbSearch::Hierarchical
+                })
+                .map(|(_, (stats, scene))| {
+                    stats
+                        .iter()
+                        .map(|block| block.sum_sq_dev)
+                        .zip(scene.iter().map(|&sad| u32::from(sad)))
+                })
+        }))
     }
 }
 
 /// The 8x8 field as the scene has it ([`MotionAnalysis::scene_blocks`]),
 /// read block by block: for the readers of each block's vector and SAD
 /// (module docs), which need the match itself source against source, on
-/// the frames that asked for it. The frame-level scalars read
-/// [`SceneRow`] instead, on every frame.
+/// the frames that asked for it.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneBlocks<'a> {
     fine: &'a [MotionBlock],
     /// Each block's SAD at the zero vector and at its own, source against
     /// source (`PreAnalysis::scene_sads`, `MotionAnalysis::scene_matches`),
-    /// both as long as `fine`; `None` where the field is read as it is.
+    /// both as long as `fine`; `None` on a frame whose matches no reader
+    /// asked for.
     scene: Option<(&'a [u16], &'a [u16])>,
 }
 
@@ -322,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn without_the_source_grids_the_field_is_read_as_it_is() {
+    fn a_frame_whose_matches_were_not_asked_for_hands_out_the_field() {
         let scene = SceneBlocks {
             fine: &FINE,
             scene: None,

@@ -11,8 +11,6 @@
 //! floor relative to the temporal noise of the still part of the picture,
 //! so a noisy still camera stops coding its noise.
 
-use nc_analysis::Mv;
-use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 
 use crate::bpp_curve;
@@ -171,19 +169,16 @@ impl NoiseFloor {
     }
 }
 
-/// Temporal noise of a frame, for the rate log: the median 8x8 best-match
-/// SAD per sample of the blocks whose best match is the zero vector, as
-/// the sigma of the noise that would produce it. Unchanged content predicts
-/// itself exactly, so what those blocks still differ by is noise (sensor
-/// and source compression); moving content is left out. Unlike the
-/// analyzer's sensor-noise estimate (flattest blocks only, which already
-/// compressed sources leave clean), it also sees the grain and coding
-/// flicker of textured areas (`static_otw_homes390` 1.7, `lowlight_pp22_004`
-/// 0.9, `static_cam22` 0.1). `None` when too few blocks are still to tell.
-/// `fine` is the 8x8 field's blocks: the whole frame or its sampled rows,
-/// read by internal iteration (rows of slices chained by `flat_map` then
-/// run as a loop per row).
-pub(crate) fn residual_sigma(fine: impl Iterator<Item = MotionBlock>) -> Option<f64> {
+/// Temporal noise of a frame, for the rate log: the median change per
+/// sample of the still blocks (`still_sads`, luma 8x8 SADs of the blocks
+/// whose superblock the search left at the zero vector, of the frame's
+/// `blocks`), as the sigma of the noise that would produce it. Unchanged
+/// content predicts itself exactly, so what those blocks still differ by is
+/// noise (sensor and source compression); moving content is left out.
+/// Unlike the analyzer's sensor-noise estimate (flattest blocks only, which
+/// already compressed sources leave clean), it also sees the grain and
+/// flicker of textured areas. `None` when too few blocks are still to tell.
+pub(crate) fn residual_sigma(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Option<f64> {
     // The median by counting, in the one pass that reads the blocks: SADs
     // below `COUNTED_SADS` (4 per sample, far above any still block's
     // noise) are counted per value, the rare larger ones kept for a
@@ -193,16 +188,12 @@ pub(crate) fn residual_sigma(fine: impl Iterator<Item = MotionBlock>) -> Option<
     // clip: 0.48 M instructions a frame, 0.22 M with the counts).
     let mut counted = [0u32; COUNTED_SADS];
     let mut large: Vec<u32> = Vec::new();
-    let (mut blocks, mut still) = (0usize, 0usize);
-    for block in fine {
-        blocks += 1;
-        if block.mv != Mv::ZERO {
-            continue;
-        }
+    let mut still = 0usize;
+    for sad in still_sads {
         still += 1;
-        match counted.get_mut(block.sad as usize) {
+        match counted.get_mut(sad as usize) {
             Some(count) => *count += 1,
-            None => large.push(block.sad),
+            None => large.push(sad),
         }
     }
     if still == 0 || (still as f64) < MIN_STILL_FRACTION * blocks as f64 {
@@ -301,21 +292,10 @@ mod tests {
     }
 
     #[test]
-    fn residual_sigma_reads_only_still_blocks() {
-        let still = MotionBlock {
-            mv: Mv::ZERO,
-            sad: 128,
-        };
-        let moving = MotionBlock {
-            mv: Mv { x: 3, y: 0 },
-            sad: 6400,
-        };
-        let mut cells = vec![still; 30];
-        cells.extend(vec![moving; 70]);
-        let sigma = residual_sigma(cells.into_iter()).unwrap();
+    fn residual_sigma_needs_enough_still_blocks() {
+        let sigma = residual_sigma(std::iter::repeat_n(128, 30), 100).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
-        let few = vec![moving; 10];
-        assert!(residual_sigma(few.into_iter()).is_none());
+        assert!(residual_sigma(std::iter::empty(), 10).is_none());
     }
 
     /// The counted median is the selected one, whichever side of
@@ -339,8 +319,7 @@ mod tests {
             let mut sorted = sads.clone();
             sorted.sort_unstable();
             let median = f64::from(sorted[sorted.len() / 2]);
-            let blocks = sads.iter().map(|&sad| MotionBlock { mv: Mv::ZERO, sad });
-            let sigma = residual_sigma(blocks).unwrap();
+            let sigma = residual_sigma(sads.iter().copied(), sads.len()).unwrap();
             let expected = median / FINE_BLOCK_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA);
             assert_eq!(sigma, expected, "{count} SADs below {range}");
         }

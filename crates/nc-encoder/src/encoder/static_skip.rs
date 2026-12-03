@@ -42,9 +42,8 @@ use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::static_test;
 use crate::still_skip::{StaticSkipTest, copy_zero_vector_prediction};
-use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::{SB, SbSearch, SbStats};
-use nc_analysis::preanalysis::StatRows;
+use nc_analysis::{Residual, Scene};
 use nc_common::{Picture, Source};
 
 /// The early static test's state over one coding: the free level of the
@@ -75,17 +74,29 @@ impl EarlyStatic {
     /// `noise_skip::camera_is_still`).
     pub(super) fn begin_frame(
         &mut self,
-        motion: Option<&MotionAnalysis>,
+        frame: Option<(Scene<'_>, Residual<'_>)>,
         dimensions: (usize, usize),
     ) {
         self.bypassed.clear();
         self.columns = 0;
-        let Some(motion) = motion.filter(|motion| camera_is_still(motion, dimensions, true)) else {
+        let Some((scene, residual)) = frame else {
             return;
         };
-        self.columns = motion.sb.cols();
+        // Scene: is the camera still?
+        if !scene
+            .camera_motion()
+            .is_some_and(|camera| camera_is_still(camera, dimensions, true))
+        {
+            return;
+        }
+        // Residual: which superblocks did the search itself leave at the zero
+        // vector (its path, whatever evidence its gate judged)?
+        let Some(sb) = residual.superblocks() else {
+            return;
+        };
+        self.columns = sb.cols();
         let bypassed = |stats: &SbStats| stats.search == SbSearch::Static;
-        self.bypassed.extend(motion.sb.cells().iter().map(bypassed));
+        self.bypassed.extend(sb.cells().iter().map(bypassed));
     }
 
     /// Forget the verdict on the previous superblock.
@@ -392,8 +403,7 @@ impl<B: CodecBackend> Encoder<B> {
         limits: [u32; 3],
     ) -> Option<bool> {
         let test = || static_test::within_limits(&self.dsp, node, source, reference, limits);
-        let implied = self
-            .worst_analysis_cell(frame, node)
+        let implied = Self::worst_analysis_cell(frame, node)
             .and_then(|worst| static_test::luma_implied(worst, limits[0]));
         match implied {
             Some(false) => Some(false),
@@ -408,11 +418,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// The largest zero-vector SAD of `node`'s 8x8 luma cells against the
     /// reference it predicts from, as pre-analysis measured them
     /// (`PreAnalysis::reference_sad`); `None` unless it measured that
-    /// picture, on every row, for every cell of the node.
-    fn worst_analysis_cell(&self, frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
-        let pre = frame
-            .pre
-            .filter(|_| frame.on_reference && self.analysis_rows == StatRows::All)?;
+    /// picture, for every cell of the node.
+    fn worst_analysis_cell(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
+        let pre = frame.pre.filter(|_| frame.on_reference)?;
         let grid_columns = pre.blocks.cols();
         let (col0, row0) = (
             node.x >> PRE_ANALYSIS_BLOCK_LOG2,
@@ -425,13 +433,15 @@ impl<B: CodecBackend> Encoder<B> {
         if col0 + columns > grid_columns {
             return None;
         }
+        // Residual: the worst zero-vector SAD of the node's blocks.
+        let zeros = pre.residual();
         let mut worst = 0;
         for row in row0..row0 + rows {
             for col in col0..col0 + columns {
-                worst = worst.max(pre.reference_sad(row * grid_columns + col)?);
+                worst = worst.max(zeros.zero_sad(row * grid_columns + col)?.luma());
             }
         }
-        Some(u32::from(worst))
+        Some(worst)
     }
 
     /// Count an accepted static skip of `node` that `test` found within the

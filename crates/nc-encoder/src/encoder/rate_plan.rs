@@ -43,7 +43,7 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         self.block_offsets.clear();
         self.in_frame_offsets.clear();
         if key
@@ -62,13 +62,13 @@ impl<B: CodecBackend> Encoder<B> {
                 index,
                 frame_type,
                 references,
-                analysis.map(|a| &a.pre),
+                analysis.map(FrameAnalysis::pre),
                 motion,
                 key_reuse_offset,
             )
         };
         self.frame_quantizer = plan.quantizer;
-        self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
+        self.set_in_frame_weights(analysis.map(FrameAnalysis::pre), key, plan.quantizer);
         plan
     }
 
@@ -110,8 +110,11 @@ impl<B: CodecBackend> Encoder<B> {
         key_reuse_offset: f64,
         share: &LayerShare,
     ) -> FramePlan {
-        let cadence_motion = motion
-            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
+        // Scene: how does the picture move (the QP cadence's motion gate)?
+        let cadence_motion = motion.zip(pre).and_then(|(motion, pre)| {
+            let scene = motion.scene(pre);
+            cadence_motion_hint(scene, references.reference.distance, self.layer.width)
+        });
         if index == 0 {
             self.layer.last_camera_motion = 0.;
         } else if let Some(m) = cadence_motion {
@@ -145,12 +148,8 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
                 if aq.reuse_only() {
                     // The cells' bit weights summed (`BlockAq::set_total_weight`).
-                    let previous = pre.is_some_and(|p| {
-                        p.blocks
-                            .cells()
-                            .first()
-                            .is_some_and(|b| b.sad_prev().is_some())
-                    });
+                    // Residual: does the frame have a reference at all?
+                    let previous = pre.is_some_and(|p| p.residual().zero_sad(0).is_some());
                     aq.set_total_weight(if previous {
                         hint.temporal
                     } else {
@@ -204,7 +203,8 @@ impl<B: CodecBackend> Encoder<B> {
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else if self.cadence_fixed_qp && !self.layer.cadence.is_flat() {
             let strength = self.layer.cadence.strength(
-                pre.map_or(0., |p| f64::from(p.static_fraction)),
+                // Scene: how much of the picture is static?
+                pre.map_or(0., |p| f64::from(p.scene().static_share())),
                 cadence_motion,
             );
             let step = self.quantizer_steps[self.config.quantizer as usize]

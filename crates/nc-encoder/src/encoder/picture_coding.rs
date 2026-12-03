@@ -7,6 +7,7 @@ use super::decision_replay::Coding;
 use super::frame_end::record_depth_evidence;
 use super::frame_schedule::camera_displacement;
 use super::rd_split;
+use super::recon_analysis::measured_against;
 use super::skip_run::SkipRun;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
@@ -41,9 +42,12 @@ impl<B: CodecBackend> Encoder<B> {
         // The early static test's free level, the same for every coding of
         // the frame; a repeat frame has none.
         self.early_static.begin_frame(
-            inter
-                .filter(|_| !self.repeating)
-                .and_then(|frame| frame.motion),
+            inter.filter(|_| !self.repeating).and_then(|frame| {
+                // Scene: is the camera still?
+                let scene = frame.motion?.scene(frame.pre?);
+                // Residual: which superblocks did the search leave at the zero vector?
+                Some((scene, frame.motion?.residual()))
+            }),
             (self.layer.width, self.layer.height),
         );
         let data = if self.repeating {
@@ -284,10 +288,14 @@ impl<B: CodecBackend> Encoder<B> {
         // The fine-floor gate's frame features (`fine_floor.rs`).
         let fine_floor_frame = inter.map_or((0.0, 0.0), |frame| {
             (
+                // Scene: how far did the camera move?
                 frame
                     .motion
-                    .map_or(0.0, |m| camera_displacement(m, self.layer.width)),
-                frame.pre.map_or(0.0, |p| p.static_fraction),
+                    .zip(frame.pre)
+                    .and_then(|(motion, pre)| motion.scene(pre).camera_motion())
+                    .map_or(0.0, |camera| camera_displacement(camera, self.layer.width)),
+                // Scene: how much of the picture is static?
+                frame.pre.map_or(0.0, |p| p.scene().static_share()),
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
@@ -535,22 +543,23 @@ pub(super) fn frame_inputs<'a>(
     analysis: Option<&'a FrameAnalysis>,
     decision: &FrameDecision,
 ) -> Option<FrameInputs<'a>> {
-    let motion = analysis.and_then(|a| a.motion.as_ref());
+    let motion = analysis.and_then(|a| a.motion());
     // Static detection compares with the reference's source frame, so it
     // means nothing on the first frame.
-    let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
-    let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
+    let pre = analysis
+        .filter(|a| a.motion().is_some())
+        .map(FrameAnalysis::pre);
+    // Scene: which blocks have been still for several frames?
+    let still = analysis
+        .filter(|a| a.motion().is_some())
+        .and_then(|a| a.scene().still());
     let references = &decision.references;
-    let secondary_ratio = references
-        .secondary
-        .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
     (decision.frame_type == FrameType::Inter).then_some(FrameInputs {
         motion,
         pre,
         still,
-        secondary_ratio,
-        on_reference: analysis.and_then(|a| a.reconstruction_slot)
-            == Some(references.reference.slot),
+        secondary_ratio: references.secondary_ratio(),
+        on_reference: measured_against(analysis, references.reference.slot),
     })
 }
 

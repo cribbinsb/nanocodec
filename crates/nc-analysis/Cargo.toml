@@ -1,6 +1,6 @@
 [package]
 name = "nanocodec-analysis"
-description = "nanocodec source analysis: pyramid, pre-analysis, motion estimation, global motion"
+description = "nanocodec frame analysis: pyramid, pre-analysis, motion estimation, global motion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

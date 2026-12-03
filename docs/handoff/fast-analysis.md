@@ -253,6 +253,8 @@ blocks' SADs sit from a dead-zone bound, and the J lost by skipping each.
 
 ### What is built (2026-12-02), in the owner's order
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 The test is H.264's static skip test, made the engine's (`nc_encoder::static_test`,
 `encoder/static_skip.rs`): every 16x16 unit of an offered block has each 4x4 luma SAD, each
 4x4 chroma SAD and each 8x8 chroma SAD of its zero-vector residual within the codec's bounds
@@ -334,6 +336,8 @@ not a fit):
 
 ### The offline proof (2026-12-02): `fit_gate.py --decision static`
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 `tools/dev/fit_gate.py record --decision static` codes the benchmark's CBR command with
 `--label-static-trials` (use `--param decision.static_skip=0 --param
 analysis.recon_reference=1`, so every leaf carries the full path's outcome) and
@@ -409,6 +413,8 @@ outside static blocks is the before-the-search step.
 
 ### The accept gate (landed 2026-12-02)
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 `static_test::GATE_ACCEPT_BOUNDS` = 2: a block whose worst analysis cell is within two 4x4
 bounds passes luma without its 4x4 blocks being read, and a chroma cell likewise (the
 offline replay above: same accepts and loss as the exact gate). It acts only where
@@ -434,6 +440,8 @@ to the 4x4 test. Next step, exact: one verdict per 16x16 unit, kept for the supe
 node passing when all its units do.
 
 ### Switching the test on outside H.264 (2026-12-02): does not improve
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 Local instruction fast loops (`nceval.quick --local --fast-loop`, 12 DEV clips, shipped
 layering, `analysis.recon_reference=1` on both sides, main c81ed0551 with the two-bound
@@ -513,6 +521,8 @@ nothing for H.264's non-zero skip vector (a SAD bound from the analysis vector f
 the unit-verdict cache below.
 
 ### The early test before the plan (early-static agent, 2026-12-03): landed, off
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 Owner's requirement: the skip test runs FIRST, before motion search and mode decision, gated
 positively and negatively by cheaper tests, one shared mechanism for every codec, one
@@ -798,6 +808,8 @@ records and replays as any encode does and labels the kept coding as it is repla
 case that re-codes frames on all six codecs.
 
 ## Non-exact candidates
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 Three registered analysis levers carry the cheaper analysis other rungs
 already use; each was costed on every rung first (Jetson jperf 150 f, min of

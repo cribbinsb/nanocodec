@@ -1,6 +1,6 @@
 //! The scene's own change against a reconstruction, measured at the half
 //! level: the input's level against the level of the reference's SOURCE,
-//! which every reference slot keeps (`Analyzer`'s `ReconLevels`). No coding
+//! which every reference slot keeps (`Analyzer`'s `SlotLevels`). No coding
 //! error is in it and nothing is corrected, at any reference distance.
 //! Pre-analysis runs [`ScenePass`] strip by strip beside its own
 //! statistics; the static flags, the static share, rate control's temporal
@@ -12,7 +12,7 @@
 //! of luma SAD. The level's averaging also hides part of an uncorrelated
 //! change (noise, and whatever the mean's rounding swallows): that part
 //! reaches the level divided by the averaging's shrink `k` (2 for the 2x2
-//! mean), so it counts `k` times. How much of `L` can be such a change is
+//! mean, the only way a level is made), so it counts `k` times. How much of `L` can be such a change is
 //! bounded by what the frame's static limit `T` allows of it, `T / (4 k)`:
 //!
 //! ```text
@@ -53,24 +53,21 @@
 //!   of source analysis' on every clip, where any one scale reads from 0.86
 //!   (still clips) to 1.17 (moving ones).
 //!
-//! The decimated and even-row levels take the same form with their own
-//! shrink (1 and the square root of 2); unmeasured.
+//! ("Source analysis" in the measurements above is the analysis against
+//! source frames that this replaced; removed 2026-12-03.)
 
 use nc_common::{Plane, PlaneView};
 use nc_dsp::Dsp;
 
 use crate::grid::Grid;
 use crate::preanalysis::{BLOCK, BlockStats, static_block_limit};
-use crate::pyramid::Downsample;
 
 /// Luma samples under one half-level sample.
 const LEVEL_AREA: u32 = 4;
 /// Edge of a luma 8x8 block at the half level.
 const LEVEL_BLOCK: usize = BLOCK / 2;
-/// One, in the fixed point of [`LevelSad`]'s factors.
-const FIXED: u32 = 1 << 8;
-/// The square root of 2 in that fixed point.
-const SQRT_2_FIXED: u32 = 362;
+/// The shrink `k` of the 2x2 mean on an uncorrelated change (module docs).
+const MEAN_SHRINK: u32 = 2;
 /// Blocks a kernel packet measures: a strip's 8x8 of level samples is two
 /// blocks wide and two high.
 const PAIR: usize = 2;
@@ -82,24 +79,16 @@ pub struct LevelSad {
     hidden: u32,
     /// The largest level SAD of a static block.
     still: u32,
-    /// What that part counts beyond [`LEVEL_AREA`], in [`FIXED`] units.
-    gain: u32,
 }
 
 impl LevelSad {
-    /// The conversion for a level made by `downsample` in a frame whose
-    /// static limit of a luma 8x8 SAD is `block_limit`.
+    /// The conversion in a frame whose static limit of a luma 8x8 SAD is
+    /// `block_limit`.
     #[must_use]
-    pub fn new(downsample: Downsample, block_limit: u32) -> Self {
-        let shrink = match downsample {
-            Downsample::Filtered => 2 * FIXED,
-            Downsample::EvenRowsMean => SQRT_2_FIXED,
-            Downsample::Decimated => FIXED,
-        };
+    pub fn new(block_limit: u32) -> Self {
         Self {
             still: block_limit / LEVEL_AREA,
-            hidden: block_limit * FIXED / (LEVEL_AREA * shrink),
-            gain: LEVEL_AREA * (shrink - FIXED),
+            hidden: block_limit / (LEVEL_AREA * MEAN_SHRINK),
         }
     }
 
@@ -114,7 +103,7 @@ impl LevelSad {
     /// samples the products stay under 32 bits).
     #[must_use]
     pub fn luma(self, level_sad: u32, blocks: u32) -> u32 {
-        LEVEL_AREA * level_sad + self.gain * level_sad.min(self.hidden * blocks) / FIXED
+        LEVEL_AREA * (level_sad + (MEAN_SHRINK - 1) * level_sad.min(self.hidden * blocks))
     }
 }
 
@@ -145,10 +134,9 @@ pub(crate) struct ScenePass {
 }
 
 impl ScenePass {
-    /// A pass over a grid `cols` blocks wide whose level was made by
-    /// `downsample`, against `scene`.
-    pub(crate) fn new(cols: usize, downsample: Downsample, scene: &SceneReference<'_>) -> Self {
-        let scale = LevelSad::new(downsample, static_block_limit(scene.noise_sigma));
+    /// A pass over a grid `cols` blocks wide, against `scene`.
+    pub(crate) fn new(cols: usize, scene: &SceneReference<'_>) -> Self {
+        let scale = LevelSad::new(static_block_limit(scene.noise_sigma));
         Self {
             scale,
             quads: vec![[0; 4]; cols.div_ceil(PAIR)],
@@ -305,13 +293,12 @@ fn partial_level_sad((current, reference): (&Plane, &Plane), col: usize, row: us
 #[cfg(test)]
 mod tests {
     use super::LevelSad;
-    use crate::pyramid::Downsample;
 
     #[test]
     fn the_hidden_part_counts_by_the_shrink_and_the_rest_by_the_area() {
         // The 2x2 mean, limit 64: up to 8 of level SAD may be uncorrelated
         // change and counts 8 times, the rest 4 times.
-        let scale = LevelSad::new(Downsample::Filtered, 64);
+        let scale = LevelSad::new(64);
         assert_eq!(scale.static_limit(), 16);
         assert_eq!(
             [0, 5, 8, 9, 100].map(|level| scale.luma(level, 1)),
@@ -324,8 +311,5 @@ mod tests {
         for level in 0..40 {
             assert_eq!(level <= scale.static_limit(), 4 * level <= 64);
         }
-        // A decimated level hides nothing.
-        let plain = LevelSad::new(Downsample::Decimated, 64);
-        assert_eq!((plain.static_limit(), plain.luma(10, 1)), (16, 40));
     }
 }

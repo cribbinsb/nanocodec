@@ -49,7 +49,7 @@ use crate::grid::Grid;
 use crate::motion::MotionBlock;
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK, PreAnalysis};
-use crate::pyramid::Downsample;
+use crate::pyramid::fill_half;
 use crate::scene_change::LevelSad;
 
 /// Edge of a luma 8x8 block at the half level.
@@ -73,8 +73,6 @@ pub(crate) struct SourceLevels<'a> {
     pub luma: PlaneView<'a>,
     /// The half level of the reference's source.
     pub reference: PlaneView<'a>,
-    /// How that level was made.
-    pub downsample: Downsample,
 }
 
 /// The input's level at each phase: the level samples its luma makes from
@@ -125,7 +123,7 @@ impl PhaseLevels {
                 *plane = Plane::new(width, height, 0).ok();
             }
             if let Some(plane) = plane.as_mut() {
-                levels.downsample.fill(dsp, &from, &mut plane.view_mut());
+                fill_half(dsp, &from, &mut plane.view_mut());
             }
         }
         core::array::from_fn(|phase| {
@@ -226,22 +224,15 @@ impl SourceLevels<'_> {
     }
 
     /// One line of level samples the input's luma makes from luma position
-    /// (`x`, `y`), as [`Downsample`] makes the level's own (which lie at
-    /// even positions): any position.
+    /// (`x`, `y`), as the level's own are made (`pyramid::fill_half`; they
+    /// lie at even positions): any position.
     fn level_line(&self, x: isize, y: isize) -> [u8; LEVEL_BLOCK] {
-        let upper = self.luma_span(x, y);
+        let (upper, lower) = (self.luma_span(x, y), self.luma_span(x, y + 1));
         let pair = |line: &[u8; BLOCK], i: usize| {
             u16::from(line[LEVEL_STEP * i]) + u16::from(line[LEVEL_STEP * i + 1])
         };
-        match self.downsample {
-            // Each the rounded mean `Downsample::fill`'s kernel takes.
-            Downsample::Filtered => {
-                let lower = self.luma_span(x, y + 1);
-                core::array::from_fn(|i| ((pair(&upper, i) + pair(&lower, i) + 2) / 4) as u8)
-            }
-            Downsample::EvenRowsMean => core::array::from_fn(|i| pair(&upper, i).div_ceil(2) as u8),
-            Downsample::Decimated => core::array::from_fn(|i| upper[LEVEL_STEP * i]),
-        }
+        // The rounded mean of each 2x2 box, as the kernel takes it.
+        core::array::from_fn(|i| ((pair(&upper, i) + pair(&lower, i) + 2) / 4) as u8)
     }
 
     /// The [`BLOCK`] luma samples from (`x`, `y`), held inside the picture
@@ -306,7 +297,6 @@ mod tests {
     use super::*;
     use crate::preanalysis::{BlockStats, macroblock_energies};
     use crate::pyramid::Pyramid;
-    use crate::row_sample::RowSample;
     use nc_common::Plane;
     use nc_dsp::Dsp;
 
@@ -317,11 +307,6 @@ mod tests {
     /// A block well inside the picture, and its raster index.
     const INSIDE: (usize, usize) = (5, 4);
     const INSIDE_CELL: usize = INSIDE.1 * COLS + INSIDE.0;
-    const KINDS: [Downsample; 3] = [
-        Downsample::Filtered,
-        Downsample::EvenRowsMean,
-        Downsample::Decimated,
-    ];
 
     /// A texture with no two alike neighbourhoods, at any integer position.
     fn texture(x: i32, y: i32, seed: u32) -> u8 {
@@ -343,10 +328,9 @@ mod tests {
         plane
     }
 
-    /// `luma`'s levels, the half level made by `downsample`.
-    fn levels_of(luma: &Plane, downsample: Downsample) -> Pyramid {
+    /// `luma`'s levels.
+    fn levels_of(luma: &Plane) -> Pyramid {
         let mut pyramid = Pyramid::new(WIDTH, HEIGHT).unwrap();
-        pyramid.set_downsample(downsample);
         pyramid.build(&Dsp::new(), luma);
         pyramid
     }
@@ -374,7 +358,7 @@ mod tests {
 
     /// A conversion that counts a level SAD four times: nothing hidden.
     fn plain() -> LevelSad {
-        LevelSad::new(Downsample::Decimated, 0)
+        LevelSad::new(0)
     }
 
     /// A pre-analysis of the test picture whose blocks' zero terms are
@@ -385,7 +369,6 @@ mod tests {
             macroblock_energy: macroblock_energies(&blocks),
             blocks,
             static_fraction: 0.0,
-            sample: RowSample::ALL,
             row_marks: None,
             scene_sads: scene,
             scene_scale: scale,
@@ -399,19 +382,16 @@ mod tests {
         // at the matched phase, by the level's own arithmetic.
         let input = luma(Mv::ZERO, 1);
         let vectors = [(-6, 4), (-5, 3), (7, -2), (0, 1), (1, 0), (-9, -7)];
-        for downsample in KINDS {
-            for mv in vectors.map(|(x, y)| Mv::new(x, y)) {
-                let reference = levels_of(&luma(mv, 1), downsample);
-                let levels = SourceLevels {
-                    luma: input.view(),
-                    reference: reference.half().view(),
-                    downsample,
-                };
-                let at = |mv| matched(&levels, INSIDE, mv, u16::MAX);
-                assert_eq!(at(mv), 0, "{downsample:?} {mv:?}");
-                assert!(at(Mv::new(mv.x + 2, mv.y)) > 0, "{downsample:?} {mv:?}");
-                assert!(at(Mv::new(mv.x + 1, mv.y)) > 0, "{downsample:?} {mv:?}");
-            }
+        for mv in vectors.map(|(x, y)| Mv::new(x, y)) {
+            let reference = levels_of(&luma(mv, 1));
+            let levels = SourceLevels {
+                luma: input.view(),
+                reference: reference.half().view(),
+            };
+            let at = |mv| matched(&levels, INSIDE, mv, u16::MAX);
+            assert_eq!(at(mv), 0, "{mv:?}");
+            assert!(at(Mv::new(mv.x + 2, mv.y)) > 0, "{mv:?}");
+            assert!(at(Mv::new(mv.x + 1, mv.y)) > 0, "{mv:?}");
         }
     }
 
@@ -421,11 +401,10 @@ mod tests {
         // level position before the displaced corner is read, whose input
         // samples the picture holds.
         let (input, mv) = (luma(Mv::ZERO, 1), Mv::new(-3, -5));
-        let reference = levels_of(&luma(mv, 1), Downsample::Filtered);
+        let reference = levels_of(&luma(mv, 1));
         let levels = SourceLevels {
             luma: input.view(),
             reference: reference.half().view(),
-            downsample: Downsample::Filtered,
         };
         let last = (COLS - 1, ROWS - 1);
         assert_eq!(matched(&levels, last, mv, u16::MAX), 0);
@@ -440,38 +419,34 @@ mod tests {
         // against the reference's level block half the vector away.
         let (input, other) = (luma(Mv::ZERO, 1), luma(Mv::ZERO, 2));
         let mv = Mv::new(4, -2);
-        for downsample in KINDS {
-            let (ours, theirs) = (levels_of(&input, downsample), levels_of(&other, downsample));
-            let (ours, theirs) = (ours.half().view(), theirs.half().view());
-            let (x, y) = (INSIDE.0 * LEVEL_BLOCK, INSIDE.1 * LEVEL_BLOCK);
-            let expected: u32 = (0..LEVEL_BLOCK)
-                .flat_map(|j| (0..LEVEL_BLOCK).map(move |i| (i, j)))
-                .map(|(i, j)| {
-                    let moved = theirs.row(y + j - 1)[x + i + 2];
-                    u32::from(ours.row(y + j)[x + i].abs_diff(moved))
-                })
-                .sum();
-            let levels = SourceLevels {
-                luma: input.view(),
-                reference: theirs,
-                downsample,
-            };
-            let whole = matched(&levels, INSIDE, mv, u16::MAX);
-            assert_eq!(u32::from(whole), plain().luma(expected, 1));
-            // At or past a limit the match is the limit.
-            assert_eq!(matched(&levels, INSIDE, mv, whole), whole);
-            assert_eq!(matched(&levels, INSIDE, mv, 7), 7);
-        }
+        let (ours, theirs) = (levels_of(&input), levels_of(&other));
+        let (ours, theirs) = (ours.half().view(), theirs.half().view());
+        let (x, y) = (INSIDE.0 * LEVEL_BLOCK, INSIDE.1 * LEVEL_BLOCK);
+        let expected: u32 = (0..LEVEL_BLOCK)
+            .flat_map(|j| (0..LEVEL_BLOCK).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let moved = theirs.row(y + j - 1)[x + i + 2];
+                u32::from(ours.row(y + j)[x + i].abs_diff(moved))
+            })
+            .sum();
+        let levels = SourceLevels {
+            luma: input.view(),
+            reference: theirs,
+        };
+        let whole = matched(&levels, INSIDE, mv, u16::MAX);
+        assert_eq!(u32::from(whole), plain().luma(expected, 1));
+        // At or past a limit the match is the limit.
+        assert_eq!(matched(&levels, INSIDE, mv, whole), whole);
+        assert_eq!(matched(&levels, INSIDE, mv, 7), 7);
     }
 
     #[test]
     fn a_vector_past_the_picture_reads_the_nearest_block_inside() {
         let input = luma(Mv::ZERO, 1);
-        let reference = levels_of(&input, Downsample::Filtered);
+        let reference = levels_of(&input);
         let levels = SourceLevels {
             luma: input.view(),
             reference: reference.half().view(),
-            downsample: Downsample::Filtered,
         };
         for mv in [Mv::new(-300, -300), Mv::new(300, 300), Mv::new(-41, 300)] {
             assert!(matched(&levels, INSIDE, mv, u16::MAX) > 0);
@@ -482,11 +457,10 @@ mod tests {
     fn only_a_block_that_can_beat_its_zero_term_is_matched() {
         // A still source: the reference's source is the input.
         let input = luma(Mv::ZERO, 1);
-        let reference = levels_of(&input, Downsample::Filtered);
+        let reference = levels_of(&input);
         let levels = SourceLevels {
             luma: input.view(),
             reference: reference.half().view(),
-            downsample: Downsample::Filtered,
         };
         // Vectors the reconstruction's coding error made up, everywhere but
         // one block.
@@ -508,7 +482,7 @@ mod tests {
         // The same field on a source that did move by it: the match is
         // exact wherever the level holds it, and a zero vector's or a zero
         // term's block is left at its zero term.
-        let moved = levels_of(&luma(Mv::new(3, -2), 1), Downsample::Filtered);
+        let moved = levels_of(&luma(Mv::new(3, -2), 1));
         let levels = SourceLevels {
             reference: moved.half().view(),
             ..levels

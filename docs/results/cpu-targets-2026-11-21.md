@@ -9,6 +9,8 @@ the decision rule can be chosen (docs/PROCEDURES.md "CPU A/B on rented cores").
 
 ## Method
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 - **Calibration set.** 62 rung A/Bs recorded on the Jetson on 2026-11-21 (jperf, min of 3
   rounds, cycles and instructions per clip), six changes:
   - `exact`: the exact analysis commits, 87fe15c9 to da273f66 (14 rungs).

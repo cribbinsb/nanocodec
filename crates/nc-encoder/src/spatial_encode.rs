@@ -28,7 +28,7 @@ use nc_common::Picture;
 
 use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice};
 use crate::encoder::construct::{
-    check_dimensions, configured_cadence, frame_buffers, source_analyzer,
+    check_dimensions, configured_cadence, frame_analyzer, frame_buffers,
 };
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
@@ -232,7 +232,7 @@ fn spatial_layer_state<B: CodecBackend>(
     let (references, padding) = frame_buffers(&layer_cfg, coded, pool_slots).map_err(bad_dims)?;
     let analyzer = backend
         .supports_inter()
-        .then(|| source_analyzer(&layer_cfg, pool_slots, reads_repeats, false))
+        .then(|| frame_analyzer(&layer_cfg, pool_slots, reads_repeats))
         .flatten();
     let input = analyzer
         .is_none()
@@ -1007,7 +1007,8 @@ fn next_layer_hme_seed(
         return None;
     }
     // `aggregated[1]` is the 32x32 field (as `TemporalSeeds`' `field_32x32`).
-    let blocks = &lower_analysis?.motion.as_ref()?.aggregated[1].blocks;
+    // Residual: the lower layer's 32x32 vectors, as search seeds.
+    let blocks = &lower_analysis?.residual().aggregated()?[1].blocks;
     let limit = nc_analysis::motion::HME_LIMIT * nc_analysis::motion::HME_SCALE;
     let step = i16::from(HME_SEED_STEP);
     let cells = blocks

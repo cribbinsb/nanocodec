@@ -1,37 +1,22 @@
-//! Per-block source statistics against the previous source frame.
+//! Per-block statistics of an input frame, and its change against its
+//! reference.
 //!
-//! For every 8x8 luma block: its mean and variance, its SAD against the
-//! co-located block of the previous frame, and whether it is *static*.
-//! Static blocks are the fast path of the encoder (`docs/ARCHITECTURE.md` §5): they
-//! are coded as skip unless a later, codec-level quality check objects.
+//! For every 8x8 luma block: its mean and variance, its zero-vector SAD
+//! against the co-located block of the reference picture (the encoder's
+//! reconstruction: the residual a block predicted from it at the zero
+//! vector pays), and whether it is *static*. Static blocks are the fast
+//! path of the encoder (`docs/ARCHITECTURE.md` §5): they are coded as skip
+//! unless a later, codec-level quality check objects.
 //!
-//! A block is static when, against the previous frame at zero motion:
-//!
-//! 1. the 8x8 luma SAD is small,
-//! 2. no 4x4 quarter of it changed much on its own (catches a small object
-//!    moving inside an otherwise still block), and
-//! 3. neither 4x4 chroma block changed much (catches colour-only changes).
-//!
-//! "Small" scales with the measured noise level, so sensor noise on a still
-//! scene does not read as motion. All thresholds are provisional: they are
-//! named here so tuning (`docs/PROCEDURES.md` "Tunable parameters and
-//! tuning") has one place to change them.
-//!
-//! The noise level comes from the caller (see `noise`).
-//!
-//! **Even rows.** With [`StatRows::Even`] every statistic reads even rows
-//! only: the pass is memory-bound on the Cortex-A78 (each frame stream
-//! ~55 cycles per macroblock), and rows are separate cache lines. Moments
-//! come from each block's four even rows, doubled (so mean and variance keep
-//! their scale). The luma change is one quadrant-SAD call on the even rows
-//! of a two-block-row strip, which gives each block's left and right
-//! 4-column halves over its four even rows; doubled, their sum estimates
-//! the block SAD and their larger one a fully changed 4x4 quarter (8 of its
-//! 16 samples, so twice the half's SAD). Chroma likewise, a call per two
-//! chroma strips: each chroma column half over both quadrants' even rows
-//! (16 samples, doubled) stands for the quadrant. The estimates are
-//! unbiased, but noisier, so the quarter limit is widened
-//! ([`EVEN_ROW_SUB_BLOCK_RATIO`]) to keep the static share.
+//! Whether a block is static is a question about the scene, and a SAD
+//! against the reconstruction also holds the reference's coding error. So
+//! the static flags, the static share and every other reader of the
+//! scene's own change read the input's 2x2-mean half level against the
+//! half level of the reference's SOURCE (`scene_change.rs`,
+//! [`PreAnalysis::scene_sads`]), measured strip by strip in the same pass;
+//! the limit scales with the measured noise level (from the caller, see
+//! `noise`), so sensor noise on a still scene does not read as motion.
+//! Every row of the frame is measured.
 //!
 //! **Mean luma.** The frame's mean luma is reported so the encoder can spot
 //! global lighting or exposure jumps (IR day/night switching, auto-exposure)
@@ -44,12 +29,10 @@ use nc_dsp::{AnalysisChanges, Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
 
-use crate::pyramid::Downsample;
-
 use crate::grid::Grid;
 use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
+use crate::pyramid::fill_half;
 use crate::row_marks::RowMarks;
-use crate::row_sample::RowSample;
 use crate::scene_change::{LevelSad, ScenePass, SceneReference};
 
 /// Edge of an analysis block, in luma samples.
@@ -75,29 +58,6 @@ const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
 /// the 8x8 limit before the block stops being static. Provisional.
 const STATIC_SUB_BLOCK_FACTOR: f32 = 2.0;
 
-/// Which rows pre-analysis' statistics read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum StatRows {
-    /// Every row.
-    #[default]
-    All,
-    /// Even rows only, scaled to every row's (module docs).
-    Even,
-}
-
-/// Statistics read on every other row count each sample twice.
-const EVEN_ROW_SCALE: u32 = 2;
-/// [`EVEN_ROW_SCALE`] for the u16 quadrant SADs: a doubled even-row 4x4
-/// half is at most `2 * 8 * 255`, and their block sum an 8x8 SAD.
-const EVEN_ROW_SAD_SCALE: u16 = EVEN_ROW_SCALE as u16;
-/// The quarter (4x4 luma, chroma quadrant) static limit on even-row
-/// statistics relative to every row's. Calibrated so the static share
-/// matches every-row detection (60 frames each of six TRAIN clips: crowd,
-/// static, lowlight, bodycam, pan, noisy crowd: within -0.7..+0.4 points;
-/// 1.0 made 1-15 points fewer blocks static, the noisy crowd most). SADs
-/// and variances are unbiased (ratio 0.98-1.00).
-const EVEN_ROW_SUB_BLOCK_RATIO: f32 = 1.5;
-
 /// Frame-level results of pre-analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreAnalysis {
@@ -109,28 +69,22 @@ pub struct PreAnalysis {
     /// and intra gate reads as the source block's AC energy, one load instead
     /// of four cells' sums and bounds checks per decision.
     pub macroblock_energy: Grid<u32>,
-    /// Fraction of blocks that are static: the scene's stillness (over the
-    /// sampled rows). Against a reconstruction the flags are the scene's
-    /// ([`PreAnalysis::scene_sads`]); where that was not measured no block
-    /// is static and the share is 0.
-    pub static_fraction: f32,
-    /// The superblock rows the frame-level values (`static_fraction`,
-    /// [`PreAnalysis::mean_variance`] and the encoder's frame scalars) read
-    /// ([`RowSample`]).
-    pub sample: RowSample,
-    /// Against a reconstruction whose slot also holds the half level of its
-    /// own SOURCE: each 8x8 block's zero-vector change between the input
-    /// and that source, raster on the `blocks` grid, as a luma 8x8 SAD
-    /// (`scene_scale` of the block's 4x4 at the half level). No coding
-    /// error is in it and nothing is corrected: `blocks`' static flags and
-    /// the static share are read from it (`scene_change.rs`). Filled row by
-    /// row with `blocks`; `None` against a source frame, or where the
-    /// slot's level is not its frame's input's (after a resize): no block
-    /// is static then ([`PreReference::Reconstruction`]).
-    pub scene_sads: Option<Vec<u16>>,
+    /// Fraction of blocks that are static: the scene's stillness. The
+    /// flags are the scene's ([`PreAnalysis::scene_sads`]); a frame without
+    /// a reference has no static block and a share of 0.
+    pub(crate) static_fraction: f32,
+    /// Each 8x8 block's zero-vector change between the input and the
+    /// SOURCE of the frame in its reference slot, raster on the `blocks`
+    /// grid, as a luma 8x8 SAD (`scene_scale` of the block's 4x4 at the
+    /// half level). No coding error is in it and nothing is corrected:
+    /// `blocks`' static flags and the static share are read from it
+    /// (`scene_change.rs`). Filled row by row with `blocks`. `None` only
+    /// for a frame without a reference (a first frame, or one whose
+    /// reference slot holds nothing yet).
+    pub(crate) scene_sads: Option<Vec<u16>>,
     /// With `scene_sads`: how this frame reads a level SAD as a luma SAD,
     /// for a reader that measures a match on the same levels itself.
-    pub scene_scale: Option<LevelSad>,
+    pub(crate) scene_scale: Option<LevelSad>,
     /// The marks of the frame's marked luma block rows, where asked for
     /// ([`PrePass::new`]): frame hold's exact-repeat test compares them
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
@@ -140,44 +94,29 @@ pub struct PreAnalysis {
 
 impl PreAnalysis {
     /// Block `cell`'s (raster index) zero-vector change as the scene has
-    /// it, a luma 8x8 SAD: the source's own change (sensor noise on still
-    /// content), which the noise estimates and the reuse term read. Against
-    /// a source frame the block's SAD; against a reconstruction the change
-    /// against the reference's source ([`PreAnalysis::scene_sads`]), and
-    /// where that was not measured (the frame after a resize) the block's
-    /// SAD, coding error and all: no block is static in such a frame, so
-    /// it reads as changed. `None` without a reference.
+    /// it, a luma 8x8 SAD ([`PreAnalysis::scene_sads`]): the source's own
+    /// change (sensor noise on still content), which the noise estimates
+    /// and the reuse term read. `None` without a reference or outside the
+    /// grid.
     #[must_use]
-    pub fn scene_change(&self, cell: usize) -> Option<u16> {
-        match &self.scene_sads {
-            Some(sads) => sads.get(cell).copied(),
-            None => self.blocks.cells()[cell].sad_prev(),
-        }
-    }
-
-    /// Block `cell`'s zero-vector SAD against the reference as it was
-    /// measured (raster index on the `blocks` grid): against a
-    /// reconstruction it holds the reference's coding error, and is the
-    /// block's real zero-vector luma residual (even rows doubled under
-    /// [`StatRows::Even`]). `None` without a reference or outside the grid.
-    #[must_use]
-    pub fn reference_sad(&self, cell: usize) -> Option<u16> {
-        self.blocks.cells().get(cell)?.sad_prev()
-    }
-
-    /// Block `cell`'s zero-vector change against its reference's source,
-    /// as a luma 8x8 SAD ([`PreAnalysis::scene_sads`]): `None` where that
-    /// was not measured or outside the grid.
-    #[must_use]
-    pub fn scene_sad(&self, cell: usize) -> Option<u16> {
+    pub(crate) fn scene_change(&self, cell: usize) -> Option<u16> {
         self.scene_sads.as_ref()?.get(cell).copied()
     }
 
-    /// [`PreAnalysis::scene_sad`] summed over the `cells` x `cells` blocks
-    /// from block (`col`, `row`) that lie in the grid (a superblock's
-    /// change): `None` where it was not measured.
+    /// Block `cell`'s zero-vector SAD against the reference picture (raster
+    /// index on the `blocks` grid): it holds the reference's coding error,
+    /// and is the block's real zero-vector luma residual. `None` without a
+    /// reference or outside the grid.
     #[must_use]
-    pub fn scene_sad_sum(&self, col: usize, row: usize, cells: usize) -> Option<u32> {
+    pub(crate) fn reference_sad(&self, cell: usize) -> Option<u16> {
+        self.blocks.cells().get(cell)?.sad_prev()
+    }
+
+    /// [`PreAnalysis::scene_change`] summed over the `cells` x `cells` blocks
+    /// from block (`col`, `row`) that lie in the grid (a superblock's
+    /// change): `None` without a reference.
+    #[must_use]
+    pub(crate) fn scene_sad_sum(&self, col: usize, row: usize, cells: usize) -> Option<u32> {
         let sads = self.scene_sads.as_ref()?;
         let (cols, rows) = (self.blocks.cols(), self.blocks.rows());
         let mut sum = 0u32;
@@ -250,80 +189,38 @@ impl PreAnalysis {
         ])))
     }
 
-    /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`), over
-    /// the sampled rows.
+    /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`).
     #[must_use]
     pub fn mean_variance(&self) -> f32 {
-        let total: u64 = self.sampled_blocks().map(|b| u64::from(b.sum_sq_dev)).sum();
-        (total as f64 / (self.sampled_count().max(1) * BLOCK * BLOCK) as f64) as f32
+        let cells = self.blocks.cells();
+        let total: u64 = cells.iter().map(|b| u64::from(b.sum_sq_dev)).sum();
+        (total as f64 / (cells.len().max(1) * BLOCK * BLOCK) as f64) as f32
     }
 
-    /// The blocks of the sampled rows ([`PreAnalysis::sample`]), in raster
-    /// order.
-    pub fn sampled_blocks(&self) -> impl Iterator<Item = &BlockStats> {
-        self.sample.cells(&self.blocks, BLOCK)
-    }
-
-    /// `per_block` summed over the sampled blocks and scaled to the whole
-    /// frame (a frame total read from the sampled rows).
+    /// `per_block` summed over the frame's blocks.
     pub fn frame_sum(&self, per_block: impl Fn(&BlockStats) -> f64) -> f64 {
-        let sum: f64 = self.sampled_blocks().map(per_block).sum();
-        sum * self.sample.scale(&self.blocks, BLOCK)
+        self.blocks.cells().iter().map(per_block).sum()
     }
 
-    /// `per_sad` of each block's change against the reference, summed over
-    /// the sampled rows and scaled to the whole frame: the scene's own
-    /// change, at any reference distance. Against a reconstruction
-    /// `blocks`' SADs also hold the reference's coding error (HEVC medium,
-    /// meva 360p at 424 kbps: the sum of `1 + sqrt(SAD)` read 55,000 on
-    /// every frame, against 10,000 on the source and 36,000 on the frame
-    /// where the scene moved), so the sum reads the change against the
-    /// reference's own source ([`PreAnalysis::scene_sads`]). Against a
-    /// source frame, and where that change was not measured (the frame
-    /// after a resize), the blocks' own SADs. A block without a reference
-    /// counts as 0.
-    pub fn scene_change_sum(&self, per_sad: impl Fn(u16) -> f64) -> f64 {
-        let Some(scene) = self.scene_sads.as_ref() else {
-            return self.frame_sum(|b| per_sad(b.sad_prev().unwrap_or(0)));
-        };
-        let sum: f64 = self
-            .sampled_rows()
-            .map(|row| scene[row].iter().map(|&sad| per_sad(sad)).sum::<f64>())
-            .sum();
-        sum * self.sample.scale(&self.blocks, BLOCK)
+    /// `per_sad` of each block's change against the reference's source
+    /// ([`PreAnalysis::scene_sads`]), summed over the frame: the scene's
+    /// own change, at any reference distance. The blocks' own SADs also
+    /// hold the reference's coding error (HEVC medium, meva 360p at
+    /// 424 kbps: the sum of `1 + sqrt(SAD)` read 55,000 on every frame
+    /// from them, against 10,000 from the scene's change and 36,000 on the
+    /// frame where the scene moved). 0 without a reference.
+    pub(crate) fn scene_change_sum(&self, per_sad: impl Fn(u16) -> f64) -> f64 {
+        self.scene_sads
+            .as_ref()
+            .map_or(0.0, |scene| scene.iter().map(|&sad| per_sad(sad)).sum())
     }
 
-    /// The raster range of each sampled block row ([`PreAnalysis::sample`])
-    /// on the `blocks` grid, top to bottom: a reader of several per-block
-    /// grids slices each with it and reads the row as plain slices.
-    pub fn sampled_rows(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
-        let (cols, sample) = (self.blocks.cols(), self.sample);
-        (0..self.blocks.rows())
-            .filter(move |&row| sample.keeps(row, BLOCK))
-            .map(move |row| row * cols..(row + 1) * cols)
-    }
-
-    /// How many blocks the sampled rows hold.
-    #[must_use]
-    pub fn sampled_count(&self) -> usize {
-        self.sample.count(&self.blocks, BLOCK)
-    }
-
-    /// This analysis with its frame-level values read from `sample`'s rows
-    /// (the per-block statistics are unchanged).
-    #[must_use]
-    pub fn with_sample(mut self, sample: RowSample) -> Self {
-        self.sample = sample;
-        if sample.is_all() {
-            return self;
-        }
-        let (mut statics, mut count) = (0usize, 0usize);
-        for block in self.sampled_blocks() {
-            statics += usize::from(block.is_static());
-            count += 1;
-        }
-        self.static_fraction = statics as f32 / count.max(1) as f32;
-        self
+    /// The raster range of each block row on the `blocks` grid, top to
+    /// bottom: a reader of several per-block grids slices each with it and
+    /// reads the row as plain slices.
+    pub fn block_rows(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
+        let cols = self.blocks.cols();
+        (0..self.blocks.rows()).map(move |row| row * cols..(row + 1) * cols)
     }
 }
 
@@ -335,16 +232,6 @@ struct StaticLimits {
 }
 
 impl StaticLimits {
-    /// The limits for statistics read on even rows (module docs): the
-    /// quarter estimates sum half the samples, so noise spreads them wider
-    /// and the quarter limit widens to keep the static share.
-    fn for_even_rows(self) -> Self {
-        Self {
-            block: self.block,
-            sub_block: (self.sub_block as f32 * EVEN_ROW_SUB_BLOCK_RATIO) as u32,
-        }
-    }
-
     fn for_noise(noise_sigma: f32) -> Self {
         let per_pixel = (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma)
             .clamp(STATIC_MIN_SAD_PER_PIXEL, STATIC_MAX_SAD_PER_PIXEL);
@@ -360,21 +247,15 @@ impl StaticLimits {
 pub enum PreReference<'a> {
     /// Nothing: a first frame.
     None,
-    /// The reference's source frame: the SADs against it are the scene's
-    /// own change, and the static flags come from them.
-    Source(&'a Picture),
-    /// The encoder's reconstruction of the reference: the SADs against it
-    /// also hold its coding error, so the static flags come from the
-    /// scene's change against the reference's source at the half level
-    /// (`scene`, `scene_change.rs`). Without it, or where the pass fills no
-    /// half level, no block is static: a change that was not measured
-    /// counts as a change.
+    /// The encoder's reconstruction of the reference and the half level of
+    /// the reference's source: the SADs against the reconstruction also
+    /// hold its coding error, so the static flags come from the scene's
+    /// change against the source level (`scene_change.rs`).
     Reconstruction {
         /// The reconstruction.
         picture: &'a Picture,
-        /// The half level of the reference's source, where its slot holds
-        /// one.
-        scene: Option<SceneReference<'a>>,
+        /// The half level of the reference's source.
+        scene: SceneReference<'a>,
     },
 }
 
@@ -383,28 +264,21 @@ impl<'a> PreReference<'a> {
     pub(crate) fn picture(self) -> Option<&'a Picture> {
         match self {
             Self::None => None,
-            Self::Source(picture) | Self::Reconstruction { picture, .. } => Some(picture),
+            Self::Reconstruction { picture, .. } => Some(picture),
         }
     }
 
-    /// The reference's source at the half level, against a reconstruction
-    /// whose slot holds it.
+    /// The reference's source at the half level.
     fn scene(self) -> Option<SceneReference<'a>> {
         match self {
-            Self::Reconstruction { scene, .. } => scene,
-            Self::None | Self::Source(_) => None,
+            Self::None => None,
+            Self::Reconstruction { scene, .. } => Some(scene),
         }
-    }
-
-    /// Whether the static flags are the scene pass' to set (or, without
-    /// one, to clear).
-    fn is_reconstruction(self) -> bool {
-        matches!(self, Self::Reconstruction { .. })
     }
 }
 
-/// The 8x8 SAD at or under which a block whose source noise is
-/// `noise_sigma` counts as static ([`analyze`]'s block test).
+/// The luma 8x8 SAD at or under which a block whose source noise is
+/// `noise_sigma` counts as static.
 #[must_use]
 pub fn static_block_limit(noise_sigma: f32) -> u32 {
     StaticLimits::for_noise(noise_sigma).block
@@ -418,8 +292,7 @@ pub const REPEAT_BLOCK_SHARE: f32 = 0.98;
 
 /// Whether `cur` repeats `prev` (the previous input, not the reference): a
 /// source that duplicates frames (a camera at half the stream rate, a
-/// stalled capture) shows almost every block's sum and spread unchanged
-/// (over `cur`'s sampled rows).
+/// stalled capture) shows almost every block's sum and spread unchanged.
 #[must_use]
 pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
     let shape = |p: &PreAnalysis| (p.blocks.cols(), p.blocks.rows());
@@ -427,10 +300,10 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
     if shape(cur) != shape(prev) || cur.blocks.cells().is_empty() {
         return false;
     }
-    let count = cur.sampled_count();
+    let count = cur.blocks.cells().len();
     let threshold = REPEAT_BLOCK_SHARE * count as f32;
     let (mut same, mut seen) = (0usize, 0usize);
-    for (x, y) in cur.sampled_blocks().zip(prev.sampled_blocks()) {
+    for (x, y) in cur.blocks.cells().iter().zip(prev.blocks.cells()) {
         seen += 1;
         if x.sum == y.sum && x.sum_sq_dev == y.sum_sq_dev {
             same += 1;
@@ -445,55 +318,24 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
     same as f32 >= threshold
 }
 
-/// Analyse `cur` against `prev` (the previous source frame, if any).
-/// `noise_sigma` (the running estimate from `noise`) sets the static
-/// thresholds; `stat_rows` which rows the statistics read. With
-/// `half_level` (the frame's half-resolution pyramid level and how it is
-/// made), each luma block row is also downscaled into it right after its
-/// moments, while it is in cache: on the Cortex-A78 a separate pass re-read the
-/// whole luma plane from memory (Jetson bench, crowd 720p: moments plus
-/// downscale 74 -> 47 ns per macroblock).
+/// A frame's pre-analysis measured a few block rows at a time
+/// ([`PrePass::run_to`]), so a caller can work on the rows just measured
+/// while they are in cache (the motion search runs superblock row by
+/// superblock row behind it), or stop early when a reader of the rows so
+/// far has its answer (frame hold).
 ///
 /// Both pictures must have borders of at least one block, so blocks that
-/// overhang the right or bottom edge read replicated samples.
-///
-/// One pass in strips of two block rows: each 8-row chroma strip holds the
-/// chroma of two luma block rows, so its 4x4 SADs are measured once and read
-/// straight into both rows' statistics (no per-frame chroma grid), while the
-/// rows' luma is still in cache. The output grid is filled in place, row by
-/// row.
-#[must_use]
-pub fn analyze(
-    dsp: &Dsp,
-    cur: &Picture,
-    prev: Option<&Picture>,
-    noise_sigma: f32,
-    mut half_level: Option<(&mut Plane, Downsample)>,
-    stat_rows: StatRows,
-) -> PreAnalysis {
-    let size = (cur.width(), cur.height());
-    let coded = (
-        size.0.next_multiple_of(CHROMA_PAIR * BLOCK),
-        size.1.next_multiple_of(CHROMA_PAIR * BLOCK),
-    );
-    let mut fetch = SourceFetch::whole(Source::from_bordered_picture(cur, coded));
-    let mut pass = PrePass::new(size, noise_sigma, stat_rows, false);
-    let rows = pass.rows();
-    let half = half_level.as_mut().map(|(plane, d)| (&mut **plane, *d));
-    let reference = prev.map_or(PreReference::None, PreReference::Source);
-    pass.run_to(dsp, (&mut fetch, reference, None), rows, half);
-    pass.finish()
-}
-
-/// [`analyze`] in steps: a frame's pre-analysis measured a few block rows
-/// at a time ([`PrePass::run_to`]), so a caller can work on the rows just
-/// measured while they are in cache (the motion search runs superblock row
-/// by superblock row behind it). The steps measure exactly what one call of
-/// [`analyze`] does, given the same pictures at each, or stop early when a reader of the rows so far has its answer (frame
-/// hold).
+/// overhang the right or bottom edge read replicated samples. One pass in
+/// strips of two block rows: each 8-row chroma strip holds the chroma of
+/// two luma block rows, so its 4x4 SADs are measured once and read straight
+/// into both rows' statistics (no per-frame chroma grid), while the rows'
+/// luma is still in cache. Each luma block row is also downscaled into the
+/// frame's half level right after its moments, while it is in cache: on the
+/// Cortex-A78 a separate pass re-read the whole luma plane from memory
+/// (Jetson bench, crowd 720p: moments plus downscale 74 -> 47 ns per
+/// macroblock).
 #[derive(Debug)]
 pub struct PrePass {
-    stat_rows: StatRows,
     limits: StaticLimits,
     /// The grid so far: rows before [`PrePass::done`] hold their
     /// statistics, its frame-level values are set by [`PrePass::finish`].
@@ -502,37 +344,24 @@ pub struct PrePass {
     moments: Vec<Moments>,
     quads: Vec<[u16; 4]>,
     chroma: [Vec<[u16; 4]>; 2],
-    /// Even rows: a strip's luma halves, and the chroma halves of a strip
-    /// pair (U, V), measured on its first strip.
-    luma_halves: Vec<[u16; 4]>,
-    chroma_halves: [Vec<[u16; 4]>; 2],
     static_count: usize,
-    /// The scene's change against the reference's source, where the frame
-    /// measures it (`scene_change.rs`).
+    /// The scene's change against the reference's source, for a frame with
+    /// a reference (`scene_change.rs`).
     scene: Option<ScenePass>,
     /// Strips (pairs of block rows) measured so far.
     strips_done: usize,
-    /// Strips copied into the retained reference buffer so far.
-    strips_copied: usize,
 }
 
 impl PrePass {
     /// A pass over a frame of luma `size` `(width, height)`, nothing measured
-    /// yet; with `row_marks` it marks the frame's marked luma rows
-    /// ([`PreAnalysis::row_marks`]; other arguments as [`analyze`]).
+    /// yet. `noise_sigma` (the running estimate from `noise`) sets the
+    /// static limits; with `row_marks` the pass marks the frame's marked
+    /// luma rows ([`PreAnalysis::row_marks`]).
     #[must_use]
-    pub fn new(
-        (width, height): (usize, usize),
-        noise_sigma: f32,
-        stat_rows: StatRows,
-        row_marks: bool,
-    ) -> Self {
+    pub fn new((width, height): (usize, usize), noise_sigma: f32, row_marks: bool) -> Self {
         let cols = width.div_ceil(BLOCK);
         let rows = height.div_ceil(BLOCK);
-        let limits = match stat_rows {
-            StatRows::All => StaticLimits::for_noise(noise_sigma),
-            StatRows::Even => StaticLimits::for_noise(noise_sigma).for_even_rows(),
-        };
+        let limits = StaticLimits::for_noise(noise_sigma);
         let chroma_cols = cols.div_ceil(CHROMA_PAIR);
         let mut analysis = whole_frame(
             Grid::filled(cols, rows, BlockStats::default()),
@@ -541,18 +370,14 @@ impl PrePass {
         );
         analysis.row_marks = row_marks.then(RowMarks::default);
         Self {
-            stat_rows,
             limits,
             analysis,
             moments: vec![Moments::default(); cols],
             quads: vec![[0u16; 4]; cols],
             chroma: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
-            luma_halves: vec![[0u16; 4]; cols],
-            chroma_halves: [vec![[0u16; 4]; chroma_cols], vec![[0u16; 4]; chroma_cols]],
             static_count: 0,
             scene: None,
             strips_done: 0,
-            strips_copied: 0,
         }
     }
 
@@ -569,7 +394,7 @@ impl PrePass {
     }
 
     /// The analysis so far: the blocks of the rows before [`Self::done`]
-    /// and, where the frame measures it, their scene change
+    /// and, for a frame with a reference, their scene change
     /// ([`PreAnalysis::scene_sads`]); its frame-level values are not yet
     /// the frame's.
     #[must_use]
@@ -579,89 +404,54 @@ impl PrePass {
 
     /// Measure block rows of `cur` against `reference` up to `end` (rounded
     /// up to a whole strip of [`CHROMA_PAIR`] rows, at most the frame's),
-    /// downscaling each luma block row into `half_level` while it is in cache
-    /// (as [`analyze`]). When `copy_into` is `Some`, each strip's visible
-    /// samples are copied into it while they are hot in cache (for the
-    /// retained reference on the source-analysis path).
+    /// downscaling each luma block row into `half_level` (the frame's half
+    /// level) while it is in cache.
     pub fn run_to(
         &mut self,
         dsp: &Dsp,
-        (cur, reference, mut copy_into): (
-            &mut SourceFetch<'_>,
-            PreReference<'_>,
-            Option<&mut Picture>,
-        ),
+        (cur, reference): (&mut SourceFetch<'_>, PreReference<'_>),
         end: usize,
-        mut half_level: Option<(&mut Plane, Downsample)>,
+        half_level: &mut Plane,
     ) {
         let cols = self.analysis.blocks.cols();
         let (prev, scene) = (reference.picture(), reference.scene());
-        if let (Some(scene), Some((_, downsample)), None) = (scene, &half_level, &self.scene) {
+        if let (Some(scene), None) = (scene, &self.scene) {
             // The grid lives in the analysis so far: the motion search of
             // the rows already measured judges its gates by it
             // (`PrePass::so_far`).
-            let pass = ScenePass::new(cols, *downsample, &scene);
+            let pass = ScenePass::new(cols, &scene);
             self.analysis.scene_sads = Some(vec![0; cols * self.rows()]);
             self.analysis.scene_scale = Some(pass.scale);
             self.scene = Some(pass);
         }
         let strips = self.rows().div_ceil(CHROMA_PAIR);
         let last = end.div_ceil(CHROMA_PAIR).min(strips);
-        if let Some(dst) = copy_into.as_deref_mut()
-            && self.strips_copied < self.strips_done
-        {
-            let width = self.chroma[0].len() * CHROMA_PAIR * BLOCK;
-            for strip in self.strips_copied..self.strips_done {
-                let y0 = strip * CHROMA_PAIR * BLOCK;
-                let source = cur.fetch(0..width, y0..y0 + CHROMA_PAIR * BLOCK);
-                copy_strip_into(dsp, &source, dst, strip);
-            }
-            self.strips_copied = self.strips_done;
-        }
         let chroma_fetch_w = self.chroma[0].len() * CHROMA_PAIR * BLOCK;
         for strip in self.strips_done..last {
             let y0 = strip * CHROMA_PAIR * BLOCK;
-            let need_chroma = prev.is_some() || copy_into.is_some();
-            let pair_even = prev.is_some()
-                && self.stat_rows == StatRows::Even
-                && strip.is_multiple_of(CHROMA_PAIR)
-                && strip + 1 < strips;
-            let fetch_rows = if pair_even {
-                2 * CHROMA_PAIR * BLOCK
-            } else {
-                CHROMA_PAIR * BLOCK
-            };
-            if need_chroma {
-                let source = cur.fetch(0..chroma_fetch_w, y0..y0 + fetch_rows);
-                if let Some(dst) = copy_into.as_deref_mut() {
-                    copy_strip_into(dsp, &source, dst, strip);
-                }
-                self.strip_changes(dsp, (&source, prev), strip, strips);
-                self.run_strip_rows(
-                    dsp,
-                    &source
+            let strip_rows = y0..y0 + CHROMA_PAIR * BLOCK;
+            if let Some(prev) = prev {
+                // Chroma is read only to measure its change.
+                let source = cur.fetch(0..chroma_fetch_w, strip_rows);
+                chroma_strip_sads(dsp, &source, prev, strip, &mut self.chroma);
+                let luma =
+                    source
                         .plane(PlaneIndex::Y)
-                        .block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK),
-                    prev,
-                    strip,
-                    half_level.as_mut(),
-                );
+                        .block(0, y0, cols * BLOCK, CHROMA_PAIR * BLOCK);
+                self.run_strip_rows(dsp, &luma, Some(prev), strip, half_level);
             } else {
-                let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + CHROMA_PAIR * BLOCK);
-                self.run_strip_rows(dsp, &luma_strip, prev, strip, half_level.as_mut());
+                let luma_strip = cur.fetch_luma(0..cols * BLOCK, strip_rows);
+                self.run_strip_rows(dsp, &luma_strip, None, strip, half_level);
             }
-            if let (Some(scene), Some((level, _)), Some(pass), Some(sads)) = (
+            if let (Some(scene), Some(pass), Some(sads)) = (
                 scene,
-                half_level.as_ref(),
                 self.scene.as_mut(),
                 self.analysis.scene_sads.as_deref_mut(),
             ) {
-                let levels = (&**level, scene.half);
+                let levels = (&*half_level, scene.half);
                 let grids = (&mut self.analysis.blocks, sads);
                 let (gained, lost) = pass.strip(dsp, levels, strip, grids);
                 self.static_count = self.static_count + gained - lost;
-            } else if reference.is_reconstruction() {
-                self.clear_static(strip);
             }
             // The strip's two block rows are one row of 16x16 blocks.
             let analysis = &mut self.analysis;
@@ -670,21 +460,6 @@ impl PrePass {
             }
         }
         self.strips_done = self.strips_done.max(last);
-        if copy_into.is_some() {
-            self.strips_copied = self.strips_copied.max(last);
-        }
-    }
-
-    /// Against a reconstruction whose scene change is not measured: no
-    /// block of `strip`'s rows is static ([`PreReference::Reconstruction`]).
-    fn clear_static(&mut self, strip: usize) {
-        let rows = self.rows();
-        for row in (CHROMA_PAIR * strip..CHROMA_PAIR * (strip + 1)).take_while(|&r| r < rows) {
-            for block in self.analysis.blocks.row_mut(row) {
-                self.static_count -= usize::from(block.is_static());
-                *block = block.with_static(false);
-            }
-        }
     }
 
     /// Run the (up to two) luma block rows of `strip` from its 16-row `luma_strip`.
@@ -694,7 +469,7 @@ impl PrePass {
         luma_strip: &PlaneView<'_>,
         prev: Option<&Picture>,
         strip: usize,
-        mut half_level: Option<&mut (&mut Plane, Downsample)>,
+        half_level: &mut Plane,
     ) {
         let cols = self.analysis.blocks.cols();
         let block_rows = self.rows();
@@ -703,22 +478,8 @@ impl PrePass {
             let luma = luma_strip
                 .sub_view(0, half * BLOCK, cols * BLOCK, BLOCK)
                 .expect("strip holds its block row");
-            match self.stat_rows {
-                StatRows::All => dsp.moments_8x8_row(&luma, &mut self.moments),
-                StatRows::Even => {
-                    let even =
-                        PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
-                            .expect("a block row holds its even rows");
-                    dsp.moments_8x4_row(&even, &mut self.moments);
-                    for m in &mut self.moments {
-                        m.sum *= EVEN_ROW_SCALE;
-                        m.sum_sq *= EVEN_ROW_SCALE;
-                    }
-                }
-            }
-            if let Some((level, downsample)) = half_level.as_deref_mut() {
-                downscale_block_row(dsp, &luma, row, level, *downsample);
-            }
+            dsp.moments_8x8_row(&luma, &mut self.moments);
+            downscale_block_row(dsp, &luma, row, half_level);
             if let Some(marks) = self.analysis.row_marks.as_mut()
                 && RowMarks::marks_row(row)
             {
@@ -731,12 +492,7 @@ impl PrePass {
                 let _ = dsp.analysis_stats_row(&self.moments, None, out);
                 continue;
             };
-            match self.stat_rows {
-                StatRows::All => {
-                    dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
-                }
-                StatRows::Even => spread_luma_halves(&self.luma_halves, half, &mut self.quads),
-            }
+            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut self.quads);
             let totals = dsp.analysis_stats_row(
                 &self.moments,
                 Some(AnalysisChanges {
@@ -750,52 +506,6 @@ impl PrePass {
             );
             self.static_count += totals.static_blocks;
         }
-    }
-
-    /// The chroma (and, on even rows, luma) changes of strip `strip` of
-    /// `strips`, measured once for both its block rows.
-    fn strip_changes(
-        &mut self,
-        dsp: &Dsp,
-        (cur, prev): (&Source<'_>, Option<&Picture>),
-        strip: usize,
-        strips: usize,
-    ) {
-        let Some(prev) = prev else {
-            return;
-        };
-        match self.stat_rows {
-            StatRows::All => chroma_strip_sads(dsp, cur, prev, strip, &mut self.chroma),
-            StatRows::Even => {
-                if strip + 1 == strips && strip.is_multiple_of(CHROMA_PAIR) {
-                    // A last strip without a partner: its even rows would
-                    // read past the chroma border, so all rows.
-                    chroma_strip_sads(dsp, cur, prev, strip, &mut self.chroma);
-                } else {
-                    if strip.is_multiple_of(CHROMA_PAIR) {
-                        chroma_pair_halves(dsp, cur, prev, strip, &mut self.chroma_halves);
-                    }
-                    spread_chroma_halves(
-                        &self.chroma_halves,
-                        strip % CHROMA_PAIR,
-                        &mut self.chroma,
-                    );
-                }
-                let width = self.analysis.blocks.cols() * BLOCK;
-                dsp.sad_quads_8x8_row(
-                    &even_rows_source(cur, PlaneIndex::Y, strip, width),
-                    &even_rows(prev, PlaneIndex::Y, strip, width),
-                    &mut self.luma_halves,
-                );
-            }
-        }
-    }
-
-    /// Whether every strip of this pass has been copied into a retained
-    /// reference buffer.
-    #[must_use]
-    pub fn copied_all(&self) -> bool {
-        self.strips_copied == self.rows().div_ceil(CHROMA_PAIR)
     }
 
     /// The frame's pre-analysis, once every row is measured.
@@ -872,7 +582,6 @@ fn whole_frame(
         static_fraction: static_count as f32 / cells as f32,
         blocks,
         macroblock_energy,
-        sample: RowSample::ALL,
         scene_sads: None,
         scene_scale: None,
         row_marks: None,
@@ -892,13 +601,7 @@ fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
 
 /// Downscale luma block row `row` (`luma`, its 8 rows) into its 4 rows of
 /// the half-resolution level `half` (fewer at the level's bottom edge).
-fn downscale_block_row(
-    dsp: &Dsp,
-    luma: &PlaneView<'_>,
-    row: usize,
-    half: &mut Plane,
-    downsample: Downsample,
-) {
+fn downscale_block_row(dsp: &Dsp, luma: &PlaneView<'_>, row: usize, half: &mut Plane) {
     let top = row * BLOCK / 2;
     let rows = (BLOCK / 2).min(half.height().saturating_sub(top));
     if rows == 0 {
@@ -909,101 +612,7 @@ fn downscale_block_row(
     let mut out = view
         .sub_view_mut(0, top, width, rows)
         .expect("rows inside the half level");
-    downsample.fill(dsp, luma, &mut out);
-}
-
-/// Copy the visible rows of `strip` from `source` into `dst` (all three planes).
-fn copy_strip_into(dsp: &Dsp, source: &Source<'_>, dst: &mut Picture, strip: usize) {
-    let y0 = strip * CHROMA_PAIR * BLOCK;
-    for index in PlaneIndex::ALL {
-        let shift = usize::from(index.is_subsampled());
-        let row0 = y0 >> shift;
-        let max_rows = (CHROMA_PAIR * BLOCK) >> shift;
-        let plane = dst.plane_mut(index);
-        let height = plane.height();
-        let rows = max_rows.min(height.saturating_sub(row0));
-        if rows == 0 {
-            continue;
-        }
-        let width = plane.width();
-        let src = source.plane(index).block(0, row0, width, rows);
-        let mut view = plane.view_mut();
-        let mut out = view
-            .sub_view_mut(0, row0, width, rows)
-            .expect("strip lies inside destination plane");
-        dsp.copy_plane(&src, &mut out);
-    }
-}
-
-/// The even rows of `plane`'s rows `16 * strip ..` (luma: a two-block-row
-/// strip; chroma: a pair of chroma strips) as an 8-row view of `width`.
-fn even_rows(picture: &Picture, plane: PlaneIndex, strip: usize, width: usize) -> PlaneView<'_> {
-    let rows = picture
-        .plane(plane)
-        .region(0, (strip * 2 * BLOCK) as isize, width, 2 * BLOCK)
-        .expect("strip inside padded plane");
-    PlaneView::new(rows.data(), 2 * rows.stride(), width, BLOCK).expect("even rows of the strip")
-}
-
-/// [`even_rows`] on a fetched [`Source`].
-fn even_rows_source<'a>(
-    source: &'a Source<'a>,
-    plane: PlaneIndex,
-    strip: usize,
-    width: usize,
-) -> PlaneView<'a> {
-    let rows = source
-        .plane(plane)
-        .block(0, strip * 2 * BLOCK, width, 2 * BLOCK);
-    PlaneView::new(rows.data(), 2 * rows.stride(), width, BLOCK).expect("even rows of the strip")
-}
-
-/// Luma row `half` of a strip as quadrant inputs from its even-row halves
-/// (`[left, right]` of the first block row, then of the second): each half
-/// doubled as two quadrants, the other two empty, so their sum is the block
-/// SAD estimate and their maximum the quarter estimate (module docs).
-fn spread_luma_halves(halves: &[[u16; 4]], half: usize, quads: &mut [[u16; 4]]) {
-    for (out, h) in quads.iter_mut().zip(halves) {
-        let (left, right) = (h[CHROMA_PAIR * half], h[CHROMA_PAIR * half + 1]);
-        *out = [EVEN_ROW_SAD_SCALE * left, EVEN_ROW_SAD_SCALE * right, 0, 0];
-    }
-}
-
-/// The even-row chroma halves of chroma strips `strip` and `strip + 1`
-/// (U into `out[0]`, V into `out[1]`): per 8x8 chroma block `[left, right]`
-/// of the first strip, then of the second.
-fn chroma_pair_halves(
-    dsp: &Dsp,
-    cur: &Source<'_>,
-    prev: &Picture,
-    strip: usize,
-    out: &mut [Vec<[u16; 4]>; 2],
-) {
-    // The pair's first strip index in units of strip pairs.
-    let pair = strip / CHROMA_PAIR;
-    for (plane, halves) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
-        let width = halves.len() * BLOCK;
-        dsp.sad_quads_8x8_row(
-            &even_rows_source(cur, plane, pair, width),
-            &even_rows(prev, plane, pair, width),
-            halves,
-        );
-    }
-}
-
-/// Chroma strip `which` (0 or 1) of a pair as quadrant SADs from its
-/// even-row halves: each column half, doubled, stands for both quadrants
-/// it covers (module docs).
-fn spread_chroma_halves(halves: &[Vec<[u16; 4]>; 2], which: usize, out: &mut [Vec<[u16; 4]>; 2]) {
-    for (halves, quads) in halves.iter().zip(out.iter_mut()) {
-        for (h, q) in halves.iter().zip(quads.iter_mut()) {
-            let (left, right) = (
-                EVEN_ROW_SAD_SCALE * h[CHROMA_PAIR * which],
-                EVEN_ROW_SAD_SCALE * h[CHROMA_PAIR * which + 1],
-            );
-            *q = [left, right, left, right];
-        }
-    }
+    fill_half(dsp, luma, &mut out);
 }
 
 /// The 4x4 quadrant SADs (U into `out[0]`, V into `out[1]`) of every 8x8
@@ -1034,11 +643,13 @@ fn chroma_strip_sads(
 #[cfg(test)]
 mod tests {
     use super::BlockStats;
-    use nc_common::{Picture, PlaneIndex, PlaneView};
+    use nc_common::{Picture, PlaneIndex, PlaneView, Source, SourceFetch};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{PreAnalysis, StatRows, analyze, repeats};
+    use super::{BLOCK, CHROMA_PAIR, PreAnalysis, PrePass, PreReference, repeats};
     use crate::grid::Grid;
+    use crate::pyramid::Pyramid;
+    use crate::scene_change::SceneReference;
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -1054,19 +665,53 @@ mod tests {
         p
     }
 
+    /// The levels of `picture`'s luma.
+    fn levels(dsp: &Dsp, picture: &Picture) -> Pyramid {
+        let mut pyramid = Pyramid::new(picture.width(), picture.height()).unwrap();
+        pyramid.build(dsp, picture.plane(PlaneIndex::Y));
+        pyramid
+    }
+
+    /// The whole-frame pre-analysis of `cur` against `reference`: the
+    /// reference picture (standing for a reconstruction) and its source.
+    fn analyze(dsp: &Dsp, cur: &Picture, reference: Option<(&Picture, &Picture)>) -> PreAnalysis {
+        let size = (cur.width(), cur.height());
+        let coded = (
+            size.0.next_multiple_of(CHROMA_PAIR * BLOCK),
+            size.1.next_multiple_of(CHROMA_PAIR * BLOCK),
+        );
+        let mut fetch = SourceFetch::whole(Source::from_bordered_picture(cur, coded));
+        let source_levels = reference.map(|(_, source)| levels(dsp, source));
+        let against = reference.zip(source_levels.as_ref()).map_or(
+            PreReference::None,
+            |((picture, _), levels)| PreReference::Reconstruction {
+                picture,
+                scene: SceneReference {
+                    half: levels.half(),
+                    noise_sigma: 0.0,
+                },
+            },
+        );
+        let mut pass = PrePass::new(size, 0.0, false);
+        let mut half = Pyramid::new(size.0, size.1).unwrap();
+        let rows = pass.rows();
+        pass.run_to(dsp, (&mut fetch, against), rows, half.half_to_fill());
+        pass.finish()
+    }
+
     #[test]
     fn identical_frames_are_static_and_changes_are_not() {
         let dsp = Dsp::new();
         let a = textured(64, 32, 0);
         let mut b = a.clone();
-        // Change one 4x4 corner of block (2, 1) only.
+        // Change the 8x8 block (2, 1) only.
         {
             let mut v = b.plane_mut(PlaneIndex::Y).view_mut();
-            for y in 8..12 {
-                v.row_mut(y)[16..20].fill(255);
+            for y in 8..16 {
+                v.row_mut(y)[16..24].fill(255);
             }
         }
-        let first = analyze(&dsp, &a, None, 0.0, None, StatRows::All);
+        let first = analyze(&dsp, &a, None);
         assert!(
             first
                 .blocks
@@ -1074,57 +719,43 @@ mod tests {
                 .iter()
                 .all(|s| s.sad_prev().is_none() && !s.is_static())
         );
+        assert!(first.scene_sads.is_none());
 
-        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
+        let same = analyze(&dsp, &a, Some((&a, &a)));
         assert!(same.blocks.cells().iter().all(BlockStats::is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
-        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
+        let changed = analyze(&dsp, &b, Some((&a, &a)));
         assert!(!changed.blocks.get(2, 1).is_static());
         assert!(changed.blocks.get(3, 1).is_static());
     }
 
     #[test]
-    fn even_rows_keep_static_decisions_and_scale() {
+    fn the_static_flag_reads_the_source_and_the_sad_the_reference_picture() {
+        // A still scene whose reference picture carries coding error: the
+        // blocks' SADs hold the error, the scene's change and the static
+        // flags do not.
         let dsp = Dsp::new();
-        let a = textured(64, 32, 0);
-        let mut b = a.clone();
-        // Change one 4x4 corner of block (2, 1) only.
-        {
-            let mut v = b.plane_mut(PlaneIndex::Y).view_mut();
-            for y in 8..12 {
-                v.row_mut(y)[16..20].fill(255);
+        let source = textured(64, 32, 0);
+        let mut coded = source.clone();
+        for y in 0..32 {
+            for s in coded.plane_mut(PlaneIndex::Y).view_mut().row_mut(y) {
+                *s = s.saturating_add(9);
             }
         }
-        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
-        assert!(same.blocks.cells().iter().all(BlockStats::is_static));
-        // An odd number of chroma strips (the last has no partner).
-        let odd = textured(64, 40, 0);
-        let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
-        assert!(odd_same.blocks.cells().iter().all(BlockStats::is_static));
-        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
-        assert!(!changed.blocks.get(2, 1).is_static());
-        assert!(changed.blocks.get(3, 1).is_static());
-        // A vertically constant picture has the same moments either way.
-        let mut flat_rows = a.clone();
-        {
-            let mut v = flat_rows.plane_mut(PlaneIndex::Y).view_mut();
-            let first = v.row_mut(0).to_vec();
-            for y in 1..32 {
-                v.row_mut(y).copy_from_slice(&first);
-            }
-        }
-        flat_rows.extend_borders();
-        let all = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::All);
-        let even = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::Even);
-        assert_eq!(all.blocks, even.blocks);
+        coded.extend_borders();
+        let pre = analyze(&dsp, &source, Some((&coded, &source)));
+        assert!(pre.blocks.cells().iter().all(BlockStats::is_static));
+        assert!((0..pre.blocks.cells().len()).all(|cell| pre.scene_change(cell) == Some(0)));
+        assert!(pre.reference_sad(0).is_some_and(|sad| sad > 0));
+        assert_eq!(pre.scene_change_sum(f64::from), 0.0);
     }
 
     #[test]
     fn luma_energy_matches_the_variance_kernel() {
         let dsp = Dsp::new();
         let picture = textured(64, 32, 5);
-        let pre = analyze(&dsp, &picture, None, 0.0, None, StatRows::All);
+        let pre = analyze(&dsp, &picture, None);
         let zeros = [0u8; 32 * 32];
         for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (8, 8, 4), (32, 0, 5)] {
             let n = 1usize << log2_size;
@@ -1146,9 +777,9 @@ mod tests {
     #[test]
     fn a_duplicated_frame_repeats_and_a_moved_one_does_not() {
         let dsp = Dsp::new();
-        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
-        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
-        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
+        let first = analyze(&dsp, &textured(64, 48, 0), None);
+        let again = analyze(&dsp, &textured(64, 48, 0), None);
+        let moved = analyze(&dsp, &textured(64, 48, 1), None);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
     }
@@ -1162,17 +793,15 @@ mod tests {
             row_marks: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
-            sample: crate::row_sample::RowSample::ALL,
         };
         assert!(repeats(&flat(4, 2), &flat(4, 2)));
         assert!(!repeats(&flat(2, 4), &flat(4, 2)));
     }
 
-    /// The scene's change reads the scene grid over the sampled rows, and
-    /// without one (as against a source frame) the blocks' own SADs.
+    /// The scene's change reads the scene grid, never the blocks' own SADs.
     #[test]
-    fn the_scene_change_sum_reads_the_scene_grid_where_measured() {
-        // 4 x 4 blocks whose SAD against the reference is 100 each.
+    fn the_scene_change_sum_reads_the_scene_grid() {
+        // 4 x 4 blocks whose SAD against the reference picture is 100 each.
         let against = |scene_sads| PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
@@ -1180,13 +809,14 @@ mod tests {
             row_marks: None,
             blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
             static_fraction: 0.,
-            sample: crate::row_sample::RowSample::ALL,
         };
         let sum = |pre: &PreAnalysis| pre.scene_change_sum(f64::from);
-        assert_eq!(sum(&against(None)), 1600.);
         let scene = (0..16).map(|cell| cell / 4 + 1).collect();
         assert_eq!(sum(&against(Some(scene))), 4. * (1. + 2. + 3. + 4.));
         assert_eq!(against(Some(vec![7; 16])).scene_change(5), Some(7));
-        assert_eq!(against(None).scene_change(5), Some(100));
+        assert_eq!(against(Some(vec![7; 16])).reference_sad(5), Some(100));
+        // Without a reference nothing changed and nothing is read.
+        assert_eq!(sum(&against(None)), 0.);
+        assert_eq!(against(None).scene_change(5), None);
     }
 }

@@ -21,6 +21,8 @@ comments; where none gives a cost, it is "not known". Paths are relative to `cra
 
 ## 1. Producers
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 The analysis runs every frame whenever the encoder has a `source_analyzer` (`None` only when
 the picture is too small for the pyramid, `encoder/construct.rs:713`). The entry point is
 `Analyzer::analyze_with` (`nc-analysis/src/analyzer.rs:1203-1311`); its result is a
@@ -135,6 +137,8 @@ A "reader" is code outside `nc-analysis`. "Always" means no parameter turns it o
 | running still share | key still boost, still-level damping | key and level | `rate.key_still_boost`, `rate.still_level_damping` |
 
 ## 3. The matrix
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 Rungs: VF veryfast, Fr faster, F fast, M medium, S slow, Sr slower, VS veryslow. H.264, AV1
 and VP9 run VF to Sr; HEVC and VVC run Fr to VS; AV2 runs Fr to Sr. **Bold** marks a cell

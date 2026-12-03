@@ -29,7 +29,6 @@ impl<B: CodecBackend> Encoder<B> {
             quantizer: plan.quantizer,
             lambda: self.backend.lambda(),
             noise_sigma: self.labels.as_ref().map_or(0.0, |l| l.noise_sigma),
-            scene: self.labels.as_ref().map_or([0; 2], |l| l.scene.1),
             width: self.layer.coded_width as u32,
             height: self.layer.coded_height as u32,
             superblock_log2,
@@ -321,8 +320,10 @@ impl<B: CodecBackend> Encoder<B> {
         let search = inter
             .and_then(|frame| frame.motion)
             .and_then(|motion| {
+                // Residual: how did the search treat this superblock?
                 motion
-                    .sb
+                    .residual()
+                    .superblocks()?
                     .try_get((node.x / SB) as isize, (node.y / SB) as isize)
             })
             .map_or(crate::labels::SEARCH_NONE, |stats| stats.search as u8);

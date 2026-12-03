@@ -14,6 +14,8 @@ front slope, with the interval the tool prints.
 
 ## What landed
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 | Commit | Change | Evidence |
 |---|---|---|
 | 6855878cc, fc94d29c8 | 257 preset pins that equalled the value the rung inherits are gone | exact: preset_identity 387/387 each; 29/29 with two temporal layers |
@@ -27,6 +29,8 @@ front slope, with the interval the tool prints.
 | 861fd718c | The "pinned before ..." comments carry their figures | comments only |
 
 ## The rule each lever ended with
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 | Lever | Rule now | Measured reason for what differs |
 |---|---|---|
@@ -102,6 +106,8 @@ If the six selector screens pass, the pins and the `slowest`-rung exception go a
 `planner.split_selector` has no pin anywhere but the layered files.
 
 ## Left as found, with the reason
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 - The HEVC `analysis.zero_gate_cell` ladder (64 64 0 64 0 0) and VVC's (0 everywhere) stay
   checkerboards with figures: every uniform alternative tried lost or was neutral in the loop.

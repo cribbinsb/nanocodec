@@ -3,7 +3,7 @@
 //! family computes rounded means, exact variance, SAD/static classification
 //! and frame totals on 8 AVX2 / 16 ICL / 4 NEON or SIMD128 blocks at a time.
 //! All arithmetic fits i32: sum <= 16320, sum^2 + 63 < 2^28, quadrant
-//! SAD <= 4080 and block SAD <= 16320, including doubled even-row estimates.
+//! SAD <= 4080 and block SAD <= 16320.
 
 use crate::{Isa, Moments};
 

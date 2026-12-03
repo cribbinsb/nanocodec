@@ -203,7 +203,12 @@ impl LayerPropagation {
             .collect();
         let motion = frame
             .motion
-            .filter(|m| m.fine.cols() == cols && m.fine.cells().len() == intra.len())
+            // Residual: is the motion field on the block grid (its size only)?
+            .filter(|m| {
+                m.residual()
+                    .fine()
+                    .is_some_and(|f| f.cols() == cols && f.cells().len() == intra.len())
+            })
             .filter(|_| !frame.key);
         let periodic = self.reads_motion(frame.period);
         let restart = frame.key || !periodic || motion.is_none() || cols != self.cols;
@@ -344,17 +349,14 @@ impl PeriodFrame {
         intra: Vec<f32>,
         motion: Option<(&MotionAnalysis, &PreAnalysis)>,
     ) -> Self {
-        // The scene's motion (`MotionAnalysis::scene_blocks`): against a
-        // reconstructed reference (`analysis.recon_reference`) the raw field
-        // reads its coding error as motion and residual, still textured
-        // cells drifting a few samples with inflated SADs, which scattered
-        // the propagated reuse and its forecast. Against a source reference
-        // it is the raw field.
-        let motion = motion.map_or_else(Vec::new, |(m, pre)| {
-            m.scene_blocks(pre)
-                .iter()
-                .map(|b| (b.mv.x, b.mv.y, b.sad))
-                .collect()
+        // Scene: each block's own motion and what it leaves. The raw
+        // field, searched against the reconstruction, reads its coding
+        // error as motion and residual, still textured cells drifting a few
+        // samples with inflated SADs, which scattered the propagated reuse
+        // and its forecast.
+        let blocks = motion.and_then(|(m, pre)| m.scene(pre).blocks());
+        let motion = blocks.map_or_else(Vec::new, |blocks| {
+            blocks.iter().map(|b| (b.mv.x, b.mv.y, b.sad)).collect()
         });
         let mut sads: Vec<u32> = motion.iter().map(|&(_, _, sad)| sad).collect();
         let noise = if sads.is_empty() {

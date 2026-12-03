@@ -16,15 +16,15 @@ use crate::psy_rd::PsyRd;
 use crate::rate_control::RateController;
 use crate::structure::FrameReferences;
 use nc_analysis::NoTimer;
+use nc_analysis::global::GlobalMotion;
 use nc_analysis::link::SlotMask;
 use nc_analysis::motion::SearchConfig;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis};
 
 impl<B: CodecBackend> Encoder<B> {
-    /// The frame-level pre-pass: the source analysis (motion search against
-    /// the planned references' sources) at the frame role's search settings.
-    /// It runs on every frame, so that the next frame always has its
-    /// reference's source to search against.
+    /// The frame-level pre-pass: the frame's analysis (pre-analysis and
+    /// motion search against the reconstruction in its planned reference
+    /// slot) at the frame role's search settings. It runs on every frame.
     pub(super) fn pre_pass(
         &self,
         analyzer: Option<&mut Analyzer>,
@@ -67,10 +67,12 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         // Static detection compares with the reference's source frame, so it
         // means nothing on the first frame.
-        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+        let pre = analysis
+            .filter(|a| a.motion().is_some())
+            .map(FrameAnalysis::pre);
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
             self.frame_params(index, &references, (role, key), analysis);
@@ -107,23 +109,34 @@ impl<B: CodecBackend> Encoder<B> {
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
         {
+            // Scene: is the camera still?
+            let camera = motion
+                .scene(pre)
+                .camera_motion()
+                .unwrap_or(GlobalMotion::NONE);
             let still = camera_is_still(
-                motion,
+                camera,
                 (self.layer.width, self.layer.height),
                 decision_params.noise_skip_still_translation >= 0.5,
             );
-            self.layer.noise_map.update(pre, &motion.fine, still);
+            // Residual: each block's best match against the reference, which
+            // the noise map's still test compares with the zero-vector SAD
+            // (its noise reading is the scene's change, `noise_skip.rs`).
+            if let Some(fine) = motion.residual().fine() {
+                self.layer.noise_map.update(pre, fine, still);
+            }
         }
 
-        self.frame_context.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
+        // Scene: the sensor noise level.
+        let noise_sigma = analysis
+            .and_then(|a| a.scene().noise_sigma())
+            .unwrap_or(0.0);
+        self.frame_context.noise_sigma = noise_sigma;
         if let Some(inheritance) = self.layer.inheritance.as_mut() {
-            inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
+            inheritance.set_noise_sigma(f64::from(noise_sigma));
         }
         if let Some(labeller) = self.labels.as_mut() {
-            labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
-            if labeller.config.scene_cells {
-                labeller.scene = crate::labels::scene_cells(analysis);
-            }
+            labeller.noise_sigma = noise_sigma;
         }
         // The sweep assumes each frame with a window references the
         // previous one: only base-layer frames code one. Upper-layer frames
@@ -277,7 +290,7 @@ impl<B: CodecBackend> Encoder<B> {
             if key {
                 overlay.applies_to_key().then(|| {
                     KeyClassifier {
-                        pre: &analysis.pre,
+                        pre: analysis.pre(),
                         effort: &crate::key_interval::key_effort_params(
                             overlay.effort,
                             self.key_ln_interval(),
@@ -289,10 +302,11 @@ impl<B: CodecBackend> Encoder<B> {
                     .light_map(sb_log2)
                 })
             } else {
-                let motion = analysis.motion.as_ref()?;
+                // Residual: each superblock's search statistics.
+                let sb = analysis.residual().superblocks()?;
                 overlay.applies_to(role).then(|| {
                     Classifier {
-                        motion,
+                        sb,
                         effort: &overlay.effort,
                         step,
                         width,
@@ -329,10 +343,11 @@ impl<B: CodecBackend> Encoder<B> {
         inter: bool,
         motion: Option<&MotionAnalysis>,
     ) {
-        let mut effort = match motion {
-            Some(motion) => {
+        // Residual: each superblock's search statistics.
+        let mut effort = match motion.and_then(|m| m.residual().superblocks()) {
+            Some(sb) => {
                 let proxy = Classifier {
-                    motion,
+                    sb,
                     effort: &self.effort_params,
                     step: self.sample_step(self.frame_quantizer) as f32,
                     width: self.layer.coded_width,
@@ -395,7 +410,8 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(control) = &self.threshold_control {
             control.apply(role, &mut decision_params, &mut planner_params);
         }
-        let noise_sigma = analysis.map(|a| a.noise_sigma);
+        // Scene: the sensor noise level.
+        let noise_sigma = analysis.and_then(|a| a.scene().noise_sigma());
         decision_params = decision_params
             .with_frame_shift_features(role == FrameRole::NonBase, noise_sigma.unwrap_or(0.0));
         // A cadence base frame may get a lower decision/planner λ.

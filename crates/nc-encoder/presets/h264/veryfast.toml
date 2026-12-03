@@ -85,11 +85,7 @@ persist.reuse = 0
 # (score -1.44 / -0.60). 1.0 (the uniform value) did not pass: upper bound +0.32, CPU
 # +5.78 % c8i / +9.09 % c8g.
 h264.inter_zero_luma_scale = 1.25
-# Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
-# Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
-# [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
-# static run within 0.1 dB per third.
-analysis.zero_sads_from_pre = 1
+
 # H.264 Faster's jointly tuned decision values (2026-11-12), screened for this
 # preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4):
 # mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip
@@ -205,12 +201,6 @@ rate.first_key_bits_per_pixel = 0.0738
 # (key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes, key.h264.intra8x8_all_modes:
 # inherited since 2026-12-03, no pin.)
 decision.intra_split_key_scale = 0.7
-# Frame-level scalars from every 4th superblock row (analysis.frame_sample_rows; the up-front
-# pass of a row-pipelined analysis). Local screen 2026-12-01 (draw 2026-12-01, 60 clips, PC):
-# IMPROVES, dJ -0.27 %, dCPU -1.49 %, score -0.79 [-1.49, -0.11]; instructions -2.46 % on the
-# callgrind subset. Screened at this rung only (the fast end of a CPU-saving lever); the other
-# rungs keep the whole frame until screened.
-analysis.frame_sample_rows = 4
 # The per-quadrant motion search (H.264 Default and slower rungs, 2026-12-02)
 # stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").

@@ -89,7 +89,7 @@ def check_columns(path: Path, tables: dict[str, dict[str, np.ndarray]], labels: 
                                  f"{(c.dtype, c.shape_for(tools))}")
     for table, columns in declaration.items():
         if table not in TABLES:
-            continue  # a table of another tool (the scene cells: tools/dev/fit_gate.py)
+            continue  # a table of another tool
         got = tables.get(table, {})
         if set(got) != set(columns):
             raise ShardError(f"{path}: {table} columns differ from labels.json: missing "

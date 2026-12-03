@@ -107,42 +107,6 @@ param_group! {
         // pyramid either. Measured in docs/handoff/h264-faster.md.
         hme_from_seed: 0.0, [0.0, 1.0],
             "1 centres the full-pel window on the previous frame's HME vectors rescaled to this frame's distance instead of a new HME search (frames nothing references then build no pyramid): faster, misses changes of motion",
-        // Speed lever (`nc_analysis::motion::ZeroSads`):
-        // skips re-reading both frames for the zero-vector SADs, whose
-        // values become exact instead of even-row estimates. Measured in
-        // docs/handoff/lean-preanalysis.md.
-        // Speed levers (`nc_analysis::preanalysis` "Even rows",
-        // `nc_analysis::pyramid::Downsample`): each halves the luma rows its
-        // pass reads; the pre-analysis pass is memory-bound on the
-        // Cortex-A78. Measured in docs/handoff/lean-preanalysis.md.
-        // The frame-level scalars read before coding (scene cut, rate
-        // complexity, noise estimate, global motion, motion shares, still and
-        // static shares, hold/repeat detection, skip-intra mean distance)
-        // read every n-th superblock row (`nc_analysis::RowSample`), the
-        // up-front pass a row-pipelined analysis would run.
-        frame_sample_rows: 1.0, [1.0, 8.0],
-            "frame-level scalars read every n-th superblock row (1 = whole frame): fewer rows is a smaller up-front pass, noisier scalars",
-        preanalysis_rows: 0.0, [0.0, 1.0],
-            "1 takes pre-analysis' statistics (moments, change against the previous frame, chroma) from even rows only, scaled: faster, noisier statistics",
-        pyramid_downsample: 0.0, [0.0, 2.0],
-            "half-resolution search level: 0 2x2 box means, 1 even rows with horizontal pair means, 2 even rows and columns (decimated): higher reads fewer rows, aliases more",
-        // The analysis-on-reconstruction programme
-        // (`feature/recon-simple`): off until measured. It has no settings
-        // of its own: every reader of the scene's change reads it source
-        // against source at the half level (the static flags and the
-        // frame-level readers from the scene grid, the per-block readers of
-        // the motion field from `MotionAnalysis::scene_blocks`). History:
-        // it first ran with two quantizer-relative steps, a static floor
-        // and an allowance for the reference's coding error
-        // (`recon_static_step`, `recon_error_step`), without which layer
-        // propagation and the first-key refinement read every still block's
-        // coding error as motion (fast loop, 12 DEV clips, medium,
-        // 2026-12-02: VVC dJ +6.2 % with both 0, +0.39 % with them; AV2
-        // +5.2 % against +0.75 %); the source-level readings replaced both.
-        recon_reference: 0.0, [0.0, 1.0],
-            "1 matches pre-analysis and motion search against the encoder's reconstructed reference instead of the previous source frame (`nc_analysis::ReferenceSource`): no source ring; the static flags, the noise estimates and the frame-level readers read the scene's own change, the input's half level against the half level of the reference's source",
-        zero_sads_from_pre: 0.0, [0.0, 1.0],
-            "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
     }
 }
 
@@ -200,42 +164,6 @@ param_group! {
 }
 
 impl AnalysisParams {
-    /// Which superblock rows the frame-level scalars read.
-    #[must_use]
-    pub fn frame_sample(&self) -> nc_analysis::RowSample {
-        nc_analysis::RowSample::every(self.frame_sample_rows.round() as usize)
-    }
-
-    /// Which rows pre-analysis' statistics read.
-    #[must_use]
-    pub fn stat_rows(&self) -> nc_analysis::preanalysis::StatRows {
-        if self.preanalysis_rows >= 0.5 {
-            nc_analysis::preanalysis::StatRows::Even
-        } else {
-            nc_analysis::preanalysis::StatRows::All
-        }
-    }
-
-    /// What the analysis matches each frame against.
-    #[must_use]
-    pub fn reference_source(&self) -> nc_analysis::ReferenceSource {
-        if self.recon_reference >= 0.5 {
-            nc_analysis::ReferenceSource::Reconstruction
-        } else {
-            nc_analysis::ReferenceSource::Source
-        }
-    }
-
-    /// How the pyramid's half level is made.
-    #[must_use]
-    pub fn downsample(&self) -> nc_analysis::pyramid::Downsample {
-        match self.pyramid_downsample.round() as u8 {
-            0 => nc_analysis::pyramid::Downsample::Filtered,
-            1 => nc_analysis::pyramid::Downsample::EvenRowsMean,
-            _ => nc_analysis::pyramid::Downsample::Decimated,
-        }
-    }
-
     /// The analysis crate's search configuration for these values.
     #[must_use]
     pub fn search_config(&self) -> nc_analysis::motion::SearchConfig {
@@ -258,11 +186,6 @@ impl AnalysisParams {
                 f32::INFINITY
             },
             hme_from_seed: self.hme_from_seed >= 0.5,
-            zero_sads: if self.zero_sads_from_pre >= 0.5 {
-                nc_analysis::motion::ZeroSads::PreAnalysis
-            } else {
-                nc_analysis::motion::ZeroSads::Measured
-            },
             gates: nc_analysis::motion::ZeroVectorGates {
                 static_per_pixel: self.static_sad_per_pixel,
                 one_position_per_pixel: self.one_position_sad_per_pixel,

@@ -47,6 +47,8 @@ lever.
 
 ## Landed
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 - Dot-product NEON moments (`nc-dsp/src/sample/neon_dotprod.rs`): moments
   83 -> ~55 c/MB, H.264 Faster -2.9% cycles, identical streams.
 - The half pyramid level is downscaled per luma block row inside
@@ -68,6 +70,8 @@ lever.
   -0.5%, x86 +0.4%, L1 quality +0.28%: not taken.
 
 ## Even rows everywhere / decimated pyramid (landed in H.264 Faster)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 `analysis.preanalysis_rows` 1: moments (`moments_8x4_row` on even rows,
 doubled), the luma change and chroma change all read even rows only; the
@@ -97,6 +101,8 @@ so the real kernels (an 8x4 moments kernel per ISA, decimated pyramid
 modes) were not built or screened.
 
 ## Tried and dropped (each per-stage number is ±10 c/MB sampling noise)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 - **Half-resolution change** (`analysis.preanalysis_scale`, branch
   `lean-preanalysis-halfres`): luma SAD on the half pyramid levels, static

@@ -3,18 +3,18 @@
 //!
 //! The gates (`ZeroVectorGates`: static, one position, skip HME) ask
 //! whether the scene moved, in SAD per pixel of the source's own change.
-//! Against a source reference the zero-vector SAD is that change. Against
-//! the reconstruction ([`crate::ReferenceSource::Reconstruction`]) it also
-//! holds the reference's coding error, several times the change of a still
-//! block on an already-compressed source (MEVA school, H.264 veryfast at
-//! 283 kbps: change 0.33 SAD per pixel, zero-vector SAD against the
-//! reconstruction 4.5-5.0), so every gate stayed shut: static superblocks
-//! 92.8 % -> 2.6 %, hierarchical 0.9 % -> 74.6 %. The gates therefore judge
-//! the scene's own change where pre-analysis measured it
+//! The zero-vector SAD against the reference picture, the encoder's
+//! reconstruction, also holds the reference's coding error, several times
+//! the change of a still block on an already-compressed source (MEVA
+//! school, H.264 veryfast at 283 kbps: change 0.33 SAD per pixel,
+//! zero-vector SAD against the reconstruction 4.5-5.0), so judged by it
+//! every gate stayed shut: static superblocks 92.8 % -> 2.6 %, hierarchical
+//! 0.9 % -> 74.6 %. The gates therefore judge the scene's own change
 //! ([`PreAnalysis::scene_sads`]: each 8x8 block against the reference's
 //! source at the half level, in luma SAD units); larger cells sum their 8x8
-//! blocks. The SADs the search reports stay the measured ones: they are
-//! what a block predicted from this reference at the zero vector pays.
+//! blocks. The SADs the search reports stay the ones against the reference
+//! picture: they are what a block predicted from it at the zero vector
+//! pays.
 
 use nc_dsp::{GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest};
 
@@ -26,18 +26,22 @@ use crate::preanalysis::PreAnalysis;
 const CELLS: usize = BLOCKS_PER_SB * BLOCKS_PER_SB;
 
 /// The zero-vector change of each 8x8 block of an SB as the gates judge
-/// it against a reconstruction: the scene's own (row-major; 0 outside the
-/// picture).
+/// it: the scene's own (row-major; 0 outside the picture).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct JudgedSads([u16; CELLS]);
 
 impl JudgedSads {
-    /// Those of the SB whose first block is (`c0`, `r0`) on `pre`'s grid;
-    /// `None` where pre-analysis measured no scene change (against a source
-    /// reference, or a reference whose half level is not its source's), so
-    /// those searches judge the SADs they measured.
-    pub(super) fn of(pre: &PreAnalysis, first: (usize, usize)) -> Option<Self> {
-        let scene = pre.scene_sads.as_ref()?;
+    /// Those of the SB whose first block is (`c0`, `r0`) on `pre`'s grid.
+    ///
+    /// # Panics
+    ///
+    /// If `pre` measured no scene change: a frame is searched only against
+    /// a reference, and against one pre-analysis measures it.
+    pub(super) fn of(pre: &PreAnalysis, first: (usize, usize)) -> Self {
+        let scene = pre
+            .scene_sads
+            .as_ref()
+            .expect("a searched frame measured its scene change");
         let (cols, rows) = (pre.blocks.cols(), pre.blocks.rows());
         let (c0, r0) = first;
         let width = BLOCKS_PER_SB.min(cols.saturating_sub(c0));
@@ -53,7 +57,7 @@ impl JudgedSads {
             let start = (r0 + r) * cols + c0;
             out[..width].copy_from_slice(&scene[start..start + width]);
         }
-        Some(Self(cells))
+        Self(cells)
     }
 
     /// The SB's zero-vector SAD as the gates judge it.
@@ -130,7 +134,6 @@ mod tests {
     use super::*;
     use crate::grid::Grid;
     use crate::preanalysis::BlockStats;
-    use crate::row_sample::RowSample;
 
     /// A 10x9-block picture (an SB and a partial one each way) whose blocks
     /// read `measured` against the reference, `scene` as the scene's change.
@@ -141,7 +144,6 @@ mod tests {
             macroblock_energy: crate::preanalysis::macroblock_energies(&blocks),
             blocks,
             static_fraction: 0.0,
-            sample: RowSample::ALL,
             row_marks: None,
             scene_sads: scene,
             scene_scale: None,
@@ -163,9 +165,8 @@ mod tests {
     }
 
     #[test]
-    fn a_source_reference_is_judged_as_measured() {
+    fn the_reported_sad_sums_the_blocks_inside_the_picture() {
         let pre = pre(300, None);
-        assert!(JudgedSads::of(&pre, (0, 0)).is_none());
         assert_eq!(sad_from_pre(&pre, (0, 0)), 64 * 300);
         // The partial SB: 2 columns, 8 rows; then 8 columns, 1 row.
         assert_eq!(sad_from_pre(&pre, (8, 0)), 16 * 300);
@@ -179,7 +180,7 @@ mod tests {
         let mut scene = vec![0u16; 90];
         scene[11] = 200;
         let pre = pre(300, Some(scene));
-        let judged = JudgedSads::of(&pre, (0, 0)).expect("a measured scene");
+        let judged = JudgedSads::of(&pre, (0, 0));
         assert_eq!(judged.sad(), 200);
         let grid = judged.grid();
         assert_eq!(grid.0.small[9], 200);
@@ -190,11 +191,6 @@ mod tests {
         assert_eq!(grid_from_pre(&pre, (0, 0)).0.small[0], 300);
         assert_eq!(sad_from_pre(&pre, (0, 0)), 64 * 300);
         // Outside the picture nothing is judged.
-        assert_eq!(
-            JudgedSads::of(&pre, (8, 8))
-                .expect("a measured scene")
-                .sad(),
-            0
-        );
+        assert_eq!(JudgedSads::of(&pre, (8, 8)).sad(), 0);
     }
 }

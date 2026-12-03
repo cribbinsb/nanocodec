@@ -10,10 +10,11 @@ encoder buffer and no hidden copy anywhere.
   its rows, coding converts them again); never a whole frame.
 - A coded size larger than the input (720 -> 768 rows, 1080 -> 1088) edge
   replicates only the partial last superblock row or column, into a small strip.
-- Analysis against the reconstruction (`analysis.recon_reference`) keeps only the
-  sampled rows of the previous input. Analysis against the source (every other
-  preset) keeps **one** copy of the previous input, made while the current input
-  is read.
+- The analysis keeps no copy of an earlier input: every frame is matched
+  against the encoder's reconstruction and the 2x2-mean half and quarter levels
+  of its reference's source, which each frame's pre-analysis fills from its own
+  input (one path since 2026-12-03; the source ring and its one-copy rule are
+  gone).
 - The CLI memory-maps a regular input file and passes pointers into the mapping
   (`nc-cli/src/input/mapped.rs`, the one documented `unsafe` call outside nc-dsp
   and nc-capi); a pipe is read once into the encoder's buffer.
@@ -29,7 +30,7 @@ encoder buffer and no hidden copy anywhere.
 | 2b2.1 | `SourceFetch` | landed `7dfbcbd96` |
 | 2b2.2 | frame passes fetch the source band by band; shared helpers on `&Source` | landed `933e775e6` |
 | 2b2.3 | engine codes each superblock from a fetch of the caller's frame (`encode_raw`); padded-source copy and bridge deleted | landed |
-| 2b2.4 | analyzer reads the caller's frame (source path: one copy of the previous input made while reading; reconstruction path: sampled rows only, unless frame hold keeps the last input) | landed `f800f7825`, `eb193ee0e`, `4a8ed26ef` |
+| 2b2.4 | analyzer reads the caller's frame (since 2026-12-03 no input is kept: one path, against the reconstruction and source-built levels) | landed `f800f7825`, `eb193ee0e`, `4a8ed26ef` |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
 
@@ -168,6 +169,8 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
 - **Still copied (2b2.4):** see "Step 2b2.4" below.
 
 ## Step 2b2.4 (analyzer)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 - `encode_raw` no longer writes the frame into the analyzer's buffer (`write_raw`)
   unless a source scaler or spatial SVC is active; `Analyzer::begin_input` starts the

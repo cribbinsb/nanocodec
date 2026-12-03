@@ -2,6 +2,7 @@
 //! units, and the unit-drop plan.
 
 use crate::backend::{CodecBackend, FrameType};
+use crate::encoder::recon_analysis::slot_pictures;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
 use crate::rate_control::RateController;
@@ -93,11 +94,8 @@ impl<B: CodecBackend> Encoder<B> {
         let (Some(hold), Some(spatial)) = (self.hold.as_mut(), self.spatial.as_mut()) else {
             return false;
         };
-        let Some(analyzer) = spatial
-            .layer_mut(&mut self.layer, layer_id)
-            .analyzer
-            .as_mut()
-        else {
+        let layer = spatial.layer_mut(&mut self.layer, layer_id);
+        let Some(analyzer) = layer.analyzer.as_mut() else {
             return false;
         };
         if analyzer.analysis().is_none() {
@@ -107,11 +105,10 @@ impl<B: CodecBackend> Encoder<B> {
             analyzer.write_next(full_src);
             *top_written = true;
         }
-        analyzer.pre_analyze_next(link);
-        let referenced = analyzer.references_last(link);
+        analyzer.pre_analyze_next_against(link, &slot_pictures(layer.references.as_ref()));
         let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
-            (Some(next), Some(last)) => hold.repeats(next, (&last.pre, referenced), steps),
+            (Some(next), Some(last)) => hold.repeats(next, last.pre(), steps),
             _ => false,
         };
         // A held repeat may be coded as a refinement (`hold.rs`,

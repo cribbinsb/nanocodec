@@ -55,20 +55,19 @@ pub(crate) struct FrameCosts {
 impl FrameCosts {
     /// The costs of an analysed inter frame, or `None` without motion.
     pub fn of(analysis: &FrameAnalysis) -> Option<Self> {
-        let motion = analysis.motion.as_ref()?;
-        // Both costs read the frame's sampled rows (`PreAnalysis::sample`).
-        // Against the reconstruction the inter cost is the scene's own
-        // matches' (`MotionAnalysis::scene_residual_sum`): the best matches
-        // also hold the reference's coding error, which is no cut.
-        let pre = &analysis.pre;
-        let samples = BLOCK_SAMPLES * pre.sampled_count() as f64;
-        let inter = motion.scene_residual_sum(pre) as f64;
+        // Scene: how much change does motion compensation leave (the inter
+        // cost of a cut test)?
+        let inter_per_pixel = f64::from(analysis.scene().noisy_still_residual()?);
+        let pre = analysis.pre();
+        let samples = BLOCK_SAMPLES * pre.blocks.cells().len() as f64;
         let intra: f64 = pre
-            .sampled_blocks()
+            .blocks
+            .cells()
+            .iter()
             .map(|b| MEAN_ABS_PER_RMS * (BLOCK_SAMPLES * f64::from(b.sum_sq_dev)).sqrt())
             .sum();
         Some(Self {
-            inter_per_pixel: inter / samples,
+            inter_per_pixel,
             intra_per_pixel: (intra / samples).max(MIN_ACTIVITY_PER_SAMPLE),
         })
     }

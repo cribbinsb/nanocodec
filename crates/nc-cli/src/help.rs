@@ -391,11 +391,6 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
         ),
         opt(
-            "--label-scene-cells",
-            "",
-            "With --label-dump: record every 8x8 analysis block of every analysed frame into a fifth table, cell (the block's SAD at the half level against its reference's source and its four quarters, pre-analysis' zero-vector SAD and static flag, its sum of squared deviations; frame/scene holds the frame's static limit and reference distance), the stream unchanged; for fitting the static rule on the level offline (tools/dev/fit_gate.py --decision scene).",
-        ),
-        opt(
             "--label-static-trials",
             "",
             "With --label-dump: record the shared static test's evidence of every inter leaf it covers into the leaf table (leaf/static_*: the zero-vector SADs of the block and its worst cell, the downscaled cells' lowest Hadamard frequencies, the quantizer's dead zones, the zero-vector copy's squared error, and the squared error and bits of the leaf as coded), the stream unchanged; for fitting the test offline (tools/dev/fit_gate.py).",

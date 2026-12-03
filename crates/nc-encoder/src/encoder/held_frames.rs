@@ -2,10 +2,11 @@
 //! drops, and repeat frames coded as a copy of their reference.
 
 use super::picture_coding::superblock_source;
-use super::recon_analysis::{hold_compares_sads, slot_pictures};
+use super::recon_analysis::slot_pictures;
 use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
+use crate::hold::FrameHold;
 use crate::ltr::LongTermReference;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -59,7 +60,6 @@ impl<B: CodecBackend> Encoder<B> {
         // measuring on (its search behind it) from where the repeat test
         // stopped: at the first changed block, nearly always in the first
         // rows of a coded frame.
-        let referenced = hold_compares_sads(analyzer, link);
         let may_repeat = hold.may_repeat(steps);
         let refs = slot_pictures(self.layer.references.as_ref());
         let repeat = match raw {
@@ -73,16 +73,11 @@ impl<B: CodecBackend> Encoder<B> {
                 let analysis_size = (width.next_multiple_of(64), height.next_multiple_of(64));
                 let mut fetch = SourceFetch::new(frame, analysis_size, &mut buffers, &deinterleave);
                 analyzer.pre_analyze_source_while(&mut fetch, link, &refs, |next, last, rows| {
-                    may_repeat
-                        && last.is_some_and(|pre| {
-                            hold.rows_repeat(next, (pre, referenced), steps.0, rows)
-                        })
+                    may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
                 })
             }
             None => analyzer.pre_analyze_next_while(link, &refs, |next, last, rows| {
-                may_repeat
-                    && last
-                        .is_some_and(|pre| hold.rows_repeat(next, (pre, referenced), steps.0, rows))
+                may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
             }),
         };
         self.source_buffers = buffers;

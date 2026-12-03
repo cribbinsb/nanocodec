@@ -178,16 +178,6 @@ rate.fixed_qp_moving_key = 0
 # -0.49 %, dCPU +0.05 %, score -0.47 [-0.99, +0.04]. The engine's still-level damping stays
 # off: fast loop 2026-12-02 (12 DEV clips, instructions) dJ +1.13 %, score +0.98 [-0.18, +2.34].
 rate.still_level_damping = 0
-# Zero-vector SADs from pre-analysis, as H.264 Veryfast (fast-analysis,
-# 2026-11-21): the zz gates and the zero grid of static SBs read the
-# pre-analysis 8x8 SADs instead of re-reading both frames. Jetson cycles
-# -1.04% (pan / crowd / bodycam / static -0.28 / -1.02 / -0.96 / -1.90), x86
-# -0.02% instructions; CBR pool at k 0.6 (dCPU -0.70) L1 -0.41%
-# [-0.75, -0.06], L2 -0.15% [-0.35, +0.05], L3 -0.52% [-0.77, -0.29] BETTER
-# (n 108), no guards; final-check (600 f, keys every 10 s, 34 clips) J -0.01%
-# [-0.15, +0.17], no guards: quality unchanged on long windows for the CPU
-# saved. static_recovery passes.
-analysis.zero_sads_from_pre = 1
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
 # ±1 and whole-block rules on coded luma. nceval.train (da811e9099, base eb55cd325, draw
@@ -273,13 +263,6 @@ rate.first_key_bits_per_pixel = 0.03
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
 av1.interp_switchable = 0
-# Non-monotone: analysis.recon_reference is on at fast and medium only (local screens,
-# draw 2026-12-02, score = dJ + k dCPU): fast IMPROVES -0.60 [-1.18, -0.08] (dJ -0.34 %,
-# dCPU -1.74 %), medium -0.71 [-1.19, -0.22] (2026-12-01). The layered rungs lose: faster
-# +1.64 [+0.29, +2.99] (dJ +2.68 %), veryfast +0.29 [-0.42, +1.07] (CPU unchanged, +0.05 %);
-# so do the slow rungs, where the CPU saving is worth less than the quality it costs:
-# slow +1.06 [+0.21, +1.92] (dJ +1.38 %), slower +1.17 [+0.20, +2.18] (dJ +1.78 %).
-analysis.recon_reference = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0

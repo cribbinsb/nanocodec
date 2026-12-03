@@ -135,7 +135,7 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
             let analyzer = backend
                 .supports_inter()
-                .then(|| source_analyzer(&picture, slots, structure.reads_repeats(), true))
+                .then(|| frame_analyzer(&picture, slots, structure.reads_repeats()))
                 .flatten();
             let input = analyzer
                 .is_none()
@@ -230,7 +230,6 @@ impl<B: CodecBackend> Encoder<B> {
             repeating: false,
             early_static: super::static_skip::EarlyStatic::default(),
             packet_loss_rate: None,
-            analysis_rows: AnalysisParams::from_overrides(&config.params).stat_rows(),
             disposable_feed_statistics: ChromaParams::from_overrides(&config.params)
                 .feedback_disposable
                 >= 0.5,
@@ -705,32 +704,24 @@ pub(super) fn configured_cadence<B: CodecBackend>(
     QpCadence::from_params(&params).scaled(cadence_scale(&params, &backend.rate_model()))
 }
 
-/// The source analyzer for `config`, keeping `slots` reference sources and
+/// The frame analyzer for `config`, serving `slots` reference slots and
 /// detecting repeated inputs if the structure reads them; `None` when the
-/// picture is too small for the analysis pyramid. Only a single-layer
-/// stream matches against its reconstructions (`analysis.recon_reference`):
-/// the spatial layers' pools also hold upscaled proxies, not wired yet.
-pub(super) fn source_analyzer(
+/// picture is too small for the analysis pyramid. A single-layer stream
+/// and each spatial layer have one, matched against the reconstructions
+/// in that layer's own reference pool.
+pub(super) fn frame_analyzer(
     config: &EncoderConfig,
     slots: usize,
     detect_repeats: bool,
-    single_layer: bool,
 ) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
     analyzer.set_repeat_detection(detect_repeats);
     let analysis = AnalysisParams::from_overrides(&config.params);
-    if single_layer {
-        analyzer
-            .set_reference_source(analysis.reference_source())
-            .ok()?;
-    }
     // Frame hold confirms a repeat on the marks of the luma rows
     // (`hold.rs`, "Decision").
     analyzer.set_row_marks(crate::hold::holds_frames(config));
     analyzer.set_search_config(analysis.search_config());
-    analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
-    analyzer.set_frame_sample(analysis.frame_sample());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)
 }

@@ -27,8 +27,8 @@
 //! ratio in every codec. Only backends with block-level QP syntax
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
-use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
+use nc_analysis::{Grid, MotionAnalysis, Residual, ResidualSad};
 
 use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
@@ -354,14 +354,16 @@ impl BlockAq {
             pass,
         } = *plan;
         let pre_cells = pre.blocks.cells();
-        let fine_cells = motion.fine.cells();
+        // Residual: is the motion field on the block grid (its size only)?
+        let fine_cells = motion.residual().fine()?.cells();
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
             return None;
         }
         // How well the scene predicts itself: against the reconstruction
         // the key's lost detail, which the refinement re-sends, is taken
         // out of the matches, and vectors it alone explains are still.
-        let fine_cells = motion.scene_blocks(pre);
+        // Scene: how well does each block's own motion predict it?
+        let fine_cells = motion.scene(pre).blocks()?;
         let n = pre_cells.len();
         if pass == 1 {
             self.r1_refined.clear();
@@ -484,7 +486,10 @@ impl BlockAq {
         camera_motion: f64,
     ) {
         let pre_cells = pre.blocks.cells();
-        let fine_cells = motion.fine.cells();
+        // Residual: is the motion field on the block grid (its size only)?
+        let Some(fine_cells) = motion.residual().fine().map(Grid::cells) else {
+            return;
+        };
         if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || strength_qp <= 0. {
             return;
         }
@@ -495,7 +500,10 @@ impl BlockAq {
         }
         // Confidence in the scene's own predictability (see
         // `apply_first_key_mc_refine`).
-        let fine_cells = motion.scene_blocks(pre);
+        // Scene: how well does each block's own motion predict it?
+        let Some(fine_cells) = motion.scene(pre).blocks() else {
+            return;
+        };
         let n = pre_cells.len();
         self.cols = pre.blocks.cols();
         if !self.active || self.offset.len() != n {
@@ -570,7 +578,8 @@ impl BlockAq {
             return;
         }
         // Require temporal sad_prev to be present (not frame 0).
-        if pre_cells[0].sad_prev().is_none() {
+        // Residual: does the frame have a reference at all?
+        if Residual::zero_sad_of(&pre_cells[0]).is_none() {
             return;
         }
         let cam_decay = (-(last_camera_motion - 1.0).max(0.) / 2.0).exp();
@@ -591,7 +600,9 @@ impl BlockAq {
         for i in 0..n {
             let b = &pre_cells[i];
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mae = f64::from(b.sad_prev().unwrap_or(0)) / 64.0;
+            // Residual: how well does the reference predict the block in place?
+            let zero = Residual::zero_sad_of(b).map_or(0, ResidualSad::luma);
+            let mae = f64::from(zero) / 64.0;
             let good = if sigma < 4.0 {
                 if mae <= 1.0 { 1.0 } else { 0.0 }
             } else {
@@ -744,7 +755,9 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
 /// Expected share of the frame's bits of a cell: its residual activity,
 /// temporal where the pre-analysis has a previous frame, spatial otherwise.
 fn bit_weight(block: BlockStats) -> f32 {
-    1. + (block.sad_prev().map_or(block.sum_sq_dev, u32::from) as f32).sqrt()
+    // Residual: what is left to code of the block at the zero vector?
+    let zero = Residual::zero_sad_of(&block).map(ResidualSad::luma);
+    1. + (zero.unwrap_or(block.sum_sq_dev) as f32).sqrt()
 }
 
 /// `(width, height)` of `block` in cells (at least one each).
@@ -772,7 +785,9 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
 /// analysis has one, else its sum of squared deviations.
 #[inline]
 pub(crate) fn cell_activity(b: BlockStats) -> f32 {
-    b.sad_prev().map_or(b.sum_sq_dev, u32::from) as f32
+    // Residual: what is left to code of the block at the zero vector?
+    let zero = Residual::zero_sad_of(&b).map(ResidualSad::luma);
+    zero.unwrap_or(b.sum_sq_dev) as f32
 }
 
 /// The expected-bits weight of a cell of `activity` ([`cell_activity`]):
@@ -809,15 +824,7 @@ mod tests {
             .map(|i| BlockStats::new(0, if i % 2 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                row_marks: None,
-                scene_sads: None,
-                scene_scale: None,
-                blocks: Grid::from_cells(2, 2, cells),
-                static_fraction: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
+            &PreAnalysis::from_blocks(Grid::from_cells(2, 2, cells), 0.),
             None,
         );
         let block = |x| Block::square(x, 0, 3);
@@ -842,15 +849,7 @@ mod tests {
             .map(|i| BlockStats::new(0, (1u32 << i) * 64, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                row_marks: None,
-                scene_sads: None,
-                scene_scale: None,
-                blocks: Grid::from_cells(16, 1, cells),
-                static_fraction: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
+            &PreAnalysis::from_blocks(Grid::from_cells(16, 1, cells), 0.),
             None,
         );
         let step = 8. / 3.;
@@ -875,15 +874,7 @@ mod tests {
             .map(|i| BlockStats::new(0, if i % 4 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                row_marks: None,
-                scene_sads: None,
-                scene_scale: None,
-                blocks: Grid::from_cells(4, 2, cells),
-                static_fraction: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
+            &PreAnalysis::from_blocks(Grid::from_cells(4, 2, cells), 0.),
             None,
         );
         let leaf = |x, y| aq.offset_qp(&Block::square(x, y, 3));
@@ -900,22 +891,8 @@ mod tests {
         o.set("rate.aq_strength", 0.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            row_marks: None,
-            scene_sads: None,
-            scene_scale: None,
-            blocks: Grid::from_cells(
-                2,
-                1,
-                vec![
-                    BlockStats::new(0, 100 * 64, None, false),
-                    BlockStats::new(0, 100 * 64, None, false),
-                ],
-            ),
-            static_fraction: 1.,
-            sample: nc_analysis::RowSample::ALL,
-        };
+        let cells = vec![BlockStats::new(0, 100 * 64, None, false); 2];
+        let pre = PreAnalysis::from_blocks(Grid::from_cells(2, 1, cells), 1.);
         // Frame 1: reuse sets a non-zero offset on cell 0.
         aq.plan(&pre, Some(&[-8.0, 0.0]));
         assert!(aq.active());
@@ -924,11 +901,13 @@ mod tests {
         aq.plan(&pre, None);
         assert!(!aq.active());
         // R2 adds zero-centered deltas on frame 2; stale -8.0 must not reappear.
-        let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap(),
+        );
         let pic = nc_common::Picture::new(16, 8, 128).unwrap();
-        let _ = analyzer.analyze(&pic);
-        let f2 = analyzer.analyze(&pic);
-        let motion = f2.motion.as_ref().expect("second frame has motion");
+        let _ = analyzer.analyze(&pic).unwrap();
+        let f2 = analyzer.analyze(&pic).unwrap();
+        let motion = f2.motion().expect("second frame has motion");
         let plan = FirstKeyRefine {
             refine_qp: 6.0,
             from: 0.5,
@@ -948,8 +927,10 @@ mod tests {
     }
 
     /// Two frames, a static left 64x64 and a changing right one, and their analyses.
-    fn half_moving_frames() -> (nc_analysis::Analyzer, nc_analysis::FrameAnalysis) {
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+    fn half_moving_frames() -> (nc_analysis::SourceChain, nc_analysis::FrameAnalysis) {
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap(),
+        );
         let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
         let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
         for y in 0..64 {
@@ -963,8 +944,8 @@ mod tests {
                 };
             }
         }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1).clone();
+        let _ = analyzer.analyze(&p0).unwrap();
+        let f1 = analyzer.analyze(&p1).unwrap().clone();
         (analyzer, f1)
     }
 
@@ -976,18 +957,18 @@ mod tests {
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
         let (_, f1) = half_moving_frames();
-        let motion = f1.motion.as_ref().unwrap();
+        let motion = f1.motion().unwrap();
         // Nothing planned (no heuristic term, no reuse offset): no weights held.
-        aq.plan(&f1.pre, None);
+        aq.plan(f1.pre(), None);
         assert!(!aq.active());
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
+        aq.apply_base_mc_concentration(f1.pre(), motion, 6.0, 0.0);
         assert!(aq.active());
         for (weight, _) in aq.offset_cells() {
             assert!(weight >= 1., "{weight}");
         }
         // First-key refinement: its total weight is the frame's, not an earlier one's.
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        aq.plan(&f1.pre, None);
+        aq.plan(f1.pre(), None);
         let plan = FirstKeyRefine {
             refine_qp: 6.0,
             from: 0.5,
@@ -1000,11 +981,11 @@ mod tests {
             pass: 0,
         };
         assert!(
-            aq.apply_first_key_mc_refine(&f1.pre, motion, &plan)
+            aq.apply_first_key_mc_refine(f1.pre(), motion, &plan)
                 .is_some()
         );
         let total: f64 = f1
-            .pre
+            .pre()
             .blocks
             .cells()
             .iter()
@@ -1021,15 +1002,10 @@ mod tests {
         o.set("persist.reuse", 1.);
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            row_marks: None,
-            scene_sads: None,
-            scene_scale: None,
-            blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
-            static_fraction: 1.,
-            sample: nc_analysis::RowSample::ALL,
-        };
+        let pre = PreAnalysis::from_blocks(
+            Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
+            1.,
+        );
         aq.plan(&pre, Some(&[-4.0, 4.0, -4.0, 4.0]));
         assert!(!aq.active());
         assert_eq!(aq.offset_cells().count(), 0);
@@ -1042,7 +1018,9 @@ mod tests {
         o.set("rate.aq_max_offset", 6.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, 8).unwrap(); // 8-segment grid (like VP9)
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap(),
+        );
         let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
         let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
         // Left 64x64 SB: static smooth gradient (high MC confidence, sad == 0).
@@ -1058,14 +1036,14 @@ mod tests {
                 };
             }
         }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1);
-        let motion = f1.motion.as_ref().unwrap();
+        let _ = analyzer.analyze(&p0).unwrap();
+        let f1 = analyzer.analyze(&p1).unwrap();
+        let motion = f1.motion().unwrap();
         // High camera motion shuts it off cleanly.
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 10.0);
+        aq.apply_base_mc_concentration(f1.pre(), motion, 6.0, 10.0);
         assert!(!aq.active());
         // Still camera concentrates finer QP on left (high MC) vs right (low MC).
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
+        aq.apply_base_mc_concentration(f1.pre(), motion, 6.0, 0.0);
         assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(80, 0, 3)));
     }
 
@@ -1076,7 +1054,9 @@ mod tests {
         o.set("rate.aq_max_offset", 6.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap(),
+        );
         let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
         let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
         for y in 0..64 {
@@ -1090,13 +1070,13 @@ mod tests {
                 };
             }
         }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1);
+        let _ = analyzer.analyze(&p0).unwrap();
+        let f1 = analyzer.analyze(&p1).unwrap();
         // High camera motion shuts it off cleanly.
-        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 10.0);
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 10.0);
         assert!(!aq.active());
         // Still camera sharpens persistent left half and caps right-half coarsening <= +2.0.
-        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 0.0);
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 0.0);
         let left = aq.offset_qp(&Block::square(0, 0, 3));
         let right = aq.offset_qp(&Block::square(80, 0, 3));
         assert!(

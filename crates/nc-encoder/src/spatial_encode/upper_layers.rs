@@ -6,6 +6,7 @@ use super::{LayerFrameMetadata, UpperLayerDone, next_layer_hme_seed};
 use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
 use crate::encoder::block_plan::on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
+use crate::encoder::recon_analysis::{measured_against, slot_pictures};
 use crate::encoder::staging::{analyzed_frame, coded_source, copy_visible};
 use crate::encoder::{CodingPictures, Encoder, FrameInputs};
 use crate::reuse::{ReuseFrame, ReuseTerm};
@@ -13,7 +14,7 @@ use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, laye
 use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
-use nc_analysis::{Analyzer, NoTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, NoTimer};
 use nc_common::{Picture, PlaneView, PlaneViewMut, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -36,14 +37,14 @@ impl<B: CodecBackend> Encoder<B> {
         let layer_reset = key_unit || layer_plan.enhancement_repair;
         let has_coded_upper = next_upper.is_some();
         let mut recon_buf = self.prepare_upper_layer_state(layer_plan, layer_interval);
-        let mut analyzer = self.analyze_upper_layer(
+        let analyzer = self.analyze_upper_layer(
             layer_plan,
             layer_reset,
             external_hme,
             full_src,
             source_already_written,
         );
-        self.apply_planned_spatial_second(layer_reset, layer_plan, analyzer.as_mut());
+        self.apply_planned_spatial_second(layer_reset, layer_plan, analyzer.as_ref());
         let next_hme = next_upper.and_then(|upper| {
             let scfg = &self.spatial.as_ref().expect("spatial mode").config;
             next_layer_hme_seed(
@@ -149,7 +150,8 @@ impl<B: CodecBackend> Encoder<B> {
                 &layer_plan.references,
                 layer_reset,
             );
-            a.analyze_written_spatial(link, external_hme, run_motion, &mut NoTimer);
+            let refs = slot_pictures(self.layer.references.as_ref());
+            a.analyze_written_spatial(link, &refs, external_hme, run_motion, &mut NoTimer);
         } else if !source_already_written && let Some(buf) = self.layer.input.as_mut() {
             for plane in nc_common::PlaneIndex::ALL {
                 buf.plane_mut(plane)
@@ -233,9 +235,11 @@ impl<B: CodecBackend> Encoder<B> {
         // carried, so neither coding nor AQ sees motion.
         let motion = analysis
             .filter(|_| !from_lower_key)
-            .and_then(|a| a.motion.as_ref());
-        let pre = analysis.filter(|_| motion.is_some()).map(|a| &a.pre);
-        let still = analysis.filter(|_| motion.is_some()).map(|a| &a.still);
+            .and_then(FrameAnalysis::motion);
+        let searched = analysis.filter(|_| motion.is_some());
+        let pre = searched.map(FrameAnalysis::pre);
+        // Scene: which blocks have been still for several frames?
+        let still = searched.and_then(|a| a.scene().still());
 
         let (reuse_frame, key_reuse_offset) =
             self.plan_spatial_reuse_and_aq(layer_plan, (rc_key, from_lower_key), analysis);
@@ -248,7 +252,7 @@ impl<B: CodecBackend> Encoder<B> {
             rc_key,
             from_lower_key,
             layer_plan.references,
-            analysis.map(|a| &a.pre),
+            analysis.map(FrameAnalysis::pre),
             motion,
             key_reuse_offset,
         );
@@ -264,16 +268,12 @@ impl<B: CodecBackend> Encoder<B> {
                 dsp.deinterleave_uv(uv, u, v);
             };
         let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
-        let secondary_ratio = layer_plan.references.secondary.map(|link| {
-            link.distance as f32 / layer_plan.references.reference.distance.max(1) as f32
-        });
         let inter = (layer_plan.frame_type == FrameType::Inter).then_some(FrameInputs {
             motion,
             pre,
             still,
-            secondary_ratio,
-            // Spatial layers analyse their sources (`source_analyzer`).
-            on_reference: false,
+            secondary_ratio: layer_plan.references.secondary_ratio(),
+            on_reference: measured_against(analysis, layer_plan.references.reference.slot),
         });
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =
@@ -288,7 +288,10 @@ impl<B: CodecBackend> Encoder<B> {
             layer_plan,
             key_unit,
             role,
-            analysis.map_or(0.0, |a| a.noise_sigma),
+            // Scene: the sensor noise level.
+            analysis
+                .and_then(|a| a.scene().noise_sigma())
+                .unwrap_or(0.0),
         );
 
         let mut pool = self.layer.references.take().expect("layer pool present");
@@ -319,9 +322,16 @@ impl<B: CodecBackend> Encoder<B> {
         );
         drop(source_for_coding);
         self.source_buffers = buffers;
+        // As for a single layer (`Encoder::update_references`): the
+        // layer's reconstruction fills its slots, and its source's levels
+        // become theirs. A slot holding the layer below's upscaled proxy is
+        // never one of them, so nothing is analysed against a proxy.
+        pool.finish(layer_plan.references.refresh, self.backend.row_filter());
+        if let Some(analyzer) = analyzer.as_mut() {
+            analyzer.reconstruction_refreshed(layer_plan.references.refresh);
+        }
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
-        pool.finish(layer_plan.references.refresh, self.backend.row_filter());
         copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;
@@ -421,15 +431,16 @@ impl<B: CodecBackend> Encoder<B> {
         let index = layer_plan.layer_frame_index;
         let reuse_frame = on_reuse_chain(rc_key, &layer_plan.references);
         self.reuse_frame = reuse_frame.then_some(index);
-        let Some(analysis) = analysis else {
+        // Scene: which blocks have been still for several frames?
+        let Some((analysis, still)) = analysis.and_then(|a| Some((a, a.scene().still()?))) else {
             return (reuse_frame, 0.0);
         };
         let depth = (!rc_key).then(|| self.cadence_depth(analysis, &layer_plan.references));
-        let share = self.layer_share(index, rc_key, from_lower_key, Some(&analysis.pre));
-        let key_bound = rc_key && self.reuse_key_bound(index, &analysis.pre, &share);
+        let share = self.layer_share(index, rc_key, from_lower_key, Some(analysis.pre()));
+        let key_bound = rc_key && self.reuse_key_bound(index, analysis.pre(), &share);
         let rframe = ReuseFrame {
-            still: &analysis.still,
-            pre: &analysis.pre,
+            still,
+            pre: analysis.pre(),
             key: rc_key,
             horizon: self.spatial_frames_to_next_key(layer_plan.spatial_id),
             sample_step: self.reuse_sample_step(),
@@ -463,7 +474,7 @@ impl<B: CodecBackend> Encoder<B> {
             .map(ReuseTerm::offsets);
         let mut key_reuse_offset = 0.0;
         if let Some(aq) = self.layer.aq.as_mut() {
-            aq.plan(&analysis.pre, offsets);
+            aq.plan(analysis.pre(), offsets);
         } else if rc_key {
             key_reuse_offset = self
                 .layer

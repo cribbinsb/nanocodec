@@ -21,8 +21,9 @@
 //!    Walsh-Hadamard transformed, its DC and lowest frequencies against the
 //!    quantizer's dead zone ([`crate::CodecBackend::dead_zones`]).
 //!
-//! With analysis on the reconstruction (`analysis.recon_reference`) the
-//! luma cells' SADs are the pre-analysis' own
+//! Where the frame was analysed against the picture the block predicts
+//! from (`FrameInputs::on_reference`) the luma cells' SADs are the
+//! pre-analysis' own
 //! (`PreAnalysis::reference_sad`), in hand before any sample is read. They
 //! settle most blocks ([`luma_implied`], [`chroma_implied`]): clearly over
 //! the bounds, the normal path (exact); clearly under them, a skip
@@ -223,7 +224,7 @@ const BLOCKS_PER_CELL: u32 = 4;
 /// at most 0.6 points more of the offered area and loses at most 0.003
 /// points more of the frames' J than the exact gate, while the 4x4 test
 /// runs on 2 to 10 times less area. Acts only where pre-analysis measured
-/// the reference (`analysis.recon_reference`); measured CPU there:
+/// the reference the block predicts from; measured CPU there:
 /// docs/handoff/fast-analysis.md "The accept gate".
 const GATE_ACCEPT_BOUNDS: u32 = 2;
 

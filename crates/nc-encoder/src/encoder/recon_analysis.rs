@@ -1,24 +1,20 @@
-//! The encoder's side of analysis on the reconstruction
-//! (`analysis.recon_reference`, `nc_analysis::ReferenceSource`): which
-//! frames ask the analyzer for their blocks' source-level matches, the
-//! frame-level scalars read from the scene's own matches, and the analysis
-//! SADs mode decision may reuse when they were measured against the very
-//! reference a block predicts from. No model of a reference's coding error
-//! is kept and nothing is relative to a quantizer step: every reader of
-//! the scene's change reads it source against source.
+//! The encoder's side of the analysis: every frame is analysed against
+//! the reconstruction in its reference slot, and every reader of the
+//! scene's change reads it source against source (no model of a
+//! reference's coding error is kept and nothing is relative to a quantizer
+//! step). Here: which frames ask the analyzer for their blocks'
+//! source-level matches, the frame-level scalars read from the scene's own
+//! matches, and the analysis SADs mode decision may reuse when they were
+//! measured against the very reference a block predicts from.
 //!
 //! - **Scene matches** (`Encoder::reads_scene_blocks`): whether a frame's
 //!   blocks are matched source against source for the per-block readers
 //!   fitted on source matches (`MotionAnalysis::scene_blocks`).
-//! - **Frame-level scalars** ([`temporal_noise`], [`scene_residual`]): the
-//!   smaller of each block's best match and its scene change
-//!   (`MotionAnalysis::scene_rows`), on every frame.
+//! - **Temporal noise** ([`temporal_noise`]): the scene's change on the
+//!   still part of the picture, on every frame.
 
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{
-    Analyzer, FrameAnalysis, FrameLink, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures,
-    ReferenceSource, SceneRow,
-};
+use nc_analysis::{FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures};
 
 use super::FrameInputs;
 use super::rate_plan::BASE_MC_FIRST_FRAME;
@@ -33,9 +29,8 @@ use crate::structure::FrameReferences;
 impl<B: CodecBackend> super::Encoder<B> {
     /// Whether planning frame `index` (`planned` its references, `key`
     /// whether it is scheduled a key) may read its motion block by block
-    /// (`MotionAnalysis::scene_blocks`), known before its analysis: against
-    /// the reconstruction the analyzer then matches the frame's blocks
-    /// source against source (`Analyzer::set_scene_matches`, a pass no
+    /// (`MotionAnalysis::scene_blocks`), known before its analysis: the
+    /// analyzer then matches the frame's blocks source against source (`Analyzer::set_scene_matches`, a pass no
     /// other frame pays). The readers and their switches:
     ///
     /// - layer propagation (`layers.propagation`): every inter frame of a
@@ -72,9 +67,9 @@ impl<B: CodecBackend> super::Encoder<B> {
 /// search vector (`search_vector`), where the frame's analysis measured
 /// the reference this block predicts from (`FrameInputs::on_reference`):
 /// the zero SAD sums pre-analysis' 8x8 SADs against the reference, the
-/// search SAD is the motion field's at the block's size. Both are estimates
-/// (pre-analysis and the full-pel grid may read every other row, doubled),
-/// fit for ranking and gating, not as a coded cost. `None` elsewhere:
+/// search SAD is the motion field's at the block's size. The search SAD is
+/// an estimate (the full-pel grid reads every other row, doubled), fit for
+/// ranking and gating, not as a coded cost. `None` elsewhere:
 /// rectangles, sizes the search does not report, cells outside the grids
 /// or the picture (`inside` false), and while nothing reads them
 /// (`decision.analysis_zero_prune` off).
@@ -92,13 +87,15 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
     {
         return None;
     }
-    let (pre, motion) = (frame.pre?, frame.motion?);
+    // Residual: the block's zero-vector and best-match SADs against the
+    // reconstruction it is predicted from.
+    let (zeros, field) = (frame.pre?.residual(), frame.motion?.residual());
     let log2 = leaf_log2_min_side::<B>(block);
     let (col, row) = ((block.x >> log2) as isize, (block.y >> log2) as isize);
     let search = match log2 {
-        3 => motion.fine.try_get(col, row)?.sad,
+        3 => field.fine()?.try_get(col, row)?.sad,
         4..=6 => {
-            motion.aggregated[usize::from(log2 - 4)]
+            field.aggregated()?[usize::from(log2 - 4)]
                 .blocks
                 .try_get(col, row)?
                 .whole_sad
@@ -113,7 +110,7 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
     let mut zero = 0;
     for r in row0..row0 + cells {
         for c in col0..col0 + cells {
-            zero += u32::from(pre.blocks.try_get(c, r)?.sad_prev()?);
+            zero += zeros.zero_sad_at(c, r)?.luma();
         }
     }
     Some(AnalysisSads { zero, search })
@@ -125,36 +122,22 @@ pub(crate) fn slot_pictures(pool: Option<&ReferencePool>) -> ReferencePictures<'
     pool.map_or(NO_REFERENCE_PICTURES, ReferencePool::slot_pictures)
 }
 
-/// The temporal noise of a frame for rate control (`quality_cap::residual_sigma`):
-/// from the scene's own matches over the sampled rows against the
-/// reconstruction (`MotionAnalysis::scene_rows`), else from the field's
-/// sampled rows.
+/// The temporal noise of a frame for rate control
+/// (`quality_cap::residual_sigma`), from the still part of the picture.
 pub(crate) fn temporal_noise(
     motion: Option<&MotionAnalysis>,
     pre: Option<&PreAnalysis>,
 ) -> Option<f64> {
     let motion = motion?;
-    match pre.and_then(|pre| motion.scene_rows(pre)) {
-        Some(rows) => residual_sigma(rows.flat_map(SceneRow::matches)),
-        None => residual_sigma(motion.sampled_fine().copied()),
-    }
+    // Scene: how much do the still blocks change (their temporal noise)?
+    let (still, blocks) = motion.scene(pre?).still_changes()?;
+    residual_sigma(still, blocks)
 }
 
-/// The motion-compensated residual per sample the temporal structure
-/// reads: the scene's own (`MotionAnalysis::scene_residual_per_sample`)
-/// where the frame's analysis is known.
-pub(crate) fn scene_residual(motion: &MotionAnalysis, frame: Option<&FrameAnalysis>) -> f32 {
-    frame.map_or_else(
-        || motion.residual_per_sample(),
-        |f| motion.scene_residual_per_sample(&f.pre),
-    )
-}
-
-/// Whether frame hold compares the next input's SADs against the last
-/// coded frame (`hold::FrameHold::rows_repeat`'s `referenced`): against
-/// the reconstruction a block's SAD also holds that frame's coding error,
-/// so only an exact repeat (equal block statistics and row marks, no
-/// previous pixels needed) is held.
-pub(crate) fn hold_compares_sads(analyzer: &Analyzer, link: FrameLink) -> bool {
-    analyzer.references_last(link) && analyzer.reference_source() == ReferenceSource::Source
+/// Whether `analysis`' SADs and vectors were measured against the picture
+/// in reference `slot`: a frame predicting from that slot reuses them as
+/// measurements of its own prediction, any other frame may not.
+pub(crate) fn measured_against(analysis: Option<&FrameAnalysis>, slot: usize) -> bool {
+    // Residual: which slot's reconstruction were the SADs measured against?
+    analysis.and_then(|a| a.residual().slot()) == Some(slot)
 }

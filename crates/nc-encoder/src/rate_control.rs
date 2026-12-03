@@ -589,8 +589,11 @@ impl Complexity {
             },
             |pre| Self {
                 spatial: pre.frame_sum(|b| 1. + f64::from(b.sum_sq_dev).sqrt()),
-                temporal: pre.scene_change_sum(|sad| 1. + f64::from(sad).sqrt()),
-                static_fraction: f64::from(pre.static_fraction),
+                // Scene: how much did the picture change, and how much is static?
+                temporal: pre
+                    .scene()
+                    .temporal_change(|sad| 1. + f64::from(sad).sqrt()),
+                static_fraction: f64::from(pre.scene().static_share()),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,
                 residual_sigma: None,

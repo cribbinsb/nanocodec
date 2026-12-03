@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "dev"))
@@ -235,74 +234,6 @@ def test_the_bypassed_offer_adds_the_leaves_of_superblocks_the_search_bypassed()
     rows["static_block"] = np.array([True, False, False, False])
     assert fit_gate_static.replay(rows, 1.0, 1.0, "static")["offered_pct"] == approx(25.0)
     assert fit_gate_static.replay(rows, 1.0, 1.0, "bypassed")["offered_pct"] == approx(75.0)
-
-
-# --- the scene rule (tools/dev/fit_gate_scene.py) --------------------------------------------
-
-def _scene_dump(root, static, sad_prev, level, quarters, limit, distance):
-    """A two-frame dump (a key, then one frame of four blocks) with the scene cells."""
-    (root / "frame").mkdir(parents=True)
-    (root / "cell").mkdir()
-    np.save(root / "frame" / "index.npy", np.array([0, 1], np.uint32))
-    np.save(root / "frame" / "scene.npy", np.array([[0, 0], [limit, distance]], np.uint32))
-    np.save(root / "frame" / "temporal_layer.npy", np.array([0, 1], np.uint8))
-    np.save(root / "frame" / "noise_sigma.npy", np.array([0, 1], np.float32))
-    n = len(level)
-    np.save(root / "cell" / "frame.npy", np.full(n, 1, np.uint32))
-    np.save(root / "cell" / "position.npy",
-            np.array([[i, 0] for i in range(n)], np.uint16))
-    np.save(root / "cell" / "level_sad.npy", np.array(level, np.uint16))
-    np.save(root / "cell" / "level_quarters.npy", np.array(quarters, np.uint16))
-    np.save(root / "cell" / "sad_prev.npy", np.array(sad_prev, np.uint16))
-    np.save(root / "cell" / "is_static.npy", np.array(static, np.uint8))
-    np.save(root / "cell" / "sum_sq_dev.npy", np.zeros(n, np.uint32))
-    return root
-
-
-def test_scene_join_keeps_the_label_of_source_analysis_and_the_recon_measurements(tmp_path):
-    import fit_gate_scene
-    level, quarters = [4, 10, 20, 40], [[1, 1, 1, 1], [7, 1, 1, 1], [5, 5, 5, 5], [10] * 4]
-    src = _scene_dump(tmp_path / "s", [1, 1, 0, 0], [30, 60, 100, 300], level, quarters, 64, 2)
-    rec = _scene_dump(tmp_path / "r", [0, 0, 0, 0], [90, 95, 200, 400], level, quarters, 70, 2)
-    rows = fit_gate_scene.joined(src, rec, 1.0, 0)
-    assert rows["label"].tolist() == [True, True, False, False]
-    assert rows["flag"].tolist() == [False] * 4
-    assert rows["s_src"].tolist() == [30, 60, 100, 300]
-    assert rows["s_rec"].tolist() == [90, 95, 200, 400]
-    assert rows["limit"].tolist() == [70] * 4 and rows["distance"].tolist() == [2] * 4
-    assert rows["quarter_max"].tolist() == [1, 7, 5, 10]
-    # s*L <= T at 5.66: blocks 0 and 1; the quarter bound at 0.5 drops block 1 (5.66*7 > 35)
-    assert fit_gate_scene.RULES["scale"][1](rows, 5.66).tolist() == [True, True, False, False]
-    assert fit_gate_scene.RULES["quarter"][1](rows, (5.66, 0.5)).tolist() == \
-        [True, False, False, False]
-    # 8L <= T (block 0), or 5.66L <= T with the reconstruction's SAD within 1.2 T (none)
-    assert fit_gate_scene.RULES["recon"][1](rows, (5.66, 1.2)).tolist() == \
-        [True, False, False, False]
-    # the hidden part at c = 1, sigma 1: noise's level SAD 9.024 (over rounding's 8), so
-    # 4L + 4 min(L, 9.024)
-    assert np.allclose(fit_gate_scene.luma_sad(rows["level"], rows["sigma"], 1.0),
-                       [32, 76.096, 116.096, 196.096])
-    assert np.allclose(fit_gate_scene.luma_sad(rows["level"], rows["sigma"], 0.0),
-                       [32, 72, 112, 192])
-    assert fit_gate_scene.RULES["hidden"][1](rows, 1.0).tolist() == [True, False, False, False]
-    rows["clip"] = np.full(4, "pool_meva_x")
-    e = fit_gate_scene.errors(rows, np.array([True, False, True, False]))
-    assert (e["label"], e["rule"], e["false"], e["missed"]) == (0.5, 0.5, 0.25, 0.25)
-
-
-def test_scene_join_refuses_frames_at_different_distances(tmp_path):
-    import fit_gate_scene
-    src = _scene_dump(tmp_path / "s", [1], [3], [4], [[1, 1, 1, 1]], 64, 1)
-    rec = _scene_dump(tmp_path / "r", [1], [3], [4], [[1, 1, 1, 1]], 64, 2)
-    with pytest.raises(SystemExit, match="no frame"):
-        fit_gate_scene.joined(src, rec, 1.0, 0)
-
-
-def test_scene_hint_scale_matches_the_sums_of_square_roots():
-    import fit_gate_scene
-    rows = {"s_src": np.array([64, 144], np.uint16), "level": np.array([4, 9], np.uint16),
-            "distance": np.array([1, 1], np.uint8)}
-    assert fit_gate_scene.hint_scales(rows) == {"1": 16.0}
 
 
 def test_the_band_test_accepts_over_the_bounds_only_where_the_low_frequencies_are_small():

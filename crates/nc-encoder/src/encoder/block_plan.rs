@@ -33,15 +33,18 @@ impl<B: CodecBackend> Encoder<B> {
             depth,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         let mut key_reuse_offset = 0.;
         let reuse_frame = on_reuse_chain(key, &references);
         self.reuse_frame = reuse_frame.then_some(index);
-        if let Some(analysis) = analysis {
-            let key_bound = key && self.reuse_key_bound(index, &analysis.pre, &LayerShare::WHOLE);
+        // Scene: which blocks have been still for several frames?
+        if let Some(analysis) = analysis
+            && let Some(still) = analysis.scene().still()
+        {
+            let key_bound = key && self.reuse_key_bound(index, analysis.pre(), &LayerShare::WHOLE);
             let frame = ReuseFrame {
-                still: &analysis.still,
-                pre: &analysis.pre,
+                still,
+                pre: analysis.pre(),
                 key,
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
@@ -71,7 +74,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .filter(|_| reuse_frame)
                 .map(ReuseTerm::offsets);
-            let cells = analysis.pre.blocks.cells().len();
+            let cells = analysis.pre().blocks.cells().len();
             let key_map = self.key_offsets.take().filter(|m| key && m.len() == cells);
             let keyed = key_map.as_deref().map(|map| with_key_map(offsets, map));
             let offsets = keyed.as_deref().or(offsets);
@@ -84,7 +87,7 @@ impl<B: CodecBackend> Encoder<B> {
             let period = self.propagation_period(references.position);
             if self.decision_params.ssim_rd_strength > 0.0 {
                 self.activity_map
-                    .plan(&analysis.pre, self.decision_params.ssim_rd_strength);
+                    .plan(analysis.pre(), self.decision_params.ssim_rd_strength);
             }
             if let Some(aq) = self.layer.aq.as_mut() {
                 aq.plan_layer(&LayerFrame {
@@ -95,15 +98,15 @@ impl<B: CodecBackend> Encoder<B> {
                     layer,
                     top_offset,
                     before_key,
-                    pre: &analysis.pre,
+                    pre: analysis.pre(),
                     motion,
                 });
-                aq.plan(&analysis.pre, offsets);
+                aq.plan(analysis.pre(), offsets);
                 if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.
                 {
                     aq.apply_periodic_key_aq(
-                        &analysis.pre,
-                        &analysis.still,
+                        analysis.pre(),
+                        still,
                         self.layer.key_aq_qp,
                         self.layer.last_camera_motion,
                     );
@@ -201,14 +204,13 @@ impl<B: CodecBackend> Encoder<B> {
         analysis: &FrameAnalysis,
         references: &FrameReferences,
     ) -> f64 {
-        let motion = analysis
-            .motion
-            .as_ref()
-            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
+        // Scene: how does the picture move, and how much of it is static?
+        let scene = analysis.scene();
+        let motion = cadence_motion_hint(scene, references.reference.distance, self.layer.width);
         let own = self
             .layer
             .cadence
-            .strength(f64::from(analysis.pre.static_fraction), motion);
+            .strength(f64::from(scene.static_share()), motion);
         self.inherited_depth(motion)
             .map_or(own, |depth| own.max(depth))
     }

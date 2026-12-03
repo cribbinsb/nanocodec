@@ -118,10 +118,12 @@ fn analysis_zero_sad(frame: &FrameInputs<'_>, node: &Block) -> Option<u32> {
     if col0 + cols > grid_columns {
         return None;
     }
+    // Residual: the node's summed zero-vector SAD.
+    let zeros = pre.residual();
     let mut total = 0;
     for row in row0..row0 + rows {
         for col in col0..col0 + cols {
-            total += u32::from(pre.reference_sad(row * grid_columns + col)?);
+            total += zeros.zero_sad(row * grid_columns + col)?.luma();
         }
     }
     Some(total)

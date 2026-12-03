@@ -47,11 +47,11 @@ impl CellAnalysis {
     /// the same cell grid as the pre-analysis.
     #[must_use]
     pub fn of(analysis: &FrameAnalysis) -> Self {
-        let blocks = &analysis.pre.blocks;
+        let blocks = &analysis.pre().blocks;
+        // Residual: each block's best match against the reference.
         let fine = analysis
-            .motion
-            .as_ref()
-            .map(|m| &m.fine)
+            .residual()
+            .fine()
             .filter(|f| f.cols() == blocks.cols() && f.rows() == blocks.rows());
         let cells = blocks
             .cells()

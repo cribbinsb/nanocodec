@@ -6,7 +6,7 @@
 use nc_common::{Picture, PlaneIndex, Source, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
-use super::{SeedView, SourceFrame, Stage, StageTimer, timed};
+use super::{InputFrame, SeedView, Stage, StageTimer, timed};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{self, MotionInputs, SB, SearchConfig};
@@ -22,7 +22,7 @@ use crate::pyramid::Pyramid;
 pub(super) fn search_frame_motion(
     dsp: &Dsp,
     cur_fetch: Option<&mut SourceFetch<'_>>,
-    (size, cur): ((usize, usize), &SourceFrame),
+    (size, cur): ((usize, usize), &InputFrame),
     (prev, prev_levels): (&Picture, &Pyramid),
     pre: &PreAnalysis,
     (seeds, external_hme): (Option<SeedView<'_>>, Option<&Grid<Mv>>),

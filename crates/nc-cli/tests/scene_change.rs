@@ -1,5 +1,5 @@
 //! The scene's change end to end, in every codec and temporal structure:
-//! with analysis on the reconstruction, each frame's per-cell change
+//! each frame's per-cell change
 //! (`PreAnalysis::scene_sads`, what its static flags and static share are
 //! read from) is measured against the SOURCE of exactly one earlier input,
 //! the one its reference slot was coded from, never against a
@@ -14,7 +14,7 @@
 //! coded one after held repeats), and each structure asserts its own.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    Codec, CodecBackend, Downsample, Encoder, EncoderConfig, FrameRate, LevelSad, ParamOverrides,
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, LevelSad, ParamOverrides,
     RateControlConfig, StreamSignal,
 };
 
@@ -50,22 +50,16 @@ fn frame(index: usize) -> Picture {
     picture
 }
 
-/// The half level of `picture`'s luma as `downsample` makes it.
-fn half_level(picture: &Picture, downsample: Downsample) -> Vec<Vec<u32>> {
+/// The half level of `picture`'s luma: the rounded mean of each 2x2 box.
+fn half_level(picture: &Picture) -> Vec<Vec<u32>> {
     let luma = picture.plane(PlaneIndex::Y).view();
     let at = |x: usize, y: usize| u32::from(luma.row(y)[x]);
     (0..HEIGHT / 2)
         .map(|y| {
             (0..WIDTH / 2)
-                .map(|x| match downsample {
-                    Downsample::Filtered => {
-                        let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y);
-                        (sum + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4
-                    }
-                    Downsample::EvenRowsMean => {
-                        (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y)).div_ceil(2)
-                    }
-                    Downsample::Decimated => at(2 * x, 2 * y),
+                .map(|x| {
+                    let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y);
+                    (sum + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4
                 })
                 .collect()
         })
@@ -73,10 +67,9 @@ fn half_level(picture: &Picture, downsample: Downsample) -> Vec<Vec<u32>> {
 }
 
 /// Every 8x8 cell's change between inputs `a` and `b`, source against
-/// source at the half level `downsample` makes, on the luma scale of
-/// `scale`: by plain sums.
-fn scene_grid(a: &Picture, b: &Picture, downsample: Downsample, scale: LevelSad) -> Vec<u16> {
-    let (a, b) = (half_level(a, downsample), half_level(b, downsample));
+/// source at the half level, on the luma scale of `scale`: by plain sums.
+fn scene_grid(a: &Picture, b: &Picture, scale: LevelSad) -> Vec<u16> {
+    let (a, b) = (half_level(a), half_level(b));
     let mut grid = Vec::new();
     for row in 0..HEIGHT / BLOCK {
         for col in 0..WIDTH / BLOCK {
@@ -92,8 +85,7 @@ fn scene_grid(a: &Picture, b: &Picture, downsample: Downsample, scale: LevelSad)
     grid
 }
 
-/// Code [`FRAMES`] inputs of `codec`'s Default against its reconstructions
-/// with `params` on top (each input `repeats` times in a row), and after
+/// Code [`FRAMES`] inputs of `codec`'s Default with `params` on top (each input `repeats` times in a row), and after
 /// every frame that reports a scene grid find the one earlier input the
 /// grid was measured against: `(frame, that input)` for each such frame.
 /// Panics on a grid that is no earlier input's.
@@ -103,7 +95,6 @@ fn references<B: CodecBackend>(
     (temporal_layers, repeats, intra_period): (u8, usize, u32),
 ) -> Vec<(usize, usize)> {
     let mut overrides = ParamOverrides::default();
-    overrides.set("analysis.recon_reference", 1.);
     for &(name, value) in params {
         overrides.set(name, value);
     }
@@ -132,11 +123,6 @@ fn references<B: CodecBackend>(
         .set_rate_control(RateControlConfig::new(TARGET_BPS))
         .unwrap();
     let inputs: Vec<Picture> = (0..FRAMES).map(|i| frame(i / repeats * repeats)).collect();
-    let kernels = [
-        Downsample::Filtered,
-        Downsample::EvenRowsMean,
-        Downsample::Decimated,
-    ];
     let mut found = Vec::new();
     let mut last_grid: Option<Vec<u16>> = None;
     for (index, input) in inputs.iter().enumerate() {
@@ -148,11 +134,9 @@ fn references<B: CodecBackend>(
             continue;
         }
         let (grid, scale) = (grid.unwrap(), scale.expect("a grid has its scale"));
-        let of = (0..index).rev().find(|&earlier| {
-            kernels
-                .iter()
-                .any(|&kernel| scene_grid(input, &inputs[earlier], kernel, scale) == grid)
-        });
+        let of = (0..index)
+            .rev()
+            .find(|&earlier| scene_grid(input, &inputs[earlier], scale) == grid);
         let of = of.unwrap_or_else(|| {
             panic!("{codec:?} {params:?}: frame {index}'s scene change is against no earlier input")
         });

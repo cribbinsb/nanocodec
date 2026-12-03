@@ -56,6 +56,7 @@
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
 
+use nc_analysis::SceneSad;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
@@ -511,8 +512,10 @@ impl ReuseTerm {
             offsets: std::mem::take(&mut self.offsets),
             cells: std::mem::take(&mut self.offset_cells),
         };
+        // Scene: how much did each candidate block's source change?
+        let scene = frame.pre.scene();
         for &cell in &candidates {
-            let change = source_change(frame.pre.scene_change(cell));
+            let change = source_change(scene.change(cell));
             if frame.key {
                 let Some(price) = price(cell, change) else {
                     continue;
@@ -772,7 +775,9 @@ impl ReuseTerm {
                 self.error[cell] = f64::from(sse) / CELL_SAMPLES;
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
-                let change = pre.map_or(f64::INFINITY, |pre| source_change(pre.scene_change(cell)));
+                // Scene: how much did the block's source change?
+                let change =
+                    pre.map_or(f64::INFINITY, |pre| source_change(pre.scene().change(cell)));
                 self.follow(cell, before, change);
                 self.refresh(cell);
             }
@@ -906,7 +911,8 @@ impl ReuseTerm {
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
-        self.follow(cell, before, source_change(pre.scene_change(cell)));
+        // Scene: how much did the block's source change?
+        self.follow(cell, before, source_change(pre.scene().change(cell)));
         self.refresh(cell);
     }
 
@@ -984,8 +990,8 @@ fn offset_to(to: f64, from: f64) -> f64 {
 
 /// Mean squared frame-to-frame change of a cell's source, from its SAD
 /// against the previous source frame (0 without one).
-fn source_change(sad_prev: Option<u16>) -> f64 {
-    let mean_abs = f64::from(sad_prev.unwrap_or(0)) / CELL_SAMPLES;
+fn source_change(change: Option<SceneSad>) -> f64 {
+    let mean_abs = change.map_or(0, SceneSad::luma) as f64 / CELL_SAMPLES;
     GAUSSIAN_SQUARE_PER_SQUARED_ABS * mean_abs * mean_abs
 }
 
@@ -1035,21 +1041,13 @@ mod tests {
     }
 
     /// A one-row pre-analysis whose static cells changed by `sad_prev`
-    /// each.
+    /// each, in the scene and against the reference picture alike.
     fn pre(sad_prev: &[u16]) -> PreAnalysis {
         let cells = sad_prev
             .iter()
             .map(|&sad| BlockStats::new(0, 0, Some(sad), true))
             .collect();
-        PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            row_marks: None,
-            scene_sads: None,
-            scene_scale: None,
-            blocks: Grid::from_cells(sad_prev.len(), 1, cells),
-            static_fraction: 0.,
-            sample: nc_analysis::RowSample::ALL,
-        }
+        PreAnalysis::from_blocks(Grid::from_cells(sad_prev.len(), 1, cells), 0.)
     }
 
     /// What coding at step 16 delivers in these tests (`Δ²/12`).
@@ -1123,7 +1121,10 @@ mod tests {
             ..frame
         };
         t.plan(&noisy);
-        let noise_floor = offset_to(step_for_distortion(source_change(Some(192)) / 2.), 16.);
+        let noise_floor = offset_to(
+            step_for_distortion(source_change(pre(&[192]).scene().change(0)) / 2.),
+            16.,
+        );
         assert_eq!(t.offsets(), &[0., noise_floor.max(price), 0., 0.]);
     }
 

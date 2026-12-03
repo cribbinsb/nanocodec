@@ -18,10 +18,8 @@
 //! motion model.
 
 use crate::grid::Grid;
-use crate::motion::AggregatedField;
 use crate::mv::Mv;
 use crate::preanalysis::BlockStats;
-use crate::row_sample::RowSample;
 
 /// Minimum mean variance (per sample) of a block's area for its vector to
 /// be trusted. Provisional.
@@ -104,27 +102,27 @@ struct Point {
     v: f64,
 }
 
-/// Fit the model to `field` (a 16x16 or larger field, vectors in luma
-/// samples) using the 8x8 `stats` grid to judge texture. `width` x
-/// `height` is the luma size. Only the blocks in `sample`'s superblock
-/// rows are fitted: the model is a frame-level scalar.
+/// Fit the model to `vectors` (one per `size`-square block, 16x16 or
+/// larger, in luma samples; the analyzer passes the quarter-level search's,
+/// zero where a gate accepted the zero vector, so the camera's motion is
+/// measured source against source and holds no coding error) using the 8x8
+/// `stats` grid to judge texture. `width` x `height` is the luma size.
 #[must_use]
 pub fn fit(
-    field: &AggregatedField,
+    vectors: &Grid<Mv>,
+    size: usize,
     stats: &Grid<BlockStats>,
     width: usize,
     height: usize,
-    sample: RowSample,
 ) -> GlobalMotion {
     let (centre_x, centre_y) = (width as f64 / 2.0, height as f64 / 2.0);
-    let size = field.size as f64;
-    let per = field.size / 8;
-    let mut points: Vec<Point> = field
-        .blocks
+    let per = size / 8;
+    let mut points: Vec<Point> = vectors
         .positions()
-        .filter(|&(c, r)| sample.keeps(r, field.size) && is_textured(stats, c, r, per))
+        .filter(|&(c, r)| is_textured(stats, c, r, per))
         .map(|(c, r)| {
-            let mv = field.blocks.get(c, r).mv;
+            let mv = *vectors.get(c, r);
+            let size = size as f64;
             Point {
                 x: (c as f64 + 0.5) * size - centre_x,
                 y: (r as f64 + 0.5) * size - centre_y,

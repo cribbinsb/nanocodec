@@ -56,11 +56,8 @@ impl<B: CodecBackend> Encoder<B> {
     #[must_use]
     pub fn last_scene_sads(&self) -> Option<(&[u16], LevelSad)> {
         let analysis = self.layer.analyzer.as_ref().and_then(Analyzer::analysis)?;
-        analysis
-            .pre
-            .scene_sads
-            .as_deref()
-            .zip(analysis.pre.scene_scale)
+        // Scene: every block's change against its reference's source.
+        analysis.scene().change_grid()
     }
 
     /// The reconstruction of the most recently encoded frame: exactly what a
@@ -327,9 +324,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.decision_scratch
             .record_intra_trials(config.intra_trials);
-        if let Some(analyzer) = self.layer.analyzer.as_mut() {
-            analyzer.set_scene_probe(config.scene_cells);
-        }
         self.labels = Some(Box::new(Labeller::new(config)));
         Ok(())
     }

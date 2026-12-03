@@ -440,7 +440,7 @@ pub struct SpatialLayerPlan {
 }
 
 impl SpatialLayerPlan {
-    /// Whether source analysis measures motion against this layer's own
+    /// Whether the analysis measures motion against this layer's own
     /// previous picture (`reset`: a key unit, or this layer's repair unit).
     /// An intra-only picture, or a reset picture coded from the layer below,
     /// would discard that motion, so it is not searched.
@@ -449,7 +449,7 @@ impl SpatialLayerPlan {
         !(self.intra_only || (reset && self.predicts_from_lower))
     }
 
-    /// Distance (in this layer's pictures) of the reference source analysis
+    /// Distance (in this layer's pictures) of the reference the analysis
     /// measures motion against: a reset picture analyses against its own
     /// previous picture (stillness runs carry across starved keys).
     #[must_use]

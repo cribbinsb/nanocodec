@@ -3,13 +3,13 @@
 //! ```text
 //! cargo run --release -p nanocodec-analysis --example analyze -- \
 //!     clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X]
-//!     [--frame-sample N] [--verbose]
+//!     [--verbose]
 //! ```
 //!
 //! `--gate-cell` picks what the zero-vector gates judge (`GateCell::from_side`)
-//! and `--gate-scale` multiplies their thresholds. `--frame-sample N` reads
-//! the frame-level values from every N-th superblock row (`RowSample`);
-//! `--verbose` prints them per frame, to compare samples.
+//! and `--gate-scale` multiplies their thresholds; `--verbose` prints the
+//! frame-level values per frame. No encoder runs: each frame stands for its
+//! own reconstruction (`SourceChain`).
 //!
 //! For meaningful timings pin to one core (`taskset -c 3 ...`). Timings are
 //! wall clock per stage, summed over frames 2..N (frame 1 has no motion).
@@ -22,7 +22,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use nc_analysis::motion::{GateCell, SearchConfig};
-use nc_analysis::{Analyzer, FrameAnalysis, FrameLink, RowSample, Stage, StageTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, FrameLink, SourceChain, Stage, StageTimer};
+use nc_common::Picture;
 use nc_common::yuv;
 use nc_dsp::Dsp;
 
@@ -52,14 +53,12 @@ struct Args {
     gate_cell: GateCell,
     /// Multiple of the default zero-vector gate thresholds.
     gate_scale: f32,
-    /// Superblock row step of the frame-level values.
-    frame_sample: usize,
     verbose: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: analyze clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X] [--frame-sample N] [--verbose]";
+    let usage = "usage: analyze clip.yuv WIDTH HEIGHT [--frames N] [--gate-cell 0|8|16|64] [--gate-scale X] [--verbose]";
     if raw.len() < 3 {
         return Err(usage.into());
     }
@@ -74,7 +73,6 @@ fn parse_args() -> Result<Args, String> {
         frames: usize::MAX,
         gate_cell: GateCell::default(),
         gate_scale: 1.0,
-        frame_sample: 1,
         verbose: false,
     };
     let mut rest = raw[3..].iter();
@@ -91,7 +89,6 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| usage.to_owned())?;
             }
-            "--frame-sample" => args.frame_sample = number(rest.next().ok_or(usage)?)?,
             "--verbose" => args.verbose = true,
             other => return Err(format!("unknown argument '{other}'\n{usage}")),
         }
@@ -102,21 +99,21 @@ fn parse_args() -> Result<Args, String> {
 fn summary_line(index: usize, a: &FrameAnalysis) -> String {
     let mut line = format!(
         "frame {index:4}: static {:5.1}%  noise {:4.2}  variance {:8.2}  still {:5.1}%",
-        100.0 * a.pre.static_fraction,
-        a.noise_sigma,
-        a.pre.mean_variance(),
-        100.0 * a.still.fraction
+        100.0 * a.scene().static_share(),
+        a.scene().noise_sigma().unwrap(),
+        a.pre().mean_variance(),
+        100.0 * a.scene().still().unwrap().fraction
     );
-    if let Some(m) = &a.motion {
-        let mean_sad = m.residual_per_sample();
+    let scene = a.scene();
+    if let (Some(residual), Some(compensable), Some(camera)) = (
+        scene.noisy_still_residual(),
+        scene.compensable_share(),
+        scene.camera_motion(),
+    ) {
         let _ = write!(
             line,
-            "  sad/px {mean_sad:5.2}  me_dist {:8.1}  compensable {:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
-            m.mean_me_dist(),
-            m.compensable_share(),
-            m.global.tx,
-            m.global.ty,
-            m.global.zoom,
+            "  sad/px {residual:5.2}  compensable {compensable:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
+            camera.tx, camera.ty, camera.zoom,
         );
     }
     line
@@ -126,28 +123,37 @@ fn run(args: &Args) -> Result<(), String> {
     let file = File::open(&args.path).map_err(|e| format!("{}: {e}", args.path))?;
     let mut reader = BufReader::new(file);
     let dsp = Dsp::new();
-    let mut analyzer = Analyzer::new(args.width, args.height, dsp).map_err(|e| e.to_string())?;
+    let analyzer = Analyzer::new(args.width, args.height, dsp).map_err(|e| e.to_string())?;
+    let mut chain = SourceChain::new(analyzer);
+    let mut frame = Picture::new(args.width, args.height, 0).map_err(|e| e.to_string())?;
     let mut search = SearchConfig::default();
     search.gates.cell = args.gate_cell;
     search.gates.static_per_pixel *= args.gate_scale;
     search.gates.one_position_per_pixel *= args.gate_scale;
     search.gates.skip_hme_per_pixel *= args.gate_scale;
-    analyzer.set_search_config(search);
-    analyzer.set_frame_sample(RowSample::every(args.frame_sample));
+    chain.analyzer_mut().set_search_config(search);
     let mut clock = WallClock::default();
     let mut sad_8x8_total = 0.0;
     let mut frames = 0;
-    // Frames are read straight into the analyzer's buffer (no copy).
     while frames < args.frames
-        && yuv::read_frame(&mut reader, analyzer.next_frame_mut()).map_err(|e| e.to_string())?
+        && yuv::read_frame(&mut reader, &mut frame).map_err(|e| e.to_string())?
     {
         if frames == 1 {
             // Time only frames with motion analysis.
             clock.totals.clear();
         }
-        let analysis = analyzer.analyze_written_timed(FrameLink::PREVIOUS, &mut clock);
-        if let Some(m) = &analysis.motion {
-            sad_8x8_total += m.fine.cells().iter().map(|b| f64::from(b.sad)).sum::<f64>();
+        let analysis = chain
+            .analyze_timed(&frame, FrameLink::PREVIOUS, &mut clock)
+            .map_err(|e| e.to_string())?;
+        if let Some(m) = analysis.motion() {
+            sad_8x8_total += m
+                .residual()
+                .fine()
+                .unwrap()
+                .cells()
+                .iter()
+                .map(|b| f64::from(b.sad))
+                .sum::<f64>();
         }
         if args.verbose {
             println!("{}", summary_line(frames, analysis));

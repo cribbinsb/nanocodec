@@ -1,4 +1,4 @@
-//! Motion search seeds from the frame's source analysis: the vector of a
+//! Motion search seeds from the frame's analysis: the vector of a
 //! block (or of the squares tiling it), and a vector scaled to a reference at
 //! another distance, held within the picture and the codec's reach.
 
@@ -57,12 +57,17 @@ pub(super) fn square_search_vector(
     let Some(motion) = motion else {
         return Mv::ZERO;
     };
+    // Residual: the search's vector for this square, as a seed.
+    let seeds = motion.residual();
     let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
     let mv = match log2 {
-        3 => motion.fine.try_get(col, row).map(|b| b.mv),
-        4..=6 => motion.aggregated[usize::from(log2 - 4)]
-            .blocks
-            .try_get(col, row)
+        3 => seeds
+            .fine()
+            .and_then(|fine| fine.try_get(col, row))
+            .map(|b| b.mv),
+        4..=6 => seeds
+            .aggregated()
+            .and_then(|fields| fields[usize::from(log2 - 4)].blocks.try_get(col, row))
             .map(|b| b.mv),
         _ => None,
     };

@@ -33,7 +33,8 @@
 //!
 //! [`CodecBackend::SUPERBLOCK_PARAMS`]: crate::CodecBackend::SUPERBLOCK_PARAMS
 
-use nc_analysis::MotionAnalysis;
+use nc_analysis::Grid;
+use nc_analysis::motion::SbStats;
 use nc_analysis::preanalysis::{BLOCK as PRE_BLOCK, PreAnalysis};
 
 use crate::frame_role::FrameRole;
@@ -179,7 +180,7 @@ fn switchable_per_superblock(name: &str, backend_superblock: &[&str]) -> bool {
 /// superblocks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Classifier<'a> {
-    pub motion: &'a MotionAnalysis,
+    pub sb: &'a Grid<SbStats>,
     pub effort: &'a EffortParams,
     /// The frame quantizer's sample step.
     pub step: f32,
@@ -195,7 +196,7 @@ impl Classifier<'_> {
         let size = 1usize << sb_log2;
         // Each motion-search cell's proxy once: a codec superblock smaller
         // than the search's (an H.264 macroblock) reads its cell's.
-        let grid = &self.motion.sb;
+        let grid = self.sb;
         let cells: Vec<f32> = (0..grid.rows())
             .flat_map(|row| (0..grid.cols()).map(move |col| (col, row)))
             .map(|(col, row)| self.cell_proxy(col, row))
@@ -217,7 +218,7 @@ impl Classifier<'_> {
     /// The mean benefit proxy of the frame's motion-search superblocks
     /// (`filter_effort.rs`).
     pub fn frame_proxy(&self) -> f32 {
-        let grid = &self.motion.sb;
+        let grid = self.sb;
         let (cols, rows) = (grid.cols(), grid.rows());
         let sum: f32 = (0..rows)
             .flat_map(|row| (0..cols).map(move |col| (col, row)))
@@ -232,7 +233,7 @@ impl Classifier<'_> {
     /// raster order.
     fn proxy(&self, sb: &Block, cells: &[f32]) -> f32 {
         let size = nc_analysis::motion::SB;
-        let cols = self.motion.sb.cols();
+        let cols = self.sb.cols();
         let first = (sb.x / size, sb.y / size);
         let last = (
             (sb.x + sb.width()).min(self.width).saturating_sub(1) / size,
@@ -257,7 +258,7 @@ impl Classifier<'_> {
     /// `row`); unknown cells count as hard.
     fn cell_proxy(&self, col: usize, row: usize) -> f32 {
         let size = nc_analysis::motion::SB;
-        let Some(stats) = self.motion.sb.try_get(col as isize, row as isize) else {
+        let Some(stats) = self.sb.try_get(col as isize, row as isize) else {
             return f32::INFINITY;
         };
         let (x, y) = (col * size, row * size);

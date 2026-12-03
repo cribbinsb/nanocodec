@@ -387,7 +387,6 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         label_extras: label_dump::Extras {
             intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
             static_trials: args.iter().any(|a| a == "--label-static-trials"),
-            scene_cells: args.iter().any(|a| a == "--label-scene-cells"),
         },
         label_tables: get("--label-tables")
             .map(|list| label_dump::parse_tables(&list))

@@ -13,6 +13,8 @@ checked against `main` at `fbbaacdf4`. Verdicts:
 
 ## 1. Correctness findings
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 | # | Finding | Verdict | Evidence | Action |
 |---|---|---|---|---|
 | 1.1 | `InFrameRate::finish` keeps a discarded coding's history when the re-code is unwatched | **real** | `finish()` returned early on `coding == None` without clearing `finished`, so `commit()` installed the discarded first coding as `past[kind]` (a frame whose overflow re-code `watches()` refuses, or whose in-frame control is skipped). | `finish()` now always replaces `finished` (None for an unwatched or incomplete coding). Test `a_discarded_coding_is_not_kept_when_the_kept_one_is_unwatched`. Stream-changing (rare frames). |
@@ -60,6 +62,8 @@ checked against `main` at `fbbaacdf4`. Verdicts:
 | 3.5 | Misplaced or stale doc comments | Fixed: `native_offset`, `noise_quarters_disagree`, `set_picture_size`, `set_frame_interval`, `KeySchedule`/`KeyCaps`, `hme`/`hme_or_seed`, HME level 1, `lib.rs` (the 64x64 field); the two `impl MotionAnalysis` blocks merged. |
 
 ## Free check of the stream-changing bundle
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 **Landed:** the exact part as `7c7746051` (preset_identity: 387/387 streams identical). The
 stream-changing bundle (1.1, 1.2, 1.5, 1.7a/b/e, 1.8, 1.9, 1.12, 1.13) changes 157 of 387

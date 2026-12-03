@@ -1,10 +1,11 @@
-//! Motion estimation on source frames, following SVT-AV1 real-time M12
+//! Motion estimation of an input frame, following SVT-AV1 real-time M12
 //! (`docs/reference/svt-av1-m12-rtc.md` §1; `docs/ARCHITECTURE.md` §2).
 //!
-//! Per 64x64 superblock (SB), against the previous source frame:
+//! Per 64x64 superblock (SB), against the reference (its reconstruction at
+//! full resolution, its source's levels in the hierarchical search):
 //!
-//! 1. **Zero-vector gates.** The SB's zero-vector SAD, measured on every
-//!    other row and doubled ("zz SAD"), decides how much searching it gets:
+//! 1. **Zero-vector gates.** The SB's zero-vector change ("zz SAD", from
+//!    pre-analysis: `zero_sads.rs`) decides how much searching it gets:
 //!    - below [`STATIC_SAD_PER_PIXEL`] (or every 8x8 block static in
 //!      pre-analysis): static bypass, zero vector, no search at all;
 //!    - below [`SKIP_HME_SAD_PER_PIXEL`]: no hierarchical search, the
@@ -45,7 +46,7 @@
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
 use nc_common::{Plane, PlaneView, SourcePlane};
-use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, prefetch_block};
+use nc_dsp::{Dsp, GridBest, GridRows, prefetch_block};
 
 use crate::gate_net::{GateEvidence, GateInputs, GateNetConfig};
 use crate::global::GlobalMotion;
@@ -151,9 +152,6 @@ pub struct SearchConfig {
     /// new HME search (when that vector exists). A disposable-frame lever:
     /// the frame then needs no pyramid of its own.
     pub hme_from_seed: bool,
-    /// Where the zero-vector SADs (each SB's zz SAD, and the zero-vector
-    /// grid of static and one-position SBs) come from.
-    pub zero_sads: ZeroSads,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
     /// The linear shift (`linear_threshold.rs`) on the scale of `gates`:
@@ -177,17 +175,6 @@ pub const ZERO_GATE_FEATURES: usize = 2;
 /// ([`noise_feature`]).
 pub const WINDOW_EXIT_FEATURES: usize = 1;
 
-/// Where the motion search's zero-vector SADs come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ZeroSads {
-    /// Measured on even rows of both frames.
-    #[default]
-    Measured,
-    /// Pre-analysis' 8x8 SADs against the same reference: exact SADs
-    /// instead of even-row estimates, without a second read of both frames.
-    PreAnalysis,
-}
-
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
@@ -201,7 +188,6 @@ impl Default for SearchConfig {
             mixed_motion: true,
             quadrant_min_sad_per_pixel: f32::INFINITY,
             hme_from_seed: false,
-            zero_sads: ZeroSads::Measured,
             gates: ZeroVectorGates::default(),
             zero_gate_shift: None,
             window_exit_shift: None,
@@ -392,9 +378,25 @@ pub enum SbSearch {
     Hierarchical,
 }
 
+/// The two SADs the quarter-level search of a superblock measures on the
+/// way to its vector: source against source (the input's quarter level
+/// against the quarter level of the reference's source), over the even rows
+/// of the 16x16 quarter block (at most `8 * 16 * 255`, so 16 bits hold
+/// them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HmeSads {
+    /// At the zero vector.
+    pub zero: u16,
+    /// At the search's best vector (before the half-level refinement).
+    pub best: u16,
+}
+
 /// Per-SB motion statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SbStats {
+    /// The quarter-level search's SADs; `None` where the superblock ran
+    /// none (a zero-vector gate accepted it, or its centre was a seed).
+    pub hme_sads: Option<HmeSads>,
     /// Zero-vector SAD of the SB (every other row, doubled).
     pub zz_sad: u32,
     /// Which search path the SB took.
@@ -749,34 +751,23 @@ impl SbSearchContext<'_, '_> {
     fn run(&self) -> (SbStats, Mv, SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let src = self.full.source(x, y, SB);
-        let size = BlockSize::new(SB, SB).expect("64x64 is valid");
-        let from_pre = self.inputs.config.zero_sads == ZeroSads::PreAnalysis;
+        // The zero-vector SADs the search reports are pre-analysis' exact
+        // 8x8 SADs against the same reference picture: nothing is measured
+        // a second time.
         let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-        let zz_sad = if from_pre {
-            zero_sads::sad_from_pre(self.inputs.pre, first)
-        } else {
-            let zero = self.full.position(x, y, Mv::ZERO);
-            2 * self
-                .dsp
-                .sad_even_rows_at(size, &src, &self.full.reference, zero)
-        };
-        // Against the reconstruction the gates judge the scene's own change
-        // (`zero_sads.rs`), not the SADs that hold the reference's error.
-        // Nothing reads them where every gate is off (a scale keeps 0 at 0)
-        // and no gate network takes the zero SAD.
+        let zz_sad = zero_sads::sad_from_pre(self.inputs.pre, first);
+        // The gates judge the scene's own change (`zero_sads.rs`), not the
+        // SADs that hold the reference's coding error. Nothing reads it
+        // where every gate is off (a scale keeps 0 at 0) and no gate
+        // network takes the zero SAD.
         let config = self.inputs.config;
         let wants_inputs = config.gate_net.record_inputs || config.gate_net.network.is_some();
         let judged = (config.gates.skip_hme_per_pixel > 0.0 || wants_inputs)
-            .then(|| JudgedSads::of(self.inputs.pre, first))
-            .flatten();
+            .then(|| JudgedSads::of(self.inputs.pre, first));
         let judged_sad = judged.map_or(zz_sad, |judged| judged.sad());
-        // Pre-analysis sums only the blocks inside the picture (a measured SAD
-        // also reads the replicated border): per pixel of those.
-        let pixels = if from_pre || judged.is_some() {
-            self.visible_blocks() * BLOCK * BLOCK
-        } else {
-            SB * SB
-        };
+        // Pre-analysis sums only the blocks inside the picture: per pixel
+        // of those.
+        let pixels = self.visible_blocks() * BLOCK * BLOCK;
         let per_pixel = judged_sad as f32 / pixels.max(1) as f32;
 
         let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_pixel)));
@@ -800,7 +791,7 @@ impl SbSearchContext<'_, '_> {
         // zero-vector grid first (the static and one-position paths reuse it).
         let zero_grid = (gates.cell != GateCell::Superblock
             && per_pixel < gates.skip_hme_per_pixel)
-            .then(|| self.zero_grid(&src, from_pre));
+            .then(|| self.zero_grid());
         let (gated, still) = match &zero_grid {
             Some(grid) => {
                 // An SB whose blocks pre-analysis finds all static is still
@@ -815,12 +806,12 @@ impl SbSearchContext<'_, '_> {
                 per_pixel < gates.static_per_pixel || self.all_static(),
             ),
         };
-        let (search, centre) = if still {
-            (SbSearch::Static, Mv::ZERO)
+        let (search, (centre, hme_sads)) = if still {
+            (SbSearch::Static, (Mv::ZERO, None))
         } else if gated < gates.one_position_per_pixel {
-            (SbSearch::OnePosition, Mv::ZERO)
+            (SbSearch::OnePosition, (Mv::ZERO, None))
         } else if gated < gates.skip_hme_per_pixel {
-            (SbSearch::WindowAtZero, Mv::ZERO)
+            (SbSearch::WindowAtZero, (Mv::ZERO, None))
         } else {
             (SbSearch::Hierarchical, self.hme_or_seed())
         };
@@ -828,11 +819,12 @@ impl SbSearchContext<'_, '_> {
         let best = match search {
             // One grid at zero: the SADs of the still blocks.
             SbSearch::Static | SbSearch::OnePosition => {
-                zero_grid.unwrap_or_else(|| self.zero_grid(&src, from_pre))
+                zero_grid.unwrap_or_else(|| self.zero_grid())
             }
             SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre),
         };
         let stats = SbStats {
+            hme_sads,
             zz_sad,
             search,
             gated_per_pixel: gated,
@@ -844,20 +836,13 @@ impl SbSearchContext<'_, '_> {
         (stats, centre, best)
     }
 
-    /// The SB's zero-vector grid: from pre-analysis' 8x8 SADs, or measured.
-    fn zero_grid(&self, src: &PlaneView<'_>, from_pre: bool) -> SbBest {
-        if from_pre {
-            let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-            zero_sads::grid_from_pre(self.inputs.pre, first)
-        } else {
-            let mut grid = SbBest::default();
-            self.evaluate(src, Mv::ZERO, &self.visible(), &mut grid);
-            grid
-        }
+    /// The SB's zero-vector grid, from pre-analysis' 8x8 SADs.
+    fn zero_grid(&self) -> SbBest {
+        let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        zero_sads::grid_from_pre(self.inputs.pre, first)
     }
 
-    /// The largest zz SAD per pixel of `grid`'s `cell` blocks (grid SADs are
-    /// full-scale: even-row grids double theirs); with [`GateCell::Noise`]
+    /// The largest zz SAD per pixel of `grid`'s `cell` blocks; with [`GateCell::Noise`]
     /// only of the 8x8 blocks pre-analysis finds moving (0 when none does).
     fn worst_cell_per_pixel(&self, grid: &SbBest, cell: GateCell) -> f32 {
         let per_pixel = |sad: u16, side: usize| f32::from(sad) / (side * side) as f32;
@@ -1009,7 +994,7 @@ impl SbSearchContext<'_, '_> {
     /// HME's own reach: rescaled to a longer distance or a larger layer it
     /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
     /// positions onto the limit (the same one measured many times).
-    fn hme_or_seed(&self) -> Mv {
+    fn hme_or_seed(&self) -> (Mv, Option<HmeSads>) {
         let seed = self
             .inputs
             .external_hme
@@ -1019,15 +1004,17 @@ impl SbSearchContext<'_, '_> {
                     .filter(|_| self.inputs.config.hme_from_seed)
             })
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
-        match seed {
-            Some(&mv) => mv.clamped(HME_REACH),
-            None => self.hme(),
+        if let Some(&mv) = seed {
+            return (mv.clamped(HME_REACH), None);
         }
+        let (mv, sads) = self.hme();
+        (mv, Some(sads))
     }
 
     /// Quarter-resolution search: the best vector (in luma samples) over
-    /// the window around the best of zero and the seed candidates.
-    fn hme(&self) -> Mv {
+    /// the window around the best of zero and the seed candidates, with the
+    /// SADs it measured at zero and at that vector.
+    fn hme(&self) -> (Mv, HmeSads) {
         let q = self.quarter;
         // A superblock overhanging the picture edge would match its padding
         // too; the HME block slides back inside the picture instead (it
@@ -1039,7 +1026,7 @@ impl SbSearchContext<'_, '_> {
             inside(self.sb_row, q.cur.height()) as isize,
         );
         let src = q.source(x, y, HME_BLOCK);
-        let (centre, cost) = self.hme_centre(&src, x, y);
+        let (centre, cost, zero) = self.hme_centre(&src, x, y);
         let config = self.inputs.config;
         let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
         let mut positions = [0u32; HME_ROW_POSITIONS];
@@ -1068,16 +1055,22 @@ impl SbSearchContext<'_, '_> {
                 best = (row_min, ix, iy);
             }
         }
-        let (_, ix, iy) = best;
+        let (best_sad, ix, iy) = best;
         let quarter = Mv::new(
             centre.x - range_x + ix as i16,
             centre.y - range_y + iy as i16,
         );
-        if self.level1 {
+        // Even rows of a 16x16 block: 16 bits hold either SAD.
+        let sads = HmeSads {
+            zero: zero as u16,
+            best: best_sad as u16,
+        };
+        let mv = if self.level1 {
             self.hme_level1(quarter)
         } else {
             Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE)
-        }
+        };
+        (mv, sads)
     }
 
     /// Half-resolution refinement of a quarter-resolution vector over an
@@ -1151,8 +1144,8 @@ impl SbSearchContext<'_, '_> {
     }
 
     /// The HME window centre: zero, or a seed candidate if it matches better
-    /// (quarter-resolution vector).
-    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize) -> (Mv, u32) {
+    /// (quarter-resolution vector), its SAD and the zero vector's.
+    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize) -> (Mv, u32, u32) {
         let q = self.quarter;
         let mut seeds = [None; 2];
         if SEED_CANDIDATES.temporal {
@@ -1169,6 +1162,7 @@ impl SbSearchContext<'_, '_> {
             seeds[1] = Some(self.inputs.last_global.mv_at(centre.0, centre.1));
         }
         let mut best = (u32::MAX, Mv::ZERO);
+        let mut zero = 0;
         let mut tried = 0;
         for mv in std::iter::once(Mv::ZERO).chain(seeds.into_iter().flatten().map(to_quarter)) {
             let mv = mv.clamped(HME_LIMIT - HME_RANGE_X.max(HME_RANGE_Y));
@@ -1178,12 +1172,15 @@ impl SbSearchContext<'_, '_> {
             let mut sad = [0u32; 1];
             self.dsp
                 .sad_scan_16x16_even_rows_at(src, &q.reference, q.position(x, y, mv), &mut sad);
+            if tried == 0 {
+                zero = sad[0];
+            }
             tried += 1;
             if sad[0] < best.0 {
                 best = (sad[0], mv);
             }
         }
-        (best.1, best.0)
+        (best.1, best.0, zero)
     }
 
     /// The 8x3 full-pel window around `centre`, every block keeping its own

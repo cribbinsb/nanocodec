@@ -131,11 +131,12 @@ quick_steps() {
         python3 tools/ci/check_outlined_simd.py "$target_dir"/gate/nc-checkasm
     fi
 
-    step "crate layering, integration-test modules, file sizes, encode paths, AWS launchers, decoder register"
+    step "crate layering, integration-test modules, file sizes, encode paths, analysis readers, AWS launchers, decoder register"
     python3 tools/ci/check_layering.py
     python3 tools/ci/check_test_modules.py
     python3 tools/ci/check_file_size.py
     python3 tools/ci/check_encode_paths.py
+    python3 tools/ci/check_analysis_readers.py
     python3 tools/ci/check_names.py
     python3 tools/ci/check_sealed_sets.py
     python3 tools/ci/check_aws_launchers.py

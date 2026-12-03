@@ -25,38 +25,14 @@ const HALF_BORDER: usize = 32;
 /// wrote ~90 KB more border stores per 720p frame.
 const QUARTER_BORDER: usize = crate::motion::HME_LIMIT as usize + crate::motion::HME_BLOCK;
 
-/// How the half level is made from the full-resolution luma.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Downsample {
-    /// The rounded mean of each 2x2 box.
-    #[default]
-    Filtered,
-    /// Even rows only, the rounded mean of each horizontal pair: half the
-    /// luma reads (SVT-AV1's faster presets decimate their ME pyramid too).
-    EvenRowsMean,
-    /// Even rows and even columns: plain decimation.
-    Decimated,
-}
-
-impl Downsample {
-    /// Fill `half` (rows `top..top + half.height()` of the level) from
-    /// `luma`, whose top row is full-resolution row `2 * top`.
-    pub(crate) fn fill(self, dsp: &Dsp, luma: &PlaneView<'_>, half: &mut PlaneViewMut<'_>) {
-        let rows = half.height();
-        match self {
-            Self::Filtered => {
-                let source = luma
-                    .sub_view(0, 0, 2 * half.width(), 2 * rows)
-                    .expect("the source covers the level's rows");
-                dsp.downscale_2x(&source, half);
-            }
-            Self::EvenRowsMean | Self::Decimated => {
-                let even = PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), rows)
-                    .expect("the source covers the level's even rows");
-                dsp.pairs_2x(&even, half, self == Self::Decimated);
-            }
-        }
-    }
+/// Fill `half` (rows of the half level) from `luma`, whose top row is the
+/// full-resolution row twice the first of them: the rounded mean of each
+/// 2x2 box, the one way a half level is made.
+pub(crate) fn fill_half(dsp: &Dsp, luma: &PlaneView<'_>, half: &mut PlaneViewMut<'_>) {
+    let source = luma
+        .sub_view(0, 0, 2 * half.width(), 2 * half.height())
+        .expect("the source covers the level's rows");
+    dsp.downscale_2x(&source, half);
 }
 
 /// Half- and quarter-resolution luma.
@@ -68,9 +44,6 @@ pub struct Pyramid {
     half_border: bool,
     /// Levels holding the current frame's samples.
     built: Levels,
-    /// How the half level is made (the quarter level is always filtered:
-    /// it reads the small half level).
-    downsample: Downsample,
     /// [`Self::build_band`]: the quarter rows built, and the half rows
     /// whose border is extended, so far.
     quarter_rows: usize,
@@ -98,21 +71,9 @@ impl Pyramid {
             quarter: Plane::new(width / 4, height / 4, QUARTER_BORDER)?,
             half_border: false,
             built: Levels::None,
-            downsample: Downsample::Filtered,
             quarter_rows: 0,
             half_border_rows: 0,
         })
-    }
-
-    /// How the half level is made from now on.
-    pub fn set_downsample(&mut self, downsample: Downsample) {
-        self.downsample = downsample;
-    }
-
-    /// How the half level is made.
-    #[must_use]
-    pub fn downsample(&self) -> Downsample {
-        self.downsample
     }
 
     /// Forget the levels: `luma` holds a new frame.
@@ -135,8 +96,8 @@ impl Pyramid {
         self.built != Levels::None
     }
 
-    /// The half level, for the caller to fill now from this frame's luma as
-    /// [`Self::downsample`] says (pre-analysis does, a strip at a time),
+    /// The half level, for the caller to fill now from this frame's luma
+    /// with [`fill_half`] (pre-analysis does, a strip at a time),
     /// after which it counts as built.
     pub fn half_to_fill(&mut self) -> &mut Plane {
         self.half_border = false;
@@ -171,8 +132,19 @@ impl Pyramid {
                 (self.half.width(), self.half.height()),
                 "pyramid built from a plane of a different size"
             );
-            self.downsample.fill(dsp, luma, &mut self.half.view_mut());
+            fill_half(dsp, luma, &mut self.half.view_mut());
             self.half_border = false;
+            self.built = Levels::Half;
+        }
+        self.build_quarter(dsp);
+    }
+
+    /// Build the quarter level, with its border, from a half level that
+    /// holds the frame (filled by pre-analysis, [`Self::half_to_fill`]);
+    /// nothing to do where it is built or the half level is not held.
+    pub fn build_quarter(&mut self, dsp: &Dsp) {
+        if self.built != Levels::Half {
+            return;
         }
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
         self.quarter.extend_borders();
@@ -256,7 +228,7 @@ mod tests {
     use nc_common::Plane;
     use nc_dsp::Dsp;
 
-    use super::{Downsample, Pyramid};
+    use super::Pyramid;
 
     #[test]
     fn levels_average_boxes() {
@@ -274,26 +246,5 @@ mod tests {
         assert!(p.is_built());
         assert_eq!(p.half().view().row(0), &[0, 0, 0, 0, 200, 200, 200, 200]);
         assert_eq!(p.quarter().view().row(1), &[0, 0, 200, 200]);
-    }
-
-    #[test]
-    fn decimated_levels_read_even_rows() {
-        let mut luma = Plane::new(8, 4, 8).unwrap();
-        {
-            let mut v = luma.view_mut();
-            for y in 0..4 {
-                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
-                    *s = if y % 2 == 0 { (10 * x) as u8 } else { 255 };
-                }
-            }
-        }
-        let mut p = Pyramid::new(8, 4).unwrap();
-        p.set_downsample(Downsample::EvenRowsMean);
-        p.build(&Dsp::new(), &luma);
-        assert_eq!(p.half().view().row(0), &[5, 25, 45, 65]);
-        let mut p = Pyramid::new(8, 4).unwrap();
-        p.set_downsample(Downsample::Decimated);
-        p.build(&Dsp::new(), &luma);
-        assert_eq!(p.half().view().row(1), &[0, 20, 40, 60]);
     }
 }

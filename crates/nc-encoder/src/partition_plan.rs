@@ -725,8 +725,10 @@ impl<B: CodecBackend> Planner<'_, B> {
             return true;
         }
         let log2 = node.log2_size();
+        // Residual: the search's match SADs at the node's size.
         let Some(field) = self.motion.and_then(|m| {
-            m.aggregated
+            m.residual()
+                .aggregated()?
                 .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))
         }) else {
             return false;
@@ -813,9 +815,11 @@ impl<B: CodecBackend> Planner<'_, B> {
                     + (i32::from(v.y) - i32::from(stats.search_mv.y)).unsigned_abs()
             })
             .sum();
+        // Residual: the search's whole and split match SADs of the node.
         let search_sads = self.motion.and_then(|motion| {
             let field = motion
-                .aggregated
+                .residual()
+                .aggregated()?
                 .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))?;
             let block = field
                 .blocks
@@ -1158,9 +1162,12 @@ impl<B: CodecBackend> Planner<'_, B> {
         // the step octaves λ grew by (λ ∝ step²).
         let headroom = self.lambda_headroom.max(1.0);
         let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
+        // Residual: the superblock's search statistics.
         let stats = self.motion.and_then(|m| {
             let s = sb.size();
-            m.sb.try_get((sb.x / s) as isize, (sb.y / s) as isize)
+            m.residual()
+                .superblocks()?
+                .try_get((sb.x / s) as isize, (sb.y / s) as isize)
                 .copied()
         });
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
@@ -1214,9 +1221,11 @@ impl<B: CodecBackend> Planner<'_, B> {
             return None;
         }
         let s = sb.size();
+        // Residual: the superblock's search statistics.
         let stats = self
             .motion?
-            .sb
+            .residual()
+            .superblocks()?
             .try_get((sb.x / s) as isize, (sb.y / s) as isize)
             .copied()?;
         removal_margin(stats.me_dist, stats.cost_variance_8x8, qp, self.params)

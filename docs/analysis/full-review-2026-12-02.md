@@ -100,6 +100,8 @@ Ranked by duplicated lines. "Copies" is per codec.
 
 ## 5. Uniformity (not in the readers audit's list (c))
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 All rows are [M]. Rung order is fastest first. H.264, AV1 and VP9 run veryfast to slower; HEVC and VVC run faster to veryslow; AV2 runs faster to slower. Reasons beside the pins were not read unless stated.
 
 | # | Setting | Pattern | Proposed end state | Exact? |

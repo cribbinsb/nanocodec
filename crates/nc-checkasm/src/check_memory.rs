@@ -120,24 +120,18 @@ fn check_sample_rows(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport)
                 .map(|i| (i * 37 + i / 13) as u8)
                 .collect();
             let src = PlaneView::new(&src[offset..], ss, 2 * w, 2 * h).unwrap();
-            for mode in 0..3 {
-                let run = |dsp: &Dsp| {
-                    let mut out = vec![0xa5; offset + h * ds + 1];
-                    let mut dst = PlaneViewMut::new(&mut out[offset..], ds, w, h).unwrap();
-                    if mode == 0 {
-                        dsp.downscale_2x(&src, &mut dst);
-                    } else {
-                        dsp.pairs_2x(&src, &mut dst, mode == 2);
-                    }
-                    out
-                };
-                record(
-                    report,
-                    candidate,
-                    run(candidate) == run(reference),
-                    "sample row alignment/tail",
-                );
-            }
+            let run = |dsp: &Dsp| {
+                let mut out = vec![0xa5; offset + h * ds + 1];
+                let mut dst = PlaneViewMut::new(&mut out[offset..], ds, w, h).unwrap();
+                dsp.downscale_2x(&src, &mut dst);
+                out
+            };
+            record(
+                report,
+                candidate,
+                run(candidate) == run(reference),
+                "sample row alignment/tail",
+            );
         }
     }
 }

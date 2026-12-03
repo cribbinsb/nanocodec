@@ -110,7 +110,9 @@ impl FineFloorGate {
         let (mut fine, mut whole, mut samples) = (0.0_f32, 0.0_f32, 0usize);
         for row in sb.y / size..=last.1 {
             for col in sb.x / size..=last.0 {
-                let Some(stats) = motion.sb.try_get(col as isize, row as isize) else {
+                // Residual: how did the search treat this superblock?
+                let sb = motion.residual().superblocks();
+                let Some(stats) = sb.and_then(|sb| sb.try_get(col as isize, row as isize)) else {
                     return true;
                 };
                 fine += stats.me_dist[ME_DIST_8X8] as f32;

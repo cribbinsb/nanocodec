@@ -342,7 +342,13 @@ param_group! {
             "1 chooses flat or the full --temporal-layers pattern per mini-GOP from camera and scene motion (switching at T0 frames); 0 keeps the configured structure",
         adaptive_max_camera_motion: 2.0, [0.0, 64.0],
             "adaptive: largest camera motion (luma samples/frame) still layered: higher layers more moving-camera content",
-        adaptive_max_compensable: 0.68, [0.0, 1.0],
+        // 0.40 in the unit of `Scene::compensable_share` (one quarter-level
+        // vector a superblock, source against source): the value that keeps
+        // the 29 `layergate_fit` clips on the side 0.68 kept them on in the
+        // old unit (64 full-pel 8x8 matches a superblock): the clips at or
+        // under 0.68 read at most 0.37, those above at least 0.41
+        // (docs/handoff/static-detect.md "The compensable limits").
+        adaptive_max_compensable: 0.40, [0.0, 1.0],
             "adaptive: largest compensable share of the frame difference still layered: higher layers more scene motion",
         adaptive_enter_ratio: 0.9, [0.5, 1.0],
             "adaptive: switch from flat to layered only below this fraction of both limits: lower switches less often (hysteresis)",
@@ -362,8 +368,10 @@ param_group! {
             "adaptive: largest camera jitter (change in camera motion between distance-1 frames two apart, luma samples/frame, running average) of a layered mini-GOP (64 = no gate): lower keeps more shaking cameras flat",
         // Noisy-still gate (layer-gate re-fit, 2026-11-11): a still scene
         // whose frame difference is large uncompensable temporal noise
-        // (`static_otw_homes390`) loses with layering in every gated preset.
-        adaptive_max_noise_residual: 64.0, [0.0, 64.0],
+        // (`static_otw_homes390`, residual 2.1-2.2) loses with layering in
+        // every gated preset, the quieter `fit_static_otw399` (1.3) gains:
+        // one engine rule for every codec that layers adaptively.
+        adaptive_max_noise_residual: 1.8, [0.0, 64.0],
             "adaptive: largest motion-compensated residual (distance-1 best-match SAD per luma sample, running average) of a layered mini-GOP whose compensable share is below `adaptive_noise_compensable` (64 = no gate): lower keeps more noisy still scenes flat",
         // Inheritance gate (unified structure stage 3, 2026-11-15,
         // `inheritance.rs`): layering pays only where the frames between
@@ -371,7 +379,11 @@ param_group! {
         // 0.16 forced L1T3 won on 13 of 18 clips, at or above on 3 of 13.
         adaptive_max_inheritance_loss: 4.0, [0.0, 4.0],
             "adaptive: largest inheritance loss (luma dB the other frames of a mini-GOP lose against its high-quality frame per QP unit coarser, running average) of a layered mini-GOP (4 = no gate): lower keeps more scenes whose frames do not inherit (noise) flat; unmeasured scenes stay flat",
-        adaptive_noise_compensable: 0.2, [0.0, 1.0],
+        // 0.03 in the unit of `Scene::compensable_share`: still scenes read
+        // 0.00-0.01 there whatever their noise, and the least moving clip the
+        // old limit (0.2) left out of the gate (`fit_bodycam_arrest_b`) 0.04
+        // (docs/handoff/static-detect.md "The compensable limits").
+        adaptive_noise_compensable: 0.03, [0.0, 1.0],
             "adaptive: compensable share (running average) below which `adaptive_max_noise_residual` applies: higher treats more moving content as noisy still",
         // A parameter so that presets can turn layering on; the stream
         // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
@@ -423,11 +435,7 @@ param_group! {
     /// picture is not coded and takes no place in the stream.
     pub struct HoldParams ("hold") {
         enable: 1.0, [0.0, 1.0],
-            "1 holds the last picture instead of coding a frame that would not change it (nothing is sent; rate control, layers, key period and analysis skip it); 0 codes every input frame",
-        change: 0.5, [0.0, 4.0],
-            "largest SAD of any 8x8 luma block against the last coded frame's source, as a fraction of the current quantizer step, at which a frame is held (flat chains): at 0.5 no transform coefficient of the change reaches half a step; 0 holds exact repeats only",
-        max_mean_abs: 1.0, [0.0, 16.0],
-            "largest mean absolute change per sample of any 8x8 luma block at which a frame is held, whatever the quantizer: a coarse step must not hide real motion; 1 keeps holds to exact and near-exact (recompressed) repeats",
+            "1 holds the last picture instead of coding a frame that repeats the last coded one exactly (nothing is sent; rate control, layers, key period and analysis skip it); 0 codes every input frame",
         recur_frames: 8.0, [0.0, 64.0],
             "a repeat is held only if another repeat came at most this many input frames before it (a repeat source); an isolated repeat (a duplicated first frame, one stall) is coded: it costs a near-empty frame, while holding it shifts rate control (held-out AV1 `J_real` -0.6..-6.3% when coded); 0 holds no frame",
         refine_octaves: 1.0, [0.0, 8.0],

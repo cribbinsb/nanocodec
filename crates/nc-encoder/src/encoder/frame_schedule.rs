@@ -3,7 +3,6 @@
 //! references, and the motion signals the temporal structure adapts to.
 
 use super::Encoder;
-use super::recon_analysis::scene_residual;
 use super::{FrameDecision, FrameSchedule, FrameStart};
 use crate::backend::{CodecBackend, FrameType};
 use crate::layer::LayerPosition;
@@ -11,7 +10,8 @@ use crate::ltr::LtrAction;
 use crate::qp_cadence::{CadenceRole, MotionHint};
 use crate::scene::FrameCosts;
 use crate::structure::{FrameReferences, MotionSignal};
-use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis};
+use nc_analysis::global::GlobalMotion;
+use nc_analysis::{Analyzer, FrameAnalysis, Scene};
 
 impl<B: CodecBackend> Encoder<B> {
     /// The structure planned before analysis: the scheduled type, the
@@ -49,8 +49,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         start: &FrameStart,
         schedule: &FrameSchedule,
-        analyzer: Option<&mut Analyzer>,
-        raw_direct: Option<nc_common::RawFrame<'_>>,
+        analyzer: Option<&Analyzer>,
     ) -> FrameDecision {
         let (index, time, held) = (start.index, start.time, start.held);
         let FrameSchedule {
@@ -61,9 +60,8 @@ impl<B: CodecBackend> Encoder<B> {
             planned,
         } = *schedule;
         // A scene cut turns a scheduled inter frame into a key frame, which
-        // refreshes every reference slot (the analyzer's sources too).
-        let cut = scheduled == FrameType::Inter
-            && self.is_scene_cut(index, &planned, analyzer.as_deref());
+        // refreshes every reference slot.
+        let cut = scheduled == FrameType::Inter && self.is_scene_cut(index, &planned, analyzer);
         let frame_type = if cut { FrameType::Key } else { scheduled };
         if frame_type == FrameType::Key {
             self.layer.last_key_index = index;
@@ -84,20 +82,18 @@ impl<B: CodecBackend> Encoder<B> {
         let ltr_action = if key { LtrAction::None } else { ltr_action };
         let references = self.with_ltr(ltr_action, index, references);
         // The motion was measured against the planned reference.
-        if let Some(a) = analyzer.as_deref().and_then(Analyzer::analysis)
-            && let Some(hint) = a
-                .motion
-                .as_ref()
-                .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
+        if let Some(a) = analyzer.and_then(Analyzer::analysis)
+            // Scene: how does the picture move, and how much of it is static?
+            && let Some(hint) =
+                cadence_motion_hint(a.scene(), planned.reference.distance, self.layer.width)
         {
             self.moving_camera
-                .observe(hint.camera_motion, f64::from(a.pre.static_fraction));
+                .observe(hint.camera_motion, f64::from(a.scene().static_share()));
         }
         if let Some(second) = self.layer.second.as_mut() {
             second.camera_moving(self.moving_camera.moving());
         }
         let depth = analyzer
-            .as_deref()
             .and_then(Analyzer::analysis)
             .map(|a| self.cadence_depth(a, &references));
         let references = self.with_second(index, references, (key, depth));
@@ -112,18 +108,6 @@ impl<B: CodecBackend> Encoder<B> {
             second.coded(index, &references);
         }
         let referenced = self.feedback.coded(index, (key, recovery), &references);
-        if let (true, Some(a)) = (cut, analyzer) {
-            // A frame read in place whose input the analyzer did not keep
-            // (planned as disposable) becomes a reference searched against:
-            // copy it now. Against the reconstruction nothing is searched.
-            if let Some(frame) = raw_direct
-                && a.reference_source() == nc_analysis::ReferenceSource::Source
-                && !a.retains_input(schedule.planned.link())
-            {
-                crate::input::write_raw(&self.dsp, &frame, a.current_frame_mut());
-            }
-            a.refresh_current(references.refresh);
-        }
         FrameDecision {
             frame_type,
             key,
@@ -141,16 +125,10 @@ impl<B: CodecBackend> Encoder<B> {
         analysis: Option<&FrameAnalysis>,
         planned: &FrameReferences,
     ) {
-        if let Some(analysis) = analysis
-            && let Some(motion) = &analysis.motion
+        if let Some(signal) =
+            analysis.and_then(|a| motion_signal(a, planned.reference.distance, self.layer.width))
         {
-            let distance = planned.reference.distance;
-            self.structure.observe(motion_signal(
-                motion,
-                Some(analysis),
-                distance,
-                self.layer.width,
-            ));
+            self.structure.observe(signal);
         }
     }
 
@@ -314,8 +292,7 @@ impl<B: CodecBackend> Encoder<B> {
 
 /// The camera's displacement against the frame's reference (luma samples):
 /// the global motion fit's translation plus its zoom at the picture edge.
-pub(super) fn camera_displacement(motion: &MotionAnalysis, width: usize) -> f32 {
-    let global = &motion.global;
+pub(super) fn camera_displacement(global: GlobalMotion, width: usize) -> f32 {
     global.tx.hypot(global.ty) + global.zoom.abs() * width as f32 / 2.0
 }
 
@@ -326,33 +303,37 @@ pub(super) fn camera_displacement(motion: &MotionAnalysis, width: usize) -> f32 
 /// and the motion-compensated residual, and from the frame's analysis (`frame`, when there is one) the
 /// still-block fraction and whether the input repeats the previous one.
 pub(super) fn motion_signal(
-    motion: &MotionAnalysis,
-    frame: Option<&FrameAnalysis>,
+    frame: &FrameAnalysis,
     distance: u32,
     width: usize,
-) -> MotionSignal {
+) -> Option<MotionSignal> {
     let adjacent = distance == 1;
-    MotionSignal {
-        camera_motion: camera_displacement(motion, width) / distance.max(1) as f32,
-        compensable: adjacent.then(|| motion.compensable_share()),
-        still_fraction: frame.map_or(0.0, |f| f.still.fraction),
-        repeat: frame.and_then(|f| f.repeat),
-        static_fraction: frame.filter(|_| adjacent).map(|f| f.pre.static_fraction),
-        residual: adjacent.then(|| scene_residual(motion, frame)),
-    }
+    // Scene: how did the camera and the picture move, and how much of the
+    // picture is static, still, or noise that no motion removes?
+    let scene = frame.scene();
+    let camera = scene.camera_motion()?;
+    Some(MotionSignal {
+        camera_motion: camera_displacement(camera, width) / distance.max(1) as f32,
+        compensable: scene.compensable_share().filter(|_| adjacent),
+        still_fraction: scene.still().map_or(0.0, |still| still.fraction),
+        repeat: frame.repeat,
+        static_fraction: adjacent.then(|| scene.static_share()),
+        residual: scene.noisy_still_residual().filter(|_| adjacent),
+    })
 }
 
 /// The motion the QP cadence's motion gate reads, when the frame was
 /// analysed against its immediate predecessor (the compensable share is
 /// not comparable over longer distances).
 pub(super) fn cadence_motion_hint(
-    motion: &MotionAnalysis,
+    scene: Scene<'_>,
     distance: u32,
     width: usize,
 ) -> Option<MotionHint> {
-    let signal = motion_signal(motion, None, distance, width);
-    signal.compensable.map(|compensable| MotionHint {
-        camera_motion: f64::from(signal.camera_motion),
+    let camera = scene.camera_motion()?;
+    let compensable = scene.compensable_share().filter(|_| distance == 1)?;
+    Some(MotionHint {
+        camera_motion: f64::from(camera_displacement(camera, width) / distance.max(1) as f32),
         compensable: f64::from(compensable),
     })
 }

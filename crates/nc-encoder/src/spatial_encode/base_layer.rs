@@ -6,6 +6,7 @@ use crate::backend::CodecBackend;
 use crate::encoder::Encoder;
 use crate::encoder::frame_schedule::motion_signal;
 use crate::encoder::picture_coding::bit_count;
+use crate::encoder::recon_analysis::slot_pictures;
 use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};
@@ -56,7 +57,8 @@ impl<B: CodecBackend> Encoder<B> {
         let mut s0_analyzer = self.layer.analyzer.take();
         if let Some(a) = s0_analyzer.as_mut() {
             self.apply_search_role(a, base_coded_idx, &planned_base, scheduled_key);
-            a.analyze_written_timed(planned_base.link(), &mut NoTimer);
+            let refs = slot_pictures(self.layer.references.as_ref());
+            a.analyze_written_against(planned_base.link(), &refs, &mut NoTimer);
         }
         let cut = !scheduled_key
             && self.is_scene_cut(base_coded_idx, &planned_base, s0_analyzer.as_ref());
@@ -72,18 +74,10 @@ impl<B: CodecBackend> Encoder<B> {
             // layer (`key_clock.rs`); spatial units count frames, untimed.
             self.key_clock.restart(tu_index, None);
         }
-        if let (true, Some(a)) = (cut, s0_analyzer.as_mut()) {
-            a.refresh_current(nc_analysis::link::SlotMask::ALL);
-        }
         if let Some(analysis) = s0_analyzer.as_ref().and_then(Analyzer::analysis)
-            && let Some(motion) = &analysis.motion
+            && let Some(sig) =
+                motion_signal(analysis, planned_base.reference.distance, self.layer.width)
         {
-            let sig = motion_signal(
-                motion,
-                Some(analysis),
-                planned_base.reference.distance,
-                self.layer.width,
-            );
             self.spatial
                 .as_mut()
                 .expect("spatial mode")
@@ -151,7 +145,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         reset: bool,
         layer_plan: &mut SpatialLayerPlan,
-        mut analyzer: Option<&mut Analyzer>,
+        analyzer: Option<&Analyzer>,
     ) {
         let index = layer_plan.layer_frame_index;
         if reset {
@@ -165,7 +159,6 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return;
         }
-        let prev_refresh = layer_plan.references.refresh;
         let refs = if reset {
             self.layer
                 .second
@@ -173,7 +166,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .expect("planned second")
                 .reset(index, layer_plan.references)
         } else {
-            let analysis = analyzer.as_deref().and_then(Analyzer::analysis);
+            let analysis = analyzer.and_then(Analyzer::analysis);
             let depth = analysis.map(|a| self.cadence_depth(a, &layer_plan.references));
             let references = self.with_second(index, layer_plan.references, (false, depth));
             if let Some(second) = self.layer.second.as_mut() {
@@ -181,11 +174,6 @@ impl<B: CodecBackend> Encoder<B> {
             }
             references
         };
-        if refs.refresh != prev_refresh
-            && let Some(a) = analyzer.as_mut()
-        {
-            a.refresh_current(refs.refresh);
-        }
         self.spatial
             .as_mut()
             .expect("spatial mode")
@@ -197,7 +185,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn encode_s0_layer(
         &mut self,
         tu_plan: &mut TemporalUnitPlan,
-        mut s0_analyzer: Option<Analyzer>,
+        s0_analyzer: Option<Analyzer>,
         mut s0_recon_buf: Picture,
         full_lookahead: Option<&Picture>,
         interval: Option<f64>,
@@ -208,7 +196,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.apply_planned_spatial_second(
             tu_plan.key_unit,
             &mut tu_plan.base,
-            s0_analyzer.as_mut(),
+            s0_analyzer.as_ref(),
         );
         {
             let spatial = self.spatial.as_mut().expect("spatial mode");

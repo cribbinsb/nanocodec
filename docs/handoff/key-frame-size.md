@@ -1027,6 +1027,8 @@ bits at equal J (was 3.6 %). AV1 is 1.15x the key CPU.
 
 ### Key policy against the references (2026-12-02)
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 Brief (external diagnosis, to test): our keys are no less efficient than SVT-AV1 / x265 / libvpx
 at equal quantizer; the gap is rate-control policy. Levers: a first-key cap of 7-9 with
 `rate.first_key_refine_cap_ref` 12; a tighter AV1 periodic cap; less `key_quality_match` /

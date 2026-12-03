@@ -48,7 +48,7 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         self.backend.commit_frame();
         if let Some(control) = self.in_frame.as_mut() {
             control.commit();
@@ -193,8 +193,9 @@ impl<B: CodecBackend> Encoder<B> {
                 sample_step: self.quantizer_steps
                     [(quantizer as usize).min(self.quantizer_steps.len() - 1)]
                     * self.backend.rate_model().sample_step_scale,
-                pre: analysis.map(|a| &a.pre),
-                still: analysis.map(|a| &a.still),
+                pre: analysis.map(FrameAnalysis::pre),
+                // Scene: which blocks have been still for several frames?
+                still: analysis.and_then(|a| a.scene().still()),
             };
             let size = (self.layer.width, self.layer.height);
             term.observe(&self.dsp, (coded_source, recon), size, coded);
@@ -283,7 +284,11 @@ pub(super) fn coded_frame(
 ///
 /// [`SbStats::one_position_gate`]: nc_analysis::motion::SbStats::one_position_gate
 pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut FrameEvidence) {
-    for stats in motion.sb.cells() {
+    // Residual: each superblock's search path and gate evidence.
+    let Some(sb) = motion.residual().superblocks() else {
+        return;
+    };
+    for stats in sb.cells() {
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
             continue;
         }

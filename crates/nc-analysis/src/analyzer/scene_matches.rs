@@ -6,6 +6,7 @@ use nc_common::{PlaneIndex, SourceFetch};
 
 use super::{Analyzer, MotionAnalysis, Stage, StageTimer, timed};
 use crate::preanalysis::PreAnalysis;
+use crate::pyramid::Pyramid;
 use crate::source_match::{self, SceneMatching, SourceLevels};
 
 impl Analyzer {
@@ -14,8 +15,7 @@ impl Analyzer {
     /// [`MotionAnalysis::scene_blocks`] reads against the reconstruction.
     /// Off by default and set frame by frame: the match is a pass over
     /// every block with a vector, paid only on a frame whose analysis
-    /// a per-block reader of the scene's motion will read. Ignored against
-    /// the source, whose field is the scene's own.
+    /// a per-block reader of the scene's motion will read.
     pub fn set_scene_matches(&mut self, measure: bool) {
         self.scene_matches = if measure {
             SceneMatching::Measured
@@ -25,8 +25,7 @@ impl Analyzer {
     }
 
     /// Fill the [`MotionAnalysis::scene_matches`] of `motion`, frame
-    /// `index` searched against `slot`, when asked for and the slot keeps
-    /// the half level of its frame's source. The input's luma comes from `fetch`
+    /// `index` searched against `slot`, when asked for. The input's luma comes from `fetch`
     /// (the caller's frame, read in place) or the analyzer's own buffer.
     pub(super) fn measure_scene_matches(
         &mut self,
@@ -37,8 +36,7 @@ impl Analyzer {
         timer: &mut impl StageTimer,
     ) {
         let asked = self.scene_matches == SceneMatching::Measured;
-        let reference = self.recon.as_ref().filter(|_| asked);
-        let reference = reference.and_then(|recon| recon.source_half_of(slot));
+        let reference = self.levels.of(slot).filter(|_| asked).map(Pyramid::half);
         let (Some(motion), Some(reference)) = (motion, reference) else {
             return;
         };
@@ -55,7 +53,6 @@ impl Analyzer {
         let levels = SourceLevels {
             luma,
             reference: reference.view(),
-            downsample: frame.pyramid.downsample(),
         };
         let scratch = (&self.dsp, &mut self.phase_levels);
         motion.scene_matches = timed(timer, Stage::Motion, || {

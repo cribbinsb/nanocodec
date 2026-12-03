@@ -23,29 +23,18 @@
 //! input is compared with the last coded frame's source (not the previous
 //! input, so slow change cannot creep through a run of holds), per 8x8 luma
 //! block, from the frame's pre-analysis, which its analysis reuses: the
-//! test adds no pass over the picture.
-//!
-//! - When the frame's reference is the last coded frame (a flat chain), each
-//!   block's SAD against it must be at most `hold.change` × the current
-//!   inter step: the change's energy is at most its SAD, so no transform
-//!   coefficient of it reaches half a step (0.5) and none would be coded.
-//!   It must also be at most `hold.max_mean_abs` per sample (1): that bound
-//!   holds however coarse the step, since motion compensation fixes a small
-//!   displacement cheaply (a sample-energy bound of half a step held
-//!   `static_london_bus` frames with small moving details at H.264 QP 51:
-//!   `J_real` +4.7%). So exact and near-exact repeats are held.
-//! - Otherwise (a layered frame predicted from further back, or analysis
-//!   matched against the reconstruction, whose SADs also hold the coding
-//!   error) only an exact repeat is held: every block's sum and spread
-//!   equal the last coded frame's, a test that costs nothing and rejects
-//!   almost every changed frame, and the marks of its marked luma rows (a
-//!   64-bit hash of the samples of one 8-line block row in four,
-//!   `nc_analysis::row_marks`) equal that frame's too, since the statistics
-//!   alone keep any permutation within a block (an alternating pattern
-//!   swapped every frame was held as a still picture: AV1 Medium, review
-//!   2026-12-02). No pixels of an input are kept for it (owner,
-//!   2026-12-02): a block-preserving change confined to the rows between
-//!   marked rows is not seen, which real content does not do.
+//! test adds no pass over the picture. Only an exact repeat is held (the
+//! analysis' SADs are measured against the reconstruction and hold its
+//! coding error, so they do not say whether the source changed): every
+//! block's sum and spread equal the last coded frame's, a test that costs
+//! nothing and rejects almost every changed frame, and the marks of its
+//! marked luma rows (a 64-bit hash of the samples of one 8-line block row
+//! in four, `nc_analysis::row_marks`) equal that frame's too, since the
+//! statistics alone keep any permutation within a block (an alternating
+//! pattern swapped every frame was held as a still picture: AV1 Medium,
+//! review 2026-12-02). No pixels of an input are kept for it (owner,
+//! 2026-12-02): a block-preserving change confined to the rows between
+//! marked rows is not seen, which real content does not do.
 //!
 //! A frame is held whole or not at all.
 //!
@@ -110,8 +99,6 @@ use nc_analysis::preanalysis::PreAnalysis;
 use crate::config::{EncoderConfig, TimingSignal};
 use crate::params::HoldParams;
 
-/// Samples of a pre-analysis block (8x8).
-const BLOCK_SAMPLES: f64 = 64.;
 /// Share of an inter budget under which a refinement frame counts as having
 /// nothing left to refine (module doc, "Spare-budget refinement"): a still
 /// frame coded at the level it was already refined to is little more than
@@ -147,10 +134,6 @@ pub fn signalled_timing(config: &EncoderConfig) -> TimingSignal {
 /// the last repeat.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameHold {
-    /// Largest block SAD, as a fraction of the quantizer step.
-    change: f64,
-    /// Largest block SAD, whatever the step.
-    max_block_sad: f64,
     /// Largest ratio of the last key or high-quality frame's step to the
     /// current one.
     coarser_ratio: f64,
@@ -192,8 +175,6 @@ impl FrameHold {
     pub fn new(config: &EncoderConfig) -> Option<Self> {
         let params = HoldParams::from_overrides(&config.params);
         holds_frames(config).then(|| Self {
-            change: f64::from(params.change),
-            max_block_sad: f64::from(params.max_mean_abs) * BLOCK_SAMPLES,
             coarser_ratio: f64::from(params.refine_octaves).exp2(),
             // The range [0, 64] makes the cast exact.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -265,19 +246,13 @@ impl FrameHold {
     }
 
     /// Whether the frame with pre-analysis `next` repeats the last coded
-    /// frame: showing that frame instead would not change the picture.
-    /// `last` is the last coded frame's pre-analysis and whether `next`'s
-    /// was measured against that frame (`referenced`); `steps` the current
-    /// inter level's quantizer step and the last key or high-quality
-    /// frame's (sample units).
-    pub fn repeats(
-        &self,
-        next: &PreAnalysis,
-        last: (&PreAnalysis, bool),
-        steps: (f64, f64),
-    ) -> bool {
+    /// frame, whose pre-analysis is `last`: showing that frame instead
+    /// would not change the picture. `steps` are the current inter level's
+    /// quantizer step and the last key or high-quality frame's (sample
+    /// units).
+    pub fn repeats(&self, next: &PreAnalysis, last: &PreAnalysis, steps: (f64, f64)) -> bool {
         let rows = 0..next.blocks.rows();
-        self.may_repeat(steps) && self.rows_repeat(next, last, steps.0, rows)
+        self.may_repeat(steps) && Self::rows_repeat(next, last, rows)
     }
 
     /// [`Self::repeats`]' test of the quantizer steps alone: a last frame
@@ -288,44 +263,26 @@ impl FrameHold {
     }
 
     /// [`Self::repeats`]' block test over block rows `rows` of `next`
-    /// against the last coded frame's pre-analysis: its SADs where they
-    /// were measured against that frame (`referenced`), else equal block
-    /// statistics and equal row marks (module doc, "Decision"). Frame hold
-    /// reads the pre-analysis as it is measured and stops at the first
-    /// changed block (`Analyzer::pre_analyze_next_while`).
-    pub fn rows_repeat(
-        &self,
-        next: &PreAnalysis,
-        (last, referenced): (&PreAnalysis, bool),
-        step: f64,
-        rows: Range<usize>,
-    ) -> bool {
-        // Every block, never the frame-level row sample
-        // (`PreAnalysis::sample`): a held frame shows the last picture, so
-        // motion in an unsampled row would freeze on screen.
+    /// against the last coded frame's pre-analysis: equal block statistics
+    /// and equal row marks (module doc, "Decision"). Frame hold reads the
+    /// pre-analysis as it is measured and stops at the first changed block
+    /// (`Analyzer::pre_analyze_next_while`).
+    pub fn rows_repeat(next: &PreAnalysis, last: &PreAnalysis, rows: Range<usize>) -> bool {
         let cols = next.blocks.cols();
         let span = rows.start * cols..rows.end * cols;
-        let blocks = &next.blocks.cells()[span.clone()];
-        if referenced {
-            let limit = (self.change * step).min(self.max_block_sad);
-            blocks
+        // A picture of another shape repeats nothing, even one of the same
+        // area.
+        let shape = |pre: &PreAnalysis| (pre.blocks.cols(), pre.blocks.rows());
+        shape(last) == shape(next)
+            && next.blocks.cells()[span.clone()]
                 .iter()
-                .all(|b| b.sad_prev().is_some_and(|sad| f64::from(sad) <= limit))
-        } else {
-            // A picture of another shape repeats nothing, even one of the
-            // same area.
-            let shape = |pre: &PreAnalysis| (pre.blocks.cols(), pre.blocks.rows());
-            shape(last) == shape(next)
-                && blocks
-                    .iter()
-                    .zip(&last.blocks.cells()[span])
-                    .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
-                && next
-                    .row_marks
-                    .as_ref()
-                    .zip(last.row_marks.as_ref())
-                    .is_some_and(|(ours, theirs)| ours.equal_over(theirs, rows))
-        }
+                .zip(&last.blocks.cells()[span])
+                .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
+            && next
+                .row_marks
+                .as_ref()
+                .zip(last.row_marks.as_ref())
+                .is_some_and(|(ours, theirs)| ours.equal_over(theirs, rows))
     }
 }
 
@@ -367,15 +324,7 @@ mod tests {
             .iter()
             .map(|&(sad, sum)| BlockStats::new(sum, 0, Some(sad), false))
             .collect();
-        PreAnalysis {
-            row_marks: None,
-            scene_sads: None,
-            scene_scale: None,
-            macroblock_energy: Grid::filled(0, 0, 0),
-            blocks: Grid::from_cells(blocks.len(), 1, cells),
-            static_fraction: 0.,
-            sample: nc_analysis::RowSample::ALL,
-        }
+        PreAnalysis::from_blocks(Grid::from_cells(blocks.len(), 1, cells), 0.)
     }
 
     #[test]
@@ -400,27 +349,14 @@ mod tests {
     }
 
     #[test]
-    fn a_change_below_half_a_step_and_one_per_sample_holds() {
-        let last = pre(&[(0, 100), (0, 200)]);
-        let against =
-            |next: &PreAnalysis, step: f64| policy().repeats(next, (&last, true), (step, step));
-        assert!(against(&pre(&[(0, 100), (0, 200)]), 16.));
-        assert!(against(&pre(&[(0, 100), (8, 200)]), 16.));
-        assert!(!against(&pre(&[(0, 100), (9, 200)]), 16.));
-        // However coarse the step, no more than 1 per sample.
-        assert!(against(&pre(&[(64, 100), (0, 200)]), 1000.));
-        assert!(!against(&pre(&[(65, 100), (0, 200)]), 1000.));
-    }
-
-    #[test]
-    fn against_another_reference_only_exact_repeats_hold() {
+    fn only_exact_repeats_hold() {
         let marked = |blocks: &[(u16, u16)], mark: Option<u64>| {
             let mut pre = pre(blocks);
             pre.row_marks = mark.map(|mark| RowMarks::new(vec![mark]));
             pre
         };
         let last = marked(&[(0, 100), (0, 200)], Some(7));
-        let other = |next: &PreAnalysis| policy().repeats(next, (&last, false), (16., 16.));
+        let other = |next: &PreAnalysis| policy().repeats(next, &last, (16., 16.));
         assert!(other(&marked(&[(500, 100), (500, 200)], Some(7))));
         assert!(!other(&marked(&[(0, 100), (0, 201)], Some(7))));
         // Equal statistics with different samples (a permutation within
@@ -497,8 +433,9 @@ mod tests {
 
     #[test]
     fn a_much_coarser_last_frame_is_coded_to_be_refined() {
-        let same = pre(&[(0, 100)]);
-        assert!(policy().repeats(&same, (&same, true), (10., 20.)));
-        assert!(!policy().repeats(&same, (&same, true), (10., 20.5)));
+        let mut same = pre(&[(0, 100)]);
+        same.row_marks = Some(RowMarks::new(vec![7]));
+        assert!(policy().repeats(&same, &same, (10., 20.)));
+        assert!(!policy().repeats(&same, &same, (10., 20.5)));
     }
 }

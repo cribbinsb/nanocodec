@@ -20,9 +20,10 @@
 use crate::static_test::{LowFrequencies, ZeroSads};
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
+use nc_analysis::motion::MotionBlock;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_analysis::{FrameAnalysis, MotionAnalysis};
+use nc_analysis::{Grid, MotionAnalysis, Residual, ResidualSad, Scene};
 use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
@@ -104,10 +105,6 @@ pub struct LabelConfig {
     /// it covers ([`LeafLabel::static_trial`]); the stream stays the
     /// preset's own.
     pub static_trials: bool,
-    /// Record every 8x8 analysis block's change against its reference's
-    /// source at the half level ([`FrameLabels::cells`]); the stream stays
-    /// the preset's own.
-    pub scene_cells: bool,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -172,31 +169,6 @@ pub struct FrameContext {
     /// (share of the buffer), the frame's bit budget, the level quantizer
     /// and the cadence offset of its plan.
     pub rate: [f32; 4],
-    /// With [`LabelConfig::scene_cells`]: the static limit of a luma 8x8
-    /// SAD the frame's source noise gives, and the inputs between the frame
-    /// and its reference (both 0 where nothing was measured).
-    pub scene: [u32; 2],
-}
-
-/// One 8x8 analysis block's change against its reference, for fitting a
-/// static rule on the half level offline ([`LabelConfig::scene_cells`]).
-#[derive(Debug, Clone, Copy)]
-pub struct SceneCellLabel {
-    /// The block's column and row on the analysis grid.
-    pub position: [u16; 2],
-    /// Its 4x4 at the half level against the reference's source there: the
-    /// SAD, and the SADs of its four 2x2 quarters.
-    pub level_sad: u16,
-    /// See `level_sad`.
-    pub level_quarters: [u16; 4],
-    /// Pre-analysis' zero-vector luma SAD against the frame analysis
-    /// matched (the reference's source, or its reconstruction with
-    /// `analysis.recon_reference`).
-    pub sad_prev: u16,
-    /// Pre-analysis' static flag (with source analysis: the label).
-    pub is_static: bool,
-    /// The block's sum of squared deviations.
-    pub sum_sq_dev: u32,
 }
 
 /// Cheap statistics of a superblock, known before it is coded.
@@ -507,8 +479,6 @@ pub struct FrameLabels {
     pub nodes: Vec<NodeLabel>,
     /// Its final coded leaves, in coding order.
     pub leaves: Vec<LeafLabel>,
-    /// Its analysis blocks' scene changes ([`LabelConfig::scene_cells`]).
-    pub cells: Vec<SceneCellLabel>,
 }
 
 impl FrameLabels {
@@ -518,7 +488,6 @@ impl FrameLabels {
             superblocks: Vec::new(),
             nodes: Vec::new(),
             leaves: Vec::new(),
-            cells: Vec::new(),
         }
     }
 }
@@ -538,7 +507,6 @@ impl Default for FrameContext {
             min_block_log2: 0,
             key_distance: 0,
             rate: [f32::NAN; 4],
-            scene: [0; 2],
         }
     }
 }
@@ -555,9 +523,6 @@ pub(crate) struct Labeller {
     pub open: Vec<u32>,
     /// The next frame's noise estimate (set before its coding).
     pub noise_sigma: f32,
-    /// The next frame's scene cells and [`FrameContext::scene`] (set before
-    /// its coding; every coding of the frame records the same).
-    pub scene: (Vec<SceneCellLabel>, [u32; 2]),
     /// Work done so far, a deterministic cost counter: luma samples of every
     /// leaf decided and coded (`Encoder::code_leaf`). Its weights against
     /// cycles are fitted once on a quiet machine.
@@ -582,7 +547,6 @@ impl Labeller {
             done: Vec::new(),
             open: Vec::new(),
             noise_sigma: 0.0,
-            scene: (Vec::new(), [0; 2]),
             work: 0,
             in_tool_trial: false,
             depths: DepthContext::default(),
@@ -604,7 +568,6 @@ impl Labeller {
     /// The frame's kept coding is final.
     pub fn finish_frame(&mut self) {
         let context = self.current.context;
-        self.current.cells = std::mem::take(&mut self.scene.0);
         self.done.push(std::mem::replace(
             &mut self.current,
             FrameLabels::new(context),
@@ -820,8 +783,10 @@ pub(crate) fn superblock_record(
         .filter(|_| sb.width() == nc_analysis::motion::SB)
         .and_then(|motion| {
             let side = nc_analysis::motion::SB;
+            // Residual: how did the search treat this superblock?
             motion
-                .sb
+                .residual()
+                .superblocks()?
                 .try_get((sb.x / side) as isize, (sb.y / side) as isize)
         });
     SuperblockLabel {
@@ -849,31 +814,6 @@ pub(crate) fn superblock_record(
 }
 
 /// The cell statistics of superblock `sb` (`SuperblockLabel::cell_stats`).
-/// The scene cells of an analysed frame ([`FrameLabels::cells`]) and its
-/// [`FrameContext::scene`]: empty and zero where the analysis measured no
-/// probe (a key, a frame without levels).
-pub(crate) fn scene_cells(analysis: Option<&FrameAnalysis>) -> (Vec<SceneCellLabel>, [u32; 2]) {
-    let Some((probe, pre)) = analysis.and_then(|a| Some((a.scene_probe.as_ref()?, &a.pre))) else {
-        return (Vec::new(), [0; 2]);
-    };
-    let cols = pre.blocks.cols().max(1);
-    let cells = probe
-        .cells
-        .iter()
-        .zip(pre.blocks.cells())
-        .enumerate()
-        .map(|(index, (cell, block))| SceneCellLabel {
-            position: [(index % cols) as u16, (index / cols) as u16],
-            level_sad: cell.level_sad,
-            level_quarters: cell.quarters,
-            sad_prev: block.sad_prev().unwrap_or(u16::MAX),
-            is_static: block.is_static(),
-            sum_sq_dev: block.sum_sq_dev,
-        })
-        .collect();
-    (cells, [probe.block_limit, probe.reference_distance])
-}
-
 fn cell_grid(inputs: &FeatureInputs<'_>, sb: &Block) -> Box<CellGrid> {
     let mut grid = Box::new([[[0u16; CELL_FEATURES]; MOTION_GRID]; MOTION_GRID]);
     let side = sb.width();
@@ -1011,8 +951,10 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
             {
                 total += 1;
                 variances.push(b.sum_sq_dev as f32 / samples);
-                statics += usize::from(b.is_static());
-                zero_sad += f32::from(b.sad_prev().unwrap_or(0)) / samples;
+                // Scene: is the block static (label dump)?
+                statics += usize::from(Scene::block_is_static(b));
+                // Residual: the block's zero-vector SAD (label dump).
+                zero_sad += Residual::zero_sad_of(b).map_or(0, ResidualSad::luma) as f32 / samples;
             }
             if let Some(still) = inputs.still
                 && let Some(&s) = still.blocks.try_get(col as isize, row as isize)
@@ -1020,8 +962,9 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
                 stills += usize::from(s);
                 runs += f32::from(*still.runs.get(col, row));
             }
-            if let Some(motion) = inputs.motion
-                && let Some(m) = motion.fine.try_get(col as isize, row as isize)
+            // Residual: the block's best vector and match SAD (label dump).
+            if let Some(fine) = inputs.motion.and_then(|m| m.residual().fine())
+                && let Some(m) = fine.try_get(col as isize, row as isize)
             {
                 best_sad += m.sad as f32 / samples;
                 mvx.push(f32::from(m.mv.x));
@@ -1052,15 +995,16 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
         f.motion = [x[0], y[0], x[1], y[1]];
         f.best_sad = best_sad / mvx.len() as f32;
     }
-    if let Some(motion) = inputs.motion {
-        pool_motion(motion, (col0, row0, cells), f);
+    // Residual: each block's best vector and match SAD (label dump).
+    if let Some(fine) = inputs.motion.and_then(|m| m.residual().fine()) {
+        pool_motion(fine, (col0, row0, cells), f);
     }
 }
 
 /// The 8x8 motion field over `cells` square cells from (`col0`, `row0`),
 /// averaged down (or repeated up) to the [`MOTION_GRID`] square.
 fn pool_motion(
-    motion: &MotionAnalysis,
+    fine: &Grid<MotionBlock>,
     (col0, row0, cells): (usize, usize, usize),
     f: &mut SuperblockFeatures,
 ) {
@@ -1075,7 +1019,7 @@ fn pool_motion(
             let (mut sad, mut mv, mut n) = (0f32, [0f32; 2], 0f32);
             for r in r0..r0 + per {
                 for c in c0..c0 + per {
-                    if let Some(m) = motion.fine.try_get(c as isize, r as isize) {
+                    if let Some(m) = fine.try_get(c as isize, r as isize) {
                         sad += m.sad as f32 / samples;
                         mv[0] += f32::from(m.mv.x);
                         mv[1] += f32::from(m.mv.y);
@@ -1108,8 +1052,10 @@ pub(crate) fn node_pre(
                 continue;
             };
             n += 1.0;
-            statics += f32::from(u8::from(b.is_static()));
-            zero += f32::from(b.sad_prev().unwrap_or(0)) / samples;
+            // Scene: is the block static (label dump)?
+            statics += f32::from(u8::from(Scene::block_is_static(b)));
+            // Residual: the block's zero-vector SAD (label dump).
+            zero += Residual::zero_sad_of(b).map_or(0, ResidualSad::luma) as f32 / samples;
             let var = b.sum_sq_dev as f32 / samples;
             var_sum += var;
             var_max = var_max.max(var);
@@ -1126,8 +1072,10 @@ pub(crate) fn node_pre(
 
 /// The motion search's aggregated field at `node`'s size ([`NodeLabel::search`]).
 pub(crate) fn node_search(motion: Option<&MotionAnalysis>, node: &Block) -> [f32; 4] {
+    // Residual: the search's match at the node's size (label dump).
     let Some(field) = motion.and_then(|m| {
-        m.aggregated
+        m.residual()
+            .aggregated()?
             .iter()
             .find(|f| f.size == node.width() && node.width() == node.height())
     }) else {

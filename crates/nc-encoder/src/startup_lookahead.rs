@@ -5,12 +5,12 @@
 //!
 //! The caller hands the second frame over early ([`crate::Encoder::look_ahead`])
 //! and still encodes it in turn; the cost is one frame of start-up latency
-//! in the caller and one extra source analysis, once per stream.
+//! in the caller and one extra analysis of the two frames, once per stream.
 //! `rate.startup_lookahead` 0 turns it off in every codec and rate mode: the
 //! first frame is then coded as it arrives, as encoders without lookahead
 //! do (benchmark parity).
 
-use nc_analysis::Analyzer;
+use nc_analysis::{Analyzer, SourceChain};
 use nc_common::Picture;
 use nc_dsp::Dsp;
 
@@ -68,13 +68,20 @@ pub(crate) fn startup_scene_profile(
     first: &Picture,
     next: &Picture,
 ) -> Option<(f64, f32)> {
-    let mut analyzer = Analyzer::new(width, height, Dsp::new()).ok()?;
-    analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
-    analyzer.analyze(first);
-    let analysis = analyzer.analyze(next);
-    let motion = analysis.motion.as_ref()?;
+    // Nothing is coded yet, so `first` stands for its own reconstruction
+    // (`nc_analysis::SourceChain`).
+    let mut chain = SourceChain::new(Analyzer::new(width, height, Dsp::new()).ok()?);
+    chain
+        .analyzer_mut()
+        .set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
+    chain.analyze(first).ok()?;
+    let analysis = chain.analyze(next).ok()?;
+    // Scene: how far does the camera move, and how much of the picture is
+    // static, between the first two frames?
+    let scene = analysis.scene();
+    let camera = scene.camera_motion()?;
     Some((
-        f64::from(motion.global.peak_displacement(width, height)),
-        analysis.pre.static_fraction,
+        f64::from(camera.peak_displacement(width, height)),
+        scene.static_share(),
     ))
 }

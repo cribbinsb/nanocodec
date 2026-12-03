@@ -174,6 +174,8 @@ to confirm). Not adopted; the params stay registered for the preset search.
 
 ## Against the reconstruction at HEVC (2026-12-02, reopened: readers fixed one by one)
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 `analysis.recon_reference=1` is on for AV1 fast and medium only. The owner's ruling
 (2026-12-02): a loss with it on is a defect in a reader, never a reason to stay on source
 analysis. The first diagnosis here ("HEVC leaves 1.2-1.4x AV1's error per step", a
@@ -285,6 +287,8 @@ fixed.)
 
 ### The scene rule, fitted offline, and the fixed costs (branch `work/recon-only`, 2026-12-02 late)
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 Branch `work/recon-only` (worktree `recon-hevc`, on main e4410100f) holds the scene grid, the
 H.264 lead's gates and thresholds (`recon-h264` c22aee187) and what follows.
 
@@ -358,6 +362,8 @@ frame class T0 / T1 / T2 (65 / 38 / 25 M Ir):
   29,500 copy), the second still tracker (+55,000 to +88,000).
 
 ### State of `work/recon-only` at 401484d27 (2026-12-03 00:50): what is in, what the loops say, what is next
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 In, on main e4410100f (NOT landed; check, clippy, analysis 81, encoder 458, CLI integration
 76 tests pass; `preset_identity` against main: 369 of 387 streams identical, the 18 that
@@ -538,6 +544,8 @@ spatial hint); loop recon on with `decision.static_skip_early=2` at H.264 veryfa
 faster (the early test may accept from `PreAnalysis::reference_sad` without reading luma).
 
 ### Rebased state and checks (2026-12-03 02:20)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 `work/recon-main`: f77f1a83b is the squashed mechanism on main aaf8776c0 (the screened and
 checked build); on top, two exact commits to the scene match (phase levels built before the
@@ -722,7 +730,437 @@ drone and chad. Exact trims waiting: `docs/handoff/engine-cpu.md` "Per-frame con
 the scene pass's per-cell finish (13 Ir a cell). Side arm waiting: the early static test
 (`decision.static_skip_early=2`) accepting from the zero-vector residual SAD.
 
+### The bundle in progress (state at 04:50, 2026-12-03; successor: resume here)
+
+**Branches** (none landed; main is untouched):
+
+- `work/recon-main` (worktree `recon-hevc`, the owner of the bundle): f588a85a8 the views
+  (`crates/nc-analysis/src/views.rs`: `Scene`, `Residual`, `SceneSad`, `ResidualSad`,
+  wrapping the current results; `Residual::zero_sad(cell)` and
+  `Residual::search_path(sb_col, sb_row)` are names the skip-test implementer builds on),
+  fbefe87ef the frame scalars from level statistics, 686464a0d `search_path`.
+- `work/recon-readers` (worktree `recon-readers`, a sub-agent): every reader outside
+  nc-analysis onto the views, raw fields private, `tools/ci/check_analysis_readers.py`
+  and the reader table. Running; state unknown until it reports.
+- `work/recon-onepath` (worktree `recon-onepath`, a sub-agent): 6e78a39ff every preset on
+  the one path (pins and defaults of the four parameters gone; workspace tests passed),
+  e39ed5d34 the analyzer on one path (libraries compile, tests do not). Remaining: spatial
+  layers (they still ran source analysis: `construct.rs` switched single-layer streams
+  only), the nc-analysis tests, `RowSample` / `StatRows` / `Downsample` and the four
+  parameters, `ZeroSads::Measured`, then every gate. Its checklist is the auditor's
+  inventory, `~/nanocodec-data/scratch/coordinator/audit-phase1.md`.
+- Merge order at the end: readers and one-path rebased onto `work/recon-main`, squashed to
+  at most three commits (readers on views with the scalars; presets switched; old code
+  deleted), landed within the hour.
+
+**What each level search matches (read, analyzer.rs / frame_motion.rs / motion.rs).** The
+quarter-level HME and the half-level refinement match the input's levels against the
+reference SLOT's levels, which since 174319cec are the coded frame's own input levels
+(source against source); the full-pel window matches the reconstruction. HME stored only
+its vector; its zero-vector SAD and best SAD (quarter level, even rows of the 16x16 block)
+were computed and dropped. It runs only on superblocks no zero-vector gate accepts, and
+not on seeded frames (`hme_from_seed`, spatial enhancement layers).
+
+**The scalars as built (fbefe87ef; no pass, kernel or parameter added).**
+`SbStats::hme_sads` keeps the two quarter-level SADs. `compensable_share` = over searched
+superblocks (zero - best) / zero, times their share of the frame's scene-grid change;
+`None` on a frame with searched superblocks and no HME SADs (seeded) or no scene grid.
+`noisy_still_residual` = scene-grid change per sample x (1 - share). Camera motion:
+`global::fit` on the HME vector grid (zero where a gate accepted the zero vector). Noise:
+flat blocks' scene-grid change on superblocks whose zero vector was accepted
+(`MotionAnalysis::still_changes`). Still to move: `scene.rs`'s cut cost
+(`scene_residual_sum`) and rate control's `temporal_noise` (`scene_rows`), both the
+min-with-recon-match form.
+
+**Validation against v0.12.0 (source analysis), H.264 medium, rate log and a diagnostic
+print (scratch `readers/scalars.py`, `diag.py`; 90 and 60 frames).** The acceptance
+(coordinator): the layer, cadence and noisy-still decisions equal frame by frame on
+crowd, lowlight, pan and drone.
+
+- Camera motion reproduces: `pan_jaad_0117` 16.83 / 16.74, 15.92 / 15.74, 11.59 / 11.69,
+  7.72 / 7.72 (frames 1, 15, 29, 43), mean 6.99 / 6.92.
+- Layers: pan 90 / 90 frames equal, `pool_drone_rounda_roundabouthd_c001` 90 / 90 (flat).
+  `external_otw_portrait_crowd_1080p`: v0.12.0 layered on frames 5-20 then flat, the
+  branch flat throughout. `lowlight_pp22_004`: v0.12.0 layered from frame 5, the branch
+  flat. On both, `layers.adaptive_max_noise_residual=64` alone restores layering on the
+  branch; `adaptive_max_static=1` alone does on lowlight from frame 33 (static share 0.356
+  / 0.655: the 4 L rule), not on the crowd.
+- Compensable share reads lower: pan 0.74 / 0.64, 0.75 / 0.65, 0.76 / 0.55, 0.65 / 0.48,
+  0.65 / 0.36; drone mean 0.363 / 0.097; lowlight 0.119 / 0.016; crowd 0.036 / 0.000.
+  v0.12.0's was full resolution, 64 8x8 best matches a superblock against the source
+  (`zz_sad`, `me_dist[0]`); the branch's is one quarter-level vector a superblock. Cause of
+  the gap not measured.
+- The new residual (branch, min / median / max over distance-1 frames): crowd 0.80 / 2.38
+  / 7.51, lowlight 1.29 / 1.66 / 2.07, `static_otw_homes390` 1.83 / 2.06 / 3.36,
+  `fit_static_otw399` 0.46 / 1.30 / 2.53, pan 4.44 / 5.09 / 6.17, drone 0.15 / 0.50 / 1.40.
+  The gate's limit 1.8 was set between those two `otw` clips (2.3-2.5 and 1.3-1.5 on
+  source analysis, `structure.rs`). v0.12.0's values on the same frames: a diagnostic
+  build of the tag is in worktree `recon-v012-diag` (scratch; delete when read).
+- Decided (coordinator, 05:00): (b), the scalar stays honest (the old share on noisy still
+  scenes was the best of 24 positions of 64 blocks fitting noise) and every limit on it is
+  re-derived in its unit as an engine rule. A half-level variant (the refinement's best SAD
+  against the superblock's scene-grid sum) was tried and dropped: pan 0.74 / 0.59 / 0.61,
+  drone 0.37 / 0.07 / 0.09 (v0.12.0 / quarter / half), no closer.
+
+**The compensable limits** (29 `layergate_fit` clips, both builds printing the scalars,
+H.264 medium, 60 frames, clip medians; `scratch/recon-hevc/readers/fit29-{v012,new}.txt`,
+binaries beside them in `bin/`):
+
+| limit | old | new | evidence |
+|---|---|---|---|
+| `layers.adaptive_max_compensable`, `rate.cadence_max_compensable` | 0.68 | 0.40 | the 20 clips at or under 0.68 read at most 0.37 (bwc116 0.68 / 0.37), the 9 above at least 0.41 (lowlight_bdd_drive 0.72 / 0.41) |
+| `layers.adaptive_noise_compensable` | 0.2 | 0.03 | still scenes read 0.00-0.01 (otw399 0.03 / 0.00, school330 0.27 / 0.00, mot20_03 0.41 / 0.01); the least moving clip outside the gate, bodycam_arrest_b, 0.30 / 0.04. A thin margin: in this unit the share hardly tells a noisy still from a slow mover |
+| `layers.adaptive_max_noise_residual` | 1.8 (H.264 only) | 1.8 (engine default) | homes390 2.22 / 2.06, otw399 1.25 / 1.30; the rule acts only where a stream layers adaptively and its evidence is not H.264 syntax |
+
+On moving clips the residual reads up to 2.5 times the old one (crowd_pp22_124 2.76 / 6.96):
+less is compensated. The scene-cut cost reads it since e2f7915c2.
+
+**Decisions against v0.12.0 with those limits** (H.264 medium, 90 frames, layers equal):
+pan 90 / 90, drone 90 / 90, homes390 90 / 90; crowd 1080p 78 / 90 (v0.12.0 layered on
+frames 5-20, the branch never); lowlight_pp22_004 10 / 90 (the branch layers from frame 10
+and falls flat at 74); fit_static_otw399 58 / 90. Which gate drops the last two out is not
+measured; the static share is the candidate (otw399 0.54 / 0.68, lowlight 0.40 / 0.63
+against `adaptive_max_static` 0.68): the 4 L rule, still open, per-cell numbers first.
+Lowlight's side is to be decided by one fast-loop arm after landing (layers forced against
+flat), not tuned to v0.12.0.
+
+**State at 05:30: `work/recon-main` e2f7915c2** = views + scalars + limits + the readers
+branch merged (70 readers, reader table below, `tools/ci/check_analysis_readers.py`) + the
+cut cost and temporal noise on the scalars (`SceneRow`, `scene_rows`, `scene_residual_sum`
+deleted). Clippy clean. Open, in order:
+
+1. `work/recon-onepath` (sub-agent, spatial layers first) rebased onto `work/recon-main`:
+   conflicts expected in `analyzer.rs`, `motion_analysis.rs`, `views.rs`; then every gate.
+2. The static-share rule.
+3. SAD newtypes on the motion structs (`MotionBlock::sad`, `AggregatedBlock`, `SbStats` are
+   plain `u32` reachable only through `Residual`; `SceneBlocks` hands a scene SAD out in a
+   `MotionBlock`): about 25 reader lines.
+4. `scene_change.rs` extended to the scalars, spatial layers and seeded frames (a seeded
+   frame's scalars are `None`: the structure keeps its average, the cut test has no cost).
+5. Four readers that take "has a reference" or a similarity from the residual zero SAD
+   (`aq.rs` periodic-key AQ, `bit_weight`, `cell_activity`; `rate_plan.rs`): moving them
+   changes streams.
+6. Squash to three commits, land, verify, then the fast-loop table against v0.12.0.
+
+**Hand-over at 05:40 (this agent's context ran out; the coordinator ordered the stop).**
+
+Branch heads: `work/recon-main` = this commit's parent 2aabd5fdc plus this note (worktree
+`~/nanocodec-data/worktrees/recon-hevc`, clean); `work/recon-readers` 2e29e1605 (merged
+into `work/recon-main`, worktree `recon-readers` can go); `work/recon-onepath` 8211e02a9 at
+05:38 and moving (a sub-agent of the stopped session, worktree `recon-onepath`; it was
+told to write its state into this file on ITS branch, sub-section "One-path branch state",
+at every compiling commit: read that first, and `git log work/recon-onepath`). Main is
+untouched at 54d5c023d (the design doc cb91016de landed beside); nothing of the bundle is
+landed.
+
+Checks on e2f7915c2 (build box): clippy `--workspace --all-targets -D warnings` clean;
+`check_analysis_readers.py` 70 readers; `cargo test --workspace --no-fail-fast`: every
+binary passes but ONE test,
+`nc-av2 backend::tests::shared_scene_controls_insert_keys_without_changing_disabled_packets`
+(1 of 179 in `nanocodec-av2 --lib`). It passed on the readers branch (2e29e1605, which
+has the scalars of fbefe87ef), so it comes from one of two later commits: the limits
+(0.68 -> 0.40, 0.2 -> 0.03, 1.8 engine-wide) or e2f7915c2 (the scene-cut cost reads
+`Scene::noisy_still_residual`); which, and why, is NOT measured: start there. Not run on
+this head: `preset_identity`, landing conformance, `static_recovery` alone,
+`check_file_size.py`, `check_preset_monotone.py`.
+
+**Update 06:00: the one-path sub-agent finished; `work/recon-onepath` = 1432f83de**
+(8211e02a9 spatial layers on their pools' reconstructions, acb9fd4cd the deletions,
+1432f83de its own state note in this file ON ITS BRANCH: read "One-path branch state"
+there). Its report, not re-checked here: on acb9fd4cd clippy clean; `cargo test --release
+--workspace` 2060 passed, 0 failed (43 binaries, AV1 `spatial_svc` 12 / 12); landing
+conformance 732 / 732; `check_file_size`, `check_encode_paths`, `check_names`,
+`check_preset_monotone` pass; `preset_identity` against main 54d5c023d 38 of 387
+identical (H.264 fast and faster unchanged; H.264 medium 8 / 9, AV1 medium 7 / 9, AV1 fast
+4 / 9, H.264 veryfast 1 / 9; everything else differs). Beyond its brief: a new type
+`nc_analysis::SourceChain` (drives an analyzer where no encoder runs: the start-up
+look-ahead, examples, tests) which needs its written justification or removal at the
+merge; `hold.change`, `hold.max_mean_abs`, `analysis.zero_sads_from_pre` / `ZeroSads`,
+the nc-dsp kernels `moments_8x4_row` and `pairs_2x`, `fit_gate_scene.py` deleted. It
+branched before the readers merge, so it does NOT hold the views work, the limits or the
+cut-cost change: the rebase onto `work/recon-main` is still to do (take recon-main's
+reader functions and `views.rs`, re-apply only the removal of `sample` / `RowSample`),
+and every gate is to be re-run on the merged head. Its unfinished list: pre-analysis
+still computes the full-resolution static rule and chroma SADs that the scene pass
+overwrites (an exact trim, four ISA tiers); `scene_probe.rs` / `--label-scene-cells` have
+no reader; `SceneBlocks` hands out the raw field on frames nobody asked matches for;
+`Fields::store` on static-bypassed superblocks untouched.
+
+What each open item needs:
+
+1. One-path merge: `git rebase work/recon-main` in worktree `recon-onepath` once its agent
+   stops (or merge); in conflicts keep `work/recon-main`'s `views.rs`, scalar bodies,
+   `frame_noise` on `MotionAnalysis::still_changes`, `Analyzer::camera_fit`,
+   `quality_cap::residual_sigma(still_sads, blocks)`, and the one-path side's analyzer
+   structure (no `ReferenceSource`, `SlotLevels`, resize by resampling the stored source
+   half level, spatial layers through their pools' slot pictures). Then the deletions it
+   has not reached (`RowSample`, `StatRows`, `Downsample` modes, the four parameters,
+   `ZeroSads::Measured`), with `~/nanocodec-data/scratch/coordinator/audit-phase1.md` as
+   the checklist, and every gate of the owner's point 5.
+2. Static share: build both diagnostic binaries' numbers per cell, not per frame (the label
+   dump's scene probe, `Analyzer::set_scene_probe`, and `tools/dev/fit_gate.py --decision
+   scene` are the existing tools; the candidate rule with the block's change of sum is in
+   "The LOOK clips" above). Per-clip frame medians old / new are in the fit29 files
+   (column `static`).
+3. SAD newtypes: field types `ResidualSad` on `MotionBlock::sad`,
+   `AggregatedBlock::{whole_sad, split_sad}`, `SbStats::{zz_sad, me_dist}` or accessors;
+   a block type with `SceneSad` for `SceneBlocks`; reader files: `fine_floor.rs`,
+   `effort_class.rs`, `partition_plan.rs`, `labels.rs`, `aq.rs`, `quality_cap.rs`,
+   `noise_skip.rs`, `key_oracle.rs`, `layer_propagation.rs`, `encoder/frame_end.rs`,
+   `encoder/recon_analysis.rs`.
+4. `crates/nc-cli/tests/scene_change.rs`: assert the scalars per codec (a pan: camera
+   motion and a compensable share over 0.40; a noisy still: share under 0.03; a cut: the
+   key), on flat / keys / L1T2 / L1T3 / held frames / spatial layers / resize, and that a
+   seeded frame leaves the structure unchanged.
+5. The four residual-as-scene readers: see the readers fork's list (`aq.rs`
+   `apply_periodic_key_aq`, `bit_weight`, `cell_activity`; `encoder/rate_plan.rs`), plus
+   the auditor's "need a ruling" list (scene flags settling coding choices).
+6. Landing: at most three commits (readers on views with the scalars and limits; presets
+   switched; old code deleted), `Reverts:` / `Priced:` lines, the bundle lands on the
+   owner's order of 2026-12-03, not on a screen; then `land.sh --verify streams` and the
+   fast-loop table against `tools/dev/binary_for.sh v0.12.0`.
+
+Scratch (all under `~/nanocodec-data/scratch/recon-hevc/readers/`, scratch scripts over
+`--rate-log` and a temporary print, for diagnosis only, never for reported quality):
+`scalars.py BIN_A BIN_B CODEC PRESET FRAMES SET:CLIP` (frame-by-frame layers, cadence,
+camera motion, compensable, static share of two builds), `layers.py` (layers under
+parameter overrides), `diag.py BIN CODEC PRESET FRAMES SET:CLIP...` (min / median / max of
+the `TMPDIAG` lines of a diagnostic build), `bin/nanocodec-v012-diag` (v0.12.0 with the
+print), `bin/nanocodec-new-diag` (fbefe87ef with the print), `bin/nanocodec-limits` (the
+limits, before the readers merge), `fit29-{v012,new}.txt`. The print, to rebuild a
+diagnostic binary (never commit it): in `Encoder::observe_planned_motion`
+(`encoder/frame_schedule.rs`), for distance 1, `eprintln!("TMPDIAG residual {:?}
+compensable {:?} static {:.3}", ...)` of the frame's `Scene` scalars. To reproduce the
+decision comparison, from the worktree, one clip at a time:
+
+```
+BASE=$(tools/dev/binary_for.sh v0.12.0 | tail -1)/nanocodec
+nc-remote run --expect-minutes 8 --fetch target/release/nanocodec -- "cargo build -q --release -p nanocodec-cli"
+python3 ~/nanocodec-data/scratch/recon-hevc/readers/scalars.py $BASE $PWD/target/release/nanocodec h264 medium 90 SET:CLIP
+```
+
+with `broad_independent_v1:external_otw_portrait_crowd_1080p`,
+`pool:pool_drone_rounda_roundabouthd_c001`, `quick:pan_jaad_0117`,
+`quick:lowlight_pp22_004`, `main:static_otw_homes390`, `layergate_fit:fit_static_otw399`.
+
+### Reader table
+
+Every reader of a frame's analysis outside `nc-analysis`, the view it reads and the question
+it asks, generated from the `// Scene:` / `// Residual:` comments above each reader by
+`tools/ci/check_analysis_readers.py --write`; the check (in `tools/ci/check.sh`) fails when
+a reader has no comment, calls a raw accessor, or this table is stale.
+
+<!-- reader-table:begin -->
+| reader (file:function) | view | question |
+|---|---|---|
+| `nc-encoder/src/aq.rs:apply_base_mc_concentration` | Residual | is the motion field on the block grid (its size only)? |
+| `nc-encoder/src/aq.rs:apply_base_mc_concentration` | Scene | how well does each block's own motion predict it? |
+| `nc-encoder/src/aq.rs:apply_first_key_mc_refine` | Residual | is the motion field on the block grid (its size only)? |
+| `nc-encoder/src/aq.rs:apply_first_key_mc_refine` | Scene | how well does each block's own motion predict it? |
+| `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | does the frame have a reference at all? |
+| `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | how well does the reference predict the block in place? |
+| `nc-encoder/src/aq.rs:bit_weight` | Residual | what is left to code of the block at the zero vector? |
+| `nc-encoder/src/aq.rs:cell_activity` | Residual | what is left to code of the block at the zero vector? |
+| `nc-encoder/src/encoder/block_plan.rs:cadence_depth` | Scene | how does the picture move, and how much of it is static? |
+| `nc-encoder/src/encoder/block_plan.rs:plan_blocks` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
+| `nc-encoder/src/encoder/controls.rs:last_scene_sads` | Scene | every block's change against its reference's source. |
+| `nc-encoder/src/encoder/frame_end.rs:finish_coded_frame_feedback` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/encoder/frame_end.rs:record_motion_evidence` | Residual | each superblock's search path and gate evidence. |
+| `nc-encoder/src/encoder/frame_schedule.rs:decide_structure` | Scene | how does the picture move, and how much of it is static? |
+| `nc-encoder/src/encoder/frame_schedule.rs:motion_signal` | Scene | how did the camera and the picture move, and how much of the picture is static, still, or noise that no motion removes? |
+| `nc-encoder/src/encoder/frame_tools.rs:adjusted_for_frame` | Scene | the sensor noise level. |
+| `nc-encoder/src/encoder/frame_tools.rs:apply_filter_effort` | Residual | each superblock's search statistics. |
+| `nc-encoder/src/encoder/frame_tools.rs:apply_light_role` | Residual | each superblock's search statistics. |
+| `nc-encoder/src/encoder/frame_tools.rs:configure_frame_tools` | Residual | each block's best match against the reference, which the noise map's still test compares with the zero-vector SAD (its noise reading is the scene's change, `noise_skip.rs`). |
+| `nc-encoder/src/encoder/frame_tools.rs:configure_frame_tools` | Scene | is the camera still? |
+| `nc-encoder/src/encoder/frame_tools.rs:configure_frame_tools` | Scene | the sensor noise level. |
+| `nc-encoder/src/encoder/label_coding.rs:record_leaf_label` | Residual | how did the search treat this superblock? |
+| `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Residual | which superblocks did the search leave at the zero vector? |
+| `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Scene | is the camera still? |
+| `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how far did the camera move? |
+| `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how much of the picture is static? |
+| `nc-encoder/src/encoder/picture_coding.rs:frame_inputs` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Residual | does the frame have a reference at all? |
+| `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how does the picture move (the QP cadence's motion gate)? |
+| `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how much of the picture is static? |
+| `nc-encoder/src/encoder/recon_analysis.rs:analysis_sads` | Residual | the block's zero-vector and best-match SADs against the reconstruction it is predicted from. |
+| `nc-encoder/src/encoder/recon_analysis.rs:measured_against` | Residual | which slot's reconstruction were the SADs measured against? |
+| `nc-encoder/src/encoder/recon_analysis.rs:temporal_noise` | Scene | how much do the still blocks change (their temporal noise)? |
+| `nc-encoder/src/encoder/search_seeds.rs:square_search_vector` | Residual | the search's vector for this square, as a seed. |
+| `nc-encoder/src/encoder/static_skip.rs:worst_analysis_cell` | Residual | the worst zero-vector SAD of the node's blocks. |
+| `nc-encoder/src/encoder/static_trial.rs:analysis_zero_sad` | Residual | the node's summed zero-vector SAD. |
+| `nc-encoder/src/fine_floor.rs:opens` | Residual | how did the search treat this superblock? |
+| `nc-encoder/src/key_oracle.rs:of` | Residual | each block's best match against the reference. |
+| `nc-encoder/src/labels.rs:grid_statistics` | Residual | each block's best vector and match SAD (label dump). |
+| `nc-encoder/src/labels.rs:grid_statistics` | Residual | the block's best vector and match SAD (label dump). |
+| `nc-encoder/src/labels.rs:grid_statistics` | Residual | the block's zero-vector SAD (label dump). |
+| `nc-encoder/src/labels.rs:grid_statistics` | Scene | is the block static (label dump)? |
+| `nc-encoder/src/labels.rs:node_pre` | Residual | the block's zero-vector SAD (label dump). |
+| `nc-encoder/src/labels.rs:node_pre` | Scene | is the block static (label dump)? |
+| `nc-encoder/src/labels.rs:node_search` | Residual | the search's match at the node's size (label dump). |
+| `nc-encoder/src/labels.rs:superblock_record` | Residual | how did the search treat this superblock? |
+| `nc-encoder/src/layer_propagation.rs:new` | Scene | each block's own motion and what it leaves. The raw field, searched against the reconstruction, reads its coding error as motion and residual, still textured cells drifting a few samples with inflated SADs, which scattered the propagated reuse and its forecast. |
+| `nc-encoder/src/layer_propagation.rs:plan` | Residual | is the motion field on the block grid (its size only)? |
+| `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain the block's best match? |
+| `nc-encoder/src/noise_skip.rs:read` | Scene | how much did the still block's source change (its noise)? |
+| `nc-encoder/src/partition_plan.rs:depth_removal_margin` | Residual | the superblock's search statistics. |
+| `nc-encoder/src/partition_plan.rs:limits` | Residual | the superblock's search statistics. |
+| `nc-encoder/src/partition_plan.rs:quadrants_predicted_apart` | Residual | the search's match SADs at the node's size. |
+| `nc-encoder/src/partition_plan.rs:split_evidence` | Residual | the search's whole and split match SADs of the node. |
+| `nc-encoder/src/rate_control.rs:from_preanalysis` | Scene | how much did the picture change, and how much is static? |
+| `nc-encoder/src/reuse.rs:observe_all` | Scene | how much did the block's source change? |
+| `nc-encoder/src/reuse.rs:plan` | Scene | how much did each candidate block's source change? |
+| `nc-encoder/src/reuse.rs:track` | Scene | how much did the block's source change? |
+| `nc-encoder/src/scene.rs:of` | Scene | how much change does motion compensation leave (the inter cost of a cut test)? |
+| `nc-encoder/src/spatial_encode.rs:next_layer_hme_seed` | Residual | the lower layer's 32x32 vectors, as search seeds. |
+| `nc-encoder/src/spatial_encode/layer_rate.rs:layer_share` | Scene | how much of the picture is static? |
+| `nc-encoder/src/spatial_encode/layer_rate.rs:prepare_upper_layer_budget` | Scene | how much of the lower layer's picture is static? |
+| `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | the sensor noise level. |
+| `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/spatial_encode/upper_layers.rs:plan_spatial_reuse_and_aq` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/startup_lookahead.rs:startup_scene_profile` | Scene | how far does the camera move, and how much of the picture is static, between the first two frames? |
+<!-- reader-table:end -->
+
+## One path: built (2026-12-03, branch `work/recon-onepath`; not landed)
+
+The owner order above, items 1 and 3 (and item 2's "no sampled rows"), is built on
+`work/recon-onepath`. Items 4, 5 and 7 (typed views on every reader, per-codec reasons,
+measuring and fixing forward) are other branches' work. Gates and exact state: "One-path branch state" below.
+
+**What every codec, preset and layer now does.** A frame's pre-analysis and motion search
+read the encoder's reconstruction in its reference slot; the scene's own change (static
+flags, static share, temporal hint, noise, the search's gates) reads the input's 2x2-mean
+half level against the half level of the reference's SOURCE, which each frame's
+pre-analysis fills from its own input and leaves in the slots its reconstruction refreshes
+(`SlotLevels`). Whole frame, every row. No input picture is kept for analysis, no mode
+selects anything.
+
+**Removed** (crates, presets, tests, tools; docs sections that describe them are marked
+"Historical, removed 2026-12-03"):
+
+- parameters `analysis.recon_reference`, `analysis.frame_sample_rows`,
+  `analysis.preanalysis_rows`, `analysis.pyramid_downsample`, `analysis.zero_sads_from_pre`
+  (pre-analysis' SADs are the search's zero-vector SADs everywhere: inter-pipeline design,
+  build step 3), `hold.change`, `hold.max_mean_abs`, with their preset lines;
+- `ReferenceSource`, the per-slot source ring and its copies, `PreReference::Source`,
+  `RowSample` (`row_sample.rs`), `StatRows` and the even-row statistics, the `Downsample`
+  enum (the half level is `pyramid::fill_half`, the 2x2 mean), `ZeroSads` and the search's
+  even-row 64x64 zero SAD, `Analyzer::analyze` / `analyze_linked` / `analyze_timed` /
+  `analyze_written` / `analyze_written_timed` / `pre_analyze_next` / `references_last` (every
+  entry takes the reference pictures), `noise::update`,
+  `MotionAnalysis::residual_per_sample` / `sampled_fine` / `sample`, the sampled accessors
+  of `PreAnalysis`, the "field as it is" fallbacks of `scene_rows`, `scene_residual_sum`,
+  `temporal_noise` and `scene_residual`, frame hold's SAD-comparing arm, the encoder's
+  `analysis_rows`;
+- nc-dsp kernels only the removed modes used: `moments_8x4_row`, `pairs_2x`;
+- tools: `tools/dev/fit_gate_scene.py` and `fit_gate.py --decision scene` (they fitted the
+  level rule against source analysis' flag, a label that no longer exists).
+
+**Added, with the reason** (nothing else was added):
+
+- `nc_analysis::SourceChain` (`source_chain.rs`, about 115 lines): drives an analyzer where no
+  encoder runs, each picture standing for its own reconstruction. Needed because the
+  start-up look-ahead (`startup_lookahead.rs`) analyses the first two inputs before
+  anything is coded; the examples and the tests use it too. It calls the analyzer exactly
+  as the encoder does and replaces the five no-reference entry points.
+
+**Spatial layers.** Each layer's analyzer is handed its own pool's slot pictures
+(`slot_pictures`, as the single-layer pre-pass and frame hold) and its source levels
+follow the pool's refresh after coding (`reconstruction_refreshed` beside `pool.finish` in
+`code_spatial_layer`, as `update_references` does for a single layer). A slot that holds
+the layer below's upscaled proxy is never refreshed by the layer itself, so the analyzer
+holds no levels for it and nothing is analysed against a proxy; a key or repair picture is
+analysed against the layer's own last picture, as before.
+
+**After a resize** each slot's source half level is resampled once
+(`SlotLevels::resized`, `nc_dsp::resample`), so the first frame at the new size measures
+its scene change like any other (`tests/frame_state.rs`); the after-resize "no scene
+grid" case is gone. Those levels are resampled sources, not built from the new-size input.
+
+**Kept, with the reason** (for the audit):
+
+- `PreAnalysis::scene_sads` / `scene_scale` stay `Option`: `None` only for a frame
+  without a reference (a first frame, or a slot holding nothing yet). A frame is searched
+  only where they are measured (`Analyzer::analyze_with`), so `MotionAnalysis::scene_rows`
+  and the search's `JudgedSads` no longer return options.
+- `MotionAnalysis::scene_matches` and `SceneBlocks`' raw-field arm stay: the match pass
+  is asked for frame by frame (`set_scene_matches`), and on a frame no reader asked for
+  the view hands out the field. The readers' branch (`work/recon-readers`) owns that.
+- The analyzer keeps two input buffers (`INPUT_FRAMES`): the one the next input is
+  written into and the last analysed one, which the encoder codes from. Neither is a
+  reference.
+- Pre-analysis still computes the full-resolution static rule (8x8, quarters, chroma) in
+  `Dsp::analysis_stats_row`, and the scene pass then overwrites every flag from the level
+  rule. The chroma strip SADs feed only that overwritten flag. Removing it is an exact trim
+  of the kernel on four ISA tiers; not done here.
+- The scene probe (`scene_probe.rs`, `--label-scene-cells`) still dumps each block's level
+  SADs; its fitting tool is gone, so it has no reader. Remove or re-purpose: undecided.
+- `Fields::store` for static-bypassed superblocks (inter-pipeline design, build step 3):
+  not touched.
+
+**Readers changed only as far as a deletion forced** (the readers' branch owns the rest):
+`compensable_share` and `mean_me_dist` iterate every superblock instead of the sample;
+`scene_residual_per_sample` divides by the field's block count; `frame_noise` reads
+`scene_rows` without the option; `global::fit` lost its sample argument;
+`motion_signal`'s residual is `None` without the frame's analysis (it read the raw field
+there, a value its one such caller did not read); `temporal_noise` is `None` without the
+pre-analysis; `scene.rs` and the still share read every block.
+
+### One-path branch state (work/recon-onepath)
+
+Written 2026-12-03 06:20 for a successor. Nothing is landed or pushed; the branch has not
+been rebased (it stands on main 54d5c023d plus f588a85a8 and 6e78a39ff).
+
+**Commits** (oldest first): f588a85a8 (views), 6e78a39ff (pins and defaults removed),
+e39ed5d34 (WIP C1, analyzer on one path), 8211e02a9 (spatial layers on the
+reconstruction; frame hold is the exact repeat only), acb9fd4cd (the deletions, tests,
+tools, docs), then this state note.
+
+**Gates, all on acb9fd4cd, on the build box:**
+
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo test --release --workspace --no-fail-fast`: 43 test binaries, 2060 passed, 0 failed,
+  40 ignored (AV1 `spatial_svc` 12 / 12 among them).
+- nc-dsp cross-target `cargo check`: aarch64-unknown-linux-gnu and wasm32 +simd128 compile
+  (the kernel removal); NEON and SIMD128 were compiled, not run.
+- `check_file_size.py`, `check_encode_paths.py`, `check_names.py`,
+  `check_preset_monotone.py`: all exit 0 (analyzer.rs 1091 lines, preanalysis.rs 822).
+- Landing conformance (gate build, 12 workers): 732 / 732 streams bit-exact in every
+  decoder (H.264 61, HEVC 61, VVC 66, AV1 256, VP9 242, AV2 46).
+- `preset_identity.py` against main 54d5c023d (build eb8f662d): 38 of 387 streams
+  identical, 349 differ, as expected of a stream-changing bundle. Unchanged: H.264 fast and
+  faster (9 / 9 each), H.264 medium 8 / 9, AV1 medium 7 / 9, AV1 fast 4 / 9, H.264 veryfast
+  1 / 9. Every stream differs at: H.264 slow, slower; HEVC, VVC and AV2 at every rung; AV1
+  veryfast, faster, slow, slower and all four layered presets; VP9 at every rung and all
+  four layered presets. Which removed mode moves which rung was not separated.
+- The leftover grep of the brief finds, outside sections marked historical and
+  `levers.jsonl`: nc-web's own `SourceFrame` type and its mentions (crates/nc-web,
+  tools/web, four docs), "Decimated enhancement" (spatial SVC intervals:
+  `stress_matrix.py`, spatial-svc.md), the recorded parameters of past runs in
+  `docs/results/bd-vs-speed-plan.json`, and the "One path: built" section above. None is
+  the removed path.
+
+**Not run:** `static_recovery` as its own long run beyond the workspace tests, any fast
+loop or screen (owner item 7), the Jetson.
+
+**Unfinished** (reasons in "One path: built", "Kept"): the full-resolution static rule
+and chroma SADs still computed and then overwritten; the scene probe without a reader;
+`SceneBlocks`' raw-field arm; `Fields::store` for static-bypassed superblocks; the
+auditor's reader list, per-codec settings without reasons and `last_scene_sads`.
+
+**Rebase note** (from the coordinator, not checked here): `work/recon-main` (2aabd5fdc)
+has since rewritten `views.rs`, deleted `SceneRow` / `scene_rows` / `scene_residual_sum` /
+`sampled_fine` / `residual_per_sample` / `mean_me_dist`, moved `frame_noise` to
+`MotionAnalysis::still_changes`, added `Analyzer::camera_fit` and changed
+`quality_cap::residual_sigma`. This branch edits the same functions (list under "Readers
+changed only as far as a deletion forced", plus `views.rs`: one import and
+`BlockStats::is_static` for a clippy lint), so those hunks will conflict; take
+recon-main's versions and re-apply only the removal of `sample` / `RowSample`.
+
 ### The parked attempt (earlier on 2026-12-02), for the record
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 `analysis.recon_reference=1` is on for AV1 fast and medium only. At HEVC medium every
 variant tried lost on the 12-clip fast loop (`nceval.quick --local --fast-loop`; score =
@@ -766,6 +1204,8 @@ What is known:
 
 ## Against the reconstruction: diagnosis, the measured error grid, and what is next (recon-others, 2026-12-02)
 
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+
 State on main: `analysis.recon_reference` is on at AV1 fast and medium only. Each reference's
 coding error is measured per 8x8 block (a16f6825a, live in real encodes since 4b094f6ab) but
 **no reader uses it yet**; the two step settings (`analysis.recon_static_step` 0.15,
@@ -774,6 +1214,8 @@ reader switch that would replace them is built and measured on branch `work/reco
 (23a3dd463, two commits) and was **not landed**: it fails the adoption screen at AV1 medium.
 
 ### Diagnosis (all measured on main 4a8ed26ef unless said)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 - The parked VVC / AV2 medium results (+7.54 / +5.69, dJ +6.2 / +5.2 %) were run with
   `recon_reference=1` alone; both steps were 0 in the engine then. With the steps: VVC medium
@@ -886,6 +1328,8 @@ Tools used: `nceval.quick --fast-loop` / `--local`, the encoder's `--rate-log` a
 `--sse-log`, `perf stat` instructions. Looks at single clips are looks, not verdicts.
 
 ## Against the reconstruction at H.264 (2026-12-02; branch `recon-h264`)
+
+> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 Hand-over to the scene-grid work (`work/recon-hevc`): two commits on its aa2d73c4f, to be
 merged with it. Not landed; static_recovery and the local screen not run.

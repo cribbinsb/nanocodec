@@ -40,11 +40,11 @@
 //! - Chroma has no temporal estimate of its own: its bound is the luma
 //!   variance times `decision.noise_skip_chroma_ratio` squared.
 
-use nc_analysis::Grid;
-use nc_analysis::MotionAnalysis;
+use nc_analysis::global::GlobalMotion;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{Grid, Residual};
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -217,13 +217,15 @@ impl NoiseMap {
             self.still.extend(stats.iter().enumerate().map(|(col, b)| {
                 // Stillness against the frame's reference, as the best
                 // match is measured; the reading is the source's own change.
-                let zero = u32::from(b.sad_prev()?);
+                // Residual: does the zero vector explain the block's best match?
+                let zero = Residual::zero_sad_of(b)?.luma();
                 let best = fine.try_get(col as isize, row as isize)?;
                 if !zero_explains(zero, best.sad) {
                     return Some(Reading::Moved);
                 }
-                let change = pre.scene_change(row * cols + col)?;
-                Some(Reading::Still(u32::from(change)))
+                // Scene: how much did the still block's source change (its noise)?
+                let change = pre.scene().change(row * cols + col)?;
+                Some(Reading::Still(change.luma() as u32))
             }));
         }
     }
@@ -340,11 +342,10 @@ fn codable_variance(step: f32) -> f32 {
 /// 150-frame CBR ladder, medium): BD-J AV1 -0.04 %, H.264 -0.08 % against
 /// the peak; the pan 0.00 on both.
 pub(crate) fn camera_is_still(
-    motion: &MotionAnalysis,
+    global: GlobalMotion,
     (width, height): (usize, usize),
     translation_only: bool,
 ) -> bool {
-    let global = &motion.global;
     let displacement = if translation_only {
         global.tx.hypot(global.ty)
     } else {
@@ -377,20 +378,12 @@ fn row_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_analysis::Mv;
     use nc_analysis::preanalysis::BlockStats;
+    use nc_analysis::{Mv, Scene};
 
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
         let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            row_marks: None,
-            scene_sads: None,
-            scene_scale: None,
-            blocks: Grid::filled(cols, rows, stats),
-            static_fraction: 0.,
-            sample: nc_analysis::RowSample::ALL,
-        };
+        let pre = PreAnalysis::from_blocks(Grid::filled(cols, rows, stats), 0.);
         let mv = Mv { x: 1, y: 0 };
         (pre, Grid::filled(cols, rows, MotionBlock { mv, sad: best }))
     }
@@ -430,11 +423,18 @@ mod tests {
             moving.sum,
             moving.sum_sq_dev,
             Some(64 * 64),
-            moving.is_static(),
+            Scene::block_is_static(moving),
         );
         fine.get_mut(2, 2).sad = 64 * 64;
         let quiet = pre.blocks.get_mut(3, 3);
-        *quiet = BlockStats::new(quiet.sum, quiet.sum_sq_dev, Some(0), quiet.is_static());
+        *quiet = BlockStats::new(
+            quiet.sum,
+            quiet.sum_sq_dev,
+            Some(0),
+            Scene::block_is_static(quiet),
+        );
+        // The scene changed by the same amounts.
+        let pre = PreAnalysis::from_blocks(pre.blocks, 0.);
         let mut map = NoiseMap::new();
         map.update(&pre, &fine, true);
         let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;

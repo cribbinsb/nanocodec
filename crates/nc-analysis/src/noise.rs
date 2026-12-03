@@ -27,7 +27,6 @@
 
 use core::cmp::Ordering;
 
-use crate::motion::MotionBlock;
 use crate::preanalysis::BlockStats;
 
 /// Mean |difference| of two independent samples per unit of noise sigma.
@@ -69,33 +68,22 @@ const SMOOTHING: f32 = 0.25;
 /// estimate.
 const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 
-/// Whether `blocks` blocks are enough for [`update`] to measure from: their
+/// Whether `blocks` blocks are enough for [`update_rows`] to measure from: their
 /// flattest [`FLAT_FRACTION`] must reach [`MIN_FLAT_BLOCKS`].
 #[must_use]
 pub fn measurable(blocks: usize) -> bool {
     (blocks as f32 * FLAT_FRACTION) as usize >= MIN_FLAT_BLOCKS
 }
 
-/// The running noise estimate after a frame with motion analysis: `previous`
-/// updated with this frame's flat blocks (`stats`) and their best matches
-/// (`matches`, the 8x8 motion field's blocks in the same order): the whole
-/// frame or its sampled rows (`RowSample::slice`).
-#[must_use]
-pub fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f32 {
-    let blocks = stats
-        .iter()
-        .zip(matches)
-        .map(|(s, m)| (s.sum_sq_dev, m.sad));
-    update_rows(previous, core::iter::once(blocks))
-}
-
-/// [`update`] from any blocks' sums of squared deviations and SADs against
-/// the reference's source, a pair per block, handed over a row at a time
-/// (`rows`, each row its blocks; one row may hold them all): the flat
-/// blocks' zero-vector SADs serve as well as their best matches, since on a
-/// flat block motion cannot explain a difference (module docs). The blocks
-/// are read twice and never gathered (gathering the sampled blocks of a
-/// 720p frame into vectors first cost about 110,000 instructions a frame),
+/// The running noise estimate after a frame with a reference: `previous`
+/// updated with this frame's flat blocks, from the blocks' sums of squared
+/// deviations and SADs against the reference's source, a pair per block,
+/// handed over a row at a time (`rows`, each row its blocks; one row may
+/// hold them all): the flat blocks' zero-vector SADs serve as well as their
+/// best matches, since on a flat block motion cannot explain a difference
+/// (module docs). The blocks are read twice and never gathered (gathering
+/// a 720p frame's blocks into vectors first cost about 110,000 instructions
+/// a frame),
 /// and each row runs as its own loop: a row of zipped slices then costs a
 /// few instructions a block, where one chain flattened over the rows
 /// re-tests its state at every block (150-310 thousand instructions a 720p
@@ -190,7 +178,7 @@ pub fn first_frame(stats: &[BlockStats]) -> f32 {
 mod tests {
     use super::{
         BLOCK_PIXELS, FLAT_FRACTION, FLAT_MAX_SUM_SQ_DEV, MEAN_ABS_DIFF_PER_SIGMA, MIN_FLAT_BLOCKS,
-        SMOOTHING, first_frame, update,
+        SMOOTHING, first_frame, update_rows,
     };
     use crate::grid::Grid;
     use crate::motion::MotionBlock;
@@ -198,6 +186,15 @@ mod tests {
 
     fn stats(sum_sq_dev: u32) -> BlockStats {
         BlockStats::new(0, sum_sq_dev, None, false)
+    }
+
+    /// [`update_rows`] of `stats` and their `matches`, as one row.
+    fn update(previous: f32, stats: &[BlockStats], matches: &[MotionBlock]) -> f32 {
+        let blocks = stats
+            .iter()
+            .zip(matches)
+            .map(|(s, m)| (s.sum_sq_dev, m.sad));
+        update_rows(previous, core::iter::once(blocks))
     }
 
     fn matched(sad: u32) -> MotionBlock {

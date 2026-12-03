@@ -481,7 +481,9 @@ pub(super) fn sub_block_vectors(
     // separate zero fill: for a macroblock's four vectors that fill was a
     // `memset` call.
     for (r, out_row) in out[..count].chunks_exact_mut(per_side).enumerate() {
-        let cells = motion.map_or(&[][..], |m| m.fine.row_run(col0, row0 + r, per_side));
+        // Residual: the 8x8 field's vectors, as search seeds.
+        let fine = motion.and_then(|m| m.residual().fine());
+        let cells = fine.map_or(&[][..], |f| f.row_run(col0, row0 + r, per_side));
         for (i, v) in out_row.iter_mut().enumerate() {
             *v = cells.get(i).map_or(Mv::ZERO, |b| {
                 Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))

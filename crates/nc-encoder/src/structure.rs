@@ -43,7 +43,7 @@ pub struct FrameReferences {
     pub position: LayerPosition,
     /// The slot inter prediction reads, and how many frames back it is.
     /// Key frames carry the reference their position would use, for
-    /// source analysis only.
+    /// the analysis only.
     pub reference: ReferenceLink,
     /// Slots this frame's reconstruction replaces (empty: non-reference).
     pub refresh: SlotMask,
@@ -62,6 +62,15 @@ impl FrameReferences {
         refresh: FrameLink::PREVIOUS.refresh,
         secondary: None,
     };
+
+    /// The secondary reference's distance over the primary's, when the
+    /// frame has one: motion measured against the primary is scaled by it
+    /// to seed the secondary's search.
+    #[must_use]
+    pub fn secondary_ratio(&self) -> Option<f32> {
+        let primary = self.reference.distance.max(1) as f32;
+        self.secondary.map(|link| link.distance as f32 / primary)
+    }
 
     /// The analysis link of this frame.
     #[must_use]
@@ -263,8 +272,9 @@ pub struct MotionSignal {
     /// predecessor (`None` over longer distances, where fewer blocks pass
     /// as static).
     pub static_fraction: Option<f32>,
-    /// Mean best-match SAD per luma sample of a frame analysed against its
-    /// immediate predecessor (`MotionAnalysis::residual_per_sample`; `None`
+    /// The scene's motion-compensated residual per luma sample of a frame
+    /// analysed against its immediate predecessor
+    /// (`MotionAnalysis::scene_residual_per_sample`; `None`
     /// over longer distances, where it is not comparable).
     pub residual: Option<f32>,
 }

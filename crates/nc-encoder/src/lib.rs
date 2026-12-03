@@ -209,7 +209,6 @@ pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_analysis::preanalysis::static_block_limit;
-pub use nc_analysis::pyramid::Downsample;
 pub use nc_analysis::scene_change::LevelSad;
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{

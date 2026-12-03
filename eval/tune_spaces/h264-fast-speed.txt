@@ -38,6 +38,4 @@ analysis.hme_range_x 8 16 int
 analysis.hme_level1 0 1 int
 decision.static_zero_vector 0 1 int
 h264.exact_ranking 0 1 int
-analysis.preanalysis_rows 0 1 int
-analysis.pyramid_downsample 0 2 int
 h264.partition_search 0 1 int

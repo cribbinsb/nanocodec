@@ -8,7 +8,7 @@ use nc_common::{Picture, Source, SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
 use super::{
-    Analyzer, ReferencePictures, SeedView, SourceFrame, Stage, StageTimer,
+    Analyzer, InputFrame, ReferencePictures, SeedView, Stage, StageTimer,
     frame_motion::motion_inputs, replicate_edges, timed,
 };
 use crate::motion::{MotionFields, RowSearch, SB, SearchConfig};
@@ -35,8 +35,6 @@ pub(super) enum PreState {
 #[derive(Debug)]
 pub(super) struct PreRun {
     pub(super) pass: preanalysis::PrePass,
-    /// Whether the pass fills the frame's half level.
-    pub(super) half: bool,
     /// The last frame's noise estimate.
     source_noise: f32,
 }
@@ -44,33 +42,23 @@ pub(super) struct PreRun {
 impl Analyzer {
     /// Begin the next frame's pre-analysis: its border extended when reading
     /// from the analyzer's own buffer (`from_fetch == false`), the static
-    /// limits from `source_noise`. Against the reconstruction the pass
-    /// fills the frame's half level from the input whether or not its
-    /// search reads it (`builds_pyramid`): the scene's change is measured
-    /// on it, and a coded frame leaves it in its reference slots for the
-    /// frames predicted from them.
+    /// limits from `source_noise`. The pass fills the frame's half level
+    /// from the input whether or not its search reads it: the scene's
+    /// change is measured on it, and a coded frame leaves it in its
+    /// reference slots for the frames predicted from them.
     pub(super) fn start_pre(
         &mut self,
-        builds_pyramid: bool,
         source_noise: f32,
         from_fetch: bool,
         timer: &mut impl StageTimer,
     ) -> PreRun {
-        let against_recon = self.recon.is_some();
         let next = &mut self.frames[self.next];
         if !from_fetch {
-            timed(timer, Stage::Ingest, || {
-                if against_recon {
-                    replicate_edges(&mut next.picture);
-                } else {
-                    next.picture.extend_borders();
-                }
-            });
+            timed(timer, Stage::Ingest, || replicate_edges(&mut next.picture));
         }
         let size = (next.picture.width(), next.picture.height());
         PreRun {
-            pass: preanalysis::PrePass::new(size, source_noise, self.stat_rows, self.row_marks),
-            half: builds_pyramid || against_recon,
+            pass: preanalysis::PrePass::new(size, source_noise, self.row_marks),
             source_noise,
         }
     }
@@ -82,7 +70,6 @@ impl Analyzer {
     pub(super) fn measure_pre(
         &mut self,
         cur: Option<&mut SourceFetch<'_>>,
-        retain_copy: bool,
         run: &mut PreRun,
         (slot, refs): (usize, &ReferencePictures<'_>),
         end: usize,
@@ -90,78 +77,44 @@ impl Analyzer {
     ) {
         let dsp = &self.dsp;
         let search = self.search;
-        // The slot's own source at the half level, where it holds one: the
-        // static test is then source against source.
+        // The slot's reconstruction for the residual SADs, its source's
+        // half level for the scene's change.
         let noise_sigma = run.source_noise;
-        let (next, prev, prev_levels) = match self.recon.as_ref() {
-            Some(recon) => {
-                let scene = recon
-                    .source_half_of(slot)
-                    .map(|half| SceneReference { half, noise_sigma });
-                let reference =
-                    recon.slots[slot]
-                        .and(refs[slot])
-                        .map_or(PreReference::None, |picture| PreReference::Reconstruction {
-                            picture,
-                            scene,
-                        });
-                (
-                    &mut self.frames[self.next],
-                    reference,
-                    recon.slots[slot].map(|i| &recon.pyramids[i]),
-                )
-            }
-            // The reference is never the frame being written (`next` is free).
-            None => match self.slots[slot] {
-                Some(i) => {
-                    let [next, prev] = self
-                        .frames
-                        .get_disjoint_mut([self.next, i])
-                        .expect("the next frame is not a reference");
-                    (
-                        next,
-                        PreReference::Source(&prev.picture),
-                        Some(&prev.pyramid),
-                    )
+        let prev_levels = self.levels.of(slot);
+        let prev = prev_levels
+            .zip(refs[slot])
+            .map_or(PreReference::None, |(levels, picture)| {
+                PreReference::Reconstruction {
+                    picture,
+                    scene: SceneReference {
+                        half: levels.half(),
+                        noise_sigma,
+                    },
                 }
-                None => (&mut self.frames[self.next], PreReference::None, None),
-            },
-        };
-        let SourceFrame { picture, pyramid } = next;
+            });
+        let InputFrame { picture, pyramid } = &mut self.frames[self.next];
         let size = (picture.width(), picture.height());
-        let downsample = pyramid.downsample();
-        let run_step = |fetch: &mut SourceFetch<'_>, copy_into: Option<&mut Picture>| {
+        let run_step = |fetch: &mut SourceFetch<'_>| {
             if let (Some(motion), Some(reference)) = (motion, prev.picture().zip(prev_levels)) {
                 motion.search_by_rows(
                     dsp,
                     (size, pyramid),
                     reference,
-                    (&mut run.pass, fetch, prev, copy_into),
+                    (&mut run.pass, fetch, prev),
                     search,
                 );
             } else {
-                let half = run.half.then(|| (pyramid.half_to_fill(), downsample));
-                run.pass.run_to(dsp, (fetch, prev, copy_into), end, half);
+                run.pass
+                    .run_to(dsp, (fetch, prev), end, pyramid.half_to_fill());
             }
         };
         if let Some(fetch) = cur {
-            run_step(fetch, retain_copy.then_some(&mut *picture));
+            run_step(fetch);
         } else {
             let coded = (size.0.next_multiple_of(SB), size.1.next_multiple_of(SB));
             let mut whole = SourceFetch::whole(Source::from_bordered_picture(picture, coded));
-            run_step(&mut whole, None);
+            run_step(&mut whole);
         }
-    }
-
-    /// The frame's pre-analysis once `run` has measured every row, its
-    /// frame-level values read from the sampled rows.
-    pub(super) fn finish_pre(&mut self, run: PreRun, extend_retained: bool) -> PreAnalysis {
-        let copied_all = run.pass.copied_all();
-        let pre = run.pass.finish().with_sample(self.frame_sample);
-        if copied_all && extend_retained {
-            self.frames[self.next].picture.extend_borders();
-        }
-        pre
     }
 }
 
@@ -184,17 +137,15 @@ impl RowMotion<'_> {
         dsp: &Dsp,
         (size, pyramid): ((usize, usize), &mut Pyramid),
         reference: (&Picture, &Pyramid),
-        (pass, cur, prev, mut copy_into): (
+        (pass, cur, prev): (
             &mut preanalysis::PrePass,
             &mut SourceFetch<'_>,
             PreReference<'_>,
-            Option<&mut Picture>,
         ),
         config: SearchConfig,
     ) {
         let (width, height) = size;
         let coded = (width.next_multiple_of(SB), height.next_multiple_of(SB));
-        let downsample = pyramid.downsample();
         let mut search = RowSearch::new(width, height, config.hme_level1);
         let mut sb_rows = 0;
         while !search.is_done() {
@@ -202,9 +153,9 @@ impl RowMotion<'_> {
             sb_rows += 1;
             pass.run_to(
                 dsp,
-                (cur, prev, copy_into.as_deref_mut()),
+                (cur, prev),
                 sb_rows * SB / preanalysis::BLOCK,
-                Some((pyramid.half_to_fill(), downsample)),
+                pyramid.half_to_fill(),
             );
             pyramid.build_band(dsp, (sb_rows * SB).min(height), config.hme_level1);
             let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
