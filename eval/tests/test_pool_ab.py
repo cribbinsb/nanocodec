@@ -118,3 +118,12 @@ def test_up_to_turns_chunks_score_at_once(tmp_path, monkeypatch):
     for t in turns:
         t.__exit__()
     assert not list(tmp_path.glob("0-*"))
+
+
+def test_the_box_encodes_are_niced_so_other_slots_go_first():
+    """2026-12-03: 46 encodes in one slot starved four other jobs on a 48-vCPU box."""
+    run = Path.home() / "x"
+    research, landing = pool_ab.box_script(run, 150), pool_ab.box_script(run, 150, [], "landing")
+    assert "echo 19 > /proc/self/autogroup" in research  # the box schedules by session
+    assert "nice -n 19 python3 tools/bench/localscreen.py" in research
+    assert "echo 10 > /proc/self/autogroup" in landing and "nice -n 10 " in landing

@@ -162,8 +162,18 @@ def make_run(a, clips: list[dict]) -> Path:
     return run
 
 
-def box_script(run: Path, frames: int, clips: list[str] = ()) -> str:
-    """The box's job: the run's binaries and clips made the box's own, then every encode."""
+#: CPU niceness of the box job, by the run's priority. A run codes with BOX_WORKERS inside
+#: one nc-remote slot (2026-12-03: 46 encodes held a 48-vCPU box at load 63 and starved four
+#: other agents' builds and checks); niced, they take only the CPUs nobody else wants, so a
+#: whole idle box still serves them and every other job (nice 0) goes first. The box
+#: schedules each job's session as one autogroup (sched_autogroup_enabled=1), where a
+#: process's own nice weighs only against its session, so the job sets its autogroup's nice.
+BOX_NICE = {"landing": 10, "research": 19}
+
+
+def box_script(run: Path, frames: int, clips: list[str] = (), priority: str = "research") -> str:
+    """The box's job: the run's binaries and clips made the box's own, then every encode
+    (niced by `priority`, BOX_NICE)."""
     relative = run.relative_to(Path.home())
     store = BOX_STORE.format(frames=frames)
     rebase = ("import json,os,sys; p,s=sys.argv[1],sys.argv[2]; "
@@ -174,9 +184,11 @@ def box_script(run: Path, frames: int, clips: list[str] = ()) -> str:
     names = " ".join(clips)
     check = (f"mkdir -p $S; M=''; for c in {names}; do [ -f $S/$c.yuv.zst ] || M=\"$M $c\"; "
              f"done; if [ -n \"$M\" ]; then echo {MISSING}$M; exit 3; fi; ") if clips else ""
-    return (f"set -e; R=$HOME/{relative}; S=$HOME/{store}; {check}"
+    return (f"set -e; echo {BOX_NICE[priority]} > /proc/self/autogroup || true; "
+            f"R=$HOME/{relative}; S=$HOME/{store}; {check}"
             f"python3 -c \"{rebase}\" $R $S; "
-            f"NC_MIN_FREE_GIB={BOX_MIN_FREE_GIB} python3 tools/bench/localscreen.py fastloop $R "
+            f"NC_MIN_FREE_GIB={BOX_MIN_FREE_GIB} nice -n {BOX_NICE[priority]} "
+            f"python3 tools/bench/localscreen.py fastloop $R "
             f"--workers {BOX_WORKERS} --no-count")
 
 
@@ -200,7 +212,8 @@ def run_on_box(command: list[str]) -> tuple[int, str]:
     return job.returncode, "".join(lines)
 
 
-def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int) -> None:
+def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int,
+                  priority: str = "research") -> None:
     """The run's encodes on the build box. The box job first checks its clip store; clips it
     lacks (a new or an overflow box) are copied here once, under a lock, sent with the job, and
     deleted here right after. The series comes back. A refusal or failure stops the run loudly."""
@@ -210,7 +223,7 @@ def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int
     for _ in range(3):
         command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
                    "--justify", JUSTIFY, "--data", str(run), "--fetch", f"~/{relative}/series",
-                   "--", "bash", "-c", box_script(run, frames, sorted(by_name))]
+                   "--", "bash", "-c", box_script(run, frames, sorted(by_name), priority)]
         code, output = run_on_box(command)
         lacking = [n for line in output.splitlines() if line.startswith(MISSING)
                    for n in line.split()[1:]]
@@ -524,7 +537,7 @@ def run(a) -> None:
           f"build box (about {box_minutes(a.preset, encodes):.0f} min), scored on this PC's "
           f"GPU {CHUNK} clips a pass (about {encodes * SCORE_S_PER_STREAM / 60:.0f} min when "
           f"the scorer is free; {a.priority} priority); about 0.5 GB until judged", flush=True)
-    encode_on_box(run_dir, clips, a.frames, a.expect_minutes)
+    encode_on_box(run_dir, clips, a.frames, a.expect_minutes, a.priority)
     if a.encode_only:  # several builds coded while the scorer waits; `run` again scores
         return
     score(run_dir, a.priority)
