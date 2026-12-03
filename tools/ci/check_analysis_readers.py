@@ -45,7 +45,10 @@ FUNCTION = re.compile(r"\bfn (\w+)")
 # Raw accessors the views replaced.
 FORBIDDEN = re.compile(
     r"\.(?:sad_prev|is_static)\(\)|\b(?:reference_sad|scene_change_sum|scene_blocks"
-    r"|scene_rows|scene_residual_sum|sampled_fine)\(|\.reconstruction_slot\b"
+    r"|scene_rows|scene_residual_sum|sampled_fine|change_grid|last_scene_sads)\("
+    r"|\.reconstruction_slot\b|\.scene_sads\b"
+    # The motion structs' SADs are read through their typed accessors.
+    r"|\.(?:zz_sad|me_dist|whole_sad|split_sad)\b(?!\()"
 )
 # How far above a view's use its comment may sit: the statement's first
 # lines (a builder chain, an `if let` condition).

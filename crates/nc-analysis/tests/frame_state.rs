@@ -74,7 +74,7 @@ fn short_still_pictures_read_still_on_every_frame() {
         for frame in 1..=8 {
             let analysis = analyze_against(&mut analyzer, &grey, Some(&reconstruction));
             assert!(
-                analysis.scene().change_grid().is_some(),
+                analysis.scene().change_scale().is_some(),
                 "{rows} rows, frame {frame}"
             );
             assert_eq!(

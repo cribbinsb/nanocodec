@@ -11,6 +11,7 @@
 //! floor relative to the temporal noise of the still part of the picture,
 //! so a noisy still camera stops coding its noise.
 
+use nc_analysis::SceneSad;
 use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
 
 use crate::bpp_curve;
@@ -178,7 +179,16 @@ impl NoiseFloor {
 /// Unlike the analyzer's sensor-noise estimate (flattest blocks only, which
 /// already compressed sources leave clean), it also sees the grain and
 /// flicker of textured areas. `None` when too few blocks are still to tell.
-pub(crate) fn residual_sigma(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Option<f64> {
+pub(crate) fn residual_sigma(
+    still_sads: impl Iterator<Item = SceneSad>,
+    blocks: usize,
+) -> Option<f64> {
+    // An 8x8 block's luma SAD: at most 64 * 255.
+    sigma_of_median(still_sads.map(|sad| sad.luma() as u32), blocks)
+}
+
+/// [`residual_sigma`] of the blocks' luma 8x8 SADs.
+fn sigma_of_median(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Option<f64> {
     // The median by counting, in the one pass that reads the blocks: SADs
     // below `COUNTED_SADS` (4 per sample, far above any still block's
     // noise) are counted per value, the rare larger ones kept for a
@@ -293,9 +303,9 @@ mod tests {
 
     #[test]
     fn residual_sigma_needs_enough_still_blocks() {
-        let sigma = residual_sigma(std::iter::repeat_n(128, 30), 100).unwrap();
+        let sigma = sigma_of_median(std::iter::repeat_n(128, 30), 100).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
-        assert!(residual_sigma(std::iter::empty(), 10).is_none());
+        assert!(sigma_of_median(std::iter::empty(), 10).is_none());
     }
 
     /// The counted median is the selected one, whichever side of
@@ -319,7 +329,7 @@ mod tests {
             let mut sorted = sads.clone();
             sorted.sort_unstable();
             let median = f64::from(sorted[sorted.len() / 2]);
-            let sigma = residual_sigma(sads.iter().copied(), sads.len()).unwrap();
+            let sigma = sigma_of_median(sads.iter().copied(), sads.len()).unwrap();
             let expected = median / FINE_BLOCK_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA);
             assert_eq!(sigma, expected, "{count} SADs below {range}");
         }

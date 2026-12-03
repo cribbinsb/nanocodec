@@ -512,7 +512,7 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
         let got = analysis
             .pre()
             .scene()
-            .temporal_change(|sad| per_sad(f64::from(sad)));
+            .temporal_change(|sad| per_sad(sad.luma() as f64));
         analyzer.reconstruction_refreshed(link.refresh);
         for (slot, held) in refs.iter_mut().enumerate().take(2) {
             if link.refresh.contains(slot) {

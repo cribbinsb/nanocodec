@@ -30,6 +30,9 @@ def test_raw_accessors_and_block_readers_are_recognised():
     assert readers.FORBIDDEN.search("let sad = block.sad_prev();")
     assert readers.FORBIDDEN.search("if block.is_static() {")
     assert not readers.FORBIDDEN.search("let still = Scene::block_is_static(block);")
+    assert readers.FORBIDDEN.search("let grid = scene.change_grid();")
+    assert readers.FORBIDDEN.search("total += stats.zz_sad;")
+    assert not readers.FORBIDDEN.search("total += stats.zz_sad().luma();")
     assert readers.ACQUISITION.search("Residual::zero_sad_of(b)")["type"] == "Residual"
     assert readers.ACQUISITION.search("motion.scene(frame.pre?)")["method"] == "scene"
 

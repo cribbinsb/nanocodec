@@ -592,7 +592,7 @@ impl Complexity {
                 // Scene: how much did the picture change, and how much is static?
                 temporal: pre
                     .scene()
-                    .temporal_change(|sad| 1. + f64::from(sad).sqrt()),
+                    .temporal_change(|sad| 1. + (sad.luma() as f64).sqrt()),
                 static_fraction: f64::from(pre.scene().static_share()),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,

@@ -170,8 +170,9 @@ impl<'a> Scene<'a> {
     /// `per_sad` of each block's change, summed over the frame: the
     /// temporal complexity rate control weighs against the spatial one.
     #[must_use]
-    pub fn temporal_change(self, per_sad: impl Fn(u16) -> f64) -> f64 {
-        self.pre.scene_change_sum(per_sad)
+    pub fn temporal_change(self, per_sad: impl Fn(SceneSad) -> f64) -> f64 {
+        self.pre
+            .scene_change_sum(|sad| per_sad(SceneSad::new(u64::from(sad))))
     }
 
     /// The blocks that have been static for several frames, with their run
@@ -210,12 +211,11 @@ impl<'a> Scene<'a> {
             .and_then(|motion| motion.noisy_still_residual(self.pre))
     }
 
-    /// Every block's change at the zero vector as luma 8x8 SADs, raster on
-    /// the 8x8 grid, with how the frame read a level SAD as a luma SAD;
-    /// `None` where it was not measured against the reference's source.
+    /// How the frame read a level SAD as the luma 8x8 SAD of
+    /// [`Scene::change`]; `None` without a reference.
     #[must_use]
-    pub fn change_grid(self) -> Option<(&'a [u16], LevelSad)> {
-        self.pre.scene_sads.as_deref().zip(self.pre.scene_scale)
+    pub fn change_scale(self) -> Option<LevelSad> {
+        self.pre.scene_sads.as_ref().and(self.pre.scene_scale)
     }
 
     /// The change at the zero vector of every block in a superblock whose
@@ -223,10 +223,11 @@ impl<'a> Scene<'a> {
     /// the picture, whose change is temporal noise), and the frame's block
     /// count; `None` without a motion field or a scene grid.
     #[must_use]
-    pub fn still_changes(self) -> Option<(impl Iterator<Item = u32> + 'a, usize)> {
+    pub fn still_changes(self) -> Option<(impl Iterator<Item = SceneSad> + 'a, usize)> {
         let runs = self.motion?.still_changes(self.pre)?;
         let blocks = self.pre.blocks.cells().len();
-        Some((runs.flat_map(|run| run.map(|(_, sad)| sad)), blocks))
+        let sads = runs.flat_map(|run| run.map(|(_, sad)| SceneSad::new(u64::from(sad))));
+        Some((sads, blocks))
     }
 
     /// Each 8x8 block's motion as the scene has it (its vector judged

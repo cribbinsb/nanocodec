@@ -149,8 +149,14 @@ fn references<B: CodecBackend>(
     let mut last_grid: Option<Vec<u16>> = None;
     for (index, input) in inputs.iter().enumerate() {
         encoder.encode(input);
-        let scene = encoder.last_scene().and_then(Scene::change_grid);
-        let (grid, scale) = (scene.map(|(grid, _)| grid.to_vec()), scene.map(|s| s.1));
+        let scene = encoder.last_scene();
+        let scale = scene.and_then(Scene::change_scale);
+        // Every cell's change, where the frame measured one.
+        let grid: Option<Vec<u16>> = scale.and(scene).and_then(|scene| {
+            (0..(WIDTH / BLOCK) * (HEIGHT / BLOCK))
+                .map(|cell| scene.change(cell).map(|sad| sad.luma() as u16))
+                .collect()
+        });
         // A held input is not analysed again: the grid is the last one's.
         if grid.is_none() || grid == last_grid && repeats > 1 {
             continue;
