@@ -278,6 +278,131 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
   SHA-256 for H.264, HEVC, VVC, AV1, VP9 and AV2 (12 of 12), and the same as the
   build before this step read from the pipe.
 
+## Final inventory (2026-12-03) and what is left
+
+Owner order: no full-resolution copy of the input anywhere on the encode path; at most
+its 2x2-mean levels are kept; the caller's frame is read in place for the duration of the
+call. State of main at `10804edb0`. Bytes are at 1280x720 4:2:0, as allocated.
+
+### Removed
+
+| Commit | What went | Bytes |
+| --- | --- | --- |
+| `7d145e80b` | the analyzer's two bordered input pictures and one of its two input level pairs; the copy `encode(&Picture)` made each frame; the top spatial layer's two copies of the stream-size frame | 3,748,218 per analyzer (one per spatial layer) |
+| `d1a59e58e` | `SourceScaler.input`; `SpatialSession.full_source` | 1,382,400 each |
+| `ae4d43b7b` | the look-ahead's second-frame picture, the first-frame copy, the throwaway analyzer and `SourceChain`'s bordered picture (now a tool/test feature, in no encoder build); `write_raw` | 1,382,400 held, 1,382,400 transient, about 1.79 MB |
+| `5585ef831` (+ `50091b696`, its lock entry) | `Encoder::source_mut` / `encode_written*` and their picture; the pipe reader's two-frame replay buffer | 1,382,400; 2,764,800 |
+| `28eeeae26` | the fetch's whole-area copies: only the padding of the input to the block size is copied, each edge block built on first need and cached for the frame ("The types" above) | per frame 404x720 H.264 947,691 -> 86,736, HEVC 1,438,967 -> 89,616; 960x540 114,802 -> 72,000, 206,315 -> 79,680; 1280x720 79,189 -> 84,480 (the search's row 704..768 with its 2-row lead-in; 0 on a key frame) |
+
+Every one left `preset_identity` at 387/387.
+
+### Kept, and why (`Encoder::retained_samples`, `c22d94bcb`; measured before `28eeeae26`,
+whose lead-in adds 2,560 to the fetch buffers at this size)
+
+| Category | H.264 veryfast / HEVC faster, flat and L1T3 | AV1 medium flat | AV1 medium L1T3 | AV1 two spatial layers |
+| --- | --- | --- | --- | --- |
+| reference reconstructions (slots + the one being coded) | 5,861,943 | 5,861,943 | 7,815,924 | 20,630,480 |
+| other reconstructions (visible crops, spatial layers' visible pictures) | 0 | 0 | 0 | 2,305,026 |
+| downscaled input levels (half + quarter luma per slot + 1, the input's own pair) | 1,906,168 | 1,906,168 | 2,382,710 | 5,809,500 |
+| resampled input (a lower layer's own smaller picture, Lanczos rows) | 0 | 0 | 0 | 1,062,631 |
+| fetch buffers (edge blocks; NV12 band when the input is NV12) | 81,920 | 81,920 | 81,920 | 81,920 |
+| resolution probe, halved source | 0 | 253,503 | 253,503 | 0 |
+| derived stream-size plane (`HalfSizeProbe.shown`) | 0 | 967,743 | 967,743 | 0 |
+| **full-resolution input** | **0** | **0** | **0** | **0** |
+
+With the look-ahead held (before the first frame only) the levels are 2,382,710 (one more
+pair, 476,542). AV1 coded at 960x540 from a 720p stream: resampled input 1,869,007; at
+640x360 (2x2 mean): 368,829.
+
+### Heap census (`tools/dev/heap_census.py`, valgrind dhat, 8 frames, `crowd_mot17_09`, run
+before `28eeeae26`; full report: rerun the command in "Proof")
+
+Peak live heap of the whole process: H.264 veryfast 10.3 MB, VP9 fast 16.1 MB, AV1 medium
+18.2 MB, AV2 fast 19.4 MB, HEVC faster 20.4 MB, VVC fast 25.5 MB, AV1 two layers 40.9 MB.
+Every site whose blocks have the size of a full-resolution plane, and what it holds (read
+at the call site):
+
+| Site | Blocks | Holds |
+| --- | --- | --- |
+| `nc-encoder/src/references.rs:44` | 3 luma (1,248,319, border 64), 6 chroma | reference reconstructions |
+| `nc-analysis/src/pyramid.rs:70` | 4 x 352,831 | half levels (a size match with a bordered chroma plane; downscaled luma) |
+| `nc-encoder/src/resolution_evidence.rs:51`, `:52` (AV1) | 253,503; 967,743 | the probe's halved source; **`shown`: derived from the input, to remove** |
+| `nc-dsp/src/cdef/mod.rs:393` (AV1, AV2) | 921,600; 2 x 230,400 | unfiltered reconstruction for CDEF (`nc-av1/src/cdef.rs:181`, `:238`, `:651`) |
+| `nc-av2/src/cdef.rs:1238` | 921,600 | CDEF trial output (reconstruction) |
+| `nc-vvc/src/alf.rs:755`; `alf.rs:254` (953,856) | 921,600 | ALF-filtered luma; the padded luma ALF classifies: the reconstruction (`backend/alf_search.rs:178` passes `recon`) |
+| `nc-av1/src/backend/codec_backend.rs:557` (two layers) | 3 x 253,503 (+ luma) | the lower layer's reconstruction held for the layer above (`recon.clone()`) |
+| `nc-hevc` `grid.rs:144`, `nc-av2` `edges.rs`, `nc-av1` `modeinfo.rs:392` | 460,800 / 230,400 | per-block grids (a size match, not samples) |
+| `nc-dsp/src/resample.rs:96` (two layers) | 2 x 460,800 | Lanczos intermediate rows (below) |
+
+No site holds input samples at full resolution.
+
+### Input methods
+
+- C API / `encode_raw` / `encode(&Picture)`: the caller's planes, read in place.
+- CLI, regular file: slices of the mapping.
+- CLI, pipe: one reused packed frame buffer the reader owns, lent to `encode_raw` (a second
+  one only while the look-ahead's second frame waits for its turn).
+- NV12: luma in place; chroma split a 32-row band at a time into two buffers (2 x 640 x 32 =
+  40,960).
+- `--sse-log`'s reference frame (the harness's PSNR path, `nc-cli/src/sse_log.rs`) is a second
+  read of the source in the CLI process, outside the encoder: out of scope (coordinator).
+
+### Left for a successor (in this order)
+
+1. **AV1's probe `shown` plane** (`resolution_evidence.rs:52`, 967,743 B, lives the whole
+   run under `resolution.adaptive`): measure the probe band by band so it is not kept; the
+   account's `derived_stream_size` must then be 0 and its field can go.
+2. **NV12 chroma converted once per band** (owner approved one 32-row buffer, each band
+   converted once per frame). Today, conversions per chroma sample per frame at 720p:
+   H.264 veryfast 1.29, HEVC faster 2.09, AV1 medium 4.80 (`SourceBuffers::copies()`; no
+   per-reader breakdown yet). The analysis reads no chroma; the conversions are coding's
+   fetches, the row filter a fixed lag behind them (one buffer alternates between two
+   bands), whole-frame filters and frame-end readers. Where one buffer cannot give "once",
+   bring the reader and the bytes of a second band to the owner; do not add buffers or
+   reorder passes unasked.
+3. **Pass order and the cost of in-place input.** Same binary, file against stdin:
+   instructions equal (within 0.01 %), user cycles +3.8..+8.0 % for the file (HEVC faster,
+   H.264 veryfast; 960x540, 404x720): in place every cache line of the frame arrives from
+   DRAM once in user code (L1D fills from DRAM per frame 16,284 against 2,264, HEVC 960x540).
+   The owner's design is passes in block-chunk bands; today (read, `7d145e80b`, unchanged
+   since):
+
+   | Pass | Source read | Unit | When |
+   | --- | --- | --- | --- |
+   | hold's repeat test (`held_frames.rs`) | luma to the first changed block | 16-row strips | first touch when it runs |
+   | pre-analysis (`preanalysis.rs` `run_to`) | luma once, no chroma | 16-row strips | first touch otherwise |
+   | quarter level, HME | none (levels) | 64 rows | |
+   | full-pel search (`analyzer/pre_rows.rs`) | luma once | 64-row band | behind pre-analysis of the same band, unless hold finished the pre-analysis, the search reads frame-level values (`SearchConfig::reads_frame_preanalysis`) or the frame is seeded: then a whole frame later |
+   | scene matches; first-key features | whole luma | frame | after the analysis (when asked; first key) |
+   | coding (`picture_coding.rs`) | luma and chroma per superblock | raster | a whole frame of analysis after the band's first touch |
+   | row filter, luma error (`row_filter.rs`) | luma, codec row filters | rows, a lag behind coding | with coding |
+   | `filter_frame` | codec bands | 64 rows | after coding |
+   | frame-end readers (reuse term, HQ error, resolution evidence, chroma offset) | whole or partial | rows, cells | last |
+
+   Analysis, rate plan and coding are three whole-frame stages (`encoder.rs` `encode_frame`).
+   Not read: which presets take the separate-search case; bytes per codec filter; the
+   spatial-layer order. Restructuring is the owner's decision. Not tested: `madvise` /
+   `MAP_POPULATE` choices in `nc-cli/src/input/mapped.rs`, alignment of the mapped frame.
+4. **Spatial layers start a frame on `SourceBuffers` per pass** (`with_analysis_fetch`, then
+   `code_spatial_layer`), so a layer picture's edge blocks can be built once for its
+   analysis and again for its coding; at 720p coding requests none, so nothing is copied
+   twice there. One `FrameSource` per layer picture needs `spatial_encode.rs`,
+   `base_layer.rs`, `upper_layers.rs` restructured.
+5. **Measured figures still owed:** peak RSS and memory traffic
+   (`tools/dev/concurrency_counters.py`), H.264 veryfast and HEVC faster at 720p and 1080p,
+   released build against main, on the PC and the Jetson. Only this exists (PC, stdin input,
+   60 frames, kB, `83c0592c` -> `7d145e80b`): H.264 veryfast 720p 28,032 -> 25,992, 1080p
+   43,680 -> 39,560; HEVC faster 720p 34,756 -> 32,764, 1080p 58,988 -> 55,168. With file
+   input RSS counts the mapping's pages (101-228 MB) and says nothing about the encoder.
+6. **Later, measured changes (not built):** the motion search reads only the visible part
+   of a superblock overhanging the picture (then 1280x720 copies 0 bytes a frame; it changes
+   what the search measures); the Lanczos resampler's intermediate rows
+   (`PlaneResampler::scratch_rows`, out width x in height per plane, 460,800 luma for a 2:1
+   Lanczos layer; a row-ring vertical filter would remove them); the corner edge block is
+   held in both the column and the row edge (copied twice only when both edges are padded).
+7. Record the series in the ideas ledger (`python3 -m nceval.levers ideas add`): exact,
+   streams identical.
+
 ## Proof
 
 What shows that no input is kept, and what each part does and does not show.
