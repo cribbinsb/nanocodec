@@ -172,11 +172,12 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The multiple of the codec's bounds `node` is tested at, or `None`
-    /// where the shared test is not offered: a block pre-analysis marks
-    /// static (`static_block`) at the larger of the preset's two scales
-    /// (`decision.static_skip`, `decision.static_skip_early`), any other
-    /// block at the early scale where the analysis motion search bypassed
-    /// it.
+    /// where the shared test is not offered. The late test
+    /// (`decision.static_skip`) takes any block pre-analysis marks static
+    /// (`static_block`); the early test (`decision.static_skip_early`) the
+    /// largest blocks a codec codes that are marked static or that the
+    /// analysis motion search bypassed. A block both take is tested at
+    /// the larger scale.
     fn static_scale(
         &self,
         node: &Block,
@@ -184,14 +185,24 @@ impl<B: CodecBackend> Encoder<B> {
         static_block: bool,
     ) -> Option<f32> {
         let params = &self.frame_decision_params;
-        let early = params.static_skip_early;
-        let scale = if static_block {
-            params.static_skip.max(early)
-        } else if early > 0. && search_bypassed(frame, node) {
-            early
+        let late = if static_block { params.static_skip } else { 0. };
+        // Only the largest blocks: a smaller leaf of a superblock the test
+        // declined would be tested again for a few points of area
+        // (offline replay: 3 points at AV1 veryfast; those repeats were a
+        // third of the test's cost in HEVC faster, callgrind).
+        let largest = self
+            .backend
+            .superblock_log2()
+            .min(self.backend.max_leaf_log2());
+        let early = if params.static_skip_early > 0.
+            && node.log2_size() >= largest
+            && (static_block || search_bypassed(frame, node))
+        {
+            params.static_skip_early
         } else {
             0.
         };
+        let scale = late.max(early);
         (scale > 0.).then_some(scale)
     }
 

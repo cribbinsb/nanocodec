@@ -80,6 +80,15 @@ impl PlaneResidual {
             transform_rd_rejected: false,
         }
     }
+
+    /// `plane` of square `block` with nothing coded: one transform the
+    /// size of the plane block (4:2:0).
+    pub(super) fn uncoded_plane(block: &Block, plane: PlaneIndex) -> Self {
+        let shift = u8::from(plane != PlaneIndex::Y);
+        Self::uncoded(
+            TxSize::from_log2(block.log2_size() - shift).expect("supported transform size"),
+        )
+    }
 }
 
 /// Squared errors used only by the near-static inter-luma residual decision.

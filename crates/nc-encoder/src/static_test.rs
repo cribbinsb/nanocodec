@@ -183,16 +183,23 @@ fn rows_within(
             return false;
         };
         dsp.sad_quads_8x8_row(&src, &from, quads);
-        // The row's worst 4x4 block and worst cell, each compared once: a
-        // test per 4x4 block was as costly as the kernel (callgrind, AV1
-        // veryfast: 0.31 M of the test's 0.92 M instructions a frame).
-        let worst_block = quads.iter().flatten().copied().max().unwrap_or(0);
-        let worst_cell = quads
+        // Branch-free folds the compiler vectorises, one compare per row:
+        // a short-circuiting test per 4x4 block cost as much as the kernel
+        // (callgrind, AV1 veryfast: 0.31 M of the test's 0.92 M a frame).
+        let worst_block = quads
+            .as_flattened()
             .iter()
-            .map(|cell| cell.iter().copied().map(u32::from).sum::<u32>())
-            .max()
-            .unwrap_or(0);
-        u32::from(worst_block) <= block_limit && cell_limit.is_none_or(|limit| worst_cell <= limit)
+            .fold(0u16, |worst, &sad| worst.max(sad));
+        // A cell's SAD is at most 64 * 255: it fits 16 bits.
+        let worst_cell = cell_limit.map(|_| {
+            quads.iter().fold(0u16, |worst, cell| {
+                worst.max(cell[0] + cell[1] + cell[2] + cell[3])
+            })
+        });
+        u32::from(worst_block) <= block_limit
+            && worst_cell
+                .zip(cell_limit)
+                .is_none_or(|(cell, limit)| u32::from(cell) <= limit)
     })
 }
 

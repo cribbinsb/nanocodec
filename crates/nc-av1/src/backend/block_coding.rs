@@ -6,6 +6,7 @@ use super::luma_tx::LumaLeaves;
 use super::mode_syntax::{CompoundInterMode, InterMode, intra_inter_context, skip_context};
 use super::p_intra::InterFrameIntra;
 use super::prediction::{CodedPrediction, Prediction, WarpedPrediction};
+use super::residual::PlaneResidual;
 use super::{Av1Backend, TxMode, luma_copy_at, to_av1_mv};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::LumaIntra;
@@ -44,8 +45,10 @@ impl Av1Backend {
         let still_skipped =
             single.is_some() && self.still_skipped.take() == Some((block.x, block.y));
         // CfL depends on reconstructed luma, so choose it after coding Y.
+        // The engine has written a static skip's reconstruction (a copy of
+        // the reference): its planes are neither predicted nor coded.
         let (luma, tx_split, luma_leaves) = if still_skipped {
-            let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
+            let luma = PlaneResidual::uncoded_plane(block, PlaneIndex::Y);
             (luma, TxSplit::NONE, LumaLeaves::EMPTY)
         } else {
             self.code_luma(block, &prediction, is_inter, source, recon)
@@ -54,8 +57,12 @@ impl Av1Backend {
         let chroma_prediction = cfl
             .as_ref()
             .map_or_else(|| coded.prediction(), Prediction::ChromaFromLuma);
-        let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
-        let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
+        let [u, v] = if still_skipped && cfl.is_none() {
+            [PlaneIndex::U, PlaneIndex::V].map(|plane| PlaneResidual::uncoded_plane(block, plane))
+        } else {
+            let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
+            self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma)
+        };
         let mut residuals = [luma, u, v];
         if !tx_split.split {
             self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
