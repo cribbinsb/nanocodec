@@ -75,6 +75,9 @@ class Policy:
     steps: int
     fallback: bool
     scaled: bool = False
+    #: The search prices vector bits (J); False compares SADs only, as today's analysis
+    #: does, to separate the pricing's share of a gain from the structure's.
+    priced: bool = True
 
 
 POLICIES = (
@@ -92,6 +95,8 @@ POLICIES = (
     Policy("slow-line", 1, 1.25, 4.0, "line", 6, True),
     Policy("slow-line-scaled", 1, 1.25, 4.0, "line", 6, True, True),
     Policy("slow-walk-nofb", 1, 1.25, 4.0, "walk", 8, False),
+    Policy("med-walk-unpriced", 0, 1.25, 4.0, "walk", 4, True, priced=False),
+    Policy("slow-walk-unpriced", 1, 1.25, 4.0, "walk", 8, True, priced=False),
 )
 
 
@@ -164,7 +169,8 @@ class Pricing:
     search itself prices vector bits (today's analysis is distortion only): without it a
     closed loop drifts to noise vectors that cost bits and break the neighbours' predictor."""
 
-    def __init__(self, sl: float, device, t):
+    def __init__(self, sl, device, t):
+        # A scalar, or one value a policy ([P, 1]: broadcast over blocks).
         self.sl = sl
         self.t = t
         self.table = t.as_tensor(mp.mvd_bins(np.arange(4 * 2048 + 1)), device=device,
@@ -249,6 +255,7 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
     kind = par(lambda p: RECOVERY.index(p.recover), t.long)
     steps = par(lambda p: p.steps * (distance if p.scaled else 1), t.long)
     fallback = par(lambda p: p.fallback, t.bool)
+    price = Pricing(par(lambda p: price.sl if p.priced else 0.0)[:, None], dev, t)
     mv = t.zeros((P, n, 2), dtype=t.long, device=dev)
     sad = t.zeros((P, n), dtype=t.long, device=dev)
     cost = t.zeros((P, n), device=dev)
